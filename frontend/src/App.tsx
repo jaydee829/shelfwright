@@ -13,8 +13,18 @@ import RecommendationsView from './views/RecommendationsView'
 import SettingsView from './views/SettingsView'
 
 function Gate() {
-  const { status } = useAuth()
+  const { status, retryAccess, signOut } = useAuth()
   if (status === 'loading') return <div style={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}>Loading…</div>
+  if (status === 'accessError') return (
+    <main className="notinvited-root">
+      <div className="notinvited-card">
+        <h1 className="notinvited-title">Couldn’t check your access</h1>
+        <p role="alert">Check your connection and try again.</p>
+        <button className="btn" onClick={retryAccess}>Try again</button>
+        <button className="btn btn--ghost" onClick={() => void signOut()}>Sign out</button>
+      </div>
+    </main>
+  )
   if (status === 'signedOut') return <SignIn />
   if (status === 'notInvited') return <NotInvited />
   return (
