@@ -1249,3 +1249,61 @@ This file documents key architectural decisions, their context, and trade-offs.
   5 skipped, 5 deselected, 0 failed. CLAUDE.md's "stash-verify" subsection is now retired.
 - `db_integration` deselection is unaffected — that path still works via the conftest hook
   (it is orthogonal to the `-m` marker filter).
+
+### ADR-064: Automated PR review = Claude Code GitHub Action, job-scoped token, strict read-only tools (2026-12-09)
+
+**Context:**
+- Gemini Code Assist's consumer PR review (the house "Gemini reviews each PR" step) was
+  sunset 2026-07-17, so PRs were getting no automated review.
+- The repo is public, and the reviewer authenticates with the owner's personal Claude
+  subscription token (`CLAUDE_CODE_OAUTH_TOKEN`), so the job must never run on untrusted
+  code or prompts, and the reviewer must be unable to change the repo.
+
+**Decision:**
+- `.github/workflows/claude-review.yml` runs `anthropics/claude-code-action` (v1, SHA-pinned
+  to v1.0.296) in automation mode on `pull_request` (opened / synchronize /
+  ready_for_review / reopened). Drafts, fork PRs and Dependabot PRs are skipped by the job
+  `if:`; a same-repo PR with the secret missing FAILS with a named error (a silent skip
+  would let PRs merge looking reviewed).
+- GitHub auth is `github_token: ${{ secrets.GITHUB_TOKEN }}` under workflow permissions
+  `contents: read` + `pull-requests: write`. "Cannot push" is therefore enforced by the
+  platform, not by the prompt. Comments are authored by `github-actions[bot]`.
+- `--permission-mode default` + an explicit `--allowedTools` list (Read/Glob/Grep, the
+  inline-comment MCP tool, `gh pr view|diff|comment`) + `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`. The action's
+  default auto mode is opted out of because the docs say it can pass calls outside the list.
+- The prompt points the reviewer at CLAUDE.md's verification mentality; one summary comment
+  kept current with `gh pr comment --edit-last --create-if-none`, plus inline comments.
+- Findings never fail the check. Only infrastructure errors do (missing secret, auth,
+  timeout, action crash).
+
+**Alternatives Considered:**
+- Claude GitHub App auth (the documented default: `id-token: write`, comments as
+  `claude[bot]`, `use_sticky_comment` + `track_progress`) -> rejected for now: needs the App
+  installed with its full permission set (Contents/Workflows read+write and more), and the
+  App token is not bounded by the workflow `permissions:` block. To switch: install the App,
+  drop `github_token`, add `id-token: write`.
+- Anthropic's managed Code Review product (no workflow file) -> not evaluated here; revisit
+  if maintaining the prompt becomes a chore.
+- The `code-review` plugin skill (`/code-review:code-review --comment`) -> rejected: it skips
+  PRs that already carry a Claude comment and cannot carry this repo's review charter.
+- `pull_request_target` to cover forks -> rejected: secret-bearing job on untrusted input.
+- Floating `@v1` tag -> rejected in favour of a SHA pin: a moved tag would run new code with
+  the subscription token. Cost: no automatic fixes; bump the SHA by hand (no Dependabot here).
+
+**Consequences / residuals:**
+- Each non-draft push to a same-repo PR spends the owner's Claude subscription usage (the
+  docs: with an OAuth token "runs use your Claude subscription instead of API billing") and
+  GitHub Actions minutes. The concurrency group cancels superseded runs; 20-minute timeout.
+- Fork PRs get NO automated review; review those by hand.
+- `--edit-last` edits the newest comment by `github-actions[bot]` on the PR. If another
+  workflow ever comments as that bot, switch the summary to a marker-based lookup.
+- The token is tied to the person who ran `claude setup-token`; it expires/revokes with that
+  account, at which point the check goes red with an auth error.
+- The allowlist and prompt live in the workflow file, and `pull_request` runs the PR's own
+  copy of it: anyone with write access can loosen them in a PR. The hard bounds are the
+  write-access gate and what a branch author could already do with the repo; the tool list
+  guards against a misbehaving reviewer, not a malicious collaborator.
+- Inline comments are de-duplicated across pushes by the prompt (against the previous
+  summary), not by a mechanism; expect the occasional repeat.
+- The review is advisory and by-inspection (it cannot run tests). It does not replace CI or
+  the adversarial review pass in CLAUDE.md #8.
