@@ -51,12 +51,14 @@ jobs:
           docker rm -f api-smoke
 
       # The image must carry base dependencies only: a dev/claude extra leaking in would
-      # mean prod no longer runs the lean set.
+      # mean prod no longer runs the lean set. Probe only packages that can arrive solely
+      # through an extra — openai/langchain/scikit-learn are (or could become) transitive
+      # dependencies of base packages such as mlflow, and would fail a healthy image.
       - name: Prod image has no dev or claude extras
         run: |
           docker run --rm librarian-api:pr python -c "
           import importlib.util as u, sys
-          leaked = [m for m in ('ruff', 'pre_commit', 'openai', 'langchain', 'claude_agent_sdk') if u.find_spec(m)]
+          leaked = [m for m in ('ruff', 'pre_commit', 'claude_agent_sdk') if u.find_spec(m)]
           sys.exit(f'unexpected packages in prod image: {leaked}' if leaked else 0)
           "
 
