@@ -29,3 +29,14 @@ describe('TopBar branding', () => {
     expect(screen.getByText('Shelfwright')).toBeInTheDocument()
   })
 })
+
+describe('TopBar support link', () => {
+  it('opens the Buy Me a Coffee page in a new tab without leaking the opener', () => {
+    render(<TopBar />)
+    const link = screen.getByRole('link', { name: /support shelfwright/i })
+    expect(link).toHaveAttribute('href', 'https://buymeacoffee.com/shelfwright')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link.getAttribute('rel')).toContain('noopener')
+    expect(link.getAttribute('rel')).toContain('noreferrer')
+  })
+})
