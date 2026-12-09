@@ -6,7 +6,9 @@ requires-python = ">=3.11"
 dependencies = [
     # Core ML and Data Science packages
     "mlflow>=3.8.1,<4.0",
-    "pandas>=2.3.3",
+    # Floor is 3.0: the pytest filterwarnings policy below names pandas.errors.Pandas4Warning,
+    # which pandas 2.x does not define (pytest would fail at startup, not in a test).
+    "pandas>=3.0",
     # Data versioning
     "dvc>=3.66.1",
     # API and Web packages

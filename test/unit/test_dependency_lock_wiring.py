@@ -7,10 +7,12 @@ the lock is *in sync* with pyproject.toml is `uv lock --check`'s job in CI, not 
 """
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -92,6 +94,28 @@ def test_dev_image_installs_the_lock():
     installs = re.findall(r"uv pip install[^\n]*", text)
     assert len(installs) == 2
     assert sum("--no-deps -e ." in i for i in installs) == 1
+
+
+def test_image_builds_run_on_prs_that_change_their_inputs():
+    # Neither image is built by the test job; without this workflow a broken dependency layer
+    # would first fail on main (prod image) or on someone's next devcontainer rebuild.
+    doc = yaml.safe_load((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))
+    paths = set(doc[True]["pull_request"]["paths"])
+    assert {"pyproject.toml", "uv.lock", "Dockerfile", "Dockerfile.api", ".dockerignore"} <= paths
+    scripts = _run_scripts("images.yml")
+    assert "docker build -f Dockerfile.api " in scripts
+    assert "docker build -f Dockerfile " in scripts
+    assert "/health" in scripts
+
+
+def test_pandas_floor_admits_only_versions_that_define_the_filtered_warning():
+    # filterwarnings names pandas.errors.Pandas4Warning; pytest resolves that class at startup,
+    # so any pandas the requirement admits must define it (pandas 2.x does not).
+    config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "error::pandas.errors.Pandas4Warning" in config["tool"]["pytest"]["ini_options"]["filterwarnings"]
+    (pandas_req,) = [r for r in map(Requirement, config["project"]["dependencies"]) if r.name == "pandas"]
+    assert not pandas_req.specifier.contains("2.3.3")
+    assert pandas_req.specifier.contains("3.0.0")
 
 
 def test_one_uv_version_everywhere():

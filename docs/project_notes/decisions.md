@@ -1333,13 +1333,18 @@ This file documents key architectural decisions, their context, and trade-offs.
   (the runtime sets `PYTHONDONTWRITEBYTECODE`, so otherwise every cold start would compile).
 - Dev image: `uv export --locked` to a hash-pinned requirements file, `uv pip install
   --system --require-hashes -r` it, then `uv pip install --system --no-deps -e .`. System install kept because compose bind-mounts the workspace over `/app`.
+- `.github/workflows/images.yml` builds BOTH images on any PR that changes an input to them
+  (`pyproject.toml`, `uv.lock`, either Dockerfile, `.dockerignore`, the frontend package
+  files) and runs deploy.yml's in-runner smoke against the prod image. Otherwise the prod
+  image's install path would first execute after merge and the dev image's never in CI.
 - deploy.yml's `paths:` now includes `uv.lock`, so a lock-only upgrade redeploys.
 - `.python-version` = 3.11 so a local `uv sync` uses the interpreter line CI and prod run.
 - `test/unit/test_dependency_lock_wiring.py` probes the rule itself (every path installs the
   lock, no `pip install`, one uv version in all four files, deploy triggers on the lock).
 - Bundled drift triage: removed the never-imported `fastmcp` dependency; raised the
   `firebase-admin` floor to 7 (see residuals); fixed the pandas ragged-rows deprecation in
-  `split_authors` and made `pandas.errors.Pandas4Warning` an error in the pytest policy.
+  `split_authors`, made `pandas.errors.Pandas4Warning` an error in the pytest policy, and
+  raised the pandas floor to 3.0 to match (the resolved version, 3.1.2, did not change).
 
 **How to upgrade (the only way versions change):**
 - One package: `uv lock --upgrade-package <name>`; everything: `uv lock --upgrade`.
@@ -1374,8 +1379,11 @@ This file documents key architectural decisions, their context, and trade-offs.
 - `firebase-admin>=7` exists because 7.x pins `httpx==0.28.1`; with the old `>=6.5` floor and
   `fastmcp` gone, the resolver took httpx 0.29 and backtracked firebase-admin to 6.8.0. The
   consequence is that httpx stays at 0.28.1 until firebase-admin relaxes its pin.
-- The `Pandas4Warning` filter names a class that only exists in pandas 3.x; it must be
-  revisited on the pandas 4 relock.
+- The `Pandas4Warning` filter names a class pandas 2.x does not define, and pytest resolves
+  it at startup — hence the `pandas>=3.0` floor (probed by the wiring test). Whether pandas 4
+  keeps the class is unknown; revisit the filter on the pandas 4 relock.
+- `images.yml` is path-filtered, so a `src/`-only PR does not build the prod image; for those
+  the image is still first built by deploy.yml (whose in-runner smoke runs before any push).
 - Known deferred drift (follow-up issues, not fixed here): google-adk's `SequentialAgent`
   deprecation (`agents/pipeline.py`), and no dedicated compatibility pass was done for
   starlette 1.x / fastapi 0.166 beyond the green suite and the image smoke test.

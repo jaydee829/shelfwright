@@ -117,7 +117,7 @@ This file tracks important project configuration, constants, and environment det
 ## Dependencies are locked (ADR-066, 2026-12-09)
 - **Source of truth**: committed `uv.lock`. CI (lint.yml), the deploy test gate (deploy.yml), the prod
   image (`Dockerfile.api`) and the dev image (`Dockerfile`) all install exactly it; none resolves fresh.
-  `pyproject.toml` ranges are intent + known-bad caps only (`mcp<3`, `sqlalchemy<2.1`, `firebase-admin>=7`).
+  `pyproject.toml` ranges are intent + known-bad caps only (`mcp<3`, `sqlalchemy<2.1`, `firebase-admin>=7`, `pandas>=3.0`).
 - **Local env**: `uv sync --locked --extra dev --extra claude` (creates `.venv` on Python 3.11 per
   `.python-version`). Prod installs no extras.
 - **Upgrade**: `uv lock --upgrade-package <name>` (or `uv lock --upgrade`); after editing
@@ -126,6 +126,9 @@ This file tracks important project configuration, constants, and environment det
 - **uv version**: pinned to one exact release in lint.yml, deploy.yml, Dockerfile.api and Dockerfile
   (currently 0.13.13); bump all four together — `test/unit/test_dependency_lock_wiring.py` enforces it.
   `astral-sh/setup-uv` is SHA-pinned (v10.4.2).
+- **Image builds in CI**: `.github/workflows/images.yml` builds the prod and dev images (and smokes the
+  prod one) on PRs that touch `pyproject.toml`, `uv.lock`, a Dockerfile, `.dockerignore` or the frontend
+  package files. Nothing is pushed.
 - **Nothing auto-upgrades** (no Dependabot/Renovate yet): security fixes arrive only on a relock.
 - **Deploy trigger**: `uv.lock` is in deploy.yml's `paths:` — merging a lock-only change deploys.
 
