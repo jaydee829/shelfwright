@@ -22,7 +22,6 @@ dependencies = [
     "google-genai>=1.72",
     # 2.x renamed FastMCP -> MCPServer (mcp.server.mcpserver); v1 import path no longer exists.
     "mcp>=2,<3",
-    "fastmcp>=2.14.5",
     "google-adk>=2.1.0",
     "a2a-sdk>=0.3.22",
     # Orchestration
@@ -44,8 +43,10 @@ dependencies = [
     "httpx>=0.27",
     # Schema migrations (Lift 1, ADR-048) — env.py reuses the app's URL resolution
     "alembic>=1.13",
-    # Firebase Auth verification (Lift 1, ADR-048) — ADC on Cloud Run, offline JWT checks
-    "firebase-admin>=6.5",
+    # Firebase Auth verification (Lift 1, ADR-048) — ADC on Cloud Run, offline JWT checks.
+    # Floor is 7 because 7.x pins httpx==0.28.1: with a 6.x floor the resolver prefers a newer
+    # httpx and silently backtracks firebase-admin a whole major (seen when fastmcp was dropped).
+    "firebase-admin>=7",
     # Cloud Tasks enqueue for deep enrichment (Lift 2 Stage 3) — queues a fresh request
     # so the slow LLM pass runs with full Cloud Run CPU + long timeout.
     "google-cloud-tasks>=2.16"
@@ -65,7 +66,7 @@ dev = [
     "google-cloud-aiplatform>=1.135.0",
 ]
 # Optional: Anthropic Claude Agent SDK (python wrapper around the `claude` CLI).
-# Install with:  pip install -e ".[claude]"
+# Install with:  uv sync --locked --extra dev --extra claude
 # The `claude` CLI binary (npm install -g @anthropic-ai/claude-code) must also be
 # present and authenticated (one-time `claude` login) for api_dependent e2e tests.
 claude = [
@@ -160,4 +161,7 @@ markers = [
 ]
 filterwarnings = [
     "error::sqlalchemy.exc.SAWarning",
+    # pandas' "this will raise in pandas 4" class. The one known site (etl/cleaning.py
+    # split_authors) is fixed; a new one must fail here, not on the pandas 4 relock (ADR-066).
+    "error::pandas.errors.Pandas4Warning",
 ]

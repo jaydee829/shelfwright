@@ -10,7 +10,7 @@ This file tracks important project configuration, constants, and environment det
 - **OS**: Windows host + WSL2; the dev container is Debian (`python:3.11`).
 - **Primary Workflow**: VS Code **Dev Container** (compose-integrated) on a WSL2 clone of the repo. "Reopen in Container" builds the `app` image and starts `db` (pgvector) and `mlflow` together on one Docker network (see `docker-compose.yml` / `.devcontainer/devcontainer.json`, PR #15).
   - **Setup**: `cp .env.example .env` and fill in the DB password + API keys *before* opening the container.
-  - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` (editable `-e ".[dev]"`); there is **no conda env** in the container.
+  - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` from the committed `uv.lock` (extras `dev` + `claude`), with the project itself editable; there is **no conda env** in the container. Rebuild the image after a relock.
   - **DB host**: inside the container the app reaches Postgres at host `db`; from the Windows/WSL host use `localhost` against the published port.
 - **Legacy (deprecated)**: An earlier machine used a Conda env `agentic_librarian` with `conda run -n agentic_librarian <cmd>`. This does **not** apply in the devcontainer. (Docs paths referencing `Justin.Merrick` are from that machine.)
 
@@ -113,6 +113,21 @@ This file tracks important project configuration, constants, and environment det
   manual `workflow_dispatch` of "Deploy to Cloud Run".
 - The related #89 drift (deploy.yml pinning 512Mi) was fixed the same day: deploy.yml now pins
   `--memory=2Gi` (see the Deploys bullet above).
+
+## Dependencies are locked (ADR-066, 2026-12-09)
+- **Source of truth**: committed `uv.lock`. CI (lint.yml), the deploy test gate (deploy.yml), the prod
+  image (`Dockerfile.api`) and the dev image (`Dockerfile`) all install exactly it; none resolves fresh.
+  `pyproject.toml` ranges are intent + known-bad caps only (`mcp<3`, `sqlalchemy<2.1`, `firebase-admin>=7`).
+- **Local env**: `uv sync --locked --extra dev --extra claude` (creates `.venv` on Python 3.11 per
+  `.python-version`). Prod installs no extras.
+- **Upgrade**: `uv lock --upgrade-package <name>` (or `uv lock --upgrade`); after editing
+  `pyproject.toml`, `uv lock`. Commit `pyproject.toml` + `uv.lock` together and read the lock diff for
+  unrelated packages moving. CI fails on a stale lock (`uv lock --check`).
+- **uv version**: pinned to one exact release in lint.yml, deploy.yml, Dockerfile.api and Dockerfile
+  (currently 0.13.13); bump all four together — `test/unit/test_dependency_lock_wiring.py` enforces it.
+  `astral-sh/setup-uv` is SHA-pinned (v10.4.2).
+- **Nothing auto-upgrades** (no Dependabot/Renovate yet): security fixes arrive only on a relock.
+- **Deploy trigger**: `uv.lock` is in deploy.yml's `paths:` — merging a lock-only change deploys.
 
 ## Automated PR review (ADR-064, 2026-12-09)
 - **Workflow**: `.github/workflows/claude-review.yml` ("Claude PR Review") — Claude reviews every

@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -LsSf https://astral.sh/uv/install.sh | sh \
+    && curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh \
     && if [ -f /root/.cargo/bin/uv ]; then ln -sf /root/.cargo/bin/uv /usr/local/bin/uv; fi \
     && if [ -f /root/.local/bin/uv ]; then ln -sf /root/.local/bin/uv /usr/local/bin/uv; fi
 
@@ -34,20 +34,22 @@ RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - \
     && npm install -g @anthropic-ai/claude-code \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy pyproject.toml first so the heavy dependency layer stays cached.
-COPY pyproject.toml .
+# Copy only the dependency manifests first so the heavy dependency layer stays cached.
+COPY pyproject.toml uv.lock ./
 
-# Install dependencies. The local 'agentic_librarian' package can't be
-# registered yet (its source isn't present), but this caches the expensive
-# dependency layer.
-RUN uv pip install --system -e ".[dev,claude]"
+# Install exactly the committed lock (ADR-066) — the same set CI and the prod image use.
+# Exported to a hash-pinned requirements file and installed into the SYSTEM interpreter
+# rather than `uv sync`ed into /app/.venv: docker-compose bind-mounts the workspace over
+# /app, which would hide a venv created there. --locked fails the build on a stale lock.
+RUN uv export --locked --extra dev --extra claude --no-emit-project -o /tmp/requirements.lock.txt \
+    && uv pip install --system --require-hashes -r /tmp/requirements.lock.txt
 
 # Copy the rest of the application.
 COPY . .
 
-# Re-run the editable install now that src/ is present, so 'agentic_librarian'
-# is actually importable. Dependencies are already satisfied, so this is fast.
-RUN uv pip install --system -e ".[dev,claude]"
+# Register the project itself (editable, so the bind-mounted source is live).
+# --no-deps: everything it needs is already installed from the lock above.
+RUN uv pip install --system --no-deps -e .
 
 # Install and configure en_US.UTF-8 locale
 RUN apt-get update && apt-get install -y locales \
