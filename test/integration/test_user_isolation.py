@@ -150,6 +150,8 @@ def test_no_tool_schema_exposes_user_id():
     """SEC-001 extension: the LLM must never see a user_id parameter to inject into."""
     tools = asyncio.run(mcp_server.mcp.list_tools())
     assert tools, "expected the MCP server to expose tools"
+    # Guards against a vacuous pass if the schema attribute is renamed again (mcp 1.x inputSchema -> 2.x input_schema).
+    assert any((tool.input_schema or {}).get("properties") for tool in tools), "no tool schema has properties"
     for tool in tools:
         properties = (tool.input_schema or {}).get("properties", {})
         assert "user_id" not in properties, f"{tool.name} exposes user_id to the LLM"
