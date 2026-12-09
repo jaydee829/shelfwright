@@ -1269,8 +1269,7 @@ This file documents key architectural decisions, their context, and trade-offs.
   `contents: read` + `pull-requests: write`. "Cannot push" is therefore enforced by the
   platform, not by the prompt. Comments are authored by `github-actions[bot]`.
 - `--permission-mode default` + an explicit `--allowedTools` list (Read/Glob/Grep, the
-  inline-comment MCP tool, `gh pr view|diff|comment`, and listing this PR's review
-  comments) + `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`. The action's
+  inline-comment MCP tool, `gh pr view|diff|comment`) + `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`. The action's
   default auto mode is opted out of because the docs say it can pass calls outside the list.
 - The prompt points the reviewer at CLAUDE.md's verification mentality; one summary comment
   kept current with `gh pr comment --edit-last --create-if-none`, plus inline comments.
@@ -1300,5 +1299,11 @@ This file documents key architectural decisions, their context, and trade-offs.
   workflow ever comments as that bot, switch the summary to a marker-based lookup.
 - The token is tied to the person who ran `claude setup-token`; it expires/revokes with that
   account, at which point the check goes red with an auth error.
+- The allowlist and prompt live in the workflow file, and `pull_request` runs the PR's own
+  copy of it: anyone with write access can loosen them in a PR. The hard bounds are the
+  write-access gate and what a branch author could already do with the repo; the tool list
+  guards against a misbehaving reviewer, not a malicious collaborator.
+- Inline comments are de-duplicated across pushes by the prompt (against the previous
+  summary), not by a mechanism; expect the occasional repeat.
 - The review is advisory and by-inspection (it cannot run tests). It does not replace CI or
   the adversarial review pass in CLAUDE.md #8.
