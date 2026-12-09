@@ -28,7 +28,7 @@ export default function TopBar() {
           aria-label="Support Shelfwright"
           title="Shelfwright is free. If you enjoy it, you can leave a tip or become a supporter."
         >
-          <LineIcon name="heart" size={18} />
+          <LineIcon name="heart" size={20} />
           <span className="support-link-text">Support</span>
         </a>
         <button
