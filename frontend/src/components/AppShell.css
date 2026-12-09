@@ -28,7 +28,15 @@
 .support-link:hover, .support-link:focus-visible { background: rgba(227,184,94,.14); }
 /* Phones get a bare heart: an outlined pill wraps the title and Sign out below ~380px. */
 .support-link-text { display: none; }
-@media (max-width: 767px) { .topbar-right { gap: 8px; } }
+@media (max-width: 767px) {
+  .topbar-right { gap: 8px; }
+  /* Bare glyph like the support heart; the invisible border keeps the box size stable. Sign out keeps its pill. */
+  .topbar-right .theme-toggle {
+    border-color: transparent; padding: 4px; min-width: 32px; min-height: 32px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .topbar-right .theme-toggle:hover, .topbar-right .theme-toggle:focus-visible { background: rgba(227,184,94,.14); }
+}
 
 /* Mobile-first: content sits below the top bar and above the bottom nav. */
 .content { padding: 72px 16px 88px; max-width: 820px; margin: 0 auto; }
