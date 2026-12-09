@@ -20,7 +20,8 @@ dependencies = [
     # set to 2.1.0 so a fresh resolve can't drop below those capabilities; google-genai
     # floor matches ADK 2.1.0's own constraint (>=1.72).
     "google-genai>=1.72",
-    "mcp>=1.26.0",
+    # 2.x renamed FastMCP -> MCPServer (mcp.server.mcpserver); v1 import path no longer exists.
+    "mcp>=2,<3",
     "fastmcp>=2.14.5",
     "google-adk>=2.1.0",
     "a2a-sdk>=0.3.22",
@@ -31,7 +32,8 @@ dependencies = [
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
     # Database dependencies
-    "sqlalchemy>=2.0.46",
+    # SQLAlchemy 2.1 makes bare postgresql:// default to psycopg (v3); we ship psycopg2-binary only.
+    "sqlalchemy>=2.0.46,<2.1",
     "pgvector>=0.4.2",
     "psycopg2-binary>=2.9.11",
     # API surface (Lift 0 walking skeleton — served by uvicorn in the prod image)
