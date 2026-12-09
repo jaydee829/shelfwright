@@ -51,6 +51,28 @@ def test_notice_claim_is_atomic_pending_only_and_cooldown_bound():
     assert NOW - service.NOTIFY_COOLDOWN in params.values()
 
 
+def test_status_poll_claim_never_renotifies_an_already_notified_request():
+    """The submit path may re-notify after the cooldown; merely LOOKING must not."""
+    stmt = service._claim_notice_stmt("ada@example.com", NOW, only_unnotified=True)
+    sql = _sql(stmt)
+    assert "access_requests.last_notified_at IS NULL" in sql
+    assert "last_notified_at <" not in sql
+    assert stmt.compile(dialect=postgresql.dialect()).params["status_1"] == "pending"
+
+
+def test_release_is_compare_and_clear_of_exactly_the_failed_claim():
+    rid = uuid4()
+    stmt = service._release_notice_stmt(rid, NOW)
+    sql = _sql(stmt)
+    assert sql.startswith("UPDATE access_requests SET last_notified_at=")
+    assert "access_requests.id = %(id_1)s::UUID" in sql
+    assert "access_requests.status = %(status_1)s" in sql
+    assert "access_requests.last_notified_at = %(last_notified_at_1)s" in sql
+    params = stmt.compile(dialect=postgresql.dialect()).params
+    assert params["last_notified_at"] is None and params["last_notified_at_1"] == NOW
+    assert params["status_1"] == "pending"
+
+
 @pytest.mark.parametrize(("action", "status"), [("approve", "approved"), ("decline", "declined")])
 def test_decision_is_a_single_conditional_update_from_pending(action, status):
     """The whole non-flipping / replay-safe / race-safe guarantee is this WHERE clause."""
@@ -107,6 +129,8 @@ class _Boom:
     [
         lambda db: service.get_status(db, ADA),
         lambda db: service.submit(db, ADA, "Ada", "L", notify=True),
+        lambda db: service.claim_unnotified(db, ADA),
+        lambda db: service.release_notice(db, service.NoticeJob(uuid4(), "a@example.com", "A", "B", 0, NOW)),
         lambda db: service.get_request(db, uuid4()),
         lambda db: service.find_by_email(db, "ada@example.com"),
         lambda db: service.list_pending(db),

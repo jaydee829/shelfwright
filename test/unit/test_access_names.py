@@ -69,6 +69,35 @@ def test_bidi_override_cannot_survive():
     assert "‮" not in clean_name("Ada‮")
 
 
+def test_stripping_a_format_character_does_not_leave_a_decomposed_spelling():
+    # e + ZERO WIDTH JOINER + COMBINING DIAERESIS: NFC cannot compose across the joiner, so
+    # the name must be normalised again after the joiner is removed.
+    assert clean_name("Zo" + "e" + chr(0x200D) + chr(0x0308)) == "Zo" + chr(0xEB)
+
+
+@pytest.mark.parametrize("filler", [0x115F, 0x1160, 0x3164, 0xFFA0])
+def test_blank_rendering_letters_are_not_a_name(filler):
+    """Hangul fillers are category Lo but draw nothing: the operator would see no name."""
+    with pytest.raises(InvalidNameError):
+        clean_name(chr(filler))
+    with pytest.raises(InvalidNameError):
+        clean_name("Ada" + chr(filler))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        chr(0x212A) + "ate@gmail.com",  # KELVIN SIGN lowercases to ASCII "k"
+        "kate@gmail.c" + chr(0x212A) + "m",
+        "-x@example.com",  # would parse as an option in `librarian access approve <email>`
+        ".x@example.com",
+    ],
+)
+def test_lookalike_and_option_shaped_addresses_are_rejected(raw):
+    with pytest.raises(InvalidEmailError):
+        clean_email(raw)
+
+
 def test_name_at_the_length_cap_is_accepted():
     assert clean_name("A" * MAX_NAME_LENGTH) == "A" * MAX_NAME_LENGTH
 

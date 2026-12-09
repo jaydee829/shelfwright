@@ -63,17 +63,27 @@ class AccessRequestIn(BaseModel):
     last_name: str
 
 
-def _status_payload(view: service.StatusView) -> dict:
-    return {"status": view.status, "first_name": view.first_name, "last_name": view.last_name}
-
-
 @router.get("")
 def get_access_request(user: VerifiedIdentity = Depends(get_verified_identity)) -> dict:  # noqa: B008
-    """The caller's own request state: ``none`` | ``pending`` | ``approved``."""
+    """The caller's own request state: ``none`` | ``pending`` | ``approved`` — and nothing
+    else. No names or dates are echoed: a declined request must read exactly like a
+    pending one, and any stored field a re-submit can change would tell them apart.
+
+    Side effect (requester's own request only): if the operator was never emailed about a
+    pending request — mail was off, capped, or failed when it was stored — this is where it
+    gets its notice, because the "request received" page has no form to re-submit."""
+    identity = _identity(user)
     try:
-        return _status_payload(service.get_status(auth.db_manager, _identity(user)))
+        view = service.get_status(auth.db_manager, identity)
+        if view.unnotified:
+            cfg, secret = mailer.load_mail_config(), _signing_secret()
+            if cfg is not None and _can_notify(cfg, secret):
+                notice = service.claim_unnotified(auth.db_manager, identity)
+                if notice is not None:
+                    _notify_operator(notice, cfg, secret)
     except service.AccessRequestsUnavailableError:
         raise HTTPException(status_code=503, detail=_UNAVAILABLE_DETAIL) from None
+    return {"status": view.status}
 
 
 def _decision_url(cfg: mailer.MailConfig, token: str) -> str:
@@ -95,15 +105,26 @@ def _notify_operator(notice: service.NoticeJob, cfg: mailer.MailConfig, secret: 
             decline_url=_decision_url(cfg, decline),
             other_pending=notice.other_pending,
         )
-        sent = mailer.send_bounded(cfg, msg)
+        outcome = mailer.send_outcome(cfg, msg)
     except Exception as exc:  # noqa: BLE001
         logger.error("access-request notice could not be built/sent: %s", type(exc).__name__)
-        sent = False
-    logger.info("access request %s stored; operator notice sent=%s", notice.request_id, sent)
+        outcome = mailer.NOT_SENT
+    if outcome == mailer.NOT_SENT:
+        # Definitely not delivered: give the slot back so the requester's next status
+        # check retries (mail pauses itself after a failure, so this cannot be looped).
+        # UNKNOWN keeps the slot — the message may still arrive, and a duplicate notice
+        # per page load would be worse than a rare missed one.
+        try:
+            service.release_notice(auth.db_manager, notice)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("access-request notice slot could not be released: %s", type(exc).__name__)
+    logger.info("access request %s stored; operator notice outcome=%s", notice.request_id, outcome)
 
 
 def _can_notify(cfg: mailer.MailConfig | None, secret: str | None) -> bool:
-    return cfg is not None and tokens.is_configured(secret)
+    """Configured AND not paused. While paused no slot is claimed at all, so nothing
+    needs releasing and nothing counts toward the daily cap."""
+    return cfg is not None and tokens.is_configured(secret) and mailer.available()
 
 
 @router.post("")
@@ -128,10 +149,8 @@ def submit_access_request(
     if result.notice is not None and cfg is not None:
         _notify_operator(result.notice, cfg, secret)
     elif result.status == service.PENDING and not notify:
-        logger.warning("access request stored but mail/signing is not configured; use `librarian access list`")
-    if result.status == service.APPROVED:
-        return {"status": service.APPROVED, "first_name": None, "last_name": None}
-    return {"status": service.PENDING, "first_name": first_name, "last_name": last_name}
+        logger.warning("access request stored without a notice (mail/signing unconfigured or paused)")
+    return {"status": result.status}
 
 
 # ---------------------------------------------------------------------------------------
@@ -321,7 +340,7 @@ async def _read_form_token(request: Request) -> str:
     """Pull ``t`` out of a small urlencoded body. Hand-parsed (no python-multipart in the
     prod image) and size-capped before any work is done."""
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > _MAX_FORM_BYTES:
+    if declared.isascii() and declared.isdigit() and int(declared) > _MAX_FORM_BYTES:
         return ""
     raw = b""
     async for chunk in request.stream():
@@ -370,7 +389,7 @@ def _apply_decision(decision: tokens.Decision) -> HTMLResponse:
     note = (
         "We emailed them to say they can sign in."
         if emailed
-        else "The confirmation email could not be sent — let them know they can sign in now."
+        else "The confirmation email may not have been sent — let them know they can sign in now."
     )
     body = _heading("Approved") + _who(request) + f'<p><span class="ok">Account created.</span> {html.escape(note)}</p>'
     return _page("Approved", body, 200)

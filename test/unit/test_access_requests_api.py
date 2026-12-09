@@ -42,6 +42,7 @@ class FakeStore:
         self.calls: list[tuple] = []
         self.status = service.StatusView("none")
         self.submit_result = service.SubmitResult(service.PENDING, None)
+        self.unnotified_job: service.NoticeJob | None = None
         self.request: service.RequestView | None = None
         self.decide_result: service.DecisionResult | None = None
         self.unavailable = False
@@ -60,6 +61,14 @@ class FakeStore:
         self._guard()
         return self.submit_result
 
+    def claim_unnotified(self, db, identity):
+        self.calls.append(("claim_unnotified", identity))
+        self._guard()
+        return self.unnotified_job
+
+    def release_notice(self, db, notice):
+        self.calls.append(("release_notice", notice.request_id))
+
     def get_request(self, db, request_id):
         self.calls.append(("get_request", request_id))
         self._guard()
@@ -77,7 +86,7 @@ class FakeStore:
 @pytest.fixture()
 def store(monkeypatch):
     fake = FakeStore()
-    for name in ("get_status", "submit", "get_request", "decide"):
+    for name in ("get_status", "submit", "claim_unnotified", "release_notice", "get_request", "decide"):
         monkeypatch.setattr(service, name, getattr(fake, name))
     return fake
 
@@ -142,10 +151,10 @@ def test_invalid_firebase_token_is_401(store, monkeypatch):
 
 def test_status_is_keyed_only_on_the_callers_own_verified_identity(store):
     """No enumeration: there is no parameter that could select another person's request."""
-    store.status = service.StatusView(service.PENDING, "Ada", "Lovelace")
+    store.status = service.StatusView(service.PENDING)
     r = client.get("/api/access-request?email=victim@example.com&id=123", headers=AUTH)
     assert r.status_code == 200
-    assert r.json() == {"status": "pending", "first_name": "Ada", "last_name": "Lovelace"}
+    assert r.json() == {"status": "pending"}  # status only: no names, no dates
     assert store.calls == [("get_status", service.Identity(uid="uid-ada", email="ada@example.com"))]
 
 
@@ -156,7 +165,7 @@ def test_submit_uses_the_token_email_and_ignores_any_email_in_the_body(store):
         json={"first_name": "  Ada ", "last_name": "Lovelace", "email": "victim@example.com", "status": "approved"},
     )
     assert r.status_code == 200
-    assert r.json() == {"status": "pending", "first_name": "Ada", "last_name": "Lovelace"}
+    assert r.json() == {"status": "pending"}
     assert store.calls == [
         ("submit", service.Identity(uid="uid-ada", email="ada@example.com"), "Ada", "Lovelace", True)
     ]
@@ -185,7 +194,7 @@ def test_bad_names_are_422_and_nothing_is_stored_or_sent(store, body):
 def test_already_a_member_is_told_approved_and_no_names_echo(store):
     store.submit_result = service.SubmitResult(service.APPROVED, None)
     r = client.post("/api/access-request", headers=AUTH, json={"first_name": "Ada", "last_name": "L"})
-    assert r.json() == {"status": "approved", "first_name": None, "last_name": None}
+    assert r.json() == {"status": "approved"}
     assert FakeSMTP.outbox() == []
 
 
@@ -196,7 +205,9 @@ def _submit_with_notice(store, **notice_overrides):
     rid = uuid4()
     fields = {"request_id": rid, "email": "ada@example.com", "first_name": "Ada", "last_name": "Lovelace"}
     fields.update(notice_overrides)
-    store.submit_result = service.SubmitResult(service.PENDING, service.NoticeJob(other_pending=3, **fields))
+    store.submit_result = service.SubmitResult(
+        service.PENDING, service.NoticeJob(other_pending=3, claimed_at=datetime(2026, 12, 1, tzinfo=UTC), **fields)
+    )
     r = client.post("/api/access-request", headers=AUTH, json={"first_name": "Ada", "last_name": "Lovelace"})
     return rid, r
 
@@ -222,7 +233,8 @@ def test_links_use_configured_base_url_never_the_request_host(store):
     """Host-header injection must not be able to point the Approve link at another server."""
     rid = uuid4()
     store.submit_result = service.SubmitResult(
-        service.PENDING, service.NoticeJob(rid, "ada@example.com", "Ada", "Lovelace", 0)
+        service.PENDING,
+        service.NoticeJob(rid, "ada@example.com", "Ada", "Lovelace", 0, datetime(2026, 12, 1, tzinfo=UTC)),
     )
     r = client.post(
         "/api/access-request",
@@ -240,7 +252,65 @@ def test_mail_failure_does_not_fail_or_lose_the_submission(store, failure):
     _rid, r = _submit_with_notice(store)
     assert r.status_code == 200
     assert r.json()["status"] == "pending"
+    # A notice that definitely did not go out hands its slot back, so it can be retried
+    # and does not count toward the daily cap.
+    assert store.calls == [store.calls[0], ("release_notice", _rid)]
+    assert store.calls[0][0] == "submit"
+
+
+def test_a_failed_send_pauses_mail_so_failures_cannot_be_looped(store):
+    """Releasing the slot on failure is only safe because mail then pauses: otherwise one
+    account could re-submit in a loop and turn a mail outage into an SMTP-attempt storm."""
+    FakeSMTP.fail_with = OSError("down")
+    _submit_with_notice(store)
+    attempts = len(FakeSMTP.instances)
+    assert attempts == 1 and not mailer.available()
+    for _ in range(5):
+        _submit_with_notice(store)
+        client.get("/api/access-request", headers=AUTH)
+    assert len(FakeSMTP.instances) == attempts  # not one more connection
+    assert [c[-1] for c in store.calls if c[0] == "submit"][1:] == [False] * 5  # notify=False → no slot claimed
+
+
+def test_a_send_still_in_flight_keeps_its_slot(store, monkeypatch):
+    """UNKNOWN is not NOT_SENT: the message may yet arrive, so the slot is not released
+    (a release here would re-notify on every page load while SMTP is merely slow)."""
+    monkeypatch.setattr(mailer, "send_outcome", lambda cfg, msg: mailer.UNKNOWN)
+    _rid, r = _submit_with_notice(store)
+    assert r.status_code == 200
     assert store.names() == ["submit"]
+
+
+def test_status_check_notifies_for_a_request_the_operator_never_heard_about(store):
+    """The pending page has no form, so the status poll is the only thing that can rescue
+    a request stored while mail was off, capped, or failing."""
+    rid = uuid4()
+    store.status = service.StatusView(service.PENDING, unnotified=True)
+    store.unnotified_job = service.NoticeJob(
+        rid, "ada@example.com", "Ada", "Lovelace", 0, datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    r = client.get("/api/access-request", headers=AUTH)
+    assert r.json() == {"status": "pending"}
+    assert store.names() == ["get_status", "claim_unnotified"]
+    ((msg, _from, to_addrs),) = FakeSMTP.outbox()
+    assert to_addrs == ["operator@example.com"]
+    assert tokens.verify(decision_links(msg)["approve"].split("?t=", 1)[1], secret=SIGNING_SECRET).request_id == rid
+
+
+def test_status_check_for_an_already_notified_or_decided_request_sends_nothing(store):
+    store.status = service.StatusView(service.PENDING, unnotified=False)
+    for _ in range(3):
+        assert client.get("/api/access-request", headers=AUTH).json() == {"status": "pending"}
+    assert store.names() == ["get_status"] * 3
+    assert FakeSMTP.instances == []
+
+
+@pytest.mark.parametrize(("mail", "signing"), [(False, True), (True, False)])
+def test_status_check_claims_nothing_while_mail_is_unconfigured(store, monkeypatch, mail, signing):
+    configure_access_env(monkeypatch, mail=mail, signing=signing)
+    store.status = service.StatusView(service.PENDING, unnotified=True)
+    assert client.get("/api/access-request", headers=AUTH).json() == {"status": "pending"}
+    assert store.names() == ["get_status"]
 
 
 @pytest.mark.parametrize(("mail", "signing"), [(False, True), (True, False), (False, False)])
@@ -467,7 +537,7 @@ def test_approve_still_succeeds_when_the_requester_email_fails(store):
     store.decide_result = service.DecisionResult(service.APPROVED, approved)
     r = client.post(DECISION, data={"t": _token(approved.id)})
     assert r.status_code == 200
-    assert "Account created" in r.text and "could not be sent" in r.text
+    assert "Account created" in r.text and "may not have been sent" in r.text
 
 
 @pytest.mark.parametrize("outcome", ["already_approved", "already_declined"])

@@ -113,6 +113,24 @@ def _invite_db_manager():
     return DatabaseManager()
 
 
+def _settle_pending_request(db, email: str) -> None:
+    """An invite answers any pending access request from the same address (GH #165).
+
+    Left pending, that request's still-valid Approve link (or `access approve`) could
+    re-create the account after the operator later deletes it to revoke access. Best
+    effort: the invite itself has already committed and must not fail on this — the
+    access_requests table may not even exist yet."""
+    from agentic_librarian.access import service
+
+    try:
+        request = service.find_by_email(db, email)
+        if request is not None and request.status == service.PENDING:
+            service.decide(db, request.id, "approve", via="cli")
+    except Exception as e:  # noqa: BLE001
+        if not isinstance(e, service.AccessRequestsUnavailableError):
+            print(f"warning: could not close the pending access request ({type(e).__name__})", file=sys.stderr)
+
+
 def _run_user(args) -> int:
     if getattr(args, "user_command", None) != "invite":
         print("usage: librarian user invite <email> [--name NAME]", file=sys.stderr)
@@ -132,6 +150,7 @@ def _run_user(args) -> int:
             return 0
         session.add(User(email=email, display_name=args.name))
         session.flush()
+    _settle_pending_request(db, email)
     print(f"Invited {email}. They can now sign in (claim-by-email links their account on first sign-in).")
     return 0
 

@@ -24,8 +24,9 @@ class FakeSMTP:
     fail_with: Exception | None = None
     block: threading.Event | None = None
 
-    def __init__(self, host, port, timeout=None, context=None):
+    def __init__(self, host, port, local_hostname=None, timeout=None, context=None):
         self.host, self.port, self.timeout, self.context = host, port, timeout, context
+        self.local_hostname = local_hostname
         self.logins: list[tuple[str, str]] = []
         self.sent: list[tuple[object, str, list[str]]] = []
         FakeSMTP.instances.append(self)

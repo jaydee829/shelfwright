@@ -24,7 +24,7 @@ vi.mock('../api/client', () => {
 import { ApiError, getAccessRequest, submitAccessRequest } from '../api/client'
 import NotInvited from './NotInvited'
 
-const state = (status: 'none' | 'pending' | 'approved') => ({ status, first_name: null, last_name: null })
+const state = (status: 'none' | 'pending' | 'approved') => ({ status })
 
 async function fillAndSubmit(first: string, last: string) {
   const user = userEvent.setup()
@@ -126,6 +126,28 @@ describe('NotInvited request-access page', () => {
     render(<NotInvited />)
     expect(await screen.findByText(/Ask the operator for an invite/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Request access' })).not.toBeInTheDocument()
+  })
+
+  it.each([403, 503])('treats a %i as "request access is not available" (no retry loop)', async (status) => {
+    vi.mocked(getAccessRequest).mockRejectedValueOnce(new ApiError(status, 'x'))
+    render(<NotInvited />)
+    expect(await screen.findByText(/Ask the operator for an invite/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a network failure', new TypeError('Failed to fetch')],
+    ['a 401 during token refresh', new ApiError(401, 'x')],
+    ['a 500', new ApiError(500, 'x')],
+  ])('does not call %s "not invited" — it offers a retry that re-checks', async (_label, failure) => {
+    vi.mocked(getAccessRequest).mockRejectedValueOnce(failure)
+    vi.mocked(getAccessRequest).mockResolvedValueOnce(state('pending'))
+    render(<NotInvited />)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.queryByText(/hasn't been invited/)).not.toBeInTheDocument()
+    await userEvent.setup().click(retry)
+    expect(await screen.findByRole('heading', { name: /Request received/ })).toBeInTheDocument()
+    expect(getAccessRequest).toHaveBeenCalledTimes(2)
   })
 
   it('always lets the person sign out', async () => {

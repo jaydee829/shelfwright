@@ -61,6 +61,7 @@ def test_any_missing_setting_means_mail_is_off(mail_env, monkeypatch, missing):
         "https://user:pw@shelfwright.app",
         "javascript:alert(1)",
         "https://shelf wright.app",
+        "https://[::1]:8443",  # would be rebuilt without its brackets
     ],
 )
 def test_unsafe_base_url_means_mail_is_off(mail_env, monkeypatch, base_url):
@@ -184,6 +185,8 @@ def test_send_uses_tls_a_timeout_and_an_explicit_envelope(mail_env, fake_smtp):
     (smtp,) = fake_smtp.instances
     assert (smtp.host, smtp.port) == ("smtp.gmail.com", 465)
     assert smtp.timeout == mailer.SMTP_TIMEOUT_SECONDS
+    # Given explicitly so smtplib never calls socket.getfqdn() (untimed reverse DNS).
+    assert smtp.local_hostname == "shelfwright.app"
     assert smtp.context is not None and smtp.context.check_hostname is True
     assert smtp.logins == [("shelfwright.app@gmail.com", "app-password-123456")]
     ((_msg, from_addr, to_addrs),) = smtp.sent
@@ -221,6 +224,37 @@ def test_send_failure_returns_false_and_never_logs_secrets(mail_env, fake_smtp, 
     assert any(r.levelno >= logging.ERROR for r in caplog.records)  # loud for the operator
     assert "app-password-123456" not in caplog.text
     assert "t=APPROVE" not in caplog.text and "t=DECLINE" not in caplog.text
+
+
+def test_outcome_distinguishes_sent_definitely_not_sent_and_still_in_flight(mail_env, fake_smtp):
+    cfg = mailer.load_mail_config()
+    assert mailer.send_outcome(cfg, _notice(cfg)) == mailer.SENT
+    fake_smtp.block = threading.Event()
+    assert mailer.send_outcome(cfg, _notice(cfg), wait_seconds=0.1) == mailer.UNKNOWN
+    fake_smtp.block.set()
+    deadline = time.monotonic() + 5
+    while mailer.in_flight() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    fake_smtp.block = None
+    fake_smtp.fail_with = OSError("down")
+    assert mailer.send_outcome(cfg, _notice(cfg)) == mailer.NOT_SENT
+
+
+def test_a_failure_pauses_mail_then_it_resumes(mail_env, fake_smtp, monkeypatch):
+    cfg = mailer.load_mail_config()
+    fake_smtp.fail_with = smtplib.SMTPAuthenticationError(535, b"no")
+    assert mailer.available()
+    assert mailer.send_outcome(cfg, _notice(cfg)) == mailer.NOT_SENT
+    assert not mailer.available()
+    fake_smtp.fail_with = None
+    attempts = len(fake_smtp.instances)
+    # Paused: refused without touching the network, even though the server is fine again.
+    assert mailer.send_outcome(cfg, _notice(cfg)) == mailer.NOT_SENT
+    assert len(fake_smtp.instances) == attempts
+    real = time.monotonic
+    monkeypatch.setattr(mailer.time, "monotonic", lambda: real() + mailer.BREAKER_SECONDS + 1)
+    assert mailer.available()
+    assert mailer.send_outcome(cfg, _notice(cfg)) == mailer.SENT
 
 
 def test_hung_smtp_server_cannot_stall_the_caller(mail_env, fake_smtp, caplog):

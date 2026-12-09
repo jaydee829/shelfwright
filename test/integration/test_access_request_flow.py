@@ -169,7 +169,7 @@ def test_submit_email_link_confirm_then_sign_in(client, db, smtp):
 
     # 2. They ask to join.
     r = _submit(client)
-    assert r.status_code == 200 and r.json() == {"status": "pending", **NAMES}
+    assert r.status_code == 200 and r.json() == {"status": "pending"}
     row = _row(db)
     assert row["email"] == "ada@example.com"  # lowercased, from the token
     assert row["firebase_uid"] == "uid-ada"
@@ -178,7 +178,7 @@ def test_submit_email_link_confirm_then_sign_in(client, db, smtp):
     assert row["last_notified_at"] is not None
     assert _users(db) == []  # NOTHING is created until the operator approves
     assert client.get(PROBE, headers=_as("ada")).status_code == 403
-    assert client.get("/api/access-request", headers=_as("ada")).json() == {"status": "pending", **NAMES}
+    assert client.get("/api/access-request", headers=_as("ada")).json() == {"status": "pending"}
 
     # 3. Exactly one email, to the operator only.
     ((notice, _from, to),) = smtp.outbox()
@@ -234,10 +234,31 @@ def test_decline_is_silent_final_and_indistinguishable_to_the_requester(client, 
     assert _users(db) == []
     assert len(smtp.outbox()) == 1
 
-    # Re-submitting neither rewrites the decided row nor re-notifies.
-    assert _submit(client, first_name="Changed").json()["status"] == "pending"
+    # Re-submitting neither rewrites the decided row nor re-notifies — and the requester
+    # cannot tell: both answers are byte-identical to the pending ones, even though the
+    # stored names did not change.
+    resubmit = _submit(client, first_name="Changed")
+    assert resubmit.json() == {"status": "pending"}
+    assert client.get("/api/access-request", headers=_as("ada")).json() == pending_view
     assert _row(db)["first_name"] == "Ada"
     assert len(smtp.outbox()) == 1
+
+
+def test_resubmitting_looks_the_same_whether_pending_or_declined(client, db, smtp, people):
+    """The adversarial-review oracle: change your name, read it back. A pending row is
+    rewritten and a declined one is frozen, so NO stored field may be echoed."""
+    people["bob"] = dict(BOB)
+    _submit(client, "ada")
+    _submit(client, "bob")
+    assert cli.main(["access", "decline", "bob@example.com"]) == 0
+    answers = {}
+    for who in ("ada", "bob"):
+        post = _submit(client, who, first_name="Renamed")
+        get = client.get("/api/access-request", headers=_as(who))
+        answers[who] = (post.status_code, post.json(), get.status_code, get.json(), sorted(get.headers))
+    assert answers["ada"] == answers["bob"]
+    assert _row(db, "ada@example.com")["first_name"] == "Renamed"  # pending: really rewritten
+    assert _row(db, "bob@example.com")["first_name"] == "Ada"  # declined: really frozen
 
 
 def test_decline_link_cannot_undo_an_approval_and_replays_send_nothing(client, db, smtp):
@@ -280,11 +301,7 @@ def test_revoked_account_is_not_resurrected_by_an_old_approve_link(client, db, s
 
 def test_status_never_reveals_another_persons_request(client, db):
     _submit(client, "ada")
-    assert client.get("/api/access-request", headers=_as("bob")).json() == {
-        "status": "none",
-        "first_name": None,
-        "last_name": None,
-    }
+    assert client.get("/api/access-request", headers=_as("bob")).json() == {"status": "none"}
     assert client.get("/api/access-request?email=ada@example.com", headers=_as("bob")).json()["status"] == "none"
 
 
@@ -331,7 +348,7 @@ def test_resubmit_updates_names_but_does_not_renotify_inside_the_cooldown(client
     first_id = _row(db)["id"]
     people["ada"]["uid"] = "uid-ada-2"  # same verified address, re-created Firebase account
     r = _submit(client, first_name="Augusta")
-    assert r.json() == {"status": "pending", "first_name": "Augusta", "last_name": "Lovelace"}
+    assert r.json() == {"status": "pending"}
     row = _row(db)
     assert row["id"] == first_id and _request_count(db) == 1  # one request per email
     assert (row["first_name"], row["firebase_uid"]) == ("Augusta", "uid-ada-2")
@@ -359,6 +376,92 @@ def test_requests_stored_while_mail_was_off_are_notified_once_it_is_on(db):
     assert service.submit(db, identity, "Ada", "L", notify=False).notice is None
     assert _row(db)["last_notified_at"] is None  # no slot burned while mail was off
     assert service.submit(db, identity, "Ada", "L", notify=True).notice is not None
+
+
+def test_request_stored_while_mail_was_off_is_notified_on_a_later_status_check(client, db, smtp, monkeypatch):
+    """The requester's page has no form once a request exists, so the status poll must be
+    what rescues it — driven here exactly as the browser would."""
+    configure_access_env(monkeypatch, mail=False)
+    assert _submit(client).json() == {"status": "pending"}
+    assert client.get("/api/access-request", headers=_as("ada")).json() == {"status": "pending"}
+    assert smtp.outbox() == [] and _row(db)["last_notified_at"] is None
+
+    configure_access_env(monkeypatch)  # operator finishes the runbook
+    assert client.get("/api/access-request", headers=_as("ada")).json() == {"status": "pending"}
+    ((notice, _from, to),) = smtp.outbox()
+    assert to == ["operator@example.com"] and _row(db)["last_notified_at"] is not None
+    # ...exactly once: further reloads do not re-notify.
+    for _ in range(3):
+        client.get("/api/access-request", headers=_as("ada"))
+    assert len(smtp.outbox()) == 1
+    assert "Account created" in _confirm(client, decision_links(notice)["approve"]).text
+
+
+def test_failed_notice_releases_its_slot_and_is_retried_after_the_pause(client, db, smtp):
+    smtp.fail_with = OSError("network unreachable")
+    assert _submit(client).json() == {"status": "pending"}
+    row = _row(db)
+    assert row["status"] == "pending" and row["last_notified_at"] is None  # slot handed back
+    attempts = len(smtp.instances)
+
+    # Mail is paused: reloading (or re-submitting) must not hammer the broken server.
+    smtp.fail_with = None
+    client.get("/api/access-request", headers=_as("ada"))
+    _submit(client)
+    assert len(smtp.instances) == attempts and smtp.outbox() == []
+    assert _row(db)["last_notified_at"] is None  # and nothing was claimed meanwhile
+
+    mailer.reset_breaker()  # the pause elapses
+    client.get("/api/access-request", headers=_as("ada"))
+    assert [to for _m, _f, to in smtp.outbox()] == [["operator@example.com"]]
+    assert _row(db)["last_notified_at"] is not None
+
+
+def test_a_failed_notice_does_not_use_up_the_daily_cap(client, db, smtp, people, monkeypatch):
+    monkeypatch.setenv("ACCESS_REQUEST_DAILY_EMAIL_CAP", "1")
+    people["bob"] = dict(BOB)
+    smtp.fail_with = OSError("down")
+    _submit(client, "ada")
+    smtp.fail_with = None
+    mailer.reset_breaker()
+    _submit(client, "bob")
+    assert [to for _m, _f, to in smtp.outbox()] == [["operator@example.com"]]
+    assert _row(db, "bob@example.com")["last_notified_at"] is not None
+
+
+def test_requests_silenced_by_the_cap_are_notified_once_it_frees_up(db, monkeypatch):
+    monkeypatch.setenv("ACCESS_REQUEST_DAILY_EMAIL_CAP", "1")
+    t0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    a, b = service.Identity("ua", "a@example.com"), service.Identity("ub", "b@example.com")
+    assert service.submit(db, a, "A", "A", notify=True, now=t0).notice is not None
+    assert service.submit(db, b, "B", "B", notify=True, now=t0).notice is None
+    assert service.get_status(db, b).unnotified is True
+    assert service.claim_unnotified(db, b, now=t0 + timedelta(hours=1)) is None  # still capped
+    job = service.claim_unnotified(db, b, now=t0 + timedelta(hours=25))
+    assert job is not None and job.email == "b@example.com"
+    assert service.get_status(db, b).unnotified is False
+    # Looking never re-notifies an already-notified request, however old.
+    assert service.claim_unnotified(db, a, now=t0 + timedelta(days=30)) is None
+
+
+def test_release_only_clears_the_exact_claim_it_was_given(db):
+    ada = service.Identity("uid-ada", "ada@example.com")
+    t0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    stale = service.submit(db, ada, "Ada", "L", notify=True, now=t0).notice
+    later = t0 + service.NOTIFY_COOLDOWN + timedelta(minutes=1)
+    fresh = service.submit(db, ada, "Ada", "L", notify=True, now=later).notice
+    service.release_notice(db, stale)  # a late failure report for the OLD claim
+    assert _row(db)["last_notified_at"] == later  # the newer, successful claim survives
+    service.release_notice(db, fresh)
+    assert _row(db)["last_notified_at"] is None
+
+
+def test_a_declined_request_is_never_reported_unnotified_or_claimed(db):
+    ada = service.Identity("uid-ada", "ada@example.com")
+    service.submit(db, ada, "Ada", "L", notify=False)
+    service.decide(db, _row(db)["id"], "decline", via="cli")
+    assert service.get_status(db, ada) == service.StatusView("pending", unnotified=False)
+    assert service.claim_unnotified(db, ada) is None
 
 
 def test_daily_cap_stops_notices_but_never_stops_storing(client, db, smtp, people, monkeypatch):
@@ -453,9 +556,12 @@ def _pending(db, uid="uid-ada", email="ada@example.com"):
     return _row(db, email)["id"]
 
 
-def test_approving_someone_invited_by_cli_meanwhile_keeps_the_single_invited_row(client, db, smtp):
+def test_approving_someone_who_already_has_an_invited_row_keeps_that_single_row(client, db, smtp):
+    """An invited (uid NULL) users row appearing while the request is pending — inserted
+    directly here, because `librarian user invite` now closes the request itself."""
     rid = _pending(db)
-    assert cli.main(["user", "invite", "ada@example.com", "--name", "Countess"]) == 0
+    with db.get_session() as session:
+        session.add(User(email="ada@example.com", display_name="Countess"))
     result = service.decide(db, rid, "approve", via="link")
     assert result.outcome == "approved"
     assert _row(db)["status"] == "approved"
@@ -526,6 +632,27 @@ def test_submission_survives_a_dead_mail_server(client, db, smtp):
     assert r.status_code == 200 and r.json()["status"] == "pending"
     assert _row(db)["status"] == "pending"
     assert smtp.outbox() == []
+
+
+def test_inviting_someone_with_a_pending_request_closes_it_so_revocation_sticks(client, db, smtp, capsys):
+    """Otherwise: invite → later delete the user to revoke → the old, still-valid Approve
+    link (request still pending) would re-create the account."""
+    _submit(client)
+    links = _links_from_last_operator_mail(smtp)
+    assert cli.main(["user", "invite", "ada@example.com"]) == 0
+    row = _row(db)
+    assert row["status"] == "approved" and row["decided_via"] == "cli"
+    assert _users(db) == [("ada@example.com", None, None)]  # the invite's own row; no duplicate
+    assert cli.main(["access", "list"]) == 0
+    assert "No pending access requests." in capsys.readouterr().out
+
+    with db.get_session() as session:  # operator revokes
+        session.query(User).filter(User.email == "ada@example.com").delete()
+    replay = client.post("/api/access-request/decision", data={"t": links["approve"].split("?t=", 1)[1]})
+    assert "already <strong>approved</strong>" in replay.text
+    assert cli.main(["access", "approve", "ada@example.com"]) == 0
+    assert _users(db) == []
+    assert client.get(PROBE, headers=_as("ada")).status_code == 403
 
 
 # --- pre-migration schema (CLAUDE.md rule 11) ---------------------------------------------

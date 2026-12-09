@@ -23,6 +23,7 @@ import os
 import smtplib
 import ssl
 import threading
+import time
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -50,6 +51,13 @@ _smtp_factory = smtplib.SMTP_SSL
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="access-mail")
 _in_flight = 0
 _in_flight_lock = threading.Lock()
+
+SENT, NOT_SENT, UNKNOWN = "sent", "not_sent", "unknown"
+# After any failed send, mail pauses for this long (per process). A failed notice hands
+# its slot back so it can be retried later; without the pause, that would let anyone loop
+# submissions into an SMTP-attempt (and Gmail failed-login) storm while mail is broken.
+BREAKER_SECONDS = 300
+_breaker_open_until = 0.0
 
 
 class MailConfig(NamedTuple):
@@ -86,7 +94,8 @@ def _clean_base_url(raw: str) -> str | None:
         return None
     if parts.username or parts.password or parts.query or parts.fragment or parts.path not in ("", "/"):
         return None
-    if not host or any(ch.isspace() for ch in raw):
+    # ":" in the host = an IPv6 literal, which would need re-bracketing; not supported.
+    if not host or ":" in host or any(ch.isspace() for ch in raw):
         return None
     if parts.scheme != "https" and not (parts.scheme == "http" and host in _LOCAL_HOSTS):
         return None
@@ -211,10 +220,18 @@ def build_approved_notice(cfg: MailConfig, *, to_email: str) -> EmailMessage:
 
 
 def _deliver(cfg: MailConfig, msg: EmailMessage, recipient: str) -> bool:
-    global _in_flight
+    global _in_flight, _breaker_open_until
     try:
         context = ssl.create_default_context()
-        with _smtp_factory(cfg.host, cfg.port, timeout=SMTP_TIMEOUT_SECONDS, context=context) as smtp:
+        # local_hostname is given so smtplib does not call socket.getfqdn() — a reverse-DNS
+        # lookup that no socket timeout covers.
+        with _smtp_factory(
+            cfg.host,
+            cfg.port,
+            local_hostname=urlsplit(cfg.base_url).hostname,
+            timeout=SMTP_TIMEOUT_SECONDS,
+            context=context,
+        ) as smtp:
             smtp.login(cfg.username, cfg.password)
             smtp.send_message(msg, from_addr=cfg.username, to_addrs=[recipient])
         return True
@@ -222,7 +239,14 @@ def _deliver(cfg: MailConfig, msg: EmailMessage, recipient: str) -> bool:
         # Type + SMTP code only. Neither the exception text (server banners can echo input)
         # nor the message (it contains signed links) is logged.
         code = getattr(exc, "smtp_code", None)
-        logger.error("access-request email failed: %s (smtp_code=%s)", type(exc).__name__, code)
+        logger.error(
+            "access-request email failed: %s (smtp_code=%s); pausing mail for %ds",
+            type(exc).__name__,
+            code,
+            BREAKER_SECONDS,
+        )
+        with _in_flight_lock:
+            _breaker_open_until = time.monotonic() + BREAKER_SECONDS
         return False
     finally:
         with _in_flight_lock:
@@ -235,7 +259,20 @@ def in_flight() -> int:
         return _in_flight
 
 
-def send_bounded(cfg: MailConfig, msg: EmailMessage, *, wait_seconds: float = SEND_WAIT_SECONDS) -> bool:
+def available() -> bool:
+    """False while mail is paused after a failed send (see ``BREAKER_SECONDS``)."""
+    with _in_flight_lock:
+        return time.monotonic() >= _breaker_open_until
+
+
+def reset_breaker() -> None:
+    """Close the failure breaker (tests; a process restart does the same in prod)."""
+    global _breaker_open_until
+    with _in_flight_lock:
+        _breaker_open_until = 0.0
+
+
+def send_outcome(cfg: MailConfig, msg: EmailMessage, *, wait_seconds: float = SEND_WAIT_SECONDS) -> str:
     """Send ``msg`` to its single ``To`` recipient, waiting at most ``wait_seconds``.
 
     Args:
@@ -244,16 +281,20 @@ def send_bounded(cfg: MailConfig, msg: EmailMessage, *, wait_seconds: float = SE
         wait_seconds: Upper bound on how long the caller blocks.
 
     Returns:
-        True only when the SMTP server accepted the message within the wait. False on
-        failure, timeout, or when the backlog cap refused the send — the caller's own
-        work (a stored request, a recorded decision) is never affected.
+        ``SENT`` when the SMTP server accepted the message within the wait; ``NOT_SENT``
+        when it definitely did not go (failure, mail paused, backlog cap) — the caller may
+        release whatever it reserved; ``UNKNOWN`` when the wait expired with the send still
+        in flight (it may yet be delivered, so nothing should be released). The caller's
+        own work (a stored request, a recorded decision) is never affected.
     """
     global _in_flight
     recipient = clean_email(str(msg["To"].addresses[0].addr_spec))
+    if not available():
+        return NOT_SENT
     with _in_flight_lock:
         if _in_flight >= MAX_IN_FLIGHT:
             logger.error("access-request email skipped: %d sends already in flight", _in_flight)
-            return False
+            return NOT_SENT
         _in_flight += 1
     try:
         future = _executor.submit(_deliver, cfg, msg, recipient)
@@ -261,9 +302,14 @@ def send_bounded(cfg: MailConfig, msg: EmailMessage, *, wait_seconds: float = SE
         with _in_flight_lock:
             _in_flight -= 1
         logger.error("access-request email could not be scheduled")
-        return False
+        return NOT_SENT
     try:
-        return future.result(timeout=wait_seconds)
+        return SENT if future.result(timeout=wait_seconds) else NOT_SENT
     except concurrent.futures.TimeoutError:
         logger.warning("access-request email still sending after %.0fs; answering without it", wait_seconds)
-        return False
+        return UNKNOWN
+
+
+def send_bounded(cfg: MailConfig, msg: EmailMessage, *, wait_seconds: float = SEND_WAIT_SECONDS) -> bool:
+    """``send_outcome`` collapsed to "was it accepted within the wait?"."""
+    return send_outcome(cfg, msg, wait_seconds=wait_seconds) == SENT

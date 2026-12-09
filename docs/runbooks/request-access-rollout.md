@@ -32,6 +32,11 @@ code tolerates the new table: it is additive and nothing existing reads it.
 > If another PR with a migration merges first, this branch's migration
 > (`d4e5f6a7b8c9`, `down_revision = a1b2c3d4e5f6`) must be re-pointed at the new head
 > before merging — two heads make the guard (and `alembic upgrade head`) fail loudly.
+> **Known collision (2026-12-09):** the payments branch (`b2c3d4e5f6a7_payments_table`,
+> on `feat/kofi-subscriptions` and in PR #157) also has `down_revision = a1b2c3d4e5f6`. Decide the
+> merge order BEFORE either migration touches prod: whichever migrates prod first leaves
+> the database at a revision the other branch's alembic cannot locate until the second
+> branch is re-pointed onto the first.
 
 ## §1 Gmail app password (browser, one-time)
 
@@ -146,12 +151,17 @@ Use an account that has never been invited (a personal alt is fine).
    Expect "You're not on the list yet" with first/last name fields.
 2. Submit real-looking names → "Request received". Reloading shows the same.
 3. In the **shelfwright.app@gmail.com** inbox: one mail "Shelfwright access request:
-   First Last" with Approve and Decline links.
+   First Last" with Approve and Decline links. **Check that your phone actually notified
+   you**: the notice is sent from this mailbox to itself, and Gmail may file self-sent mail
+   quietly. If it did not, either add a Gmail filter (from:shelfwright.app@gmail.com
+   subject:"Shelfwright access request" → never spam, mark important) or change
+   `ACCESS_REQUEST_NOTIFY_TO` in deploy.yml to the address you read on your phone.
 4. Open **Approve** on your phone (no sign-in needed). You get a confirmation page that
    names the person and address. Nothing has changed yet — reload it to prove that.
 5. Press **Approve access** → "Approved · Account created".
-6. The alt's inbox gets "You're in". Back in the alt's window: reload → **Continue** →
-   the app.
+6. The alt's inbox gets "You're in". Back in the alt's window: reload → straight into the
+   app. (The "You're in · Continue" card appears only if the page re-checks its request
+   before the sign-in probe does.)
 7. Re-open the Approve link → "Already approved"; open the Decline link from the same
    mail → also "Already approved", nothing changes.
 
@@ -168,10 +178,11 @@ DELETE FROM users WHERE email = 'alt@example.com';   -- only if it has no histor
 Same decision code as the link. Proxy + `PROD_DB_URL` as in §3.
 
 ```bash
-RUN="docker run --rm -v $PWD:/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL=$PROD_DB_URL agentic_librarian-app:latest"
-$RUN librarian access list                       # pending requests + when you were last emailed
-$RUN librarian access approve friend@example.com
-$RUN librarian access decline spam@example.com
+run() { docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest "$@"; }
+run librarian access list                       # pending requests + when you were last emailed
+run librarian access approve friend@example.com
+run librarian access decline spam@example.com
 ```
 
 Run this way the container has no SMTP settings, so an approved person is **not**
@@ -182,8 +193,11 @@ later with `librarian user invite <email>`.
 
 - **Links** expire after 7 days and are single-purpose: an Approve link cannot decline and
   vice versa; once a request is decided no link changes it.
-- **Revoking someone**: delete their `users` row as usual. Their old Approve link cannot
-  recreate the account (the request stays `approved`; only a `pending` request can create one).
+- **Revoking someone**: delete their `users` row as usual. An old Approve link cannot
+  recreate the account as long as their request is no longer `pending` — which is the case
+  if you approved it by link/CLI, or invited them with `librarian user invite` on this
+  version (the invite closes the request). Check with `librarian access list`: if they still
+  appear there, run `librarian access decline <email>` as part of revoking.
 - **Rotating the signing secret** (e.g. you forwarded a notice mail by mistake):
   `openssl rand -base64 48 | tr -d '\n' | gcloud secrets versions add librarian-access-signing-secret --data-file=-`
   then re-run the deploy. Every outstanding link dies; use §7 for anything still pending.
@@ -191,6 +205,10 @@ later with `librarian user invite <email>`.
   without re-emailing you; at most 20 notices per rolling 24 h
   (`ACCESS_REQUEST_DAILY_EMAIL_CAP`). Requests beyond the cap are still stored — each
   notice ends with "Other requests still pending: N".
+- **Missed notices**: if a notice could not be sent (mail down, cap reached, mail not yet
+  enabled), it is sent the next time that person opens the app — not on a timer. After any
+  failed send the app pauses mail for 5 minutes. `librarian access list` always shows
+  everything pending, with "operator emailed: never" for the ones you were not told about.
 - **Where tokens can be seen**: the link's token is in the URL, so it appears in Cloud Run
   request logs (readable by project IAM members only — who can already write the
   database). App logs record only a short fingerprint.
@@ -200,7 +218,8 @@ later with `librarian user invite <email>`.
 - **No notice arrived** → Cloud Run logs, search `access-request`:
   `email failed: SMTPAuthenticationError (smtp_code=535)` = app password wrong/revoked
   (redo §1, add a new secret version, redeploy); `daily notice cap reached`;
-  `mail/signing is not configured` = §5 not done. The request itself is stored: §7.
+  `stored without a notice` = §5 not done, or mail is in its 5-minute pause after a
+  failure. The request itself is stored: §7.
 - **"Links are switched off"** on a link → the running revision has no (or a <32-char)
   `ACCESS_REQUEST_SIGNING_SECRET`: §5.
 - **"This link isn't valid"** → the mail client truncated the URL, or the signing secret

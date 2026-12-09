@@ -130,7 +130,11 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
   identity with `email_verified is True` (literal), via `auth.get_verified_identity`, which
   never reads/writes `users` and never sets the user context. Every query is keyed on the
   token's own email; there is no parameter that selects another person's request (no
-  enumeration). A declined request is reported exactly like a pending one.
+  enumeration). Both responses are `{"status": …}` and nothing else: a declined request
+  answers `pending`, and no stored field is echoed (a re-submit rewrites a pending row but
+  not a declined one, so an echoed name would tell them apart — found in adversarial review).
+  The status GET has one side effect, on the caller's own row only: it sends the operator
+  notice for a pending request that never got one.
 - **Decision routes (`GET/POST /api/access-request/decision`)** — the ONLY unauthenticated
   mutating route besides the queue-OIDC internals. Authority is the signed token alone:
   `v1.<request id>.<approve|decline>.<expiry>.<HMAC-SHA256>`, domain-separated, verified with
@@ -161,7 +165,9 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
 - **Availability:** SMTP is implicit TLS with hostname verification, 10 s socket timeout, run
   on a 2-thread dedicated pool with a 15 s caller wait and a 4-send backlog cap; no DB session
   is open during a send (measured by test). Notices: one per request per 24 h, 20 per rolling
-  24 h globally (advisory-lock serialised).
+  24 h globally (advisory-lock serialised). A notice that definitely failed hands its slot
+  back, and any failed send pauses all mail for 5 minutes per process — the pause is what
+  makes the hand-back safe against a re-submit loop during an outage.
 
 **Residual risks (accepted, named):**
 - **The notice email is a bearer credential** for 7 days. Anyone who can read the operator
@@ -172,7 +178,14 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
 - **No per-IP/per-account rate limit** on the requester routes (out of scope, #165): any
   Google account can store one row and cause a few cheap queries per call. The inbox is
   protected by the caps above; table growth is one row per verified Google account.
-- **A failed or capped notice is not retried** automatically; the request is stored and each
-  later notice (and `librarian access list`) shows the pending count.
+- **Never-notified requests heal only when their requester comes back**: a failed, capped,
+  or mail-was-off notice is retried by that person's next status check (page load), not by a
+  timer. Each notice and `librarian access list` show the pending count. A send that timed
+  out (outcome unknown) keeps its slot and is NOT retried — it may have been delivered.
+- **Residual timing difference, declined vs pending:** only a pending request can trigger an
+  inline send (never-notified on a status check; or a re-submit after the 24 h cooldown), so
+  response time can differ in those two windows. Content and status codes never differ.
+- **The notify advisory lock has no timeout**: the critical section is two short statements,
+  but a connection stalled inside it would queue other notifying submits behind it.
 - **Declined is final by link.** The neutral "request received" hides a decline from the
   requester by design; reversing it is an explicit operator `librarian user invite`.

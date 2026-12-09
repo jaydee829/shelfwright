@@ -64,11 +64,16 @@ class Identity(NamedTuple):
 
 class StatusView(NamedTuple):
     """What a requester may learn about their OWN request. ``status`` is one of
-    ``none`` / ``pending`` / ``approved``; declined is reported as ``pending`` by design."""
+    ``none`` / ``pending`` / ``approved``; declined is reported as ``pending`` by design.
+    Deliberately carries nothing else requester-visible (no names, no timestamps): any
+    stored field that a re-submit can change on a pending row but not on a declined one
+    would tell the two apart.
+
+    ``unnotified`` is for the server only: a genuinely pending request the operator has
+    never been emailed about (mail was off, capped, or failed)."""
 
     status: str
-    first_name: str | None = None
-    last_name: str | None = None
+    unnotified: bool = False
 
 
 class NoticeJob(NamedTuple):
@@ -79,6 +84,7 @@ class NoticeJob(NamedTuple):
     first_name: str
     last_name: str
     other_pending: int
+    claimed_at: datetime
 
 
 class SubmitResult(NamedTuple):
@@ -203,16 +209,30 @@ def _refresh_pending_stmt(identity: Identity, first_name: str, last_name: str, n
     )
 
 
-def _claim_notice_stmt(email: str, now: datetime):
+def _claim_notice_stmt(email: str, now: datetime, *, only_unnotified: bool = False):
+    # only_unnotified is the status-poll path: merely LOOKING at a pending request must
+    # never re-notify one the operator already heard about, however old.
+    due = AccessRequest.last_notified_at.is_(None)
+    if not only_unnotified:
+        due = or_(due, AccessRequest.last_notified_at < now - NOTIFY_COOLDOWN)
+    return (
+        update(AccessRequest)
+        .where(AccessRequest.email == email, AccessRequest.status == PENDING, due)
+        .values(last_notified_at=now)
+        .returning(AccessRequest.id, AccessRequest.email, AccessRequest.first_name, AccessRequest.last_name)
+    )
+
+
+def _release_notice_stmt(request_id: UUID, claimed_at: datetime):
+    # Compare-and-clear: only the exact claim being handed back, and only while pending.
     return (
         update(AccessRequest)
         .where(
-            AccessRequest.email == email,
+            AccessRequest.id == request_id,
             AccessRequest.status == PENDING,
-            or_(AccessRequest.last_notified_at.is_(None), AccessRequest.last_notified_at < now - NOTIFY_COOLDOWN),
+            AccessRequest.last_notified_at == claimed_at,
         )
-        .values(last_notified_at=now)
-        .returning(AccessRequest.id, AccessRequest.email, AccessRequest.first_name, AccessRequest.last_name)
+        .values(last_notified_at=None)
     )
 
 
@@ -257,7 +277,7 @@ def _is_member(session: Session, identity: Identity) -> bool:
     return session.execute(_member_stmt(identity)).first() is not None
 
 
-def _claim_notice(session: Session, email: str, now: datetime) -> NoticeJob | None:
+def _claim_notice(session: Session, email: str, now: datetime, *, only_unnotified: bool = False) -> NoticeJob | None:
     """Atomically take this request's notification slot, honouring cooldown + daily cap."""
     if session.get_bind().dialect.name == "postgresql":
         # Serialise count-then-claim across requests so concurrent submits from different
@@ -270,7 +290,7 @@ def _claim_notice(session: Session, email: str, now: datetime) -> NoticeJob | No
     if sent >= cap:
         logger.warning("access-request daily notice cap reached (%d); request stored without a notice", cap)
         return None
-    claimed = session.execute(_claim_notice_stmt(email, now)).first()
+    claimed = session.execute(_claim_notice_stmt(email, now, only_unnotified=only_unnotified)).first()
     if claimed is None:
         return None
     other_pending = session.execute(
@@ -284,6 +304,7 @@ def _claim_notice(session: Session, email: str, now: datetime) -> NoticeJob | No
         first_name=claimed.first_name,
         last_name=claimed.last_name,
         other_pending=other_pending,
+        claimed_at=now,
     )
 
 
@@ -301,7 +322,7 @@ def get_status(db: DatabaseManager, identity: Identity) -> StatusView:
 
     Returns:
         ``approved`` when the caller would now pass the sign-in gate; ``pending`` for a
-        stored request in any other state (declined is deliberately indistinguishable);
+        stored request in any other state (a declined one included — by design);
         ``none`` when there is no request.
 
     Raises:
@@ -311,11 +332,51 @@ def get_status(db: DatabaseManager, identity: Identity) -> StatusView:
         if _is_member(session, identity):
             return StatusView(APPROVED)
         row = session.execute(
-            select(AccessRequest.first_name, AccessRequest.last_name).where(AccessRequest.email == identity.email)
+            select(AccessRequest.status, AccessRequest.last_notified_at).where(AccessRequest.email == identity.email)
         ).first()
         if row is None:
             return StatusView("none")
-        return StatusView(PENDING, row.first_name, row.last_name)
+        return StatusView(PENDING, unnotified=row.status == PENDING and row.last_notified_at is None)
+
+
+@_translate_missing_table
+def claim_unnotified(db: DatabaseManager, identity: Identity, *, now: datetime | None = None) -> NoticeJob | None:
+    """Take the notification slot for the caller's pending request IF the operator has
+    never been emailed about it — the self-healing path behind the status poll.
+
+    Without this a request stored while mail was off, capped, or failing would wait
+    forever: the requester sees "request received" and has no form left to re-submit.
+
+    Args:
+        db: Database manager.
+        identity: The verified caller.
+        now: Clock override for tests.
+
+    Returns:
+        A ``NoticeJob`` to send, or None (already notified, decided, capped, or no request).
+
+    Raises:
+        AccessRequestsUnavailableError: The table is missing.
+    """
+    now = now or datetime.now(UTC)
+    with db.get_session() as session:
+        return _claim_notice(session, identity.email, now, only_unnotified=True)
+
+
+@_translate_missing_table
+def release_notice(db: DatabaseManager, notice: NoticeJob) -> None:
+    """Hand back a notification slot whose email definitely did not go out, so a later
+    visit can try again and the failed attempt stops counting toward the daily cap.
+
+    Args:
+        db: Database manager.
+        notice: The job returned by ``submit`` / ``claim_unnotified``.
+
+    Raises:
+        AccessRequestsUnavailableError: The table is missing.
+    """
+    with db.get_session() as session:
+        session.execute(_release_notice_stmt(notice.request_id, notice.claimed_at))
 
 
 @_translate_missing_table
@@ -335,8 +396,9 @@ def submit(
         identity: The verified caller; their email is the request key.
         first_name: Cleaned first name.
         last_name: Cleaned last name.
-        notify: Whether mail can be sent at all. When False no notification slot is
-            claimed, so switching mail on later still notifies for waiting requests.
+        notify: Whether mail can be sent right now. When False no notification slot
+            is claimed; the request is notified by ``claim_unnotified`` the next time
+            its requester's page checks status after mail is working.
         now: Clock override for tests.
 
     Returns:
@@ -426,8 +488,9 @@ def decide(
             view = _view(current)
             if claimed is None:
                 if view.status == PENDING:
-                    # Only reachable if a concurrent decision rolled back between our two
-                    # statements; nothing changed, so let the operator simply retry.
+                    # Defensive only: under READ COMMITTED an UPDATE that waited on a
+                    # decision which then rolled back re-checks and claims the row itself,
+                    # so "matched nothing yet still pending" should not occur.
                     return DecisionResult("conflict", view)
                 return DecisionResult(f"already_{view.status}", view)
             if new_status == DECLINED:

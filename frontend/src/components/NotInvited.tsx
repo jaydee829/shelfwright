@@ -3,9 +3,11 @@ import { ApiError, getAccessRequest, submitAccessRequest } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import './NotInvited.css'
 
-// 'unavailable' = the request-access backend can't answer (not migrated yet, or down):
-// fall back to the original "ask the operator" dead end rather than a broken form.
-type View = 'checking' | 'form' | 'pending' | 'approved' | 'unavailable'
+// 'unavailable' = the backend said request-access is off for this deployment or this
+// identity (503 not migrated, 403 no verified email): fall back to the original "ask the
+// operator" dead end rather than a broken form. 'retry' = anything transient (network,
+// token refresh, 5xx) — that must not masquerade as "you were not invited".
+type View = 'checking' | 'form' | 'pending' | 'approved' | 'unavailable' | 'retry'
 
 const MAX_NAME = 50
 
@@ -17,6 +19,8 @@ export default function NotInvited() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const [attempt, setAttempt] = useState(0)
+
   useEffect(() => {
     let live = true
     getAccessRequest()
@@ -24,13 +28,15 @@ export default function NotInvited() {
         if (!live) return
         setView(state.status === 'none' ? 'form' : state.status)
       })
-      .catch(() => {
-        if (live) setView('unavailable')
+      .catch((err: unknown) => {
+        if (!live) return
+        const definitive = err instanceof ApiError && (err.status === 503 || err.status === 403)
+        setView(definitive ? 'unavailable' : 'retry')
       })
     return () => {
       live = false
     }
-  }, [])
+  }, [attempt])
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -136,6 +142,29 @@ export default function NotInvited() {
             <button type="button" className="btn notinvited-submit" onClick={() => window.location.reload()}>
               Continue
             </button>
+          </>
+        )}
+
+        {view === 'retry' && (
+          <>
+            <h1 className="notinvited-title">
+              <span className="notinvited-gilt" aria-hidden="true">✦</span> Couldn't check your access
+            </h1>
+            <p className="notinvited-body">
+              Something went wrong reaching Shelfwright. Your sign-in as <strong>{user?.email}</strong> is
+              fine — please try again.
+            </p>
+            <button
+              type="button"
+              className="btn notinvited-submit notinvited-retry"
+              onClick={() => {
+                setView('checking')
+                setAttempt((n) => n + 1)
+              }}
+            >
+              Try again
+            </button>
+            {signOutButton}
           </>
         )}
 

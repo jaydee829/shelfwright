@@ -147,8 +147,6 @@ export interface AccessRequestState {
   /** 'none' = no request yet; 'pending' = received (also what a declined requester sees);
    *  'approved' = the operator let them in — reload to enter the app. */
   status: 'none' | 'pending' | 'approved'
-  first_name: string | null
-  last_name: string | null
 }
 
 async function readAccessRequest(res: Response, what: string): Promise<AccessRequestState> {

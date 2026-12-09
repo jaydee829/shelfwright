@@ -18,15 +18,15 @@ describe('access-request client (GH #165)', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('reads the caller\'s own state from /api/access-request with the bearer token', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(json({ status: 'pending', first_name: 'Ada', last_name: 'L' }))
-    expect(await getAccessRequest()).toEqual({ status: 'pending', first_name: 'Ada', last_name: 'L' })
+    vi.mocked(fetch).mockResolvedValueOnce(json({ status: 'pending' }))
+    expect(await getAccessRequest()).toEqual({ status: 'pending' })
     const [url, init] = vi.mocked(fetch).mock.calls[0]
     expect(url).toBe('/api/access-request')
     expect((init!.headers as Headers).get('Authorization')).toBe('Bearer tok-123')
   })
 
   it('posts only the names — never an email', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(json({ status: 'pending', first_name: 'Ada', last_name: 'L' }))
+    vi.mocked(fetch).mockResolvedValueOnce(json({ status: 'pending' }))
     await submitAccessRequest('Ada', 'L')
     const [url, init] = vi.mocked(fetch).mock.calls[0]
     expect(url).toBe('/api/access-request')

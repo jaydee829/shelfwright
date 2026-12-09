@@ -1340,7 +1340,12 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Abuse limits**: name allowlist (no characters that can form a header, link, or markup),
   one request per email, 24 h per-request notice cooldown, 20 notices per rolling 24 h
   (the same `last_notified_at` column serves both; count+claim under a pg advisory lock).
-- **Declined** requesters see the same "request received" as pending; no decline email.
+  A notice that definitely failed releases its slot; a failed send pauses mail for 5 min per
+  process; the requester's status check sends the notice for a never-notified pending request.
+- `librarian user invite` also closes a pending request from the same address, so a later
+  revocation cannot be undone by that request's still-valid Approve link.
+- **Requester responses are status-only** (`none|pending|approved`) — no names or dates —
+  and **Declined** reads as `pending`; no decline email.
   A decline is final for the link path; `librarian user invite` is the explicit override.
 - **Operator CLI** `librarian access list|approve|decline` calls the same `decide`.
 - **Config is opt-in and fail-closed.** Plain env (`APP_BASE_URL`, `SMTP_USERNAME`,
@@ -1374,8 +1379,13 @@ This file documents key architectural decisions, their context, and trade-offs.
   rotate the secret to kill outstanding links (runbook §8).
 - The token rides in the query string, so it appears in Cloud Run / uvicorn request logs
   (project IAM members only). App logs carry a 12-hex fingerprint, never the token.
-- A notice that fails to send, or is suppressed by the daily cap, is not retried; the
-  request is stored, and every later notice and `librarian access list` report the backlog.
+- A never-notified request (failed send, daily cap, mail off) is retried only when its
+  requester's page next checks status — there is no timer. A send whose outcome is unknown
+  (caller's 15 s wait expired) keeps its slot and is not retried. Every notice and
+  `librarian access list` report the backlog.
+- Only a pending request can trigger an inline send, so response TIME can differ between
+  pending and declined in two windows (never-notified status check; re-submit after 24 h).
+- The notify advisory lock is blocking with no timeout (two short statements inside it).
 - If a requester's Firebase uid changes between request and approval-time sign-in, the
   approved account (bound to the old uid) 403s — the existing "Account recovery" procedure
   applies. A re-submit while still pending refreshes the uid.

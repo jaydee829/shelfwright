@@ -148,7 +148,11 @@ def _no_real_email(monkeypatch):
         raise AssertionError("tests must never open a real SMTP connection")
 
     monkeypatch.setattr(mailer, "_smtp_factory", _refuse)
+    # The post-failure mail pause is process-global state; one test's simulated SMTP
+    # failure must not silently switch mail off for the next test.
+    mailer.reset_breaker()
     yield
+    mailer.reset_breaker()
 
 
 def pytest_collection_modifyitems(config, items):

@@ -78,6 +78,7 @@
 }
 
 .notinvited-signout { width: 100%; min-height: 44px; }
+.notinvited-retry { margin-bottom: var(--space-4); }
 
 .notinvited-error {
   color: var(--danger);

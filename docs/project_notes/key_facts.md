@@ -106,6 +106,7 @@ This file tracks important project configuration, constants, and environment det
     into `--set-secrets` ONLY when repo Variable `ACCESS_REQUEST_SECRETS=enabled`; never via
     `gcloud run services update --update-secrets` (the next deploy's `--set-secrets` wipes it).
   - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
+    Never-notified requests are emailed on their requester's next visit once mail works.
 
 ## Frontend Theming (light/dark)
 - **Design tokens**: semantic CSS custom properties live in `frontend/src/index.css` —
