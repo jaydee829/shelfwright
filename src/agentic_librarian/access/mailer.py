@@ -25,6 +25,7 @@ import ssl
 import threading
 from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -131,6 +132,10 @@ def _new_message(cfg: MailConfig, *, to: str, subject: str, body: str) -> EmailM
     msg["From"] = _address(cfg.username, "Shelfwright")
     msg["To"] = _address(to)
     msg["Subject"] = subject
+    # smtplib adds neither; a message without them reads as machine spam to receiving
+    # filters, and the "you're in" note is the one mail a stranger's provider must accept.
+    msg["Date"] = formatdate(localtime=False, usegmt=True)
+    msg["Message-ID"] = make_msgid(domain=cfg.username.partition("@")[2])
     msg.set_content(body)
     return msg
 

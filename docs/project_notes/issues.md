@@ -12,6 +12,20 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-09 - GH #165: Request-access sign-up (name form + one-click operator approval)
+- **Status**: In review (PR open; NOT merged, NOT deployed, prod migration NOT run).
+- **Description**: The not-invited page is now a request form (first/last name; email =
+  verified Google address). Requests land in a new `access_requests` table; the operator is
+  emailed signed Approve/Decline links (confirm page on GET, decision on POST) or uses
+  `librarian access list|approve|decline`. Approval creates the `users` row. Gate unchanged
+  (`SIGNUP_MODE=invite`).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/165
+- **Notes**: ADR-065; security.md "Request-access sign-up"; operator steps in
+  `docs/runbooks/request-access-rollout.md` (migrate BEFORE merge — ADR-058; secrets are
+  opt-in via repo Variable `ACCESS_REQUEST_SECRETS`). Two issue premises were corrected in
+  the build: code does NOT go live before the migration (the guard fails the revision), and
+  an out-of-band `--update-secrets` does not survive the next deploy.
+
 ### 2026-07-13 - PHASE 6.1–6.3 COMPLETE: scaling hardening groupings 1–3 — 19 of 27 issues closed
 - **Status**: Completed — all shipped, deployed, and issue-closed with evidence; prod schema
   migrated and dedup-gated sequence executed live.

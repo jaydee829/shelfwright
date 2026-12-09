@@ -141,6 +141,24 @@ def test_operator_notice_wire_format_has_exactly_the_expected_headers(mail_env):
     assert names.count(b"to") == 1 and names.count(b"subject") == 1 and names.count(b"from") == 1
 
 
+def test_links_survive_the_wire_encoding_and_messages_carry_date_and_id(mail_env):
+    """A ~150-char signed URL forces a transfer encoding that wraps lines; what a mail
+    client decodes must still be the exact link. Date/Message-ID keep us out of spam."""
+    import email
+    from email import policy
+
+    cfg = mailer.load_mail_config()
+    long_token = "v1." + "a" * 32 + ".approve.1797456656." + "B" * 43
+    url = f"https://shelfwright.app/api/access-request/decision?t={long_token}"
+    msg = _notice(cfg, approve_url=url, first_name="Zoë", last_name="O'Brien-Smith")
+    received = email.message_from_bytes(msg.as_bytes(), policy=policy.default)
+    assert f"Approve: {url}\n" in received.get_content()
+    assert "Zoë O'Brien-Smith" in received.get_content()
+    assert "Zoë O'Brien-Smith" in received["Subject"]
+    assert received["Date"] is not None
+    assert received["Message-ID"].endswith("@gmail.com>")
+
+
 def test_approved_notice_goes_only_to_the_requester_and_carries_no_requester_text(mail_env):
     cfg = mailer.load_mail_config()
     msg = mailer.build_approved_notice(cfg, to_email="ada@example.com")
