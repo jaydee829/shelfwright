@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
+import LineIcon from './LineIcon'
 import { setTheme, type Theme } from '../theme'
+
+const SUPPORT_URL = 'https://buymeacoffee.com/shelfwright'
 
 export default function TopBar() {
   const { user, signOut } = useAuth()
@@ -17,6 +20,17 @@ export default function TopBar() {
     <header className="topbar">
       <span className="topbar-title">Shelfwright</span>
       <div className="topbar-right">
+        <a
+          className="support-link"
+          href={SUPPORT_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Support Shelfwright"
+          title="Shelfwright is free. If you enjoy it, you can leave a tip or become a supporter."
+        >
+          <LineIcon name="heart" size={20} />
+          <span className="support-link-text">Support</span>
+        </a>
         <button
           className="theme-toggle"
           onClick={toggleTheme}
