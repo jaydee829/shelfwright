@@ -114,6 +114,18 @@ This file tracks important project configuration, constants, and environment det
 - The related #89 drift (deploy.yml pinning 512Mi) was fixed the same day: deploy.yml now pins
   `--memory=2Gi` (see the Deploys bullet above).
 
+## Automated PR review (ADR-064, 2026-12-09)
+- **Workflow**: `.github/workflows/claude-review.yml` ("Claude PR Review") — Claude reviews every
+  non-draft, same-repo PR on open/push and posts one summary comment (updated in place) plus inline
+  comments, as `github-actions[bot]`. Replaces Gemini Code Assist (sunset 2026-07-17).
+- **Secret (name only)**: repo Actions secret `CLAUDE_CODE_OAUTH_TOKEN`, generated with
+  `claude setup-token`; usage counts against that Claude subscription. Missing secret = red check
+  with a "Claude review not configured" error. Fork and Dependabot PRs are skipped (no secrets).
+- **Read-only by construction**: `contents: read` + `pull-requests: write`, strict tool allowlist.
+  Findings never fail the check; only infrastructure errors do.
+- **Action pin**: `anthropics/claude-code-action` by commit SHA (v1.0.296). Bump by hand:
+  `gh api repos/anthropics/claude-code-action/commits/v1 --jq .sha`.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.
