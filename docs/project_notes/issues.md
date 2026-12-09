@@ -314,7 +314,7 @@ This file tracks work history and ticket references.
     2. **#30** (null contributor name): also strip/validate `role` — whitespace-only or non-string roles fall back to "Author".
     3. **#31** (gitignore db dumps): merged as-is, no findings.
     4. **#32** (cleaning non-unique index): also fixed the latent `split_authors` misalignment — Author_X frame now built with `index=df.index` (see bugs.md 2026-06-05).
-    - Gemini Code Assist consumer code review sunsets 2026-07-17 (new installs blocked 2026-06-18) — PR review automation will need a replacement (e.g. /code-review).
+    - Gemini Code Assist consumer code review sunsets 2026-07-17 (new installs blocked 2026-06-18) — PR review automation will need a replacement (e.g. /code-review). **Replaced 2026-12-09 by the Claude PR Review workflow (ADR-064).**
 
 ### 2026-06-05 - CLI-026: librarian CLI chat harness (ADR-045, PR #33)
 - **Status**: Merged (d82f0cb); live verification pending
