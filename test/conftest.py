@@ -137,6 +137,20 @@ def _default_user_context():
     current_user_id.reset(token)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_email(monkeypatch):
+    """GH #165: no test may ever reach a real SMTP server, whatever SMTP_* happens to be in
+    the developer's environment or .env. Tests that exercise sending install their own fake
+    over this."""
+    from agentic_librarian.access import mailer
+
+    def _refuse(*args, **kwargs):
+        raise AssertionError("tests must never open a real SMTP connection")
+
+    monkeypatch.setattr(mailer, "_smtp_factory", _refuse)
+    yield
+
+
 def pytest_collection_modifyitems(config, items):
     if is_db_reachable():
         return

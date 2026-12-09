@@ -15,6 +15,9 @@ vi.mock('./auth/AuthContext', () => ({
   }),
 }))
 
+// NotInvited now talks to the API on mount (GH #165); its behaviour has its own test file.
+vi.mock('./components/NotInvited', () => ({ default: () => <div>not-invited-screen</div> }))
+
 // Views render nothing meaningful here; we only assert the gate + shell.
 vi.mock('./views/ChatView', () => ({ default: () => <div>chat-view</div> }))
 vi.mock('./views/HistoryView', () => ({ default: () => <div>history-view</div> }))
@@ -37,7 +40,7 @@ describe('App gate', () => {
   it('shows the not-invited screen for a verified stranger', () => {
     state.status = 'notInvited'
     render(<App />)
-    expect(screen.getByText(/invite/i)).toBeInTheDocument()
+    expect(screen.getByText('not-invited-screen')).toBeInTheDocument()
   })
 
   it('renders the shell with the chat view when ready', () => {

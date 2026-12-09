@@ -141,6 +141,45 @@ export async function probeAccess(): Promise<'ready' | 'notInvited' | 'error'> {
   return 'error'
 }
 
+// ---- request access (GH #165) ----
+
+export interface AccessRequestState {
+  /** 'none' = no request yet; 'pending' = received (also what a declined requester sees);
+   *  'approved' = the operator let them in — reload to enter the app. */
+  status: 'none' | 'pending' | 'approved'
+  first_name: string | null
+  last_name: string | null
+}
+
+async function readAccessRequest(res: Response, what: string): Promise<AccessRequestState> {
+  if (!res.ok) {
+    let detail = `${what} → ${res.status}`
+    try {
+      const parsed = await res.json()
+      if (typeof parsed?.detail === 'string') detail = parsed.detail
+    } catch {
+      // non-JSON error body — keep the generic detail
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return res.json() as Promise<AccessRequestState>
+}
+
+/** The signed-in (not yet invited) person's own request state. */
+export async function getAccessRequest(): Promise<AccessRequestState> {
+  return readAccessRequest(await authedFetchRaw('/access-request'), 'access request')
+}
+
+/** Ask to join. The email is never sent — the server takes it from the verified ID token. */
+export async function submitAccessRequest(firstName: string, lastName: string): Promise<AccessRequestState> {
+  const res = await authedFetchRaw('/access-request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ first_name: firstName, last_name: lastName }),
+  })
+  return readAccessRequest(res, 'request access')
+}
+
 export function getHistory(limit = 50, offset = 0): Promise<HistoryItem[]> {
   return getJson<HistoryItem[]>(`/history?limit=${limit}&offset=${offset}`)
 }

@@ -39,3 +39,48 @@
 .notinvited-gilt {
   color: var(--gilt);
 }
+
+/* ---- request-access form (GH #165) ---- */
+.notinvited-body { overflow-wrap: anywhere; }
+
+.notinvited-form {
+  display: grid;
+  gap: var(--space-4);
+  text-align: left;
+  margin: 0 0 var(--space-4);
+}
+
+.notinvited-form label {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.notinvited-form input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* 16px text + 44px target: no iOS zoom-on-focus, comfortable on a phone */
+  padding: 10px 12px;
+  min-height: 44px;
+  font: var(--fs-body) / 1.4 var(--font-body);
+  width: 100%;
+}
+
+.notinvited-form input:disabled { opacity: .6; }
+
+.notinvited-submit {
+  width: 100%;
+  min-height: 44px;
+  font-size: var(--fs-body);
+}
+
+.notinvited-signout { width: 100%; min-height: 44px; }
+
+.notinvited-error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  margin: 0;
+}
