@@ -95,13 +95,16 @@ const json = (data: unknown, status = 200) =>
 const realFetch = window.fetch.bind(window)
 window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-  const path = new URL(url, location.origin).pathname
+  // the real client prefixes every route with /api (#151); fixtures are keyed by the bare path
+  const path = new URL(url, location.origin).pathname.replace(/^\/api(?=\/)/, '')
   // let font/asset/HMR requests pass through to the real dev server
-  if (!path.match(/^\/(recommendations|history|analysis|conversations|chat|books)/)) return realFetch(input as RequestInfo, init)
+  if (!path.match(/^\/(recommendations|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
   if (path === '/recommendations') return Promise.resolve(json(recommendations))
   if (path === '/history') return Promise.resolve(json(history))
   if (path === '/analysis') return Promise.resolve(json(analysis))
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
+  // empty map = no Libby badges (the real endpoint queries OverDrive, which a no-backend harness cannot)
+  if (path === '/availability') return Promise.resolve(json({}))
   // POST mutations (dismiss / add / new conversation) — benign OK so the UI doesn't error
   return Promise.resolve(json({ ok: true }))
 }

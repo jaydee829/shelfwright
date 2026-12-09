@@ -124,3 +124,9 @@ await page.locator('.history-list').screenshot({ path: `${OUT}/variant.png` })
   need a hard reload (Ctrl+Shift+R); a fresh Playwright load always reflects the latest.
 - **Nav click intercepted** → use viewport width ≥ 768 (below that the nav is a fixed bottom bar).
 - **Stale fixtures** → if a view's data shape changes, update the fixtures in `qc.tsx`.
+- **Stuck on "Loading…" / JSON parse error, or 404s in the console** → the `fetch` stub in `qc.tsx`
+  must cover every route the view calls. It strips the `/api` prefix (#151) before matching, so
+  fixtures are keyed by the bare path; a new endpoint needs adding to the match regex too
+  (e.g. `/availability` returns `{}`, otherwise each Picks load logs two 404s).
+- **Narrow-viewport top bar** → below 768px the support heart and theme toggle render as bare
+  glyphs; capture at 390/375/360 to check the title and "Sign out" stay on one line.
