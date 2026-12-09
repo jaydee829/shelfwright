@@ -283,7 +283,8 @@ confirmed present.
 ## Step 5 — Merge PR-D **[You]**
 
 **What:** merge the `feat/phase6-3b-schema-integrity` PR to `main` (after CI green +
-Gemini review, per the house PR workflow).
+automated review, per the house PR workflow — Gemini at the time; the Claude PR
+Review workflow since ADR-064).
 **Why:** the migration must land BEFORE the merge (step 4 already did that) so that
 ADR-058's guard sees a DB at-or-ahead of the deploying image's head, not behind it — a
 behind DB fails the new revision outright.
