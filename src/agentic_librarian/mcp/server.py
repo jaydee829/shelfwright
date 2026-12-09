@@ -33,12 +33,12 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 logger = logging.getLogger(__name__)
 
-# Initialize FastMCP server
-mcp = FastMCP("agentic_librarian")
+# Initialize MCP server
+mcp = MCPServer("agentic_librarian")
 
 # Initialize DatabaseManager (ADR-006)
 db_manager = DatabaseManager()

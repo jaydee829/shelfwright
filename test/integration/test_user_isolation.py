@@ -149,9 +149,9 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
 def test_no_tool_schema_exposes_user_id():
     """SEC-001 extension: the LLM must never see a user_id parameter to inject into."""
     tools = asyncio.run(mcp_server.mcp.list_tools())
-    assert tools, "expected the FastMCP server to expose tools"
+    assert tools, "expected the MCP server to expose tools"
     for tool in tools:
-        properties = (tool.inputSchema or {}).get("properties", {})
+        properties = (tool.input_schema or {}).get("properties", {})
         assert "user_id" not in properties, f"{tool.name} exposes user_id to the LLM"
 
 
