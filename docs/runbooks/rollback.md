@@ -125,14 +125,46 @@ workflow, or by hand from the Actions tab.
 | 1 | Anything before "Push image": missing repo Variable, stale `uv.lock`, a test, the image build, the in-runner smoke, GCP auth | Unchanged. Nothing reached GCP. | Fix on a branch, merge again (or re-run the job if it was a flake). |
 | 2 | "Push image" | Unchanged. | Re-run. |
 | 3 | "Deploy to Cloud Run": the new revision never becomes ready (migration guard, crash on import, a `--set-secrets` entry that does not exist, cold start over the startup timeout) | **Unchanged and still serving.** Cloud Run only moves traffic to a revision that became ready. The failed revision stays in the list with no traffic. The `run-revision-failed` alert emails. | Read that revision's logs. Guard: run the migration, then re-run the workflow. Nothing to roll back. |
-| 4 | "Route traffic to the new revision" | New revision is ready; traffic is wherever it was. | `gcloud run services describe` (section 1), then `--to-latest` by hand or re-run. |
-| 5 | "Mint identity token" | New revision is live and **unverified**. No rollback happens (a token failure says nothing about the revision). | Run the two smoke `curl`s from the workflow by hand, or re-run the job. |
-| 6 | "Live smoke test": the revision is ready but `/health` fails or `/api/history` does not answer 401, three attempts each | Before this runbook's change: the broken revision kept 100% of traffic and the job was red. **Now: the last step routes 100% back to the revision recorded before the deploy**; the job is still red and says which revision is serving. Traffic stays pinned (section 2). | Read the failed revision's logs, fix forward, merge. If the rollback step itself failed or reported "no single previous revision was recorded", do section 2 by hand now. |
+| 4 | "Route traffic to the new revision" (`update-traffic --to-latest`) | The new revision is ready. If traffic was following the newest revision (the normal case) it is **already serving, unverified**; if traffic was pinned by an earlier rollback, the old revision is still serving. No rollback happens. The last step adds an error saying the deploy was not verified. | Section 1 to see which it is, then the two smoke `curl`s by hand; `--to-latest` by hand if still pinned. |
+| 5 | "Mint identity token" | New revision is live and **unverified**. No rollback happens (a token failure says nothing about the revision); the last step adds an error saying so. | Run the two smoke `curl`s from the workflow by hand, or re-run the job. |
+| 6 | "Live smoke test": the revision is ready but `/health` fails or `/api/history` does not answer 401, three attempts each | Before this change: the broken revision kept 100% of traffic and the job was red. **Now: the last step routes 100% back to the revision recorded before the deploy, then probes `/health` on it**; the job is still red and names the serving revision. Traffic stays pinned (section 2). | Read the failed revision's logs, fix forward, merge. If the step reports **ROLLBACK FAILED**, "no single previous revision was recorded" or "does not answer /health either", do section 2 by hand now. |
 | 7 | Nothing fails, but the release is broken in a way the smoke cannot see (it checks only liveness and that auth is enforced - no database, no real user flow) | Broken revision serving. | This is what the alerts are for (`run-5xx-ratio`, `uptime-health`). Section 2 by hand. |
 | 8 | The job is cancelled or hits its 20-minute timeout mid-deploy | Depends on where; steps after the cancellation, including the rollback, do not run. | Section 1 to see the state, then decide. |
 
 The automatic rollback in row 6 is deliberately narrow: only a deployed revision that fails
 its smoke. It never touches the database, and it cannot help with row 7.
+
+### Known limits of the automatic rollback
+
+These were checked by reasoning and by running the last step's script against stub
+`gcloud`/`curl` (`test/unit/test_deploy_rollback_wiring.py`); none has happened in prod.
+
+- **No target recorded.** The target is "the one revision serving 100% before the deploy".
+  If traffic was split between revisions, or the lookup failed, there is none: the workflow
+  prints a warning at the start, and on a failed smoke it refuses to guess and leaves the
+  failed revision serving. Traffic pinned to one old revision is fine - that revision is the
+  target.
+- **The rollback command can fail** (permissions, an API error). The step then says
+  ROLLBACK FAILED and the failed revision keeps serving.
+- **The target is only probed after traffic has moved.** Cloud Run does not verify a rollback
+  target. The step probes `/health` afterwards and reports "probably DOWN" if it does not
+  answer; it cannot undo that.
+- **A migration that already ran is not a problem for the target.** Migrations are applied
+  before the merge, so the recorded revision was serving against the current schema until
+  the moment of the deploy, and the guard lets it cold-start with the database ahead. The
+  exception is a migration applied by hand *during* the deploy that the old code cannot
+  live with (section 3).
+- **A flaky revision can pass.** Each probe gets three attempts so one transient error does
+  not roll back a good deploy; a revision that fails two requests in three still goes green.
+- **A re-run after a rollback serves the failed revision again** for the length of the smoke:
+  if nothing changed, the re-run creates no new revision, `--to-latest` points traffic at the
+  one that failed, and the smoke (and rollback) repeat.
+- **It cannot turn the job green.** The step runs only after a failure, nothing in the job
+  uses `continue-on-error`, and every path through it leaves an error annotation.
+- **Cancelling the run or hitting the timeout skips it** (row 8).
+- **The first run is the merge of this change itself.** That deploy ships the same
+  application code as the revision before it, so a mistake in the new steps shows up as a
+  red job, not as a broken site.
 
 ## 5. Restore the database
 

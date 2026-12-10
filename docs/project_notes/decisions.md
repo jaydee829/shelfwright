@@ -1499,16 +1499,17 @@ This file documents key architectural decisions, their context, and trade-offs.
   operator-supplied `ALERT_EMAIL`, never in the repo.
 - **What is watched** (thresholds and the Google page each metric type was read from are in
   `docs/runbooks/monitoring-alerts.md`): uptime on `https://shelfwright.app/health` (2+ regions,
-  10 min) and certificate expiry; Cloud Run 5xx ratio > 10% AND > 5 in 5 min; p99 memory
+  10 min) and certificate expiry; Cloud Run 5xx ratio > 10% AND > 10 in 5 min; p99 memory
   utilization > 90% for 5 min; log-match on instance-terminated and on revision-failed-to-start;
-  Cloud Tasks depth > 500 for 15 min and > 10 non-ok attempts in 10 min; Cloud SQL disk > 80%,
+  Cloud Tasks depth > 500 for 15 min and > 20 non-ok attempts in 10 min; Cloud SQL disk > 80%,
   backends > 20, CPU > 90% for 15 min.
 - **Thresholds are sized for a near-idle service.** Ratios never stand alone (one failed request on
   an idle service is 100%), and the count floors sit above what the designed behaviour produces: the
-  enrich worker answers 503 on purpose to request a retry, at most 8 per book with backoff.
+  enrich worker answers 503 on purpose to request a retry, at most 8 per book (no backoff is
+  configured on the queue, so the floors are above 8 and above 16 rather than relying on spacing).
 - **deploy.yml auto-rollback.** Record the revision serving 100% before the deploy; after a
   successful deploy run `update-traffic --to-latest`; if the live smoke then fails (three attempts
-  per probe), route 100% back to the recorded revision and keep the job red. `--to-latest` exists
+  per probe), route 100% back to the recorded revision, probe `/health` on it, and keep the job red. `--to-latest` exists
   because Cloud Run keeps a traffic pin across later deploys: without it the deploy after any
   rollback would get no traffic while its smoke passed against the old revision.
 - **min-instances stays 0**, now pinned explicitly in deploy.yml (`--min-instances=0`) so the
@@ -1554,6 +1555,14 @@ This file documents key architectural decisions, their context, and trade-offs.
   users - the alerts are the backstop there.
 - After any rollback traffic is pinned until the next deploy; a merge that deploys while rolled
   back puts `main` in front of users again (runbook: revert first or disable the workflow).
+- Auto-rollback limits, each named in `docs/runbooks/rollback.md` section 4: no target when
+  traffic was split or the lookup failed (it refuses rather than guesses); the rollback command
+  itself can fail; the target is probed only after traffic moved; a failure between deploy and
+  smoke (traffic routing, token mint) leaves an unverified revision serving and is reported, not
+  rolled back; three attempts per probe let a flaky revision pass; a re-run after a rollback
+  briefly serves the failed revision again. The step's script is executed against stub
+  gcloud/curl for each outcome; the real commands first run on merge, on a deploy whose
+  application code is unchanged.
 - There is no restart or crash metric for Cloud Run services and no oldest-task-age metric for
   Cloud Tasks; log matches and queue depth stand in.
 - Alert policies are free until at least 2027-09-01; then about $0.35 per metric condition per

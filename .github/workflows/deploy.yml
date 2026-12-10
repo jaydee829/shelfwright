@@ -161,7 +161,11 @@ jobs:
           revision="$(jq -r '[.status.traffic[]? | select(.percent == 100) | .revisionName] | first // empty' \
             <<<"${service_json}" 2>/dev/null || true)"
           echo "revision=${revision}" >> "$GITHUB_OUTPUT"
-          echo "Serving before this deploy: ${revision:-none recorded (new service or traffic split)}"
+          if [ -n "${revision}" ]; then
+            echo "Serving before this deploy: ${revision}"
+          else
+            echo "::warning::No single revision serves 100% of traffic (new service, traffic split, or the lookup failed) - this deploy has no automatic rollback target."
+          fi
 
       - name: Push image
         run: |
@@ -245,21 +249,42 @@ jobs:
           fi
           echo "Live smoke passed: /health green; auth layer enforcing (401 without Firebase token)."
 
-      # Auto-rollback (GH #114, ADR-067). Only when the new revision deployed AND the smoke
-      # itself failed: a deploy that never went ready has not moved traffic, and a failure to
-      # mint the smoke token says nothing about the revision. The job still ends red. Traffic
-      # stays pinned to the old revision until the next deploy (see "Route traffic" above).
-      # Database migrations are NOT undone - docs/runbooks/rollback.md.
+      # After a deploy that succeeded but was not verified green (GH #114, ADR-067):
+      #   - the smoke itself failed  -> route traffic back to the recorded revision, then check
+      #     that revision really answers (Cloud Run does not verify a rollback target);
+      #   - an earlier step failed (traffic routing, token mint) -> the smoke never ran, which
+      #     says nothing about the revision: do NOT roll back, but say loudly that an
+      #     unverified revision may be serving.
+      # A deploy that never went ready is not handled here: it never received traffic.
+      # This step can only add errors; the job is already failed and stays red. Traffic stays
+      # pinned after a rollback until the next deploy ("Route traffic" above). Database
+      # migrations are NOT undone - docs/runbooks/rollback.md.
       - name: Roll back to the previous revision (live smoke failed)
-        if: ${{ failure() && steps.deploy.outcome == 'success' && steps.smoke.outcome == 'failure' }}
+        if: ${{ failure() && steps.deploy.outcome == 'success' }}
         env:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          SERVICE_URL: ${{ steps.deploy.outputs.url }}
+          SMOKE_TOKEN: ${{ steps.smoke-token.outputs.id_token }}
         run: |
-          if [ -z "${PREVIOUS_REVISION}" ]; then
-            echo "::error::Live smoke failed and no single previous revision was recorded - NOT rolled back. Follow docs/runbooks/rollback.md now."
+          if [ "${SMOKE_OUTCOME}" != "failure" ]; then
+            echo "::error::The new revision deployed but was NOT verified (smoke: ${SMOKE_OUTCOME:-not run}; an earlier step failed). Nothing was rolled back. Check which revision is serving and run the smoke by hand - docs/runbooks/rollback.md section 4."
             exit 1
           fi
-          gcloud run services update-traffic librarian-api --region=us-central1 \
-            --project="${GCP_PROJECT_ID}" --to-revisions="${PREVIOUS_REVISION}=100"
+          if [ -z "${PREVIOUS_REVISION}" ]; then
+            echo "::error::Live smoke failed and no single previous revision was recorded - NOT rolled back, the failed revision is serving. Follow docs/runbooks/rollback.md section 2 now."
+            exit 1
+          fi
+          if ! gcloud run services update-traffic librarian-api --region=us-central1 \
+            --project="${GCP_PROJECT_ID}" --to-revisions="${PREVIOUS_REVISION}=100"; then
+            echo "::error::ROLLBACK FAILED - the revision that failed its smoke is still serving. Follow docs/runbooks/rollback.md section 2 by hand now."
+            exit 1
+          fi
           echo "::error::Live smoke failed: traffic was routed back to ${PREVIOUS_REVISION}. The failed revision still exists (read its logs). Fix forward and redeploy - docs/runbooks/rollback.md."
+          if ! curl -fsS -o /dev/null --retry 3 --retry-delay 5 --retry-all-errors --max-time 60 \
+            -H "Authorization: Bearer ${SMOKE_TOKEN}" "${SERVICE_URL}/health"; then
+            echo "::error::Rolled back to ${PREVIOUS_REVISION}, but it does not answer /health either - the site is probably DOWN. docs/runbooks/rollback.md section 2."
+            exit 1
+          fi
+          echo "Rollback target ${PREVIOUS_REVISION} answers /health."
