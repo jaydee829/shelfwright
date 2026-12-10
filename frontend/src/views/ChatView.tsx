@@ -42,12 +42,47 @@ export default function ChatView() {
   const [input, setInput] = useState('')
   const [liveSteps, setLiveSteps] = useState<ActivityStep[]>([])
   const [sending, setSending] = useState(false)
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [startingNew, setStartingNew] = useState(false)
+  const [newChatFailed, setNewChatFailed] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const stepId = useRef(0)
 
+  // The thread has exactly one writer at a time (#105): the initial load, a send, or "New chat".
+  // Each of them replaces or rewrites the tail of `messages`, so letting two overlap loses a turn —
+  // a late history response used to overwrite the optimistic [user, placeholder] pair, after which
+  // the stream grafted the reply over the last *server* message. Merging the late history under the
+  // optimistic turn instead cannot be made safe: messages carry no ids, and a history read that
+  // lands after the server stored the new turn already contains it, so the turn would show twice.
+  //
+  // A failed load keeps Send held: the thread on screen is not the stored one, and a retry that
+  // answered after a send would be the same overwrite again. The ways out are "Try again" and
+  // "New chat", which replaces the thread with one the server has just created.
+  const busy = loadState === 'loading' || sending || startingNew
+  const canSend = loadState === 'ready' && !busy
+
   useEffect(() => {
-    void getCurrentConversation().then((c) => setMessages(c.messages))
-  }, [])
+    let live = true
+    getCurrentConversation()
+      .then((c) => {
+        if (!live) return
+        setMessages(c.messages)
+        setLoadState('ready')
+      })
+      .catch(() => {
+        if (live) setLoadState('failed')
+      })
+    return () => {
+      live = false
+    }
+  }, [loadAttempt])
+
+  function retryLoad() {
+    if (loadState !== 'failed' || busy) return
+    setLoadState('loading')
+    setLoadAttempt((n) => n + 1)
+  }
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
@@ -55,7 +90,8 @@ export default function ChatView() {
 
   async function send() {
     const text = input.trim()
-    if (!text || sending) return
+    if (!text || !canSend) return
+    setNewChatFailed(false)
     setInput('')
     setSending(true)
     setLiveSteps([])
@@ -66,7 +102,11 @@ export default function ChatView() {
     // as a bubble until text arrives — the live trail is the pending indicator).
     setMessages((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '' }])
     let reply = ''
-    await streamChat(text, {
+    const fail = (detail: string) => {
+      reply = reply || detail
+      setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
+    }
+    const turn = streamChat(text, {
       onActivity: (kind, detail) => {
         const label = labelForActivity(kind, detail)
         if (!label) return
@@ -91,11 +131,11 @@ export default function ChatView() {
         reply += chunk
         setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
       },
-      onError: (detail) => {
-        reply = reply || detail
-        setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
-      },
+      onError: fail,
     })
+    // streamChat reports its failures through onError, but `sending` holds Send and New chat, so a
+    // rejection it did not expect must still end the turn rather than lock the view until reload.
+    await turn.catch(() => fail('The Librarian hit a problem. Please try again.'))
     // Finalize: mark the last running step done and attach the trail to the assistant message.
     steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'done' } : s))
     setMessages((m) => {
@@ -109,17 +149,38 @@ export default function ChatView() {
   }
 
   async function startNew() {
-    const c = await newConversation()
-    setMessages(c.messages)
-    setLiveSteps([])
+    if (busy) return
+    setStartingNew(true)
+    setNewChatFailed(false)
+    try {
+      const c = await newConversation()
+      setMessages(c.messages)
+      setLiveSteps([])
+      // Also the way out of a failed load: the thread is now the one the server just created.
+      setLoadState('ready')
+    } catch {
+      setNewChatFailed(true)
+    } finally {
+      setStartingNew(false)
+    }
   }
 
   return (
     <div className="chat">
       <div className="chat-toolbar">
-        <button className="btn btn--ghost" onClick={() => void startNew()} disabled={sending}>New chat</button>
+        {newChatFailed && (
+          <p className="chat-error chat-error--inline" role="alert">Couldn't start a new chat. Please try again.</p>
+        )}
+        <button className="btn btn--ghost" onClick={() => void startNew()} disabled={busy}>New chat</button>
       </div>
       <div className="chat-thread">
+        {loadState === 'loading' && <p className="chat-loading" role="status">Loading your conversation…</p>}
+        {loadState === 'failed' && (
+          <div className="chat-error" role="alert">
+            <p>Couldn't load your conversation. Try again, or start a new chat.</p>
+            <button className="btn btn--ghost" onClick={retryLoad} disabled={busy}>Try again</button>
+          </div>
+        )}
         {messages.map((m, i) => (
           <div key={i} className="msg-row">
             {m.role === 'assistant' && m.steps && m.steps.length > 0 && <CompletedActivityTrail steps={m.steps} />}
@@ -146,7 +207,7 @@ export default function ChatView() {
           placeholder="Ask the Librarian…"
           aria-label="Message"
         />
-        <button className="btn" type="submit" disabled={sending}>Send</button>
+        <button className="btn" type="submit" disabled={!canSend}>Send</button>
       </form>
     </div>
   )

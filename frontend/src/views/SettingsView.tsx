@@ -17,11 +17,17 @@ export default function SettingsView() {
 
   useEffect(() => {
     const q = query.trim()
+    // Clearing the timer only cancels a request that has not started. One already in flight can
+    // answer after a newer one did (#105), so each run of this effect owns a token that the next
+    // run revokes: only the latest query may write `results`, whether it succeeds or fails.
+    let superseded = false
     const t = setTimeout(() => {
       if (!q) { setResults([]); return }
-      void searchLibraries(q).then(setResults).catch(() => setResults([]))
+      searchLibraries(q)
+        .then((found) => { if (!superseded) setResults(found) })
+        .catch(() => { if (!superseded) setResults([]) })
     }, 300)
-    return () => clearTimeout(t)
+    return () => { superseded = true; clearTimeout(t) }
   }, [query])
 
   function add(lib: SavedLibrary) {
