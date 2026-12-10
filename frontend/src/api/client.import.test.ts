@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, commitImport, getImportJob, previewImport, retryImport } from './client'
+import {
+  ApiError, commitImport, getActiveImport, getImportJob, importErrorMessage, previewImport, retryImport,
+} from './client'
 
 vi.mock('../auth/firebase', () => ({ getIdToken: async () => 'tok' }))
 
@@ -88,5 +90,57 @@ describe('import client', () => {
     const f = mockFetch({ retried: 2 })
     await retryImport('j1')
     expect(f.mock.calls[0][0]).toBe('/api/import/j1/retry')
+  })
+
+  it.each([
+    ['a running job', { import_job_id: 'j1' }],
+    ['no running job', { import_job_id: null }],
+  ])('getActiveImport reads the user-scoped in-flight route (%s)', async (_label, body) => {
+    const f = mockFetch(body)
+    expect(await getActiveImport()).toEqual(body)
+    expect(f.mock.calls[0][0]).toBe('/api/import/active')
+    expect(new Headers((f.mock.calls[0][1] as RequestInit).headers).get('Authorization')).toBe('Bearer tok')
+  })
+
+  it('getImportJob rejects with an ApiError carrying the status, so the view can tell 404 from a blip', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ detail: 'import job not found' }),
+    } as Response)
+    const caught = await getImportJob('j1').catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(404)
+  })
+
+  it('getImportJob cannot be steered to another route by a crafted job id', async () => {
+    const f = mockFetch({ import_job_id: 'x', complete: true, counts: {} })
+    await getImportJob('../history')
+    expect(f.mock.calls[0][0]).toBe('/api/import/..%2Fhistory')
+  })
+
+  it('previewImport surfaces the server’s string detail (file over the row ceiling)', async () => {
+    mockFetch({ detail: 'File has 2500 rows; the limit is 2000.' }, false)
+    const file = new File(['x'], 'export.csv', { type: 'text/csv' })
+    const caught = await previewImport(file).catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(422)
+    expect(importErrorMessage(caught, 'fallback')).toBe('File has 2500 rows; the limit is 2000.')
+  })
+
+  it('importErrorMessage falls back when the server sent no human message', async () => {
+    // FastAPI validation errors carry a list-shaped detail — not something to show a user
+    mockFetch({ detail: [{ loc: ['body', 'file'], msg: 'Field required' }] }, false)
+    const file = new File(['x'], 'export.csv', { type: 'text/csv' })
+    const caught = await previewImport(file).catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ApiError)
+    expect(importErrorMessage(caught, 'fallback')).toBe('fallback')
+  })
+
+  it.each([
+    ['a network error', new TypeError('Failed to fetch')],
+    ['a non-error value', 'boom'],
+  ])('importErrorMessage never shows raw text from %s', (_label, thrown) => {
+    expect(importErrorMessage(thrown, 'fallback')).toBe('fallback')
   })
 })
