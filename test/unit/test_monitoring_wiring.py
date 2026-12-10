@@ -174,7 +174,20 @@ def test_5xx_policy_needs_both_a_ratio_and_a_count_floor():
     assert policy["combiner"] == "AND"
     ratio, floor = (c["conditionThreshold"] for c in policy["conditions"])
     assert "denominatorFilter" in ratio and "denominatorFilter" not in floor
-    assert floor["thresholdValue"] >= 3
+    assert floor["thresholdValue"] >= _deliberate_503s_per_book()
+
+
+def _deliberate_503s_per_book() -> int:
+    source = (REPO_ROOT / "src" / "agentic_librarian" / "api" / "internal.py").read_text(encoding="utf-8")
+    (value,) = re.findall(r"^GIVE_UP_AFTER_RETRIES = (\d+)$", source, flags=re.MULTILINE)
+    return int(value)
+
+
+def test_task_failure_alert_tolerates_two_books_failing_by_design():
+    # The enrich worker answers 503 that many times per unenrichable book before giving up, and
+    # the queue has no backoff configured, so they can all land in one window.
+    (condition,) = _load(POLICY_DIR / "tasks-attempt-failures.json")["conditions"]
+    assert condition["conditionThreshold"]["thresholdValue"] >= 2 * _deliberate_503s_per_book()
 
 
 # --- the script, driven against a recording stub gcloud ------------------------------------
