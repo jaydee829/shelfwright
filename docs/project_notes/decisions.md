@@ -1479,3 +1479,83 @@ This file documents key architectural decisions, their context, and trade-offs.
   starlette 1.x / fastapi 0.166 beyond the green suite and the image smoke test.
 - deploy.yml only runs on `main`, so its edited steps first execute on the merge of this
   change. A failure there happens before the image push; prod stays on the previous revision.
+
+### ADR-067: Monitoring as repo-defined alert policies, deploy auto-rollback, min-instances stays 0 (2026-12-09)
+
+**Context:**
+- The only alert was the $25 budget email (GH #114, 2026-07-02 scaling review). The 2026-06 OOM
+  storm was found by symptom. Deploys go straight to 100% of traffic and a failed post-deploy
+  smoke left the broken revision serving with a red job and no rollback. There was no written
+  rollback or restore procedure. Request-access sign-up (ADR-065) now lets strangers arrive.
+- Cold start is about 17 s (observed 2026-12-09) with scale-to-zero.
+
+**Decision:**
+- **Alert policies are files.** `infra/monitoring/policies/<key>.json`, one per alert, applied by
+  `infra/10-monitoring.sh` with `gcloud monitoring policies create|update --policy-from-file`. The
+  script is idempotent: it finds the email channel by address, the uptime check by display name and
+  each policy by its `policy_key` user label, and updates in place. It plans before it mutates
+  (refuses when two policies share a key; aborts when a lookup fails rather than assuming "nothing
+  exists"). `--dry-run` reads and prints; `--render-only` needs no gcloud. The alert address is an
+  operator-supplied `ALERT_EMAIL`, never in the repo.
+- **What is watched** (thresholds and the Google page each metric type was read from are in
+  `docs/runbooks/monitoring-alerts.md`): uptime on `https://shelfwright.app/health` (2+ regions,
+  10 min) and certificate expiry; Cloud Run 5xx ratio > 10% AND > 5 in 5 min; p99 memory
+  utilization > 90% for 5 min; log-match on instance-terminated and on revision-failed-to-start;
+  Cloud Tasks depth > 500 for 15 min and > 10 non-ok attempts in 10 min; Cloud SQL disk > 80%,
+  backends > 20, CPU > 90% for 15 min.
+- **Thresholds are sized for a near-idle service.** Ratios never stand alone (one failed request on
+  an idle service is 100%), and the count floors sit above what the designed behaviour produces: the
+  enrich worker answers 503 on purpose to request a retry, at most 8 per book with backoff.
+- **deploy.yml auto-rollback.** Record the revision serving 100% before the deploy; after a
+  successful deploy run `update-traffic --to-latest`; if the live smoke then fails (three attempts
+  per probe), route 100% back to the recorded revision and keep the job red. `--to-latest` exists
+  because Cloud Run keeps a traffic pin across later deploys: without it the deploy after any
+  rollback would get no traffic while its smoke passed against the old revision.
+- **min-instances stays 0**, now pinned explicitly in deploy.yml (`--min-instances=0`) so the
+  choice is visible and cannot drift. Published us-central1 prices, request-based billing
+  (<https://cloud.google.com/run/pricing>, read 2026-12-09): an idle minimum instance is billed
+  $0.0000025 per vCPU-second and $0.0000025 per GiB-second. At 1 vCPU / 2 GiB over a 730-hour month
+  (2,628,000 s) that is $6.57 + $13.14 = **$19.71/month** for `min-instances=1`. The free tier
+  (180,000 vCPU-s + 360,000 GiB-s + 2M requests, applied as a spend credit worth at most $5.22) is
+  shared with the existing usage, so the realistic addition is $14.50-$19.71 on top of the current
+  ~$12-16, i.e. $27-36 against a $25 budget. (The issue's "$8-15" estimate predates the move from
+  512Mi to 2Gi; memory is two thirds of the idle price.) Instance-based billing would be $57.82.
+- What makes 0 acceptable: the uptime check probes `/health` from six regions every five minutes,
+  and Cloud Run keeps an idle instance for up to 15 minutes
+  (<https://cloud.google.com/run/docs/about-instance-autoscaling>), so in practice an instance is
+  warm most of the time at no charge (idle instances that are not minimum instances are not
+  billed). Users then meet the 17 s start mainly right after a deploy or an instance recycle.
+
+**Alternatives considered:**
+- Terraform for monitoring -> rejected for now: the rest of `infra/` is numbered bash; one
+  more script matches it, and the policy files are already declarative.
+- PromQL/MQL conditions for the ratio -> rejected: the filter form with `denominatorFilter` is
+  what the JSON reference documents and can be checked structurally offline.
+- Deploy with `--no-traffic --tag`, smoke the tagged URL, then promote (the issue's "poor-man's
+  canary") -> deferred: strictly better (a failed smoke never touches users) but it changes the
+  smoke's target host and token audience and could not be exercised without deploying. The
+  auto-rollback gets most of the benefit with three small steps.
+- `min-instances=1` -> rejected at the current budget; revisit when the budget is raised for the
+  paid tier, or if cold starts show up in user reports despite the warm-keeping probes.
+- Gating `/health/db` for the uptime check (IAM/OIDC) -> not done; the `sql-*` alerts and 5xx cover
+  the database.
+
+**Consequences / residuals:**
+- **Nothing here has been applied.** The policies were validated structurally and the script
+  against a stub `gcloud`; the Monitoring API is the only validator of filters and metric names,
+  and the two log-match filters use bare-text search because Google documents the message texts but
+  not the log field that carries them. First apply = `--dry-run`, then apply, then the checks in
+  the runbook's section 3.
+- The warm-keeping effect of the uptime check is a side effect, not a guarantee: Cloud Run may
+  reclaim an idle instance at any time, and the probes therefore rarely exercise a cold start.
+- The auto-rollback first executes on the first deploy after merge (deploy.yml only runs on
+  `main`). Its jq expression is covered by a unit test that runs where jq is installed (CI). It
+  does not undo migrations, and it cannot catch a release that passes the smoke but is broken for
+  users - the alerts are the backstop there.
+- After any rollback traffic is pinned until the next deploy; a merge that deploys while rolled
+  back puts `main` in front of users again (runbook: revert first or disable the workflow).
+- There is no restart or crash metric for Cloud Run services and no oldest-task-age metric for
+  Cloud Tasks; log matches and queue depth stand in.
+- Alert policies are free until at least 2027-09-01; then about $0.35 per metric condition per
+  month (ten conditions here).
+- Rollback and restore have not been rehearsed (`docs/runbooks/rollback.md` section 6).
