@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatHandlers } from '../api/client'
+import type { ChatHandlers, Conversation } from '../api/client'
+import { deferred } from '../test/deferred'
 
 vi.mock('../api/client', () => ({
   getCurrentConversation: vi.fn(),
@@ -11,6 +12,25 @@ vi.mock('../api/client', () => ({
 
 import { getCurrentConversation, newConversation, streamChat } from '../api/client'
 import ChatView from './ChatView'
+
+const bubbles = () => Array.from(document.querySelectorAll('.bubble')).map((b) => `${b.classList[1]}: ${b.textContent}`)
+const sendButton = () => screen.getByRole('button', { name: /send/i })
+const newChatButton = () => screen.getByRole('button', { name: /new chat/i })
+const composer = () => screen.getByPlaceholderText<HTMLInputElement>(/ask the librarian/i)
+
+/** A stream the test drives by hand: it stays open until `finish()`. */
+function openStream() {
+  const done = deferred<void>()
+  let handlers: ChatHandlers | undefined
+  vi.mocked(streamChat).mockImplementationOnce((_msg: string, h: ChatHandlers) => {
+    handlers = h
+    return done.promise
+  })
+  return {
+    text: (chunk: string) => act(() => handlers!.onText(chunk)),
+    finish: () => act(async () => done.resolve()),
+  }
+}
 
 describe('ChatView', () => {
   beforeEach(() => {
@@ -114,5 +134,124 @@ describe('ChatView', () => {
     expect(await screen.findByText('Dune')).toBeInTheDocument()
     // …and snake_case stays intact (the _internal_ run is NOT italicised/split)
     expect(screen.getByText(/search_internal_database/)).toBeInTheDocument()
+  })
+
+  // #105: the thread has one writer at a time. Each case holds a request open, tries to send
+  // through it, then lets it answer late and checks the thread turn by turn.
+  describe('request ordering (#105)', () => {
+    const HISTORY: Conversation = {
+      id: 'c1',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'hello friend' },
+      ],
+    }
+
+    it('holds a send until the conversation has loaded, then appends it under the history', async () => {
+      const history = deferred<Conversation>()
+      vi.mocked(getCurrentConversation).mockReturnValueOnce(history.promise)
+      render(<ChatView />)
+
+      expect(screen.getByRole('status')).toHaveTextContent(/loading your conversation/i)
+      expect(sendButton()).toBeDisabled()
+      expect(newChatButton()).toBeDisabled()
+
+      // Drafting is allowed while loading; submitting (Enter) is not, and the draft is kept.
+      await userEvent.type(composer(), 'recommend a book{enter}')
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(composer()).toHaveValue('recommend a book')
+      expect(bubbles()).toEqual([])
+
+      await act(async () => history.resolve(HISTORY))
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(sendButton()).toBeEnabled()
+      expect(composer()).toHaveValue('recommend a book')
+
+      const stream = openStream()
+      await userEvent.click(sendButton())
+      await stream.text('Try ')
+      await stream.text('Dune.')
+      await stream.finish()
+
+      expect(streamChat).toHaveBeenCalledTimes(1)
+      expect(streamChat).toHaveBeenCalledWith('recommend a book', expect.anything())
+      expect(bubbles()).toEqual([
+        'user: hi',
+        'assistant: hello friend',
+        'user: recommend a book',
+        'assistant: Try Dune.',
+      ])
+      expect(composer()).toHaveValue('')
+      expect(sendButton()).toBeEnabled()
+    })
+
+    it('unlocks the composer when the conversation fails to load', async () => {
+      const history = deferred<Conversation>()
+      vi.mocked(getCurrentConversation).mockReturnValueOnce(history.promise)
+      render(<ChatView />)
+      expect(sendButton()).toBeDisabled()
+
+      await act(async () => history.reject(new Error('cold start timed out')))
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(sendButton()).toBeEnabled()
+      expect(newChatButton()).toBeEnabled()
+
+      const stream = openStream()
+      await userEvent.type(composer(), 'still there?{enter}')
+      await stream.text('Yes.')
+      await stream.finish()
+      expect(bubbles()).toEqual(['user: still there?', 'assistant: Yes.'])
+    })
+
+    it('holds a send while "New chat" is in flight, so its late answer cannot wipe the turn', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
+      const fresh = deferred<Conversation>()
+      vi.mocked(newConversation).mockReturnValueOnce(fresh.promise)
+      render(<ChatView />)
+      expect(await screen.findByText('hello friend')).toBeInTheDocument()
+
+      await userEvent.click(newChatButton())
+      expect(sendButton()).toBeDisabled()
+      expect(newChatButton()).toBeDisabled()
+      await userEvent.type(composer(), 'something new{enter}')
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(newConversation).toHaveBeenCalledTimes(1)
+
+      await act(async () => fresh.resolve({ id: 'c2', messages: [] }))
+      expect(bubbles()).toEqual([])
+      expect(sendButton()).toBeEnabled()
+
+      const stream = openStream()
+      await userEvent.click(sendButton())
+      await stream.text('Try Dune.')
+      await stream.finish()
+      expect(streamChat).toHaveBeenCalledTimes(1)
+      expect(bubbles()).toEqual(['user: something new', 'assistant: Try Dune.'])
+    })
+
+    it('ignores "New chat" and a second send while a reply is streaming', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
+      render(<ChatView />)
+      expect(await screen.findByText('hello friend')).toBeInTheDocument()
+
+      const stream = openStream()
+      await userEvent.type(composer(), 'first{enter}')
+      await stream.text('Thinking')
+      expect(sendButton()).toBeDisabled()
+      expect(newChatButton()).toBeDisabled()
+      await userEvent.type(composer(), 'second{enter}')
+      await stream.text(' done.')
+      await stream.finish()
+
+      expect(streamChat).toHaveBeenCalledTimes(1)
+      expect(newConversation).not.toHaveBeenCalled()
+      expect(composer()).toHaveValue('second')
+      expect(bubbles()).toEqual([
+        'user: hi',
+        'assistant: hello friend',
+        'user: first',
+        'assistant: Thinking done.',
+      ])
+    })
   })
 })

@@ -42,11 +42,34 @@ export default function ChatView() {
   const [input, setInput] = useState('')
   const [liveSteps, setLiveSteps] = useState<ActivityStep[]>([])
   const [sending, setSending] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [startingNew, setStartingNew] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const stepId = useRef(0)
 
+  // The thread has exactly one writer at a time (#105): the initial load, a send, or "New chat".
+  // Each of them replaces or rewrites the tail of `messages`, so letting two overlap loses a turn —
+  // a late history response used to overwrite the optimistic [user, placeholder] pair, after which
+  // the stream grafted the reply over the last *server* message. Merging the late history under the
+  // optimistic turn instead cannot be made safe: messages carry no ids, and a history read that
+  // lands after the server stored the new turn already contains it, so the turn would show twice.
+  const blocked = !loaded || sending || startingNew
+
   useEffect(() => {
-    void getCurrentConversation().then((c) => setMessages(c.messages))
+    let live = true
+    getCurrentConversation()
+      .then((c) => {
+        if (live) setMessages(c.messages)
+      })
+      // A failed load must not lock the composer for good: the server still appends a new turn to
+      // the stored conversation, the thread just starts without the earlier messages on screen.
+      .catch(() => {})
+      .finally(() => {
+        if (live) setLoaded(true)
+      })
+    return () => {
+      live = false
+    }
   }, [])
 
   useEffect(() => {
@@ -55,7 +78,7 @@ export default function ChatView() {
 
   async function send() {
     const text = input.trim()
-    if (!text || sending) return
+    if (!text || blocked) return
     setInput('')
     setSending(true)
     setLiveSteps([])
@@ -109,17 +132,24 @@ export default function ChatView() {
   }
 
   async function startNew() {
-    const c = await newConversation()
-    setMessages(c.messages)
-    setLiveSteps([])
+    if (blocked) return
+    setStartingNew(true)
+    try {
+      const c = await newConversation()
+      setMessages(c.messages)
+      setLiveSteps([])
+    } finally {
+      setStartingNew(false)
+    }
   }
 
   return (
     <div className="chat">
       <div className="chat-toolbar">
-        <button className="btn btn--ghost" onClick={() => void startNew()} disabled={sending}>New chat</button>
+        <button className="btn btn--ghost" onClick={() => void startNew()} disabled={blocked}>New chat</button>
       </div>
       <div className="chat-thread">
+        {!loaded && <p className="chat-loading" role="status">Loading your conversation…</p>}
         {messages.map((m, i) => (
           <div key={i} className="msg-row">
             {m.role === 'assistant' && m.steps && m.steps.length > 0 && <CompletedActivityTrail steps={m.steps} />}
@@ -146,7 +176,7 @@ export default function ChatView() {
           placeholder="Ask the Librarian…"
           aria-label="Message"
         />
-        <button className="btn" type="submit" disabled={sending}>Send</button>
+        <button className="btn" type="submit" disabled={blocked}>Send</button>
       </form>
     </div>
   )

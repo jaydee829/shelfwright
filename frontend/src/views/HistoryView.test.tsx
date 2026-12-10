@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import HistoryView from './HistoryView'
 import * as client from '../api/client'
+import { deferred } from '../test/deferred'
 
 // The auto-mock of '../api/client' imports the real module to derive its shape,
 // which transitively loads firebase (getAuth throws without env keys under test).
@@ -122,5 +123,28 @@ describe('HistoryView pagination', () => {
     expect(await screen.findByText(/your shelf is empty/i)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /import your history/i })).toHaveAttribute('href', '/import')
     expect(screen.getByRole('link', { name: /add a book/i })).toHaveAttribute('href', '/add')
+  })
+
+  // #105: a page requested before a delete must be appended to the list as it is when it arrives.
+  it('does not bring back a row deleted while "Load more" was in flight', async () => {
+    const full = Array.from({ length: 50 }, (_, i) => item(`a${i}`, `Book ${i}`))
+    const nextPage = deferred<client.HistoryItem[]>()
+    vi.mocked(client.getHistory).mockResolvedValueOnce(full).mockReturnValueOnce(nextPage.promise)
+    vi.mocked(client.deleteHistory).mockResolvedValueOnce()
+    renderView()
+    await screen.findByText('Book 0')
+
+    await userEvent.click(screen.getByRole('button', { name: /load more/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Book 0' }))
+    await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete entry/i }))
+    await waitFor(() => expect(screen.queryByText('Book 0')).not.toBeInTheDocument())
+
+    await act(async () => nextPage.resolve([item('b0', 'Page 2 Book')]))
+
+    const titles = Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
+    expect(titles).toEqual([...full.slice(1).map((h) => h.title), 'Page 2 Book'])
+    expect(client.deleteHistory).toHaveBeenCalledTimes(1)
+    expect(client.deleteHistory).toHaveBeenCalledWith('a0')
   })
 })

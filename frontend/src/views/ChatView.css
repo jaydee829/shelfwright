@@ -10,6 +10,13 @@
   min-height: 50vh;
 }
 
+/* Shown while the stored conversation is still loading (Send / New chat are held until then). */
+.chat-loading {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-body);
+}
+
 /* ---- message row ---- */
 .msg-row { display: flex; flex-direction: column; gap: var(--space-1); }
 

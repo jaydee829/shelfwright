@@ -28,7 +28,9 @@ export default function HistoryView() {
     setLoadingMore(true)
     try {
       const page = await getHistory(PAGE_SIZE, items.length)
-      setItems([...items, ...page])
+      // Append to the list as it is now, not as it was when the request left: a row deleted while
+      // the page was in flight would otherwise come back (#105).
+      setItems((cur) => [...(cur ?? []), ...page])
       setHasMore(page.length === PAGE_SIZE)
     } finally {
       setLoadingMore(false)
