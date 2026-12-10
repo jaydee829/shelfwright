@@ -12,8 +12,86 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-10 - Milestone "1. Ready for new users" complete; issues regrouped into milestones
+- **Status**: Completed (milestone closed 2026-12-10).
+- **Description**: All open issues were sorted into GitHub milestones on 2026-12-09:
+  1 Ready for new users (#104, #105, #106, #114, #137) / 2 Picks and recommendations (#88,
+  #128, #129, #160, #163, #68) / 3 Catalog data quality (#145, #82, #81, #72, #178) /
+  4 Librarian and library views (#84, #56, #107, #71, #14) / 5 Platform upkeep (#171, #172,
+  #173, #115, #152) / 6 Mobile app (#162, #161) / Monetization (parked: #156, #157, #158).
+- **URL**: https://github.com/jaydee829/shelfwright/milestones
+- **Notes**: Milestone 1 shipped as five PRs merged one at a time with a deploy check between
+  each: #176, #177, #175, #159, #174. Small deferred cleanups are listed on GH #152.
+
+### 2026-12-10 - GH #105 (+ ChatView half of #104): frontend races and chat error states
+- **Status**: Completed. PR #174 merged + deployed 2026-12-10.
+- **Description**: Chat Send / New chat wait for the initial load or its retry (a late history
+  load can no longer clobber a sent message); failed load shows a retry banner; failed New chat
+  shows an inline error. Library search uses a latest-request token. History Delete and Load
+  more take turns.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/174
+- **Notes**: Blocking the send was chosen over merging late history under the optimistic
+  message because messages have no ids (a merge could show a turn twice). ChatView still uses a
+  local error banner, not the shared `LoadError` (GH #152). Open: `RecommendationsView` `busy`
+  holds one card id.
+
+### 2026-12-10 - GH #104: shared load/error/retry for every view, recoverable auth gate
+- **Status**: Completed. PR #159 merged + deployed 2026-12-10 (ChatView items in PR #174).
+- **Description**: `lib/useLoad.ts`, `lib/retry.ts`, `components/LoadError` and
+  `components/AccessRetry`; History, Picks, Analysis and Libraries resolve to content, empty
+  state or an error card with retry; the access probe retries then shows a retry screen;
+  Libraries cannot be saved before the saved list has loaded.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/159
+- **Notes**: bugs.md 2026-12-09. New views should use `useLoad` + `LoadError`.
+
+### 2026-12-10 - GH #106: import resilience
+- **Status**: Completed. PR #175 merged + deployed 2026-12-10.
+- **Description**: New user-scoped `GET /api/import/active` (shares one query with the commit
+  gate) lets the Import page resume a running job after reload; a validated local pointer keeps
+  a finished report reachable; status polling backs off 4s-30s and stops after 5 failures with a
+  "Check again" action; file input guarded; server refusal messages surfaced.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/175
+- **Notes**: A finished import now stays on the page until "Import another file". Polling does
+  not pause in a hidden tab (GH #152).
+
+### 2026-12-10 - Request-access mail moved to Resend (sender access@shelfwright.app)
+- **Status**: Completed. PR #179 merged + deployed 2026-12-10; verified live by the operator.
+- **Description**: A Gmail security hold blocked creating an app password for a week, and the
+  operator chose a transactional mail service permanently. Mail goes through Resend's SMTP
+  relay; DNS for shelfwright.app is hosted at Cloudflare (Resend DKIM + `send` SPF/MX records,
+  and a `_dmarc` TXT `v=DMARC1; p=none;` added 2026-12-10).
+- **URL**: https://github.com/jaydee829/shelfwright/pull/179
+- **Notes**: ADR-065 addendum. The approval link is the credential: the decision page is not
+  sign-in gated (operator's choice; notices go only to the ops mailbox).
+
+### 2026-12-09 - Dependencies locked; mcp 2.x; automated Claude PR review
+- **Status**: Completed. PRs #166, #167, #170 merged + deployed 2026-12-09.
+- **Description**: #167 migrated to `mcp` 2.x after an unpinned major release turned CI red and
+  blocked deploys; #170 committed `uv.lock` and made CI, the deploy gate and both images install
+  it; #166 added the `review` check (Claude Code GitHub Action) that replaced the sunset Gemini
+  reviewer.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/170
+- **Notes**: ADR-064, ADR-066; bugs.md 2026-12-09. Follow-ups: GH #171 (ADK `SequentialAgent`
+  deprecation), #172 (Starlette 1.x / FastAPI compatibility read), #173 (automated upgrades;
+  nothing upgrades on its own any more). Local venvs must be re-synced:
+  `uv sync --locked --extra dev --extra claude`.
+
+### 2026-12-09 - Product direction: Shelfwright stays free; Support link only
+- **Status**: Completed. PRs #164 and #168 merged + deployed 2026-12-09.
+- **Description**: Owner decision 2026-12-09: no paid tier until the product and user feedback
+  are further along. A thank-you Support link (top bar, opens buymeacoffee.com/shelfwright) is
+  the only monetization surface; there is no entitlement behind it. #168 also made the theme
+  toggle a bare glyph on phones and repaired the visual-QC harness for the `/api` prefix.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/164
+- **Notes**: Paid-tier work is parked under the Monetization milestone: #156 (BMC webhook +
+  entitlements, closed unmerged), #157 (BYOK), #158 (monetization ADR — its "ADR-064" number is
+  now taken on main and must be renumbered). Both parked migrations must be re-pointed onto
+  `d4e5f6a7b8c9`. #155's free-tier limits stay in force as cost protection. A BMC webhook is
+  registered at /webhooks/bmc but that route is not deployed.
+
 ### 2026-12-09 - GH #137: Concurrent trope/style creation — loser adopts the winner's row
-- **Status**: In review (PR open; NOT merged, NOT deployed; prod not touched, audit not run on prod).
+- **Status**: Completed. PR #177 merged + deployed 2026-12-10. The read-only audit ran against
+  prod 2026-12-10: 0 duplicate style groups, 0 race-marked import rows.
 - **Description**: Trope get-or-create now recovers from a lost creation race inside a
   SAVEPOINT; style creation is serialized by a transaction-scoped advisory lock (no unique
   constraint exists to lean on); `_safe_standardize` no longer swallows database errors.
@@ -22,10 +100,15 @@ This file tracks work history and ticket references.
   disproved on real Postgres (whole-transaction abort + retry instead). Follow-ups for the
   operator: run `python scripts/audit_concurrent_create.py` (read-only) against prod; if it
   lists duplicate styles, a merge tool + `uq_styles_category_name` migration is the durable
-  fix (not built here).
+  fix (not built here). Audit came back clean, so the constraint can go straight in: GH #178.
+
 ### 2026-12-09 - GH #114: Monitoring, alerts, rollback runbook, min-instances decision
-- **Status**: Code + docs complete (PR pending merge); **not applied to GCP** - the operator
-  runs `infra/10-monitoring.sh` (dry-run first).
+- **Status**: Completed. PR #176 merged + deployed 2026-12-10 (first live run of the
+  rollback-aware deploy steps: green, rollback step skipped). `infra/10-monitoring.sh` APPLIED to
+  prod 2026-12-10: 1 email channel (ops mailbox), 1 uptime check, 11 policies, all accepted by
+  the Monitoring API on the first apply. Email delivery confirmed with a temporary always-true
+  policy (since deleted); the console has no "send test notification" for email channels.
+  Still unobserved: the two log-match policies matching a real event; rollback/restore unrehearsed.
 - **Description**: `infra/10-monitoring.sh` + 11 alert-policy files (uptime, 5xx ratio, memory,
   instance terminated, revision failed, Cloud Tasks depth/failures, Cloud SQL disk/connections/
   CPU), deploy.yml auto-rollback on a failed live smoke, runbooks `monitoring-alerts.md` and
@@ -37,7 +120,11 @@ This file tracks work history and ticket references.
   stub gcloud (create / update-in-place / dry-run / refuse-on-duplicate / abort-on-failed-lookup).
 
 ### 2026-12-09 - GH #165: Request-access sign-up (name form + one-click operator approval)
-- **Status**: In review (PR open; NOT merged, NOT deployed, prod migration NOT run).
+- **Status**: Completed and LIVE. PR #169 merged 2026-12-09; prod migrated to `d4e5f6a7b8c9`
+  2026-12-10 UTC after an on-demand backup; email switched on 2026-12-10 via Resend (PR #179,
+  sender `access@shelfwright.app`, repo Variable `ACCESS_REQUEST_SECRETS=enabled`). Operator
+  verified the whole flow on prod the same day (form -> notice -> Approve link -> "you're in"
+  email -> new account signs in); both emails landed in the inbox.
 - **Description**: The not-invited page is now a request form (first/last name; email =
   verified Google address). Requests land in a new `access_requests` table; the operator is
   emailed signed Approve/Decline links (confirm page on GET, decision on POST) or uses

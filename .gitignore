@@ -62,3 +62,14 @@ data/backups/
 
 # CLI chat harness local transcripts (MLflow holds the durable copy)
 .chat_logs/
+
+# Operator tooling and local run output (never commit)
+/cloud-sql-proxy
+data/reports/
+data/debugging/
+
+# Claude Code: personal settings and agent worktrees (public repo; keep them local)
+.claude/
+
+# Raw reading-history exports are personal data, versioned through DVC only
+data/raw/*.csv

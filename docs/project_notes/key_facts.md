@@ -116,6 +116,9 @@ This file tracks important project configuration, constants, and environment det
     `ACCESS_REQUEST_SIGNING_SECRET` ← `librarian-access-signing-secret` (≥32 chars). Wired
     into `--set-secrets` ONLY when repo Variable `ACCESS_REQUEST_SECRETS=enabled`; never via
     `gcloud run services update --update-secrets` (the next deploy's `--set-secrets` wipes it).
+  - **State (2026-12-10)**: LIVE with mail on (`ACCESS_REQUEST_SECRETS=enabled`); verified end
+    to end on prod by the operator. DNS for shelfwright.app is hosted at Cloudflare (Resend
+    DKIM/SPF/MX records plus `_dmarc` TXT `v=DMARC1; p=none;`).
   - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
     Never-notified requests are emailed on their requester's next visit once mail works.
 
@@ -190,8 +193,10 @@ This file tracks important project configuration, constants, and environment det
   the code is tolerated by the ADR-058 guard; behind is not. Migrations are never undone by it.
 - **min-instances = 0** (pinned in deploy.yml). `min-instances=1` at 1 vCPU / 2 GiB is $19.71/month
   at published idle rates; the uptime probes keep an instance warm most of the time for free.
-- **Status**: merged != applied. Until the operator runs the script, the budget email is still the
-  only alert.
+- **Status**: APPLIED to prod 2026-12-10 with the ops mailbox as `ALERT_EMAIL` (1 channel, 1
+  uptime check, 11 policies, all enabled). Email delivery was confirmed with a temporary
+  always-true policy, since deleted. Not yet observed: the two log-match policies firing on a
+  real event. Rollback and restore are unrehearsed (`rollback.md` section 6).
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
