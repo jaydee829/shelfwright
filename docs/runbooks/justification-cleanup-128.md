@@ -72,7 +72,9 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
   --report "data/reports/justification-cleanup-128-$STAMP.json"
 ```
 
-One transaction. On success it prints `APPLIED: set justification = NULL on N suggestion
+One transaction. It prints the database address it is connected to; a `NOTE:` line appears
+if the report was generated against a different address (expected only if the proxy port or
+host name changed between the two commands). On success it prints `APPLIED: set justification = NULL on N suggestion
 row(s)` and every id; `N` must equal `summary.rows_selected`.
 
 It refuses, changing nothing (exit code 1, `REFUSED: ...` with every id involved), when:

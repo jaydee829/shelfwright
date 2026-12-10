@@ -413,6 +413,45 @@ def test_apply_refuses_a_report_that_was_edited_after_review(db_url, engine, tmp
     assert reason in printed
 
 
+def _relabel_database(report_path: Path, label: str) -> None:
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload["database"] = label
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_apply_names_the_database_and_notes_a_report_from_another_address(db_url, engine, tmp_path, capsys):
+    """The address is shown, not gated on: the same database is reachable under several
+    (proxy port, host alias). Ids and hashes are the gate."""
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    recorded = json.loads(report_path.read_text(encoding="utf-8"))["database"]
+    assert recorded == f"{engine.url.host}:{engine.url.port}/{engine.url.database}"
+    assert engine.url.password not in report_path.read_text(encoding="utf-8")
+    _relabel_database(report_path, "elsewhere:6543/some_other_name")
+    capsys.readouterr()
+
+    assert _apply(report_path) == 0
+
+    printed = capsys.readouterr().out
+    assert f"Database: {recorded}" in printed
+    assert f"NOTE: the report was generated against elsewhere:6543/some_other_name, not {recorded}" in printed
+    assert engine.url.password not in printed
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+
+def test_apply_prints_no_address_note_when_the_report_matches(db_url, tmp_path, capsys):
+    _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    capsys.readouterr()
+
+    assert _apply(report_path) == 0
+
+    assert "NOTE" not in capsys.readouterr().out
+
+
 def test_a_report_cannot_be_pointed_at_a_row_the_dry_run_did_not_select(db_url, engine, tmp_path, capsys):
     """The hash ties each report row to the text the reviewer read: retargeting an entry at
     a short justification must not get that row blanked."""

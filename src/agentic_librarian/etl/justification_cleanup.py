@@ -549,8 +549,17 @@ def _apply(engine: Engine, report_path: Path) -> None:
     _require_postgres(engine.dialect.name)
 
     print(f"GH #128 justification cleanup - apply ({len(report.rows)} row(s) in the report)")
-    print(f"Database: {database_label(engine)} (report was generated against {report.database})")
-    print(f"Report: {report_path} generated at {report.generated_at}")
+    target = database_label(engine)
+    print(f"Database: {target}")
+    print(f"Report: {report_path} generated at {report.generated_at} against {report.database}")
+    if target != report.database:
+        # Not a refusal: one database is reachable under several addresses (proxy port,
+        # host alias) and two under the same one, so the address proves nothing either way.
+        # The ids and text hashes are what tie the report to this database.
+        print(
+            f"NOTE: the report was generated against {report.database}, not {target}. "
+            "Every reported id and text hash is still checked against this database."
+        )
     with engine.connect() as connection:
         updated = apply_report(connection, report)
         connection.commit()
