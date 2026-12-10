@@ -1,0 +1,41 @@
+{
+  "displayName": "shelfwright: Cloud SQL disk filling up",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "sql-disk"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Shelfwright database disk above 80%",
+    "content": "The Cloud SQL instance has used more than 80% of its disk quota (10 GB) for 10 minutes. A full disk stops all writes. Point-in-time-recovery write-ahead logs count against the same disk.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#sql-disk"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "86400s"
+  },
+  "conditions": [
+    {
+      "displayName": "disk utilization above 0.8",
+      "conditionThreshold": {
+        "filter": "metric.type=\"cloudsql.googleapis.com/database/disk/utilization\" AND resource.type=\"cloudsql_database\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_MEAN"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0.8,
+        "duration": "600s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}
