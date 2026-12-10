@@ -12,7 +12,8 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event, EventActions
 from typing_extensions import override
 
-from agentic_librarian.agents.candidates import extract_candidate_ids, extract_discovery_pairs
+from agentic_librarian.agents.candidates import extract_candidate_ids, extract_discovery_pairs, extract_verdict
+from agentic_librarian.agents.schemas import CriticVerdict
 from agentic_librarian.agents.services import AnalystAgent, CriticAgent, ExplorerAgent
 from agentic_librarian.mcp.server import (
     enrich_and_persist_work,
@@ -43,19 +44,22 @@ class EnrichmentAgent(BaseAgent):
 
 
 class LoggerAgent(BaseAgent):
+    """Logs each of the Critic's picks with that pick's own rationale (GH #128) and publishes the
+    reply text as state["recommendation"]. A Critic answer without structured picks logs nothing:
+    prose does not say which work it is about, and candidate_ids is in gather order, not ranked."""
+
     @override
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
-        recommendation = ctx.session.state.get("recommendation") or ""
-        candidate_ids = list(ctx.session.state.get("candidate_ids") or [])
-        if recommendation and candidate_ids:
-            # Log the first candidate as the acted suggestion; justification is the Critic's text.
-            # TODO(spec5): candidate_ids is in gather order, not the Critic's ranked order — log the
-            # Critic's actual top pick once the Critic emits a structured ranking, not just prose.
-            await asyncio.to_thread(
-                log_suggestion, work_id=candidate_ids[0], context="recommendation", justification=recommendation[:1000]
+        recommendation, picks = extract_verdict(ctx.session.state.get("critic_verdict"))
+        logged = False
+        for work_id, justification in picks:
+            reply = await asyncio.to_thread(
+                log_suggestion, work_id=work_id, context="recommendation", justification=justification
             )
+            logged = logged or not str(reply).startswith("Error")
         yield Event(
-            author=self.name, actions=EventActions(state_delta={"logged": bool(recommendation and candidate_ids)})
+            author=self.name,
+            actions=EventActions(state_delta={"recommendation": recommendation, "logged": logged}),
         )
 
 
@@ -69,9 +73,9 @@ def create_recommendation_pipeline() -> SequentialAgent:
             InternalCandidatesAgent(name="InternalCandidates"),
             ExplorerAgent(),
             EnrichmentAgent(name="Enrichment"),
-            # output_key is essential: it writes the Critic's recommendation into
-            # state["recommendation"], which run_recommendation returns and the Logger reads.
-            CriticAgent(output_key="recommendation"),
+            # output_key is essential: it writes the Critic's verdict into state, where the
+            # Logger reads it and publishes state["recommendation"] for run_recommendation.
+            CriticAgent(output_key="critic_verdict", output_schema=CriticVerdict),
             LoggerAgent(name="Logger"),
         ],
     )

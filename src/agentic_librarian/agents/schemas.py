@@ -25,3 +25,24 @@ class Discoveries(BaseModel):
     """The Explorer's structured web discoveries."""
 
     books: list[Discovery] = Field(default_factory=list)
+
+
+class CriticPick(BaseModel):
+    # Defaults on every field: ADK validates the Critic's JSON against this schema and raises on
+    # a missing field, which would fail the whole run. extract_verdict drops incomplete picks.
+    work_id: str = Field(
+        default="", description="Catalog work id (UUID) of one recommended book, exactly as the tools returned it."
+    )
+    justification: str = Field(
+        default="",
+        description="One or two sentences on why this book fits the reader. About this book only: no other titles.",
+    )
+
+
+class CriticVerdict(BaseModel):
+    """The one-shot Critic's answer: the reply the user reads, plus each pick on its own (GH #128)."""
+
+    recommendation: str = Field(default="", description="The complete recommendation text shown to the user.")
+    picks: list[CriticPick] = Field(
+        default_factory=list, description="One entry per recommended book, in ranked order."
+    )

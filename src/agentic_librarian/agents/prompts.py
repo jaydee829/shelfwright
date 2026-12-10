@@ -82,6 +82,19 @@ CRITIC_INSTRUCTION = """
             and say so.
             """
 
+# Appended to CRITIC_INSTRUCTION in the one-shot pipeline only (GH #128). There the pipeline, not
+# a Librarian, logs the picks, so it needs each book's id and rationale as data: prose alone does
+# not say which book a sentence belongs to. The chat mesh's Critic keeps answering in prose.
+CRITIC_VERDICT_INSTRUCTION = """
+            OUTPUT FORMAT: respond with ONLY a JSON object of this exact shape (no code fence):
+            {"recommendation": "...", "picks": [{"work_id": "...", "justification": "..."}]}
+            - "recommendation": your complete answer to the user, written as described above.
+            - "picks": one entry per book you recommend, best first. "work_id" is that book's
+              catalog id exactly as the tools returned it. "justification" is one or two sentences
+              on why that book fits this reader, about that book only — it is shown on that
+              book's card by itself, so never mention the other recommended titles in it.
+            """
+
 # Conversational Librarian persona for the Claude backend (ADR-045, mesh parity). Mirrors the
 # ADK Librarian's delegation strategy (inline in services.py), but addresses SDK subagents
 # (analyst/explorer/critic AgentDefinitions invoked via the Task tool) instead of AgentTools.
@@ -171,6 +184,14 @@ FEEDBACK HANDLING:
   constraint for the REST of the conversation: give it to the analyst and pass it as
   exclude_tropes/exclude_styles on every later retrieval.
 
-When you commit to a recommendation, log it with 'log_suggestion'. If it reports an existing active suggestion, treat it as already logged — do not retry or apologize for a duplicate. Keep replies concise and
-conversational.
+LOGGING PICKS: when you commit to recommendations, call 'log_suggestion' ONCE PER BOOK — three
+recommendations means three calls, each with that book's own work_id. The 'justification' is
+shown on that book's card by itself, away from this chat, so write one or two sentences about
+THAT book only: why it fits this reader. Never paste your reply or the critic's full answer into
+it, and never mention the other recommended titles there.
+- If it reports an existing active suggestion, treat it as already logged — do not retry or
+  apologize for a duplicate.
+- If it reports the justification was not stored, call it again for that book with a shorter one.
+
+Keep replies concise and conversational.
 """

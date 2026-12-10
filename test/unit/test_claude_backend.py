@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -25,30 +26,46 @@ def _fake_query_factory(scripted):
     return fake_query, calls
 
 
-def test_claude_backend_sequences_pipeline_and_returns_recommendation():
-    # Analyst -> targets ; Explorer -> discoveries (empty) ; Critic -> recommendation text.
-    scripted = [
-        [
-            _Result(
-                result='{"tropes": ["heist"], "styles": [], "session_constraints": []}',
-                structured_output={"tropes": ["heist"], "styles": [], "session_constraints": []},
-            )
-        ],  # Analyst
-        [_Result(result='{"books": []}', structured_output={"books": []})],  # Explorer (no discoveries)
-        [_Result(result="I recommend The Long War because it features grimdark war.")],  # Critic
-    ]
-    fake_query, calls = _fake_query_factory(scripted)
+_ANALYST_TURN = [
+    _Result(
+        result='{"tropes": ["heist"], "styles": [], "session_constraints": []}',
+        structured_output={"tropes": ["heist"], "styles": [], "session_constraints": []},
+    )
+]
+_EXPLORER_TURN = [_Result(result='{"books": []}', structured_output={"books": []})]  # no discoveries
+_REPLY = "[New] The Long War — grimdark attrition. [New] Paper Crowns — a heist against a court."
+_PICKS = [
+    {"work_id": "11111111-1111-4111-8111-111111111111", "justification": "Attrition warfare, told from the mud."},
+    {"work_id": "22222222-2222-4222-8222-222222222222", "justification": "A crew robs a court of its seals."},
+]
 
+
+def _run_one_shot(critic_text):
+    fake_query, calls = _fake_query_factory([_ANALYST_TURN, _EXPLORER_TURN, [_Result(result=critic_text)]])
     with (
         patch("agentic_librarian.agents.backends.claude.query", fake_query),
         patch("agentic_librarian.agents.backends.claude.extract_candidate_ids", return_value=["w1"]),
         patch("agentic_librarian.agents.backends.claude.log_suggestion") as mock_log,
     ):
         out = ClaudeBackend().run_recommendation("a heist book")
-
-    assert "recommend" in out.lower()
     assert calls["i"] == 3  # Analyst, Explorer, Critic each queried once
-    mock_log.assert_called_once()  # the top candidate was logged
+    return out, mock_log
+
+
+def test_claude_backend_logs_each_pick_with_its_own_rationale():
+    # GH #128: the Critic's structured verdict carries one rationale per book.
+    out, mock_log = _run_one_shot(json.dumps({"recommendation": _REPLY, "picks": _PICKS}))
+    assert out == _REPLY  # the user reads the reply, not the JSON envelope
+    assert [c.kwargs for c in mock_log.call_args_list] == [
+        {"work_id": p["work_id"], "context": "recommendation", "justification": p["justification"]} for p in _PICKS
+    ]
+
+
+def test_claude_backend_logs_nothing_when_the_critic_answers_in_prose():
+    # Prose does not say which candidate it is about; candidate_ids[0] is gather order, not rank.
+    out, mock_log = _run_one_shot(_REPLY)
+    assert out == _REPLY
+    mock_log.assert_not_called()
 
 
 class _FakeTextBlock:

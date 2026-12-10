@@ -85,9 +85,22 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "log_suggestion",
-        "Log a recommendation to the Suggestions table.",
+        # The function's own docstring is the contract (GH #128): ADK builds its description
+        # from it too, so the two backends cannot drift on what a justification is.
+        inspect.getdoc(mcp_server.log_suggestion) or "",
         _schema(
-            {"work_id": _STR, "context": _STR, "justification": _STR, "conversation_id": _STR},
+            {
+                "work_id": {**_STR, "description": "Catalog id (UUID) of the single book being recommended."},
+                "context": {**_STR, "description": "A few words on what prompted the pick."},
+                "justification": {
+                    **_STR,
+                    "description": (
+                        "One or two sentences, at most "
+                        f"{mcp_server.MAX_JUSTIFICATION_CHARS} characters, about this book only."
+                    ),
+                },
+                "conversation_id": _STR,
+            },
             required=["work_id", "context", "justification"],
         ),
         mcp_server.log_suggestion,

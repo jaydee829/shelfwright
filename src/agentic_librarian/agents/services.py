@@ -7,6 +7,7 @@ from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
+from pydantic import BaseModel
 
 from agentic_librarian.agents import prompts
 from agentic_librarian.agents.schemas import Targets
@@ -101,17 +102,25 @@ class ExplorerAgent(LlmAgent):
 class CriticAgent(LlmAgent):
     """The Matchmaker. Nuanced ranking and history validation.
 
-    output_key: when set (the recommendation pipeline passes "recommendation"), the Critic's final
+    output_key: when set (the recommendation pipeline passes "critic_verdict"), the Critic's final
     response is written to session state under that key so the pipeline can read it. The
-    conversational mesh constructs it without an output_key (it reads the AgentTool return value)."""
+    conversational mesh constructs it without an output_key (it reads the AgentTool return value).
 
-    def __init__(self, output_key: str | None = None):
+    output_schema: the one-shot pipeline passes CriticVerdict so each pick arrives with its own
+    work id and rationale (GH #128). Function tools and output_schema combine (ADR-040, as on the
+    Analyst). The conversational mesh leaves it unset: there the Librarian reads prose."""
+
+    def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
+        instruction = prompts.CRITIC_INSTRUCTION
+        if output_schema is not None:
+            instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
             model=_gemini(_model_name()),
             name="Critic",
             description="Ranks book candidates using vector similarity and ensures no duplicates in history.",
-            instruction=prompts.CRITIC_INSTRUCTION,
+            instruction=instruction,
             output_key=output_key,
+            output_schema=output_schema,
             tools=[
                 FunctionTool(make_async_tool(search_internal_database)),
                 FunctionTool(make_async_tool(get_work_details)),
@@ -213,8 +222,16 @@ ADK_LIBRARIAN_INSTRUCTION = """
               constraint for the REST of the conversation: give it to the Analyst and pass it as
               exclude_tropes/exclude_styles on every later retrieval.
 
-            When you commit to a recommendation, log it with 'log_suggestion'. If it reports an existing active suggestion, treat it as already logged — do not retry or apologize for a duplicate. Keep replies concise and
-            conversational.
+            LOGGING PICKS: when you commit to recommendations, call 'log_suggestion' ONCE PER BOOK — three
+            recommendations means three calls, each with that book's own work_id. The 'justification' is
+            shown on that book's card by itself, away from this chat, so write one or two sentences about
+            THAT book only: why it fits this reader. Never paste your reply or the Critic's full answer into
+            it, and never mention the other recommended titles there.
+            - If it reports an existing active suggestion, treat it as already logged — do not retry or
+              apologize for a duplicate.
+            - If it reports the justification was not stored, call it again for that book with a shorter one.
+
+            Keep replies concise and conversational.
             """
 
 
