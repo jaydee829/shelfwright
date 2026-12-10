@@ -34,6 +34,16 @@ UndefinedColumn. The one Work reference in this module (_plan_duplicate_works) i
 column-explicit (`session.query(Work.id, Work.title, Author.name)`) — keep any future Work
 query that shape. Author/Narrator/Edition/ReadingHistory/Suggestions entity loads are safe:
 this migration adds no columns to those tables.
+
+SAME INVARIANT, migration e5f6a7b8c9d0 (GH #160): that revision ADDS columns to `suggestions`
+and creates `to_read`. Run against a database that has not had it yet, a plain
+`session.query(Suggestions)` would select columns that do not exist. So in this module:
+  - every Suggestions load carries `_SUGGESTION_PRE_STATE` (load_only of the columns that
+    predate the revision) — never query or `session.get` Suggestions without it;
+  - `to_read` is never entity-loaded (the ToRead model is not imported here): it is read and
+    written through `_TO_READ`, the Core table, with explicit columns, and only after
+    `_has_to_read` says the table exists.
+test_works_merge_to_read.py downgrades to the pre-state schema and runs plan + apply to prove it.
 """
 
 from __future__ import annotations
@@ -45,13 +55,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm.attributes import set_committed_value
 
 from agentic_librarian.db.models import (
     Author,
     AuthorStyle,
+    Base,
     DetectedDuplicate,
     Edition,
     Narrator,
@@ -65,6 +78,27 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.enrichment.two_phase import _normalize
+
+# See the module docstring: the only shape in which this module may load Suggestions.
+_SUGGESTION_PRE_STATE = load_only(
+    Suggestions.id,
+    Suggestions.work_id,
+    Suggestions.user_id,
+    Suggestions.suggested_at,
+    Suggestions.status,
+)
+
+# Core table, not the ORM model, so nothing here can entity-load a table that may not exist.
+_TO_READ = Base.metadata.tables["to_read"]
+_TO_READ_ACTIVE = ("saved", "reading")
+
+
+def _has_to_read(session: Session) -> bool:
+    """Whether `to_read` exists in the database this session talks to (it does not before
+    migration e5f6a7b8c9d0). Asked of the session's own connection so the answer belongs to
+    the transaction the plan and the apply run in."""
+    return sa_inspect(session.connection()).has_table(_TO_READ.name)
+
 
 # --------------------------------------------------------------------------------------------
 # Plan dataclasses. Every entry carries the EXACT ids involved — apply_dedup never re-derives.
@@ -619,7 +653,13 @@ def _plan_suggestions(session: Session) -> list[KeepDeleteGroup]:
     # Minor 3 (final review): order_by + sorted losers — see _plan_authors's comment. Survivor
     # selection here is already order-independent (min by (suggested_at, str(id))); ordering
     # keeps loser_ids stable across re-plans too.
-    rows = session.query(Suggestions).filter_by(status="Suggested").order_by(Suggestions.id).all()
+    rows = (
+        session.query(Suggestions)
+        .options(_SUGGESTION_PRE_STATE)
+        .filter_by(status="Suggested")
+        .order_by(Suggestions.id)
+        .all()
+    )
     groups: dict[tuple[UUID, UUID], list[Suggestions]] = defaultdict(list)
     for s in rows:
         groups[(s.user_id, s.work_id)].append(s)
@@ -633,10 +673,10 @@ def _plan_suggestions(session: Session) -> list[KeepDeleteGroup]:
     return out
 
 
-def _apply_keep_delete(session: Session, model, group: KeepDeleteGroup) -> dict[str, int]:
+def _apply_keep_delete(session: Session, model, group: KeepDeleteGroup, *, options=()) -> dict[str, int]:
     stats = {"deleted": 0, "skipped_stale": 0}
     for loser_id in group.loser_ids:
-        row = session.get(model, loser_id)
+        row = session.get(model, loser_id, options=list(options))
         if row is None:
             stats["skipped_stale"] += 1
             continue
@@ -1549,7 +1589,7 @@ def apply_dedup(session: Session, plan: DedupPlan) -> dict[str, int]:
         result["skipped_stale"] += stats["skipped_stale"]
 
     for group in plan.duplicate_suggestions:
-        stats = _apply_keep_delete(session, Suggestions, group)
+        stats = _apply_keep_delete(session, Suggestions, group, options=(_SUGGESTION_PRE_STATE,))
         result["duplicate_suggestions"] += stats["deleted"]
         result["skipped_stale"] += stats["skipped_stale"]
 
@@ -1751,6 +1791,14 @@ class WorkMergeComposition:
     repoint_suggestion_ids: list[UUID] = field(default_factory=list)
     drop_duplicate_suggestion_ids: list[UUID] = field(default_factory=list)
 
+    # 2b. To Read entries (GH #160) — same rule as suggestions, on uq_to_read_active. All three
+    # stay empty when the table does not exist yet. relink = (to_read id, suggestion id): an
+    # entry that survives but points at a suggestion this merge drops is moved onto the
+    # suggestion that is kept for that reader, so the FK never dangles.
+    repoint_to_read_ids: list[UUID] = field(default_factory=list)
+    drop_duplicate_to_read_ids: list[UUID] = field(default_factory=list)
+    relink_to_read: list[tuple[UUID, UUID]] = field(default_factory=list)
+
     # 3. Trope/style links: union onto the survivor.
     copy_trope_links: list[tuple[UUID, UUID, float, str | None]] = field(default_factory=list)
     drop_trope_links: list[tuple[UUID, UUID]] = field(default_factory=list)
@@ -1861,31 +1909,78 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
                     narrator_ids.add(nid)
 
     # --- 2. Suggestions ------------------------------------------------------------------------
-    survivor_active_users = {
-        s.user_id
+    # user -> the active suggestion that ends up on the survivor for them (the survivor's own,
+    # or the first loser suggestion repointed onto it).
+    kept_active_suggestion: dict[UUID, UUID] = {
+        s.user_id: s.id
         for s in session.query(Suggestions)
+        .options(_SUGGESTION_PRE_STATE)
         .filter_by(work_id=survivor_id, status="Suggested")
         .order_by(Suggestions.id)
         .all()
     }
+    dropped_suggestion_user: dict[UUID, UUID] = {}
     for loser_id in loser_ids:
         for s in (
-            session.query(Suggestions).filter_by(work_id=loser_id, status="Suggested").order_by(Suggestions.id).all()
+            session.query(Suggestions)
+            .options(_SUGGESTION_PRE_STATE)
+            .filter_by(work_id=loser_id, status="Suggested")
+            .order_by(Suggestions.id)
+            .all()
         ):
-            if s.user_id in survivor_active_users:
+            if s.user_id in kept_active_suggestion:
                 comp.drop_duplicate_suggestion_ids.append(s.id)
+                dropped_suggestion_user[s.id] = s.user_id
             else:
                 comp.repoint_suggestion_ids.append(s.id)
-                survivor_active_users.add(s.user_id)
+                kept_active_suggestion[s.user_id] = s.id
         # Non-'Suggested' (Accepted/Rejected/etc.) suggestions carry no active-uniqueness
         # constraint — always repoint, never drop.
         for s in (
             session.query(Suggestions)
+            .options(_SUGGESTION_PRE_STATE)
             .filter(Suggestions.work_id == loser_id, Suggestions.status != "Suggested")
             .order_by(Suggestions.id)
             .all()
         ):
             comp.repoint_suggestion_ids.append(s.id)
+
+    # --- 2b. To Read entries (GH #160) ---------------------------------------------------------
+    # Mirrors the suggestions rule on uq_to_read_active ((user_id, work_id) WHERE state IN
+    # ('saved','reading')): a loser's ACTIVE entry is dropped when that reader already has an
+    # active entry on the survivor, otherwise repointed; resolved entries ('finished',
+    # 'removed') carry no uniqueness and are always repointed. State is a NOT NULL column
+    # under a CHECK constraint — a structural distinguisher, not a sometimes-populated one.
+    if _has_to_read(session):
+        users_active_on_survivor = set(
+            session.execute(
+                select(_TO_READ.c.user_id)
+                .where(_TO_READ.c.work_id == survivor_id, _TO_READ.c.state.in_(_TO_READ_ACTIVE))
+                .order_by(_TO_READ.c.id)
+            ).scalars()
+        )
+        for loser_id in loser_ids:
+            for entry_id, user_id, state in session.execute(
+                select(_TO_READ.c.id, _TO_READ.c.user_id, _TO_READ.c.state)
+                .where(_TO_READ.c.work_id == loser_id)
+                .order_by(_TO_READ.c.id)
+            ).all():
+                if state in _TO_READ_ACTIVE and user_id in users_active_on_survivor:
+                    comp.drop_duplicate_to_read_ids.append(entry_id)
+                    continue
+                comp.repoint_to_read_ids.append(entry_id)
+                if state in _TO_READ_ACTIVE:
+                    users_active_on_survivor.add(user_id)
+        if dropped_suggestion_user:
+            dropped_entries = set(comp.drop_duplicate_to_read_ids)
+            for entry_id, suggestion_id in session.execute(
+                select(_TO_READ.c.id, _TO_READ.c.suggestion_id)
+                .where(_TO_READ.c.suggestion_id.in_(list(dropped_suggestion_user)))
+                .order_by(_TO_READ.c.id)
+            ).all():
+                if entry_id not in dropped_entries:
+                    kept = kept_active_suggestion[dropped_suggestion_user[suggestion_id]]
+                    comp.relink_to_read.append((entry_id, kept))
 
     # --- 3. Trope/style links: union ------------------------------------------------------------
     survivor_trope_ids = {
@@ -2010,6 +2105,9 @@ WORKS_MERGE_OPS = (
     "drop_narrator",
     "repoint_suggestion",
     "drop_duplicate_suggestion",
+    "repoint_to_read",
+    "drop_duplicate_to_read",
+    "relink_to_read",
     "copy_link",
     "drop_link",
     "copy_contributor",
@@ -2036,6 +2134,9 @@ def works_merge_tokens(compositions: list[WorkMergeComposition]) -> set[str]:
             tokens.update(f"drop_narrator:{item}" for item in mg.delete_narrators)
         tokens.update(f"repoint_suggestion:{sid}" for sid in comp.repoint_suggestion_ids)
         tokens.update(f"drop_duplicate_suggestion:{sid}" for sid in comp.drop_duplicate_suggestion_ids)
+        tokens.update(f"repoint_to_read:{tid}" for tid in comp.repoint_to_read_ids)
+        tokens.update(f"drop_duplicate_to_read:{tid}" for tid in comp.drop_duplicate_to_read_ids)
+        tokens.update(f"relink_to_read:{item}" for item in comp.relink_to_read)
         tokens.update(f"copy_link:trope:{item}" for item in comp.copy_trope_links)
         tokens.update(f"drop_link:trope:{item}" for item in comp.drop_trope_links)
         tokens.update(f"copy_link:style:{item}" for item in comp.copy_style_links)
@@ -2082,6 +2183,11 @@ def render_works_merge_apply_report(
         lines.append(
             f"    repoint_suggestions={comp.repoint_suggestion_ids}  "
             f"drop_duplicate_suggestions={comp.drop_duplicate_suggestion_ids}"
+        )
+        lines.append(
+            f"    repoint_to_read={comp.repoint_to_read_ids}  "
+            f"drop_duplicate_to_read={comp.drop_duplicate_to_read_ids}  "
+            f"relink_to_read={comp.relink_to_read}"
         )
         lines.append(
             f"    copy_trope_links={len(comp.copy_trope_links)}  drop_trope_links={len(comp.drop_trope_links)}  "
@@ -2186,7 +2292,8 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
     fresh ⊆ reviewed is fine (skipped_stale territory, reported not refused).
 
     Executes ALL applyable clusters' compositions in ONE transaction, in per-cluster order
-    (editions -> suggestions -> links -> contributors -> detected_duplicates -> Work deletes),
+    (editions -> to_read -> suggestions -> links -> contributors -> detected_duplicates -> Work
+    deletes),
     matching the design spec's ordered steps. Every row lookup re-verifies against the session
     at apply time (session.get) and anything vanished since the fresh plan was composed a moment
     ago is counted under skipped_stale rather than raising — the ordinary "apply what was shown,
@@ -2236,6 +2343,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         "drop_narrator": 0,
         "repoint_suggestion": 0,
         "drop_duplicate_suggestion": 0,
+        "repoint_to_read": 0,
+        "drop_duplicate_to_read": 0,
+        "relink_to_read": 0,
         "copy_link": 0,
         "drop_link": 0,
         "copy_contributor": 0,
@@ -2332,16 +2442,48 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
                 session.delete(le)
             session.flush()
 
+        # 2b first. To Read entries, BEFORE the suggestion drops below: to_read.suggestion_id
+        # references suggestions, so an entry must be dropped or relinked before the
+        # suggestion it points at is deleted. Core statements by id, each guarded by the
+        # row's CURRENT work_id / suggestion_id — a row that moved since the plan was
+        # composed matches nothing and is counted stale rather than rewritten. These lists
+        # are empty when the table does not exist, so nothing here runs pre-migration.
+        loser_id_list = list(comp.loser_ids)
+        for tid in comp.drop_duplicate_to_read_ids:
+            done = session.execute(
+                delete(_TO_READ).where(
+                    _TO_READ.c.id == tid,
+                    _TO_READ.c.work_id.in_(loser_id_list),
+                    _TO_READ.c.state.in_(_TO_READ_ACTIVE),
+                )
+            ).rowcount
+            result["drop_duplicate_to_read" if done else "skipped_stale"] += 1
+        for tid in comp.repoint_to_read_ids:
+            done = session.execute(
+                update(_TO_READ)
+                .where(_TO_READ.c.id == tid, _TO_READ.c.work_id.in_(loser_id_list))
+                .values(work_id=comp.survivor_id)
+            ).rowcount
+            result["repoint_to_read" if done else "skipped_stale"] += 1
+        dropped_suggestion_ids = list(comp.drop_duplicate_suggestion_ids)
+        for tid, kept_suggestion_id in comp.relink_to_read:
+            done = session.execute(
+                update(_TO_READ)
+                .where(_TO_READ.c.id == tid, _TO_READ.c.suggestion_id.in_(dropped_suggestion_ids))
+                .values(suggestion_id=kept_suggestion_id)
+            ).rowcount
+            result["relink_to_read" if done else "skipped_stale"] += 1
+
         # 2. Suggestions.
         for sid in comp.repoint_suggestion_ids:
-            s = session.get(Suggestions, sid)
+            s = session.get(Suggestions, sid, options=[_SUGGESTION_PRE_STATE])
             if s is None:
                 result["skipped_stale"] += 1
                 continue
             s.work_id = comp.survivor_id
             result["repoint_suggestion"] += 1
         for sid in comp.drop_duplicate_suggestion_ids:
-            s = session.get(Suggestions, sid)
+            s = session.get(Suggestions, sid, options=[_SUGGESTION_PRE_STATE])
             if s is None:
                 result["skipped_stale"] += 1
                 continue
@@ -2440,6 +2582,14 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             if w is None:
                 result["skipped_stale"] += 1
                 continue
+            # Deleting a Work makes the ORM load Work.suggestions (to detach the children) —
+            # a full Suggestions entity load, which selects columns a pre-e5f6a7b8c9d0
+            # database does not have (see the module docstring; found by the pre-migration
+            # fixture test). Step 2 already repointed or dropped every loser suggestion the
+            # plan saw, so the collection is declared empty instead of loaded. A suggestion
+            # that appeared since is NOT silently detached: suggestions.work_id's foreign key
+            # fails the flush and the whole apply rolls back.
+            set_committed_value(w, "suggestions", [])
             session.delete(w)
             result["delete_work"] += 1
         session.flush()
