@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
@@ -125,26 +125,43 @@ describe('HistoryView pagination', () => {
     expect(screen.getByRole('link', { name: /add a book/i })).toHaveAttribute('href', '/add')
   })
 
-  // #105: a page requested before a delete must be appended to the list as it is when it arrives.
-  it('does not bring back a row deleted while "Load more" was in flight', async () => {
-    const full = Array.from({ length: 50 }, (_, i) => item(`a${i}`, `Book ${i}`))
-    const nextPage = deferred<client.HistoryItem[]>()
-    vi.mocked(client.getHistory).mockResolvedValueOnce(full).mockReturnValueOnce(nextPage.promise)
+  // #105: pages are requested by offset, so a delete may not overlap a page request — it would
+  // shift the rows under it. The delete waits; afterwards the list and the next offset are exact.
+  it('holds a delete while "Load more" is in flight, keeping rows and offsets exact', async () => {
+    const page = (prefix: string) => Array.from({ length: 50 }, (_, i) => item(`${prefix}${i}`, `Book ${prefix}${i}`))
+    const [first, second] = [page('a'), page('b')]
+    const secondRequest = deferred<client.HistoryItem[]>()
+    vi.mocked(client.getHistory)
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(secondRequest.promise)
+      .mockResolvedValueOnce([item('c0', 'Book c0')])
     vi.mocked(client.deleteHistory).mockResolvedValueOnce()
     renderView()
-    await screen.findByText('Book 0')
+    await screen.findByText('Book a0')
+    // Text and label queries on purpose: role queries walk all 100 rows' accessible names and are
+    // slow enough here to threaten the test timeout.
+    const titles = () => Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
 
-    await userEvent.click(screen.getByRole('button', { name: /load more/i }))
-    await userEvent.click(screen.getByRole('button', { name: 'Actions for Book 0' }))
-    await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
-    await userEvent.click(screen.getByRole('button', { name: /delete entry/i }))
-    await waitFor(() => expect(screen.queryByText('Book 0')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByText('Load more'))
+    fireEvent.click(screen.getByLabelText('Actions for Book a0'))
+    fireEvent.click(screen.getByText('Delete'))
+    const deleteEntry = screen.getByText('Delete entry')
+    expect(deleteEntry).toBeDisabled()
+    fireEvent.click(deleteEntry)
+    expect(client.deleteHistory).not.toHaveBeenCalled()
 
-    await act(async () => nextPage.resolve([item('b0', 'Page 2 Book')]))
+    await act(async () => secondRequest.resolve(second))
+    expect(titles()).toEqual([...first, ...second].map((h) => h.title))
 
-    const titles = Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
-    expect(titles).toEqual([...full.slice(1).map((h) => h.title), 'Page 2 Book'])
+    expect(deleteEntry).toBeEnabled()
+    fireEvent.click(deleteEntry)
+    await waitFor(() => expect(screen.queryByText('Book a0')).not.toBeInTheDocument())
     expect(client.deleteHistory).toHaveBeenCalledTimes(1)
     expect(client.deleteHistory).toHaveBeenCalledWith('a0')
+
+    fireEvent.click(screen.getByText('Load more'))
+    await screen.findByText('Book c0')
+    expect(vi.mocked(client.getHistory).mock.calls).toEqual([[50, 0], [50, 50], [50, 99]])
+    expect(titles()).toEqual([...first.slice(1), ...second, { title: 'Book c0' }].map((h) => h.title))
   })
 })

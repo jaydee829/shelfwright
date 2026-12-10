@@ -23,13 +23,14 @@ export default function HistoryView() {
     })
   }, [])
 
+  // "Load more" and delete take turns (#105). The page is requested by offset, so a delete the
+  // server applies while that request is in flight shifts every later row up by one and the page
+  // would silently skip a row; the client cannot tell which of the two the server handled first.
   async function loadMore() {
-    if (items === null) return
+    if (items === null || loadingMore || deleting) return
     setLoadingMore(true)
     try {
       const page = await getHistory(PAGE_SIZE, items.length)
-      // Append to the list as it is now, not as it was when the request left: a row deleted while
-      // the page was in flight would otherwise come back (#105).
       setItems((cur) => [...(cur ?? []), ...page])
       setHasMore(page.length === PAGE_SIZE)
     } finally {
@@ -38,7 +39,7 @@ export default function HistoryView() {
   }
 
   async function doDelete() {
-    if (!confirm) return
+    if (!confirm || deleting || loadingMore) return
     setDeleting(true)
     setError(null)
     try {
@@ -143,7 +144,7 @@ export default function HistoryView() {
         ))}
       </ul>
       {hasMore && (
-        <button className="btn btn--ghost history-load-more" onClick={() => void loadMore()} disabled={loadingMore}>
+        <button className="btn btn--ghost history-load-more" onClick={() => void loadMore()} disabled={loadingMore || deleting}>
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       )}
@@ -166,7 +167,7 @@ export default function HistoryView() {
               >
                 Cancel
               </button>
-              <button className="btn btn--danger" onClick={() => void doDelete()} disabled={deleting}>
+              <button className="btn btn--danger" onClick={() => void doDelete()} disabled={deleting || loadingMore}>
                 {deleting ? 'Deleting…' : 'Delete entry'}
               </button>
             </div>

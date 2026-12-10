@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatHandlers, Conversation } from '../api/client'
@@ -158,6 +158,9 @@ describe('ChatView', () => {
 
       // Drafting is allowed while loading; submitting (Enter) is not, and the draft is kept.
       await userEvent.type(composer(), 'recommend a book{enter}')
+      // Enter is already stopped by the disabled Send button; submit the form itself so the guard
+      // inside send() is what has to hold.
+      fireEvent.submit(composer().form!)
       expect(streamChat).not.toHaveBeenCalled()
       expect(composer()).toHaveValue('recommend a book')
       expect(bubbles()).toEqual([])
@@ -214,6 +217,8 @@ describe('ChatView', () => {
       expect(sendButton()).toBeDisabled()
       expect(newChatButton()).toBeDisabled()
       await userEvent.type(composer(), 'something new{enter}')
+      fireEvent.submit(composer().form!)
+      fireEvent.click(newChatButton())
       expect(streamChat).not.toHaveBeenCalled()
       expect(newConversation).toHaveBeenCalledTimes(1)
 
@@ -242,6 +247,7 @@ describe('ChatView', () => {
       expect(sendButton()).toBeDisabled()
       expect(newChatButton()).toBeDisabled()
       await userEvent.type(composer(), 'second{enter}')
+      fireEvent.submit(composer().form!)
       await stream.text(' done.')
       await stream.finish()
 
