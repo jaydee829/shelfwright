@@ -24,10 +24,12 @@ if _local_src:
     sys.path.insert(0, _local_src)
     sys.path = [p for p in sys.path if not p.startswith("/app")]
 
-from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.orchestration.assets import enriched_metadata, raw_history, vectorized_tropes
-from agentic_librarian.orchestration.definitions import create_scout_manager
-from dagster import DagsterInstance, materialize
+# The imports below must come after the sys.path rewrite above, hence the E402 waivers.
+from dagster import DagsterInstance, materialize  # noqa: E402
+
+from agentic_librarian.db.session import DatabaseManager  # noqa: E402
+from agentic_librarian.orchestration.assets import enriched_metadata, raw_history, vectorized_tropes  # noqa: E402
+from agentic_librarian.orchestration.definitions import create_scout_manager  # noqa: E402
 
 
 def main(partition_key: str) -> int:
