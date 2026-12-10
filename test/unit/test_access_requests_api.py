@@ -217,7 +217,7 @@ def test_submit_emails_the_operator_signed_links_for_exactly_this_request(store)
     assert r.status_code == 200
     ((msg, from_addr, to_addrs),) = FakeSMTP.outbox()
     assert to_addrs == ["operator@example.com"]  # the operator, and nobody else
-    assert from_addr == "shelfwright.app@gmail.com"
+    assert from_addr == "access@shelfwright.app"
     links = decision_links(msg)
     for action in ("approve", "decline"):
         url = links[action]

@@ -163,6 +163,29 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
   is sent, decision links answer 503. Neither secret nor any full token is logged (tokens by
   12-hex fingerprint; SMTP failures by exception type + code); `MailConfig.__repr__` masks
   the password.
+- **Mail relay (2026-12-10):** mail is sent through Resend's SMTP relay as
+  `access@shelfwright.app`; `SMTP_PASSWORD` is now a **Resend API key**. It is created with
+  "Sending access" restricted to the shelfwright.app domain, so a leaked key can send mail
+  as any address at shelfwright.app (phishing in the app's name, quota burn) and can do
+  nothing else — it cannot read sent mail, alter the domain, or mint keys, and it grants
+  nothing in the app (decision links are signed with the other secret). Revoke: Resend
+  dashboard → API Keys → Remove API key; rotate via a new Secret Manager version + redeploy
+  (runbook §8). The key is entered at a hidden prompt and never logged; `MailConfig`
+  masks it. The From address is configuration (`ACCESS_REQUEST_MAIL_FROM`), validated as a
+  single plain mailbox; a malformed or missing sender turns mail off rather than falling
+  back, and a relay login with no `SMTP_HOST` is refused so the key is never offered to the
+  Gmail default host. The only header added is `Reply-To: <operator inbox>` on the
+  "you're in" email — an operator-configured value; no requester-supplied value is in any
+  header of either email, and Reply-To never enters the SMTP envelope (tested).
+  **New trust dependencies:** (1) the DNS zone of shelfwright.app — the DKIM `TXT` at
+  `resend._domainkey` and the SPF `TXT`/`MX` at `send` are what make this mail authentic,
+  so whoever can edit that zone can authorise another sender for the domain or break
+  delivery (it is the same zone that already points the site at Cloud Run); (2) the Resend
+  account — its owner login can mint full-access keys, and both emails, including the
+  operator notice's signed decision links, pass through Resend. Keep link/open tracking
+  off for the domain (Resend's default): click tracking rewrites links through a tracking
+  host. A notice link remains a 7-day bearer credential for one request wherever a copy
+  of the mail exists; rotating the signing secret kills all outstanding links.
 - **Availability:** SMTP is implicit TLS with hostname verification, 10 s socket timeout, run
   on a 2-thread dedicated pool with a 15 s caller wait and a 4-send backlog cap; no DB session
   is open during a send (measured by test). Notices: one per request per 24 h, 20 per rolling

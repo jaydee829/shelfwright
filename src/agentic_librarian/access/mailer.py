@@ -1,10 +1,13 @@
 """Outbound email for access requests (GH #165, ADR-065) — stdlib smtplib over implicit
-TLS to Gmail with an app password.
+TLS to an authenticated SMTP relay (Resend in production; Gmail with an app password is the
+documented alternative).
 
 Three properties matter more than delivery itself:
 
 * **Off = off.** Any missing or malformed setting yields ``None`` from
-  ``load_mail_config`` and nothing is sent. Requests are still stored.
+  ``load_mail_config`` and nothing is sent. Requests are still stored. That includes the
+  sender: a relay's login name is not an address, so the From address is its own setting
+  and mail without a valid one is not configured.
 * **Nothing requester-controlled can shape the envelope.** Recipients are passed to SMTP
   explicitly; headers are built with ``EmailMessage``, which refuses CR/LF.
 * **A sick SMTP server cannot hurt the app.** Sends run on a tiny dedicated pool with
@@ -20,6 +23,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
+import re
 import smtplib
 import ssl
 import threading
@@ -42,8 +46,12 @@ _DEFAULT_HOST = "smtp.gmail.com"
 _DEFAULT_PORT = 465
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
-# Seam for tests. Implicit TLS (SMTP_SSL), never plain SMTP: the app password must not
-# cross the wire unless the TLS handshake (with hostname verification) succeeded first.
+# A login name is either an address (Gmail) or a fixed word (Resend's is "resend").
+# Printable ASCII without spaces covers both and keeps control characters out of the config.
+_LOGIN_NAME_RE = re.compile(r"[\x21-\x7e]{1,254}")
+
+# Seam for tests. Implicit TLS (SMTP_SSL), never plain SMTP: the password or API key must
+# not cross the wire unless the TLS handshake (with hostname verification) succeeded first.
 _smtp_factory = smtplib.SMTP_SSL
 
 # Separate from the request threadpools on purpose: hung sends can occupy at most these
@@ -55,7 +63,7 @@ _in_flight_lock = threading.Lock()
 SENT, NOT_SENT, UNKNOWN = "sent", "not_sent", "unknown"
 # After any failed send, mail pauses for this long (per process). A failed notice hands
 # its slot back so it can be retried later; without the pause, that would let anyone loop
-# submissions into an SMTP-attempt (and Gmail failed-login) storm while mail is broken.
+# submissions into an SMTP-attempt (and failed-login) storm while mail is broken.
 BREAKER_SECONDS = 300
 _breaker_open_until = 0.0
 
@@ -67,14 +75,16 @@ class MailConfig(NamedTuple):
     port: int
     username: str
     password: str
+    mail_from: str
     notify_to: str
     base_url: str
 
     def __repr__(self) -> str:
-        # NamedTuple's default repr would print the app password into any log or traceback.
+        # NamedTuple's default repr would print the password into any log or traceback.
         return (
             f"MailConfig(host={self.host!r}, port={self.port!r}, username={self.username!r}, "
-            f"password='***', notify_to={self.notify_to!r}, base_url={self.base_url!r})"
+            f"password='***', mail_from={self.mail_from!r}, notify_to={self.notify_to!r}, "
+            f"base_url={self.base_url!r})"
         )
 
     __str__ = __repr__
@@ -111,24 +121,56 @@ def load_mail_config() -> MailConfig | None:
     """
     username = os.environ.get("SMTP_USERNAME", "").strip()
     password = os.environ.get("SMTP_PASSWORD", "").strip()
+    mail_from = os.environ.get("ACCESS_REQUEST_MAIL_FROM", "").strip()
     notify_to = os.environ.get("ACCESS_REQUEST_NOTIFY_TO", "").strip()
     base_url = _clean_base_url(os.environ.get("APP_BASE_URL", "").strip())
-    host = os.environ.get("SMTP_HOST", "").strip() or _DEFAULT_HOST
+    host = os.environ.get("SMTP_HOST", "").strip()
     if not (username and password and notify_to and base_url):
         return None
     try:
         port = int(os.environ.get("SMTP_PORT", "").strip() or _DEFAULT_PORT)
-        username = clean_email(username)
         notify_to = clean_email(notify_to)
+        login_address = _login_address(username)
+        if login_address is not None:
+            username = login_address
+        elif _LOGIN_NAME_RE.fullmatch(username) is None:
+            raise ValueError("login name")
+        # A sender that is set but malformed turns mail off; it never falls back to the
+        # login address, which would send under an address the operator did not choose.
+        sender = clean_email(mail_from) if mail_from else login_address
     except (ValueError, InvalidEmailError):
         logger.error("access-request mail settings are malformed; mail stays off")
         return None
+    if sender is None:
+        logger.error("access-request mail has no sender address (ACCESS_REQUEST_MAIL_FROM); mail stays off")
+        return None
+    if not host:
+        # The Gmail default belongs to the Gmail login. With a relay login the host must be
+        # stated, or a missing SMTP_HOST would offer the relay's API key to smtp.gmail.com.
+        if login_address is None:
+            logger.error("access-request mail has a relay login but no SMTP_HOST; mail stays off")
+            return None
+        host = _DEFAULT_HOST
     if not 0 < port < 65536 or any(ch.isspace() for ch in host):
         logger.error("access-request mail settings are malformed; mail stays off")
         return None
     return MailConfig(
-        host=host, port=port, username=username, password=password, notify_to=notify_to, base_url=base_url
+        host=host,
+        port=port,
+        username=username,
+        password=password,
+        mail_from=sender,
+        notify_to=notify_to,
+        base_url=base_url,
     )
+
+
+def _login_address(username: str) -> str | None:
+    """The login name as a cleaned address when it is one (Gmail), else ``None`` (a relay)."""
+    try:
+        return clean_email(username)
+    except InvalidEmailError:
+        return None
 
 
 def _address(addr_spec: str, display_name: str = "") -> Address:
@@ -136,15 +178,17 @@ def _address(addr_spec: str, display_name: str = "") -> Address:
     return Address(display_name=display_name, username=local, domain=domain)
 
 
-def _new_message(cfg: MailConfig, *, to: str, subject: str, body: str) -> EmailMessage:
+def _new_message(cfg: MailConfig, *, to: str, subject: str, body: str, reply_to: str = "") -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = _address(cfg.username, "Shelfwright")
+    msg["From"] = _address(cfg.mail_from, "Shelfwright")
     msg["To"] = _address(to)
+    if reply_to:
+        msg["Reply-To"] = _address(reply_to)
     msg["Subject"] = subject
     # smtplib adds neither; a message without them reads as machine spam to receiving
     # filters, and the "you're in" note is the one mail a stranger's provider must accept.
     msg["Date"] = formatdate(localtime=False, usegmt=True)
-    msg["Message-ID"] = make_msgid(domain=cfg.username.partition("@")[2])
+    msg["Message-ID"] = make_msgid(domain=cfg.mail_from.partition("@")[2])
     msg.set_content(body)
     return msg
 
@@ -172,7 +216,9 @@ def build_operator_notice(
             notice that was lost to a mail outage.
 
     Returns:
-        A plain-text message addressed to the operator only.
+        A plain-text message addressed to the operator only, with no Reply-To: the only
+        useful reply target would be the requester, and no requester-supplied value goes
+        into a header (their address is in the body for the operator to copy).
 
     Raises:
         ValueError: A header value contains CR/LF (EmailMessage refuses to fold it).
@@ -202,14 +248,15 @@ def build_approved_notice(cfg: MailConfig, *, to_email: str) -> EmailMessage:
     """Build the short "you're in" note for an approved requester.
 
     Carries no requester-supplied text at all, so approval can never relay someone's
-    chosen words from the Shelfwright mailbox.
+    chosen words from the Shelfwright mailbox. Reply-To is the operator inbox: nothing
+    receives mail at the sender address, and a new user's natural reply should arrive.
 
     Args:
         cfg: Mail settings.
         to_email: The requester's verified email.
 
     Returns:
-        A plain-text message addressed to the requester only.
+        A plain-text message addressed to the requester only; replies go to the operator.
 
     Raises:
         ValueError: ``to_email`` is not a single plain mailbox.
@@ -219,7 +266,9 @@ def build_approved_notice(cfg: MailConfig, *, to_email: str) -> EmailMessage:
         "\n"
         f"Sign in with this Google account at {cfg.base_url}\n"
     )
-    return _new_message(cfg, to=to_email, subject="You're in: Shelfwright access approved", body=body)
+    return _new_message(
+        cfg, to=to_email, subject="You're in: Shelfwright access approved", body=body, reply_to=cfg.notify_to
+    )
 
 
 def _deliver(cfg: MailConfig, msg: EmailMessage, recipient: str) -> bool:
@@ -236,7 +285,7 @@ def _deliver(cfg: MailConfig, msg: EmailMessage, recipient: str) -> bool:
             context=context,
         ) as smtp:
             smtp.login(cfg.username, cfg.password)
-            smtp.send_message(msg, from_addr=cfg.username, to_addrs=[recipient])
+            smtp.send_message(msg, from_addr=cfg.mail_from, to_addrs=[recipient])
         return True
     except Exception as exc:  # noqa: BLE001 - mail is best-effort; the request is already stored
         # Type + SMTP code only. Neither the exception text (server banners can echo input)

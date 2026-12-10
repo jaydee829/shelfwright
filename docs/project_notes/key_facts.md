@@ -96,12 +96,23 @@ This file tracks important project configuration, constants, and environment det
   `docs/runbooks/request-access-rollout.md`): table `access_requests` (migration
   `d4e5f6a7b8c9`). Routes `GET/POST /api/access-request` (verified Firebase identity, no
   users row) and `GET/POST /api/access-request/decision` (signed token, no session).
-  Operator inbox + sender: `shelfwright.app@gmail.com` (Gmail SMTP `smtp.gmail.com:465`,
-  app password). CLI: `librarian access list | approve <email> | decline <email>`.
+  Operator inbox: `shelfwright.app@gmail.com`. Sender (since 2026-12-10):
+  `Shelfwright <access@shelfwright.app>` through Resend's SMTP relay
+  (`smtp.resend.com:465` implicit TLS, login `resend`, password = Resend API key with
+  sending-only access restricted to the domain); the "you're in" email has
+  `Reply-To: shelfwright.app@gmail.com` because nothing receives mail at the sender
+  address. Needs the Resend DKIM + `send` SPF/MX DNS records on shelfwright.app. Gmail app
+  password remains a supported alternative (runbook, last section).
+  CLI: `librarian access list | approve <email> | decline <email>`.
   - **Env (plain, set by deploy.yml)**: `APP_BASE_URL=https://shelfwright.app`,
-    `SMTP_USERNAME`, `ACCESS_REQUEST_NOTIFY_TO`. Optional: `SMTP_HOST`, `SMTP_PORT`,
-    `ACCESS_REQUEST_DAILY_EMAIL_CAP` (default 20).
-  - **Secrets (Secret Manager → env, opt-in)**: `SMTP_PASSWORD` ← `librarian-smtp-password`,
+    `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_USERNAME=resend`,
+    `ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app`,
+    `ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com`. Optional:
+    `ACCESS_REQUEST_DAILY_EMAIL_CAP` (default 20). `ACCESS_REQUEST_MAIL_FROM` may be
+    omitted only when `SMTP_USERNAME` is itself an address (Gmail), which is also the only
+    case where `SMTP_HOST` may be omitted.
+  - **Secrets (Secret Manager → env, opt-in)**: `SMTP_PASSWORD` ← `librarian-smtp-password`
+    (the Resend API key),
     `ACCESS_REQUEST_SIGNING_SECRET` ← `librarian-access-signing-secret` (≥32 chars). Wired
     into `--set-secrets` ONLY when repo Variable `ACCESS_REQUEST_SECRETS=enabled`; never via
     `gcloud run services update --update-secrets` (the next deploy's `--set-secrets` wipes it).

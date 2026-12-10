@@ -9,7 +9,7 @@ import time
 import pytest
 
 from agentic_librarian.access import mailer
-from test.access_fakes import MAIL_ENV, FakeSMTP, configure_access_env
+from test.access_fakes import GMAIL_ENV, MAIL_ENV, FakeSMTP, clear_access_env, configure_access_env
 
 ENV = MAIL_ENV
 # Captured at import, before the suite-wide "no real SMTP" fixture swaps the seam out.
@@ -19,6 +19,13 @@ _PRODUCTION_FACTORY = mailer._smtp_factory
 @pytest.fixture()
 def mail_env(monkeypatch):
     configure_access_env(monkeypatch, signing=False)
+
+
+@pytest.fixture()
+def gmail_env(monkeypatch):
+    clear_access_env(monkeypatch)
+    for key, value in GMAIL_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 @pytest.fixture()
@@ -33,13 +40,68 @@ def fake_smtp(monkeypatch):
 # --- configuration -----------------------------------------------------------------
 
 
-def test_complete_env_loads_with_gmail_tls_defaults(mail_env):
+def test_relay_env_loads_with_the_sender_from_its_own_setting(mail_env):
+    cfg = mailer.load_mail_config()
+    assert cfg is not None
+    assert (cfg.host, cfg.port) == ("smtp.resend.com", 465)
+    assert cfg.username == "resend"
+    assert cfg.mail_from == "access@shelfwright.app"
+    assert cfg.notify_to == "operator@example.com"
+    assert cfg.base_url == "https://shelfwright.app"
+
+
+def test_gmail_env_falls_back_to_the_login_address_and_gmail_tls_defaults(gmail_env):
     cfg = mailer.load_mail_config()
     assert cfg is not None
     assert (cfg.host, cfg.port) == ("smtp.gmail.com", 465)
     assert cfg.username == "shelfwright.app@gmail.com"
+    assert cfg.mail_from == "shelfwright.app@gmail.com"
     assert cfg.notify_to == "operator@example.com"
     assert cfg.base_url == "https://shelfwright.app"
+
+
+def test_explicit_sender_wins_over_an_address_shaped_login(gmail_env, monkeypatch):
+    monkeypatch.setenv("ACCESS_REQUEST_MAIL_FROM", "Access@Shelfwright.app")
+    cfg = mailer.load_mail_config()
+    assert cfg.mail_from == "access@shelfwright.app"
+    assert cfg.username == "shelfwright.app@gmail.com"
+
+
+@pytest.mark.parametrize(
+    "mail_from",
+    [
+        "access@shelfwright.app\r\nBcc: attacker@evil.example",
+        "access@shelfwright.app\nBcc: attacker@evil.example",
+        "access@shelfwright.app, attacker@evil.example",
+        "Shelfwright <access@shelfwright.app>",  # the display name is fixed in code
+        "access@shelfwright",
+        "@shelfwright.app",
+        "access",
+        "acc\u00e9ss@shelfwright.app",
+    ],
+)
+@pytest.mark.parametrize("env_fixture", ["mail_env", "gmail_env"])
+def test_malformed_sender_means_mail_is_off_even_when_the_login_is_an_address(
+    request, monkeypatch, env_fixture, mail_from
+):
+    """A sender that is set but wrong is a misconfiguration, not a cue to fall back: mail
+    must never go out under an address the operator did not choose."""
+    request.getfixturevalue(env_fixture)
+    monkeypatch.setenv("ACCESS_REQUEST_MAIL_FROM", mail_from)
+    assert mailer.load_mail_config() is None
+
+
+@pytest.mark.parametrize("username", ["resend\r\nX: y", "re send", "resend\x07", "r\u00e9s", "x" * 255])
+def test_login_name_with_whitespace_or_control_characters_means_mail_is_off(mail_env, monkeypatch, username):
+    monkeypatch.setenv("SMTP_USERNAME", username)
+    assert mailer.load_mail_config() is None
+
+
+def test_relay_login_without_a_host_is_off_rather_than_defaulting_to_gmail(mail_env, monkeypatch):
+    """The Gmail host default exists for the Gmail login. A relay API key must not be
+    offered to smtp.gmail.com because SMTP_HOST went missing."""
+    monkeypatch.delenv("SMTP_HOST")
+    assert mailer.load_mail_config() is None
 
 
 @pytest.mark.parametrize("missing", sorted(ENV))
@@ -75,9 +137,24 @@ def test_base_url_is_normalised_without_trailing_slash(mail_env, monkeypatch, ba
     assert mailer.load_mail_config().base_url == base_url.rstrip("/")
 
 
-@pytest.mark.parametrize("var", ["SMTP_USERNAME", "ACCESS_REQUEST_NOTIFY_TO"])
-def test_non_plain_address_in_config_means_mail_is_off(mail_env, monkeypatch, var):
+@pytest.mark.parametrize(
+    ("env_fixture", "var"),
+    [
+        ("mail_env", "ACCESS_REQUEST_MAIL_FROM"),
+        ("mail_env", "ACCESS_REQUEST_NOTIFY_TO"),
+        ("gmail_env", "SMTP_USERNAME"),
+        ("gmail_env", "ACCESS_REQUEST_NOTIFY_TO"),
+    ],
+)
+def test_non_plain_address_in_config_means_mail_is_off(request, monkeypatch, env_fixture, var):
+    request.getfixturevalue(env_fixture)
     monkeypatch.setenv(var, "a@example.com, attacker@evil.example")
+    assert mailer.load_mail_config() is None
+
+
+@pytest.mark.parametrize("host", ["smtp.resend.com evil.example", "smtp.resend.com\r\nevil.example"])
+def test_host_with_whitespace_means_mail_is_off(mail_env, monkeypatch, host):
+    monkeypatch.setenv("SMTP_HOST", host)
     assert mailer.load_mail_config() is None
 
 
@@ -112,8 +189,11 @@ def test_operator_notice_goes_to_the_operator_only_with_both_links(mail_env):
     cfg = mailer.load_mail_config()
     msg = _notice(cfg)
     assert msg["To"] == "operator@example.com"
-    assert "shelfwright.app@gmail.com" in msg["From"]
+    assert str(msg["From"]) == "Shelfwright <access@shelfwright.app>"
+    # No Reply-To on the notice: the only useful target would be the requester, and no
+    # requester-controlled value may sit in a header.
     assert msg["Cc"] is None and msg["Bcc"] is None and msg["Reply-To"] is None
+    assert msg["Sender"] is None and msg["Return-Path"] is None
     assert "Ada Lovelace" in msg["Subject"]
     assert msg.get_content_type() == "text/plain"  # no HTML part: nothing to inject markup into
     body = msg.get_content()
@@ -145,8 +225,21 @@ def test_operator_notice_wire_format_has_exactly_the_expected_headers(mail_env):
     wire = _notice(cfg).as_bytes()
     head = wire.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in wire else wire.split(b"\n\n", 1)[0]
     names = sorted(line.split(b":", 1)[0].lower() for line in head.splitlines() if line[:1] not in (b" ", b"\t"))
-    assert b"bcc" not in names and b"cc" not in names
-    assert names.count(b"to") == 1 and names.count(b"subject") == 1 and names.count(b"from") == 1
+    assert names == sorted(
+        [b"from", b"to", b"subject", b"date", b"message-id", b"content-type", b"content-transfer-encoding"]
+        + [b"mime-version"]
+    )
+
+
+def test_approved_notice_wire_format_adds_only_reply_to(mail_env):
+    cfg = mailer.load_mail_config()
+    wire = mailer.build_approved_notice(cfg, to_email="ada@example.com").as_bytes()
+    head = wire.split(b"\n\n", 1)[0]
+    names = sorted(line.split(b":", 1)[0].lower() for line in head.splitlines() if line[:1] not in (b" ", b"\t"))
+    assert names == sorted(
+        [b"from", b"to", b"reply-to", b"subject", b"date", b"message-id", b"content-type"]
+        + [b"content-transfer-encoding", b"mime-version"]
+    )
 
 
 def test_links_survive_the_wire_encoding_and_messages_carry_date_and_id(mail_env):
@@ -164,15 +257,31 @@ def test_links_survive_the_wire_encoding_and_messages_carry_date_and_id(mail_env
     assert "Zoë O'Brien-Smith" in received.get_content()
     assert "Zoë O'Brien-Smith" in received["Subject"]
     assert received["Date"] is not None
-    assert received["Message-ID"].endswith("@gmail.com>")
+    assert received["Message-ID"].endswith("@shelfwright.app>")
+
+
+def test_gmail_fallback_messages_are_from_the_login_address(gmail_env):
+    cfg = mailer.load_mail_config()
+    msg = _notice(cfg)
+    assert str(msg["From"]) == "Shelfwright <shelfwright.app@gmail.com>"
+    assert msg["Message-ID"].endswith("@gmail.com>")
+    approved = mailer.build_approved_notice(cfg, to_email="ada@example.com")
+    assert str(approved["From"]) == "Shelfwright <shelfwright.app@gmail.com>"
+    assert str(approved["Reply-To"]) == "operator@example.com"
 
 
 def test_approved_notice_goes_only_to_the_requester_and_carries_no_requester_text(mail_env):
     cfg = mailer.load_mail_config()
     msg = mailer.build_approved_notice(cfg, to_email="ada@example.com")
     assert msg["To"] == "ada@example.com"
+    assert str(msg["From"]) == "Shelfwright <access@shelfwright.app>"
+    # Nothing receives mail at the sender address; a new user's reply must reach the operator.
+    assert str(msg["Reply-To"]) == "operator@example.com"
     assert msg["Cc"] is None and msg["Bcc"] is None
+    assert msg["Sender"] is None and msg["Return-Path"] is None
+    assert msg["Subject"] == "You're in: Shelfwright access approved"
     assert "https://shelfwright.app" in msg.get_content()
+    assert "ada" not in msg.get_content().lower()
     assert msg.get_content_type() == "text/plain"
 
 
@@ -190,14 +299,36 @@ def test_send_uses_tls_a_timeout_and_an_explicit_envelope(mail_env, fake_smtp):
     cfg = mailer.load_mail_config()
     assert mailer.send_bounded(cfg, _notice(cfg)) is True
     (smtp,) = fake_smtp.instances
-    assert (smtp.host, smtp.port) == ("smtp.gmail.com", 465)
+    assert (smtp.host, smtp.port) == ("smtp.resend.com", 465)
     assert smtp.timeout == mailer.SMTP_TIMEOUT_SECONDS
     # Given explicitly so smtplib never calls socket.getfqdn() (untimed reverse DNS).
     assert smtp.local_hostname == "shelfwright.app"
     assert smtp.context is not None and smtp.context.check_hostname is True
-    assert smtp.logins == [("shelfwright.app@gmail.com", "app-password-123456")]
+    assert smtp.logins == [("resend", "app-password-123456")]
     ((_msg, from_addr, to_addrs),) = smtp.sent
     # Envelope is passed explicitly — never derived from (attacker-influenced) headers.
+    # The sender is the configured address, never the relay's login name.
+    assert from_addr == "access@shelfwright.app"
+    assert to_addrs == ["operator@example.com"]
+
+
+def test_approved_notice_envelope_is_sender_to_requester_only_despite_reply_to(mail_env, fake_smtp):
+    """Reply-To is a header for the reader; it must not become an envelope recipient."""
+    cfg = mailer.load_mail_config()
+    assert mailer.send_bounded(cfg, mailer.build_approved_notice(cfg, to_email="ada@example.com")) is True
+    ((msg, from_addr, to_addrs),) = fake_smtp.outbox()
+    assert from_addr == "access@shelfwright.app"
+    assert to_addrs == ["ada@example.com"]
+    assert str(msg["Reply-To"]) == "operator@example.com"
+
+
+def test_gmail_fallback_sends_with_the_login_address_as_envelope_sender(gmail_env, fake_smtp):
+    cfg = mailer.load_mail_config()
+    assert mailer.send_bounded(cfg, _notice(cfg)) is True
+    (smtp,) = fake_smtp.instances
+    assert (smtp.host, smtp.port) == ("smtp.gmail.com", 465)
+    assert smtp.logins == [("shelfwright.app@gmail.com", "app-password-123456")]
+    ((_msg, from_addr, to_addrs),) = smtp.sent
     assert from_addr == "shelfwright.app@gmail.com"
     assert to_addrs == ["operator@example.com"]
 
