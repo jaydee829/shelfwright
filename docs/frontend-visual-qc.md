@@ -37,9 +37,21 @@ npm run dev
 # open http://localhost:5173/qc.html
 ```
 
-It opens on **Recommendations**. Use the nav to move between views and the 🌙/☀ button (top bar) to
+It opens on **To Read**. Use the nav to move between views and the 🌙/☀ button (top bar) to
 toggle light/dark. The "New" markers show on first load and clear on reload (real `localStorage`
 behaviour) — open in a private window to see them again.
+
+Two URL switches, for screenshots and for states the nav cannot reach:
+
+- `qc.html#/history` (any route after `#`) opens the harness on that view.
+- `qc.html?empty=1` starts with an empty To Read list (the "Nothing saved yet" panel).
+
+The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
+all answer like the server and a later reload of the list agrees with them. The fixtures cover
+every source (chat / reader / import) and both list states, including an imported
+currently-reading book with no format (its Finished step asks for one) and a just-added book with
+no tropes ("Enriching…"). Adding a book whose title contains `nowhere` returns the 422
+"We couldn't find that book…" message.
 
 ## 3. Headless screenshots (for an agent, or batch capture)
 
@@ -71,7 +83,7 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
 page.on('pageerror', (e) => errors.push('PAGEERROR: ' + e.message))
 
 await page.goto(URL, { waitUntil: 'networkidle' })
-await page.waitForSelector('.rec-card', { timeout: 15000 })
+await page.waitForSelector('.toread-card', { timeout: 15000 })
 
 const nav = (label) => page.locator('.nav .nav-item', { hasText: label }).click()
 const shoot = async (name) => { await page.waitForTimeout(350); await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: true }) }
@@ -81,7 +93,7 @@ async function setTheme(t) {
 }
 
 const views = [
-  { name: 'recommendations', go: () => nav('Picks'), wait: '.rec-card' },
+  { name: 'toread', go: () => nav('To Read'), wait: '.toread-card' },
   { name: 'history', go: () => nav('History'), wait: '.history-row' },
   { name: 'analysis', go: () => nav('Analysis'), wait: 'h2' },
   { name: 'chat', go: () => nav('Chat'), wait: 'h2' },
@@ -130,3 +142,11 @@ await page.locator('.history-list').screenshot({ path: `${OUT}/variant.png` })
   (e.g. `/availability` returns `{}`, otherwise each Picks load logs two 404s).
 - **Narrow-viewport top bar** → below 768px the support heart and theme toggle render as bare
   glyphs; capture at 390/375/360 to check the title and "Sign out" stay on one line.
+- **Six tabs on a phone** → the bottom bar holds six tabs; at 360px each gets 60px. Capture
+  `.nav` at 360 wide and check no label wraps or is clipped (`.nav-label` is `nowrap`, `.nav-item`
+  has `min-width: 0`). A page that clips can still *look* tidy, so also assert
+  `document.documentElement.scrollWidth <= clientWidth`.
+- **Inline steps on a card** → open the step (click Start reading / Finished / ✓ I read this), then
+  `scrollIntoView({ block: 'center' })` on `.finish-step` before the viewport screenshot.
+- **Screenshots show no "New" marker** → seed `localStorage['seen:toread']` with the ids you want
+  treated as already seen (`context.addInitScript`), or every entry is new in a fresh context.

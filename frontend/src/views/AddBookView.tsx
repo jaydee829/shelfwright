@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router'
-import { addBook, setRecommendationStatus } from '../api/client'
+import { addBook } from '../api/client'
 import './AddBookView.css'
 
 function today(): string {
@@ -10,7 +10,6 @@ function today(): string {
 interface Prefill {
   title?: string
   author?: string
-  suggestionId?: string
 }
 
 export default function AddBookView() {
@@ -41,22 +40,12 @@ export default function AddBookView() {
         notes: notes.trim() || null,
         date_completed: dateFinished || null,
       })
-      // Came from a recommendation's "I read this" → close the loop. The book is already
-      // saved by now, so a failure here must not be reported as a failed add.
-      let pickStillShowing = false
-      if (prefill.suggestionId && !result.pick_resolved) {
-        try {
-          await setRecommendationStatus(prefill.suggestionId, 'Read')
-        } catch {
-          pickStillShowing = true
-        }
-      }
       setDone(
         (result.already_logged
           ? `"${result.title}" is already in your History for that date — nothing new was added.`
           : `Added "${result.title}"! Enriching in the background (~a minute) — its tropes will appear in your History.`) +
-          (result.pick_resolved ? ' Also cleared it from your Picks.' : '') +
-          (pickStillShowing ? " We couldn't clear it from your Picks — dismiss it there." : ''),
+          // the server takes a logged book off the To Read list in the same step
+          (result.to_read_resolved ? ' Also took it off your To Read list.' : ''),
       )
     } catch {
       setError("Couldn't add that book — check the title and author and try again.")

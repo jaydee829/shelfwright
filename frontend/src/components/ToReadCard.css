@@ -1,0 +1,31 @@
+/* A To Read card (extends .book-card). The .rec-* names are kept from the Picks card this
+   replaces, so the two share one visual grammar. */
+.rec-card { display: flex; flex-direction: column; gap: var(--space-2); }
+.rec-head { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.toread-card .rec-head { padding-right: 20px; }
+.rec-genre { position: absolute; top: 11px; right: 16px; color: var(--gilt); }
+.rec-title { font-family: var(--font-display); font-weight: 500; font-size: var(--fs-title); color: var(--text); }
+.rec-authors { color: var(--text-muted); font-size: var(--fs-sm); font-style: italic; }
+.rec-why { margin: 0; color: var(--text-muted); font-size: var(--fs-sm); line-height: 1.5; }
+
+/* provenance eyebrow */
+.prov { font: 600 var(--fs-xs)/1.2 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); }
+/* --text-faint is too dim on the dark card */
+:root[data-theme="dark"] .prov { color: var(--nav-fg); }
+
+/* "why" block: because-line + chips */
+.why-block { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.because { font-size: var(--fs-xs); color: var(--text-muted); }
+.because em { font-family: var(--font-display); font-style: italic; font-size: .78rem; color: var(--text); }
+.chip-row { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 2px 0; }
+/* phones: three chips per card at most */
+@media (max-width: 767px) { .chip-row .chip--extra { display: none; } }
+
+.rec-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+/* Remove sits apart from the two buttons, at the far edge */
+.rec-actions .link-btn { margin-left: auto; padding: 6px 2px; }
+@media (max-width: 767px) {
+  /* thumb-sized targets; the two buttons share the row so Remove stays on it down to 360px */
+  .rec-actions .btn { flex: 1 1 auto; padding: 11px 8px; white-space: nowrap; }
+  .rec-actions .link-btn { padding: 11px 4px; }
+}

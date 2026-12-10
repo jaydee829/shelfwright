@@ -1,4 +1,4 @@
-import { BrowserRouter, Route, Routes } from 'react-router'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import AccessRetry from './components/AccessRetry'
 import AppShell from './components/AppShell'
@@ -10,8 +10,8 @@ import ChatView from './views/ChatView'
 import HistoryEditView from './views/HistoryEditView'
 import HistoryView from './views/HistoryView'
 import ImportView from './views/ImportView'
-import RecommendationsView from './views/RecommendationsView'
 import SettingsView from './views/SettingsView'
+import ToReadView from './views/ToReadView'
 
 function Gate() {
   const { status, user, retryAccess, signOut } = useAuth()
@@ -32,7 +32,9 @@ function Gate() {
           <Route index element={<ChatView />} />
           <Route path="history" element={<HistoryView />} />
           <Route path="history/:id/edit" element={<HistoryEditView />} />
-          <Route path="recommendations" element={<RecommendationsView />} />
+          <Route path="to-read" element={<ToReadView />} />
+          {/* the Picks tab's old address: bookmarks and installed shortcuts still land */}
+          <Route path="recommendations" element={<Navigate to="/to-read" replace />} />
           <Route path="analysis" element={<AnalysisView />} />
           <Route path="add" element={<AddBookView />} />
           <Route path="import" element={<ImportView />} />

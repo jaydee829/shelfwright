@@ -1,0 +1,70 @@
+/* Inline steps on a book card (Start reading / Finished / I read this) and the quiet text
+   actions beside them. Shared by the To Read and History views; existing tokens only. */
+
+/* a quiet text action: Undo, Remove, Cancel */
+.link-btn {
+  background: none; border: none; padding: 0; font: 600 var(--fs-sm)/1.2 var(--font-body);
+  color: var(--text-muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.link-btn:hover { color: var(--text); }
+.link-btn:disabled { opacity: .5; cursor: not-allowed; }
+.link-btn--accent { color: var(--accent); }
+
+.finish-step {
+  display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2);
+  padding: var(--space-3); margin-top: var(--space-1);
+  background: var(--surface-2); border-radius: var(--radius); font-size: var(--fs-sm); color: var(--text-muted);
+}
+.step-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.step-q { font-weight: 600; color: var(--text); }
+.step-inline, .step-field { display: inline-flex; align-items: center; gap: var(--space-2); }
+.step-field { flex-wrap: wrap; }
+.opt { font-size: var(--fs-xs); color: var(--text-muted); font-style: italic; }
+.step-error { color: var(--danger); font-weight: 600; }
+
+.finish-step input[type="date"], .finish-step .step-year {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 5px 8px; font: var(--fs-sm) / 1.4 var(--font-body);
+}
+.finish-step .step-year { width: 6.5rem; }
+:root[data-theme="dark"] .finish-step input[type="date"] { color-scheme: dark; }
+.finish-step .btn { padding: 7px 12px; }
+
+.stars { display: inline-flex; gap: 2px; }
+.stars button {
+  background: none; border: none; padding: 2px; font-size: 1.15rem; line-height: 1;
+  color: var(--text-faint); cursor: pointer;
+}
+.stars button.on { color: var(--star); }
+
+.choices { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+.choice {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-pill);
+  padding: 7px 14px; font: 600 var(--fs-sm)/1 var(--font-body); cursor: pointer;
+}
+.choice:hover { border-color: var(--gilt); }
+.choice.on { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.choice:disabled { opacity: .5; cursor: not-allowed; }
+
+@media (max-width: 767px) {
+  .choice { padding: 12px 10px; text-align: center; }
+  .finish-step .btn { padding: 11px 16px; }
+  /* four formats do not fit one row on a phone: 2x2 */
+  .choices { display: grid; grid-template-columns: 1fr 1fr; flex-basis: 100%; }
+  /* the question takes its own line; the fields line up beneath it */
+  .step-q--lead { flex-basis: 100%; }
+  /* thumb-sized stars and text actions */
+  .stars button { padding: 6px; font-size: 1.35rem; }
+  .finish-step .link-btn { padding: 11px 4px; }
+}
+
+/* In-progress tag: the .rec-badge shape on --badge-new-bg */
+.rec-badge {
+  display: inline-block; font-size: var(--fs-xs); padding: .1rem .4rem; border-radius: var(--radius);
+  color: var(--on-badge);
+}
+.rec-badge.reread { background: var(--badge-reread-bg); margin-top: var(--space-2); }
+.rec-badge.inprogress { background: var(--badge-new-bg); }
+
+/* eyebrow row above a card title: New marker, In progress tag, provenance */
+.prov-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-height: 16px; padding-right: 28px; }

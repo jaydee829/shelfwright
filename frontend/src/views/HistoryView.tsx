@@ -1,9 +1,21 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { deleteHistory, getHistory, type HistoryItem } from '../api/client'
+import {
+  deleteHistory,
+  finishToRead,
+  getHistory,
+  getToRead,
+  serverMessage,
+  type FinishInput,
+  type HistoryItem,
+  type ToReadEntry,
+} from '../api/client'
+import FinishStep from '../components/FinishStep'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
+import { formatLabel } from '../lib/bookFormat'
 import { useLoad } from '../lib/useLoad'
+import '../components/ToReadCard.css'
 import './HistoryView.css'
 
 const PAGE_SIZE = 50
@@ -11,11 +23,111 @@ const PAGE_SIZE = 50
 interface Shelf {
   items: HistoryItem[]
   hasMore: boolean
+  /** Books in "Reading now" on the To Read list, shown above the log (GH #129). */
+  reading: ToReadEntry[]
+}
+
+/** In-progress books are an addition to this page, not what it is for: if that call fails
+ *  the reading log still loads, without them. */
+async function loadReading(): Promise<ToReadEntry[]> {
+  try {
+    return (await getToRead()).reading
+  } catch {
+    return []
+  }
 }
 
 async function loadFirstPage(): Promise<Shelf> {
-  const page = await getHistory(PAGE_SIZE, 0)
-  return { items: page, hasMore: page.length === PAGE_SIZE }
+  const [page, reading] = await Promise.all([getHistory(PAGE_SIZE, 0), loadReading()])
+  return { items: page, hasMore: page.length === PAGE_SIZE, reading }
+}
+
+/** The history row for a book just finished, built from the finish response. */
+function finishedRow(entry: ToReadEntry, historyId: string, input: FinishInput): HistoryItem {
+  return {
+    id: historyId,
+    title: entry.title,
+    authors: entry.authors,
+    date_completed: input.date_completed ?? null,
+    rating: input.rating ?? null,
+    format: input.format ?? entry.format,
+    genre: entry.genres[0] ?? null,
+    tropes: entry.tropes.slice(0, 3),
+  }
+}
+
+function InProgressRow({
+  entry,
+  onFinished,
+}: {
+  entry: ToReadEntry
+  onFinished: (row: HistoryItem | null) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function finish(input: FinishInput) {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await finishToRead(entry.id, input)
+      // An already-logged read is in the log already; there is no new row to show.
+      onFinished(
+        result.already_logged || !result.history_id ? null : finishedRow(result.entry, result.history_id, input),
+      )
+    } catch (err) {
+      setError(serverMessage(err, "Couldn't save that — try again."))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <li className="book-card history-row history-row--reading">
+      <div className="prov-row">
+        <span className="rec-badge inprogress">In progress</span>
+      </div>
+      <div className="history-main">
+        <span className="history-title">{entry.title}</span>
+        <span className="history-authors">{entry.authors.join(', ')}</span>
+      </div>
+      <div className="history-meta">
+        {entry.format && <span className="history-format">{formatLabel(entry.format)}</span>}
+        {entry.started_at && <span className="history-date">Started {entry.started_at.slice(0, 10)}</span>}
+      </div>
+      <div className="history-tropes">
+        {entry.tropes.length > 0 ? (
+          <>
+            {entry.genres[0] && <span className="chip history-genre">{entry.genres[0]}</span>}
+            {entry.tropes.slice(0, 3).map((t) => (
+              <span key={t} className="chip">{t}</span>
+            ))}
+          </>
+        ) : (
+          <span className="history-enriching">Enriching…</span>
+        )}
+      </div>
+      {open ? (
+        <FinishStep
+          mode="finished"
+          entryFormat={entry.format}
+          onSave={(input) => void finish(input)}
+          onCancel={() => {
+            setOpen(false)
+            setError(null)
+          }}
+          busy={busy}
+          error={error}
+        />
+      ) : (
+        <div className="rec-actions">
+          <button className="btn" onClick={() => setOpen(true)} aria-label={`Finished ${entry.title}`}>
+            Finished
+          </button>
+        </div>
+      )}
+    </li>
+  )
 }
 
 export default function HistoryView() {
@@ -37,7 +149,7 @@ export default function HistoryView() {
     setMoreFailed(false)
     try {
       const page = await getHistory(PAGE_SIZE, shelf.data.items.length)
-      shelf.update((cur) => ({ items: [...cur.items, ...page], hasMore: page.length === PAGE_SIZE }))
+      shelf.update((cur) => ({ ...cur, items: [...cur.items, ...page], hasMore: page.length === PAGE_SIZE }))
     } catch {
       setMoreFailed(true)
     } finally {
@@ -60,10 +172,27 @@ export default function HistoryView() {
     }
   }
 
+  /** A book was finished from its in-progress row: it leaves that row, and its new history
+   *  row is shown at once — but only where it belongs. Pages are fetched by offset, so a row
+   *  older than everything loaded so far is left for "Load more" to bring; inserting it here
+   *  would make the next page skip a row. */
+  function onFinished(entryId: string, row: HistoryItem | null) {
+    shelf.update((cur) => {
+      const reading = cur.reading.filter((e) => e.id !== entryId)
+      if (row === null || !row.date_completed) return { ...cur, reading }
+      const date = row.date_completed
+      const at = cur.items.findIndex((h) => (h.date_completed ?? '') <= date)
+      if (at === -1 && cur.hasMore) return { ...cur, reading }
+      const items = [...cur.items]
+      items.splice(at === -1 ? items.length : at, 0, row)
+      return { ...cur, reading, items }
+    })
+  }
+
   if (shelf.failed) return <LoadError what="your reading history" onRetry={shelf.retry} />
   if (shelf.data === null) return <p>Loading…</p>
-  const { items, hasMore } = shelf.data
-  if (items.length === 0)
+  const { items, hasMore, reading } = shelf.data
+  if (items.length === 0 && reading.length === 0)
     return (
       <div className="history-empty">
         <LineIcon name="shelf" size={56} className="history-empty-seal" />
@@ -96,6 +225,9 @@ export default function HistoryView() {
         </Link>
       </header>
       <ul className="history-list">
+        {reading.map((entry) => (
+          <InProgressRow key={entry.id} entry={entry} onFinished={(row) => onFinished(entry.id, row)} />
+        ))}
         {items.map((h) => (
           <li key={h.id} className="book-card history-row">
             <div className="history-main">
