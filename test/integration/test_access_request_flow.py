@@ -464,6 +464,12 @@ def test_a_declined_request_is_never_reported_unnotified_or_claimed(db):
     assert service.claim_unnotified(db, ada) is None
 
 
+def test_confirm_page_states_that_no_sign_in_protects_it(client, db, smtp):
+    _submit(client)
+    page = client.get(_path(_links_from_last_operator_mail(smtp)["approve"]))
+    assert "does not ask you to sign in" in page.text and "the link itself is the key" in page.text
+
+
 def test_daily_cap_stops_notices_but_never_stops_storing(client, db, smtp, people, monkeypatch):
     monkeypatch.setenv("ACCESS_REQUEST_DAILY_EMAIL_CAP", "2")
     for i in range(4):

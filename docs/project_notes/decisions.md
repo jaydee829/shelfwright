@@ -1374,9 +1374,12 @@ This file documents key architectural decisions, their context, and trade-offs.
 - Open signup, captcha, an admin UI, per-IP rate limiting -> out of scope (#165).
 
 **Consequences / residuals:**
-- First unauthenticated mutating user route. Its whole authority is the signing secret:
-  a notice email (or a forwarded copy) is a 7-day bearer credential for that ONE request;
-  rotate the secret to kill outstanding links (runbook §8).
+- First unauthenticated mutating user route, and NOT sign-in gated: whoever holds a link
+  can confirm it. Its whole authority is the signing secret: a notice email (or a forwarded
+  copy) is a 7-day bearer credential for that ONE request; rotate the secret to kill
+  outstanding links (runbook §8). The notice footer and the confirm page say so. Notices go
+  to a single address (the Shelfwright mailbox); a multi-recipient list was built and
+  withdrawn at the owner's request (2026-12-09) — fewer mailboxes holding the credential.
 - The token rides in the query string, so it appears in Cloud Run / uvicorn request logs
   (project IAM members only). App logs carry a 12-hex fingerprint, never the token.
 - A never-notified request (failed send, daily cap, mail off) is retried only when its

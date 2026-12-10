@@ -143,6 +143,14 @@ switch.
 To turn it off again: `gh variable set ACCESS_REQUEST_SECRETS --body disabled` and re-run
 the deploy.
 
+> **The link is the credential — there is no sign-in on the decision page.** Whoever opens
+> an Approve or Decline link can confirm it: no Google sign-in, no password, nothing else
+> is checked. That is what makes it work from a phone, and it means a forwarded notice, a
+> shared inbox, or a mailbox someone else can read is a way to approve that request (only
+> that one request, only for 7 days, and it cannot be redirected to a different person).
+> Notices go only to shelfwright.app@gmail.com. Do not forward them; if one does leak,
+> rotate the signing secret (§8).
+
 ## §6 Test with a second Google account
 
 Use an account that has never been invited (a personal alt is fine).
@@ -154,10 +162,12 @@ Use an account that has never been invited (a personal alt is fine).
    First Last" with Approve and Decline links. **Check that your phone actually notified
    you**: the notice is sent from this mailbox to itself, and Gmail may file self-sent mail
    quietly. If it did not, either add a Gmail filter (from:shelfwright.app@gmail.com
-   subject:"Shelfwright access request" → never spam, mark important) or change
-   `ACCESS_REQUEST_NOTIFY_TO` in deploy.yml to the address you read on your phone.
-4. Open **Approve** on your phone (no sign-in needed). You get a confirmation page that
-   names the person and address. Nothing has changed yet — reload it to prove that.
+   subject:"Shelfwright access request" → never spam, mark important), or make sure that
+   mailbox is signed in with notifications on the phone you carry. (Do not auto-forward
+   the notice to another mailbox: the links in it are the credential.)
+4. Open **Approve** on your phone. You are NOT asked to sign in — the link itself is the
+   credential (see the box above). You get a confirmation page that names the person and
+   address. Nothing has changed yet — reload it to prove that.
 5. Press **Approve access** → "Approved · Account created".
 6. The alt's inbox gets "You're in". Back in the alt's window: reload → straight into the
    app. (The "You're in · Continue" card appears only if the page re-checks its request
@@ -192,7 +202,8 @@ later with `librarian user invite <email>`.
 ## §8 Operating notes
 
 - **Links** expire after 7 days and are single-purpose: an Approve link cannot decline and
-  vice versa; once a request is decided no link changes it.
+  vice versa; once a request is decided no link changes it. They are bearer links: anyone
+  holding one can use it, with no sign-in.
 - **Revoking someone**: delete their `users` row as usual. An old Approve link cannot
   recreate the account as long as their request is no longer `pending` — which is the case
   if you approved it by link/CLI, or invited them with `librarian user invite` on this

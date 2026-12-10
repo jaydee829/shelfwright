@@ -332,6 +332,9 @@ def decision_page(t: str = "") -> HTMLResponse:
         + f'<input type="hidden" name="t" value="{html.escape(t, quote=True)}">'
         + f'<button type="submit"{button_class}>{label}</button></form>'
         + f'<p class="fine">{explain}</p>'
+        # The owner assumed this page was sign-in gated. It is not, and must say so.
+        + '<p class="fine">This page does not ask you to sign in: the link itself is the key. '
+        "Anyone who has it can do this, so don’t forward the email.</p>"
     )
     return _page(title, body, 200)
 

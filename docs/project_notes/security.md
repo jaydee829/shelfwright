@@ -136,7 +136,8 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
   The status GET has one side effect, on the caller's own row only: it sends the operator
   notice for a pending request that never got one.
 - **Decision routes (`GET/POST /api/access-request/decision`)** — the ONLY unauthenticated
-  mutating route besides the queue-OIDC internals. Authority is the signed token alone:
+  mutating route besides the queue-OIDC internals. **It is not sign-in gated: whoever holds
+  the link can confirm it.** Authority is the signed token alone:
   `v1.<request id>.<approve|decline>.<expiry>.<HMAC-SHA256>`, domain-separated, verified with
   `hmac.compare_digest` before any field is interpreted, 7-day expiry, action inside the
   signature (approve ≠ decline). Request id and action are read ONLY from the token — query
@@ -172,7 +173,9 @@ operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
 **Residual risks (accepted, named):**
 - **The notice email is a bearer credential** for 7 days. Anyone who can read the operator
   inbox (or a forwarded copy) can approve/decline that one request — they cannot choose a
-  different person. Mitigation: rotate the signing secret (runbook §8).
+  different person. Mitigation: rotate the signing secret (runbook §8). The notice footer
+  and the confirm page both state that no sign-in protects the link. Notices go to the one
+  Shelfwright mailbox; auto-forwarding them elsewhere copies the credential.
 - **Tokens appear in platform request logs** (the link's query string; Cloud Run + uvicorn
   access logs), readable by project IAM members, who can already write the database.
 - **No per-IP/per-account rate limit** on the requester routes (out of scope, #165): any

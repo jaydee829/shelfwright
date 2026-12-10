@@ -189,6 +189,9 @@ def build_operator_notice(
         f"  librarian access approve {email}\n"
         "\n"
         f"Other requests still pending: {other_pending}  (librarian access list)\n"
+        "\n"
+        "Anyone with these links can decide this request - no sign-in is asked for.\n"
+        "Do not forward this email.\n"
     )
     return _new_message(
         cfg, to=cfg.notify_to, subject=f"Shelfwright access request: {first_name} {last_name}", body=body

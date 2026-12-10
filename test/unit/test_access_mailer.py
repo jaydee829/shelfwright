@@ -124,6 +124,13 @@ def test_operator_notice_goes_to_the_operator_only_with_both_links(mail_env):
     assert "2" in body and "librarian access list" in body
 
 
+def test_notice_footer_says_the_link_is_the_credential(mail_env):
+    """The decision page is not sign-in gated; the operator must be told where it matters."""
+    body = _notice(mailer.load_mail_config()).get_content()
+    assert "Anyone with these links can decide this request" in body
+    assert "no sign-in is asked for" in body and "Do not forward this email." in body
+
+
 @pytest.mark.parametrize("field", ["first_name", "last_name"])
 def test_crlf_in_a_name_cannot_add_a_header(mail_env, field):
     """Even if validation were bypassed, the message layer refuses to fold a name into a
