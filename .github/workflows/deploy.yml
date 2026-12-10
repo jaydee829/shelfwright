@@ -7,6 +7,8 @@ on:
       - "src/**"
       - "frontend/**"
       - "pyproject.toml"
+      # The lock IS the prod dependency set now: a lock-only upgrade must redeploy.
+      - "uv.lock"
       - "Dockerfile.api"
       - ".github/workflows/deploy.yml"
       - ".dockerignore"
@@ -82,12 +84,24 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+
+      # uv version: keep equal to lint.yml and Dockerfile.api (test_dependency_lock_wiring.py).
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+
+      # A pyproject.toml edit without a relock must fail here, not resolve fresh (ADR-066).
+      - name: Verify uv.lock is in sync with pyproject.toml
+        run: uv lock --check
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[dev,claude]"
+          # Exactly the committed lock — the same set lint.yml tested and (minus the extras)
+          # the same set Dockerfile.api installs into the image built below.
+          uv sync --locked --extra dev --extra claude
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run tests (fast suite; lint.yml covers pre-commit)
         env:
@@ -138,6 +152,14 @@ jobs:
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
           docker push "$IMAGE"
 
+      # GH #165 request-access secrets are OPT-IN via the repo Variable ACCESS_REQUEST_SECRETS.
+      # A --set-secrets entry whose Secret Manager secret does not exist (or is unreadable
+      # by the runtime SA) fails the whole deploy, so the two secrets are only referenced
+      # once the operator has created them and set the Variable to `enabled`. They must
+      # live in THIS flag rather than a one-off `gcloud run services update
+      # --update-secrets`: --set-secrets removes every secret not listed, so anything set
+      # out-of-band would be silently wiped by the next deploy. Without them the app
+      # stores requests but sends no mail and refuses decision links (fail closed).
       - id: deploy
         name: Deploy to Cloud Run
         uses: google-github-actions/deploy-cloudrun@v2
@@ -150,8 +172,8 @@ jobs:
             --allow-unauthenticated
             --service-account=librarian-api-runtime@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ vars.GCP_CLOUDSQL_CONNECTION }}
-            --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest
-            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }}
+            --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
+            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }},APP_BASE_URL=https://shelfwright.app,SMTP_USERNAME=shelfwright.app@gmail.com,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com
             --max-instances=2
             --memory=2Gi
 

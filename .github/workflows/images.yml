@@ -1,0 +1,78 @@
+name: Image builds
+
+# The two install paths the test job cannot see (ADR-066). Without this, Dockerfile.api is
+# first built by deploy.yml AFTER merge, and the dev Dockerfile is built by no workflow at
+# all — a broken `uv sync` / `uv export` layer or a hash mismatch would surface on main.
+# Path-filtered: these builds only say something new when an input to them changes.
+on:
+  pull_request:
+    paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - "Dockerfile"
+      - "Dockerfile.api"
+      - ".dockerignore"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/workflows/images.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  prod-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same command as deploy.yml minus the Firebase build args (the SPA builds without them;
+      # only sign-in needs them) and minus the registry tag. Nothing is pushed.
+      - name: Build production image
+        run: docker build -f Dockerfile.api -t librarian-api:pr .
+
+      # Mirrors deploy.yml's in-runner smoke so a PR exercises what the deploy will.
+      - name: Smoke-test image
+        run: |
+          docker run --rm -d -p 8080:8080 -e DATABASE_URL=postgresql://x:x@nohost:5432/x -e GOOGLE_SEARCH_API_KEY=dummy-key-for-construction --name api-smoke librarian-api:pr
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health; then ok=1; break; fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then echo "::error::/health never came up"; docker logs api-smoke; docker rm -f api-smoke; exit 1; fi
+          if ! curl -fsS http://localhost:8080/ | grep -q 'id="root"'; then
+            echo "::error::/ did not serve the SPA shell"; docker logs api-smoke; docker rm -f api-smoke; exit 1
+          fi
+          docker rm -f api-smoke
+
+      # The image must carry base dependencies only: a dev/claude extra leaking in would
+      # mean prod no longer runs the lean set. Probe only packages that can arrive solely
+      # through an extra — openai/langchain/scikit-learn are (or could become) transitive
+      # dependencies of base packages such as mlflow, and would fail a healthy image.
+      - name: Prod image has no dev or claude extras
+        run: |
+          docker run --rm librarian-api:pr python -c "
+          import importlib.util as u, sys
+          leaked = [m for m in ('ruff', 'pre_commit', 'claude_agent_sdk') if u.find_spec(m)]
+          sys.exit(f'unexpected packages in prod image: {leaked}' if leaked else 0)
+          "
+
+  dev-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dev image
+        run: docker build -f Dockerfile -t librarian-dev:pr .
+
+      - name: Dev image has the project, both extras and the dev tools
+        run: |
+          docker run --rm librarian-dev:pr sh -c '
+            python -c "import agentic_librarian.etl.cleaning, claude_agent_sdk, openai" &&
+            pytest --version && ruff --version && pre-commit --version'

@@ -116,3 +116,79 @@ residual-risk arguments, the absence of rate limiting) no longer holds now that 
 open to invited friends. A missing/incomplete Cloud Tasks setup degrades to enrichment
 **no-ops**, not exposure. Full security re-review — rate limiting, abuse controls, non-Google
 OIDC `email_verified` semantics — is Lift 3 (open signup).
+
+## Request-access sign-up (GH #165, ADR-065, 2026-12-09)
+
+The first routes reachable by people who are NOT members, and the first that act without a
+Firebase session. `SIGNUP_MODE` stays `invite`; nothing is an account until the operator approves.
+
+**Untrusted input:** first/last name (typed), the requester's email (from the ID token), and
+everything on the decision URL/POST. **Sinks:** a database row, a plain-text email to the
+operator, a server-rendered HTML page, the SMTP envelope, the `users` table.
+
+- **Requester routes (`GET/POST /api/access-request`)** — authority is a verified Firebase
+  identity with `email_verified is True` (literal), via `auth.get_verified_identity`, which
+  never reads/writes `users` and never sets the user context. Every query is keyed on the
+  token's own email; there is no parameter that selects another person's request (no
+  enumeration). Both responses are `{"status": …}` and nothing else: a declined request
+  answers `pending`, and no stored field is echoed (a re-submit rewrites a pending row but
+  not a declined one, so an echoed name would tell them apart — found in adversarial review).
+  The status GET has one side effect, on the caller's own row only: it sends the operator
+  notice for a pending request that never got one.
+- **Decision routes (`GET/POST /api/access-request/decision`)** — the ONLY unauthenticated
+  mutating route besides the queue-OIDC internals. **It is not sign-in gated: whoever holds
+  the link can confirm it.** Authority is the signed token alone:
+  `v1.<request id>.<approve|decline>.<expiry>.<HMAC-SHA256>`, domain-separated, verified with
+  `hmac.compare_digest` before any field is interpreted, 7-day expiry, action inside the
+  signature (approve ≠ decline). Request id and action are read ONLY from the token — query
+  params and other form fields are ignored — so a cross-site POST cannot aim a token at a
+  different request, and there is no cookie/session for a tokenless POST to ride. GET never
+  mutates (mail scanners prefetch links); only the confirm-page POST decides.
+- **Replay / flip:** `service.decide` is one conditional `UPDATE … WHERE status='pending'`.
+  A decided request never changes; a revoked user is not recreated by an old approve link.
+- **Whose account:** approval inserts `users(email, firebase_uid)` from the request row's own
+  values (written from a verified token), `ON CONFLICT DO NOTHING`. If that email/uid already
+  belongs to a different account the decision rolls back and stays pending — never a false
+  "approved", never a rewrite of an existing account.
+- **Injection:** names pass an allowlist (letters/marks, space, hyphen, apostrophe; ≤50; control
+  and format characters stripped; no `.`/`:`/`/`/`@`, so a name cannot become a header, a link
+  the mail client auto-links, or markup). Emails must be a single plain mailbox. Defence in
+  depth at each sink: `EmailMessage` refuses CR/LF in headers, the SMTP envelope is passed
+  explicitly, mail is text/plain, the HTML page escapes everything and ships a
+  `default-src 'none'` CSP with no script, `frame-ancestors 'none'`, `no-referrer`, `no-store`.
+- **Link origin:** decision URLs are built from `APP_BASE_URL` (https-only, origin-only),
+  never from the request's Host header.
+- **Secrets:** `ACCESS_REQUEST_SIGNING_SECRET` (<32 chars = unconfigured) and `SMTP_PASSWORD`
+  come from Secret Manager, opt-in at deploy. Unconfigured = off: requests are stored, no mail
+  is sent, decision links answer 503. Neither secret nor any full token is logged (tokens by
+  12-hex fingerprint; SMTP failures by exception type + code); `MailConfig.__repr__` masks
+  the password.
+- **Availability:** SMTP is implicit TLS with hostname verification, 10 s socket timeout, run
+  on a 2-thread dedicated pool with a 15 s caller wait and a 4-send backlog cap; no DB session
+  is open during a send (measured by test). Notices: one per request per 24 h, 20 per rolling
+  24 h globally (advisory-lock serialised). A notice that definitely failed hands its slot
+  back, and any failed send pauses all mail for 5 minutes per process — the pause is what
+  makes the hand-back safe against a re-submit loop during an outage.
+
+**Residual risks (accepted, named):**
+- **The notice email is a bearer credential** for 7 days. Anyone who can read the operator
+  inbox (or a forwarded copy) can approve/decline that one request — they cannot choose a
+  different person. Mitigation: rotate the signing secret (runbook §8). The notice footer
+  and the confirm page both state that no sign-in protects the link. Notices go to the one
+  Shelfwright mailbox; auto-forwarding them elsewhere copies the credential.
+- **Tokens appear in platform request logs** (the link's query string; Cloud Run + uvicorn
+  access logs), readable by project IAM members, who can already write the database.
+- **No per-IP/per-account rate limit** on the requester routes (out of scope, #165): any
+  Google account can store one row and cause a few cheap queries per call. The inbox is
+  protected by the caps above; table growth is one row per verified Google account.
+- **Never-notified requests heal only when their requester comes back**: a failed, capped,
+  or mail-was-off notice is retried by that person's next status check (page load), not by a
+  timer. Each notice and `librarian access list` show the pending count. A send that timed
+  out (outcome unknown) keeps its slot and is NOT retried — it may have been delivered.
+- **Residual timing difference, declined vs pending:** only a pending request can trigger an
+  inline send (never-notified on a status check; or a re-submit after the 24 h cooldown), so
+  response time can differ in those two windows. Content and status codes never differ.
+- **The notify advisory lock has no timeout**: the critical section is two short statements,
+  but a connection stalled inside it would queue other notifying submits behind it.
+- **Declined is final by link.** The neutral "request received" hides a decline from the
+  requester by design; reversing it is an explicit operator `librarian user invite`.

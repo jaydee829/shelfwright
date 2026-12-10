@@ -1249,3 +1249,233 @@ This file documents key architectural decisions, their context, and trade-offs.
   5 skipped, 5 deselected, 0 failed. CLAUDE.md's "stash-verify" subsection is now retired.
 - `db_integration` deselection is unaffected — that path still works via the conftest hook
   (it is orthogonal to the `-m` marker filter).
+
+### ADR-064: Automated PR review = Claude Code GitHub Action, job-scoped token, strict read-only tools (2026-12-09)
+
+**Context:**
+- Gemini Code Assist's consumer PR review (the house "Gemini reviews each PR" step) was
+  sunset 2026-07-17, so PRs were getting no automated review.
+- The repo is public, and the reviewer authenticates with the owner's personal Claude
+  subscription token (`CLAUDE_CODE_OAUTH_TOKEN`), so the job must never run on untrusted
+  code or prompts, and the reviewer must be unable to change the repo.
+
+**Decision:**
+- `.github/workflows/claude-review.yml` runs `anthropics/claude-code-action` (v1, SHA-pinned
+  to v1.0.296) in automation mode on `pull_request` (opened / synchronize /
+  ready_for_review / reopened). Drafts, fork PRs and Dependabot PRs are skipped by the job
+  `if:`; a same-repo PR with the secret missing FAILS with a named error (a silent skip
+  would let PRs merge looking reviewed).
+- GitHub auth is `github_token: ${{ secrets.GITHUB_TOKEN }}` under workflow permissions
+  `contents: read` + `pull-requests: write`. "Cannot push" is therefore enforced by the
+  platform, not by the prompt. Comments are authored by `github-actions[bot]`.
+- `--permission-mode default` + an explicit `--allowedTools` list (Read/Glob/Grep, the
+  inline-comment MCP tool, `gh pr view|diff|comment`) + `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`. The action's
+  default auto mode is opted out of because the docs say it can pass calls outside the list.
+- The prompt points the reviewer at CLAUDE.md's verification mentality; one summary comment
+  kept current with `gh pr comment --edit-last --create-if-none`, plus inline comments.
+- Findings never fail the check. Only infrastructure errors do (missing secret, auth,
+  timeout, action crash).
+
+**Alternatives Considered:**
+- Claude GitHub App auth (the documented default: `id-token: write`, comments as
+  `claude[bot]`, `use_sticky_comment` + `track_progress`) -> rejected for now: needs the App
+  installed with its full permission set (Contents/Workflows read+write and more), and the
+  App token is not bounded by the workflow `permissions:` block. To switch: install the App,
+  drop `github_token`, add `id-token: write`.
+- Anthropic's managed Code Review product (no workflow file) -> not evaluated here; revisit
+  if maintaining the prompt becomes a chore.
+- The `code-review` plugin skill (`/code-review:code-review --comment`) -> rejected: it skips
+  PRs that already carry a Claude comment and cannot carry this repo's review charter.
+- `pull_request_target` to cover forks -> rejected: secret-bearing job on untrusted input.
+- Floating `@v1` tag -> rejected in favour of a SHA pin: a moved tag would run new code with
+  the subscription token. Cost: no automatic fixes; bump the SHA by hand (no Dependabot here).
+
+**Consequences / residuals:**
+- Each non-draft push to a same-repo PR spends the owner's Claude subscription usage (the
+  docs: with an OAuth token "runs use your Claude subscription instead of API billing") and
+  GitHub Actions minutes. The concurrency group cancels superseded runs; 20-minute timeout.
+- Fork PRs get NO automated review; review those by hand.
+- `--edit-last` edits the newest comment by `github-actions[bot]` on the PR. If another
+  workflow ever comments as that bot, switch the summary to a marker-based lookup.
+- The token is tied to the person who ran `claude setup-token`; it expires/revokes with that
+  account, at which point the check goes red with an auth error.
+- The allowlist and prompt live in the workflow file, and `pull_request` runs the PR's own
+  copy of it: anyone with write access can loosen them in a PR. The hard bounds are the
+  write-access gate and what a branch author could already do with the repo; the tool list
+  guards against a misbehaving reviewer, not a malicious collaborator.
+- Inline comments are de-duplicated across pushes by the prompt (against the previous
+  summary), not by a mechanism; expect the occasional repeat.
+- The review is advisory and by-inspection (it cannot run tests). It does not replace CI or
+  the adversarial review pass in CLAUDE.md #8.
+
+### ADR-065: Request-access sign-up — verified-identity requests, signed one-click operator approval (2026-12-09)
+
+**Context:**
+- `SIGNUP_MODE=invite` meant the operator had to pre-add every email by CLI; a stranger who
+  signed in hit a dead-end page (GH #165). The gate must stay; only the pre-adding should go.
+- The operator approves from a phone, from an email, with no Firebase session. Until now
+  every user-facing route required `get_current_user`, and the app could not send email.
+- Deploys do not run migrations, and the ADR-058 guard refuses a revision whose migration
+  head is ahead of the DB — so a migration PR is migrate-BEFORE-merge, and `--set-secrets`
+  both fails a deploy on a missing secret and removes any secret not in its list.
+
+**Decision:**
+- **New `access_requests` table only** (no FK to `users`, `users` untouched): one row per
+  verified email; `status` pending → approved|declined exactly once, written by one
+  conditional UPDATE (`access/service.decide`). Missing table → 503, never 500.
+- **Requester routes** `GET/POST /api/access-request` use a new dependency,
+  `auth.get_verified_identity` (verified token + `email_verified is True`; never touches
+  `users`, never sets the user context). The email is never accepted from the client.
+- **Decision routes** `GET/POST /api/access-request/decision` are authorised by a stdlib
+  HMAC-SHA256 token `v1.<request id>.<approve|decline>.<expiry>.<sig>` (7 days,
+  domain-separated, constant-time compare). GET renders a confirm page and never mutates;
+  the POST carries only the token and takes request id + action from inside it.
+- **Approval** inserts `users(email, firebase_uid, display_name="First Last")` from the
+  request row itself, `ON CONFLICT DO NOTHING`; an email/uid owned by a *different* account
+  rolls the decision back (stays pending) instead of reporting a false approval.
+- **Mail**: stdlib `smtplib.SMTP_SSL` to Gmail with an app password, sent INSIDE the
+  request on a dedicated 2-thread pool with a bounded wait — not a post-response background
+  task, because Cloud Run throttles CPU after the response. Stored before sending; a send
+  failure never fails the submit or the decision.
+- **Abuse limits**: name allowlist (no characters that can form a header, link, or markup),
+  one request per email, 24 h per-request notice cooldown, 20 notices per rolling 24 h
+  (the same `last_notified_at` column serves both; count+claim under a pg advisory lock).
+  A notice that definitely failed releases its slot; a failed send pauses mail for 5 min per
+  process; the requester's status check sends the notice for a never-notified pending request.
+- `librarian user invite` also closes a pending request from the same address, so a later
+  revocation cannot be undone by that request's still-valid Approve link.
+- **Requester responses are status-only** (`none|pending|approved`) — no names or dates —
+  and **Declined** reads as `pending`; no decline email.
+  A decline is final for the link path; `librarian user invite` is the explicit override.
+- **Operator CLI** `librarian access list|approve|decline` calls the same `decide`.
+- **Config is opt-in and fail-closed.** Plain env (`APP_BASE_URL`, `SMTP_USERNAME`,
+  `ACCESS_REQUEST_NOTIFY_TO`) is always set by deploy.yml; the two secrets
+  (`SMTP_PASSWORD`, `ACCESS_REQUEST_SIGNING_SECRET`) are appended to `--set-secrets` only
+  when the repo Variable `ACCESS_REQUEST_SECRETS == 'enabled'`. Anything missing → requests
+  are stored, no mail, links answer 503.
+
+**Alternatives Considered:**
+- Add `first_name`/`status` columns to `users` -> rejected: a pending stranger would be a
+  `users` row (every existing query would need a status filter), and altering `users`
+  risks every signed-in user during the migrate/deploy window.
+- Document a one-time `gcloud run services update --update-secrets` -> rejected after
+  reading the gcloud reference: the workflow's `--set-secrets` "removes all existing secrets
+  first", so the next deploy would silently switch the feature off.
+- Reference the secrets unconditionally in deploy.yml -> rejected: breaks every deploy until
+  the operator has created them.
+- Token in the URL fragment (never sent to the server, so never logged) -> rejected for now:
+  needs script on the decision page and a second round-trip; the logged-token residual is
+  bounded (below).
+- FastAPI `BackgroundTasks` for mail -> rejected: runs after the response, where Cloud Run
+  may give the instance no CPU.
+- Create the user with `firebase_uid` NULL and let claim-by-email link it -> rejected: the
+  request already holds the verified uid, and binding it is strictly tighter than leaving a
+  claimable invite.
+- Open signup, captcha, an admin UI, per-IP rate limiting -> out of scope (#165).
+
+**Consequences / residuals:**
+- First unauthenticated mutating user route, and NOT sign-in gated: whoever holds a link
+  can confirm it. Its whole authority is the signing secret: a notice email (or a forwarded
+  copy) is a 7-day bearer credential for that ONE request; rotate the secret to kill
+  outstanding links (runbook §8). The notice footer and the confirm page say so. Notices go
+  to a single address (the Shelfwright mailbox); a multi-recipient list was built and
+  withdrawn at the owner's request (2026-12-09) — fewer mailboxes holding the credential.
+- The token rides in the query string, so it appears in Cloud Run / uvicorn request logs
+  (project IAM members only). App logs carry a 12-hex fingerprint, never the token.
+- A never-notified request (failed send, daily cap, mail off) is retried only when its
+  requester's page next checks status — there is no timer. A send whose outcome is unknown
+  (caller's 15 s wait expired) keeps its slot and is not retried. Every notice and
+  `librarian access list` report the backlog.
+- Only a pending request can trigger an inline send, so response TIME can differ between
+  pending and declined in two windows (never-notified status check; re-submit after 24 h).
+- The notify advisory lock is blocking with no timeout (two short statements inside it).
+- If a requester's Firebase uid changes between request and approval-time sign-in, the
+  approved account (bound to the old uid) 403s — the existing "Account recovery" procedure
+  applies. A re-submit while still pending refreshes the uid.
+- No per-IP/per-account rate limit on the requester routes; one stored row per verified
+  Google account.
+- In-flight mail caps are per process (max-instances=2), not global.
+- The migration (`d4e5f6a7b8c9`) must be applied BEFORE merge (ADR-058), and re-pointed if
+  another migration lands on main first. Runbook: `docs/runbooks/request-access-rollout.md`.
+
+### ADR-066: One committed `uv.lock` is the only dependency set any automated path installs (2026-12-09)
+
+**Context:**
+- Nothing committed pinned versions. lint.yml, deploy.yml's test gate, the prod image
+  (`Dockerfile.api`) and the dev image each resolved fresh from `>=` ranges, so a third-party
+  release could change CI and prod with no commit of ours (bugs.md 2026-12-09: `mcp` 2.0 broke
+  CI and blocked deploys for an unknown period; pandas 3, starlette 1.x and fastapi 0.166 had
+  already drifted in silently).
+- CI and the prod image also resolved *independently* (and prod without the extras), so "CI is
+  green" never proved anything about the set the image actually shipped.
+
+**Decision:**
+- `uv.lock` (universal, generated by `uv lock` from `pyproject.toml`, extras included) is
+  committed. `pyproject.toml` ranges remain as statements of intent and known-bad caps
+  (`mcp<3`, `sqlalchemy<2.1`); the lock decides what is installed.
+- CI (lint.yml) and the deploy gate (deploy.yml): `astral-sh/setup-uv` (SHA-pinned, exact uv
+  version), `uv lock --check`, then `uv sync --locked --extra dev --extra claude`. Both fail
+  if the lock is stale against `pyproject.toml`. `.venv/bin` is put on `PATH` so the
+  `pre-commit` / `pytest` steps and the marker selection are unchanged.
+- Prod image: a `py-build` stage runs `uv sync --locked --no-dev --no-editable` (no extras)
+  into `/app/.venv` and the runtime stage copies only that venv — no uv, pip-resolve or source
+  tree in the final image. `UV_COMPILE_BYTECODE=1` keeps pip's install-time byte-compilation
+  (the runtime sets `PYTHONDONTWRITEBYTECODE`, so otherwise every cold start would compile).
+- Dev image: `uv export --locked` to a hash-pinned requirements file, `uv pip install
+  --system --require-hashes -r` it, then `uv pip install --system --no-deps -e .`. System install kept because compose bind-mounts the workspace over `/app`.
+- `.github/workflows/images.yml` builds BOTH images on any PR that changes an input to them
+  (`pyproject.toml`, `uv.lock`, either Dockerfile, `.dockerignore`, the frontend package
+  files) and runs deploy.yml's in-runner smoke against the prod image. Otherwise the prod
+  image's install path would first execute after merge and the dev image's never in CI.
+- deploy.yml's `paths:` now includes `uv.lock`, so a lock-only upgrade redeploys.
+- `.python-version` = 3.11 so a local `uv sync` uses the interpreter line CI and prod run.
+- `test/unit/test_dependency_lock_wiring.py` probes the rule itself (every path installs the
+  lock, no `pip install`, one uv version in all four files, deploy triggers on the lock).
+- Bundled drift triage: removed the never-imported `fastmcp` dependency; raised the
+  `firebase-admin` floor to 7 (see residuals); fixed the pandas ragged-rows deprecation in
+  `split_authors`, made `pandas.errors.Pandas4Warning` an error in the pytest policy, and
+  raised the pandas floor to 3.0 to match (the resolved version, 3.1.2, did not change).
+
+**How to upgrade (the only way versions change):**
+- One package: `uv lock --upgrade-package <name>`; everything: `uv lock --upgrade`.
+  New/changed requirement: edit `pyproject.toml`, then `uv lock`.
+- Then `uv sync --locked --extra dev --extra claude`, run the suite, and commit
+  `pyproject.toml` + `uv.lock` together. Read the `uv.lock` diff for *unrelated* packages
+  moving — that is the review artifact.
+- Bumping uv itself: change the version in lint.yml, deploy.yml, Dockerfile.api and Dockerfile
+  together (the wiring test enforces agreement).
+
+**Alternatives Considered:**
+- `uv export` to a `requirements.txt` and keep `pip install -r` everywhere -> rejected: a
+  second generated artifact that can itself go stale, and pip stays in the prod path. Used
+  only in the dev image, where it is generated inside the build from the lock.
+- `pip-tools` / `pip freeze` constraints -> rejected: per-platform, and the owner already
+  uses uv locally (user-level tooling rule).
+- Tight `==` pins in `pyproject.toml` -> rejected: does not pin transitives (the firebase-admin
+  backtrack below was a transitive effect).
+- `--frozen` instead of `--locked` in Docker -> rejected: `--frozen` installs a stale lock
+  without complaint; `--locked` makes the image build a second staleness gate.
+- Automated upgrade PRs (Dependabot/Renovate `uv` ecosystem) -> deferred, proposed in the PR.
+
+**Consequences / residuals:**
+- Versions now move only when someone relocks. Nothing upgrades on its own, including
+  security fixes — until an update bot or a relock habit exists, staleness is the new risk.
+- Not locked: the build backend (`hatchling`, resolved at build time by uv's build isolation),
+  base images (`python:3.11-slim`, `node:22-slim` by tag, not digest), apt packages, the
+  `claude` CLI in the dev image, and pre-commit hook environments (pinned by `rev` in
+  `.pre-commit-config.yaml`, separately from the lock). The frontend already uses `npm ci`.
+- The lock is universal, so it forks by Python version: e.g. numpy is 2.4.6 on 3.11 and newer
+  on 3.12+. CI and prod are 3.11; a local venv on another Python is a different set.
+- `firebase-admin>=7` exists because 7.x pins `httpx==0.28.1`; with the old `>=6.5` floor and
+  `fastmcp` gone, the resolver took httpx 0.29 and backtracked firebase-admin to 6.8.0. The
+  consequence is that httpx stays at 0.28.1 until firebase-admin relaxes its pin.
+- The `Pandas4Warning` filter names a class pandas 2.x does not define, and pytest resolves
+  it at startup — hence the `pandas>=3.0` floor (probed by the wiring test). Whether pandas 4
+  keeps the class is unknown; revisit the filter on the pandas 4 relock.
+- `images.yml` is path-filtered, so a `src/`-only PR does not build the prod image; for those
+  the image is still first built by deploy.yml (whose in-runner smoke runs before any push).
+- Known deferred drift (follow-up issues, not fixed here): google-adk's `SequentialAgent`
+  deprecation (`agents/pipeline.py`), and no dedicated compatibility pass was done for
+  starlette 1.x / fastapi 0.166 beyond the green suite and the image smoke test.
+- deploy.yml only runs on `main`, so its edited steps first execute on the merge of this
+  change. A failure there happens before the image push; prod stays on the previous revision.

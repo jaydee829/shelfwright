@@ -10,7 +10,7 @@ This file tracks important project configuration, constants, and environment det
 - **OS**: Windows host + WSL2; the dev container is Debian (`python:3.11`).
 - **Primary Workflow**: VS Code **Dev Container** (compose-integrated) on a WSL2 clone of the repo. "Reopen in Container" builds the `app` image and starts `db` (pgvector) and `mlflow` together on one Docker network (see `docker-compose.yml` / `.devcontainer/devcontainer.json`, PR #15).
   - **Setup**: `cp .env.example .env` and fill in the DB password + API keys *before* opening the container.
-  - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` (editable `-e ".[dev]"`); there is **no conda env** in the container.
+  - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` from the committed `uv.lock` (extras `dev` + `claude`), with the project itself editable; there is **no conda env** in the container. Rebuild the image after a relock.
   - **DB host**: inside the container the app reaches Postgres at host `db`; from the Windows/WSL host use `localhost` against the published port.
 - **Legacy (deprecated)**: An earlier machine used a Conda env `agentic_librarian` with `conda run -n agentic_librarian <cmd>`. This does **not** apply in the devcontainer. (Docs paths referencing `Justin.Merrick` are from that machine.)
 
@@ -92,6 +92,21 @@ This file tracks important project configuration, constants, and environment det
   queue's concurrency is the tuning knob (NEVER lower service-wide `containerConcurrency`). **Preserve
   these on any redeploy/queue edit or the OOM 503-storm returns.**
 - **Cost guardrail**: $25/mo budget, email alerts at 50/90/100% (~$12–16/mo expected).
+- **Request-access sign-up** (GH #165, ADR-065, 2026-12-09; runbook
+  `docs/runbooks/request-access-rollout.md`): table `access_requests` (migration
+  `d4e5f6a7b8c9`). Routes `GET/POST /api/access-request` (verified Firebase identity, no
+  users row) and `GET/POST /api/access-request/decision` (signed token, no session).
+  Operator inbox + sender: `shelfwright.app@gmail.com` (Gmail SMTP `smtp.gmail.com:465`,
+  app password). CLI: `librarian access list | approve <email> | decline <email>`.
+  - **Env (plain, set by deploy.yml)**: `APP_BASE_URL=https://shelfwright.app`,
+    `SMTP_USERNAME`, `ACCESS_REQUEST_NOTIFY_TO`. Optional: `SMTP_HOST`, `SMTP_PORT`,
+    `ACCESS_REQUEST_DAILY_EMAIL_CAP` (default 20).
+  - **Secrets (Secret Manager → env, opt-in)**: `SMTP_PASSWORD` ← `librarian-smtp-password`,
+    `ACCESS_REQUEST_SIGNING_SECRET` ← `librarian-access-signing-secret` (≥32 chars). Wired
+    into `--set-secrets` ONLY when repo Variable `ACCESS_REQUEST_SECRETS=enabled`; never via
+    `gcloud run services update --update-secrets` (the next deploy's `--set-secrets` wipes it).
+  - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
+    Never-notified requests are emailed on their requester's next visit once mail works.
 
 ## Frontend Theming (light/dark)
 - **Design tokens**: semantic CSS custom properties live in `frontend/src/index.css` —
@@ -113,6 +128,36 @@ This file tracks important project configuration, constants, and environment det
   manual `workflow_dispatch` of "Deploy to Cloud Run".
 - The related #89 drift (deploy.yml pinning 512Mi) was fixed the same day: deploy.yml now pins
   `--memory=2Gi` (see the Deploys bullet above).
+
+## Dependencies are locked (ADR-066, 2026-12-09)
+- **Source of truth**: committed `uv.lock`. CI (lint.yml), the deploy test gate (deploy.yml), the prod
+  image (`Dockerfile.api`) and the dev image (`Dockerfile`) all install exactly it; none resolves fresh.
+  `pyproject.toml` ranges are intent + known-bad caps only (`mcp<3`, `sqlalchemy<2.1`, `firebase-admin>=7`, `pandas>=3.0`).
+- **Local env**: `uv sync --locked --extra dev --extra claude` (creates `.venv` on Python 3.11 per
+  `.python-version`). Prod installs no extras.
+- **Upgrade**: `uv lock --upgrade-package <name>` (or `uv lock --upgrade`); after editing
+  `pyproject.toml`, `uv lock`. Commit `pyproject.toml` + `uv.lock` together and read the lock diff for
+  unrelated packages moving. CI fails on a stale lock (`uv lock --check`).
+- **uv version**: pinned to one exact release in lint.yml, deploy.yml, Dockerfile.api and Dockerfile
+  (currently 0.13.13); bump all four together — `test/unit/test_dependency_lock_wiring.py` enforces it.
+  `astral-sh/setup-uv` is SHA-pinned (v10.4.2).
+- **Image builds in CI**: `.github/workflows/images.yml` builds the prod and dev images (and smokes the
+  prod one) on PRs that touch `pyproject.toml`, `uv.lock`, a Dockerfile, `.dockerignore` or the frontend
+  package files. Nothing is pushed.
+- **Nothing auto-upgrades** (no Dependabot/Renovate yet): security fixes arrive only on a relock.
+- **Deploy trigger**: `uv.lock` is in deploy.yml's `paths:` — merging a lock-only change deploys.
+
+## Automated PR review (ADR-064, 2026-12-09)
+- **Workflow**: `.github/workflows/claude-review.yml` ("Claude PR Review") — Claude reviews every
+  non-draft, same-repo PR on open/push and posts one summary comment (updated in place) plus inline
+  comments, as `github-actions[bot]`. Replaces Gemini Code Assist (sunset 2026-07-17).
+- **Secret (name only)**: repo Actions secret `CLAUDE_CODE_OAUTH_TOKEN`, generated with
+  `claude setup-token`; usage counts against that Claude subscription. Missing secret = red check
+  with a "Claude review not configured" error. Fork and Dependabot PRs are skipped (no secrets).
+- **Read-only by construction**: `contents: read` + `pull-requests: write`, strict tool allowlist.
+  Findings never fail the check; only infrastructure errors do.
+- **Action pin**: `anthropics/claude-code-action` by commit SHA (v1.0.296). Bump by hand:
+  `gh api repos/anthropics/claude-code-action/commits/v1 --jq .sha`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

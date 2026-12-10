@@ -125,7 +125,11 @@ def split_authors(df: pd.DataFrame) -> pd.DataFrame:
     # Convert lists to a DataFrame of numbered columns. Build it on df's own index —
     # .tolist() discards it, and the axis=1 concat below aligns by label, so a default
     # RangeIndex would silently misalign on any non-default input index (PR #32 review).
-    author_splits = pd.DataFrame(author_lists.tolist(), index=df.index)
+    # Pad the ragged rows ourselves: pandas 3 deprecates its implicit padding of unequal-length
+    # rows (Pandas4Warning) and pandas 4 raises on them.
+    width = max(map(len, author_lists), default=0)
+    padded = [authors + [None] * (width - len(authors)) for authors in author_lists]
+    author_splits = pd.DataFrame(padded, index=df.index)
     author_splits.columns = [f"Author_{i + 1}" for i in range(author_splits.shape[1])]
 
     # Merge back and drop original

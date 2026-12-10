@@ -18,6 +18,7 @@ from agentic_librarian.api import analysis, auth, recommendations
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
+from agentic_librarian.api.access_requests import router as access_requests_router
 from agentic_librarian.api.analysis import router as analysis_router
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.availability import router as availability_router
@@ -117,6 +118,9 @@ api_router.include_router(availability_router)
 api_router.include_router(books_router)
 api_router.include_router(imports_router)
 api_router.include_router(libraries_router)
+# GH #165: the only /api routes NOT behind get_current_user — a verified-identity pair for
+# strangers asking to join, and the operator's signed-token decision pages.
+api_router.include_router(access_requests_router)
 
 # Machine-only routers stay at root — never SPA-route collisions, and moving them would
 # break fixed contracts (Firebase /__/auth/*) or Cloud Tasks target URLs (/internal/*).

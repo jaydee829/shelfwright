@@ -35,6 +35,12 @@ def _parse_args(argv=None):
     invite_parser = user_sub.add_parser("invite", help="invite an email — creates the user row; they sign in later")
     invite_parser.add_argument("email", help="the invitee's email (the invite key; lowercased)")
     invite_parser.add_argument("--name", default=None, help="display name (optional)")
+    access_parser = subparsers.add_parser("access", help="access requests (operator, GH #165)")
+    access_sub = access_parser.add_subparsers(dest="access_command")
+    access_sub.add_parser("list", help="list pending access requests")
+    for verb, blurb in (("approve", "approve a pending request"), ("decline", "decline a pending request")):
+        decision_parser = access_sub.add_parser(verb, help=f"{blurb} by email")
+        decision_parser.add_argument("email", help="the requester's email")
     return parser.parse_args(argv)
 
 
@@ -56,6 +62,8 @@ def main(argv=None) -> int:
 def _dispatch(args) -> int:
     if getattr(args, "command", None) == "user":
         return _run_user(args)
+    if getattr(args, "command", None) == "access":
+        return _run_access(args)
     if getattr(args, "command", None) == "add":
         return _run_add(args)
     if args.backend:
@@ -105,6 +113,24 @@ def _invite_db_manager():
     return DatabaseManager()
 
 
+def _settle_pending_request(db, email: str) -> None:
+    """An invite answers any pending access request from the same address (GH #165).
+
+    Left pending, that request's still-valid Approve link (or `access approve`) could
+    re-create the account after the operator later deletes it to revoke access. Best
+    effort: the invite itself has already committed and must not fail on this — the
+    access_requests table may not even exist yet."""
+    from agentic_librarian.access import service
+
+    try:
+        request = service.find_by_email(db, email)
+        if request is not None and request.status == service.PENDING:
+            service.decide(db, request.id, "approve", via="cli")
+    except Exception as e:  # noqa: BLE001
+        if not isinstance(e, service.AccessRequestsUnavailableError):
+            print(f"warning: could not close the pending access request ({type(e).__name__})", file=sys.stderr)
+
+
 def _run_user(args) -> int:
     if getattr(args, "user_command", None) != "invite":
         print("usage: librarian user invite <email> [--name NAME]", file=sys.stderr)
@@ -124,7 +150,75 @@ def _run_user(args) -> int:
             return 0
         session.add(User(email=email, display_name=args.name))
         session.flush()
+    _settle_pending_request(db, email)
     print(f"Invited {email}. They can now sign in (claim-by-email links their account on first sign-in).")
+    return 0
+
+
+def _run_access(args) -> int:
+    """Operator fallback for access requests (GH #165): the SAME `service.decide` the
+    emailed link runs, for when email is down or a link has expired."""
+    from agentic_librarian.access import mailer, service
+    from agentic_librarian.access.names import InvalidEmailError, clean_email
+
+    command = getattr(args, "access_command", None)
+    if command not in ("list", "approve", "decline"):
+        print("usage: librarian access {list | approve <email> | decline <email>}", file=sys.stderr)
+        return 2
+    db = _invite_db_manager()
+    try:
+        if command == "list":
+            pending = service.list_pending(db)
+            if not pending:
+                print("No pending access requests.")
+                return 0
+            for req in pending:
+                notified = f"{req.last_notified_at:%Y-%m-%d %H:%M}Z" if req.last_notified_at else "never"
+                print(
+                    f"{req.email}	{req.first_name} {req.last_name}	"
+                    f"requested {req.created_at:%Y-%m-%d}	operator emailed: {notified}"
+                )
+            return 0
+        try:
+            email = clean_email(args.email)
+        except InvalidEmailError:
+            print(f"error: {args.email!r} does not look like an email address", file=sys.stderr)
+            return 2
+        request = service.find_by_email(db, email)
+        if request is None:
+            print(
+                f"error: no access request from {email}. To add them directly: librarian user invite {email}",
+                file=sys.stderr,
+            )
+            return 1
+        result = service.decide(db, request.id, command, via="cli")
+    except service.AccessRequestsUnavailableError:
+        print("error: the access_requests table is missing - run `alembic upgrade head` first.", file=sys.stderr)
+        return 1
+    if result.outcome == "conflict":
+        print(
+            f"error: could not approve {email}: an account with this email or Google sign-in already exists "
+            "under a different sign-in. Nothing was changed (see 'Account recovery' in the rollout runbook).",
+            file=sys.stderr,
+        )
+        return 1
+    if not result.changed:
+        was = result.outcome.removeprefix("already_")
+        hint = f" To let them in anyway: librarian user invite {email}" if was == "declined" else ""
+        print(f"{email} was already {was}; nothing changed.{hint}")
+        return 0
+    if result.outcome == "declined":
+        print(f"Declined {email}. They are not notified.")
+        return 0
+    cfg = mailer.load_mail_config()
+    emailed = False
+    if cfg is not None:
+        try:
+            emailed = mailer.send_bounded(cfg, mailer.build_approved_notice(cfg, to_email=email))
+        except Exception as e:  # noqa: BLE001 - the approval is already committed
+            print(f"warning: approval email failed ({type(e).__name__})", file=sys.stderr)
+    tail = "They were emailed." if emailed else "They were NOT emailed (mail not configured or failed) - tell them."
+    print(f"Approved {email}: account created; they can sign in now. {tail}")
     return 0
 
 

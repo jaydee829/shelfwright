@@ -32,16 +32,28 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+
+      # uv version: keep equal to deploy.yml and Dockerfile.api (test_dependency_lock_wiring.py).
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          enable-cache: true
+
+      # A pyproject.toml edit without a relock must fail here, not resolve fresh (ADR-066).
+      - name: Verify uv.lock is in sync with pyproject.toml
+        run: uv lock --check
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          # Include the `claude` extra so the deterministic Claude-backend unit tests (which import
-          # claude_agent_sdk) collect and run in CI. It is a pure-Python package; the `claude` CLI
-          # binary is NOT needed for these mocked tests (only the api_dependent live e2e needs it).
-          pip install ".[dev,claude]"
-          pip install pre-commit
+          # Exactly the committed lock (--locked also refuses a stale lock). The `claude` extra is
+          # included so the deterministic Claude-backend unit tests (which import claude_agent_sdk)
+          # collect and run in CI. It is a pure-Python package; the `claude` CLI binary is NOT
+          # needed for these mocked tests (only the api_dependent live e2e needs it).
+          # pre-commit comes from the dev extra, so it is locked too.
+          uv sync --locked --extra dev --extra claude
+          # Later steps call `pre-commit` / `pytest` bare, as before.
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run pre-commit on all files
         run: |
