@@ -23,6 +23,7 @@ client = TestClient(app)
     [
         ("post", "/api/import/preview"),
         ("post", "/api/import/commit"),
+        ("get", "/api/import/active"),
         ("get", "/api/import/any-job-id"),
         ("post", "/api/import/any-job-id/retry"),
     ],

@@ -1,5 +1,6 @@
 import io
 import json
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -46,6 +47,9 @@ class _NullQuery:
     def filter(self, *a, **k):
         return self
 
+    def order_by(self, *a, **k):
+        return self
+
     def first(self):
         return self._result
 
@@ -76,8 +80,6 @@ class _Recorder:
         return False
 
     def flush(self):
-        from uuid import uuid4
-
         for j in self.jobs:
             if getattr(j, "id", None) is None:
                 j.id = uuid4()
@@ -176,8 +178,49 @@ def test_commit_409_when_import_already_in_flight(monkeypatch):
     """#100: wiring check only — real pending/processing-row detection against Postgres is
     covered in test_api_import_caps.py."""
     monkeypatch.setattr(imports_mod.tiers, "effective_tier", lambda session, user_id: "free")
-    r, rec, enq = _commit(monkeypatch, in_flight="some-row-id")
+    r, rec, enq = _commit(monkeypatch, in_flight=(uuid4(),))
     assert r.status_code == 409
     assert r.json()["detail"]["code"] == "import_in_flight"
     assert rec.jobs == []
     assert enq == []
+
+
+def _active(monkeypatch, in_flight):
+    monkeypatch.setattr(imports_mod, "db_manager", _fake_manager(_Recorder(in_flight=in_flight)))
+    return client.get("/api/import/active")
+
+
+def test_active_returns_the_in_flight_job_id(monkeypatch):
+    """#106: wiring check only (route order + response shape) — the real user-scoped join
+    is proven against Postgres in test_api_import_active.py. `/import/active` must resolve
+    to its own handler, not be swallowed by `/import/{job_id}` (which would 422 on the
+    non-UUID path segment)."""
+    job_id = uuid4()
+    r = _active(monkeypatch, (job_id,))
+    assert r.status_code == 200
+    assert r.json() == {"import_job_id": str(job_id)}
+
+
+def test_active_is_null_when_nothing_is_in_flight(monkeypatch):
+    r = _active(monkeypatch, None)
+    assert r.status_code == 200
+    assert r.json() == {"import_job_id": None}
+
+
+def test_in_flight_query_is_scoped_to_the_caller_and_the_window():
+    """#106: compile-inspect the shared in-flight predicate (CLAUDE.md #4) — it must filter
+    on the caller's user id, on pending/processing rows only, bound the job age, and prefer
+    the newest job. Execution against Postgres: test_api_import_active.py (CI)."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    sql = str(
+        imports_mod._in_flight_job_query(Session(), DEFAULT_USER_ID).statement.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    where = sql.split("WHERE", 1)[1]
+    assert f"import_jobs.user_id = '{DEFAULT_USER_ID}'" in where
+    assert "import_rows.status IN ('pending', 'processing')" in where
+    assert "import_jobs.created_at >=" in where
+    assert "ORDER BY import_jobs.created_at DESC" in where
