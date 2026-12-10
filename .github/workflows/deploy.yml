@@ -147,6 +147,26 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
 
+      # Auto-rollback target (GH #114, ADR-067): the revision serving 100% of traffic BEFORE
+      # this deploy. Empty when the service does not exist yet or is in a traffic split; the
+      # rollback step then refuses instead of guessing. Never fails the job - a deploy must
+      # not be blocked by its own safety net.
+      - id: previous
+        name: Record the serving revision (rollback target)
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          service_json="$(gcloud run services describe librarian-api --region=us-central1 \
+            --project="${GCP_PROJECT_ID}" --format=json 2>/dev/null || true)"
+          revision="$(jq -r '[.status.traffic[]? | select(.percent == 100) | .revisionName] | first // empty' \
+            <<<"${service_json}" 2>/dev/null || true)"
+          echo "revision=${revision}" >> "$GITHUB_OUTPUT"
+          if [ -n "${revision}" ]; then
+            echo "Serving before this deploy: ${revision}"
+          else
+            echo "::warning::No single revision serves 100% of traffic (new service, traffic split, or the lookup failed) - this deploy has no automatic rollback target."
+          fi
+
       - name: Push image
         run: |
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
@@ -160,6 +180,10 @@ jobs:
       # --update-secrets`: --set-secrets removes every secret not listed, so anything set
       # out-of-band would be silently wiped by the next deploy. Without them the app
       # stores requests but sends no mail and refuses decision links (fail closed).
+      #
+      # --min-instances=0 is a decision, not a default (ADR-067): one always-on instance at
+      # 1 vCPU / 2Gi is $19.71/month at published idle rates against a $25 budget, and the
+      # uptime probes keep an instance warm most of the time anyway. Pinned so it cannot drift.
       - id: deploy
         name: Deploy to Cloud Run
         uses: google-github-actions/deploy-cloudrun@v2
@@ -175,7 +199,19 @@ jobs:
             --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
             --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }},APP_BASE_URL=https://shelfwright.app,SMTP_USERNAME=shelfwright.app@gmail.com,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com
             --max-instances=2
+            --min-instances=0
             --memory=2Gi
+
+      # A deploy means "serve this revision". After a rollback (manual, or the last step of
+      # this job) traffic is pinned to an old revision and `gcloud run deploy` keeps that pin:
+      # the new revision would get no traffic while the smoke below passed against the OLD
+      # one. This releases the pin; it changes nothing when traffic already follows latest.
+      - name: Route traffic to the new revision
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          gcloud run services update-traffic librarian-api --region=us-central1 \
+            --project="${GCP_PROJECT_ID}" --to-latest
 
       - id: smoke-token
         name: Mint identity token for the service
@@ -187,18 +223,68 @@ jobs:
           id_token_audience: ${{ steps.deploy.outputs.url }}
           id_token_include_email: true
 
-      - name: Live smoke test (/health + auth enforcement)
+      # A failure here now routes traffic back (next step), so one transient error must not
+      # count: both probes get three attempts.
+      - id: smoke
+        name: Live smoke test (/health + auth enforcement)
         run: |
           URL="${{ steps.deploy.outputs.url }}"
           TOKEN="${{ steps.smoke-token.outputs.id_token }}"
-          curl -fsS -H "Authorization: Bearer ${TOKEN}" "${URL}/health"
+          curl -fsS --retry 3 --retry-delay 5 --retry-all-errors --max-time 60 \
+            -H "Authorization: Bearer ${TOKEN}" "${URL}/health"
           # /api/history is Firebase-gated (Lift 1): IAM passes via X-Serverless-Authorization,
           # no Firebase token supplied → the app MUST answer 401. DB connectivity is now
           # verified by the operator runbook (the deployer cannot mint Firebase tokens).
-          code=$(curl -s -o /dev/null -w '%{http_code}' \
-            -H "X-Serverless-Authorization: Bearer ${TOKEN}" "${URL}/api/history")
+          code=""
+          for attempt in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
+              -H "X-Serverless-Authorization: Bearer ${TOKEN}" "${URL}/api/history" || true)
+            if [ "${code}" = "401" ]; then break; fi
+            echo "attempt ${attempt}: expected 401 from unauthenticated /api/history, got ${code}"
+            sleep 5
+          done
           if [ "${code}" != "401" ]; then
             echo "::error::expected 401 from unauthenticated /api/history, got ${code}"
             exit 1
           fi
           echo "Live smoke passed: /health green; auth layer enforcing (401 without Firebase token)."
+
+      # After a deploy that succeeded but was not verified green (GH #114, ADR-067):
+      #   - the smoke itself failed  -> route traffic back to the recorded revision, then check
+      #     that revision really answers (Cloud Run does not verify a rollback target);
+      #   - an earlier step failed (traffic routing, token mint) -> the smoke never ran, which
+      #     says nothing about the revision: do NOT roll back, but say loudly that an
+      #     unverified revision may be serving.
+      # A deploy that never went ready is not handled here: it never received traffic.
+      # This step can only add errors; the job is already failed and stays red. Traffic stays
+      # pinned after a rollback until the next deploy ("Route traffic" above). Database
+      # migrations are NOT undone - docs/runbooks/rollback.md.
+      - name: Roll back to the previous revision (live smoke failed)
+        if: ${{ failure() && steps.deploy.outcome == 'success' }}
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          SERVICE_URL: ${{ steps.deploy.outputs.url }}
+          SMOKE_TOKEN: ${{ steps.smoke-token.outputs.id_token }}
+        run: |
+          if [ "${SMOKE_OUTCOME}" != "failure" ]; then
+            echo "::error::The new revision deployed but was NOT verified (smoke: ${SMOKE_OUTCOME:-not run}; an earlier step failed). Nothing was rolled back. Check which revision is serving and run the smoke by hand - docs/runbooks/rollback.md section 4."
+            exit 1
+          fi
+          if [ -z "${PREVIOUS_REVISION}" ]; then
+            echo "::error::Live smoke failed and no single previous revision was recorded - NOT rolled back, the failed revision is serving. Follow docs/runbooks/rollback.md section 2 now."
+            exit 1
+          fi
+          if ! gcloud run services update-traffic librarian-api --region=us-central1 \
+            --project="${GCP_PROJECT_ID}" --to-revisions="${PREVIOUS_REVISION}=100"; then
+            echo "::error::ROLLBACK FAILED - the revision that failed its smoke is still serving. Follow docs/runbooks/rollback.md section 2 by hand now."
+            exit 1
+          fi
+          echo "::error::Live smoke failed: traffic was routed back to ${PREVIOUS_REVISION}. The failed revision still exists (read its logs). Fix forward and redeploy - docs/runbooks/rollback.md."
+          if ! curl -fsS -o /dev/null --retry 3 --retry-delay 5 --retry-all-errors --max-time 60 \
+            -H "Authorization: Bearer ${SMOKE_TOKEN}" "${SERVICE_URL}/health"; then
+            echo "::error::Rolled back to ${PREVIOUS_REVISION}, but it does not answer /health either - the site is probably DOWN. docs/runbooks/rollback.md section 2."
+            exit 1
+          fi
+          echo "Rollback target ${PREVIOUS_REVISION} answers /health."

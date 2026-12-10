@@ -1,0 +1,32 @@
+{
+  "displayName": "shelfwright: Cloud Run revision failed to start",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "run-revision-failed"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "A Shelfwright revision failed to start",
+    "content": "A new revision (or a cold-starting instance) did not come up. During a deploy this is usually the ADR-058 migration guard refusing a schema that is behind the code (the log line contains MigrationMismatchError): traffic stays on the previous revision, nothing is down, and the fix is to run the migration and redeploy. With no deploy in progress it means cold starts are failing, and the site goes down once the last warm instance is gone.\n\nDeploy failure points: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/rollback.md#failure-points\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#run-revision-failed"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "1800s"
+    },
+    "autoClose": "3600s"
+  },
+  "conditions": [
+    {
+      "displayName": "revision or instance failed to start log line",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${SERVICE}\" AND (\"is not ready and cannot serve traffic\" OR \"failed to start and listen on port\" OR \"Container failed to start\" OR \"The request failed because the instance could not start successfully\" OR \"MigrationMismatchError\")"
+      }
+    }
+  ]
+}
