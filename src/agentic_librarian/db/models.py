@@ -13,6 +13,7 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    SmallInteger,
     String,
     Table,
     Text,
@@ -242,6 +243,13 @@ class Suggestions(Base):
     justification: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String, default="Suggested", nullable=False)
     conversation_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # GH #163/#68: shipped with the to_read revision so prod is migrated once; nothing reads
+    # or writes these until the Save-from-chat and why-this-rec PRs.
+    turn_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    because_tropes: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    because_title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verdict_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    turn_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
 
     work: Mapped["Work"] = relationship(back_populates="suggestions")
 
@@ -255,6 +263,56 @@ class Suggestions(Base):
             work_id,
             unique=True,
             postgresql_where=text("status = 'Suggested'"),
+        ),
+    )
+
+
+TO_READ_SOURCES = ("chat", "reader", "import")
+TO_READ_STATES = ("saved", "reading", "finished", "removed")
+TO_READ_ACTIVE_STATES = ("saved", "reading")
+
+
+class ToRead(Base):
+    """One book on a reader's To Read list (GH #160, #129). Membership and the reading
+    state live here; `suggestions` stays the Librarian's record of what it pitched.
+    At most one ACTIVE row ('saved' or 'reading') per (user, work) — uq_to_read_active —
+    while resolved rows ('finished', 'removed') accumulate as the list's own history.
+    toread/service.py is the only writer of `state`."""
+
+    __tablename__ = "to_read"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    work_id: Mapped[UUID] = mapped_column(ForeignKey("works.id"), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    state: Mapped[str] = mapped_column(String, default="saved", nullable=False)
+    # The pitch this entry came from, when there is one (carries the reason shown on the card).
+    suggestion_id: Mapped[UUID | None] = mapped_column(ForeignKey("suggestions.id"), nullable=True, index=True)
+    format: Mapped[str | None] = mapped_column(String, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+
+    # Last state transition. Bumped explicitly by toread/service.py (no onupdate): a
+    # works-merge repoint is not something the reader did and must not look like one.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+
+    work: Mapped["Work"] = relationship()
+    suggestion: Mapped["Suggestions | None"] = relationship()
+
+    __table_args__ = (
+        CheckConstraint("source IN ('chat', 'reader', 'import')", name="ck_to_read_source"),
+        CheckConstraint("state IN ('saved', 'reading', 'finished', 'removed')", name="ck_to_read_state"),
+        Index(
+            "uq_to_read_active",
+            user_id,
+            work_id,
+            unique=True,
+            postgresql_where=text("state IN ('saved', 'reading')"),
         ),
     )
 
@@ -294,6 +352,9 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
+    # GH #163: ties an assistant message to the pitches made in the same turn. Unused until
+    # the Save-from-chat PR; shipped with the to_read revision so prod is migrated once.
+    turn_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 
