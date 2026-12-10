@@ -1671,3 +1671,56 @@ This file documents key architectural decisions, their context, and trade-offs.
   `get_or_create_fallback_trope`, so it changed with this ADR: it now adopts a concurrently
   created exact-name slug trope instead of aborting. That is the row its plan wanted, but the
   two operator tools are no longer consistent with each other.
+
+### ADR-069: A suggestion's justification is about one book — stated in the tool, bounded by the tool; the one-shot Critic returns structured picks (2026-12-10)
+
+**Context:**
+- GH #128: Picks cards showed the whole chat reply (three books' pitches) as each book's
+  "why" (bugs.md 2026-12-10).
+- `log_suggestion` stored whatever text the caller passed. Nothing the model reads — tool
+  description or Librarian prompt, on either backend — said what a justification is or that
+  each book needs its own call.
+- The one-shot pipeline (ADR-040) logged `candidate_ids[0]` with the Critic's full prose. The
+  Critic's output was prose only, so the pipeline had no way to know which book it led with.
+
+**Decision:**
+- **The contract lives in `log_suggestion`'s docstring**: one call per recommended book; the
+  justification is one or two sentences about that book only. ADK builds its tool description
+  from the docstring and the Claude tool table now reads the same docstring
+  (`inspect.getdoc`), so the two backends share one text. Both Librarian prompts repeat it
+  (parity-tested).
+- **The tool bounds what it stores**: `MAX_JUSTIFICATION_CHARS = 500`. Longer text stores
+  NULL — not a truncated prefix, which would be the first book's pitch on some other book's
+  card — and the reply tells the model to call again with a short one. The pick itself is
+  always logged. A repeat call fills an empty justification on the active pick and never
+  overwrites an existing one.
+- **The one-shot Critic returns a `CriticVerdict`** (`recommendation` text plus
+  `picks: [{work_id, justification}]`): `output_schema` on ADK (function tools + schema, as
+  the Analyst does), JSON-as-text on Claude. The Logger step logs every pick with its own
+  rationale and publishes `state["recommendation"]`. Without structured picks **nothing is
+  logged**: on Claude a prose answer is still returned as the reply; on ADK the framework
+  validates the Critic's output against the schema, so prose does not reach the Logger (see
+  residuals). The chat mesh's Critic is unchanged (prose to the Librarian, which is the only
+  writer there — SEC-002).
+
+**Alternatives Considered:**
+- Trim or split stored text after the fact (first sentence, text near the title) → rejected:
+  guesses at attribution, and the first sentence of a three-book reply is usually about a
+  different book.
+- Reject the whole `log_suggestion` call when the justification is too long → rejected: if the
+  model does not retry, the user loses the pick, which matters more than its caption.
+- Keep logging `candidate_ids[0]` without a justification in the one-shot path → rejected: it
+  can be a book the Critic never recommended.
+
+**Consequences / residuals:**
+- **The length bound is a backstop, not a proof.** A short text that names two titles passes.
+  Whether models follow the contract was not measured: no live Gemini or Claude run was made
+  for this change. Check a few new rows after deploy.
+- A refused justification leaves the card without a "why" unless the model retries.
+- One-shot runs (CLI `--once`) log nothing when the Critic ignores the JSON shape; before, they
+  always logged one row. The structured-output Critic prompt was not run live on either backend.
+- **On ADK, a Critic reply that is not valid JSON fails the one-shot run** (ADK's
+  `validate_schema` raises; read in the installed 2.14.1 source, not triggered). Before this
+  change any text was accepted. The Analyst step has had the same exposure since ADR-040.
+  Schema fields carry defaults so a missing field does not raise.
+- Rows written before this change keep their text; see the PR for the proposed repair.

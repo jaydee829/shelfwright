@@ -141,3 +141,30 @@ def extract_discovery_pairs(state: dict) -> list[tuple[str, str]]:
         if title and author:
             pairs.append((title, author))
     return pairs
+
+
+def extract_verdict(value) -> tuple[str, list[tuple[str, str]]]:
+    """Split the one-shot Critic's output into (reply text, [(work_id, justification), ...]).
+
+    Args:
+        value: The Critic's result — a CriticVerdict as a dict, JSON string or model, or plain
+            prose when the model ignored the format.
+
+    Returns:
+        The user-facing recommendation and the picks that name a work. Prose yields no picks:
+        nothing in it says which book a sentence belongs to, and the pipeline does not guess.
+    """
+    verdict = coerce_schema_value(value)
+    if not verdict:
+        return (value.strip() if isinstance(value, str) else ""), []
+    recommendation = str(verdict.get("recommendation") or "")
+    if not recommendation:
+        return "", []  # no reply reached the user, so there is no pick to record
+    raw_picks = verdict.get("picks")
+    picks: list[tuple[str, str]] = []
+    for raw in raw_picks if isinstance(raw_picks, list) else []:
+        pick = raw if isinstance(raw, dict) else coerce_schema_value(raw)
+        work_id = pick.get("work_id")
+        if work_id:
+            picks.append((str(work_id), str(pick.get("justification") or "")))
+    return recommendation, picks

@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-10 - GH #128: per-book recommendation justifications
+- **Status**: PR open (awaiting merge)
+- **Description**: `log_suggestion` contract (one call per book, one-or-two-sentence rationale
+  about that book) stated in the tool description and both Librarian prompts; justifications
+  over 500 characters are not stored; one-shot Critic returns structured picks.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/128
+- **Notes**: ADR-069, bugs.md 2026-12-10. Backend/prompt only — no frontend change. Existing
+  prod rows keep their old text; the repair proposal is in the PR description (not run).
+
 ### 2026-12-10 - Milestone "1. Ready for new users" complete; issues regrouped into milestones
 - **Status**: Completed (milestone closed 2026-12-10).
 - **Description**: All open issues were sorted into GitHub milestones on 2026-12-09:

@@ -14,6 +14,12 @@ CHARTER_PARITY_PHRASES = [
     "never pitched again",
     "'update_suggestion_status' (Removed)",
     "history writes auto-resolve",
+    # GH #128: one log_suggestion call per book, each with a rationale about that book alone.
+    "'log_suggestion' ONCE PER BOOK",
+    "one or two sentences about THAT book only",
+    "Never paste your reply",
+    "never mention the other recommended titles",
+    "call it again for that book with a shorter one",
 ]
 
 CHARTER_TEXTS = {

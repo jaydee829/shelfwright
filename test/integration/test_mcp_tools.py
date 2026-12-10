@@ -153,25 +153,47 @@ def test_log_suggestion_rejects_invalid_and_missing_work(db_url):
 
 
 @pytest.mark.db_integration
-def test_log_suggestion_caps_freetext_lengths(db_url, seeded_work_id):
-    # justification/context are truncated (free text by design), not rejected.
+def test_log_suggestion_caps_context_and_refuses_an_overlong_justification(db_url, seeded_work_id):
+    # GH #128: context is truncated; a justification too long to be about one book is not stored
+    # at all (a truncated prefix of a multi-book reply is still the wrong text). The pick survives.
     out = log_suggestion(
         work_id=seeded_work_id,
         context="c" * 500,
-        justification="j" * 5000,
+        justification="j" * (mcp_server.MAX_JUSTIFICATION_CHARS + 1),
         conversation_id="not-a-uuid",
     )
-    assert "Logged suggestion" in out
+    assert out.startswith("Logged suggestion") and "NOT stored" in out
     with mcp_server.db_manager.get_session() as session:
-        row = (
-            session.query(Suggestions)
-            .filter_by(work_id=seeded_work_id)
-            .order_by(Suggestions.suggested_at.desc())
-            .first()
-        )
-        assert len(row.justification) == 2000
+        (row,) = session.query(Suggestions).filter_by(work_id=seeded_work_id).all()
+        assert row.justification is None
         assert len(row.context) == 200
         assert row.conversation_id is None
+        assert row.status == "Suggested"
+
+
+@pytest.mark.db_integration
+def test_log_suggestion_retry_fills_a_missing_justification_once(db_url, seeded_work_id):
+    # The retry the tool asks for after a refusal: same active pick, rationale added — and a
+    # later call never replaces it.
+    log_suggestion(work_id=seeded_work_id, context="rec", justification="j" * 5000)
+    retry = log_suggestion(work_id=seeded_work_id, context="other", justification="  A quiet heist novel. ")
+    assert "not duplicated" in retry and "justification added" in retry
+    again = log_suggestion(work_id=seeded_work_id, context="other", justification="A different reason.")
+    assert "not duplicated" in again and "justification added" not in again
+    with mcp_server.db_manager.get_session() as session:
+        (row,) = session.query(Suggestions).filter_by(work_id=seeded_work_id).all()
+        assert row.justification == "A quiet heist novel."
+        assert row.context == "rec"
+        assert row.status == "Suggested"
+
+
+@pytest.mark.db_integration
+def test_log_suggestion_stores_a_one_book_justification_verbatim(db_url, seeded_work_id):
+    out = log_suggestion(work_id=seeded_work_id, context="rec", justification="A quiet heist novel.")
+    assert out == f"Logged suggestion for work {seeded_work_id}."
+    with mcp_server.db_manager.get_session() as session:
+        (row,) = session.query(Suggestions).filter_by(work_id=seeded_work_id).all()
+        assert row.justification == "A quiet heist novel."
 
 
 @pytest.mark.db_integration

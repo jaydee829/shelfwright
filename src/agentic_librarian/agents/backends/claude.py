@@ -13,7 +13,12 @@ from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
 
 from agentic_librarian.agents import prompts
 from agentic_librarian.agents.backends.claude_tools import LIBRARIAN_TOOL_NAMES, build_librarian_mcp_server
-from agentic_librarian.agents.candidates import coerce_schema_value, extract_candidate_ids, extract_discovery_pairs
+from agentic_librarian.agents.candidates import (
+    coerce_schema_value,
+    extract_candidate_ids,
+    extract_discovery_pairs,
+    extract_verdict,
+)
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.mcp.server import enrich_and_persist_work, log_suggestion
@@ -99,27 +104,29 @@ async def _arun(prompt: str) -> str:
         f"Candidate work ids: {candidate_ids}\n"
         f"User request: {prompt}"
     )
-    recommendation = await _ask(
+    verdict = await _ask(
         critic_prompt,
-        system=prompts.CRITIC_INSTRUCTION,
+        system=prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         allowed_tools=[
             "mcp__librarian__search_internal_database",
             "mcp__librarian__get_work_details",
             "mcp__librarian__check_reading_history",
         ],
+        # Raw text, not expect_json: extract_verdict keeps a prose answer as the reply (logging
+        # nothing) where expect_json would reduce it to {}.
         expect_json=False,
         mcp_server=librarian,
         conversation_id=conversation_id,
     )
-    recommendation = recommendation or "(no recommendation)"
-    if recommendation != "(no recommendation)" and candidate_ids:
+    recommendation, picks = extract_verdict(verdict)
+    for work_id, justification in picks:
         await asyncio.to_thread(
             log_suggestion,
-            work_id=candidate_ids[0],
+            work_id=work_id,
             context="recommendation",
-            justification=recommendation[:1000],
+            justification=justification,
         )
-    return recommendation
+    return recommendation or "(no recommendation)"
 
 
 def _conversation_options() -> ClaudeAgentOptions:
