@@ -1,0 +1,41 @@
+{
+  "displayName": "shelfwright: Cloud SQL CPU saturated",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "sql-cpu"
+  },
+  "severity": "WARNING",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Shelfwright database CPU above 90% for 15 minutes",
+    "content": "The Cloud SQL instance (shared-core db-f1-micro) has averaged more than 90% CPU for 15 minutes. Short bursts during imports are normal; a sustained plateau means a runaway query or a tier that is too small.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#sql-cpu"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "CPU utilization above 0.9",
+      "conditionThreshold": {
+        "filter": "metric.type=\"cloudsql.googleapis.com/database/cpu/utilization\" AND resource.type=\"cloudsql_database\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_MEAN"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0.9,
+        "duration": "900s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

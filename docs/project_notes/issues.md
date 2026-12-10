@@ -12,6 +12,30 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-09 - GH #137: Concurrent trope/style creation — loser adopts the winner's row
+- **Status**: In review (PR open; NOT merged, NOT deployed; prod not touched, audit not run on prod).
+- **Description**: Trope get-or-create now recovers from a lost creation race inside a
+  SAVEPOINT; style creation is serialized by a transaction-scoped advisory lock (no unique
+  constraint exists to lean on); `_safe_standardize` no longer swallows database errors.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/137
+- **Notes**: ADR-068; bugs.md 2026-12-09. The issue's "silently dropped link" premise was
+  disproved on real Postgres (whole-transaction abort + retry instead). Follow-ups for the
+  operator: run `python scripts/audit_concurrent_create.py` (read-only) against prod; if it
+  lists duplicate styles, a merge tool + `uq_styles_category_name` migration is the durable
+  fix (not built here).
+### 2026-12-09 - GH #114: Monitoring, alerts, rollback runbook, min-instances decision
+- **Status**: Code + docs complete (PR pending merge); **not applied to GCP** - the operator
+  runs `infra/10-monitoring.sh` (dry-run first).
+- **Description**: `infra/10-monitoring.sh` + 11 alert-policy files (uptime, 5xx ratio, memory,
+  instance terminated, revision failed, Cloud Tasks depth/failures, Cloud SQL disk/connections/
+  CPU), deploy.yml auto-rollback on a failed live smoke, runbooks `monitoring-alerts.md` and
+  `rollback.md`, min-instances kept at 0 with the cost worked out.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/114
+- **Notes**: ADR-067. Metric types, flags and prices were read from Google's docs on the day and
+  are cited in the runbook; nothing was run against GCP, and the runbook lists exactly what only
+  the first apply can confirm. `test/unit/test_monitoring_wiring.py` drives the script against a
+  stub gcloud (create / update-in-place / dry-run / refuse-on-duplicate / abort-on-failed-lookup).
+
 ### 2026-12-09 - GH #165: Request-access sign-up (name form + one-click operator approval)
 - **Status**: In review (PR open; NOT merged, NOT deployed, prod migration NOT run).
 - **Description**: The not-invited page is now a request form (first/last name; email =

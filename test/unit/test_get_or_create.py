@@ -9,13 +9,20 @@ simulate a genuine concurrent-insert race.
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import Column, String, create_engine
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
+from agentic_librarian.db.get_or_create import (
+    ADVISORY_XACT_LOCK,
+    advisory_xact_lock,
+    get_or_create,
+    insert_or_requery,
+)
 
 
 class _Base(DeclarativeBase):
@@ -211,3 +218,38 @@ def test_insert_or_requery_reraises_when_requery_finds_nothing(session):
 
     with pytest.raises(IntegrityError):
         insert_or_requery(_BoomSession(), Widget(name="ghost"), requery)
+
+
+def test_advisory_xact_lock_sql_is_the_two_key_transaction_scoped_form():
+    """Postgres-only statement: compile-inspect locally, execute in CI (db_integration:
+    test_concurrent_trope_links.py). Two-int4 form keeps this keyspace disjoint from
+    enrich_fast's single-bigint works lock; xact-scoped means nothing to unlock."""
+    compiled = ADVISORY_XACT_LOCK.compile(dialect=postgresql.dialect())
+    assert str(compiled) == "SELECT pg_advisory_xact_lock(%(namespace)s, hashtext(%(key)s))"
+
+
+class _FakeBoundSession:
+    """Just enough session to observe what advisory_xact_lock sends, per dialect."""
+
+    def __init__(self, dialect_name):
+        self._dialect_name = dialect_name
+        self.executed = []
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name=self._dialect_name))
+
+    def execute(self, statement, params):
+        self.executed.append((statement, params))
+
+
+def test_advisory_xact_lock_executes_on_postgres():
+    fake = _FakeBoundSession("postgresql")
+    assert advisory_xact_lock(fake, 137, "Work|Breakneck") is True
+    assert fake.executed == [(ADVISORY_XACT_LOCK, {"namespace": 137, "key": "Work|Breakneck"})]
+
+
+def test_advisory_xact_lock_is_a_noop_off_postgres():
+    """pg_advisory_xact_lock does not exist elsewhere — sending it would be an error."""
+    fake = _FakeBoundSession("sqlite")
+    assert advisory_xact_lock(fake, 137, "Work|Breakneck") is False
+    assert fake.executed == []

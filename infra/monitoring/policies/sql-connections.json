@@ -1,0 +1,45 @@
+{
+  "displayName": "shelfwright: Cloud SQL connections near max_connections",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "sql-connections"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Shelfwright database has more than 20 open connections",
+    "content": "The Cloud SQL instance has held more than 20 connections for 5 minutes. The smallest tier allows about 25 and the app is sized to use at most 14 (2 instances x 7 pooled), so this means extra instances, a leaked session, or a forgotten proxy/psql session. At the limit new requests fail.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#sql-connections"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "PostgreSQL backends above 20",
+      "conditionThreshold": {
+        "filter": "metric.type=\"cloudsql.googleapis.com/database/postgresql/num_backends\" AND resource.type=\"cloudsql_database\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_MEAN",
+            "crossSeriesReducer": "REDUCE_SUM",
+            "groupByFields": [
+              "resource.label.database_id"
+            ]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 20,
+        "duration": "300s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

@@ -384,12 +384,37 @@ export interface ImportStatus {
   }>
 }
 
+/** A failed import call as an ApiError: the status lets the view tell a dead job (404)
+ *  from a blip, and the detail carries the server's human message when it sent one —
+ *  a plain string (422 "File has N rows; the limit is M") or `{code, message}`
+ *  (413 import_rows_limit / 409 import_in_flight, the shape chat's 429 also uses). */
+async function importError(res: Response, what: string): Promise<ApiError> {
+  let detail = `${what}${NO_SERVER_MESSAGE}${res.status}`
+  try {
+    const parsed = await res.json()
+    if (typeof parsed?.detail === 'string') detail = parsed.detail
+    else if (typeof parsed?.detail?.message === 'string') detail = parsed.detail.message
+  } catch {
+    // non-JSON error body — keep the generic detail
+  }
+  return new ApiError(res.status, detail)
+}
+
+const NO_SERVER_MESSAGE = ' → '
+
+/** What to show the user for a failed import call: the server's own message when it sent
+ *  one (row limits, an import already running, quota), otherwise `fallback` — never the
+ *  internal "what → status" placeholder, and never a non-ApiError's raw text. */
+export function importErrorMessage(e: unknown, fallback: string): string {
+  return e instanceof ApiError && e.detail && !e.detail.includes(NO_SERVER_MESSAGE) ? e.detail : fallback
+}
+
 export async function previewImport(file: File, mapping?: ColumnMapping): Promise<ImportPreview> {
   const form = new FormData()
   form.set('file', file)
   if (mapping) form.set('mapping', JSON.stringify(mapping))
   const res = await authedFetchRaw('/import/preview', { method: 'POST', body: form })
-  if (!res.ok) throw new Error(`preview import → ${res.status}`)
+  if (!res.ok) throw await importError(res, 'preview import')
   return res.json() as Promise<ImportPreview>
 }
 
@@ -405,30 +430,28 @@ export async function commitImport(
   form.set('import_currently_reading', String(opts.importCurrentlyReading))
   form.set('original_filename', file.name)
   const res = await authedFetchRaw('/import/commit', { method: 'POST', body: form })
-  if (!res.ok) {
-    // #100: 413 import_rows_limit / 409 import_in_flight carry a human message in
-    // detail.message (updateHistory's ApiError pattern, adapted for the object-shaped
-    // detail the chat 429 path also uses — see streamChat above).
-    let detail = `commit import → ${res.status}`
-    try {
-      const parsed = await res.json()
-      if (typeof parsed?.detail === 'string') detail = parsed.detail
-      else if (typeof parsed?.detail?.message === 'string') detail = parsed.detail.message
-    } catch {
-      // non-JSON error body — keep the generic detail
-    }
-    throw new ApiError(res.status, detail)
-  }
+  if (!res.ok) throw await importError(res, 'commit import')
   return res.json() as Promise<ImportCommitResult>
 }
 
-export function getImportJob(jobId: string): Promise<ImportStatus> {
-  return getJson<ImportStatus>(`/import/${jobId}`)
+/** The signed-in user's in-flight import job, or null (#106). The server derives it from
+ *  the same predicate that makes a second commit 409, so it is the source of truth for
+ *  "resume this" after a reload — on any device, with or without local storage. */
+export async function getActiveImport(): Promise<{ import_job_id: string | null }> {
+  const res = await authedFetchRaw('/import/active')
+  if (!res.ok) throw await importError(res, 'active import')
+  return res.json() as Promise<{ import_job_id: string | null }>
+}
+
+export async function getImportJob(jobId: string): Promise<ImportStatus> {
+  const res = await authedFetchRaw(`/import/${encodeURIComponent(jobId)}`)
+  if (!res.ok) throw await importError(res, 'import status')
+  return res.json() as Promise<ImportStatus>
 }
 
 export async function retryImport(jobId: string): Promise<{ retried: number }> {
-  const res = await authedFetchRaw(`/import/${jobId}/retry`, { method: 'POST' })
-  if (!res.ok) throw new Error(`retry import → ${res.status}`)
+  const res = await authedFetchRaw(`/import/${encodeURIComponent(jobId)}/retry`, { method: 'POST' })
+  if (!res.ok) throw await importError(res, 'retry import')
   return res.json() as Promise<{ retried: number }>
 }
 
