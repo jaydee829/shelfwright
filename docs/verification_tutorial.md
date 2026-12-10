@@ -46,7 +46,7 @@ docker compose up -d
 In your development container (or local environment with the `agentic_librarian` conda env):
 ```bash
 # Install dependencies if not already present
-uv pip install -e ".[dev]"
+uv sync --locked --extra dev --extra claude
 
 # Start Dagster
 dagster dev -f src/agentic_librarian/orchestration/definitions.py

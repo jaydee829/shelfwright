@@ -70,6 +70,12 @@ that every single-pass review missed.
 
 ## Mechanics
 
+- Environment: `uv sync --locked --extra dev --extra claude` builds `.venv` from the committed
+  `uv.lock` — the same set CI, the deploy gate and the prod image install (ADR-066). Never
+  `pip install` into it.
+- Dependencies change only through the lock: edit `pyproject.toml` then `uv lock`, or
+  `uv lock --upgrade-package <name>`; commit `pyproject.toml` + `uv.lock` together. CI fails on
+  a stale lock (`uv lock --check`). Read the lock diff for unrelated packages moving.
 - Tests: `.venv/Scripts/python -m pytest ...` from the repo root (Windows host venv).
 - Lint AND format before every commit: `uvx ruff check <files>` **and**
   `uvx ruff format <files>` — CI pre-commit enforces format; check alone is not enough.
@@ -86,11 +92,12 @@ There is nothing pre-existing to filter out by eye, so **any failure is a real f
 investigate it, don't `git stash` to "confirm it's baseline" (that dance is retired). This
 supersedes the earlier reading of guidance #9 for the unit suite.
 
-Coverage is not lost. The two `claude_agent_sdk` tests DO run in CI — it installs
-`.[dev,claude]`, so the `importorskip` skips only locally. The `api_dependent`/`live` tests
+Coverage is not lost. The two `claude_agent_sdk` tests DO run in CI — it syncs the lock with
+`--extra dev --extra claude`, so the `importorskip` skips only in a local venv synced without
+the `claude` extra. The `api_dependent`/`live` tests
 run in NEITHER these CI jobs NOR a bare local run — deploy.yml / lint.yml pass the same `-m`
 string on the CLI, so they are deselected there too; they execute only in operator/live
 contexts (`live` = "operator-run, never CI"). To run them yourself: override the marker
 filter, e.g. `-m api_dependent` (needs real Gemini/Hardcover keys, and an authenticated
 `claude` CLI for `test_claude_grounded_scouts_produce_styles_and_tropes`), plus
-`pip install -e '.[claude]'` for the `claude_agent_sdk` tests.
+`uv sync --locked --extra dev --extra claude` for the `claude_agent_sdk` tests.
