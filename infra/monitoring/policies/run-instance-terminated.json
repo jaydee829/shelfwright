@@ -1,0 +1,32 @@
+{
+  "displayName": "shelfwright: Cloud Run instance killed (out of memory or crash)",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "run-instance-terminated"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "A Shelfwright instance was terminated while serving (OOM or crash)",
+    "content": "Cloud Run logged that an instance was terminated for using too much memory, or that a request failed because the connection to the instance broke. At most one email per 30 minutes while it keeps happening.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#run-instance-terminated"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "1800s"
+    },
+    "autoClose": "3600s"
+  },
+  "conditions": [
+    {
+      "displayName": "instance terminated log line",
+      "conditionMatchedLog": {
+        "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${SERVICE}\" AND (\"found to be using too much memory and was terminated\" OR \"The request failed because either the HTTP response was malformed or connection to the instance had an error\")"
+      }
+    }
+  ]
+}

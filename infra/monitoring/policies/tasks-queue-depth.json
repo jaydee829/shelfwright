@@ -1,0 +1,41 @@
+{
+  "displayName": "shelfwright: Cloud Tasks queue backlog",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "tasks-queue-depth"
+  },
+  "severity": "WARNING",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "A Shelfwright task queue has had more than 500 tasks waiting for 15 minutes",
+    "content": "A Cloud Tasks queue (librarian-enrich or librarian-import) has held more than 500 tasks for 15 minutes. That is either a very large import (each queued deep enrichment is about 2 cents of LLM spend, so this is also a cost signal) or a queue that has stopped draining.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#tasks-queue-depth"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "queue depth above 500",
+      "conditionThreshold": {
+        "filter": "metric.type=\"cloudtasks.googleapis.com/queue/depth\" AND resource.type=\"cloud_tasks_queue\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_MEAN"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 500,
+        "duration": "900s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

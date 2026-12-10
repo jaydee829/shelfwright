@@ -2,6 +2,7 @@ import os
 
 from sqlalchemy.orm import Session
 
+from agentic_librarian.db.get_or_create import STYLE_LOCK_NAMESPACE, advisory_xact_lock
 from agentic_librarian.db.models import Style
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 
@@ -54,7 +55,18 @@ class StyleManager:
         if similar:
             return similar
 
-        # 3. Create New
+        # 3. Create New. GH #137: `styles` has NO unique constraint on (name, category), so
+        # two workers that both missed above would both insert and leave duplicate rows
+        # (links then split across them). Serialize same-(category, name) creators and
+        # re-check under the lock: whoever waited finds the winner's committed row.
+        # The durable backstop is a unique constraint, which needs a dedup gate for the
+        # duplicates this race may already have produced — until then this lock is the
+        # only guard, and it covers only writers that go through this method.
+        if advisory_xact_lock(self.session, STYLE_LOCK_NAMESPACE, f"{category}|{raw_tag}"):
+            existing = self.session.query(Style).filter(Style.name == raw_tag, Style.category == category).first()
+            if existing:
+                return existing
+
         new_style = Style(name=raw_tag, category=category, embedding=embedding)
         self.session.add(new_style)
         self.session.flush()

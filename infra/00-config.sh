@@ -34,4 +34,8 @@ export SECRET_HARDCOVER="librarian-hardcover-key"
 # Re-assert the target project in every script — prevents a fresh shell from silently
 # operating on whatever project the global gcloud config last pointed at.
 # (config set does not validate existence, so this is safe before 01 creates it.)
-gcloud config set project "${PROJECT_ID}" --quiet
+# INFRA_OFFLINE=1 skips it for print/dry-run modes that must not touch gcloud state
+# (10-monitoring.sh --dry-run / --render-only); such callers pass --project themselves.
+if [ "${INFRA_OFFLINE:-}" != "1" ]; then
+  gcloud config set project "${PROJECT_ID}" --quiet
+fi

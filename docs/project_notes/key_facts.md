@@ -159,6 +159,29 @@ This file tracks important project configuration, constants, and environment det
 - **Action pin**: `anthropics/claude-code-action` by commit SHA (v1.0.296). Bump by hand:
   `gh api repos/anthropics/claude-code-action/commits/v1 --jq .sha`.
 
+## Monitoring, alerts and rollback (ADR-067, GH #114, 2026-12-09)
+- **Defined in the repo, applied by hand**: `infra/10-monitoring.sh` (idempotent; `--dry-run` reads
+  and prints, `--render-only` is offline) creates one email notification channel, the uptime check
+  `shelfwright-health` (HTTPS `shelfwright.app/health`, every 5 min, 30 s timeout, SSL validated)
+  and the alert policies in `infra/monitoring/policies/*.json`. Alert address = operator-supplied
+  `ALERT_EMAIL`; it is stored only in the channel, never in the repo.
+- **Policies (key = file name = `policy_key` label)**: `uptime-health`, `uptime-ssl-expiry`,
+  `run-5xx-ratio`, `run-memory`, `run-instance-terminated`, `run-revision-failed`,
+  `tasks-queue-depth`, `tasks-attempt-failures`, `sql-disk`, `sql-connections`, `sql-cpu`.
+  Thresholds, sources and what to do for each: `docs/runbooks/monitoring-alerts.md`.
+- **Change an alert**: edit the JSON, merge, re-run the script (updates in place). Silence with
+  Snooze in the console, not by disabling (the next apply re-enables). The script never deletes.
+- **Rollback**: `gcloud run services update-traffic librarian-api --region us-central1
+  --to-revisions REVISION=100`; release with `--to-latest`. Full procedure, migration
+  interplay and Cloud SQL restore/PITR: `docs/runbooks/rollback.md`.
+- **deploy.yml**: records the serving revision, deploys, runs `update-traffic --to-latest`, and
+  routes traffic back automatically if the live smoke fails (job stays red). A database ahead of
+  the code is tolerated by the ADR-058 guard; behind is not. Migrations are never undone by it.
+- **min-instances = 0** (pinned in deploy.yml). `min-instances=1` at 1 vCPU / 2 GiB is $19.71/month
+  at published idle rates; the uptime probes keep an instance warm most of the time for free.
+- **Status**: merged != applied. Until the operator runs the script, the budget email is still the
+  only alert.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.
