@@ -17,7 +17,7 @@
 3. Row copy: "Reading now" and "Finished".
 4. Pitches written in a turn that then errored still cool down. Accepted and documented as a residual.
 5. `_resolve_active_pick` keeps writing `Read`. Out of scope here.
-6. "Because you loved" is kept only when the reader rated that book 4 or 5 stars (PR 3).
+6. The "because" line follows the rating (PR 3): 4 or 5 stars "Because you loved", unrated or 3 stars "Because you read", 1 or 2 stars no line.
 7. At most three highlighted chips (PR 3).
 
 ## Where the spec meets resistance in the code

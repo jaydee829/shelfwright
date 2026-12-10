@@ -14,7 +14,8 @@
 
 - No migration: `suggestions.because_tropes` (JSONB) and `suggestions.because_title` (Text) exist from PR 1.
 - `because_tropes`: kept only where they match a trope linked to that work; stored as the catalog's trope names; at most 3; stored as NULL, never `[]`, when none survive.
-- `because_title`: kept only when the reader's history contains a work with that title that they rated 4 or 5 stars; stored as the catalog title; else NULL.
+- `because_title`: kept only when the reader's history contains a work with that title and their latest rating of it is not 1 or 2 stars; stored as the catalog title; else NULL.
+- Owner decision (2026-12-10): many imported books have no rating, so unrated books qualify. The wording follows the rating: 4 or 5 stars reads "Because you loved <title>"; unrated or 3 stars reads "Because you read <title>"; 1 or 2 stars drops the line. `Entry` gains `because_kind: "loved" | "read" | null`, computed at read time from the reader's current rating (not stored), so the line follows later rating changes. Task 1 validation, Task 2 serializer tests and Task 3 card tests must each cover all three rating cases; wherever this plan says "Because you loved", read it as governed by this rule.
 - Both are the model's account, checked for existence only. A bad value drops that field, never the pick.
 - Highlight class is `.chip--special` (`frontend/src/styles/primitives.css:31`). At most three chips under 768px, highlighted first.
 - A card with no `because_*` data renders exactly as in PR 1.
