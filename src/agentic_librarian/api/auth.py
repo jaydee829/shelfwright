@@ -22,6 +22,7 @@ from fastapi import Header, HTTPException
 from firebase_admin import auth as firebase_auth
 from sqlalchemy.exc import IntegrityError
 
+from agentic_librarian.access.names import InvalidEmailError, clean_email
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
@@ -43,6 +44,22 @@ class AuthenticatedUser(NamedTuple):
 
     id: UUID
     email: str
+
+
+class VerifiedIdentity(NamedTuple):
+    """A verified sign-in that is NOT (yet) a member: uid + lowercased verified email."""
+
+    uid: str
+    email: str
+
+
+def _bearer_token(authorization: str | None) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token.")
+    token = authorization[7:].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing bearer token.")
+    return token
 
 
 def _ensure_firebase_app() -> None:
@@ -74,13 +91,12 @@ def _signup_mode() -> str:
     return "open" if os.environ.get("SIGNUP_MODE", "invite").strip().lower() == "open" else "invite"
 
 
-def _resolve_user(token: str) -> AuthenticatedUser:
-    """Sync body of the auth dependency: verify the Firebase token and resolve (or
-    provision) the user row. Runs via asyncio.to_thread (GH #93) — verify_id_token's
-    JWT check and the DB query/insert otherwise block the event loop on EVERY request.
-    HTTPExceptions raised here propagate through to_thread unchanged."""
+def _verified_claims(token: str) -> dict:
+    """Verify the Firebase ID token and map every failure to its HTTP status — the one
+    place that mapping lives, shared by the member gate (_resolve_user) and the
+    pre-membership access-request routes (get_verified_identity, GH #165)."""
     try:
-        decoded = _verify_token(token)
+        return _verify_token(token)
     except (ValueError, firebase_auth.InvalidIdTokenError) as e:
         # ExpiredIdTokenError/RevokedIdTokenError subclass InvalidIdTokenError;
         # ValueError covers malformed token strings. Log the cause — FastAPI does
@@ -96,6 +112,14 @@ def _resolve_user(token: str) -> AuthenticatedUser:
         # Unknown failure (ADC misconfig, SDK surprise): fail CLOSED but loudly.
         logger.exception("unexpected token verification failure")
         raise HTTPException(status_code=401, detail="Invalid or expired credentials.") from e
+
+
+def _resolve_user(token: str) -> AuthenticatedUser:
+    """Sync body of the auth dependency: verify the Firebase token and resolve (or
+    provision) the user row. Runs via asyncio.to_thread (GH #93) — verify_id_token's
+    JWT check and the DB query/insert otherwise block the event loop on EVERY request.
+    HTTPExceptions raised here propagate through to_thread unchanged."""
+    decoded = _verified_claims(token)
 
     uid = decoded["uid"]
     email = (decoded.get("email") or "").strip().lower()
@@ -143,11 +167,35 @@ async def get_current_user(authorization: str | None = Header(None)) -> Authenti
     set there is invisible to the endpoint. As a coroutine it shares the request
     task's context, which Starlette propagates into sync endpoints. The blocking
     verify+DB body runs via to_thread (GH #93); ONLY the ContextVar set lives here."""
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing bearer token.")
-    token = authorization[7:].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing bearer token.")
+    token = _bearer_token(authorization)
     result = await asyncio.to_thread(_resolve_user, token)
     current_user_id.set(result.id)
     return result
+
+
+def _identity_from_token(token: str) -> VerifiedIdentity:
+    decoded = _verified_claims(token)
+    uid = decoded.get("uid")
+    try:
+        # Stricter than the member gate on purpose: this address is written to a table,
+        # an email, and an HTML page before any operator has vouched for the person.
+        email = clean_email(decoded.get("email"))
+    except InvalidEmailError:
+        email = ""
+    if not isinstance(uid, str) or not uid or not email or decoded.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="A verified email address is required.")
+    return VerifiedIdentity(uid=uid, email=email)
+
+
+async def get_verified_identity(authorization: str | None = Header(None)) -> VerifiedIdentity:
+    """FastAPI dependency for the request-access routes (GH #165): a verified Firebase
+    sign-in with a verified email, and NOTHING more.
+
+    Unlike get_current_user this never reads or writes the users table, never auto-creates
+    anyone, and never sets the user context — the caller is by definition not a member
+    yet, so no member-scoped tool or query may run on their behalf.
+
+    Raises:
+        HTTPException: 401 missing/invalid token, 403 no verified email, 503 cert outage.
+    """
+    return await asyncio.to_thread(_identity_from_token, _bearer_token(authorization))

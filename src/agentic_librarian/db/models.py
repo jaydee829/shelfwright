@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -312,6 +313,41 @@ class User(Base):
     subscriber_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+
+
+class AccessRequest(Base):
+    """A stranger's request to join (GH #165, ADR-065). Deliberately a SEPARATE table with
+    no FK to users: nothing here is an account until the operator approves, and the table
+    can be absent (pre-migration) without touching any existing route.
+
+    One row per email, immutable in its email — only names/uid of a still-pending row are
+    refreshed by the same verified address. status moves pending → approved|declined
+    exactly once (the conditional UPDATE in access/service.decide is the only writer)."""
+
+    __tablename__ = "access_requests"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'declined')", name="ck_access_requests_status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    email: Mapped[str] = mapped_column(String, unique=True, nullable=False)  # lowercased, token-verified
+    firebase_uid: Mapped[str] = mapped_column(String, nullable=False)  # the uid that asked
+    first_name: Mapped[str] = mapped_column(String, nullable=False)
+    last_name: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_via: Mapped[str | None] = mapped_column(String, nullable=True)  # 'link' | 'cli'
+    # Doubles as the per-request cooldown clock AND the rolling daily-cap counter.
+    last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
     )
 
 

@@ -1308,6 +1308,96 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The review is advisory and by-inspection (it cannot run tests). It does not replace CI or
   the adversarial review pass in CLAUDE.md #8.
 
+### ADR-065: Request-access sign-up — verified-identity requests, signed one-click operator approval (2026-12-09)
+
+**Context:**
+- `SIGNUP_MODE=invite` meant the operator had to pre-add every email by CLI; a stranger who
+  signed in hit a dead-end page (GH #165). The gate must stay; only the pre-adding should go.
+- The operator approves from a phone, from an email, with no Firebase session. Until now
+  every user-facing route required `get_current_user`, and the app could not send email.
+- Deploys do not run migrations, and the ADR-058 guard refuses a revision whose migration
+  head is ahead of the DB — so a migration PR is migrate-BEFORE-merge, and `--set-secrets`
+  both fails a deploy on a missing secret and removes any secret not in its list.
+
+**Decision:**
+- **New `access_requests` table only** (no FK to `users`, `users` untouched): one row per
+  verified email; `status` pending → approved|declined exactly once, written by one
+  conditional UPDATE (`access/service.decide`). Missing table → 503, never 500.
+- **Requester routes** `GET/POST /api/access-request` use a new dependency,
+  `auth.get_verified_identity` (verified token + `email_verified is True`; never touches
+  `users`, never sets the user context). The email is never accepted from the client.
+- **Decision routes** `GET/POST /api/access-request/decision` are authorised by a stdlib
+  HMAC-SHA256 token `v1.<request id>.<approve|decline>.<expiry>.<sig>` (7 days,
+  domain-separated, constant-time compare). GET renders a confirm page and never mutates;
+  the POST carries only the token and takes request id + action from inside it.
+- **Approval** inserts `users(email, firebase_uid, display_name="First Last")` from the
+  request row itself, `ON CONFLICT DO NOTHING`; an email/uid owned by a *different* account
+  rolls the decision back (stays pending) instead of reporting a false approval.
+- **Mail**: stdlib `smtplib.SMTP_SSL` to Gmail with an app password, sent INSIDE the
+  request on a dedicated 2-thread pool with a bounded wait — not a post-response background
+  task, because Cloud Run throttles CPU after the response. Stored before sending; a send
+  failure never fails the submit or the decision.
+- **Abuse limits**: name allowlist (no characters that can form a header, link, or markup),
+  one request per email, 24 h per-request notice cooldown, 20 notices per rolling 24 h
+  (the same `last_notified_at` column serves both; count+claim under a pg advisory lock).
+  A notice that definitely failed releases its slot; a failed send pauses mail for 5 min per
+  process; the requester's status check sends the notice for a never-notified pending request.
+- `librarian user invite` also closes a pending request from the same address, so a later
+  revocation cannot be undone by that request's still-valid Approve link.
+- **Requester responses are status-only** (`none|pending|approved`) — no names or dates —
+  and **Declined** reads as `pending`; no decline email.
+  A decline is final for the link path; `librarian user invite` is the explicit override.
+- **Operator CLI** `librarian access list|approve|decline` calls the same `decide`.
+- **Config is opt-in and fail-closed.** Plain env (`APP_BASE_URL`, `SMTP_USERNAME`,
+  `ACCESS_REQUEST_NOTIFY_TO`) is always set by deploy.yml; the two secrets
+  (`SMTP_PASSWORD`, `ACCESS_REQUEST_SIGNING_SECRET`) are appended to `--set-secrets` only
+  when the repo Variable `ACCESS_REQUEST_SECRETS == 'enabled'`. Anything missing → requests
+  are stored, no mail, links answer 503.
+
+**Alternatives Considered:**
+- Add `first_name`/`status` columns to `users` -> rejected: a pending stranger would be a
+  `users` row (every existing query would need a status filter), and altering `users`
+  risks every signed-in user during the migrate/deploy window.
+- Document a one-time `gcloud run services update --update-secrets` -> rejected after
+  reading the gcloud reference: the workflow's `--set-secrets` "removes all existing secrets
+  first", so the next deploy would silently switch the feature off.
+- Reference the secrets unconditionally in deploy.yml -> rejected: breaks every deploy until
+  the operator has created them.
+- Token in the URL fragment (never sent to the server, so never logged) -> rejected for now:
+  needs script on the decision page and a second round-trip; the logged-token residual is
+  bounded (below).
+- FastAPI `BackgroundTasks` for mail -> rejected: runs after the response, where Cloud Run
+  may give the instance no CPU.
+- Create the user with `firebase_uid` NULL and let claim-by-email link it -> rejected: the
+  request already holds the verified uid, and binding it is strictly tighter than leaving a
+  claimable invite.
+- Open signup, captcha, an admin UI, per-IP rate limiting -> out of scope (#165).
+
+**Consequences / residuals:**
+- First unauthenticated mutating user route, and NOT sign-in gated: whoever holds a link
+  can confirm it. Its whole authority is the signing secret: a notice email (or a forwarded
+  copy) is a 7-day bearer credential for that ONE request; rotate the secret to kill
+  outstanding links (runbook §8). The notice footer and the confirm page say so. Notices go
+  to a single address (the Shelfwright mailbox); a multi-recipient list was built and
+  withdrawn at the owner's request (2026-12-09) — fewer mailboxes holding the credential.
+- The token rides in the query string, so it appears in Cloud Run / uvicorn request logs
+  (project IAM members only). App logs carry a 12-hex fingerprint, never the token.
+- A never-notified request (failed send, daily cap, mail off) is retried only when its
+  requester's page next checks status — there is no timer. A send whose outcome is unknown
+  (caller's 15 s wait expired) keeps its slot and is not retried. Every notice and
+  `librarian access list` report the backlog.
+- Only a pending request can trigger an inline send, so response TIME can differ between
+  pending and declined in two windows (never-notified status check; re-submit after 24 h).
+- The notify advisory lock is blocking with no timeout (two short statements inside it).
+- If a requester's Firebase uid changes between request and approval-time sign-in, the
+  approved account (bound to the old uid) 403s — the existing "Account recovery" procedure
+  applies. A re-submit while still pending refreshes the uid.
+- No per-IP/per-account rate limit on the requester routes; one stored row per verified
+  Google account.
+- In-flight mail caps are per process (max-instances=2), not global.
+- The migration (`d4e5f6a7b8c9`) must be applied BEFORE merge (ADR-058), and re-pointed if
+  another migration lands on main first. Runbook: `docs/runbooks/request-access-rollout.md`.
+
 ### ADR-066: One committed `uv.lock` is the only dependency set any automated path installs (2026-12-09)
 
 **Context:**

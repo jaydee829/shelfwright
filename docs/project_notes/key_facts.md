@@ -92,6 +92,21 @@ This file tracks important project configuration, constants, and environment det
   queue's concurrency is the tuning knob (NEVER lower service-wide `containerConcurrency`). **Preserve
   these on any redeploy/queue edit or the OOM 503-storm returns.**
 - **Cost guardrail**: $25/mo budget, email alerts at 50/90/100% (~$12–16/mo expected).
+- **Request-access sign-up** (GH #165, ADR-065, 2026-12-09; runbook
+  `docs/runbooks/request-access-rollout.md`): table `access_requests` (migration
+  `d4e5f6a7b8c9`). Routes `GET/POST /api/access-request` (verified Firebase identity, no
+  users row) and `GET/POST /api/access-request/decision` (signed token, no session).
+  Operator inbox + sender: `shelfwright.app@gmail.com` (Gmail SMTP `smtp.gmail.com:465`,
+  app password). CLI: `librarian access list | approve <email> | decline <email>`.
+  - **Env (plain, set by deploy.yml)**: `APP_BASE_URL=https://shelfwright.app`,
+    `SMTP_USERNAME`, `ACCESS_REQUEST_NOTIFY_TO`. Optional: `SMTP_HOST`, `SMTP_PORT`,
+    `ACCESS_REQUEST_DAILY_EMAIL_CAP` (default 20).
+  - **Secrets (Secret Manager → env, opt-in)**: `SMTP_PASSWORD` ← `librarian-smtp-password`,
+    `ACCESS_REQUEST_SIGNING_SECRET` ← `librarian-access-signing-secret` (≥32 chars). Wired
+    into `--set-secrets` ONLY when repo Variable `ACCESS_REQUEST_SECRETS=enabled`; never via
+    `gcloud run services update --update-secrets` (the next deploy's `--set-secrets` wipes it).
+  - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
+    Never-notified requests are emailed on their requester's next visit once mail works.
 
 ## Frontend Theming (light/dark)
 - **Design tokens**: semantic CSS custom properties live in `frontend/src/index.css` —
