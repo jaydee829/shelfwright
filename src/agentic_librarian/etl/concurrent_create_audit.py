@@ -52,16 +52,19 @@ RACE_IMPORT_ROWS = text(
     """
 )
 
-# Rows the worker has finished with; anything else carrying the signature never recovered.
-_SETTLED = frozenset({"done", "failed", "skipped"})
+# error_detail is never cleared, so the signature alone does not say the row is still
+# failing because of the race — only that it hit it at least once and is not 'done'.
+_ROW_LABEL = {"done": "recovered", "failed": "gave-up", "skipped": "gave-up"}
+_NOT_FINISHED = "NOT-FINISHED"
 
 
 def collect(connection: Connection) -> dict:
     """Run the audit queries.
 
     Args:
-        connection: A connection with no transaction begun yet; this function makes the
-            transaction READ ONLY, so the caller cannot write through it afterwards.
+        connection: A connection with no transaction begun yet. This function makes that
+            one transaction READ ONLY; a transaction the caller begins on the connection
+            after ending it is read-write again.
 
     Returns:
         ``duplicate_styles``: one dict per style row that shares its (category, name) with
@@ -79,7 +82,7 @@ def format_report(findings: dict) -> str:
     """Render the full findings — every id, not a sample — as the text an operator reads."""
     styles = findings["duplicate_styles"]
     rows = findings["race_import_rows"]
-    stuck = [r for r in rows if r["status"] not in _SETTLED]
+    labels = [_ROW_LABEL.get(r["status"], _NOT_FINISHED) for r in rows]
     groups = {(s["category"], s["name"]) for s in styles}
 
     lines = [
@@ -94,12 +97,12 @@ def format_report(findings: dict) -> str:
         )
     lines += [
         "",
-        f"Import rows that hit the trope-creation race: {len(rows)} ({len(stuck)} never recovered)",
+        f"Import rows that hit the trope-creation race: {len(rows)} "
+        f"({labels.count(_NOT_FINISHED)} not finished, {labels.count('gave-up')} gave up)",
     ]
-    for r in rows:
-        flag = "STUCK" if r["status"] not in _SETTLED else "recovered"
+    for r, label in zip(rows, labels, strict=True):
         lines.append(
-            f"  {flag} | {r['row_id']} | job {r['job_id']} | {r['status']}/{r['outcome']} | "
+            f"  {label} | {r['row_id']} | job {r['job_id']} | {r['status']}/{r['outcome']} | "
             f"{r['raw_title']!r} by {r['raw_author']!r} | {r['updated_at']}"
         )
     return "\n".join(lines)

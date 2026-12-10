@@ -27,6 +27,8 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import (
     Author,
     Edition,
+    Narrator,
+    NarratorStyle,
     Style,
     Trope,
     Work,
@@ -67,18 +69,22 @@ def manager(db_url):
     m.engine.dispose()
 
 
-def _wait_until_blocked(manager: DatabaseManager, thread: threading.Thread) -> None:
-    """Barrier: return once a backend in this database is waiting on a lock (the loser,
-    parked on the winner's uncommitted unique-index entry). Fails the test — rather than
-    silently degrading into a non-race — if the loser finishes or never blocks."""
+def _wait_until_blocked(manager: DatabaseManager, thread: threading.Thread, holder: Session) -> None:
+    """Barrier: return once some backend is lock-waiting ON THE HOLDER's backend (the
+    loser, parked on the holder's uncommitted unique-index entry or advisory lock). Keyed
+    to the holder's pid so an unrelated lock wait cannot open the barrier early. Fails the
+    test — rather than silently degrading into a non-race — if the loser finishes or never
+    blocks."""
+    holder_pid = holder.connection().exec_driver_sql("SELECT pg_backend_pid()").scalar()
     deadline = time.monotonic() + _BLOCK_TIMEOUT_S
     with manager.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as probe:
         while time.monotonic() < deadline:
             waiting = probe.execute(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-                )
+                    "WHERE wait_event_type = 'Lock' AND :holder = ANY(pg_blocking_pids(pid))"
+                ),
+                {"holder": holder_pid},
             ).scalar()
             if waiting:
                 return
@@ -86,6 +92,15 @@ def _wait_until_blocked(manager: DatabaseManager, thread: threading.Thread) -> N
                 pytest.fail("loser finished without ever blocking on the winner — the race was not exercised")
             time.sleep(0.02)
     pytest.fail("loser never blocked on the winner's uncommitted insert — the race was not exercised")
+
+
+def _release(holder: Session, thread: threading.Thread | None) -> None:
+    """Teardown for every race: drop the holder's transaction (a no-op after its commit),
+    then reap the loser. Without the join, a loser left blocked by a failed assertion would
+    outlive the test and write into — or block the TRUNCATE of — the next one."""
+    holder.close()
+    if thread is not None:
+        thread.join(timeout=_BLOCK_TIMEOUT_S)
 
 
 def _run_loser(target) -> tuple[threading.Thread, dict]:
@@ -137,6 +152,7 @@ def test_loser_adopts_winners_row_and_its_transaction_survives(manager, create, 
     name = "Raced Tag"
 
     winner = Session(manager.engine)
+    thread = None
     try:
         winner_id = create(winner, name).id  # flushed, NOT committed: the unique entry is held
 
@@ -151,11 +167,11 @@ def test_loser_adopts_winners_row_and_its_transaction_survives(manager, create, 
                 return row_id
 
         thread, outcome = _run_loser(_loser)
-        _wait_until_blocked(manager, thread)
+        _wait_until_blocked(manager, thread, winner)
         winner.commit()
         loser_id = _join(thread, outcome)
     finally:
-        winner.close()
+        _release(winner, thread)
 
     assert loser_id == winner_id
     with manager.get_session() as check:
@@ -177,6 +193,7 @@ def test_blocked_creator_owns_the_row_when_the_other_worker_rolls_back(manager, 
     name = "Abandoned Tag"
 
     first = Session(manager.engine)
+    thread = None
     try:
         abandoned_id = create(first, name).id
 
@@ -185,11 +202,11 @@ def test_blocked_creator_owns_the_row_when_the_other_worker_rolls_back(manager, 
                 return create(session, name).id
 
         thread, outcome = _run_loser(_second)
-        _wait_until_blocked(manager, thread)
+        _wait_until_blocked(manager, thread, first)
         first.rollback()
         second_id = _join(thread, outcome)
     finally:
-        first.close()
+        _release(first, thread)
 
     assert second_id != abandoned_id
     with manager.get_session() as check:
@@ -243,6 +260,7 @@ def test_concurrent_persists_sharing_a_new_scout_trope_both_end_up_linked(manage
     )
 
     winner = Session(manager.engine)
+    thread = None
     try:
         _persist(winner, winner_row)
         winner.flush()
@@ -252,11 +270,11 @@ def test_concurrent_persists_sharing_a_new_scout_trope_both_end_up_linked(manage
                 return _persist(session, loser_row).id
 
         thread, outcome = _run_loser(_loser)
-        _wait_until_blocked(manager, thread)
+        _wait_until_blocked(manager, thread, winner)
         winner.commit()
         _join(thread, outcome)
     finally:
-        winner.close()
+        _release(winner, thread)
 
     with manager.get_session() as check:
         assert check.query(Trope).filter_by(name=shared).count() == 1
@@ -298,6 +316,7 @@ def test_concurrent_persists_sharing_a_new_fallback_trope_both_end_up_linked(man
     loser_row = _row("Loser Book", "Loser Author", genres=["Fantasy"], moods=[])
 
     winner = Session(manager.engine)
+    thread = None
     try:
         _persist(winner, winner_row)
         winner.flush()
@@ -307,11 +326,11 @@ def test_concurrent_persists_sharing_a_new_fallback_trope_both_end_up_linked(man
                 return _persist(session, loser_row).id
 
         thread, outcome = _run_loser(_loser)
-        _wait_until_blocked(manager, thread)
+        _wait_until_blocked(manager, thread, winner)
         winner.commit()
         _join(thread, outcome)
     finally:
-        winner.close()
+        _release(winner, thread)
 
     with manager.get_session() as check:
         assert [t.name for t in check.query(Trope).all()] == ["Fantasy"]
@@ -329,6 +348,7 @@ def test_concurrent_persists_sharing_a_new_style_both_end_up_linked(manager):
     loser_row = _row("Loser Book", "Loser Author", work_style=style, write_fallback_tropes=False)
 
     winner = Session(manager.engine)
+    thread = None
     try:
         _persist(winner, winner_row)
         winner.flush()
@@ -338,11 +358,11 @@ def test_concurrent_persists_sharing_a_new_style_both_end_up_linked(manager):
                 return _persist(session, loser_row).id
 
         thread, outcome = _run_loser(_loser)
-        _wait_until_blocked(manager, thread)
+        _wait_until_blocked(manager, thread, winner)
         winner.commit()
         _join(thread, outcome)
     finally:
-        winner.close()
+        _release(winner, thread)
 
     with manager.get_session() as check:
         assert [(s.name, s.category) for s in check.query(Style).all()] == [("Breakneck", "Work")]
@@ -354,3 +374,70 @@ def test_concurrent_persists_sharing_a_new_style_both_end_up_linked(manager):
             .all()
         } == {("Winner Book", "Breakneck", "pacing"), ("Loser Book", "Breakneck", "pacing")}
         assert check.query(WorkStyle).count() == 2
+
+
+def test_malformed_scout_trope_is_skipped_and_the_rest_of_the_persist_lands(manager):
+    """Scout output is unvalidated LLM JSON. A nested trope_name would reach the database
+    as an unadaptable parameter; since database errors are no longer swallowed (#137), it
+    must be dropped before any query or one bad entry fails the whole persist."""
+    row = _row(
+        "Malformed Book",
+        "Some Author",
+        enriched_tropes=[
+            {"trope_name": {"nested": "Found Family"}},
+            {"trope_name": "   "},
+            {"description": "no name at all"},
+            "not even a dict",
+            {"trope_name": "Heist Gone Wrong", "relevance_score": 0.4},
+        ],
+    )
+
+    with manager.get_session() as session:
+        _persist(session, row)
+
+    with manager.get_session() as check:
+        assert [t.name for t in check.query(Trope).all()] == ["Heist Gone Wrong"]
+        assert _trope_links(check) == {("Malformed Book", "Heist Gone Wrong")}
+        assert check.query(Work).count() == 1
+
+
+def test_narrator_styles_are_created_in_one_order_across_narrators(manager):
+    """All narrators share one style lock class, so the creation order must be global to
+    the persist, not per narrator in scout order — otherwise two persists listing the same
+    narrators' styles differently take the locks in opposite orders and deadlock."""
+    created: list[str] = []
+    real = StyleManager.standardize_style
+
+    def _recording(self, raw_tag, category, threshold=0.85):
+        created.append(raw_tag)
+        return real(self, raw_tag, category=category, threshold=threshold)
+
+    row = _row(
+        "Narrated Book",
+        "Some Author",
+        format="audiobook",
+        narrator_names=["Zed Reader", "Amy Reader"],
+        narrator_styles={
+            "Zed Reader": {"voice": "Warm", "accent": "Gravelly"},
+            "Amy Reader": {"voice": "Brisk", "accent": "Warm"},
+        },
+        write_fallback_tropes=False,
+    )
+    with patch.object(StyleManager, "standardize_style", _recording), manager.get_session() as session:
+        _persist(session, row)
+
+    assert created == ["Brisk", "Gravelly", "Warm"]
+    with manager.get_session() as check:
+        assert {
+            (narrator, style, attr)
+            for narrator, style, attr in check.query(Narrator.name, Style.name, NarratorStyle.attribute_type)
+            .join(NarratorStyle, NarratorStyle.narrator_id == Narrator.id)
+            .join(Style, Style.id == NarratorStyle.style_id)
+            .all()
+        } == {
+            ("Zed Reader", "Warm", "voice"),
+            ("Zed Reader", "Gravelly", "accent"),
+            ("Amy Reader", "Brisk", "voice"),
+            ("Amy Reader", "Warm", "accent"),
+        }
+        assert check.query(Style).count() == 3

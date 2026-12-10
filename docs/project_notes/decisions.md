@@ -1504,10 +1504,13 @@ This file documents key architectural decisions, their context, and trade-offs.
   `enrich_fast`'s single-bigint works lock. Postgres-only, guarded on the bind's dialect.
 - **Create-locks are taken in sorted order.** A new trope's index entry and a style's advisory
   lock are both held until the transaction ends. `persist_enriched_work` therefore creates
-  tropes and styles in sorted-name order within each section, and the sections always run in
-  the same sequence, so two persists cannot wait on each other in a cycle.
+  tropes and styles in sorted-name order within each lock class (author styles, work styles,
+  narrator styles — resolved in one pass across all narrators — then tropes), and the
+  classes always run in the same sequence. That removes the cycles between these
+  create-locks; it does not make persist deadlock-free (see residuals).
 - **`_safe_standardize` re-raises `SQLAlchemyError`.** Its job is to skip one item when the
-  embedding API fails. After a database error the transaction is already aborted; continuing
+  embedding API fails. After a server-side database error outside a savepoint the transaction
+  is already aborted; continuing
   is not possible and pretending otherwise hides the cause.
 
 **Alternatives Considered:**
@@ -1526,13 +1529,23 @@ This file documents key architectural decisions, their context, and trade-offs.
   whichever duplicate the database returns first, as before.
 - **The style lock only covers writers that call `standardize_style`.** Raw SQL or a future
   writer that inserts styles directly is unguarded until the constraint exists.
-- **Deadlock is still possible outside the sorted sections**: authors/narrators are inserted
-  in scout order (#95), and the Dagster `vectorized_tropes` asset persists many rows in one
-  transaction. Postgres detects it and aborts one side; that error now propagates and the
-  task retries.
+- **Deadlock is still possible outside the sorted create-locks**: authors/narrators are
+  inserted in scout order (#95); `standardize_trope`'s description backfill UPDATEs an
+  existing trope row, and the row a semantic match lands on is unrelated to the sorted raw
+  name; the Dagster `vectorized_tropes` asset and the `fallback_repair` apply each write many
+  rows in one transaction, in their own order. Postgres detects a deadlock and aborts one
+  side; that error now propagates and the task retries.
+- **`_safe_standardize` also re-raises the database errors that did NOT abort the
+  transaction** (one the trope savepoint contained; a client-side unadaptable parameter). A
+  malformed scout value that reaches a query therefore fails the persist on every retry
+  instead of being skipped, so scout values are validated before use (`_iter_style_items`,
+  `_valid_tropes`). A new call site that skips that validation re-opens the hole.
 - **A blocked loser holds a pooled connection** until the winner's transaction ends. That is
   milliseconds when embeddings are warm (#123) and as long as an in-session embed otherwise.
   The Dagster asset's single long transaction can block live workers on a shared new name
   for its whole run.
 - `etl/trope_backfill._get_or_create_trope` (operator tool) keeps the bare insert: a race
-  there fails the whole apply loudly, which is the right outcome for a reviewed plan.
+  there fails the whole apply loudly. `etl/fallback_repair`'s apply calls
+  `get_or_create_fallback_trope`, so it changed with this ADR: it now adopts a concurrently
+  created exact-name slug trope instead of aborting. That is the row its plan wanted, but the
+  two operator tools are no longer consistent with each other.

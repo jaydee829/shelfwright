@@ -62,6 +62,7 @@ def _seed(db_url) -> dict:
 
         ids["recovered"] = _row("done", _RACE_ERROR)
         ids["stuck"] = _row("processing", f"PendingRollbackError: ... Original exception was: {_RACE_ERROR}")
+        ids["gave_up"] = _row("failed", _RACE_ERROR)
         _row("processing", "TimeoutError: scout timed out")  # unrelated failure: not reported
         _row("done", None)
         ids["dup_a"], ids["dup_b"] = str(dup_a.id), str(dup_b.id)
@@ -82,15 +83,16 @@ def test_audit_reports_duplicate_styles_and_race_rows(db_url, engine):
     assert all(s["author_links"] == 0 and s["narrator_links"] == 0 for s in styles.values())
 
     by_row = {r["row_id"]: r["status"] for r in findings["race_import_rows"]}
-    assert by_row == {ids["recovered"]: "done", ids["stuck"]: "processing"}
+    assert by_row == {ids["recovered"]: "done", ids["stuck"]: "processing", ids["gave_up"]: "failed"}
 
     report = format_report(findings)
     assert "1 (category, name) groups, 2 rows" in report
-    assert "2 (1 never recovered)" in report
+    assert "3 (1 not finished, 1 gave up)" in report
     # The report is the artifact a human reads: every id must be in it, not a sample.
-    for key in ("dup_a", "dup_b", "recovered", "stuck"):
+    for key in ("dup_a", "dup_b", "recovered", "stuck", "gave_up"):
         assert ids[key] in report
-    assert f"STUCK | {ids['stuck']}" in report
+    assert f"NOT-FINISHED | {ids['stuck']}" in report
+    assert f"gave-up | {ids['gave_up']}" in report
     assert f"recovered | {ids['recovered']}" in report
 
 

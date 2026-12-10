@@ -75,6 +75,21 @@ def merge_edition_and_narrators(
             deduped_names.append(n_name)
     narrator_names = deduped_names
 
+    # GH #137: resolve every narrator's styles in ONE sorted pass before linking. Each new
+    # style takes a lock held to end of transaction, and all narrators share one lock class,
+    # so per-narrator (scout-order) creation would let two persists take the same two
+    # styles in opposite orders and deadlock.
+    style_items_by_narrator = {
+        n_name: list(_iter_style_items(narrator_styles.get(n_name), f"Narrator '{n_name}'"))
+        for n_name in narrator_names
+    }
+    narrator_style_objs = {
+        style_name: _safe_standardize(
+            style_manager.standardize_style, style_name, category="Narrator", label=f"style {style_name!r}"
+        )
+        for style_name in _lock_order({name for items in style_items_by_narrator.values() for _attr, name in items})
+    }
+
     narrator_objs = []
     for n_name in narrator_names:
         # Case-insensitive lookup so a casing variant reuses the existing Narrator row.
@@ -89,21 +104,17 @@ def merge_edition_and_narrators(
                 ),
             )
 
-        n_style_data = narrator_styles.get(n_name, {})
-        if n_style_data:
-            for attr_type, style_name in _iter_style_items(n_style_data, f"Narrator '{n_name}'"):
-                standard_style = _safe_standardize(
-                    style_manager.standardize_style, style_name, category="Narrator", label=f"style {style_name!r}"
-                )
-                if standard_style is None:
-                    continue
-                existing_link = (
-                    session.query(NarratorStyle)
-                    .filter_by(narrator_id=narrator.id, style_id=standard_style.id, attribute_type=attr_type)
-                    .first()
-                )
-                if not existing_link:
-                    session.add(NarratorStyle(narrator=narrator, style=standard_style, attribute_type=attr_type))
+        for attr_type, style_name in style_items_by_narrator[n_name]:
+            standard_style = narrator_style_objs[style_name]
+            if standard_style is None:
+                continue
+            existing_link = (
+                session.query(NarratorStyle)
+                .filter_by(narrator_id=narrator.id, style_id=standard_style.id, attribute_type=attr_type)
+                .first()
+            )
+            if not existing_link:
+                session.add(NarratorStyle(narrator=narrator, style=standard_style, attribute_type=attr_type))
 
         narrator_objs.append(narrator)
 
@@ -149,13 +160,16 @@ def _safe_standardize(fn, *args, label: str, **kwargs):
     not abort the whole persist (REC-021/REC-023 degrade-gracefully pattern). Takes the
     callable + its args directly (not a lambda) so loop variables bind by value (avoids B023).
 
-    Database errors are NOT skippable and propagate (GH #137). One raised outside a
-    savepoint has already aborted the enclosing transaction, so "skip this item and carry
-    on" cannot work: every later statement fails with PendingRollbackError, and swallowing
-    the first one buries the real cause (a deadlock, a dropped connection, a constraint)
-    under "embedding failed" warnings. An error the trope insert's savepoint did contain
-    (e.g. a rejected value) is re-raised as well — the persist fails where it could have
-    skipped the item, in exchange for one rule with no cases to get wrong."""
+    Database errors are NOT skippable and propagate (GH #137). A server-side error raised
+    outside a savepoint has already aborted the enclosing transaction, so "skip this item
+    and carry on" cannot work: every later statement fails with PendingRollbackError, and
+    swallowing the first one buries the real cause (a deadlock, a dropped connection, a
+    constraint) under "embedding failed" warnings. Two kinds of SQLAlchemyError do leave
+    the transaction usable and are re-raised anyway — one the trope insert's savepoint
+    contained (a rejected value), and a client-side one that never reached the server (an
+    unadaptable parameter). That fails a persist that could have skipped the item, in
+    exchange for one rule with no cases to get wrong; callers must therefore validate
+    scout values BEFORE they reach a query (see _iter_style_items, _valid_tropes)."""
     try:
         return fn(*args, **kwargs)
     except SQLAlchemyError:
@@ -192,6 +206,22 @@ def _lock_order(names):
     every persist acquire in one global order. It matters most for the genre/mood fallback
     tags, which arrive as a set whose iteration order differs per process."""
     return sorted(names, key=str)
+
+
+def _valid_tropes(enriched_tropes: list) -> list[dict]:
+    """Scout trope entries with a usable name, in creation order (see _lock_order). Scout
+    output is unvalidated LLM JSON: a nested or blank trope_name must be dropped here,
+    because as a query parameter it raises a database error that _safe_standardize will not
+    swallow — one malformed entry would fail the whole persist on every retry."""
+    valid = []
+    for t_data in enriched_tropes:
+        name = t_data.get("trope_name") if isinstance(t_data, dict) else None
+        if isinstance(name, str) and name.strip():
+            valid.append(t_data)
+        else:
+            logger.warning("skipping scout trope with unusable trope_name: %r", t_data)
+    # Stable: entries with the same name keep their scout order.
+    return sorted(valid, key=lambda t: t["trope_name"])
 
 
 def _nan_to_none(value):
@@ -436,9 +466,7 @@ def persist_enriched_work(
         all_fallback_tags = set(genres) | set(moods)
 
         if enriched_tropes:
-            # Stable sort: duplicate names keep their relative order, so "last one wins" on
-            # relevance_score is unchanged.
-            for t_data in sorted(enriched_tropes, key=lambda t: str(t["trope_name"])):
+            for t_data in _valid_tropes(enriched_tropes):
                 name = t_data["trope_name"]
                 desc = t_data.get("description")
                 score = t_data.get("relevance_score", 1.0)
