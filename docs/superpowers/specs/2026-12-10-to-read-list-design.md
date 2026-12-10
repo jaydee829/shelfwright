@@ -218,7 +218,9 @@ the chat endpoint, the same way the user id does.
   the row has none (imported currently-reading books). It never writes "Unknown".
   **I read this** has no default date, accepts a year alone (stored as 1 January, the
   existing rule), and requires a format (the mock-up marks it optional; it is not). When
-  both a year and an exact date are given, the exact date wins. Rating optional in both. Both go through
+  both a year and an exact date are given, the exact date wins. Rating optional in both.
+  The year field is a plain numeric text field with no stepper arrows (the mock-up's number
+  input steps from 1900, which the owner rejected); it accepts 1900 through the current year. Both go through
   `add_read_event`, which now also moves the active `to_read` row to `finished`.
 - Formats are the app's existing four: ebook, audiobook, paperback, hardcover.
 - The "new since last visit" marker and header count carry over, keyed by `to_read` id.
