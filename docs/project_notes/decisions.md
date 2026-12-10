@@ -1479,3 +1479,162 @@ This file documents key architectural decisions, their context, and trade-offs.
   starlette 1.x / fastapi 0.166 beyond the green suite and the image smoke test.
 - deploy.yml only runs on `main`, so its edited steps first execute on the merge of this
   change. A failure there happens before the image push; prod stays on the previous revision.
+
+### ADR-067: Monitoring as repo-defined alert policies, deploy auto-rollback, min-instances stays 0 (2026-12-09)
+
+**Context:**
+- The only alert was the $25 budget email (GH #114, 2026-07-02 scaling review). The 2026-06 OOM
+  storm was found by symptom. Deploys go straight to 100% of traffic and a failed post-deploy
+  smoke left the broken revision serving with a red job and no rollback. There was no written
+  rollback or restore procedure. Request-access sign-up (ADR-065) now lets strangers arrive.
+- Cold start is about 17 s (observed 2026-12-09) with scale-to-zero.
+
+**Decision:**
+- **Alert policies are files.** `infra/monitoring/policies/<key>.json`, one per alert, applied by
+  `infra/10-monitoring.sh` with `gcloud monitoring policies create|update --policy-from-file`. The
+  script is idempotent: it finds the email channel by address, the uptime check by display name and
+  each policy by its `policy_key` user label, and updates in place. It plans before it mutates
+  (refuses when two policies share a key; aborts when a lookup fails rather than assuming "nothing
+  exists"). `--dry-run` reads and prints; `--render-only` needs no gcloud. The alert address is an
+  operator-supplied `ALERT_EMAIL`, never in the repo.
+- **What is watched** (thresholds and the Google page each metric type was read from are in
+  `docs/runbooks/monitoring-alerts.md`): uptime on `https://shelfwright.app/health` (2+ regions,
+  10 min) and certificate expiry; Cloud Run 5xx ratio > 10% AND > 10 in 5 min; p99 memory
+  utilization > 90% for 5 min; log-match on instance-terminated and on revision-failed-to-start;
+  Cloud Tasks depth > 500 for 15 min and > 20 non-ok attempts in 10 min; Cloud SQL disk > 80%,
+  backends > 20, CPU > 90% for 15 min.
+- **Thresholds are sized for a near-idle service.** Ratios never stand alone (one failed request on
+  an idle service is 100%), and the count floors sit above what the designed behaviour produces: the
+  enrich worker answers 503 on purpose to request a retry, at most 8 per book (no backoff is
+  configured on the queue, so the floors are above 8 and above 16 rather than relying on spacing).
+- **deploy.yml auto-rollback.** Record the revision serving 100% before the deploy; after a
+  successful deploy run `update-traffic --to-latest`; if the live smoke then fails (three attempts
+  per probe), route 100% back to the recorded revision, probe `/health` on it, and keep the job red. `--to-latest` exists
+  because Cloud Run keeps a traffic pin across later deploys: without it the deploy after any
+  rollback would get no traffic while its smoke passed against the old revision.
+- **min-instances stays 0**, now pinned explicitly in deploy.yml (`--min-instances=0`) so the
+  choice is visible and cannot drift. Published us-central1 prices, request-based billing
+  (<https://cloud.google.com/run/pricing>, read 2026-12-09): an idle minimum instance is billed
+  $0.0000025 per vCPU-second and $0.0000025 per GiB-second. At 1 vCPU / 2 GiB over a 730-hour month
+  (2,628,000 s) that is $6.57 + $13.14 = **$19.71/month** for `min-instances=1`. The free tier
+  (180,000 vCPU-s + 360,000 GiB-s + 2M requests, applied as a spend credit worth at most $5.22) is
+  shared with the existing usage, so the realistic addition is $14.50-$19.71 on top of the current
+  ~$12-16, i.e. $27-36 against a $25 budget. (The issue's "$8-15" estimate predates the move from
+  512Mi to 2Gi; memory is two thirds of the idle price.) Instance-based billing would be $57.82.
+- What makes 0 acceptable: the uptime check probes `/health` from six regions every five minutes,
+  and Cloud Run keeps an idle instance for up to 15 minutes
+  (<https://cloud.google.com/run/docs/about-instance-autoscaling>), so in practice an instance is
+  warm most of the time at no charge (idle instances that are not minimum instances are not
+  billed). Users then meet the 17 s start mainly right after a deploy or an instance recycle.
+
+**Alternatives considered:**
+- Terraform for monitoring -> rejected for now: the rest of `infra/` is numbered bash; one
+  more script matches it, and the policy files are already declarative.
+- PromQL/MQL conditions for the ratio -> rejected: the filter form with `denominatorFilter` is
+  what the JSON reference documents and can be checked structurally offline.
+- Deploy with `--no-traffic --tag`, smoke the tagged URL, then promote (the issue's "poor-man's
+  canary") -> deferred: strictly better (a failed smoke never touches users) but it changes the
+  smoke's target host and token audience and could not be exercised without deploying. The
+  auto-rollback gets most of the benefit with three small steps.
+- `min-instances=1` -> rejected at the current budget; revisit when the budget is raised for the
+  paid tier, or if cold starts show up in user reports despite the warm-keeping probes.
+- Gating `/health/db` for the uptime check (IAM/OIDC) -> not done; the `sql-*` alerts and 5xx cover
+  the database.
+
+**Consequences / residuals:**
+- **Nothing here has been applied.** The policies were validated structurally and the script
+  against a stub `gcloud`; the Monitoring API is the only validator of filters and metric names,
+  and the two log-match filters use bare-text search because Google documents the message texts but
+  not the log field that carries them. First apply = `--dry-run`, then apply, then the checks in
+  the runbook's section 3.
+- The warm-keeping effect of the uptime check is a side effect, not a guarantee: Cloud Run may
+  reclaim an idle instance at any time, and the probes therefore rarely exercise a cold start.
+- The auto-rollback first executes on the first deploy after merge (deploy.yml only runs on
+  `main`). Its jq expression is covered by a unit test that runs where jq is installed (CI). It
+  does not undo migrations, and it cannot catch a release that passes the smoke but is broken for
+  users - the alerts are the backstop there.
+- After any rollback traffic is pinned until the next deploy; a merge that deploys while rolled
+  back puts `main` in front of users again (runbook: revert first or disable the workflow).
+- Auto-rollback limits, each named in `docs/runbooks/rollback.md` section 4: no target when
+  traffic was split or the lookup failed (it refuses rather than guesses); the rollback command
+  itself can fail; the target is probed only after traffic moved; a failure between deploy and
+  smoke (traffic routing, token mint) leaves an unverified revision serving and is reported, not
+  rolled back; three attempts per probe let a flaky revision pass; a re-run after a rollback
+  briefly serves the failed revision again. The step's script is executed against stub
+  gcloud/curl for each outcome; the real commands first run on merge, on a deploy whose
+  application code is unchanged.
+- There is no restart or crash metric for Cloud Run services and no oldest-task-age metric for
+  Cloud Tasks; log matches and queue depth stand in.
+- Alert policies are free until at least 2027-09-01; then about $0.35 per metric condition per
+  month (ten conditions here).
+- Rollback and restore have not been rehearsed (`docs/runbooks/rollback.md` section 6).
+
+### ADR-068: Get-or-create under concurrency — adopt the winner; database errors are never "degraded" (2026-12-09)
+
+**Context:**
+- GH #137. `TropeManager.standardize_trope` / `get_or_create_fallback_trope` and
+  `StyleManager.standardize_style` did lookup-then-insert with no guard. For tropes the loser
+  hit `tropes.name` and, because `_safe_standardize` swallowed the error, lost its whole
+  transaction behind an "embedding failed" warning (bugs.md 2026-12-09). For styles there is no
+  unique constraint, so both racers committed and the catalog got duplicate rows.
+- #95 (ADR-060) established `insert_or_requery` for authors/narrators/editions. This ADR
+  extends that rule to the remaining catalog vocabularies and records two rules it implied
+  but did not state.
+
+**Decision:**
+- **Constraint exists → SAVEPOINT + re-query.** Tropes go through `insert_or_requery`; the
+  loser returns the winner's row and its transaction continues. Chosen over
+  `INSERT … ON CONFLICT DO NOTHING` because it is the pattern already in the codebase, works
+  through the ORM (the embedding column and defaults need no hand-written statement), and
+  runs unchanged against mocked sessions in the unit suite.
+- **No constraint → advisory lock + re-check.** `advisory_xact_lock(session, namespace, key)`
+  in `db/get_or_create.py`; styles use namespace 137 and key `<category>|<name>`, taken only
+  on the create branch (a hit pays nothing). Two-int4 form so the keyspace is disjoint from
+  `enrich_fast`'s single-bigint works lock. Postgres-only, guarded on the bind's dialect.
+- **Create-locks are taken in sorted order.** A new trope's index entry and a style's advisory
+  lock are both held until the transaction ends. `persist_enriched_work` therefore creates
+  tropes and styles in sorted-name order within each lock class (author styles, work styles,
+  narrator styles — resolved in one pass across all narrators — then tropes), and the
+  classes always run in the same sequence. That removes the cycles between these
+  create-locks; it does not make persist deadlock-free (see residuals).
+- **`_safe_standardize` re-raises `SQLAlchemyError`.** Its job is to skip one item when the
+  embedding API fails. After a server-side database error outside a savepoint the transaction
+  is already aborted; continuing
+  is not possible and pretending otherwise hides the cause.
+
+**Alternatives Considered:**
+- Unique constraint on `styles (category, name)` → rejected for this PR: prod may already hold
+  duplicates, so the migration needs a dedup gate (plan → report → apply, run against the
+  pre-migration schema) first. It remains the durable fix; the lock is the guard until then.
+- One global "vocabulary creation" lock (would also close the near-duplicate race below) →
+  rejected: it is held until commit, so it would serialize every enrichment's write
+  transaction behind any one that is slow (e.g. an in-session embed after a warm failure).
+
+**Consequences / residuals (not solved here):**
+- **Near-duplicate tropes/styles under different names.** Two workers can each run the 0.85
+  similarity check, find nothing, and create "Found Family" and "Found-Family Trope". Exact
+  names are now safe; semantic uniqueness is not.
+- **Existing duplicate styles** stay until an operator merge. `standardize_style` picks
+  whichever duplicate the database returns first, as before.
+- **The style lock only covers writers that call `standardize_style`.** Raw SQL or a future
+  writer that inserts styles directly is unguarded until the constraint exists.
+- **Deadlock is still possible outside the sorted create-locks**: authors/narrators are
+  inserted in scout order (#95); `standardize_trope`'s description backfill UPDATEs an
+  existing trope row, and the row a semantic match lands on is unrelated to the sorted raw
+  name; the Dagster `vectorized_tropes` asset and the `fallback_repair` apply each write many
+  rows in one transaction, in their own order. Postgres detects a deadlock and aborts one
+  side; that error now propagates and the task retries.
+- **`_safe_standardize` also re-raises the database errors that did NOT abort the
+  transaction** (one the trope savepoint contained; a client-side unadaptable parameter). A
+  malformed scout value that reaches a query therefore fails the persist on every retry
+  instead of being skipped, so scout values are validated before use (`_iter_style_items`,
+  `_valid_tropes`). A new call site that skips that validation re-opens the hole.
+- **A blocked loser holds a pooled connection** until the winner's transaction ends. That is
+  milliseconds when embeddings are warm (#123) and as long as an in-session embed otherwise.
+  The Dagster asset's single long transaction can block live workers on a shared new name
+  for its whole run.
+- `etl/trope_backfill._get_or_create_trope` (operator tool) keeps the bare insert: a race
+  there fails the whole apply loudly. `etl/fallback_repair`'s apply calls
+  `get_or_create_fallback_trope`, so it changed with this ADR: it now adopts a concurrently
+  created exact-name slug trope instead of aborting. That is the row its plan wanted, but the
+  two operator tools are no longer consistent with each other.

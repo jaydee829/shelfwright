@@ -126,16 +126,28 @@ async function authedFetchRaw(path: string, init: RequestInit = {}): Promise<Res
   return fetch(`${API_PREFIX}${path}`, { ...init, headers })
 }
 
+/** A non-OK response as a typed error, so a caller can tell a 4xx (final) from a 5xx
+ *  (worth retrying) instead of parsing a message string (GH #104). */
+function httpError(what: string, res: Response): ApiError {
+  return new ApiError(res.status, `${what} → ${res.status}`)
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await authedFetchRaw(path)
-  if (!res.ok) throw new Error(`${path} → ${res.status}`)
+  if (!res.ok) throw httpError(path, res)
   return res.json() as Promise<T>
 }
 
 /** One lightweight authed call to decide invited-or-not. 200 → ready, 403 → notInvited,
- *  anything else → error (treated as not-ready by the caller). */
+ *  anything else → error (treated as not-ready by the caller). Never rejects: a network
+ *  or token-refresh failure is also 'error', so the gate cannot be stranded on a throw. */
 export async function probeAccess(): Promise<'ready' | 'notInvited' | 'error'> {
-  const res = await authedFetchRaw('/conversations/current')
+  let res: Response
+  try {
+    res = await authedFetchRaw('/conversations/current')
+  } catch {
+    return 'error'
+  }
   if (res.ok) return 'ready'
   if (res.status === 403) return 'notInvited'
   return 'error'
@@ -184,7 +196,7 @@ export function getHistory(limit = 50, offset = 0): Promise<HistoryItem[]> {
 
 export async function deleteHistory(id: string): Promise<void> {
   const res = await authedFetchRaw(`/history/${id}`, { method: 'DELETE' })
-  if (!res.ok) throw new Error(`delete history → ${res.status}`)
+  if (!res.ok) throw httpError('delete history', res)
 }
 
 export interface HistoryUpdate {
@@ -223,7 +235,7 @@ export async function setRecommendationStatus(id: string, status: 'Dismissed' | 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status }),
   })
-  if (!res.ok) throw new Error(`dismiss → ${res.status}`)
+  if (!res.ok) throw httpError('dismiss', res)
 }
 
 export function getAnalysis(): Promise<Analysis> {
@@ -236,7 +248,7 @@ export function getCurrentConversation(): Promise<Conversation> {
 
 export async function newConversation(): Promise<Conversation> {
   const res = await authedFetchRaw('/conversations', { method: 'POST' })
-  if (!res.ok) throw new Error(`new conversation → ${res.status}`)
+  if (!res.ok) throw httpError('new conversation', res)
   return res.json() as Promise<Conversation>
 }
 
@@ -264,7 +276,7 @@ export async function addBook(input: AddBookInput): Promise<AddBookResult> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
-  if (!res.ok) throw new Error(`addBook → ${res.status}`)
+  if (!res.ok) throw httpError('addBook', res)
   return res.json() as Promise<AddBookResult>
 }
 
@@ -372,12 +384,37 @@ export interface ImportStatus {
   }>
 }
 
+/** A failed import call as an ApiError: the status lets the view tell a dead job (404)
+ *  from a blip, and the detail carries the server's human message when it sent one —
+ *  a plain string (422 "File has N rows; the limit is M") or `{code, message}`
+ *  (413 import_rows_limit / 409 import_in_flight, the shape chat's 429 also uses). */
+async function importError(res: Response, what: string): Promise<ApiError> {
+  let detail = `${what}${NO_SERVER_MESSAGE}${res.status}`
+  try {
+    const parsed = await res.json()
+    if (typeof parsed?.detail === 'string') detail = parsed.detail
+    else if (typeof parsed?.detail?.message === 'string') detail = parsed.detail.message
+  } catch {
+    // non-JSON error body — keep the generic detail
+  }
+  return new ApiError(res.status, detail)
+}
+
+const NO_SERVER_MESSAGE = ' → '
+
+/** What to show the user for a failed import call: the server's own message when it sent
+ *  one (row limits, an import already running, quota), otherwise `fallback` — never the
+ *  internal "what → status" placeholder, and never a non-ApiError's raw text. */
+export function importErrorMessage(e: unknown, fallback: string): string {
+  return e instanceof ApiError && e.detail && !e.detail.includes(NO_SERVER_MESSAGE) ? e.detail : fallback
+}
+
 export async function previewImport(file: File, mapping?: ColumnMapping): Promise<ImportPreview> {
   const form = new FormData()
   form.set('file', file)
   if (mapping) form.set('mapping', JSON.stringify(mapping))
   const res = await authedFetchRaw('/import/preview', { method: 'POST', body: form })
-  if (!res.ok) throw new Error(`preview import → ${res.status}`)
+  if (!res.ok) throw await importError(res, 'preview import')
   return res.json() as Promise<ImportPreview>
 }
 
@@ -393,30 +430,28 @@ export async function commitImport(
   form.set('import_currently_reading', String(opts.importCurrentlyReading))
   form.set('original_filename', file.name)
   const res = await authedFetchRaw('/import/commit', { method: 'POST', body: form })
-  if (!res.ok) {
-    // #100: 413 import_rows_limit / 409 import_in_flight carry a human message in
-    // detail.message (updateHistory's ApiError pattern, adapted for the object-shaped
-    // detail the chat 429 path also uses — see streamChat above).
-    let detail = `commit import → ${res.status}`
-    try {
-      const parsed = await res.json()
-      if (typeof parsed?.detail === 'string') detail = parsed.detail
-      else if (typeof parsed?.detail?.message === 'string') detail = parsed.detail.message
-    } catch {
-      // non-JSON error body — keep the generic detail
-    }
-    throw new ApiError(res.status, detail)
-  }
+  if (!res.ok) throw await importError(res, 'commit import')
   return res.json() as Promise<ImportCommitResult>
 }
 
-export function getImportJob(jobId: string): Promise<ImportStatus> {
-  return getJson<ImportStatus>(`/import/${jobId}`)
+/** The signed-in user's in-flight import job, or null (#106). The server derives it from
+ *  the same predicate that makes a second commit 409, so it is the source of truth for
+ *  "resume this" after a reload — on any device, with or without local storage. */
+export async function getActiveImport(): Promise<{ import_job_id: string | null }> {
+  const res = await authedFetchRaw('/import/active')
+  if (!res.ok) throw await importError(res, 'active import')
+  return res.json() as Promise<{ import_job_id: string | null }>
+}
+
+export async function getImportJob(jobId: string): Promise<ImportStatus> {
+  const res = await authedFetchRaw(`/import/${encodeURIComponent(jobId)}`)
+  if (!res.ok) throw await importError(res, 'import status')
+  return res.json() as Promise<ImportStatus>
 }
 
 export async function retryImport(jobId: string): Promise<{ retried: number }> {
-  const res = await authedFetchRaw(`/import/${jobId}/retry`, { method: 'POST' })
-  if (!res.ok) throw new Error(`retry import → ${res.status}`)
+  const res = await authedFetchRaw(`/import/${encodeURIComponent(jobId)}/retry`, { method: 'POST' })
+  if (!res.ok) throw await importError(res, 'retry import')
   return res.json() as Promise<{ retried: number }>
 }
 
@@ -426,7 +461,7 @@ export async function getAvailability(workIds: string[]): Promise<Record<string,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ work_ids: workIds }),
   })
-  if (!res.ok) throw new Error(`availability → ${res.status}`)
+  if (!res.ok) throw httpError('availability', res)
   return res.json() as Promise<Record<string, BookAvailability>>
 }
 
@@ -445,7 +480,7 @@ export async function saveMyLibraries(libraries: SavedLibrary[]): Promise<void> 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ libraries }),
   })
-  if (!res.ok) throw new Error(`save libraries → ${res.status}`)
+  if (!res.ok) throw httpError('save libraries', res)
 }
 
 function dispatchFrame(frame: string, handlers: ChatHandlers): void {

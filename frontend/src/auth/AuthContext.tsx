@@ -1,8 +1,11 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeAccess } from '../api/client'
+import { withRetry } from '../lib/retry'
 import { onAuth, signInWithGoogle, signOutUser } from './firebase'
 
-export type AuthStatus = 'loading' | 'signedOut' | 'notInvited' | 'ready'
+const PROBE_RETRIES = 2
+
+export type AuthStatus = 'loading' | 'signedOut' | 'notInvited' | 'accessError' | 'ready'
 
 interface AuthUser {
   email: string | null
@@ -12,6 +15,7 @@ interface AuthUser {
 interface AuthValue {
   status: AuthStatus
   user: AuthUser | null
+  retryAccess: () => void
   signIn: () => Promise<unknown>
   signOut: () => Promise<void>
 }
@@ -22,29 +26,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading')
   const [user, setUser] = useState<AuthUser | null>(null)
 
+  const currentProbe = useRef<symbol | null>(null)
+
+  const checkAccess = useCallback(async () => {
+    const request = Symbol('access probe')
+    currentProbe.current = request
+    setStatus('loading')
+    // Only an explicit not-invited response is a denial. Network/token failures
+    // and transient HTTP errors are recoverable without another Firebase login.
+    // This is the first authed call after sign-in, i.e. the one a Cloud Run cold start
+    // hits — so it retries quietly before giving up to the "Try again" screen.
+    const access = await withRetry(
+      async () => {
+        const result = await probeAccess()
+        if (result === 'error') throw new Error('access probe failed')
+        return result
+      },
+      { retries: PROBE_RETRIES, keepGoing: () => currentProbe.current === request },
+    ).catch(() => 'error' as const)
+    if (currentProbe.current === request) setStatus(access === 'error' ? 'accessError' : access)
+  }, [])
+
   useEffect(() => {
-    return onAuth(async (fbUser) => {
+    const unsubscribe = onAuth((fbUser) => {
       if (!fbUser) {
+        currentProbe.current = null
         setUser(null)
         setStatus('signedOut')
         return
       }
       setUser({ email: fbUser.email, displayName: fbUser.displayName })
-      setStatus('loading')
-      // Firebase verified the identity; the backend decides invited-or-not (403).
-      const access = await probeAccess()
-      // A transient backend/network error must NOT look like a rejected invite; stay on
-      // the loading screen rather than wrongly showing "not invited".
-      if (access === 'error') {
-        setStatus('loading')
-      } else {
-        setStatus(access === 'ready' ? 'ready' : 'notInvited')
-      }
+      void checkAccess()
     })
-  }, [])
+    return () => {
+      currentProbe.current = null
+      unsubscribe()
+    }
+  }, [checkAccess])
 
   return (
-    <AuthContext.Provider value={{ status, user, signIn: signInWithGoogle, signOut: signOutUser }}>
+    <AuthContext.Provider value={{ status, user, retryAccess: checkAccess, signIn: signInWithGoogle, signOut: signOutUser }}>
       {children}
     </AuthContext.Provider>
   )

@@ -1,0 +1,45 @@
+{
+  "displayName": "shelfwright: site down (uptime check on /health)",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "uptime-health"
+  },
+  "severity": "CRITICAL",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Shelfwright is DOWN: /health failing from 2+ regions",
+    "content": "https://shelfwright.app/health has failed from at least two checker regions for 10 minutes.\n\nFirst look: did a deploy just finish (GitHub Actions > Deploy to Cloud Run)? If so, roll back: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/rollback.md\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#uptime-health"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "/health failing from more than one region",
+      "conditionThreshold": {
+        "filter": "metric.type=\"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.label.check_id=\"${UPTIME_CHECK_ID}\" AND resource.type=\"uptime_url\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "1200s",
+            "perSeriesAligner": "ALIGN_NEXT_OLDER",
+            "crossSeriesReducer": "REDUCE_COUNT_FALSE",
+            "groupByFields": [
+              "resource.label.*"
+            ]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 1,
+        "duration": "600s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

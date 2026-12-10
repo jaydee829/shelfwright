@@ -13,7 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session
 
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.core import tiers
@@ -28,9 +28,9 @@ router = APIRouter()
 MAX_ROWS = 2000
 STALLED_AFTER = timedelta(minutes=15)
 # #100 review fix: bounds the in-flight-import lockout. An import-row task has no give-up
-# retry bound (unlike /internal/enrich's GIVE_UP_AFTER_RETRIES), and job recovery UI lives
-# only in React state — so a row wedged in 'processing' forever would otherwise block every
-# future commit for that user permanently. Invariant: a wedged job stops counting as
+# retry bound (unlike /internal/enrich's GIVE_UP_AFTER_RETRIES) — so a row wedged in
+# 'processing' forever would otherwise block every future commit for that user permanently
+# (the UI can resume and retry a stalled job since #106, but only if the user returns). Invariant: a wedged job stops counting as
 # in-flight once it's older than this window; the daily enrichment budget still bounds the
 # cost of any rows from an overlapping "second" import that slips through afterward.
 IN_FLIGHT_WINDOW = timedelta(hours=24)
@@ -172,17 +172,7 @@ async def commit(
         # both pass this check before either writes its job (query-then-insert race) — accepted:
         # the worst case is two jobs' worth of duplicate rows, never corruption, and the daily
         # enrichment budget still bounds the cost.
-        in_flight = (
-            session.query(ImportRow.id)
-            .join(ImportJob, ImportJob.id == ImportRow.import_job_id)
-            .filter(
-                ImportJob.user_id == user.id,
-                ImportRow.status.in_(("pending", "processing")),
-                ImportJob.created_at >= datetime.now(UTC) - IN_FLIGHT_WINDOW,
-            )
-            .first()
-        )
-        if in_flight is not None:
+        if _in_flight_job_query(session, user.id).first() is not None:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -224,6 +214,43 @@ async def commit(
     await asyncio.to_thread(_enqueue_rows, enqueue_ids)
 
     return {"import_job_id": job_id, "total_rows": len(parsed), "enqueued": len(enqueue_ids)}
+
+
+def _in_flight_job_query(session: Session, user_id: UUID) -> Query:
+    """The user's in-flight import jobs, newest first: rows still pending/processing on a
+    job younger than IN_FLIGHT_WINDOW. The single definition behind both commit's 409 gate
+    and GET /import/active (#106), so "a new commit is refused" and "there is a job to
+    resume" cannot drift apart."""
+    return (
+        session.query(ImportJob.id)
+        .join(ImportRow, ImportRow.import_job_id == ImportJob.id)
+        .filter(
+            ImportJob.user_id == user_id,
+            ImportRow.status.in_(("pending", "processing")),
+            ImportJob.created_at >= datetime.now(UTC) - IN_FLIGHT_WINDOW,
+        )
+        .order_by(ImportJob.created_at.desc())
+    )
+
+
+# Declared before /import/{job_id}: that route's UUID path param would otherwise claim
+# the literal "active" segment and 422.
+@router.get("/import/active")
+def get_active(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    """The caller's in-flight import job, if any (#106).
+
+    Lets the client resume the progress view after a reload or navigation: the job id used
+    to live only in React state, so an import that was still running server-side became
+    unreachable. Scoped to the authenticated user — the id is selected through
+    ImportJob.user_id, never taken from the request.
+
+    Returns:
+        ``{"import_job_id": "<uuid>"}`` for the newest in-flight job, or
+        ``{"import_job_id": null}`` when none is running.
+    """
+    with db_manager.get_session() as session:
+        found = _in_flight_job_query(session, user.id).first()
+        return {"import_job_id": str(found[0]) if found is not None else None}
 
 
 def _load_owned_job(session: Session, job_id: UUID, user_id: UUID) -> ImportJob:

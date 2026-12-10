@@ -35,6 +35,18 @@
   border-radius: var(--radius);
 }
 
+/* ---- notice banner (informational: e.g. "showing your running import") ---- */
+.import-notice {
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+  margin: var(--space-3) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--gilt);
+  border-radius: var(--radius);
+}
+
 /* ---- step panel ---- */
 .import-step {
   margin-top: var(--space-4);
@@ -83,6 +95,19 @@
 .import-file-label:hover {
   border-color: var(--gilt);
   background: color-mix(in srgb, var(--gilt) 6%, var(--surface-2));
+}
+
+/* checking for a running import / reading a file: visibly not accepting a selection */
+.import-file-label--disabled,
+.import-file-label--disabled:hover {
+  cursor: progress !important;
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted) !important;
+}
+.import-file-label--disabled input[type="file"] {
+  opacity: .55;
+  cursor: progress;
 }
 
 .import-file-label input[type="file"] {
@@ -167,6 +192,17 @@
 }
 
 /* ---- progress step ---- */
+.import-step > .import-progress-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.import-step > .import-progress-note {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
 .import-progress-bar {
   height: 12px;
   background: var(--surface-2);

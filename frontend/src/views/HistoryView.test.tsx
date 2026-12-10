@@ -33,6 +33,49 @@ describe('HistoryView pagination', () => {
     expect(client.getHistory).toHaveBeenCalledWith(50, 50)
   })
 
+  it('replaces the spinner with a retryable error when the first page fails, and recovers on retry', async () => {
+    // Two rejections: the first is absorbed by the automatic retry.
+    vi.mocked(client.getHistory)
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce([item('a0', 'Recovered Book')])
+    renderView()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load your reading history/i)
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    // A failed load is not an empty shelf — the onboarding panel would be a lie.
+    expect(screen.queryByText(/your shelf is empty/i)).not.toBeInTheDocument()
+    expect(client.getHistory).toHaveBeenCalledTimes(2)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Recovered Book')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(client.getHistory).toHaveBeenCalledTimes(3)
+    expect(client.getHistory).toHaveBeenLastCalledWith(50, 0)
+  })
+
+  it('keeps the loaded rows and says so when "Load more" fails, then appends on a second try', async () => {
+    const full = Array.from({ length: 50 }, (_, i) => item(`a${i}`, `Book ${i}`))
+    vi.mocked(client.getHistory)
+      .mockResolvedValueOnce(full)
+      .mockRejectedValueOnce(new Error('/history → 500'))
+      .mockResolvedValueOnce([item('b0', 'Page 2 Book')])
+    renderView()
+    await screen.findByText('Book 0')
+
+    const more = screen.getByRole('button', { name: /load more/i })
+    await userEvent.click(more)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load more/i)
+    expect(screen.getByText('Book 0')).toBeInTheDocument()
+    expect(screen.getByText('Book 49')).toBeInTheDocument()
+    expect(more).toBeEnabled()
+    expect(more).toHaveTextContent('Load more')
+
+    await userEvent.click(more)
+    expect(await screen.findByText('Page 2 Book')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(client.getHistory).toHaveBeenLastCalledWith(50, 50)
+  })
+
   it('hides "Load more" when the first page is short (no more rows)', async () => {
     vi.mocked(client.getHistory).mockResolvedValueOnce([item('a0', 'Only Book')])
     renderView()

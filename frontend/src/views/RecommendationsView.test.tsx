@@ -56,6 +56,55 @@ describe('RecommendationsView', () => {
     await waitFor(() => expect(screen.queryByText('Project Hail Mary')).not.toBeInTheDocument())
   })
 
+  it('replaces the spinner with a retryable error when the load fails, and recovers on retry', async () => {
+    // Two rejections: the first is absorbed by the automatic retry.
+    vi.mocked(getRecommendations).mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new TypeError('offline'))
+    renderWithRouter()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load your picks/i)
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    // A failed load is not "no recommendations".
+    expect(screen.queryByText(/no recommendations/i)).not.toBeInTheDocument()
+    expect(getRecommendations).toHaveBeenCalledTimes(2)
+    expect(getAvailability).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Project Hail Mary')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(getRecommendations).toHaveBeenCalledTimes(3)
+    expect(getAvailability).toHaveBeenCalledWith(['w1'])
+  })
+
+  it.each([
+    ['Not for me', 'Dismissed'],
+    ['Not right now', 'Removed'],
+  ] as const)('keeps the card and says so when "%s" fails, then removes it on a second try', async (label, status) => {
+    vi.mocked(setRecommendationStatus).mockRejectedValueOnce(new Error('dismiss → 500'))
+    renderWithRouter()
+    await screen.findByText('Project Hail Mary')
+    const button = screen.getByRole('button', { name: label })
+
+    await userEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't update this pick/i)
+    expect(screen.getByText('Project Hail Mary')).toBeInTheDocument()
+    expect(button).toBeEnabled()
+
+    await userEvent.click(button)
+    await waitFor(() => expect(screen.queryByText('Project Hail Mary')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(setRecommendationStatus).toHaveBeenCalledTimes(2)
+    expect(setRecommendationStatus).toHaveBeenLastCalledWith('r1', status)
+  })
+
+  it('fetches availability once per load — a dismiss does not refetch it', async () => {
+    renderWithRouter()
+    await screen.findByText('Project Hail Mary')
+    await waitFor(() => expect(getAvailability).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByRole('button', { name: /not for me/i }))
+    await waitFor(() => expect(screen.queryByText('Project Hail Mary')).not.toBeInTheDocument())
+    expect(getAvailability).toHaveBeenCalledTimes(1)
+    expect(getRecommendations).toHaveBeenCalledTimes(1)
+  })
+
   it('"I read this" navigates to /add prefilled with the title, author, and suggestion id', async () => {
     renderWithRouter()
     await screen.findByText('Project Hail Mary')

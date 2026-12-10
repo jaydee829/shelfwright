@@ -1,0 +1,45 @@
+{
+  "displayName": "shelfwright: TLS certificate close to expiry",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "uptime-ssl-expiry"
+  },
+  "severity": "WARNING",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Shelfwright TLS certificate expires in under 10 days",
+    "content": "The certificate served on shelfwright.app has fewer than 10 days left. The Cloud Run domain mapping normally renews it well before this, so renewal is stuck (DNS record changed? mapping deleted?).\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#uptime-ssl-expiry"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "86400s"
+  },
+  "conditions": [
+    {
+      "displayName": "days until certificate expiry below 10",
+      "conditionThreshold": {
+        "filter": "metric.type=\"monitoring.googleapis.com/uptime_check/time_until_ssl_cert_expires\" AND metric.label.check_id=\"${UPTIME_CHECK_ID}\" AND resource.type=\"uptime_url\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "1200s",
+            "perSeriesAligner": "ALIGN_NEXT_OLDER",
+            "crossSeriesReducer": "REDUCE_MEAN",
+            "groupByFields": [
+              "resource.label.*"
+            ]
+          }
+        ],
+        "comparison": "COMPARISON_LT",
+        "thresholdValue": 10,
+        "duration": "600s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}
