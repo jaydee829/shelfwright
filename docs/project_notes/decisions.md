@@ -1568,3 +1568,73 @@ This file documents key architectural decisions, their context, and trade-offs.
 - Alert policies are free until at least 2027-09-01; then about $0.35 per metric condition per
   month (ten conditions here).
 - Rollback and restore have not been rehearsed (`docs/runbooks/rollback.md` section 6).
+
+### ADR-068: Get-or-create under concurrency — adopt the winner; database errors are never "degraded" (2026-12-09)
+
+**Context:**
+- GH #137. `TropeManager.standardize_trope` / `get_or_create_fallback_trope` and
+  `StyleManager.standardize_style` did lookup-then-insert with no guard. For tropes the loser
+  hit `tropes.name` and, because `_safe_standardize` swallowed the error, lost its whole
+  transaction behind an "embedding failed" warning (bugs.md 2026-12-09). For styles there is no
+  unique constraint, so both racers committed and the catalog got duplicate rows.
+- #95 (ADR-060) established `insert_or_requery` for authors/narrators/editions. This ADR
+  extends that rule to the remaining catalog vocabularies and records two rules it implied
+  but did not state.
+
+**Decision:**
+- **Constraint exists → SAVEPOINT + re-query.** Tropes go through `insert_or_requery`; the
+  loser returns the winner's row and its transaction continues. Chosen over
+  `INSERT … ON CONFLICT DO NOTHING` because it is the pattern already in the codebase, works
+  through the ORM (the embedding column and defaults need no hand-written statement), and
+  runs unchanged against mocked sessions in the unit suite.
+- **No constraint → advisory lock + re-check.** `advisory_xact_lock(session, namespace, key)`
+  in `db/get_or_create.py`; styles use namespace 137 and key `<category>|<name>`, taken only
+  on the create branch (a hit pays nothing). Two-int4 form so the keyspace is disjoint from
+  `enrich_fast`'s single-bigint works lock. Postgres-only, guarded on the bind's dialect.
+- **Create-locks are taken in sorted order.** A new trope's index entry and a style's advisory
+  lock are both held until the transaction ends. `persist_enriched_work` therefore creates
+  tropes and styles in sorted-name order within each lock class (author styles, work styles,
+  narrator styles — resolved in one pass across all narrators — then tropes), and the
+  classes always run in the same sequence. That removes the cycles between these
+  create-locks; it does not make persist deadlock-free (see residuals).
+- **`_safe_standardize` re-raises `SQLAlchemyError`.** Its job is to skip one item when the
+  embedding API fails. After a server-side database error outside a savepoint the transaction
+  is already aborted; continuing
+  is not possible and pretending otherwise hides the cause.
+
+**Alternatives Considered:**
+- Unique constraint on `styles (category, name)` → rejected for this PR: prod may already hold
+  duplicates, so the migration needs a dedup gate (plan → report → apply, run against the
+  pre-migration schema) first. It remains the durable fix; the lock is the guard until then.
+- One global "vocabulary creation" lock (would also close the near-duplicate race below) →
+  rejected: it is held until commit, so it would serialize every enrichment's write
+  transaction behind any one that is slow (e.g. an in-session embed after a warm failure).
+
+**Consequences / residuals (not solved here):**
+- **Near-duplicate tropes/styles under different names.** Two workers can each run the 0.85
+  similarity check, find nothing, and create "Found Family" and "Found-Family Trope". Exact
+  names are now safe; semantic uniqueness is not.
+- **Existing duplicate styles** stay until an operator merge. `standardize_style` picks
+  whichever duplicate the database returns first, as before.
+- **The style lock only covers writers that call `standardize_style`.** Raw SQL or a future
+  writer that inserts styles directly is unguarded until the constraint exists.
+- **Deadlock is still possible outside the sorted create-locks**: authors/narrators are
+  inserted in scout order (#95); `standardize_trope`'s description backfill UPDATEs an
+  existing trope row, and the row a semantic match lands on is unrelated to the sorted raw
+  name; the Dagster `vectorized_tropes` asset and the `fallback_repair` apply each write many
+  rows in one transaction, in their own order. Postgres detects a deadlock and aborts one
+  side; that error now propagates and the task retries.
+- **`_safe_standardize` also re-raises the database errors that did NOT abort the
+  transaction** (one the trope savepoint contained; a client-side unadaptable parameter). A
+  malformed scout value that reaches a query therefore fails the persist on every retry
+  instead of being skipped, so scout values are validated before use (`_iter_style_items`,
+  `_valid_tropes`). A new call site that skips that validation re-opens the hole.
+- **A blocked loser holds a pooled connection** until the winner's transaction ends. That is
+  milliseconds when embeddings are warm (#123) and as long as an in-session embed otherwise.
+  The Dagster asset's single long transaction can block live workers on a shared new name
+  for its whole run.
+- `etl/trope_backfill._get_or_create_trope` (operator tool) keeps the bare insert: a race
+  there fails the whole apply loudly. `etl/fallback_repair`'s apply calls
+  `get_or_create_fallback_trope`, so it changed with this ADR: it now adopts a concurrently
+  created exact-name slug trope instead of aborting. That is the row its plan wanted, but the
+  two operator tools are no longer consistent with each other.

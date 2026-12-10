@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from agentic_librarian.db.models import Trope
 from agentic_librarian.scouts import utils
@@ -157,3 +158,37 @@ def test_get_or_create_fallback_trope_does_not_update_description(trope_manager)
 
     assert result is existing
     assert existing.description is None
+
+
+@pytest.mark.parametrize(
+    ("method", "kwargs", "winner_description", "expected_description"),
+    [
+        pytest.param("standardize_trope", {"description": "mine"}, None, "mine", id="scout-backfills-description"),
+        pytest.param("standardize_trope", {"description": "mine"}, "theirs", "theirs", id="scout-keeps-winners"),
+        pytest.param("get_or_create_fallback_trope", {}, None, None, id="fallback-never-touches-description"),
+    ],
+)
+def test_lost_creation_race_adopts_the_winners_trope(
+    trope_manager, mock_genai_client, method, kwargs, winner_description, expected_description
+):
+    """GH #137: the lookup missed, then a concurrent worker committed the same name, so
+    this worker's INSERT violates tropes.name. It must hand back the WINNER's row (the
+    caller links the work to it) from inside a SAVEPOINT, not raise. The real-Postgres
+    interleave is test_concurrent_trope_links.py; this pins the branch logic."""
+    mock_response = MagicMock()
+    mock_response.embeddings = [MagicMock(values=[0.5] * 1536)]
+    mock_genai_client.models.embed_content.return_value = mock_response
+
+    winner = Trope(name="Found Family", description=winner_description)
+    session = trope_manager.session
+    exact = session.query.return_value.filter.return_value
+    exact.first.side_effect = [None, winner]  # own lookup misses; post-conflict requery hits
+    exact.order_by.return_value.first.return_value = None  # no semantic match
+    session.flush.side_effect = IntegrityError("INSERT INTO tropes", {}, Exception("tropes_name_key"))
+
+    result = getattr(trope_manager, method)("Found Family", **kwargs)
+
+    assert result is winner
+    assert result.description == expected_description
+    session.begin_nested.assert_called_once()
+    session.flush.assert_called_once()

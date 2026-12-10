@@ -74,3 +74,36 @@ def test_standardize_style_create_new(mock_session, mock_genai_client):
     assert result.category == "Narrator"
     mock_session.add.assert_called_once()
     mock_session.flush.assert_called_once()
+
+
+def test_standardize_style_adopts_a_row_created_while_waiting_for_the_lock(mock_session, mock_genai_client):
+    """GH #137: styles have no unique constraint, so the guard is lock-then-recheck. If the
+    re-check under the lock finds the concurrent creator's row, adopt it — no insert."""
+    manager = StyleManager(session=mock_session, api_key="fake-key")
+    mock_session.get_bind.return_value.dialect.name = "postgresql"
+
+    winner = Style(name="Breakneck", category="Work")
+    mock_query = mock_session.query.return_value
+    mock_query.filter.return_value = mock_query
+    mock_query.order_by.return_value = mock_query
+    # exact lookup misses, semantic lookup misses, re-check under the lock hits
+    mock_query.first.side_effect = [None, None, winner]
+
+    result = manager.standardize_style("Breakneck", category="Work")
+
+    assert result is winner
+    mock_session.add.assert_not_called()
+    mock_session.flush.assert_not_called()
+    (_statement, params), _kwargs = mock_session.execute.call_args
+    assert params == {"namespace": 137, "key": "Work|Breakneck"}
+
+
+def test_standardize_style_takes_no_lock_when_the_style_already_exists(mock_session, mock_genai_client):
+    """The lock is only for the create branch; the hot path (style exists) must not pay it."""
+    manager = StyleManager(session=mock_session, api_key="fake-key")
+    mock_session.get_bind.return_value.dialect.name = "postgresql"
+    mock_session.query.return_value.filter.return_value.first.return_value = Style(name="Breakneck", category="Work")
+
+    manager.standardize_style("Breakneck", category="Work")
+
+    mock_session.execute.assert_not_called()

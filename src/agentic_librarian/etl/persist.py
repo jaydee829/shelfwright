@@ -8,6 +8,7 @@ import logging
 
 import pandas as pd
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.user_context import get_required_user_id
@@ -74,6 +75,21 @@ def merge_edition_and_narrators(
             deduped_names.append(n_name)
     narrator_names = deduped_names
 
+    # GH #137: resolve every narrator's styles in ONE sorted pass before linking. Each new
+    # style takes a lock held to end of transaction, and all narrators share one lock class,
+    # so per-narrator (scout-order) creation would let two persists take the same two
+    # styles in opposite orders and deadlock.
+    style_items_by_narrator = {
+        n_name: list(_iter_style_items(narrator_styles.get(n_name), f"Narrator '{n_name}'"))
+        for n_name in narrator_names
+    }
+    narrator_style_objs = {
+        style_name: _safe_standardize(
+            style_manager.standardize_style, style_name, category="Narrator", label=f"style {style_name!r}"
+        )
+        for style_name in _lock_order({name for items in style_items_by_narrator.values() for _attr, name in items})
+    }
+
     narrator_objs = []
     for n_name in narrator_names:
         # Case-insensitive lookup so a casing variant reuses the existing Narrator row.
@@ -88,21 +104,17 @@ def merge_edition_and_narrators(
                 ),
             )
 
-        n_style_data = narrator_styles.get(n_name, {})
-        if n_style_data:
-            for attr_type, style_name in _iter_style_items(n_style_data, f"Narrator '{n_name}'"):
-                standard_style = _safe_standardize(
-                    style_manager.standardize_style, style_name, category="Narrator", label=f"style {style_name!r}"
-                )
-                if standard_style is None:
-                    continue
-                existing_link = (
-                    session.query(NarratorStyle)
-                    .filter_by(narrator_id=narrator.id, style_id=standard_style.id, attribute_type=attr_type)
-                    .first()
-                )
-                if not existing_link:
-                    session.add(NarratorStyle(narrator=narrator, style=standard_style, attribute_type=attr_type))
+        for attr_type, style_name in style_items_by_narrator[n_name]:
+            standard_style = narrator_style_objs[style_name]
+            if standard_style is None:
+                continue
+            existing_link = (
+                session.query(NarratorStyle)
+                .filter_by(narrator_id=narrator.id, style_id=standard_style.id, attribute_type=attr_type)
+                .first()
+            )
+            if not existing_link:
+                session.add(NarratorStyle(narrator=narrator, style=standard_style, attribute_type=attr_type))
 
         narrator_objs.append(narrator)
 
@@ -146,9 +158,22 @@ def _safe_standardize(fn, *args, label: str, **kwargs):
     """Run a standardize_* embedding call, returning its Trope/Style, or None on failure.
     An embedding API error (bad/transient key, 429/5xx) must skip that one vectorization,
     not abort the whole persist (REC-021/REC-023 degrade-gracefully pattern). Takes the
-    callable + its args directly (not a lambda) so loop variables bind by value (avoids B023)."""
+    callable + its args directly (not a lambda) so loop variables bind by value (avoids B023).
+
+    Database errors are NOT skippable and propagate (GH #137). A server-side error raised
+    outside a savepoint has already aborted the enclosing transaction, so "skip this item
+    and carry on" cannot work: every later statement fails with PendingRollbackError, and
+    swallowing the first one buries the real cause (a deadlock, a dropped connection, a
+    constraint) under "embedding failed" warnings. Two kinds of SQLAlchemyError do leave
+    the transaction usable and are re-raised anyway — one the trope insert's savepoint
+    contained (a rejected value), and a client-side one that never reached the server (an
+    unadaptable parameter). That fails a persist that could have skipped the item, in
+    exchange for one rule with no cases to get wrong; callers must therefore validate
+    scout values BEFORE they reach a query (see _iter_style_items, _valid_tropes)."""
     try:
         return fn(*args, **kwargs)
+    except SQLAlchemyError:
+        raise
     except Exception:  # noqa: BLE001 - any embedding/standardize failure degrades to skip-this-item
         logger.warning("skipping vectorization for %s (embedding/standardize failed)", label, exc_info=True)
         return None
@@ -161,11 +186,42 @@ def _iter_style_items(style_data: dict | None, owner_label: str):
     gracefully (REC-021)."""
     if not isinstance(style_data, dict):
         return
+    valid: list[tuple[str, str]] = []
     for attr_type, style_name in style_data.items():
         if isinstance(style_name, str) and style_name.strip():
-            yield attr_type, style_name.strip()
+            valid.append((attr_type, style_name.strip()))
         elif style_name:
             print(f"Warning: skipping non-string style '{attr_type}'={type(style_name).__name__} for {owner_label}")
+    # GH #137: creating a style/trope takes a lock held to end of transaction. Every persist
+    # must take them in the same order or two workers creating the same pair in opposite
+    # orders deadlock (see _lock_order).
+    yield from sorted(valid, key=lambda item: (item[1], str(item[0])))
+
+
+def _lock_order(names):
+    """Deterministic order for creating tropes (GH #137). A new trope's insert holds its
+    unique-index entry until the transaction ends, so a second worker inserting the same
+    name waits for the first. Two workers that each create the same two names in OPPOSITE
+    orders therefore wait on each other — Postgres kills one as a deadlock. Sorting makes
+    every persist acquire in one global order. It matters most for the genre/mood fallback
+    tags, which arrive as a set whose iteration order differs per process."""
+    return sorted(names, key=str)
+
+
+def _valid_tropes(enriched_tropes: list) -> list[dict]:
+    """Scout trope entries with a usable name, in creation order (see _lock_order). Scout
+    output is unvalidated LLM JSON: a nested or blank trope_name must be dropped here,
+    because as a query parameter it raises a database error that _safe_standardize will not
+    swallow — one malformed entry would fail the whole persist on every retry."""
+    valid = []
+    for t_data in enriched_tropes:
+        name = t_data.get("trope_name") if isinstance(t_data, dict) else None
+        if isinstance(name, str) and name.strip():
+            valid.append(t_data)
+        else:
+            logger.warning("skipping scout trope with unusable trope_name: %r", t_data)
+    # Stable: entries with the same name keep their scout order.
+    return sorted(valid, key=lambda t: t["trope_name"])
 
 
 def _nan_to_none(value):
@@ -410,7 +466,7 @@ def persist_enriched_work(
         all_fallback_tags = set(genres) | set(moods)
 
         if enriched_tropes:
-            for t_data in enriched_tropes:
+            for t_data in _valid_tropes(enriched_tropes):
                 name = t_data["trope_name"]
                 desc = t_data.get("description")
                 score = t_data.get("relevance_score", 1.0)
@@ -448,21 +504,21 @@ def persist_enriched_work(
             )
             has_real_trope = any(is_fallback_trope_name(name, work.genres, work.moods) is False for (name,) in linked)
             if row.get("write_fallback_tropes", True) and not has_real_trope:
-                for tag in all_fallback_tags:
-                    for name in clean_trope_name(tag):
-                        # #70: fallback tags map by EXACT cleaned name only — never
-                        # standardize_trope's 0.85 semantic match, which is how mood tags like
-                        # "Dark" landed on real tropes ("The Dark Night of the Soul") and
-                        # flattened every user's trope fingerprint.
-                        standardized_trope = _safe_standardize(
-                            trope_manager.get_or_create_fallback_trope, name, label=f"trope {name!r}"
-                        )
-                        if standardized_trope is None:
-                            continue
-                        existing_link = (
-                            session.query(WorkTrope).filter_by(work_id=work.id, trope_id=standardized_trope.id).first()
-                        )
-                        if not existing_link:
-                            session.add(WorkTrope(work=work, trope=standardized_trope))
+                fallback_names = {name for tag in all_fallback_tags for name in clean_trope_name(tag)}
+                for name in _lock_order(fallback_names):
+                    # #70: fallback tags map by EXACT cleaned name only — never
+                    # standardize_trope's 0.85 semantic match, which is how mood tags like
+                    # "Dark" landed on real tropes ("The Dark Night of the Soul") and
+                    # flattened every user's trope fingerprint.
+                    standardized_trope = _safe_standardize(
+                        trope_manager.get_or_create_fallback_trope, name, label=f"trope {name!r}"
+                    )
+                    if standardized_trope is None:
+                        continue
+                    existing_link = (
+                        session.query(WorkTrope).filter_by(work_id=work.id, trope_id=standardized_trope.id).first()
+                    )
+                    if not existing_link:
+                        session.add(WorkTrope(work=work, trope=standardized_trope))
 
     return work
