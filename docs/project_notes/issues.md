@@ -12,6 +12,18 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-09 - GH #137: Concurrent trope/style creation — loser adopts the winner's row
+- **Status**: In review (PR open; NOT merged, NOT deployed; prod not touched, audit not run on prod).
+- **Description**: Trope get-or-create now recovers from a lost creation race inside a
+  SAVEPOINT; style creation is serialized by a transaction-scoped advisory lock (no unique
+  constraint exists to lean on); `_safe_standardize` no longer swallows database errors.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/137
+- **Notes**: ADR-067; bugs.md 2026-12-09. The issue's "silently dropped link" premise was
+  disproved on real Postgres (whole-transaction abort + retry instead). Follow-ups for the
+  operator: run `python scripts/audit_concurrent_create.py` (read-only) against prod; if it
+  lists duplicate styles, a merge tool + `uq_styles_category_name` migration is the durable
+  fix (not built here).
+
 ### 2026-12-09 - GH #165: Request-access sign-up (name form + one-click operator approval)
 - **Status**: In review (PR open; NOT merged, NOT deployed, prod migration NOT run).
 - **Description**: The not-invited page is now a request form (first/last name; email =

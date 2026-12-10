@@ -1479,3 +1479,60 @@ This file documents key architectural decisions, their context, and trade-offs.
   starlette 1.x / fastapi 0.166 beyond the green suite and the image smoke test.
 - deploy.yml only runs on `main`, so its edited steps first execute on the merge of this
   change. A failure there happens before the image push; prod stays on the previous revision.
+
+### ADR-067: Get-or-create under concurrency — adopt the winner; database errors are never "degraded" (2026-12-09)
+
+**Context:**
+- GH #137. `TropeManager.standardize_trope` / `get_or_create_fallback_trope` and
+  `StyleManager.standardize_style` did lookup-then-insert with no guard. For tropes the loser
+  hit `tropes.name` and, because `_safe_standardize` swallowed the error, lost its whole
+  transaction behind an "embedding failed" warning (bugs.md 2026-12-09). For styles there is no
+  unique constraint, so both racers committed and the catalog got duplicate rows.
+- #95 (ADR-060) established `insert_or_requery` for authors/narrators/editions. This ADR
+  extends that rule to the remaining catalog vocabularies and records two rules it implied
+  but did not state.
+
+**Decision:**
+- **Constraint exists → SAVEPOINT + re-query.** Tropes go through `insert_or_requery`; the
+  loser returns the winner's row and its transaction continues. Chosen over
+  `INSERT … ON CONFLICT DO NOTHING` because it is the pattern already in the codebase, works
+  through the ORM (the embedding column and defaults need no hand-written statement), and
+  runs unchanged against mocked sessions in the unit suite.
+- **No constraint → advisory lock + re-check.** `advisory_xact_lock(session, namespace, key)`
+  in `db/get_or_create.py`; styles use namespace 137 and key `<category>|<name>`, taken only
+  on the create branch (a hit pays nothing). Two-int4 form so the keyspace is disjoint from
+  `enrich_fast`'s single-bigint works lock. Postgres-only, guarded on the bind's dialect.
+- **Create-locks are taken in sorted order.** A new trope's index entry and a style's advisory
+  lock are both held until the transaction ends. `persist_enriched_work` therefore creates
+  tropes and styles in sorted-name order within each section, and the sections always run in
+  the same sequence, so two persists cannot wait on each other in a cycle.
+- **`_safe_standardize` re-raises `SQLAlchemyError`.** Its job is to skip one item when the
+  embedding API fails. After a database error the transaction is already aborted; continuing
+  is not possible and pretending otherwise hides the cause.
+
+**Alternatives Considered:**
+- Unique constraint on `styles (category, name)` → rejected for this PR: prod may already hold
+  duplicates, so the migration needs a dedup gate (plan → report → apply, run against the
+  pre-migration schema) first. It remains the durable fix; the lock is the guard until then.
+- One global "vocabulary creation" lock (would also close the near-duplicate race below) →
+  rejected: it is held until commit, so it would serialize every enrichment's write
+  transaction behind any one that is slow (e.g. an in-session embed after a warm failure).
+
+**Consequences / residuals (not solved here):**
+- **Near-duplicate tropes/styles under different names.** Two workers can each run the 0.85
+  similarity check, find nothing, and create "Found Family" and "Found-Family Trope". Exact
+  names are now safe; semantic uniqueness is not.
+- **Existing duplicate styles** stay until an operator merge. `standardize_style` picks
+  whichever duplicate the database returns first, as before.
+- **The style lock only covers writers that call `standardize_style`.** Raw SQL or a future
+  writer that inserts styles directly is unguarded until the constraint exists.
+- **Deadlock is still possible outside the sorted sections**: authors/narrators are inserted
+  in scout order (#95), and the Dagster `vectorized_tropes` asset persists many rows in one
+  transaction. Postgres detects it and aborts one side; that error now propagates and the
+  task retries.
+- **A blocked loser holds a pooled connection** until the winner's transaction ends. That is
+  milliseconds when embeddings are warm (#123) and as long as an in-session embed otherwise.
+  The Dagster asset's single long transaction can block live workers on a shared new name
+  for its whole run.
+- `etl/trope_backfill._get_or_create_trope` (operator tool) keeps the bare insert: a race
+  there fails the whole apply loudly, which is the right outcome for a reviewed plan.

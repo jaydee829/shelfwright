@@ -15,6 +15,11 @@ Two helpers:
   "casualfarmer" collide at the DB but not under `==`). Callers keep their existing
   case-insensitive first-query and pass a `requery` callable that performs the same
   case-insensitive lookup for the recovery path.
+
+- `advisory_xact_lock` — for get-or-create sites with NO backing unique constraint
+  (styles, GH #137): nothing makes the second INSERT fail, so both racers would succeed
+  and leave duplicate rows. Same-key creators are serialized instead, and the caller
+  re-queries once it holds the lock.
 """
 
 from __future__ import annotations
@@ -22,9 +27,40 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TypeVar
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 T = TypeVar("T")
+
+# Two-int4 form: its keyspace is disjoint from the single-bigint form enrich_fast uses for
+# its works-dedup lock, so a hashtext collision can never couple the two lock classes.
+ADVISORY_XACT_LOCK = text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))")
+
+STYLE_LOCK_NAMESPACE = 137
+
+
+def advisory_xact_lock(session, namespace: int, key: str) -> bool:
+    """Serialize concurrent transactions on (namespace, key) until this one ends.
+
+    Transaction-scoped: Postgres releases it on commit/rollback, so there is nothing to
+    unlock and nothing to leak back into the pool. A hashtext collision only makes two
+    unrelated keys wait for each other; it cannot cause a wrong result because callers
+    re-query by the real key after acquiring.
+
+    Args:
+        session: The session whose transaction should hold the lock.
+        namespace: Lock class, keeping unrelated callers' keys apart.
+        key: The logical key to serialize on.
+
+    Returns:
+        True if the lock was taken (the caller must then re-run its lookup, because a
+        concurrent creator may have committed while this call waited); False on a
+        non-Postgres bind, where advisory locks do not exist and nothing was executed.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        return False
+    session.execute(ADVISORY_XACT_LOCK, {"namespace": namespace, "key": key})
+    return True
 
 
 def get_or_create(session, model, defaults=None, **filters):
