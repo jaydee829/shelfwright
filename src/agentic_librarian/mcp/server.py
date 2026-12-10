@@ -33,6 +33,7 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+from agentic_librarian.toread import service as toread
 from mcp.server.mcpserver import MCPServer
 
 logger = logging.getLogger(__name__)
@@ -253,15 +254,10 @@ def search_internal_database(
         pool_limit = max(limit, 1) * _POOL_OVERFETCH
         pos_scores: dict[UUID, float] = {}
 
-        # Works with an active 'Suggested' suggestion for this user are excluded at the
-        # ranking source: a deflected title must not be retrievable by Critic-direct search,
+        # Works with an active 'Suggested' suggestion for this user, or on their To Read
+        # list, are excluded at the ranking source: a deflected title must not be retrievable by Critic-direct search,
         # and it must not consume a result slot ahead of the limit (#125 follow-up).
-        suggested = [
-            row[0]
-            for row in session.query(Suggestions.work_id)
-            .filter(Suggestions.status == "Suggested", Suggestions.user_id == get_required_user_id())
-            .all()
-        ]
+        suggested = list(_excluded_work_ids(session, get_required_user_id()))
 
         # 1. Trope arm — ranked into the pool.
         if target_tropes:
@@ -436,20 +432,30 @@ def get_unacted_suggestions(target_tropes: list[str], target_styles: list[str] =
         ]
 
 
+def _excluded_work_ids(session, user_id: UUID) -> set[UUID]:
+    """The one exclusion rule both search paths use (GH #160): works with an active
+    'Suggested' suggestion for the user, plus works on their To Read list (saved or
+    reading). The union matters in both directions — a reader-added or imported entry has
+    no suggestion, and a pick whose entry is gone may still be 'Suggested'."""
+    suggested = {
+        wid
+        for (wid,) in session.query(Suggestions.work_id)
+        .filter(Suggestions.status == "Suggested", Suggestions.user_id == user_id)
+        .all()
+    }
+    return suggested | toread.active_work_ids(session, user_id=user_id)
+
+
 def get_active_suggestion_work_ids() -> set[str]:
-    """Work ids with an ACTIVE ('Suggested') suggestion for the current user. Fresh
+    """Work ids excluded from fresh candidates for the current user: an ACTIVE
+    ('Suggested') suggestion, or a book on their To Read list (GH #160). Fresh
     candidate sets exclude these (#125): a pitched-but-unacted book must not be
     re-offered on the next request; resolving the suggestion (Accepted / Dismissed /
     Already Read) frees the work again. A curation-layer helper (candidates.py), not
     an MCP tool — the LLM never needs it directly."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        rows = (
-            session.query(Suggestions.work_id)
-            .filter(Suggestions.status == "Suggested", Suggestions.user_id == user_id)
-            .all()
-        )
-        return {str(wid) for (wid,) in rows}
+        return {str(wid) for wid in _excluded_work_ids(session, user_id)}
 
 
 def reread_eligibility(date_completed: date) -> tuple[bool, float]:
@@ -835,6 +841,12 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
                     "conversation_id": _parse_uuid(conversation_id),
                 },
             )
+            # --- TRANSITIONAL (#163 removes this block) -------------------------------------
+            # Until the Librarian presents picks with Save rows instead of filing them, a
+            # logged pick still lands on the reader's list, as it did on the Picks tab. On
+            # both branches: a pick that already existed may have no entry yet.
+            toread.save(session, user_id=user_id, work_id=uuid_obj, source="chat", suggestion_id=suggestion.id)
+            # --- END TRANSITIONAL -----------------------------------------------------------
             if not created:
                 # The retry path after a refused justification, and picks logged without one
                 # (imports). An existing rationale is never overwritten.
@@ -852,6 +864,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 _SUGGESTION_STATUSES = ("Accepted", "Dismissed", "Already Read", "Removed")
+_STATUSES_THAT_LEAVE_THE_LIST = ("Dismissed", "Removed")
 
 
 @mcp.tool()
@@ -876,7 +889,14 @@ def update_suggestion_status(work_id: str, status: str) -> str:
                 .order_by(Suggestions.suggested_at.desc())
                 .first()
             )
+            # GH #160: 'Removed' and 'Dismissed' both take the book off the To Read list,
+            # whether or not a pick is behind the entry (the reader may have added it).
+            off_list = canonical in _STATUSES_THAT_LEAVE_THE_LIST and toread.remove_for_work(
+                session, user_id=user_id, work_id=uuid_obj
+            )
             if not suggestion:
+                if off_list:
+                    return f"Took work {work_id} off the To Read list."
                 last = (
                     session.query(Suggestions)
                     .filter_by(work_id=uuid_obj, user_id=user_id)

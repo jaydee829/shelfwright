@@ -11,11 +11,11 @@ import logging
 from uuid import UUID
 
 from agentic_librarian.core.user_context import as_user
-from agentic_librarian.db.get_or_create import get_or_create
-from agentic_librarian.db.models import ImportRow, Suggestions
+from agentic_librarian.db.models import ImportRow
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
+from agentic_librarian.toread import service as toread
 
 logger = logging.getLogger(__name__)
 
@@ -28,20 +28,21 @@ def set_db_manager(new_manager: DatabaseManager) -> None:
     db_manager = new_manager
 
 
-def _upsert_suggestion(session, *, work_id: UUID, user_id: UUID, context: str) -> bool:
-    """Get-or-create the user's wishlist suggestion. Returns True if created, False if it
-    already existed (re-import safe — mirrors add_read_event's idempotency).
+def _save_to_read(session, *, work_id: UUID, user_id: UUID, shelf: str) -> bool:
+    """Put an imported to-read / currently-reading book on the reader's To Read list
+    (GH #160/#129; these rows used to become 'Suggested' suggestions). Returns True if
+    the entry was created, False if the work was already on the list.
 
-    GH #95: uq_suggestions_active backstops this get-then-create against a concurrent
-    duplicate-suggestion race (partial unique on (user_id, work_id) WHERE status='Suggested')."""
-    _suggestion, created = get_or_create(
-        session,
-        Suggestions,
-        work_id=work_id,
-        user_id=user_id,
-        status="Suggested",
-        defaults={"context": context},
-    )
+    A currently-reading book starts in "Reading now" with no format: the export does not
+    say which one the reader has in hand, so they are asked when they finish it.
+
+    Only an entry THIS call created is moved to reading. One that already existed is left
+    exactly as it is, so a re-import or a Cloud Tasks redelivery never overrides what the
+    reader did since (Put back, for one). The save and the start share this transaction,
+    so a redelivery cannot observe a half-applied row."""
+    entry, created = toread.save(session, user_id=user_id, work_id=work_id, source="import")
+    if created and shelf == "currently-reading":
+        toread.start(session, user_id=user_id, entry_id=entry.id, fmt=None)
     return created
 
 
@@ -71,7 +72,7 @@ def process_import_row(row_id: UUID) -> str:
         if row.status == "done":
             return "done"
         # 'processing' is intentionally NOT short-circuited: re-claiming a row on a Cloud Tasks
-        # redelivery is safe because add_read_event and _upsert_suggestion are both idempotent.
+        # redelivery is safe because add_read_event and _save_to_read are both idempotent.
         row.status = "processing"
         data = {
             "title": row.raw_title or "",
@@ -112,10 +113,8 @@ def process_import_row(row_id: UUID) -> str:
                 )
                 outcome = "duplicate" if event["already_logged"] else ("created" if created else "linked")
             else:  # 'suggestion'. ('skip' rows are never enqueued — commit filters them — so they never reach here.)
-                shelf = data["shelf"]
-                context = f"imported:{shelf}" if shelf in ("to-read", "currently-reading") else "imported"
                 with db_manager.get_session() as session:
-                    is_new = _upsert_suggestion(session, work_id=work_id, user_id=data["user_id"], context=context)
+                    is_new = _save_to_read(session, work_id=work_id, user_id=data["user_id"], shelf=data["shelf"])
                 outcome = "created" if (is_new and created) else ("linked" if is_new else "duplicate")
         except Exception as e:  # noqa: BLE001 - transient: record + re-raise for retry
             _record_error(row_id, f"{type(e).__name__}: {e}")

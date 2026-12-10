@@ -27,9 +27,18 @@ def standard_books():
 
 @pytest.fixture
 def mock_db_manager():
-    with patch("agentic_librarian.mcp.server.db_manager") as mock:
+    # The To Read service runs real SQL through the session, which a MagicMock session
+    # cannot answer meaningfully; these mock-session tests stub it as "nothing on the
+    # list". Its behavior against Postgres is pinned in test_to_read_wiring_db.py.
+    with (
+        patch("agentic_librarian.mcp.server.db_manager") as mock,
+        patch("agentic_librarian.mcp.server.toread") as to_read,
+    ):
         session = MagicMock()
         mock.get_session.return_value.__enter__.return_value = session
+        to_read.active_work_ids.return_value = set()
+        to_read.remove_for_work.return_value = False
+        mock.to_read = to_read
         yield mock
 
 
@@ -269,6 +278,51 @@ def test_update_suggestion_status_reports_no_active_suggestion_when_none_exist(m
 
     assert resp == f"No active suggestion found for work {work_id}."
     session.flush.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status", "leaves_list"),
+    [("Removed", True), ("Dismissed", True), ("Accepted", False), ("Already Read", False)],
+)
+def test_update_suggestion_status_only_removed_and_dismissed_touch_the_list(mock_db_manager, status, leaves_list):
+    """GH #160: 'Removed' and 'Dismissed' take the book off the To Read list (user- and
+    work-scoped); the other statuses never call into the list."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    mock_query = session.query.return_value
+    mock_query.filter_by.return_value = mock_query
+    mock_query.order_by.return_value = mock_query
+    active = MagicMock(status="Suggested")
+    mock_query.first.return_value = active
+    work_id = uuid4()
+
+    resp = update_suggestion_status(work_id=str(work_id), status=status)
+
+    assert resp == f"Updated suggestion for work {work_id} to status: {status}."
+    assert active.status == status
+    calls = mock_db_manager.to_read.remove_for_work.call_args_list
+    if leaves_list:
+        assert len(calls) == 1
+        assert calls[0].args == (session,)
+        assert calls[0].kwargs["work_id"] == work_id
+        assert "user_id" in calls[0].kwargs
+    else:
+        assert calls == []
+
+
+def test_update_suggestion_status_reports_list_removal_when_no_pick_exists(mock_db_manager):
+    """A reader-added book has no pick. 'Take it off my list' must still work and say so,
+    instead of the old "No active suggestion found"."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    mock_query = session.query.return_value
+    mock_query.filter_by.return_value = mock_query
+    mock_query.order_by.return_value = mock_query
+    mock_query.first.return_value = None
+    mock_db_manager.to_read.remove_for_work.return_value = True
+    work_id = str(uuid4())
+
+    resp = update_suggestion_status(work_id=work_id, status="Removed")
+
+    assert resp == f"Took work {work_id} off the To Read list."
 
 
 def test_get_user_trope_preferences_mock(mock_db_manager):
