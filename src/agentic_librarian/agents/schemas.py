@@ -25,3 +25,21 @@ class Discoveries(BaseModel):
     """The Explorer's structured web discoveries."""
 
     books: list[Discovery] = Field(default_factory=list)
+
+
+class CriticPick(BaseModel):
+    work_id: str = Field(
+        description="Catalog work id (UUID) of one recommended book, exactly as the tools returned it."
+    )
+    justification: str = Field(
+        description="One or two sentences on why this book fits the reader. About this book only: no other titles."
+    )
+
+
+class CriticVerdict(BaseModel):
+    """The one-shot Critic's answer: the reply the user reads, plus each pick on its own (GH #128)."""
+
+    recommendation: str = Field(description="The complete recommendation text shown to the user.")
+    picks: list[CriticPick] = Field(
+        default_factory=list, description="One entry per recommended book, in ranked order."
+    )

@@ -764,12 +764,56 @@ def add_book_to_history(
     return msg
 
 
+# GH #128: the justification is shown alone on one book's card, so it must be about that one
+# book. Room for two full sentences with trope evidence; a reply pitching several titles runs
+# well past it. A bound cannot prove a text is about one book — the tool description and the
+# Librarian prompts carry that — it only keeps the known failure (the whole reply) out of the row.
+MAX_JUSTIFICATION_CHARS = 500
+
+
+def check_justification(justification: str | None) -> tuple[str | None, str | None]:
+    """Applies the one-book justification contract to model-supplied text.
+
+    Args:
+        justification: The rationale passed to log_suggestion.
+
+    Returns:
+        (text to store, problem). Over-long text stores nothing rather than a truncated
+        prefix: the head of a multi-book reply is still the wrong text for this book.
+    """
+    text = (justification or "").strip()
+    if not text:
+        return None, None
+    if len(text) > MAX_JUSTIFICATION_CHARS:
+        return None, (
+            f"justification was NOT stored: {len(text)} characters exceeds the {MAX_JUSTIFICATION_CHARS} limit."
+            " It must be one or two sentences about this book only — not your reply, and no other"
+            " recommended titles. Call log_suggestion again for this work_id with a short one."
+        )
+    return text, None
+
+
 @mcp.tool()
 def log_suggestion(work_id: str, context: str, justification: str, conversation_id: str | None = None) -> str:
-    """Logs a new recommendation to the Suggestions table."""
+    """Logs ONE recommended book as an active pick. Call it once per recommended book: three
+    recommendations means three calls, each with that book's own work_id and justification.
+
+    The justification is shown to the user on that book's card, on its own, away from the
+    chat. Write one or two sentences on why THIS book fits this reader, about this book only.
+    Never paste your reply or a specialist's full answer, and never name or pitch the other
+    recommended titles in it.
+
+    Args:
+        work_id: Catalog id (UUID) of the single book being recommended.
+        context: A few words on what prompted the pick (e.g. the request or mood).
+        justification: One or two sentences, at most 500 characters, about this book only.
+            Longer text is not stored.
+        conversation_id: Optional id of the conversation the pick came from.
+    """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:
         return f"Error: work_id must be a valid UUID, got {work_id!r}."
+    rationale, problem = check_justification(justification)
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     try:
         with db_manager.get_session() as session:
@@ -779,7 +823,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
             # GH #95 (closes #88's root cause): dedup on the active-suggestion partial
             # unique (user_id, work_id) WHERE status='Suggested' — get_or_create backstops
             # the same race the old unconditional INSERT was vulnerable to.
-            _suggestion, created = get_or_create(
+            suggestion, created = get_or_create(
                 session,
                 Suggestions,
                 work_id=uuid_obj,
@@ -787,13 +831,22 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
                 status="Suggested",
                 defaults={
                     "context": (context or "")[:200],
-                    "justification": (justification or "")[:2000],
+                    "justification": rationale,
                     "conversation_id": _parse_uuid(conversation_id),
                 },
             )
             if not created:
-                return f"Already an active suggestion for work {work_id} — not duplicated."
-            return f"Logged suggestion for work {work_id}."
+                # The retry path after a refused justification, and picks logged without one
+                # (imports). An existing rationale is never overwritten.
+                reply = f"Already an active suggestion for work {work_id} — not duplicated."
+                if (suggestion.justification or "").strip():
+                    return reply  # nothing to fix, so no retry request even if this text was refused
+                if rationale:
+                    suggestion.justification = rationale
+                    return f"Already an active suggestion for work {work_id} — not duplicated; justification added."
+            else:
+                reply = f"Logged suggestion for work {work_id}."
+            return f"{reply} But the {problem}" if problem else reply
     except Exception as e:
         return f"Error logging suggestion: {str(e)}"
 
