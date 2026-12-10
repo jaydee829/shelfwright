@@ -64,16 +64,58 @@ describe('AuthContext', () => {
     await waitFor(() => expect(screen.getByText(/status:notInvited/)).toBeInTheDocument())
   })
 
-  it.each(['network', 'backend'])('recovers from a %s error on retry', async (failure) => {
+  const failOnce = (failure: string) => {
     if (failure === 'network') vi.mocked(probeAccess).mockRejectedValueOnce(new TypeError('offline'))
     else vi.mocked(probeAccess).mockResolvedValueOnce('error')
+  }
+
+  it.each(['network', 'backend'])('rides out a brief %s error without showing the error screen', async (failure) => {
+    // The cold-start case: the first two probes fail, the third succeeds.
+    failOnce(failure)
+    failOnce(failure)
+    vi.mocked(probeAccess).mockResolvedValueOnce('ready')
+    const seen: string[] = []
+    function Recorder() {
+      seen.push(useAuth().status)
+      return null
+    }
+    render(<AuthProvider><Probe /><Recorder /></AuthProvider>)
+    await act(async () => { h.authCb!({ email: 'friend@example.com' }) })
+    expect(await screen.findByText(/status:ready/)).toBeInTheDocument()
+    expect(probeAccess).toHaveBeenCalledTimes(3)
+    expect(seen).not.toContain('accessError')
+    expect(seen).not.toContain('notInvited')
+  })
+
+  it.each(['network', 'backend'])('gives up on a persistent %s error with a retry, never "not invited"', async (failure) => {
+    failOnce(failure)
+    failOnce(failure)
+    failOnce(failure)
     vi.mocked(probeAccess).mockResolvedValueOnce('ready')
     renderProvider()
     await act(async () => { h.authCb!({ email: 'friend@example.com' }) })
-    expect(await screen.findByText(/status:accessError/)).toBeInTheDocument()
+    expect(await screen.findByText(/status:accessError user:friend@example.com/)).toBeInTheDocument()
+    expect(probeAccess).toHaveBeenCalledTimes(3)
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText(/status:ready/)).toBeInTheDocument()
-    expect(probeAccess).toHaveBeenCalledTimes(2)
+    expect(probeAccess).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not retry a 403 — not-invited is an answer, not an outage', async () => {
+    vi.mocked(probeAccess).mockResolvedValueOnce('notInvited')
+    renderProvider()
+    await act(async () => { h.authCb!({ email: 'stranger@example.com' }) })
+    expect(await screen.findByText(/status:notInvited/)).toBeInTheDocument()
+    expect(probeAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops probing once the user signs out mid-retry', async () => {
+    vi.mocked(probeAccess).mockResolvedValueOnce('error')
+    renderProvider()
+    await act(async () => { h.authCb!({ email: 'friend@example.com' }); h.authCb!(null) })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.getByText(/status:signedOut user:none/)).toBeInTheDocument()
+    expect(probeAccess).toHaveBeenCalledTimes(1)
   })
 
   it('ignores a probe that completes after sign-out', async () => {

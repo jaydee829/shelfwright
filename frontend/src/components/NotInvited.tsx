@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, getAccessRequest, submitAccessRequest } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import AccessRetry from './AccessRetry'
 import './NotInvited.css'
 
 // 'unavailable' = the backend said request-access is off for this deployment or this
@@ -146,26 +147,14 @@ export default function NotInvited() {
         )}
 
         {view === 'retry' && (
-          <>
-            <h1 className="notinvited-title">
-              <span className="notinvited-gilt" aria-hidden="true">✦</span> Couldn't check your access
-            </h1>
-            <p className="notinvited-body">
-              Something went wrong reaching Shelfwright. Your sign-in as <strong>{user?.email}</strong> is
-              fine — please try again.
-            </p>
-            <button
-              type="button"
-              className="btn notinvited-submit notinvited-retry"
-              onClick={() => {
-                setView('checking')
-                setAttempt((n) => n + 1)
-              }}
-            >
-              Try again
-            </button>
-            {signOutButton}
-          </>
+          <AccessRetry
+            email={user?.email}
+            onRetry={() => {
+              setView('checking')
+              setAttempt((n) => n + 1)
+            }}
+            onSignOut={() => void signOut()}
+          />
         )}
 
         {view === 'unavailable' && (

@@ -126,16 +126,28 @@ async function authedFetchRaw(path: string, init: RequestInit = {}): Promise<Res
   return fetch(`${API_PREFIX}${path}`, { ...init, headers })
 }
 
+/** A non-OK response as a typed error, so a caller can tell a 4xx (final) from a 5xx
+ *  (worth retrying) instead of parsing a message string (GH #104). */
+function httpError(what: string, res: Response): ApiError {
+  return new ApiError(res.status, `${what} → ${res.status}`)
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await authedFetchRaw(path)
-  if (!res.ok) throw new Error(`${path} → ${res.status}`)
+  if (!res.ok) throw httpError(path, res)
   return res.json() as Promise<T>
 }
 
 /** One lightweight authed call to decide invited-or-not. 200 → ready, 403 → notInvited,
- *  anything else → error (treated as not-ready by the caller). */
+ *  anything else → error (treated as not-ready by the caller). Never rejects: a network
+ *  or token-refresh failure is also 'error', so the gate cannot be stranded on a throw. */
 export async function probeAccess(): Promise<'ready' | 'notInvited' | 'error'> {
-  const res = await authedFetchRaw('/conversations/current')
+  let res: Response
+  try {
+    res = await authedFetchRaw('/conversations/current')
+  } catch {
+    return 'error'
+  }
   if (res.ok) return 'ready'
   if (res.status === 403) return 'notInvited'
   return 'error'
@@ -184,7 +196,7 @@ export function getHistory(limit = 50, offset = 0): Promise<HistoryItem[]> {
 
 export async function deleteHistory(id: string): Promise<void> {
   const res = await authedFetchRaw(`/history/${id}`, { method: 'DELETE' })
-  if (!res.ok) throw new Error(`delete history → ${res.status}`)
+  if (!res.ok) throw httpError('delete history', res)
 }
 
 export interface HistoryUpdate {
@@ -223,7 +235,7 @@ export async function setRecommendationStatus(id: string, status: 'Dismissed' | 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status }),
   })
-  if (!res.ok) throw new Error(`dismiss → ${res.status}`)
+  if (!res.ok) throw httpError('dismiss', res)
 }
 
 export function getAnalysis(): Promise<Analysis> {
@@ -236,7 +248,7 @@ export function getCurrentConversation(): Promise<Conversation> {
 
 export async function newConversation(): Promise<Conversation> {
   const res = await authedFetchRaw('/conversations', { method: 'POST' })
-  if (!res.ok) throw new Error(`new conversation → ${res.status}`)
+  if (!res.ok) throw httpError('new conversation', res)
   return res.json() as Promise<Conversation>
 }
 
@@ -264,7 +276,7 @@ export async function addBook(input: AddBookInput): Promise<AddBookResult> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
-  if (!res.ok) throw new Error(`addBook → ${res.status}`)
+  if (!res.ok) throw httpError('addBook', res)
   return res.json() as Promise<AddBookResult>
 }
 
@@ -426,7 +438,7 @@ export async function getAvailability(workIds: string[]): Promise<Record<string,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ work_ids: workIds }),
   })
-  if (!res.ok) throw new Error(`availability → ${res.status}`)
+  if (!res.ok) throw httpError('availability', res)
   return res.json() as Promise<Record<string, BookAvailability>>
 }
 
@@ -445,7 +457,7 @@ export async function saveMyLibraries(libraries: SavedLibrary[]): Promise<void> 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ libraries }),
   })
-  if (!res.ok) throw new Error(`save libraries → ${res.status}`)
+  if (!res.ok) throw httpError('save libraries', res)
 }
 
 function dispatchFrame(frame: string, handlers: ChatHandlers): void {

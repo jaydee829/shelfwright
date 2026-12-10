@@ -20,18 +20,26 @@ describe('SettingsView', () => {
   })
 
   it('cannot save before loading, and retries a failed read without losing existing libraries', async () => {
-    vi.mocked(client.getMyLibraries).mockRejectedValueOnce(new Error('offline'))
+    // Two rejections: the first is absorbed by the automatic retry.
+    vi.mocked(client.getMyLibraries).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
     render(<SettingsView />)
     const save = screen.getByRole('button', { name: 'Save' })
     expect(save).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent(/loading saved libraries/i)
     const retry = await screen.findByRole('button', { name: /try again/i })
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load your saved libraries/i)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(save).toBeDisabled()
     fireEvent.click(save)
     expect(client.saveMyLibraries).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox')).toBeDisabled()
     fireEvent.click(retry)
     expect(await screen.findByText('KCLS')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(client.getMyLibraries).toHaveBeenCalledTimes(3)
     fireEvent.click(save)
     expect(client.saveMyLibraries).toHaveBeenCalledWith([{ slug: 'kcls', name: 'KCLS' }])
+    expect(client.saveMyLibraries).toHaveBeenCalledOnce()
   })
 
   it('allows saving after a successful load of an empty list', async () => {

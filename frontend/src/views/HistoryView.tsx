@@ -1,35 +1,42 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { deleteHistory, getHistory, type HistoryItem } from '../api/client'
 import LineIcon from '../components/LineIcon'
+import LoadError from '../components/LoadError'
+import { useLoad } from '../lib/useLoad'
 import './HistoryView.css'
 
 const PAGE_SIZE = 50
 
+interface Shelf {
+  items: HistoryItem[]
+  hasMore: boolean
+}
+
+async function loadFirstPage(): Promise<Shelf> {
+  const page = await getHistory(PAGE_SIZE, 0)
+  return { items: page, hasMore: page.length === PAGE_SIZE }
+}
+
 export default function HistoryView() {
   const navigate = useNavigate()
-  const [items, setItems] = useState<HistoryItem[] | null>(null)
-  const [hasMore, setHasMore] = useState(false)
+  const shelf = useLoad(loadFirstPage)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [moreFailed, setMoreFailed] = useState(false)
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<HistoryItem | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    void getHistory(PAGE_SIZE, 0).then((page) => {
-      setItems(page)
-      setHasMore(page.length === PAGE_SIZE)
-    })
-  }, [])
-
   async function loadMore() {
-    if (items === null) return
+    if (shelf.data === null) return
     setLoadingMore(true)
+    setMoreFailed(false)
     try {
-      const page = await getHistory(PAGE_SIZE, items.length)
-      setItems([...items, ...page])
-      setHasMore(page.length === PAGE_SIZE)
+      const page = await getHistory(PAGE_SIZE, shelf.data.items.length)
+      shelf.update((cur) => ({ items: [...cur.items, ...page], hasMore: page.length === PAGE_SIZE }))
+    } catch {
+      setMoreFailed(true)
     } finally {
       setLoadingMore(false)
     }
@@ -41,7 +48,7 @@ export default function HistoryView() {
     setError(null)
     try {
       await deleteHistory(confirm.id)
-      setItems((cur) => (cur ? cur.filter((h) => h.id !== confirm.id) : cur))
+      shelf.update((cur) => ({ ...cur, items: cur.items.filter((h) => h.id !== confirm.id) }))
       setConfirm(null)
     } catch {
       setError("Couldn't delete that entry — try again.")
@@ -50,7 +57,9 @@ export default function HistoryView() {
     }
   }
 
-  if (items === null) return <p>Loading…</p>
+  if (shelf.failed) return <LoadError what="your reading history" onRetry={shelf.retry} />
+  if (shelf.data === null) return <p>Loading…</p>
+  const { items, hasMore } = shelf.data
   if (items.length === 0)
     return (
       <div className="history-empty">
@@ -144,6 +153,11 @@ export default function HistoryView() {
         <button className="btn btn--ghost history-load-more" onClick={() => void loadMore()} disabled={loadingMore}>
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
+      )}
+      {moreFailed && (
+        <p className="inline-error" role="alert">
+          Couldn't load more of your history — try again.
+        </p>
       )}
       {confirm && (
         <div className="confirm-backdrop" role="dialog" aria-modal="true" aria-label="Confirm delete">

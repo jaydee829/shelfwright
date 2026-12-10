@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from 'react-router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
+import AccessRetry from './components/AccessRetry'
 import AppShell from './components/AppShell'
 import NotInvited from './components/NotInvited'
 import SignIn from './components/SignIn'
@@ -13,15 +14,12 @@ import RecommendationsView from './views/RecommendationsView'
 import SettingsView from './views/SettingsView'
 
 function Gate() {
-  const { status, retryAccess, signOut } = useAuth()
+  const { status, user, retryAccess, signOut } = useAuth()
   if (status === 'loading') return <div style={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}>Loading…</div>
   if (status === 'accessError') return (
     <main className="notinvited-root">
       <div className="notinvited-card">
-        <h1 className="notinvited-title">Couldn’t check your access</h1>
-        <p role="alert">Check your connection and try again.</p>
-        <button className="btn" onClick={retryAccess}>Try again</button>
-        <button className="btn btn--ghost" onClick={() => void signOut()}>Sign out</button>
+        <AccessRetry email={user?.email} onRetry={retryAccess} onSignOut={() => void signOut()} />
       </div>
     </main>
   )

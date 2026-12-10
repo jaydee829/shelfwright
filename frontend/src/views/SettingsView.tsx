@@ -1,31 +1,19 @@
 import { useEffect, useState } from 'react'
 import { getMyLibraries, searchLibraries, saveMyLibraries, type SavedLibrary } from '../api/client'
+import LoadError from '../components/LoadError'
+import { useLoad } from '../lib/useLoad'
 import './SettingsView.css'
 
 export default function SettingsView() {
-  const [saved, setSaved] = useState<SavedLibrary[]>([])
+  // `loaded` gates every write: Save PUTs the WHOLE list, so saving on top of a list we
+  // never managed to read would silently replace the user's real one (GH #104).
+  const libraries = useLoad(getMyLibraries)
+  const loaded = libraries.data !== null
+  const saved = libraries.data ?? []
+  const setSaved = (next: SavedLibrary[]) => libraries.update(() => next)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SavedLibrary[]>([])
   const [status, setStatus] = useState<string>('')
-
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [loadAttempt, setLoadAttempt] = useState(0)
-  const loaded = loadState === 'ready'
-
-  useEffect(() => {
-    let current = true
-    void getMyLibraries().then(libs => {
-      if (!current) return
-      setSaved(libs)
-      setLoadState('ready')
-    }).catch(() => { if (current) setLoadState('error') })
-    return () => { current = false }
-  }, [loadAttempt])
-
-  function retryLoad() {
-    setLoadState('loading')
-    setLoadAttempt(attempt => attempt + 1)
-  }
 
   useEffect(() => {
     const q = query.trim()
@@ -65,10 +53,8 @@ export default function SettingsView() {
       <p className="settings__hint">Search for the library systems you have a Libby card for. We'll show live
         availability for these on your recommendations, in your priority order.</p>
 
-      {loadState === 'loading' && <p role="status">Loading saved libraries…</p>}
-      {loadState === 'error' && <p role="alert">
-        Couldn’t load your saved libraries. <button className="btn" onClick={retryLoad}>Try again</button>
-      </p>}
+      {libraries.failed && <LoadError what="your saved libraries" onRetry={libraries.retry} />}
+      {!loaded && !libraries.failed && <p role="status">Loading saved libraries…</p>}
 
       <ul className="settings__saved">
         {saved.map((lib, i) => (

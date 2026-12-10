@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeAccess } from '../api/client'
+import { withRetry } from '../lib/retry'
 import { onAuth, signInWithGoogle, signOutUser } from './firebase'
+
+const PROBE_RETRIES = 2
 
 export type AuthStatus = 'loading' | 'signedOut' | 'notInvited' | 'accessError' | 'ready'
 
@@ -31,7 +34,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus('loading')
     // Only an explicit not-invited response is a denial. Network/token failures
     // and transient HTTP errors are recoverable without another Firebase login.
-    const access = await probeAccess().catch(() => 'error' as const)
+    // This is the first authed call after sign-in, i.e. the one a Cloud Run cold start
+    // hits — so it retries quietly before giving up to the "Try again" screen.
+    const access = await withRetry(
+      async () => {
+        const result = await probeAccess()
+        if (result === 'error') throw new Error('access probe failed')
+        return result
+      },
+      { retries: PROBE_RETRIES, keepGoing: () => currentProbe.current === request },
+    ).catch(() => 'error' as const)
     if (currentProbe.current === request) setStatus(access === 'error' ? 'accessError' : access)
   }, [])
 

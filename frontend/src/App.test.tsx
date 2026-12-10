@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { AuthStatus } from './auth/AuthContext'
 
-const state = vi.hoisted(() => ({ status: 'loading' as AuthStatus, retry: vi.fn() }))
+const state = vi.hoisted(() => ({ status: 'loading' as AuthStatus, retry: vi.fn(), signOut: vi.fn() }))
 
 vi.mock('./auth/AuthContext', () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -12,7 +12,7 @@ vi.mock('./auth/AuthContext', () => ({
     user: { email: 'friend@example.com', displayName: 'Friend' },
     retryAccess: state.retry,
     signIn: vi.fn(),
-    signOut: vi.fn(),
+    signOut: state.signOut,
   }),
 }))
 
@@ -47,10 +47,15 @@ describe('App gate', () => {
   it('offers a retry without entering the app when access cannot be checked', () => {
     state.status = 'accessError'
     render(<App />)
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    // Reassures that the Google sign-in itself worked, and must not read as a rejection.
+    expect(screen.getByRole('alert')).toHaveTextContent(/sign-in as friend@example\.com is fine/i)
+    expect(screen.getByRole('heading', { name: /couldn't check your access/i })).toBeInTheDocument()
+    expect(screen.queryByText('not-invited-screen')).not.toBeInTheDocument()
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /try again/i }))
     expect(state.retry).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: /sign out/i }))
+    expect(state.signOut).toHaveBeenCalledOnce()
   })
 
   it('renders the shell with the chat view when ready', () => {

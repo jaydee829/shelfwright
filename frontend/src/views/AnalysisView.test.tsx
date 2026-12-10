@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Analysis } from '../api/client'
 
@@ -29,7 +30,11 @@ const base: Analysis = {
 }
 
 describe('AnalysisView', () => {
-  beforeEach(() => vi.mocked(getAnalysis).mockResolvedValue(base))
+  // Block body on purpose: an expression body would RETURN the mock, and vitest runs a
+  // function returned from beforeEach as teardown — one phantom getAnalysis() call per test.
+  beforeEach(() => {
+    vi.mocked(getAnalysis).mockResolvedValue(base)
+  })
   afterEach(() => vi.clearAllMocks())
 
   it('renders the snapshot, tropes, style, and people in one scroll', async () => {
@@ -46,5 +51,19 @@ describe('AnalysisView', () => {
     render(<AnalysisView />)
     expect(await screen.findByText('12')).toBeInTheDocument()
     expect(screen.getByText(/gathering your style/i)).toBeInTheDocument()
+  })
+
+  it('replaces the spinner with a retryable error when the load fails, and recovers on retry', async () => {
+    // Two rejections: the first is absorbed by the automatic retry.
+    vi.mocked(getAnalysis).mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new TypeError('offline'))
+    render(<AnalysisView />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load your analysis/i)
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    expect(getAnalysis).toHaveBeenCalledTimes(2)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('12')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(getAnalysis).toHaveBeenCalledTimes(3)
   })
 })
