@@ -68,9 +68,8 @@ data/backups/
 data/reports/
 data/debugging/
 
-# Claude Code: per-machine settings and agent worktrees
-.claude/settings.local.json
-.claude/worktrees/
+# Claude Code: personal settings and agent worktrees (public repo; keep them local)
+.claude/
 
 # Raw reading-history exports are personal data, versioned through DVC only
 data/raw/*.csv
