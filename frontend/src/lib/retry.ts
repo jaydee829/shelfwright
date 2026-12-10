@@ -3,7 +3,11 @@ export const retryPolicy = { delayMs: 800 }
 
 /** Worth a second attempt: a network/token failure (no HTTP status) or a 5xx. A 4xx is the
  *  server's considered answer — repeating the request cannot change it. Duck-typed on
- *  `status` rather than `instanceof ApiError` so it holds when a test mocks the client. */
+ *  `status` rather than `instanceof ApiError` so it holds when a test mocks the client.
+ *
+ *  Known cost: a bug that throws inside a fetcher (no status either) is retried before it
+ *  surfaces. Accepted — telling it apart from a token-refresh or fetch failure would mean
+ *  enumerating error classes from two libraries, and the retries are bounded reads. */
 export function isTransient(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status
   return typeof status !== 'number' || status >= 500

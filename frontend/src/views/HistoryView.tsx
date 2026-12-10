@@ -155,7 +155,7 @@ export default function HistoryView() {
         </button>
       )}
       {moreFailed && (
-        <p className="inline-error" role="alert">
+        <p className="inline-error inline-error--centered" role="alert">
           Couldn't load more of your history — try again.
         </p>
       )}

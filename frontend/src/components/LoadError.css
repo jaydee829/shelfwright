@@ -7,3 +7,5 @@
 
 /* A failed action inside an otherwise-loaded view (dismiss, load more). */
 .inline-error { color: var(--danger); font-size: var(--fs-sm); margin: var(--space-2) 0 0; }
+/* Under a centred control (History's "Load more"). */
+.inline-error--centered { text-align: center; }
