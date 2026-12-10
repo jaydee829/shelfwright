@@ -102,7 +102,11 @@ export default function ChatView() {
     // as a bubble until text arrives — the live trail is the pending indicator).
     setMessages((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '' }])
     let reply = ''
-    await streamChat(text, {
+    const fail = (detail: string) => {
+      reply = reply || detail
+      setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
+    }
+    const turn = streamChat(text, {
       onActivity: (kind, detail) => {
         const label = labelForActivity(kind, detail)
         if (!label) return
@@ -127,11 +131,11 @@ export default function ChatView() {
         reply += chunk
         setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
       },
-      onError: (detail) => {
-        reply = reply || detail
-        setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
-      },
+      onError: fail,
     })
+    // streamChat reports its failures through onError, but `sending` holds Send and New chat, so a
+    // rejection it did not expect must still end the turn rather than lock the view until reload.
+    await turn.catch(() => fail('The Librarian hit a problem. Please try again.'))
     // Finalize: mark the last running step done and attach the trail to the assistant message.
     steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'done' } : s))
     setMessages((m) => {

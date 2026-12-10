@@ -322,6 +322,30 @@ describe('ChatView', () => {
       expect(bubbles()).toEqual(['user: something new', 'assistant: Try Dune.'])
     })
 
+    it('ends the turn and releases the composer when the stream itself rejects', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
+      vi.mocked(streamChat).mockRejectedValueOnce(new Error('unexpected'))
+      render(<ChatView />)
+      expect(await screen.findByText('hello friend')).toBeInTheDocument()
+
+      await userEvent.type(composer(), 'first{enter}')
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(newChatButton()).toBeEnabled()
+      expect(bubbles()).toEqual([
+        'user: hi',
+        'assistant: hello friend',
+        'user: first',
+        'assistant: The Librarian hit a problem. Please try again.',
+      ])
+
+      const stream = openStream()
+      await userEvent.type(composer(), 'second{enter}')
+      await stream.text('Here.')
+      await stream.finish()
+      expect(bubbles().slice(-2)).toEqual(['user: second', 'assistant: Here.'])
+      expect(bubbles()).toHaveLength(6)
+    })
+
     // Held before #105 too. Pinned here because the loading, streaming and "New chat" guards now
     // share one flag, so breaking it for one of them breaks it for all three.
     it('ignores "New chat" and a second send while a reply is streaming', async () => {
