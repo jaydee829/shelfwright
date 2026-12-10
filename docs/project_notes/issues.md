@@ -12,6 +12,17 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-10 - GH #128: cleanup tool for the pre-fix multi-book justifications
+- **Status**: PR open (awaiting merge). Tool not yet run on prod.
+- **Description**: `scripts/cleanup_long_justifications.py` sets `justification = NULL` on
+  active picks whose stored justification is over `MAX_JUSTIFICATION_CHARS` (500). Dry run
+  writes a JSON report (full text + SHA-256 per row); `--apply --report` writes exactly
+  those ids in one transaction and refuses on any drift.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/128
+- **Notes**: Runbook `docs/runbooks/justification-cleanup-128.md`. Column-explicit SQL so it
+  runs before and after the picks migration that adds columns to `suggestions`. The old
+  text is not recoverable as a per-book reason; the report keeps it for restore-by-id.
+
 ### 2026-12-10 - GH #128: per-book recommendation justifications
 - **Status**: PR open (awaiting merge)
 - **Description**: `log_suggestion` contract (one call per book, one-or-two-sentence rationale

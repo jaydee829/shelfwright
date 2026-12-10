@@ -1,0 +1,491 @@
+"""GH #128 cleanup tool, driven the way the operator runs it: a dry run through the CLI entry
+point writes the report, then `--apply --report <that file>` consumes it. Every test compares
+the whole `suggestions` table before and after, so a write to any column of any row fails."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import InternalError
+
+from agentic_librarian.db.models import Suggestions, User, Work
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.etl import justification_cleanup as jc
+from agentic_librarian.mcp.server import MAX_JUSTIFICATION_CHARS
+
+pytestmark = pytest.mark.db_integration
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "cleanup_long_justifications.py"
+
+MULTI_BOOK_REPLY = (
+    "  Here are three picks for a rainy week.\n\n"
+    "1. The Invented Lighthouse — a slow, salt-stained mystery ✦\n"
+    "2. Clockwork Orchard — found family among automatons\n"
+    "3. A Ledger of Small Storms — epistolary and quietly devastating\n"
+    + "Each of these leans on atmosphere over plot. " * 20
+    + "\n  "
+)
+# The columns the upcoming picks migration adds to `suggestions` (not on this branch's model).
+FUTURE_COLUMNS = {
+    "turn_id": "uuid",
+    "because_tropes": "jsonb",
+    "because_title": "text",
+    "verdict_at": "timestamptz",
+    "turn_position": "smallint",
+}
+
+
+@pytest.fixture
+def engine(db_url):
+    eng = create_engine(db_url)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _operator_env(monkeypatch, db_url):
+    """The tool finds its database the way an operator's shell gives it: DATABASE_URL."""
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+
+def _seed(db_url) -> dict[str, str]:
+    """Two readers' picks. Keys starting `long_` are the only rows the tool may select."""
+    manager = DatabaseManager(db_url)
+    ids: dict[str, str] = {}
+    with manager.get_session() as session:
+        reader = User(email="reader-one@example.test")
+        other = User(email="reader-two@example.test")
+        session.add_all([reader, other])
+        session.flush()
+
+        def pick(key: str, user: User, justification: str | None, *, status: str = "Suggested") -> None:
+            work = Work(title=f"Invented Title: {key}")
+            session.add(work)
+            session.flush()
+            row = Suggestions(
+                work_id=work.id,
+                user_id=user.id,
+                suggested_at=datetime(2026, 11, 1 + len(ids), 9, 30, tzinfo=UTC),
+                context=f"context for {key}",
+                justification=justification,
+                status=status,
+                conversation_id=uuid4(),
+            )
+            session.add(row)
+            session.flush()
+            ids[key] = str(row.id)
+
+        limit = MAX_JUSTIFICATION_CHARS
+        pick("long_reply", reader, MULTI_BOOK_REPLY)
+        pick("long_one_over", reader, "x" * (limit + 1))
+        pick("long_other_reader", other, "Another whole reply. " * 60)
+        pick("exactly_at_limit", reader, "y" * limit)
+        # Stored text is longer than the limit; the trimmed text the selection measures is not.
+        pick("at_limit_inside_padding", reader, "   " + "z" * limit + "   ")
+        pick("short", reader, "A locked-room mystery with the dry humour you liked.")
+        pick("short_other_reader", other, "Found family, low stakes.")
+        pick("no_justification", reader, None)
+        pick("empty_justification", other, "")
+        pick("long_but_read", reader, "r" * (limit * 3), status="Read")
+        pick("long_but_dismissed", other, "d" * (limit * 3), status="Dismissed")
+        ids["reader"], ids["other"] = str(reader.id), str(other.id)
+    manager.engine.dispose()
+    return ids
+
+
+def _long_ids(ids: dict[str, str]) -> set[str]:
+    return {value for key, value in ids.items() if key.startswith("long_") and "_but_" not in key}
+
+
+def _table(engine) -> dict[str, dict]:
+    """Every column of every suggestion — including columns the ORM model does not know."""
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT * FROM suggestions")).mappings().all()
+    return {str(row["id"]): dict(row) for row in rows}
+
+
+def _expected_after_apply(before: dict[str, dict], nulled: set[str]) -> dict[str, dict]:
+    return {
+        suggestion_id: {**row, "justification": None} if suggestion_id in nulled else row
+        for suggestion_id, row in before.items()
+    }
+
+
+def _dry_run(report: Path) -> int:
+    return jc.main(["--report", str(report)])
+
+
+def _apply(report: Path) -> int:
+    return jc.main(["--apply", "--report", str(report)])
+
+
+# --- the round trip -------------------------------------------------------------------------
+
+
+def test_dry_run_report_lists_exactly_the_over_limit_active_rows(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 0
+
+    assert _table(engine) == before
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    rows = {row["suggestion_id"]: row for row in payload["rows"]}
+    assert set(rows) == _long_ids(ids)
+    for suggestion_id, row in rows.items():
+        stored = before[suggestion_id]
+        assert row["justification"] == stored["justification"]
+        assert row["justification_sha256"] == jc.justification_sha256(stored["justification"])
+        assert row["justification_length"] == len(stored["justification"].strip(" "))
+        assert row["user_id"] == str(stored["user_id"])
+        assert row["work_id"] == str(stored["work_id"])
+        assert datetime.fromisoformat(row["suggested_at"]) == stored["suggested_at"]
+    assert rows[ids["long_reply"]]["work_title"] == "Invented Title: long_reply"
+    assert rows[ids["long_one_over"]]["justification_length"] == MAX_JUSTIFICATION_CHARS + 1
+    assert payload["summary"]["rows_per_user"] == {ids["reader"]: 2, ids["other"]: 1}
+    # exactly_at_limit, at_limit_inside_padding, short, short_other_reader, empty_justification
+    assert payload["summary"]["untouched_active_rows"] == 5
+    assert datetime.fromisoformat(payload["generated_at"]).tzinfo is not None
+
+    printed = capsys.readouterr().out
+    assert "Rows selected: 3" in printed
+    assert f"  {ids['reader']}: 2" in printed
+    assert f"  {ids['other']}: 1" in printed
+    assert "(untouched): 5" in printed
+    assert str(report_path) in printed
+    assert "@" not in printed
+    assert "example.test" not in report_path.read_text(encoding="utf-8")
+
+
+def test_apply_nulls_exactly_the_reported_rows_and_nothing_else(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    report_bytes = report_path.read_bytes()
+    capsys.readouterr()
+
+    assert _apply(report_path) == 0
+
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+    assert report_path.read_bytes() == report_bytes
+    printed = capsys.readouterr().out
+    assert "APPLIED: set justification = NULL on 3 suggestion row(s)" in printed
+    for suggestion_id in _long_ids(ids):
+        assert suggestion_id in printed
+
+
+def test_second_apply_of_the_same_report_refuses_and_changes_nothing(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    assert _apply(report_path) == 0
+    after_first = _table(engine)
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == after_first
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert "3 row(s) in the report but the justification is already NULL" in printed
+    for suggestion_id in _long_ids(ids):
+        assert suggestion_id in printed
+    assert "APPLIED" not in printed
+
+
+def test_a_dry_run_after_apply_selects_nothing_and_its_report_applies_as_a_no_op(db_url, engine, tmp_path, capsys):
+    _seed(db_url)
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    assert _dry_run(first) == 0
+    assert _apply(first) == 0
+    after_first = _table(engine)
+
+    assert _dry_run(second) == 0
+    assert json.loads(second.read_text(encoding="utf-8"))["rows"] == []
+    capsys.readouterr()
+    assert _apply(second) == 0
+
+    assert "nothing to do" in capsys.readouterr().out
+    assert _table(engine) == after_first
+
+
+def test_round_trip_through_the_script_file_as_an_operator_runs_it(db_url, engine, tmp_path):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "reports" / "justification-cleanup.json"
+    env = {**os.environ, "DATABASE_URL": db_url, "PYTHONIOENCODING": "utf-8"}
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True, encoding="utf-8", check=False
+        )
+
+    dry = run("--dry-run", "--report", str(report_path))
+    assert dry.returncode == 0, dry.stderr
+    assert "Rows selected: 3" in dry.stdout
+    assert _table(engine) == before
+
+    applied = run("--apply", "--report", str(report_path))
+    assert applied.returncode == 0, applied.stderr
+    assert "APPLIED" in applied.stdout
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+
+def test_nothing_to_clean_writes_an_empty_report(db_url, engine, tmp_path, capsys):
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 0
+
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["rows"] == []
+    assert payload["summary"]["rows_selected"] == 0
+    assert "Rows selected: 0" in capsys.readouterr().out
+    assert _table(engine) == {}
+
+
+# --- the dry run cannot write ---------------------------------------------------------------
+
+
+def test_dry_run_refuses_to_overwrite_a_report(db_url, engine, tmp_path, capsys):
+    _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    first = report_path.read_bytes()
+    before = _table(engine)
+    capsys.readouterr()
+
+    assert _dry_run(report_path) == 1
+
+    assert "already exists" in capsys.readouterr().out
+    assert report_path.read_bytes() == first
+    assert _table(engine) == before
+
+
+def test_dry_run_transaction_cannot_write(db_url, engine):
+    """'Read-only' is enforced by Postgres, not by convention."""
+    ids = _seed(db_url)
+    with engine.connect() as connection:
+        report = jc.build_report(connection, generated_at="2026-12-10T00:00:00+00:00", database="test")
+        assert len(report.rows) == 3
+        with pytest.raises(InternalError, match="read-only transaction"):
+            connection.execute(
+                text("UPDATE suggestions SET justification = NULL WHERE id = :id"), {"id": ids["long_reply"]}
+            )
+
+
+# --- drift: every case refuses and changes nothing ------------------------------------------
+
+
+def _delete(connection, ids):
+    connection.execute(text("DELETE FROM suggestions WHERE id = :id"), {"id": ids["long_reply"]})
+    return ids["long_reply"]
+
+
+def _mark_read(connection, ids):
+    connection.execute(text("UPDATE suggestions SET status = 'Read' WHERE id = :id"), {"id": ids["long_reply"]})
+    return ids["long_reply"]
+
+
+def _edit_still_long(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET justification = justification || ' (edited)' WHERE id = :id"),
+        {"id": ids["long_one_over"]},
+    )
+    return ids["long_one_over"]
+
+
+def _replace_with_short(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET justification = 'A proper one-book reason.' WHERE id = :id"),
+        {"id": ids["long_other_reader"]},
+    )
+    return ids["long_other_reader"]
+
+
+def _null_one(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET justification = NULL WHERE id = :id"), {"id": ids["long_other_reader"]}
+    )
+    return ids["long_other_reader"]
+
+
+def _lengthen_unreported(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET justification = repeat('n', :n) WHERE id = :id"),
+        {"id": ids["short"], "n": MAX_JUSTIFICATION_CHARS + 1},
+    )
+    return ids["short"]
+
+
+def _reactivate_unreported(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET status = 'Suggested' WHERE id = :id"), {"id": ids["long_but_dismissed"]}
+    )
+    return ids["long_but_dismissed"]
+
+
+@pytest.mark.parametrize(
+    "mutate, reason",
+    [
+        (_delete, "in the report but no longer in the database"),
+        (_mark_read, "in the report but no longer 'Suggested'"),
+        (_edit_still_long, "in the report but the stored justification differs (sha256 mismatch)"),
+        (_replace_with_short, "in the report but the stored justification differs (sha256 mismatch)"),
+        (_null_one, "in the report but the justification is already NULL"),
+        (_lengthen_unreported, "matches the selection now but is not in the report"),
+        (_reactivate_unreported, "matches the selection now but is not in the report"),
+    ],
+    ids=[
+        "row_deleted",
+        "status_changed",
+        "text_edited",
+        "text_replaced_with_short",
+        "one_row_already_nulled",
+        "new_over_limit_row",
+        "over_limit_row_reactivated",
+    ],
+)
+def test_apply_refuses_on_drift_and_changes_nothing(db_url, engine, tmp_path, capsys, mutate, reason):
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    with engine.begin() as connection:
+        drifted_id = mutate(connection, ids)
+    drifted_state = _table(engine)
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == drifted_state
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert f"1 row(s) {reason}" in printed
+    assert f"  {drifted_id}" in printed
+    assert "APPLIED" not in printed
+
+
+def _drop_a_row(payload: dict) -> None:
+    payload["rows"].pop()
+    payload["summary"]["rows_selected"] -= 1
+
+
+def _swap_in_another_rows_id(payload: dict) -> None:
+    payload["rows"][0]["suggestion_id"] = str(uuid4())
+
+
+def _retarget_at_a_short_row(payload: dict, short_id: str) -> None:
+    payload["rows"][0]["suggestion_id"] = short_id
+
+
+@pytest.mark.parametrize(
+    "edit, reason",
+    [
+        (_drop_a_row, "matches the selection now but is not in the report"),
+        (_swap_in_another_rows_id, "in the report but no longer in the database"),
+    ],
+    ids=["row_removed_from_report", "id_replaced_in_report"],
+)
+def test_apply_refuses_a_report_that_was_edited_after_review(db_url, engine, tmp_path, capsys, edit, reason):
+    _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    edit(payload)
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == before
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert reason in printed
+
+
+def test_a_report_cannot_be_pointed_at_a_row_the_dry_run_did_not_select(db_url, engine, tmp_path, capsys):
+    """The hash ties each report row to the text the reviewer read: retargeting an entry at
+    a short justification must not get that row blanked."""
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    _retarget_at_a_short_row(payload, ids["short"])
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == before
+    assert "the stored justification differs" in capsys.readouterr().out
+
+
+# --- schema with the upcoming columns (CLAUDE.md rule 11) -----------------------------------
+
+
+@pytest.fixture
+def _future_suggestions_columns(engine):
+    """Add the columns the upcoming picks migration puts on `suggestions`. The tool must run
+    on the schema both before that migration (every other test here) and after it (this)."""
+    with engine.begin() as connection:
+        for name, sql_type in FUTURE_COLUMNS.items():
+            connection.execute(text(f"ALTER TABLE suggestions ADD COLUMN {name} {sql_type}"))
+    try:
+        yield
+    finally:
+        with engine.begin() as connection:
+            for name in FUTURE_COLUMNS:
+                connection.execute(text(f"ALTER TABLE suggestions DROP COLUMN IF EXISTS {name}"))
+
+
+def test_round_trip_leaves_columns_the_tool_does_not_know_about_alone(
+    db_url, engine, tmp_path, _future_suggestions_columns
+):
+    ids = _seed(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE suggestions SET turn_id = gen_random_uuid(), "
+                'because_tropes = \'["found family", "slow burn"]\'::jsonb, '
+                "because_title = 'Invented Earlier Read', verdict_at = now(), turn_position = 2"
+            )
+        )
+    before = _table(engine)
+    assert set(FUTURE_COLUMNS) <= set(next(iter(before.values())))
+    assert all(row[name] is not None for row in before.values() for name in FUTURE_COLUMNS)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 0
+    assert _table(engine) == before
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert {row["suggestion_id"] for row in payload["rows"]} == _long_ids(ids)
+    assert not set(FUTURE_COLUMNS) & set(payload["rows"][0])
+
+    assert _apply(report_path) == 0
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+    assert _apply(report_path) == 1
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+
+def test_schema_is_back_to_the_models_after_the_fixture(db_url, engine):
+    """Guards the fixture above: a column left behind would leak into every later test."""
+    with engine.connect() as connection:
+        columns = set(
+            connection.execute(
+                text("SELECT column_name FROM information_schema.columns WHERE table_name = 'suggestions'")
+            ).scalars()
+        )
+    assert columns == {column.name for column in Suggestions.__table__.columns}
+    assert UUID(_seed(db_url)["long_reply"])
