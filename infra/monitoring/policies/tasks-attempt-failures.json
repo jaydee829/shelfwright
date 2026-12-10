@@ -1,0 +1,45 @@
+{
+  "displayName": "shelfwright: Cloud Tasks attempts failing",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "tasks-attempt-failures"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "More than 10 failed Shelfwright task attempts in 10 minutes",
+    "content": "A Cloud Tasks queue recorded more than 10 task attempts with a non-ok response in 10 minutes. One difficult book retries at most 8 times with backoff and stays under this; more means the worker route is failing broadly (instance out of memory, bad deploy, upstream LLM or metadata API down), and every retry of a deep enrichment is a paid LLM pass.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#tasks-attempt-failures"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "non-ok task attempts above 10 (10 min)",
+      "conditionThreshold": {
+        "filter": "metric.type=\"cloudtasks.googleapis.com/queue/task_attempt_count\" AND resource.type=\"cloud_tasks_queue\" AND metric.label.response_code!=\"ok\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "600s",
+            "perSeriesAligner": "ALIGN_DELTA",
+            "crossSeriesReducer": "REDUCE_SUM",
+            "groupByFields": [
+              "resource.label.queue_id"
+            ]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 10,
+        "duration": "0s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}
