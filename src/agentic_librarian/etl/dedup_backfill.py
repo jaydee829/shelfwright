@@ -1798,6 +1798,10 @@ class WorkMergeComposition:
     repoint_to_read_ids: list[UUID] = field(default_factory=list)
     drop_duplicate_to_read_ids: list[UUID] = field(default_factory=list)
     relink_to_read: list[tuple[UUID, UUID]] = field(default_factory=list)
+    # Report-only subset of drop_duplicate_to_read_ids: dropped entries that were in 'reading'.
+    # Dropping one discards the reader's format and start date (the survivor's entry wins as
+    # it is), so the dry-run names them for the operator to weigh before approving.
+    dropped_reading_to_read_ids: list[UUID] = field(default_factory=list)
 
     # 3. Trope/style links: union onto the survivor.
     copy_trope_links: list[tuple[UUID, UUID, float, str | None]] = field(default_factory=list)
@@ -1967,6 +1971,8 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
             ).all():
                 if state in _TO_READ_ACTIVE and user_id in users_active_on_survivor:
                     comp.drop_duplicate_to_read_ids.append(entry_id)
+                    if state == "reading":
+                        comp.dropped_reading_to_read_ids.append(entry_id)
                     continue
                 comp.repoint_to_read_ids.append(entry_id)
                 if state in _TO_READ_ACTIVE:
@@ -2189,6 +2195,11 @@ def render_works_merge_apply_report(
             f"drop_duplicate_to_read={comp.drop_duplicate_to_read_ids}  "
             f"relink_to_read={comp.relink_to_read}"
         )
+        if comp.dropped_reading_to_read_ids:
+            lines.append(
+                f"    NOTE dropped To Read entries that are IN PROGRESS={comp.dropped_reading_to_read_ids}  "
+                "(the reader's format and start date go with them; their entry on the survivor is kept as it is)"
+            )
         lines.append(
             f"    copy_trope_links={len(comp.copy_trope_links)}  drop_trope_links={len(comp.drop_trope_links)}  "
             f"copy_style_links={len(comp.copy_style_links)}  drop_style_links={len(comp.drop_style_links)}"

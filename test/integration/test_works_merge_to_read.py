@@ -253,6 +253,28 @@ def test_report_names_every_affected_entry_tagged_with_its_operation(session, tm
     assert {"repoint_to_read", "drop_duplicate_to_read", "relink_to_read"} <= set(db_.WORKS_MERGE_OPS)
 
 
+@pytest.mark.parametrize(
+    ("loser_state", "flagged"),
+    [("reading", True), ("saved", False)],
+)
+def test_report_calls_out_a_dropped_entry_that_was_in_progress(session, tmp_path, loser_state, flagged):
+    """Dropping a 'reading' entry discards the reader's format and start date. The rule
+    stands (the survivor's entry wins), but the operator must see it before approving."""
+    survivor, loser = _pair(session)
+    _entry(session, survivor, state="saved")
+    dropped = _entry(session, loser, state=loser_state, fmt="audiobook" if loser_state == "reading" else None)
+
+    compositions, report_path = _plan_and_report(session, tmp_path)
+    human = report_path.read_text(encoding="utf-8").split("== PLAN TOKENS ==")[0]
+
+    (comp,) = compositions
+    assert comp.drop_duplicate_to_read_ids == [dropped.id]
+    assert comp.dropped_reading_to_read_ids == ([dropped.id] if flagged else [])
+    assert ("IN PROGRESS" in human) is flagged
+    if flagged:
+        assert str(dropped.id) in human.split("IN PROGRESS", 1)[1].splitlines()[0]
+
+
 # --- apply ------------------------------------------------------------------------------------
 
 
