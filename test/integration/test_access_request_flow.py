@@ -202,6 +202,11 @@ def test_submit_email_link_confirm_then_sign_in(client, db, smtp):
 
     # 6. The requester (and only the requester) is told.
     assert [to for _m, _f, to in smtp.outbox()] == [["operator@example.com"], ["ada@example.com"]]
+    # Both leave as the configured sender; only the requester's copy steers replies to the
+    # operator inbox (nothing receives mail at the sender address).
+    assert [sender for _m, sender, _to in smtp.outbox()] == ["access@shelfwright.app"] * 2
+    assert [str(m["From"]) for m, _f, _to in smtp.outbox()] == ["Shelfwright <access@shelfwright.app>"] * 2
+    assert [m["Reply-To"] and str(m["Reply-To"]) for m, _f, _to in smtp.outbox()] == [None, "operator@example.com"]
 
     # 7. They can sign in; the status endpoint agrees.
     assert client.get("/api/access-request", headers=_as("ada")).json()["status"] == "approved"

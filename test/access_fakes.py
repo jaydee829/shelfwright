@@ -8,13 +8,25 @@ import re
 import threading
 
 SIGNING_SECRET = "unit-test-signing-secret-0123456789abcdef"
+# The deployed shape: a relay (Resend) whose login name is not an address, so the sender is
+# its own setting. Every key here is required in this shape — removing any one turns mail off.
 MAIL_ENV = {
+    "SMTP_HOST": "smtp.resend.com",
+    "SMTP_USERNAME": "resend",
+    "SMTP_PASSWORD": "app-password-123456",
+    "ACCESS_REQUEST_MAIL_FROM": "access@shelfwright.app",
+    "ACCESS_REQUEST_NOTIFY_TO": "operator@example.com",
+    "APP_BASE_URL": "https://shelfwright.app",
+}
+# The documented alternative: Gmail with an app password. The login name IS the sender and
+# the host/port defaults apply, so neither ACCESS_REQUEST_MAIL_FROM nor SMTP_HOST is set.
+GMAIL_ENV = {
     "SMTP_USERNAME": "shelfwright.app@gmail.com",
     "SMTP_PASSWORD": "app-password-123456",
     "ACCESS_REQUEST_NOTIFY_TO": "operator@example.com",
     "APP_BASE_URL": "https://shelfwright.app",
 }
-_OPTIONAL = ("SMTP_HOST", "SMTP_PORT", "ACCESS_REQUEST_DAILY_EMAIL_CAP")
+_OPTIONAL = ("SMTP_PORT", "ACCESS_REQUEST_DAILY_EMAIL_CAP")
 
 
 class FakeSMTP:

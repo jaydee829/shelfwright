@@ -1398,6 +1398,39 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The migration (`d4e5f6a7b8c9`) must be applied BEFORE merge (ADR-058), and re-pointed if
   another migration lands on main first. Runbook: `docs/runbooks/request-access-rollout.md`.
 
+**Addendum 2026-12-10 — sender moved from Gmail to Resend's SMTP relay:**
+- **Why:** the feature shipped dormant because the Gmail app password could not be created
+  for a week. The owner chose to send from the app's own domain through Resend (free tier)
+  instead, permanently. Mail is now `Shelfwright <access@shelfwright.app>` via
+  `smtp.resend.com:465` (implicit TLS, so `smtplib.SMTP_SSL` and every send-path guarantee
+  above are unchanged; STARTTLS was not added). Login is the fixed name `resend`; the
+  password is a Resend API key in the same secret (`librarian-smtp-password`).
+- **Sender is its own setting.** A relay's login name is not an address, so
+  `ACCESS_REQUEST_MAIL_FROM` (validated by `clean_email`, like every other address) is the
+  header From, the envelope sender and the Message-ID domain. Unset, it falls back to
+  `SMTP_USERNAME` only when that is itself a valid address — the Gmail configuration keeps
+  working untouched. Set but malformed, or absent with a relay login → mail is "not
+  configured" (requests stored, nothing sent). The `smtp.gmail.com` host default now
+  applies only to an address-shaped login, so a missing `SMTP_HOST` cannot offer the relay
+  key to Gmail.
+- **Reply-To on the "you're in" email = `ACCESS_REQUEST_NOTIFY_TO`.** Nothing receives
+  mail at `access@shelfwright.app`, and a new user's reply should reach the operator.
+  Reused rather than given its own setting: it is by definition the mailbox the operator
+  reads, already validated, and a second copy of the same address could only drift. The
+  operator notice gets NO Reply-To: its only useful target would be the requester, which
+  would put a requester-supplied value in a header; the address is in the body.
+- **Alternatives:** Resend's HTTP API or SDK -> rejected: a new dependency and a second
+  send path for two plain-text emails, when the relay needs only configuration. A sending
+  subdomain (Resend's reputation advice) -> not taken at this volume; the address would
+  have to be `access@<subdomain>`. Wait for the Gmail app password -> rejected by the owner.
+- **New residuals:** delivery now depends on DNS records on shelfwright.app (DKIM + the
+  `send` Return-Path SPF/MX) and on a third-party account; message content (including the
+  signed decision links) transits and may be retained by Resend; the free tier's 100/day
+  and 3,000/month quotas sit above the 20-notices/day cap but are not enforced by the app.
+  Not verified against a live relay in this change (no account exists yet): that Resend
+  accepts the explicit envelope sender, and how a quota refusal surfaces over SMTP — both
+  are caught by runbook §6, and any refusal is a failed send (stored request, 5-min pause).
+
 ### ADR-066: One committed `uv.lock` is the only dependency set any automated path installs (2026-12-09)
 
 **Context:**
