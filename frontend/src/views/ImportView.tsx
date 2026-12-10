@@ -427,7 +427,7 @@ export default function ImportView() {
           )}
           <div className="import-actions">
             {pollState === 'lost' && (
-              <button className="btn" onClick={onCheckAgain}>Check again</button>
+              <button className="btn btn--ghost" onClick={onCheckAgain}>Check again</button>
             )}
             {status && ((status.counts.failed ?? 0) > 0 || (status.stalled ?? 0) > 0) && (
               <button className="btn btn--danger" disabled={busy} onClick={onRetry}>Retry failed/stalled</button>
