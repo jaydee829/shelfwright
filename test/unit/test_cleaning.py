@@ -1,3 +1,4 @@
+import warnings
 from datetime import date
 
 import pandas as pd
@@ -138,3 +139,36 @@ def test_split_authors_preserves_nondefault_index():
     assert result.loc[0, "Author_1"] == "Author One"
     assert result.loc[2, "Author_1"] == "Author Three"
     assert result.loc[2, "Author_2"] == "Author Four"
+
+
+def test_split_authors_ragged_rows_pad_explicitly():
+    # pandas 3.x deprecates (Pandas4Warning) and pandas 4 will RAISE on building a DataFrame from
+    # rows of unequal length — which is the normal case here (books have 0..n authors). The padding
+    # must be ours, not pandas' implicit one, or the ETL breaks on the pandas 4 upgrade.
+    df = pd.DataFrame(
+        {
+            "Title": ["Solo", "Trio", "Anonymous"],
+            "Author": ["Author One", "Author Two; Author Three; Author Four", None],
+        }
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = split_authors(df)
+
+    assert list(result.columns) == ["Title", "Author_1", "Author_2", "Author_3"]
+    assert result["Title"].tolist() == ["Solo", "Trio", "Anonymous"]
+    assert result.loc[0, "Author_1"] == "Author One"
+    assert pd.isna(result.loc[0, "Author_2"]) and pd.isna(result.loc[0, "Author_3"])
+    assert result.loc[1, ["Author_1", "Author_2", "Author_3"]].tolist() == [
+        "Author Two",
+        "Author Three",
+        "Author Four",
+    ]
+    assert result.loc[2, ["Author_1", "Author_2", "Author_3"]].isna().all()
+
+
+def test_split_authors_all_rows_authorless_adds_no_columns():
+    df = pd.DataFrame({"Title": ["A", "B"], "Author": [None, ""]})
+    result = split_authors(df)
+    assert list(result.columns) == ["Title"]
+    assert len(result) == 2
