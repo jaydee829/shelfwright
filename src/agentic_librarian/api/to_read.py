@@ -18,6 +18,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.tropes import ranked_tropes
@@ -197,7 +198,8 @@ def _resolve_finish(req: FinishRequest, entry_format: str | None, latest: date) 
             raise HTTPException(status_code=422, detail=f"Enter a date in {EARLIEST_YEAR} or later.")
     elif has_year:
         year = req.year
-        if isinstance(year, str) and year.strip().isdigit():
+        # isdecimal, not isdigit: "²" is a digit to str but not a number to int()
+        if isinstance(year, str) and year.strip().isdecimal():
             year = int(year.strip())
         if isinstance(year, bool) or not isinstance(year, int) or not EARLIEST_YEAR <= year <= latest.year:
             raise HTTPException(status_code=422, detail=f"Enter a year between {EARLIEST_YEAR} and {latest.year}.")
@@ -252,10 +254,15 @@ def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_cur
             raise HTTPException(status_code=422, detail=NOT_FOUND_DETAIL)
         work_id, work_created = fast
 
-    with db_manager.get_session() as session:
-        entry, _created = service.save(session, user_id=user.id, work_id=work_id, source="reader")
-        session.flush()
-        payload = _load_payload(session, user.id, entry.id)
+    try:
+        with db_manager.get_session() as session:
+            entry, _created = service.save(session, user_id=user.id, work_id=work_id, source="reader")
+            session.flush()
+            payload = _load_payload(session, user.id, entry.id)
+    except IntegrityError as e:
+        # The work vanished between the lookup and the save (a works-merge folded it into
+        # its twin): the foreign key refuses the row. Not a server fault.
+        raise HTTPException(status_code=404, detail="That book is not in the catalog.") from e
 
     if work_created:
         # A failed enqueue must not fail the add — the book is already on the list.

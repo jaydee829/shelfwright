@@ -142,3 +142,72 @@ def test_only_the_service_and_the_merge_tool_construct_to_read_rows():
         and path.relative_to(src).as_posix() != "toread/service.py"
     ]
     assert offenders == []
+
+
+def test_mark_finished_row_locks_the_entry():
+    """Lock order (found by the adversarial pass): Remove locks the entry and then writes the
+    pick; a history write must lock the entry first too, or the two can deadlock."""
+    session = _RecordingSession()
+    assert service.mark_finished(session, user_id=uuid4(), work_id=uuid4()) is False
+    assert session.compiled(0).rstrip().endswith("FOR UPDATE")
+
+
+def test_plain_active_entry_lookup_takes_no_lock():
+    session = _RecordingSession()
+    service.active_entry(session, user_id=uuid4(), work_id=uuid4())
+    assert "FOR UPDATE" not in session.compiled(0)
+
+
+def test_add_read_event_resolves_the_entry_before_the_pick(monkeypatch):
+    import contextlib
+
+    from agentic_librarian.enrichment import two_phase
+
+    order = []
+
+    class _Stop:
+        def query(self, *a, **k):
+            raise RuntimeError("stop after the two resolutions")
+
+    class _Manager:
+        @contextlib.contextmanager
+        def get_session(self):
+            yield _Stop()
+
+    monkeypatch.setattr(two_phase, "db_manager", _Manager())
+    monkeypatch.setattr(two_phase.toread, "mark_finished", lambda s, **k: order.append("entry") or False)
+    monkeypatch.setattr(two_phase, "_resolve_active_pick", lambda s, **k: order.append("pick") or False)
+
+    with pytest.raises(RuntimeError, match="stop after"):
+        two_phase.add_read_event(uuid4(), completed=None, rating=None, notes=None, fmt="ebook")
+
+    assert order == ["entry", "pick"]
+
+
+@pytest.mark.parametrize(("failures", "raises"), [(1, False), (2, True)])
+def test_save_retries_the_insert_once_when_the_winning_row_is_already_resolved(monkeypatch, failures, raises):
+    """A save loses the insert race, but by the time it re-reads, the winner's row has been
+    removed or finished: nothing active to adopt, and the slot is free. One more insert
+    succeeds. A second refusal (an unknown work's foreign key) is the caller's to report."""
+    from sqlalchemy.exc import IntegrityError
+
+    calls = []
+    made = object()
+
+    def _insert_or_requery(session, instance, requery):
+        calls.append(instance)
+        if len(calls) <= failures:
+            raise IntegrityError("insert", {}, Exception("uq_to_read_active"))
+        return made, True
+
+    monkeypatch.setattr(service, "insert_or_requery", _insert_or_requery)
+    monkeypatch.setattr(service, "active_entry", lambda *a, **k: None)
+    args = {"user_id": uuid4(), "work_id": uuid4(), "source": "reader"}
+
+    if raises:
+        with pytest.raises(IntegrityError):
+            service.save(object(), **args)
+    else:
+        assert service.save(object(), **args) == (made, True)
+    assert len(calls) == 2
+    assert calls[0] is not calls[1]  # a fresh row each attempt; the first was expunged

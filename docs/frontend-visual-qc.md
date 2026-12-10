@@ -38,8 +38,8 @@ npm run dev
 ```
 
 It opens on **To Read**. Use the nav to move between views and the 🌙/☀ button (top bar) to
-toggle light/dark. The "New" markers show on first load and clear on reload (real `localStorage`
-behaviour) — open in a private window to see them again.
+toggle light/dark. "New" markers mean new since the last visit, so a first visit shows none; to
+see one, load the page once, then add a book (or seed `localStorage['seen:toread']` as below).
 
 Two URL switches, for screenshots and for states the nav cannot reach:
 
@@ -148,5 +148,6 @@ await page.locator('.history-list').screenshot({ path: `${OUT}/variant.png` })
   `document.documentElement.scrollWidth <= clientWidth`.
 - **Inline steps on a card** → open the step (click Start reading / Finished / ✓ I read this), then
   `scrollIntoView({ block: 'center' })` on `.finish-step` before the viewport screenshot.
-- **Screenshots show no "New" marker** → seed `localStorage['seen:toread']` with the ids you want
-  treated as already seen (`context.addInitScript`), or every entry is new in a fresh context.
+- **Screenshots show no "New" marker** → a fresh browser context is a first visit, which marks
+  nothing. Seed `localStorage['seen:toread']` with the ids to treat as already seen
+  (`context.addInitScript`); every other entry is then New.

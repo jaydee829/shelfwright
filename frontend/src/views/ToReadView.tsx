@@ -13,7 +13,7 @@ import AddToReadForm from '../components/AddToReadForm'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
 import ToReadCard from '../components/ToReadCard'
-import { computeNewIds, markSeen } from '../lib/lastVisit'
+import { computeNewIds, hasVisited, markSeen } from '../lib/lastVisit'
 import { useLoad } from '../lib/useLoad'
 import './HistoryView.css'
 import './ToReadView.css'
@@ -51,7 +51,9 @@ const sectionOf = (entry: ToReadEntry): Item['section'] => (entry.state === 'rea
 async function loadShelf(): Promise<Shelf> {
   const list = await getToRead()
   const entries = [...list.reading, ...list.saved]
-  const newIds = computeNewIds(SEEN_KEY, entries.map((e) => e.id))
+  // A first visit has no "last visit" to be new since. Without this, every book the
+  // migration carried over from Picks would be flagged New at once on rollout day.
+  const newIds = hasVisited(SEEN_KEY) ? computeNewIds(SEEN_KEY, entries.map((e) => e.id)) : new Set<string>()
   return { items: entries.map((entry) => ({ entry, section: sectionOf(entry) })), newIds }
 }
 
@@ -114,9 +116,10 @@ export default function ToReadView() {
     }
   }, [workIdsKey])
 
-  const idsKey = useMemo(() => (items ? items.map((i) => i.entry.id).join(',') : ''), [items])
+  const idsKey = useMemo(() => (items ? items.map((i) => i.entry.id).join(',') : null), [items])
   useEffect(() => {
-    if (idsKey) markSeen(SEEN_KEY, idsKey.split(','))
+    // also on an empty list: the visit itself is what later entries are "new since"
+    if (idsKey !== null) markSeen(SEEN_KEY, idsKey ? idsKey.split(',') : [])
   }, [idsKey])
 
   function patch(id: string, change: (item: Item) => Item) {

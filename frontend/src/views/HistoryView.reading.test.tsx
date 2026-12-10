@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ vi.mock('../api/client', async (importOriginal) => ({
 }))
 
 import { ApiError, finishToRead, getHistory, getToRead, type HistoryItem, type ToReadEntry } from '../api/client'
-import { todayLocal } from '../lib/bookFormat'
+import { localDate, todayLocal } from '../lib/bookFormat'
 import { toReadEntry } from '../test/toReadFixtures'
 import HistoryView from './HistoryView'
 
@@ -47,7 +47,8 @@ describe('HistoryView — in-progress books', () => {
     const inProgress = within(row('The Fifth Season'))
     expect(inProgress.getByText('In progress')).toBeInTheDocument()
     expect(inProgress.getByText('Audiobook')).toBeInTheDocument()
-    expect(inProgress.getByText('Started 2026-12-02')).toBeInTheDocument()
+    // the reader's calendar date, not the UTC one
+    expect(inProgress.getByText(`Started ${localDate('2026-12-02T09:00:00+00:00')}`)).toBeInTheDocument()
     expect(inProgress.getByText('fantasy')).toHaveClass('history-genre')
     // three tropes, like every other history row
     expect(Array.from(row('The Fifth Season').querySelectorAll('.chip:not(.history-genre)')).map((c) => c.textContent)).toEqual([
@@ -136,16 +137,32 @@ describe('HistoryView — in-progress books', () => {
       entry: { ...fifth, state: 'finished' }, history_id: 'h9', read_number: 1, already_logged: false,
     })
     renderView()
-    await userEvent.click(await screen.findByLabelText('Finished The Fifth Season'))
-    const date = screen.getByLabelText('Finished on')
-    await userEvent.clear(date)
-    await userEvent.type(date, '2020-01-01')
-    await userEvent.click(screen.getByText('Save to History'))
+    // fireEvent and text/label queries on purpose: with 50 rows on screen, userEvent and role
+    // queries are slow enough to threaten the test timeout on a loaded CI runner.
+    fireEvent.click(await screen.findByLabelText('Finished The Fifth Season'))
+    fireEvent.change(screen.getByLabelText('Finished on'), { target: { value: '2020-01-01' } })
+    fireEvent.click(screen.getByText('Save to History'))
 
     await waitFor(() => expect(screen.queryByText('In progress')).not.toBeInTheDocument())
     expect(finishToRead).toHaveBeenCalledWith('e4', { date_completed: '2020-01-01', rating: null })
     expect(titles()).toHaveLength(50)
     expect(titles()).not.toContain('The Fifth Season')
+  })
+
+  it('drops rows it already shows when a page arrives shifted by a finish', async () => {
+    // "Load more" was answered after the server had added the finished book's row: every
+    // row moved down one, so the page starts with a row already on screen.
+    const first = Array.from({ length: 50 }, (_, i) => read(`a${i}`, `Book ${i}`, '2026-06-01'))
+    load(first, [])
+    vi.mocked(getHistory).mockResolvedValueOnce([first[49], read('b0', 'Older Book', '2026-01-01')])
+    renderView()
+    await screen.findByText('Book 0')
+
+    fireEvent.click(screen.getByText('Load more'))
+
+    await screen.findByText('Older Book')
+    expect(titles()).toHaveLength(51)
+    expect(titles().filter((t) => t === 'Book 49')).toHaveLength(1)
   })
 
   it('a failed save keeps the in-progress row and the open step, with the server’s sentence', async () => {

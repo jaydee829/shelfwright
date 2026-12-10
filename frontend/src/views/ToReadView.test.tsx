@@ -144,19 +144,31 @@ describe('ToReadView — new since last visit', () => {
     await screen.findByText('Project Hail Mary')
     expect(within(card('Project Hail Mary')).getByText('New')).toBeInTheDocument()
     expect(within(card('The Remains of the Day')).queryByText('New')).not.toBeInTheDocument()
-    expect(JSON.parse(localStorage.getItem('seen:toread')!).sort()).toEqual(['e1', 'e2'])
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('seen:toread')!).sort()).toEqual(['e1', 'e2']))
   })
 
-  it('shows no marker on the next visit', async () => {
-    load({ saved: [hailMary] })
+  it('marks nothing on a first visit, so the books carried over from Picks are not all New at once', async () => {
+    load({ saved: [hailMary, remains] })
     const first = renderView()
-    await screen.findByText('New')
-    first.unmount()
-
-    load({ saved: [hailMary] })
-    renderView()
     await screen.findByText('Project Hail Mary')
     expect(screen.queryByText('New')).not.toBeInTheDocument()
+    // the visit is recorded once the list has rendered
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('seen:toread')!).sort()).toEqual(['e1', 'e2']))
+    first.unmount()
+
+    // next visit: only what arrived since is New
+    load({ saved: [rose, hailMary, remains] })
+    renderView()
+    await screen.findByText('The Name of the Rose')
+    expect(within(card('The Name of the Rose')).getByText('New')).toBeInTheDocument()
+    expect(within(card('Project Hail Mary')).queryByText('New')).not.toBeInTheDocument()
+  })
+
+  it('records a visit to an empty list too', async () => {
+    load({})
+    renderView()
+    await screen.findByText('Nothing saved yet')
+    await waitFor(() => expect(localStorage.getItem('seen:toread')).toBe('[]'))
   })
 })
 
@@ -356,7 +368,7 @@ describe('ToReadView — Add a book', () => {
     expect(count()).toBe('2 books')
     await waitFor(() => expect(getAvailability).toHaveBeenLastCalledWith(['w1', 'w2']))
     // seen now, so it is not New again on the next visit
-    expect(JSON.parse(localStorage.getItem('seen:toread')!)).toContain('e2')
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('seen:toread')!)).toContain('e2'))
   })
 
   it('does not duplicate a book that was already on the list', async () => {

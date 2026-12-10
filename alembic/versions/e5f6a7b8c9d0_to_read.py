@@ -37,6 +37,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # The ALTERs need a brief exclusive lock on suggestions and messages while the previous
+    # release is still serving. If a long transaction holds one, fail fast (the whole
+    # migration is one transaction and rolls back) rather than queue every reader behind us;
+    # the operator simply runs it again.
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.add_column("suggestions", sa.Column("turn_id", postgresql.UUID(as_uuid=True), nullable=True))
     op.add_column("suggestions", sa.Column("because_tropes", postgresql.JSONB(), nullable=True))
     op.add_column("suggestions", sa.Column("because_title", sa.Text(), nullable=True))

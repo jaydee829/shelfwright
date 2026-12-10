@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BOOK_FORMATS, formatLabel, todayLocal } from './bookFormat'
+import { BOOK_FORMATS, formatLabel, localDate, todayLocal } from './bookFormat'
 
 describe('bookFormat', () => {
   it('lists the app’s four formats in display order', () => {
@@ -14,5 +14,11 @@ describe('bookFormat', () => {
     [new Date(2026, 0, 5, 12), '2026-01-05'],
   ])('todayLocal(%s) is the date on the reader’s own calendar', (now, expected) => {
     expect(todayLocal(now)).toBe(expected)
+  })
+
+  it('localDate gives the reader’s calendar date for a server timestamp, not the UTC one', () => {
+    // built from local parts, so the expectation holds in whatever zone the test runs
+    const lateEvening = new Date(2026, 11, 2, 23, 30)
+    expect(localDate(lateEvening.toISOString())).toBe('2026-12-02')
   })
 })

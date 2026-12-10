@@ -92,6 +92,12 @@ describe('AddToReadForm', () => {
     await vi.waitFor(() => expect(onAdded).toHaveBeenCalledOnce())
   })
 
+  it('caps both fields at the server’s 500 characters, whose refusal the form could not explain', () => {
+    renderForm()
+    expect(screen.getByLabelText('Title')).toHaveAttribute('maxlength', '500')
+    expect(screen.getByLabelText('Author')).toHaveAttribute('maxlength', '500')
+  })
+
   it('Cancel closes without adding', async () => {
     const { onCancel } = renderForm()
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))

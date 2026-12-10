@@ -57,7 +57,9 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
   -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest alembic upgrade head
 ```
 
-The migration is one transaction: it either lands whole or not at all. The live (old)
+The migration is one transaction: it either lands whole or not at all. It waits at most
+5 seconds for its table locks; if it stops with `canceling statement due to lock timeout`,
+nothing changed — run the same command again. The live (old)
 revision keeps serving throughout: its guard sees a newer revision it does not know and
 continues (ADR-058 "DB ahead"), and it ignores the new table and columns.
 
@@ -139,7 +141,7 @@ print("picks resolved in the window (on the list, pick no longer Suggested):", c
   SELECT t.id, t.user_id, t.work_id, s.status FROM to_read t
   JOIN suggestions s ON s.id = t.suggestion_id
   WHERE t.state IN ($$saved$$, $$reading$$) AND s.status <> $$Suggested$$
-    AND t.updated_at = t.created_at
+    AND t.updated_at = t.created_at AND t.created_at = s.suggested_at
   ORDER BY t.created_at""")).all())
 c.close()'
 ```
@@ -155,8 +157,9 @@ What a non-empty list means, and what NOT to do:
 - **Second list** (a pick the old code resolved after the copy): the book is still on the
   reader's list although they dismissed, removed or read it in the window. The reader can
   remove it themselves.
-- Entries the reader has touched since the deploy never appear in the second list
-  (`updated_at` moves on every transition), so the list is only what the migration made.
+- The second list is only what the migration made and nobody has touched since: copied
+  rows carry the pick's own `suggested_at` as both timestamps, and `updated_at` moves on
+  every transition.
 
 Do not hand-edit prod from this runbook. Send the two lists to a Claude session with this
 file: the repair is a handful of rows, and it gets a dry-run listing the exact ids and

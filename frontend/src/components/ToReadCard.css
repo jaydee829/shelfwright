@@ -26,6 +26,7 @@
 .rec-actions .link-btn { margin-left: auto; padding: 6px 2px; }
 @media (max-width: 767px) {
   /* thumb-sized targets; the two buttons share the row so Remove stays on it down to 360px */
-  .rec-actions .btn { flex: 1 1 auto; padding: 11px 8px; white-space: nowrap; }
+  .rec-actions .btn { padding: 11px 16px; white-space: nowrap; }
+  .toread-card .rec-actions .btn { flex: 1 1 auto; padding: 11px 8px; }
   .rec-actions .link-btn { padding: 11px 4px; }
 }

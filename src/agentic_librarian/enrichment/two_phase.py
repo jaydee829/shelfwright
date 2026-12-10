@@ -194,8 +194,10 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     and the result reports it as `to_read_resolved`. `pick_resolved` keeps its meaning."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        pick_resolved = _resolve_active_pick(session, work_id=work_id, user_id=user_id)
+        # Entry before pick: mark_finished locks the To Read row, and Remove takes the same
+        # two rows in that order. Reversed, the two could deadlock (see mark_finished).
         to_read_resolved = toread.mark_finished(session, user_id=user_id, work_id=work_id)
+        pick_resolved = _resolve_active_pick(session, work_id=work_id, user_id=user_id)
         prior_reads = (
             session.query(ReadingHistory)
             .join(Edition)

@@ -81,16 +81,17 @@ def _require(entry: ToRead, *allowed: str, action: str) -> None:
         raise InvalidTransition(f"cannot {action} an entry that is {entry.state}")
 
 
-def active_entry(session: Session, *, user_id: UUID, work_id: UUID) -> ToRead | None:
+def active_entry(session: Session, *, user_id: UUID, work_id: UUID, for_update: bool = False) -> ToRead | None:
     """The user's active ('saved' or 'reading') entry for a work, if any.
-    uq_to_read_active guarantees at most one."""
-    return session.execute(
-        select(ToRead).where(
-            ToRead.user_id == user_id,
-            ToRead.work_id == work_id,
-            ToRead.state.in_(ACTIVE_STATES),
-        )
-    ).scalar_one_or_none()
+    uq_to_read_active guarantees at most one. `for_update` row-locks it."""
+    stmt = select(ToRead).where(
+        ToRead.user_id == user_id,
+        ToRead.work_id == work_id,
+        ToRead.state.in_(ACTIVE_STATES),
+    )
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return session.execute(stmt).scalar_one_or_none()
 
 
 def save(
@@ -129,11 +130,9 @@ def save(
     def _requery() -> ToRead | None:
         return active_entry(session, user_id=user_id, work_id=work_id)
 
-    existing = _requery()
-    created = False
-    if existing is None:
+    def _insert() -> tuple[ToRead, bool]:
         now = _now()
-        existing, created = insert_or_requery(
+        return insert_or_requery(
             session,
             ToRead(
                 user_id=user_id,
@@ -146,6 +145,18 @@ def save(
             ),
             _requery,
         )
+
+    existing = _requery()
+    created = False
+    if existing is None:
+        try:
+            existing, created = _insert()
+        except IntegrityError:
+            # The insert lost to a concurrent save whose row was then resolved (removed,
+            # finished) before the requery could see it as active: the slot is free again,
+            # so one more insert succeeds. Anything else (an unknown work's foreign key)
+            # fails the second time too and is the caller's to report.
+            existing, created = _insert()
     if not created and suggestion_id is not None and existing.suggestion_id is None:
         existing.suggestion_id = suggestion_id
         existing.updated_at = _now()
@@ -316,10 +327,15 @@ def mark_finished(session: Session, *, user_id: UUID, work_id: UUID) -> bool:
     """Resolve the user's active entry for a work to 'finished'. Called by
     `two_phase.add_read_event` in the same transaction as the history row.
 
+    LOCK ORDER: the entry row is locked here, and callers that also write the reader's
+    pick must call this BEFORE touching the pick. `remove` locks the entry and then writes
+    the pick (the transitional write); the opposite order in a history write would let the
+    two deadlock on each other.
+
     Returns:
         Whether an entry was resolved (False when the work was not on the list).
     """
-    entry = active_entry(session, user_id=user_id, work_id=work_id)
+    entry = active_entry(session, user_id=user_id, work_id=work_id, for_update=True)
     if entry is None:
         return False
     now = _now()

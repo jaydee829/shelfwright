@@ -13,7 +13,7 @@ import {
 import FinishStep from '../components/FinishStep'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
-import { formatLabel } from '../lib/bookFormat'
+import { formatLabel, localDate } from '../lib/bookFormat'
 import { useLoad } from '../lib/useLoad'
 import '../components/ToReadCard.css'
 import './HistoryView.css'
@@ -93,7 +93,7 @@ function InProgressRow({
       </div>
       <div className="history-meta">
         {entry.format && <span className="history-format">{formatLabel(entry.format)}</span>}
-        {entry.started_at && <span className="history-date">Started {entry.started_at.slice(0, 10)}</span>}
+        {entry.started_at && <span className="history-date">Started {localDate(entry.started_at)}</span>}
       </div>
       <div className="history-tropes">
         {entry.tropes.length > 0 ? (
@@ -149,7 +149,12 @@ export default function HistoryView() {
     setMoreFailed(false)
     try {
       const page = await getHistory(PAGE_SIZE, shelf.data.items.length)
-      shelf.update((cur) => ({ ...cur, items: [...cur.items, ...page], hasMore: page.length === PAGE_SIZE }))
+      // Skip rows already shown: finishing an in-progress book while this page was in flight
+      // adds a row on the server and shifts the page by one, so its first row can be one we have.
+      shelf.update((cur) => {
+        const shown = new Set(cur.items.map((h) => h.id))
+        return { ...cur, items: [...cur.items, ...page.filter((h) => !shown.has(h.id))], hasMore: page.length === PAGE_SIZE }
+      })
     } catch {
       setMoreFailed(true)
     } finally {

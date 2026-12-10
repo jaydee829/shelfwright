@@ -36,11 +36,11 @@ export default function AddToReadForm({
     <form className="add-form" onSubmit={submit} aria-label="Add a book to your To Read list">
       <label>
         Title
-        <input value={title} onChange={(e) => setTitle(e.target.value)} autoComplete="off" autoFocus disabled={busy} />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} autoComplete="off" autoFocus disabled={busy} maxLength={500} />
       </label>
       <label>
         Author
-        <input value={author} onChange={(e) => setAuthor(e.target.value)} autoComplete="off" disabled={busy} />
+        <input value={author} onChange={(e) => setAuthor(e.target.value)} autoComplete="off" disabled={busy} maxLength={500} />
       </label>
       <button className="btn" type="submit" disabled={!canSubmit}>
         {busy ? 'Finding…' : 'Add'}

@@ -92,6 +92,9 @@ def test_finish_date_resolution(body, expected):
         ({"year": 2020.5}, "between 1900 and 2026"),
         ({"year": True}, "between 1900 and 2026"),
         ({"year": "twenty"}, "between 1900 and 2026"),
+        # str.isdigit() accepts these, int() does not: must be a 422, not a 500
+        ({"year": "²"}, "between 1900 and 2026"),
+        ({"year": "①②③④"}, "between 1900 and 2026"),
         ({"date_completed": "2026-12-11"}, "in the future"),
         ({"date_completed": "2030-01-01"}, "in the future"),
         ({"date_completed": "1899-12-31"}, "1900 or later"),
@@ -416,3 +419,17 @@ def test_entry_payload_passes_because_fields_through_for_pr3():
     payload = api._entry_payload(_fake_entry(suggestion=pitch), None)
 
     assert (payload["because_tropes"], payload["because_title"]) == (["labyrinth"], "Jonathan Strange")
+
+
+def test_add_a_work_that_vanishes_before_the_save_is_404_not_500(client, monkeypatch):
+    """A works-merge deletes the work between the lookup and the save: the foreign key
+    refuses the row. That is "not in the catalog", not a server fault."""
+    from sqlalchemy.exc import IntegrityError
+
+    monkeypatch.setattr(api.two_phase, "enrich_fast", lambda title, author, fmt: (uuid4(), False))
+    monkeypatch.setattr(service, "save", _raises(IntegrityError("insert", {}, Exception("fk"))))
+
+    resp = client.post("/api/to-read", json={"title": "Merged Away", "author": "Someone"})
+
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "That book is not in the catalog."}

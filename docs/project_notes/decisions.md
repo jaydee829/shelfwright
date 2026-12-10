@@ -1798,5 +1798,17 @@ This file documents key architectural decisions, their context, and trade-offs.
   no route restores a `finished` entry). The trace line links to History instead.
 - "Future" is judged against the UTC date plus one day, so a reader east of UTC can log
   "finished today". A date one day ahead of the server is therefore accepted.
+- **Lock order is entry, then pick.** Remove locks the `to_read` row and then writes the pick
+  (the transitional write); `add_read_event` therefore calls `mark_finished` (which locks the
+  row) before `_resolve_active_pick`. The opposite order could deadlock the two. This was found
+  by reading, in the adversarial pass; no test drives the interleaving itself, only the order
+  and the lock. It stops mattering when #163 removes the transitional write.
+- `/finish` reads the entry, logs the read and reloads the entry in three transactions. If the
+  entry is removed in between (another tab, the Librarian), the read is still logged and the
+  response shows the entry as `removed`. Nothing is lost.
+- A first visit to the tab marks nothing as New (otherwise every book carried over from Picks
+  would be flagged at once on rollout day).
+- The migration sets `lock_timeout = 5s`: on a busy table it fails whole and is rerun, rather
+  than queueing readers behind its ALTERs.
 - Prod behavior was not exercised: no migration was run against prod and no live model call
   was made for this change.
