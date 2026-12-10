@@ -1697,9 +1697,11 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **The one-shot Critic returns a `CriticVerdict`** (`recommendation` text plus
   `picks: [{work_id, justification}]`): `output_schema` on ADK (function tools + schema, as
   the Analyst does), JSON-as-text on Claude. The Logger step logs every pick with its own
-  rationale and publishes `state["recommendation"]`. If the Critic answers in prose, the
-  reply is still returned and **nothing is logged**. The chat mesh's Critic is unchanged
-  (prose to the Librarian, which is the only writer there — SEC-002).
+  rationale and publishes `state["recommendation"]`. Without structured picks **nothing is
+  logged**: on Claude a prose answer is still returned as the reply; on ADK the framework
+  validates the Critic's output against the schema, so prose does not reach the Logger (see
+  residuals). The chat mesh's Critic is unchanged (prose to the Librarian, which is the only
+  writer there — SEC-002).
 
 **Alternatives Considered:**
 - Trim or split stored text after the fact (first sentence, text near the title) → rejected:
@@ -1717,4 +1719,8 @@ This file documents key architectural decisions, their context, and trade-offs.
 - A refused justification leaves the card without a "why" unless the model retries.
 - One-shot runs (CLI `--once`) log nothing when the Critic ignores the JSON shape; before, they
   always logged one row. The structured-output Critic prompt was not run live on either backend.
+- **On ADK, a Critic reply that is not valid JSON fails the one-shot run** (ADK's
+  `validate_schema` raises; read in the installed 2.14.1 source, not triggered). Before this
+  change any text was accepted. The Analyst step has had the same exposure since ADR-040.
+  Schema fields carry defaults so a missing field does not raise.
 - Rows written before this change keep their text; see the PR for the proposed repair.

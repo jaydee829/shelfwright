@@ -122,3 +122,16 @@ def test_pipeline_critic_is_asked_for_a_structured_verdict(monkeypatch):
 @pytest.mark.parametrize("phrase", ["one or two sentences", "that book only", "work_id", '"picks"'])
 def test_verdict_instruction_states_the_per_book_contract(phrase):
     assert phrase in " ".join(prompts.CRITIC_VERDICT_INSTRUCTION.split())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["{}", '{"recommendation": "x"}', '{"recommendation": "x", "picks": [{}]}', '{"picks": [{"work_id": "w"}]}'],
+)
+def test_incomplete_verdict_json_validates_instead_of_failing_the_run(raw):
+    # ADK validates the Critic's JSON against the schema and raises on failure; a missing field
+    # must not take the whole one-shot run down. extract_verdict then drops what is unusable.
+    verdict = CriticVerdict.model_validate_json(raw)
+    recommendation, picks = extract_verdict(verdict)
+    assert all(work_id for work_id, _why in picks)
+    assert picks == [] or recommendation
