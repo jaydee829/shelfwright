@@ -188,22 +188,110 @@ describe('ChatView', () => {
       expect(sendButton()).toBeEnabled()
     })
 
-    it('unlocks the composer when the conversation fails to load', async () => {
-      const history = deferred<Conversation>()
-      vi.mocked(getCurrentConversation).mockReturnValueOnce(history.promise)
+    it('keeps Send held after a failed load, then recovers through "Try again"', async () => {
+      const first = deferred<Conversation>()
+      const second = deferred<Conversation>()
+      vi.mocked(getCurrentConversation).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
       render(<ChatView />)
-      expect(sendButton()).toBeDisabled()
 
-      await act(async () => history.reject(new Error('cold start timed out')))
+      await act(async () => first.reject(new Error('cold start timed out')))
+      expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load your conversation/i)
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(sendButton()).toBeDisabled()
+      expect(newChatButton()).toBeEnabled()
+
+      // The draft survives, but nothing can be sent onto a thread that is not the stored one.
+      await userEvent.type(composer(), 'still there?{enter}')
+      fireEvent.submit(composer().form!)
+      expect(streamChat).not.toHaveBeenCalled()
+
+      await userEvent.click(screen.getByRole('button', { name: /try again/i }))
+      expect(getCurrentConversation).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(/loading your conversation/i)
+      // The retry is a writer like the first load: a send may not slip in ahead of its answer.
+      fireEvent.submit(composer().form!)
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(newChatButton()).toBeDisabled()
+
+      await act(async () => second.resolve(HISTORY))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(bubbles()).toEqual(['user: hi', 'assistant: hello friend'])
+      expect(composer()).toHaveValue('still there?')
+
+      const stream = openStream()
+      await userEvent.click(sendButton())
+      await stream.text('Yes.')
+      await stream.finish()
+      expect(streamChat).toHaveBeenCalledTimes(1)
+      expect(bubbles()).toEqual(['user: hi', 'assistant: hello friend', 'user: still there?', 'assistant: Yes.'])
+    })
+
+    it('shows the load error again when the retry fails too', async () => {
+      vi.mocked(getCurrentConversation)
+        .mockRejectedValueOnce(new Error('down'))
+        .mockRejectedValueOnce(new Error('still down'))
+      render(<ChatView />)
+
+      await userEvent.click(await screen.findByRole('button', { name: /try again/i }))
+      await waitFor(() => expect(getCurrentConversation).toHaveBeenCalledTimes(2))
+      expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load your conversation/i)
+      expect(screen.getByRole('button', { name: /try again/i })).toBeEnabled()
+      expect(sendButton()).toBeDisabled()
+    })
+
+    it('lets "New chat" replace a thread that failed to load', async () => {
+      vi.mocked(getCurrentConversation).mockRejectedValueOnce(new Error('down'))
+      vi.mocked(newConversation).mockResolvedValueOnce({ id: 'c2', messages: [] })
+      render(<ChatView />)
+      await screen.findByRole('alert')
+
+      await userEvent.click(newChatButton())
+      await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+      expect(getCurrentConversation).toHaveBeenCalledTimes(1)
+
+      const stream = openStream()
+      await userEvent.type(composer(), 'fresh start{enter}')
+      await stream.text('Hello.')
+      await stream.finish()
+      expect(bubbles()).toEqual(['user: fresh start', 'assistant: Hello.'])
+    })
+
+    it('surfaces a failed "New chat", keeps the thread usable, and succeeds on the second attempt', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
+      vi.mocked(newConversation)
+        .mockRejectedValueOnce(new Error('503'))
+        .mockResolvedValueOnce({ id: 'c2', messages: [] })
+      render(<ChatView />)
+      expect(await screen.findByText('hello friend')).toBeInTheDocument()
+
+      await userEvent.click(newChatButton())
+      expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't start a new chat/i)
+      expect(bubbles()).toEqual(['user: hi', 'assistant: hello friend'])
       expect(sendButton()).toBeEnabled()
       expect(newChatButton()).toBeEnabled()
 
+      await userEvent.click(newChatButton())
+      await waitFor(() => expect(bubbles()).toEqual([]))
+      expect(newConversation).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(sendButton()).toBeEnabled()
+    })
+
+    it('clears a "New chat" error once a message is sent on the existing thread', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
+      vi.mocked(newConversation).mockRejectedValueOnce(new Error('503'))
+      render(<ChatView />)
+      await screen.findByText('hello friend')
+      await userEvent.click(newChatButton())
+      await screen.findByRole('alert')
+
       const stream = openStream()
-      await userEvent.type(composer(), 'still there?{enter}')
-      await stream.text('Yes.')
+      await userEvent.type(composer(), 'carry on{enter}')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      await stream.text('Sure.')
       await stream.finish()
-      expect(bubbles()).toEqual(['user: still there?', 'assistant: Yes.'])
+      expect(bubbles()).toEqual(['user: hi', 'assistant: hello friend', 'user: carry on', 'assistant: Sure.'])
     })
 
     it('holds a send while "New chat" is in flight, so its late answer cannot wipe the turn', async () => {

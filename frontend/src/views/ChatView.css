@@ -1,7 +1,7 @@
 /* ---- ChatView ---- */
 .chat { display: flex; flex-direction: column; gap: var(--space-3); }
 
-.chat-toolbar { display: flex; justify-content: flex-end; }
+.chat-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 
 .chat-thread {
   display: flex;
@@ -16,6 +16,23 @@
   color: var(--text-muted);
   font-size: var(--fs-body);
 }
+
+/* Failed load (with its retry) and failed "New chat". Same treatment as the import error banner. */
+.chat-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-radius: var(--radius);
+}
+.chat-error p { margin: 0; }
 
 /* ---- message row ---- */
 .msg-row { display: flex; flex-direction: column; gap: var(--space-1); }
