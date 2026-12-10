@@ -18,6 +18,7 @@ from agentic_librarian.api import analysis, auth, recommendations
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
+from agentic_librarian.api import to_read as to_read_api
 from agentic_librarian.api.access_requests import router as access_requests_router
 from agentic_librarian.api.analysis import router as analysis_router
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
@@ -28,6 +29,8 @@ from agentic_librarian.api.imports import router as imports_router
 from agentic_librarian.api.internal import router as internal_router
 from agentic_librarian.api.libraries import router as libraries_router
 from agentic_librarian.api.recommendations import router as recommendations_router
+from agentic_librarian.api.to_read import router as to_read_router
+from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
 from agentic_librarian.chat import stream, transcript
 from agentic_librarian.core import budgets, tiers, usage
 from agentic_librarian.core.user_context import as_user
@@ -93,6 +96,7 @@ async def lifespan(app: FastAPI):
     imports_api.set_db_manager(shared)
     availability_api.set_db_manager(shared)
     libraries_api.set_db_manager(shared)
+    to_read_api.set_db_manager(shared)
     # GH #102: the in-process chat tools (mcp/server), the enrichment paths
     # (two_phase), and the import worker previously each held their own lazy pool —
     # up to ~9 engines/process. One pool per process keeps the connection math sane.
@@ -118,6 +122,7 @@ api_router.include_router(availability_router)
 api_router.include_router(books_router)
 api_router.include_router(imports_router)
 api_router.include_router(libraries_router)
+api_router.include_router(to_read_router)
 # GH #165: the only /api routes NOT behind get_current_user — a verified-identity pair for
 # strangers asking to join, and the operator's signed-token decision pages.
 api_router.include_router(access_requests_router)
@@ -143,14 +148,6 @@ def db_health_check(user: AuthenticatedUser = Depends(get_current_user)):  # noq
         # 503 so platform health probes and monitors see the failure (HTTP status,
         # not body, is what they key on). Detail is safe: the service is IAM-gated.
         return JSONResponse(status_code=503, content={"status": "error", "detail": str(e)})
-
-
-def _ranked_tropes(work_tropes):
-    """Real scout tropes (justified) outrank genre/mood slug fallbacks (justification is
-    NULL, default relevance 1.0) — otherwise slugs crowd every display list (#70).
-    The sort touches wt.trope.name for EVERY link: callers must eager-load
-    WorkTrope.trope (both current call sites do) or this becomes an N+1."""
-    return sorted(work_tropes, key=lambda wt: (wt.justification is None, -wt.relevance_score, wt.trope.name.lower()))
 
 
 def _history_item(h) -> dict:

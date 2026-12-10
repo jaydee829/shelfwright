@@ -1,0 +1,336 @@
+"""To Read list API (GH #160, #129): the list, add a book, and the reading-state moves.
+
+Thin handlers over toread/service.py, which owns every transition. Identity comes from
+the auth context and every lookup is scoped to user.id (ADR-048): another reader's entry
+id is a 404.
+
+None of these routes calls a model or writes a `messages` row, so a tap never costs a chat
+turn. Only /finish writes reading history, through two_phase.add_read_event.
+
+Error bodies carry a plain-string `detail` the frontend shows as-is."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
+from agentic_librarian.api.tropes import ranked_tropes
+from agentic_librarian.core.user_context import as_user
+from agentic_librarian.db.models import Edition, ReadingHistory, ToRead, Work
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment.tasks import enqueue_enrichment
+from agentic_librarian.toread import service
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+db_manager = DatabaseManager()
+
+TROPES_PER_ENTRY = 5
+EARLIEST_YEAR = 1900
+NOT_FOUND_DETAIL = "We couldn't find that book. Check the title and author."
+NEED_A_DATE_DETAIL = "A year is enough — add one, or pick the exact date."
+FORMAT_DETAIL = f"Choose a format: {', '.join(service.VALID_FORMATS)}."
+
+
+def set_db_manager(new_manager: DatabaseManager) -> None:
+    """Override the module db_manager (tests / the shared-pool lifespan) — mcp/server.py pattern."""
+    global db_manager
+    db_manager = new_manager
+
+
+# --- serialization ----------------------------------------------------------------------------
+
+
+def _latest_reads(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, ReadingHistory]:
+    """The user's most recent read per work, in one query."""
+    latest: dict[UUID, ReadingHistory] = {}
+    if not work_ids:
+        return latest
+    rows = (
+        session.query(ReadingHistory, Edition.work_id)
+        .join(Edition)
+        .filter(Edition.work_id.in_(work_ids), ReadingHistory.user_id == user_id)
+        .order_by(ReadingHistory.date_completed.desc(), ReadingHistory.id)
+        .all()
+    )
+    for read, work_id in rows:
+        latest.setdefault(work_id, read)
+    return latest
+
+
+def _entry_payload(entry: ToRead, last_read: ReadingHistory | None) -> dict:
+    """One entry as the frontend's `Entry`. `entry` must come from service.get_entry /
+    list_entries (work, contributors, tropes and suggestion eager-loaded). `tropes` is in
+    display order; the client renders it as given."""
+    work = entry.work
+    pitch = entry.suggestion
+    return {
+        "id": str(entry.id),
+        "work_id": str(entry.work_id),
+        "title": work.title,
+        "authors": [c.author.name for c in work.contributors if c.role == "Author"],
+        "genres": work.genres or [],
+        "source": entry.source,
+        "state": entry.state,
+        "format": entry.format,
+        "started_at": entry.started_at.isoformat() if entry.started_at else None,
+        "created_at": entry.created_at.isoformat(),
+        "justification": pitch.justification if pitch else None,
+        "because_tropes": pitch.because_tropes if pitch else None,
+        "because_title": pitch.because_title if pitch else None,
+        "tropes": [wt.trope.name for wt in ranked_tropes(work.tropes)[:TROPES_PER_ENTRY]],
+        "read_status": "reread" if last_read else "new",
+        "last_read": last_read.date_completed.isoformat() if last_read else None,
+        "rating": last_read.user_rating if last_read else None,
+    }
+
+
+def _load_payload(session, user_id: UUID, entry_id: UUID) -> dict:
+    entry = service.get_entry(session, user_id=user_id, entry_id=entry_id)
+    return _entry_payload(entry, _latest_reads(session, user_id, [entry.work_id]).get(entry.work_id))
+
+
+def _http(exc: Exception) -> HTTPException:
+    """The service's two refusals as HTTP: not yours / not there -> 404, wrong state -> 409."""
+    if isinstance(exc, service.EntryNotFound):
+        return HTTPException(status_code=404, detail="That book is not on your list.")
+    return HTTPException(status_code=409, detail="That book has moved since this page loaded. Refresh and try again.")
+
+
+def _transition(user_id: UUID, entry_id: UUID, move) -> dict:
+    """Run one service transition and return the entry as it is afterwards. A refusal
+    raises inside the session context, so nothing the move began is committed."""
+    with db_manager.get_session() as session:
+        try:
+            move(session)
+        except (service.EntryNotFound, service.InvalidTransition) as e:
+            raise _http(e) from e
+        session.flush()
+        return _load_payload(session, user_id, entry_id)
+
+
+# --- request validation (pure) ------------------------------------------------------------------
+
+
+class AddToReadRequest(BaseModel):
+    """ONE model with optional fields for every way of naming the book — by catalog work,
+    or by title and author. `_book_reference` is the single place that decides which shape
+    a request is; the Save-from-chat PR (#163) adds a third (`pitch_id`) there."""
+
+    work_id: UUID | None = None
+    title: str | None = Field(None, max_length=500)
+    author: str | None = Field(None, max_length=500)
+
+
+def _book_reference(req: AddToReadRequest) -> tuple[str, Any]:
+    """Exactly one shape, or 422. Returns ("work", work_id) or ("title", (title, author))."""
+    title = (req.title or "").strip()
+    author = (req.author or "").strip()
+    by_work = req.work_id is not None
+    by_title = bool(title or author)
+    if by_work == by_title:
+        raise HTTPException(status_code=422, detail="Send either a work_id, or a title and an author.")
+    if by_work:
+        return "work", req.work_id
+    if not (title and author):
+        raise HTTPException(status_code=422, detail="Enter both the title and the author.")
+    return "title", (title, author)
+
+
+class StartRequest(BaseModel):
+    format: str | None = None
+
+
+class FinishRequest(BaseModel):
+    """Loosely typed on purpose: `_resolve_finish` validates every field and answers with a
+    sentence a reader can act on, where a typed model would answer with Pydantic's list."""
+
+    date_completed: Any = None
+    year: Any = None
+    rating: Any = None
+    format: Any = None
+
+
+def _format(value: Any) -> str | None:
+    """A request's format, normalized; None when absent. 422 when it is not one of the four."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    normalized = value.strip().lower() if isinstance(value, str) else None
+    if normalized not in service.VALID_FORMATS:
+        raise HTTPException(status_code=422, detail=FORMAT_DETAIL)
+    return normalized
+
+
+def _latest_today() -> date:
+    """The latest calendar date it can be anywhere right now. The server runs in UTC and a
+    reader east of it is already on tomorrow's date for part of every day; judging "the
+    future" by the server's own date would refuse their honest "finished today"."""
+    return (datetime.now(UTC) + timedelta(days=1)).date()
+
+
+def _resolve_finish(req: FinishRequest, entry_format: str | None, latest: date) -> tuple[date, int | None, str]:
+    """Validate a finish request. Returns (date_completed, rating, format).
+
+    Date: an exact date wins; otherwise a bare year is stored as 1 January of that year
+    (the app's existing convention for an unknown month and day); with neither, 422.
+    Format: the request's, else the one chosen at Start reading; with neither, 422 — never
+    "Unknown".
+    """
+    earliest = date(EARLIEST_YEAR, 1, 1)
+    has_date = req.date_completed is not None and str(req.date_completed).strip() != ""
+    has_year = req.year is not None and str(req.year).strip() != ""
+    if has_date:
+        try:
+            completed = date.fromisoformat(str(req.date_completed).strip())
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail="Enter the date as YYYY-MM-DD.") from e
+        if completed > latest:
+            raise HTTPException(status_code=422, detail="That date is in the future.")
+        if completed < earliest:
+            raise HTTPException(status_code=422, detail=f"Enter a date in {EARLIEST_YEAR} or later.")
+    elif has_year:
+        year = req.year
+        if isinstance(year, str) and year.strip().isdigit():
+            year = int(year.strip())
+        if isinstance(year, bool) or not isinstance(year, int) or not EARLIEST_YEAR <= year <= latest.year:
+            raise HTTPException(status_code=422, detail=f"Enter a year between {EARLIEST_YEAR} and {latest.year}.")
+        completed = date(year, 1, 1)
+    else:
+        raise HTTPException(status_code=422, detail=NEED_A_DATE_DETAIL)
+
+    rating = req.rating
+    if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5):
+        raise HTTPException(status_code=422, detail="Rating must be a whole number from 1 to 5.")
+
+    fmt = _format(req.format) or entry_format
+    if fmt not in service.VALID_FORMATS:
+        # Also catches a legacy entry whose stored format is outside the four.
+        raise HTTPException(status_code=422, detail=FORMAT_DETAIL)
+    return completed, rating, fmt
+
+
+# --- routes -----------------------------------------------------------------------------------
+
+
+@router.get("/to-read")
+def get_to_read(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    with db_manager.get_session() as session:
+        entries = service.list_entries(session, user_id=user.id)
+        reads = _latest_reads(session, user.id, [e.work_id for e in entries])
+        payloads = [_entry_payload(e, reads.get(e.work_id)) for e in entries]
+    return {
+        "reading": [p for p in payloads if p["state"] == "reading"],
+        "saved": [p for p in payloads if p["state"] == "saved"],
+    }
+
+
+@router.post("/to-read")
+def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    """Add a book the reader chose themselves (source 'reader'). Saving a book that is
+    already on the list returns that entry — a double tap is a 200, not an error."""
+    shape, ref = _book_reference(req)
+    work_created = False
+    if shape == "work":
+        work_id = ref
+        with db_manager.get_session() as session:
+            if session.query(Work.id).filter(Work.id == work_id).first() is None:
+                raise HTTPException(status_code=404, detail="That book is not in the catalog.")
+    else:
+        title, author = ref
+        # Same fast-enrichment path POST /books uses; as_user attributes its embed metering
+        # to the requester (#100). No history is written: this is a wish, not a read.
+        with as_user(user.id):
+            fast = two_phase.enrich_fast(title, author, "ebook")
+        if fast is None:
+            raise HTTPException(status_code=422, detail=NOT_FOUND_DETAIL)
+        work_id, work_created = fast
+
+    with db_manager.get_session() as session:
+        entry, _created = service.save(session, user_id=user.id, work_id=work_id, source="reader")
+        session.flush()
+        payload = _load_payload(session, user.id, entry.id)
+
+    if work_created:
+        # A failed enqueue must not fail the add — the book is already on the list.
+        try:
+            enqueue_enrichment(str(work_id), user_id=str(user.id))
+        except Exception:  # noqa: BLE001 - enqueue is best-effort; the requeue sweep backstops it
+            logger.exception("deep-enrichment enqueue failed for work %s", work_id)
+    return payload
+
+
+@router.post("/to-read/{entry_id}/start")
+def start_reading(
+    entry_id: UUID,
+    req: StartRequest,
+    user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
+):
+    fmt = _format(req.format)
+    if fmt is None:
+        raise HTTPException(status_code=422, detail=FORMAT_DETAIL)
+    return _transition(user.id, entry_id, lambda s: service.start(s, user_id=user.id, entry_id=entry_id, fmt=fmt))
+
+
+@router.post("/to-read/{entry_id}/put-back")
+def put_back(entry_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    return _transition(user.id, entry_id, lambda s: service.put_back(s, user_id=user.id, entry_id=entry_id))
+
+
+@router.post("/to-read/{entry_id}/remove")
+def remove(entry_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    return _transition(user.id, entry_id, lambda s: service.remove(s, user_id=user.id, entry_id=entry_id))
+
+
+@router.post("/to-read/{entry_id}/restore")
+def restore(entry_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    return _transition(user.id, entry_id, lambda s: service.restore(s, user_id=user.id, entry_id=entry_id))
+
+
+@router.post("/to-read/{entry_id}/finish")
+def finish(
+    entry_id: UUID,
+    req: FinishRequest,
+    user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
+):
+    """Log the read and take the book off the list. The history row and the entry's move
+    to 'finished' are one transaction inside add_read_event."""
+    with db_manager.get_session() as session:
+        try:
+            entry = service.get_entry(session, user_id=user.id, entry_id=entry_id)
+        except service.EntryNotFound as e:
+            raise _http(e) from e
+        if entry.state not in service.ACTIVE_STATES:
+            raise _http(service.InvalidTransition(entry.state))
+        work_id, entry_format = entry.work_id, entry.format
+
+    completed, rating, fmt = _resolve_finish(req, entry_format, _latest_today())
+
+    with as_user(user.id):
+        event = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=None, fmt=fmt)
+
+    with db_manager.get_session() as session:
+        history_id = (
+            session.query(ReadingHistory.id)
+            .join(Edition)
+            .filter(
+                Edition.work_id == work_id,
+                ReadingHistory.user_id == user.id,
+                ReadingHistory.date_completed == completed,
+            )
+            .order_by(ReadingHistory.id)
+            .first()
+        )
+        payload = _load_payload(session, user.id, entry_id)
+    return {
+        "entry": payload,
+        "history_id": str(history_id[0]) if history_id else None,
+        "read_number": event["read_number"],
+        "already_logged": event["already_logged"],
+    }
