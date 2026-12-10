@@ -229,6 +229,8 @@ describe('ChatView', () => {
       expect(bubbles()).toEqual(['user: something new', 'assistant: Try Dune.'])
     })
 
+    // Held before #105 too. Pinned here because the loading, streaming and "New chat" guards now
+    // share one flag, so breaking it for one of them breaks it for all three.
     it('ignores "New chat" and a second send while a reply is streaming', async () => {
       vi.mocked(getCurrentConversation).mockResolvedValueOnce(HISTORY)
       render(<ChatView />)
