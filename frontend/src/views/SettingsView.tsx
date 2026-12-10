@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react'
 import { getMyLibraries, searchLibraries, saveMyLibraries, type SavedLibrary } from '../api/client'
+import LoadError from '../components/LoadError'
+import { useLoad } from '../lib/useLoad'
 import './SettingsView.css'
 
 export default function SettingsView() {
-  const [saved, setSaved] = useState<SavedLibrary[]>([])
+  // `loaded` gates every write: Save PUTs the WHOLE list, so saving on top of a list we
+  // never managed to read would silently replace the user's real one (GH #104).
+  const libraries = useLoad(getMyLibraries)
+  const loaded = libraries.data !== null
+  const saved = libraries.data ?? []
+  const setSaved = (next: SavedLibrary[]) => libraries.update(() => next)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SavedLibrary[]>([])
   const [status, setStatus] = useState<string>('')
-
-  useEffect(() => { void getMyLibraries().then(setSaved) }, [])
 
   useEffect(() => {
     const q = query.trim()
@@ -31,6 +36,7 @@ export default function SettingsView() {
     setSaved(next)
   }
   async function save() {
+    if (!loaded) return
     setStatus('Saving…')
     try { await saveMyLibraries(saved); setStatus('Saved') } catch { setStatus('Save failed') }
   }
@@ -40,12 +46,15 @@ export default function SettingsView() {
       <header className="view-head">
         <h2>Libraries</h2>
         <div className="settings__actions">
-          <button className="btn" onClick={() => void save()}>Save</button>
+          <button className="btn" disabled={!loaded} onClick={() => void save()}>Save</button>
           {status && <span className="settings__status" aria-live="polite">{status}</span>}
         </div>
       </header>
       <p className="settings__hint">Search for the library systems you have a Libby card for. We'll show live
         availability for these on your recommendations, in your priority order.</p>
+
+      {libraries.failed && <LoadError what="your saved libraries" onRetry={libraries.retry} />}
+      {!loaded && !libraries.failed && <p role="status">Loading saved libraries…</p>}
 
       <ul className="settings__saved">
         {saved.map((lib, i) => (
@@ -61,7 +70,7 @@ export default function SettingsView() {
       </ul>
 
       <input className="settings__search" placeholder="Search for your library…"
-             aria-label="Search for your library"
+             aria-label="Search for your library" disabled={!loaded}
              value={query} onChange={(e) => setQuery(e.target.value)} />
       <ul className="settings__results">
         {results.map((lib) => (

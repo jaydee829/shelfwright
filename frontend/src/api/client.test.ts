@@ -5,7 +5,7 @@ vi.mock('../auth/firebase', () => ({
 }))
 
 import { getIdToken } from '../auth/firebase'
-import { addBook, getAvailability, probeAccess, searchLibraries, streamChat } from './client'
+import { ApiError, addBook, getAnalysis, getAvailability, probeAccess, searchLibraries, streamChat } from './client'
 
 function sseStream(chunks: string[]): Response {
   const body = new ReadableStream<Uint8Array>({
@@ -37,6 +37,23 @@ describe('api client', () => {
     expect(await probeAccess()).toBe('ready')
     vi.mocked(fetch).mockResolvedValueOnce(new Response('no', { status: 403 }))
     expect(await probeAccess()).toBe('notInvited')
+  })
+
+  it.each([
+    ['a 500', () => vi.mocked(fetch).mockResolvedValueOnce(new Response('boom', { status: 500 }))],
+    ['a 401', () => vi.mocked(fetch).mockResolvedValueOnce(new Response('no', { status: 401 }))],
+    ['a network failure', () => vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'))],
+    ['a token-refresh failure', () => vi.mocked(getIdToken).mockRejectedValueOnce(new Error('auth/network-request-failed'))],
+  ])('probeAccess resolves to error (never rejects, never notInvited) on %s', async (_label, arrange) => {
+    arrange()
+    await expect(probeAccess()).resolves.toBe('error')
+  })
+
+  it.each([404, 500, 503])('a failed GET rejects with a typed ApiError carrying the %i status', async (status) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('nope', { status }))
+    const err = await getAnalysis().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).status).toBe(status)
   })
 
   it('streamChat parses activity, text, done across chunk boundaries', async () => {
@@ -125,7 +142,7 @@ describe('addBook', () => {
 
   it('throws on a 404 (book not found)', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 404 })))
-    await expect(addBook({ title: 'X', author: 'Y' })).rejects.toThrow()
+    await expect(addBook({ title: 'X', author: 'Y' })).rejects.toMatchObject({ name: 'ApiError', status: 404 })
   })
 })
 

@@ -3,18 +3,21 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../api/client', () => ({ addBook: vi.fn() }))
+vi.mock('../api/client', () => ({ addBook: vi.fn(), setRecommendationStatus: vi.fn() }))
 
-import { addBook } from '../api/client'
+import { addBook, setRecommendationStatus } from '../api/client'
 import AddBookView from './AddBookView'
 
-function renderView() {
+function renderView(state?: { title: string; author: string; suggestionId: string }) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[{ pathname: '/add', state }]}>
       <AddBookView />
     </MemoryRouter>,
   )
 }
+
+const fromPick = { title: 'Dune', author: 'Frank Herbert', suggestionId: 'r1' }
+const submit = () => userEvent.click(screen.getByRole('button', { name: /add to history/i }))
 
 describe('AddBookView', () => {
   // Use the single-use `...Once` mock variants. A persistent `mockResolvedValue`
@@ -68,6 +71,46 @@ describe('AddBookView', () => {
     await userEvent.type(screen.getByLabelText(/author/i), 'Frank Herbert')
     await userEvent.click(screen.getByRole('button', { name: /add to history/i }))
     expect(await screen.findByText(/Also cleared it from your Picks/i)).toBeInTheDocument()
+  })
+
+  it('says the read was already logged instead of claiming a new add', async () => {
+    vi.mocked(addBook).mockResolvedValueOnce({ ...okResult, already_logged: true })
+    renderView()
+    await userEvent.type(screen.getByLabelText(/title/i), 'Dune')
+    await userEvent.type(screen.getByLabelText(/author/i), 'Frank Herbert')
+    await submit()
+    expect(await screen.findByText(/"Dune" is already in your History for that date/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Added "Dune"/)).toBeNull()
+    expect(screen.queryByText(/couldn.t add/i)).toBeNull()
+  })
+
+  it('marks the originating pick Read after adding from "I read this"', async () => {
+    vi.mocked(addBook).mockResolvedValueOnce(okResult)
+    vi.mocked(setRecommendationStatus).mockResolvedValueOnce()
+    renderView(fromPick)
+    await submit()
+    expect(await screen.findByText(/Added "Dune"/)).toBeInTheDocument()
+    expect(setRecommendationStatus).toHaveBeenCalledWith('r1', 'Read')
+    expect(screen.queryByText(/couldn't clear it from your Picks/i)).toBeNull()
+  })
+
+  it('still reports the add when only clearing the pick fails', async () => {
+    vi.mocked(addBook).mockResolvedValueOnce(okResult)
+    vi.mocked(setRecommendationStatus).mockRejectedValueOnce(new Error('dismiss → 500'))
+    renderView(fromPick)
+    await submit()
+    // The book WAS added: the success copy shows, with the pick caveat — not "Couldn't add".
+    expect(await screen.findByText(/Added "Dune"!.*couldn't clear it from your Picks/i)).toBeInTheDocument()
+    expect(screen.queryByText(/couldn.t add that book/i)).toBeNull()
+    expect(addBook).toHaveBeenCalledOnce()
+  })
+
+  it('skips the client-side pick update when the server already resolved it', async () => {
+    vi.mocked(addBook).mockResolvedValueOnce({ ...okResult, pick_resolved: true })
+    renderView(fromPick)
+    await submit()
+    expect(await screen.findByText(/Also cleared it from your Picks/i)).toBeInTheDocument()
+    expect(setRecommendationStatus).not.toHaveBeenCalled()
   })
 
   it('does not mention Picks when nothing was resolved', async () => {

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
 import GenreMoodBars from '../components/GenreMoodBars'
+import LoadError from '../components/LoadError'
 import ProportionBar from '../components/ProportionBar'
 import StyleRadar from '../components/StyleRadar'
 import WordCloud from '../components/WordCloud'
-import { getAnalysis, type Analysis, type Ranked } from '../api/client'
+import { getAnalysis, type Ranked } from '../api/client'
+import { useLoad } from '../lib/useLoad'
 import './AnalysisView.css'
 
 function RankedList({ title, items }: { title: string; items: Ranked[] }) {
@@ -36,12 +37,9 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 export default function AnalysisView() {
-  const [data, setData] = useState<Analysis | null>(null)
+  const { data, failed, retry } = useLoad(getAnalysis)
 
-  useEffect(() => {
-    void getAnalysis().then(setData)
-  }, [])
-
+  if (failed) return <LoadError what="your analysis" onRetry={retry} />
   if (data === null) return <p>Loading…</p>
 
   return (
