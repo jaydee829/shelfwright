@@ -74,7 +74,7 @@ describe('ChatBookRows', () => {
   })
 
   it.each([
-    ['saved', 'On your To Read list'],
+    ['saved', 'On your list'],
     ['reading', 'Reading now'],
     ['finished', 'Finished'],
   ] as const)('a book loaded as %s shows "%s" and no actions', (state, label) => {
@@ -209,7 +209,7 @@ describe('ChatBookRows', () => {
 
     await user.click(notForMe())
 
-    expect(await within(row()).findByText('On your To Read list')).toBeInTheDocument()
+    expect(await within(row()).findByText('On your list')).toBeInTheDocument()
     expect(buttonsIn(row())).toEqual([])
     expect(within(row()).queryByRole('alert')).not.toBeInTheDocument()
     expect(row()).not.toHaveClass('is-dismissed')
@@ -234,7 +234,7 @@ describe('ChatBookRows', () => {
 
     await user.click(screen.getByRole('button', { name: 'Undo Not for me: Piranesi' }))
 
-    expect(await within(row()).findByText('On your To Read list')).toBeInTheDocument()
+    expect(await within(row()).findByText('On your list')).toBeInTheDocument()
     expect(row()).not.toHaveClass('is-dismissed')
   })
 
@@ -290,7 +290,7 @@ describe('ChatBookRows', () => {
     await waitFor(() => expect(notForMe()).toHaveFocus())
 
     await user.keyboard('{Enter}') // Not for me → 409 → the row has no control left
-    const label = await within(row()).findByText('On your To Read list')
+    const label = await within(row()).findByText('On your list')
     await waitFor(() => expect(label.closest('.book-row__state')).toHaveFocus())
   })
 
@@ -312,6 +312,29 @@ describe('ChatBookRows', () => {
     expect(author).toHaveAttribute('title', 'Becky Chambers, A Second Author With A Long Name')
   })
 
+  it('puts title and author on one line, each carrying its full text as a tooltip', () => {
+    const authors = ['Terry Pratchett', 'Neil Gaiman']
+    render(<ChatBookRows items={[rec({ title: 'Good Omens', authors })]} />)
+    const line = document.querySelector('.book-row__main') as HTMLElement
+    // one line: the two are siblings in the same flex row, title first
+    expect(Array.from(line.children).map((c) => c.className)).toEqual([
+      'book-row__title book-row__clip',
+      'book-row__author book-row__clip',
+    ])
+    expect(line.children[0]).toHaveAttribute('title', 'Good Omens')
+    expect(line.children[1]).toHaveAttribute('title', 'Terry Pratchett, Neil Gaiman')
+    // the separator is drawn by CSS, so the text a screen reader or a search finds is the data
+    expect(line.children[0]).toHaveTextContent(/^Good Omens$/)
+    expect(line.children[1]).toHaveTextContent(/^Terry Pratchett, Neil Gaiman$/)
+  })
+
+  it('a book with no author has a title line and nothing else', () => {
+    render(<ChatBookRows items={[rec({ authors: [] })]} />)
+    const line = document.querySelector('.book-row__main') as HTMLElement
+    expect(line.children).toHaveLength(1)
+    expect(line.children[0]).toHaveAttribute('title', 'Piranesi')
+  })
+
   it('names the whole title in the action labels, however it is displayed', async () => {
     vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
     const user = userEvent.setup()
@@ -329,6 +352,13 @@ describe('ChatBookRows', () => {
     expect(rule('.book-row__clip')).toContain('overflow: hidden')
     expect(rule('.book-row__clip')).toContain('text-overflow: ellipsis')
     expect(rule('.book-row__main')).toContain('min-width: 0')
+    // one line: a row of title then author, not a column; and the author gives way first
+    expect(rule('.book-row__main')).not.toContain('flex-direction: column')
+    expect(rule('.book-row__title')).toContain('flex: 0 1 auto')
+    // an author with no room for a readable stub wraps to a second line, which is clipped
+    expect(rule('.book-row__main')).toContain('flex-wrap: wrap')
+    expect(rule('.book-row__main')).toContain('overflow: hidden')
+    expect(rule('.book-row__author')).toContain('min-width: 5.5em')
   })
 
   it('does not take focus when a row first renders', () => {

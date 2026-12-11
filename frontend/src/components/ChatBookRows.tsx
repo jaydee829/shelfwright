@@ -22,7 +22,7 @@ type View =
 type Pending = 'save' | 'dismiss' | 'undo' | null
 
 const STATE_LABEL = {
-  saved: 'On your To Read list',
+  saved: 'On your list',
   reading: 'Reading now',
   finished: 'Finished',
 } as const
@@ -141,7 +141,8 @@ function BookRow({ item }: { item: ChatRec }) {
   return (
     <div ref={rowRef} className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}`}>
       <div className="book-row__main">
-        {/* One line each, clipped by CSS only; `title` keeps the whole text reachable. */}
+        {/* Title and author share one line, clipped by CSS only (the author gives way first);
+            `title` keeps the whole text of each reachable. The separator is CSS. */}
         <span className="book-row__title book-row__clip" title={item.title}>{item.title}</span>
         {authors && <span className="book-row__author book-row__clip" title={authors}>{authors}</span>}
       </div>
