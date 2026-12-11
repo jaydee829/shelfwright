@@ -235,6 +235,14 @@ def test_google_books_picks_the_asked_for_volume(monkeypatch, items, title, expe
     assert seen["maxResults"] > 1
 
 
+@pytest.mark.parametrize("response", [{}, {"totalItems": 0}, {"items": []}], ids=["empty", "no_items", "zero_items"])
+def test_google_books_with_no_volume_finds_nothing(monkeypatch, response):
+    scout = md_scout.GoogleBooksScout(api_key="key")
+    monkeypatch.setattr(scout, "_make_request", lambda *a, **k: response)
+
+    assert scout.search("Babel", "Ann Author") == {}
+
+
 def test_google_books_reports_the_subtitle_for_the_guard(monkeypatch):
     scout = md_scout.GoogleBooksScout(api_key="key")
     items = [_volume("g1", "Babel", ISBN, subtitle="An Arcane History")]

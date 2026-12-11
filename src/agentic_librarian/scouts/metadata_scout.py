@@ -256,7 +256,7 @@ class GoogleBooksScout(APIScout):
             params["key"] = self.api_key
 
         data = self._make_request("GET", base_url, params=params)
-        if not data or "items" not in data:
+        if not data or not data.get("items"):
             return {}
 
         # max() keeps the first of equals, so with no better match this is still the first hit.
