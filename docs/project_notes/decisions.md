@@ -2184,3 +2184,89 @@ This file documents key architectural decisions, their context, and trade-offs.
   never wrote to `suggestions`; it now records the pitch when there is none.
 - **The Claude backend** has the same schemas, descriptions and prompt, and no turn
   context: a save-created pitch there has no `turn_id` and no position.
+
+### ADR-074: An ISBN is kept only when its source record is the book asked for; shared ISBNs are blanked, not adjudicated (2026-12-11)
+
+**Context:**
+- GH #145 (bugs.md 2026-12-11): prod holds 22 ISBNs on more than one work (19 on two works,
+  2 on three, 1 on five; 49 works). The works-merge gate found it on 2026-07-15 and stopped
+  trusting a shared ISBN without title agreement; the data stayed wrong.
+- Every ISBN in `editions.isbn_13` comes from `ScoutManager.enrich`: the fast pass and the
+  Flow-1 ETL through `persist_enriched_work`, the format-completion pass through
+  `merge_edition_and_narrators`. No import column and no user input writes one.
+- Both API scouts search by words and returned whatever ranked first. Hardcover searched by
+  title, kept the hits by the same author and took the most read: a sequel lost to its
+  series opener. When no hit matched the author it took the most-read hit of any author.
+  Google Books asked for one result of an unquoted `intitle:<title> inauthor:<author>`
+  query and took it. Neither result's title was compared
+  with the title asked for, so the ISBN, and the rest of that record, landed on the work.
+- The source record's title was never stored. Nothing in the database says which member of
+  a shared group, if any, is the ISBN's real book.
+
+**Decision:**
+- **The guard is in `ScoutManager.enrich`** (`scouts/metadata_scout.isbn_source_agrees`),
+  the one place an ISBN enters a row. A scout's ISBN is merged only if:
+  - the record's title names the title asked for **directly** under
+    `pitches/title_match.match_strength` (ADR-073's folding: equal, or equal once a trailing
+    series parenthetical is removed). Google Books gives the subtitle separately, so its
+    record is also tried as `title: subtitle`. A match that needs a cut at a colon
+    (`BY_COLON`) is refused: "Dune" for "Dune: House Atreides" has the shape of a series
+    name. A record with no title is refused.
+  - when the record lists contributors, one of them is the author asked for: one name's
+    words contain the other's, ignoring case, accents and punctuation ("Dennis Taylor" /
+    "Dennis E. Taylor"). A record that lists nobody passes on its title.
+- **Only the ISBN is refused.** The record's other fields (pages, description, genres,
+  contributors) merge as before, and the refusal is logged at WARNING with both titles. A
+  later scout's matching record can still supply the ISBN.
+- **Result selection prefers the book asked for.** Hardcover's `_select_hit` ranks by title
+  agreement first and reads second, inside each of its existing tiers (author match, then
+  no companion, then anything). Google Books requests five results and takes the best by
+  title agreement, then author; with no better match it is still the first hit. This is the
+  root-cause fix; the guard is what holds when the right book is not among the hits.
+- **The repair blanks every member of a shared group**
+  (`etl/isbn_repair.py`, `scripts/repair_shared_isbns.py`, runbook `isbn-repair-145.md`).
+  Selection: `isbn_13` also present on an edition of a different work. Dry run writes a JSON
+  report (every edition id, its work title, its ISBN); `--apply --report` recomputes the
+  selection under `LOCK TABLE editions IN SHARE ROW EXCLUSIVE MODE` and writes only if it is
+  exactly the reported set (edition id, work id and ISBN). Statements name their columns.
+- **No migration.** A unique constraint on `isbn_13` is not added: one work's ebook and
+  audiobook editions may hold the same ISBN, and a cross-work uniqueness rule would turn a
+  wrong ISBN into a failed enrichment.
+
+**Alternatives Considered:**
+- A second guard in `persist_enriched_work` / `merge_edition_and_narrators` -> not done:
+  persist sees one merged row and not which record the ISBN came from, so it would need a
+  provenance field threaded through every caller and every test double, in two files with
+  other work in flight. The merge point already has both titles.
+- Drop the whole record when its title disagrees -> not done (owner's direction: keep the
+  rest). It would also empty the fast pass for a book whose only hit is a near match.
+- Accept `BY_COLON` matches -> rejected for now: a missing ISBN costs nothing a reader sees,
+  a wrong one is the bug. Costs ISBNs for works stored with a subtitle that the record
+  does not carry ("Project Hail Mary: A Novel" against "Project Hail Mary").
+- Keep one owner per shared group -> not done: no stored fact identifies it. The provable
+  rule is to look each shared ISBN up at its source (Google Books `q=isbn:<isbn>`) and keep
+  the member that passes this same guard; that is a re-fetch, described below.
+- Title-only guard (no author) -> rejected: two works with one title exist in this catalog,
+  and Hardcover's no-author fallback returns the most-read book of that title.
+
+**Consequences / residuals:**
+- **Not run against the live APIs.** How often the guard refuses a correct ISBN (title
+  spelled differently by the source, an author under another name) is unknown; the WARNING
+  line `ISBN ... not kept` is the measure.
+- **A wrong record's other fields still land on the work** (page count, description,
+  genres, extra contributors). The better selection reduces that; nothing refuses it.
+- **Format is not checked.** Hardcover falls back to its first edition when none has the
+  requested format, and Google Books results carry no format, so an edition can hold the
+  ISBN of another format of the same book. Not counted in the 22: it does not cross works.
+- **Same title and same author name** (a reissue under one title, two authors with one
+  name) passes the guard.
+- **Blanked editions stay blank** until a completion pass runs for them: the history
+  format-change endpoint enqueues one when the target edition has no ISBN
+  (`api/main.py`). A bulk re-fetch is not built; it would be the fast scouts through
+  `ScoutManager.enrich` for each edition in the applied report, writing only `isbn_13`.
+- **Wrong ISBNs that are on one work only are untouched.** The repair finds pollution by
+  collision; a sequel holding its series opener's ISBN where the opener is not in the
+  catalog looks like any other edition.
+- The repair's lock makes writers of `editions` wait for the length of the apply
+  transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
+  writer.

@@ -671,3 +671,15 @@ This file tracks work history and ticket references.
 - **Notes**: Plan `docs/superpowers/plans/2026-12-10-to-read-list-pr3.md`. Not run against a
   live model: how often the Librarian fills the fields, and how often its trope names and
   titles survive validation, is unknown until a real chat turn. Residuals in ADR-072.
+
+### 2026-12-11 - Wrong ISBNs: writer guard and repair tool (GH #145; ADR-074)
+- **Status**: Code in review (PR refs #145). The prod repair is an operator step after merge
+  and deploy; the issue stays open until it has run.
+- **Description**: An ISBN is kept only when the scout record it came from is the book asked
+  for (title directly, author where listed); Hardcover and Google Books result selection
+  prefer the asked-for title. `scripts/repair_shared_isbns.py` blanks every ISBN that is on
+  more than one work (dry run, reviewed report, apply). No migration.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/145
+- **Notes**: Runbook `docs/runbooks/isbn-repair-145.md`. Not run against the live APIs.
+  Residuals in ADR-074: the wrong record's other fields still merge, format is not checked,
+  blanked editions refill only through the completion pass.
