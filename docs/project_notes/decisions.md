@@ -1936,3 +1936,73 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **The Claude backend** gets the same tools and prompt, but has no turn context: its
   pitches are recorded with no `turn_id`, so it has no rows and no note. Web chat always
   runs ADK.
+
+### ADR-072: Why this rec — the Librarian's reasons are checked for existence only, follow the latest pitch, and the "because" wording is decided when the card is read (2026-12-10)
+
+**Context:**
+- GH #68, spec `docs/superpowers/specs/2026-12-10-to-read-list-design.md` Delivery item 3,
+  plan `docs/superpowers/plans/2026-12-10-to-read-list-pr3.md`. Builds on ADR-070 and
+  ADR-071. No migration: `suggestions.because_tropes` (JSONB) and `because_title` (Text)
+  shipped in `e5f6a7b8c9d0`.
+- No code computes which trope drove a match (candidate search returns work-level results),
+  so the only source for "why" is the Librarian's own account.
+- Many imported books carry no rating, so "a book the reader loved" cannot mean "rated 4+".
+
+**Decision:**
+- **Capture.** Each `present_recommendations` pick may carry `because_tropes` and
+  `because_title`. `pitches.service.validate_because` keeps a trope only when it is a trope
+  of that work (compared ignoring case and spacing, stored as the catalog spells it,
+  de-duplicated, at most `MAX_BECAUSE_TROPES` = 3, NULL rather than `[]` when none survive)
+  and keeps a title only when a work with that title is in THIS reader's history, their
+  latest rating of it is not 1 or 2 stars, and it is not the pitched book itself (stored as
+  the catalog title). Anything else, including a wrong type, drops that field. The pick is
+  never refused over it, and `presented[*]` reports what was kept so the Librarian does not
+  give the reader a dropped reason.
+- **Existence only.** Both values are checked for existence, never for truth. What reaches
+  the card is always a catalog trope name or a catalog title, never the model's free text.
+- **Replace on re-pitch.** The reasons follow the latest pitch: a later pitch of the same
+  book overwrites both columns, with NULL when it has none. One exception: a call in the
+  SAME turn that sends neither field (the retry that shortens a refused justification) is
+  the same pitch and keeps them.
+- **Wording by rating, computed at read time (owner decision 2026-12-10).** The entry
+  payload gains `because_kind`: `"loved"` for 4 or 5 stars, `"read"` for unrated or 3
+  stars, `null` for 1 or 2 stars or when the book is no longer in the reader's history.
+  It is derived on every read from the reader's current history
+  (`pitches.history_titles`, one query per list) and never stored, so the line follows
+  later rating changes. `because_title` in the payload is null whenever `because_kind` is.
+  "Latest rating" is the rating on the most recent read that has one, so an unrated re-read
+  does not hide an earlier rating.
+- **Highlighted first.** `GET /api/to-read` returns `because_tropes` filtered to names
+  still linked to the work (in ranked order, spelled as the catalog does now) and puts them
+  first in `tropes`, even when they rank below the top five; five chips in total, no
+  duplicates. The card marks them `.chip--special` and shows the line. Both are gated on the
+  data, not on `source === 'chat'`: a reader-added entry later saved from a chat row keeps
+  `source: 'reader'` and does have a reason.
+- **Tool schema.** `RecommendationPick.because_tropes` is `list[str]` defaulting to empty and
+  `because_title` is `str` defaulting to `""`, not `X | None`, so the declaration Gemini is
+  given holds a plain array and a plain string (no `anyOf` with a null type). The plan
+  named the `| None` form; the stored value is NULL either way.
+
+**Alternatives considered:**
+- Computing the driving trope from the search vectors: no such code exists; out of scope.
+- Storing "loved"/"read" on the pitch: rejected, the line would go stale when the reader
+  rates or re-rates the book.
+- Requiring a 4+ rating for `because_title`: rejected by the owner (unrated imports).
+- Keeping older reasons when a re-pitch has none: rejected, they would sit beside a newer
+  justification they do not belong to.
+
+**Consequences / residuals (stated, not solved):**
+- The reasons are the model's own account. A trope that is on the book but did not drive the
+  match, or a read book the pick does not really echo, passes validation.
+- Title matching is exact after lowercasing and collapsing spaces. "Martian" for "The
+  Martian", or a title without the catalog's subtitle, is dropped; so is a trope written
+  "Enemies/Lovers" when the catalog has "Enemies / Lovers".
+- Two catalog works with the same title are judged together (the latest rating across both).
+- A freshly discovered book has no tropes when it is pitched (deep enrichment runs in the
+  background), so its `because_tropes` are dropped and are not recovered later. The prompt
+  tells the Librarian to send none for a book still under analysis.
+- The card's re-read badge shows the rating of the most recent read (which may be empty);
+  the "because" line uses the latest rating that exists. They can differ by design.
+- Nothing here was run against a live model: whether Gemini fills the fields, spells tropes
+  as returned, and names history titles exactly is unmeasured.
+- Only pitches made after this ships carry reasons; older cards show none.

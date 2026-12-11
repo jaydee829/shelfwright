@@ -604,3 +604,15 @@ This file tracks work history and ticket references.
 - **Notes**: Plan `docs/superpowers/plans/2026-12-10-to-read-list-pr2.md`. Rollout steps in
   `docs/runbooks/to-read-rollout.md` ("Save from chat"), including a smoke turn against a
   real model before merge: nothing in this PR was run against one. Residuals in ADR-071.
+
+### 2026-12-10 - Why this rec: highlighted tropes and the "because" line on To Read cards (GH #68; ADR-072)
+- **Status**: PR open (stacked on #186), not merged, not deployed. No migration.
+- **Description**: `present_recommendations` picks may carry `because_tropes` and
+  `because_title`; both are validated for existence and stored on the pitch. To Read cards
+  highlight those tropes (first, `.chip--special`) and show "Because you loved <title>"
+  (4-5 stars) or "Because you read <title>" (unrated or 3 stars); no line for 1-2 stars.
+  The wording is computed from the reader's current rating on every read.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/68
+- **Notes**: Plan `docs/superpowers/plans/2026-12-10-to-read-list-pr3.md`. Not run against a
+  live model: how often the Librarian fills the fields, and how often its trope names and
+  titles survive validation, is unknown until a real chat turn. Residuals in ADR-072.

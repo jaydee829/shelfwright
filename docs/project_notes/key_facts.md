@@ -223,6 +223,21 @@ This file tracks important project configuration, constants, and environment det
   AddToReadForm`; "new since last visit" key is `seen:toread`. The QC harness opens on To Read
   (`qc.html#/history` for another view, `?empty=1` for the empty state).
 
+## Why this rec (ADR-072, GH #68, 2026-12-10)
+- **Columns**: `suggestions.because_tropes` (JSONB list of catalog trope names, max 3, NULL
+  never `[]`) and `suggestions.because_title` (a catalog title from the reader's history).
+  Written only by `pitches.service.record_pitch`, after `validate_because`.
+- **Not stored**: `because_kind` (`loved` 4-5 stars / `read` unrated or 3 / `null` 1-2 stars
+  or no longer in history). `api/to_read._entry_payload` derives it on every read through
+  `pitches.history_titles` + `because_line`; `because_title` is null in the payload whenever
+  the kind is.
+- **Entry payload**: `because_tropes` = stored names still on the work, in ranked order;
+  they come first in `tropes` (5 total). The card renders `tropes` as given.
+- **Tool fields**: `RecommendationPick.because_tropes: list[str] = []`,
+  `because_title: str = ""` (plain types on purpose, see ADR-072).
+- **QC harness**: To Read fixtures t1 (loved + highlights), t2 (read + highlights), t3
+  (highlights, no line), t8 (very long because-title), t4/t5/t7 (no because-data).
+
 ## Pitch memory and Save from chat (ADR-071, GH #163, 2026-12-10)
 - **Only owner of `suggestions` rules**: `agentic_librarian/pitches/service.py`. Statuses new
   code writes: `Suggested`, `Dismissed`, `Cleared`. Ask "may this book be offered?" through
