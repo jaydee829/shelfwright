@@ -3,6 +3,8 @@ from datetime import date
 
 import pandas as pd
 
+from agentic_librarian.core.formats import normalize_format
+
 
 def split_formats(df: pd.DataFrame) -> pd.DataFrame:
     """Create tidy rows of books with multiple formats"""
@@ -11,7 +13,7 @@ def split_formats(df: pd.DataFrame) -> pd.DataFrame:
 
     df["format"] = df["format"].str.split(",")
     df = df.explode("format")
-    df["format"] = df["format"].str.strip()
+    df["format"] = df["format"].str.strip().map(normalize_format)
     # explode() duplicates index labels for multi-format rows; reset so the downstream column-wise
     # concats in split_authors/split_narrators can align (a non-unique index raises InvalidIndexError).
     df = df.reset_index(drop=True)

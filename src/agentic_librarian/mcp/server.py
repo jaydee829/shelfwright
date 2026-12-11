@@ -13,6 +13,7 @@ from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
 from agentic_librarian.core import turn_context
+from agentic_librarian.core.formats import canonical_format, normalize_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
@@ -784,7 +785,7 @@ def update_reading_status(
     notes = notes[:2000] if isinstance(notes, str) else None
     chosen_fmt = None
     if format is not None and str(format).strip():
-        chosen_fmt = _normalize_status(format, toread.VALID_FORMATS)
+        chosen_fmt = canonical_format(format)
         if chosen_fmt is None:
             return f"Error: format must be one of {', '.join(toread.VALID_FORMATS)}; got {format!r}."
 
@@ -881,7 +882,7 @@ def add_book_to_history(
     # bool is an int subclass — reject it explicitly so rating=True can't slip in as 1.
     if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5):
         return f"Error: rating must be an integer from 1 to 5; got {rating!r}."
-    format = (format or "ebook")[:50]
+    format = normalize_format((format or "ebook")[:50])
     notes = notes[:2000] if isinstance(notes, str) else None
     get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
 

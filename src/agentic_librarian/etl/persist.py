@@ -11,6 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core.formats import normalize_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
@@ -54,8 +55,16 @@ def merge_edition_and_narrators(
     format-completion pass (two_phase.complete_edition) shares the exact same merge
     semantics. apply_metadata=False (persist's skip_enrichment rows) still merges
     narrators, mirroring the original gating. Returns the Edition, flushed when newly
-    created so its id is populated for the caller."""
+    created so its id is populated for the caller.
+
+    GH #81: an edition is only ever CREATED with a normalised format. The exact string is
+    looked up first so a pass that read its format off an existing edition (the deep pass,
+    the completion pass) still updates that row while it carries a pre-cleanup spelling;
+    only when nothing matches is the format collapsed and looked up again."""
     edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
+    if edition is None and isinstance(fmt, str) and normalize_format(fmt) != fmt:
+        fmt = normalize_format(fmt)
+        edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
 
     # A row may carry narrator_names/styles as NaN (float) — pandas fills the column with
     # NaN for rows that lack it. Coerce non-list/dict to empty so this never crashes.

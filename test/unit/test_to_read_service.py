@@ -55,7 +55,7 @@ def test_save_rejects_an_unknown_source_before_any_query(source):
         service.save(_ExplodingSession(), user_id=uuid4(), work_id=uuid4(), source=source)
 
 
-@pytest.mark.parametrize("fmt", ["Unknown", "unknown", "", "Ebook", "kindle", "audio"])
+@pytest.mark.parametrize("fmt", ["Unknown", "unknown", "", "vinyl", "graphic novel", 7])
 def test_start_rejects_an_unknown_format_before_any_query(fmt):
     with pytest.raises(ValueError, match="format must be one of"):
         service.start(_ExplodingSession(), user_id=uuid4(), entry_id=uuid4(), fmt=fmt)

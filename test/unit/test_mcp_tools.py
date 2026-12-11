@@ -377,3 +377,51 @@ def test_suggestion_statuses_include_neutral_removed(raw):
 
     assert "Removed" in _SUGGESTION_STATUSES
     assert _normalize_status(raw, _SUGGESTION_STATUSES) == "Removed"
+
+
+# --- formats (GH #81): a model-supplied variant collapses before anything is written. ---
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("audio drama", "audiobook"), ("Hardback", "hardcover")],
+)
+def test_update_reading_status_collapses_a_format_variant(mock_db_manager, given, expected):
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session, editions=[])
+
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        mock_add_read_event.return_value = {"read_number": 1, "already_logged": False}
+        resp = update_reading_status("Test Book", "Author", "read", format=given)
+
+    assert mock_add_read_event.call_args.kwargs["fmt"] == expected
+    assert "Successfully updated" in resp
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("e-book", "ebook"),
+        ("Trade Paperback", "paperback"),
+        ("Audio Drama", "audiobook"),
+        ("hardcover", "hardcover"),
+        (None, "ebook"),
+        # Not recognised: stored as given, as before (ADR-074 names this residual).
+        ("graphic novel", "graphic novel"),
+    ],
+)
+def test_add_book_to_history_collapses_a_format_variant(given, expected):
+    from agentic_librarian.mcp import server
+
+    work_id = uuid4()
+    with (
+        patch.object(server.two_phase, "enrich_fast", return_value=(work_id, False)) as enrich_fast,
+        patch.object(
+            server.two_phase, "add_read_event", return_value={"read_number": 1, "already_logged": False}
+        ) as add_read_event,
+    ):
+        resp = server.add_book_to_history("Test Book", "Author", date_completed="2020-01-02", format=given)
+
+    assert enrich_fast.call_args.args == ("Test Book", "Author", expected)
+    assert add_read_event.call_args.kwargs["fmt"] == expected
+    assert resp.startswith("Added 'Test Book'")

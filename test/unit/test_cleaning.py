@@ -10,10 +10,13 @@ from agentic_librarian.etl.cleaning import parse_completion_date, split_authors,
 @pytest.mark.parametrize(
     "input_fmt,expected",
     [
-        ("Hardcover", ["Hardcover"]),
-        ("Hardcover, eBook", ["Hardcover", "eBook"]),
-        ("Paperback, Audiobook", ["Paperback", "Audiobook"]),
-        ("  hardcover ,  e-book  ", ["hardcover", "e-book"]),
+        ("Hardcover", ["hardcover"]),
+        ("Hardcover, eBook", ["hardcover", "ebook"]),
+        ("Paperback, Audiobook", ["paperback", "audiobook"]),
+        ("  hardcover ,  e-book  ", ["hardcover", "ebook"]),
+        # GH #81: variants collapse to the four formats; an unknown one is kept as written.
+        ("Trade Paperback, Audio CD", ["paperback", "audiobook"]),
+        ("Hardcover, Scroll", ["hardcover", "Scroll"]),
     ],
 )
 def test_split_formats_parameterized(input_fmt, expected):
