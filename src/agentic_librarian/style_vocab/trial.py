@@ -27,8 +27,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from agentic_librarian.style_vocab import derive, radar, research
+from agentic_librarian.style_vocab import derive, memory, merge, radar, research
 from agentic_librarian.style_vocab import prompts as style_prompts
+from agentic_librarian.style_vocab.memory import GateVerdict, MemoryProbe
+from agentic_librarian.style_vocab.merge import MergedStyle
 from agentic_librarian.style_vocab.research import ResearchNote
 from agentic_librarian.style_vocab.validation import KnownNames, ValidationResult, validate_scout_output
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
@@ -39,7 +41,7 @@ CONSENSUS_EXAMPLES = 3
 
 
 class VocabScout(Protocol):
-    """The StyleScout methods the trial calls."""
+    """The EvidenceStyleScout methods the trial calls."""
 
     def research_work_style(self, title: str, authors: list[str], series: str | None = None) -> ResearchNote: ...
 
@@ -50,6 +52,14 @@ class VocabScout(Protocol):
     def research_edition_style(self, title: str, authors: list[str], narrators: list[str]) -> ResearchNote: ...
 
     def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None: ...
+
+    def probe_style_memory(
+        self, entity: Entity, title: str | None = None, authors: Sequence[str] = (), name: str | None = None
+    ) -> MemoryProbe: ...
+
+    def classify_style_from_memory(
+        self, entity: Entity, subject: str, only: Sequence[str] | None = None
+    ) -> dict | None: ...
 
 
 @dataclass(frozen=True)
@@ -94,6 +104,16 @@ class TrialItem:
             return research.build_author_research_prompt(self.name or "")
         return research.build_narrator_research_prompt(self.name or "")
 
+    def probe_prompt(self) -> str:
+        """The unsearched identity question this item's memory gate asks."""
+        if self.entity is Entity.WORK:
+            return memory.build_work_probe_prompt(self.title or "", self.authors)
+        if self.entity is Entity.EDITION:
+            return memory.build_edition_probe_prompt(self.title or "", self.authors)
+        if self.entity is Entity.AUTHOR:
+            return memory.build_author_probe_prompt(self.name or "")
+        return memory.build_narrator_probe_prompt(self.name or "")
+
 
 @dataclass
 class CallRecord:
@@ -130,6 +150,13 @@ class ItemResult:
         repeat_note: A second, independent research note (repeat-research subset only).
         repeat_error: Why the second research call failed, if it was asked for and failed.
         repeat_run: One classification of ``repeat_note``.
+        probe: The model's unsearched identity answer; None when not asked or it failed.
+        probe_error: Why the probe call failed, if it did.
+        gate: Whether memory may fill gaps for this item, and why not.
+        memory_run: Classification from memory, for every allowed field (trial mode), when
+            the gate passed.
+        merged: What would be stored: majority-merged evidence tags plus memory fills,
+            each with provenance. None when there was not enough evidence.
     """
 
     item: TrialItem
@@ -139,6 +166,11 @@ class ItemResult:
     repeat_note: ResearchNote | None = None
     repeat_error: str | None = None
     repeat_run: CallRecord | None = None
+    probe: MemoryProbe | None = None
+    probe_error: str | None = None
+    gate: GateVerdict | None = None
+    memory_run: CallRecord | None = None
+    merged: MergedStyle | None = None
 
     @property
     def enough_evidence(self) -> bool:
@@ -291,8 +323,36 @@ def _classify(scout: VocabScout, item: TrialItem, note: ResearchNote, run: int, 
             raw = scout.classify_style_evidence(item.entity, note)
     except Exception as exc:  # noqa: BLE001 — one failed call must not lose the other results
         error = f"{type(exc).__name__}: {exc}"
-    validation = validate_scout_output(raw, item.entity, item.known_names, vocabulary)
+    validation = validate_scout_output(raw, item.entity, item.known_names, vocabulary, merge.EVIDENCE)
     return CallRecord(item.entity, item.key, run, raw, validation, error, time.monotonic() - started)
+
+
+def _classify_memory(scout: VocabScout, item: TrialItem, vocabulary: Vocabulary) -> CallRecord:
+    started = time.monotonic()
+    raw: Any = None
+    error: str | None = None
+    subject = memory.subject_line(item.entity, item.title, item.authors, item.name, item.narrators)
+    try:
+        with _in_phase("memory"):
+            # Trial mode asks memory about every allowed field, so that evidence and memory
+            # can be compared where both answered. Production asks only for the empty ones.
+            raw = scout.classify_style_from_memory(item.entity, subject, None)
+    except Exception as exc:  # noqa: BLE001 — one failed call must not lose the other results
+        error = f"{type(exc).__name__}: {exc}"
+    validation = validate_scout_output(raw, item.entity, item.known_names, vocabulary, merge.MEMORY)
+    return CallRecord(item.entity, item.key, 1, raw, validation, error, time.monotonic() - started)
+
+
+def _memory_step(scout: VocabScout, item: TrialItem, result: ItemResult, vocabulary: Vocabulary) -> None:
+    """Probe memory, gate it against the research, and classify from memory if it passed."""
+    try:
+        with _in_phase("probe"):
+            result.probe = scout.probe_style_memory(item.entity, item.title, item.authors, item.name)
+    except Exception as exc:  # noqa: BLE001 — a failed probe closes the gate, nothing more
+        result.probe_error = f"{type(exc).__name__}: {exc}"
+    result.gate = memory.memory_gate(item.entity, result.probe, result.note, item.narrators)
+    if result.gate.passed:
+        result.memory_run = _classify_memory(scout, item, vocabulary)
 
 
 def _research(scout: VocabScout, item: TrialItem) -> tuple[ResearchNote | None, str | None]:
@@ -309,6 +369,14 @@ def _run_item(scout: VocabScout, item: TrialItem, runs: int, repeat: bool, vocab
     # No evidence, no tags: classifying an unverified note is how memory-guesses got stored.
     if result.enough_evidence:
         result.runs = [_classify(scout, item, note, run, vocabulary) for run in range(1, runs + 1)]
+        _memory_step(scout, item, result, vocabulary)
+        accepted, proposed = merge.merge_runs([r.validation for r in result.runs if r.parsed], item.entity, vocabulary)
+        from_memory = result.memory_run.validation.accepted if result.memory_run and result.memory_run.parsed else None
+        result.merged = merge.combine(accepted, proposed, from_memory, item.entity, vocabulary)
+    else:
+        # Memory is checked against the research; with no verified research there is
+        # nothing to check it against, so it is not even asked.
+        result.gate = memory.memory_gate(item.entity, None, note, item.narrators)
     if repeat:
         result.repeat_note, result.repeat_error = _research(scout, item)
         if result.repeat_note is not None and result.repeat_note.enough_evidence:
@@ -319,7 +387,7 @@ def _run_item(scout: VocabScout, item: TrialItem, runs: int, repeat: bool, vocab
 def run_trial(
     items: Sequence[TrialItem],
     scout: VocabScout,
-    runs: int = 3,
+    runs: int = merge.CLASSIFY_RUNS,
     repeat_research: int = 0,
     workers: int = 4,
     vocabulary: Vocabulary = SEED_VOCABULARY,
@@ -621,13 +689,100 @@ def research_repeat_agreement(
     }
 
 
-def _first_parsed(results: Sequence[ItemResult], entity: Entity) -> dict[str, CallRecord]:
-    out: dict[str, CallRecord] = {}
+def _final_tags(results: Sequence[ItemResult], entity: Entity) -> dict[str, dict[str, list[str]]]:
+    """Readable stored tags (approved, undisputed, evidence and memory) per item of ``entity``."""
+    return {r.item.key: r.merged.readable() for r in results if r.item.entity is entity and r.merged is not None}
+
+
+def memory_gate_summary(results: Sequence[ItemResult]) -> dict[str, dict[str, Any]]:
+    """Per entity and overall: how many items passed the memory gate, and why the rest failed."""
+    groups: dict[str, list[ItemResult]] = defaultdict(list)
     for result in results:
-        first = next((run for run in result.runs if run.parsed), None)
-        if result.item.entity is entity and first is not None:
-            out[result.item.key] = first
+        groups[result.item.entity.value].append(result)
+        groups["all"].append(result)
+    out: dict[str, dict[str, Any]] = {}
+    for name, group in groups.items():
+        gated = [r for r in group if r.gate is not None]
+        out[name] = {
+            "items": len(group),
+            "probed": sum(r.probe is not None for r in group),
+            "declined": sum(r.probe is not None and r.probe.known is not True for r in group),
+            "passed": sum(r.gate.passed for r in gated),
+            "failed": sum(not r.gate.passed for r in gated),
+            "reasons": dict(Counter(r.gate.reason for r in gated if not r.gate.passed).most_common()),
+        }
     return out
+
+
+def coverage_report(results: Sequence[ItemResult], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
+    """How many fields are filled before and after memory, over items that had evidence.
+
+    ``by_entity``: mean fields backed by evidence, mean filled by memory only, mean left
+    empty, and how many items are thin (fewer than ``merge.THIN_EVIDENCE_FIELDS`` evidence
+    fields). ``by_field``: the share of items with the field filled from evidence alone
+    (before) and from either source (after).
+    """
+    by_entity: dict[str, Any] = {}
+    by_field: dict[str, Any] = {}
+    for entity in Entity:
+        merged = [r.merged for r in results if r.item.entity is entity and r.merged is not None]
+        if not merged:
+            continue
+        coverages = [m.coverage() for m in merged]
+        by_entity[entity.value] = {
+            "items": len(merged),
+            "fields": len(vocabulary.fields_for(entity)),
+            "mean_evidence_fields": _mean([c[merge.EVIDENCE] for c in coverages]),
+            "mean_memory_fields": _mean([c[merge.MEMORY] for c in coverages]),
+            "mean_empty_fields": _mean([c["empty"] for c in coverages]),
+            "thin": sum(m.thin for m in merged),
+        }
+        for style_field in vocabulary.fields_for(entity):
+            sources = [m.field_source(style_field.name) for m in merged]
+            evidence = sources.count(merge.EVIDENCE)
+            from_memory = sources.count(merge.MEMORY)
+            by_field[_field_key(entity, style_field.name)] = {
+                "items": len(merged),
+                "from_evidence": evidence,
+                "from_memory": from_memory,
+                "filled_before": _rate(evidence, len(merged)),
+                "filled_after": _rate(evidence + from_memory, len(merged)),
+            }
+    return {"by_entity": by_entity, "by_field": by_field}
+
+
+def disagreement_report(results: Sequence[ItemResult], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
+    """Where evidence and memory both answered a field: how often they differ.
+
+    A trial-only measurement (production does not ask memory about a covered field). It
+    says how far memory can be trusted on the fields it will fill alone. ``disputes`` lists
+    the perspective-person conflicts that would be stored as disputed.
+    """
+    fields: dict[str, Any] = {}
+    disputes: list[dict[str, Any]] = []
+    for result in results:
+        if result.merged is None or result.memory_run is None or not result.memory_run.parsed:
+            continue
+        entity = result.item.entity
+        evidence, _ = merge.merge_runs([r.validation for r in result.runs if r.parsed], entity, vocabulary)
+        for row in merge.disagreements(evidence, result.memory_run.validation.accepted, entity, vocabulary):
+            entry = fields.setdefault(
+                _field_key(entity, row["field"]), {"both_answered": 0, "differ": 0, "steps": [], "examples": []}
+            )
+            entry["both_answered"] += 1
+            if row.get("steps") is not None:
+                entry["steps"].append(row["steps"])
+            if not row["same"]:
+                entry["differ"] += 1
+                if len(entry["examples"]) < CONSENSUS_EXAMPLES:
+                    entry["examples"].append(
+                        {"item": result.item.key, "evidence": row["evidence"], "memory": row["memory"]}
+                    )
+        disputes.extend({"item": result.item.key, **dispute} for dispute in result.merged.disputes)
+    for entry in fields.values():
+        entry["differ_rate"] = _rate(entry["differ"], entry["both_answered"])
+        entry["mean_steps"] = _mean(entry.pop("steps"))
+    return {"fields": dict(sorted(fields.items())), "disputes": disputes}
 
 
 def author_comparison(
@@ -639,14 +794,15 @@ def author_comparison(
     """Scouted, works-only and blended profile side by side, per author.
 
     Lists every author with at least one tagged sampled work or a classified scouted
-    profile. Each side uses the first parsed classification run. ``derived`` is the
+    profile. Each side uses the stored result (majority-merged evidence plus memory
+    fills, undisputed tags only). ``derived`` is the
     works-only blend (no prior); ``blended`` is the rule the design proposes. ``fields``
     compares scouted with works-only and flags divergent fields; it is None when either
     side is missing. ``hard_switch_source`` is what the alternative rule would use.
     """
-    work_results = _first_parsed(results, Entity.WORK)
-    author_results = _first_parsed(results, Entity.AUTHOR)
-    scouted = {name.casefold(): record for name, record in author_results.items()}
+    work_results = _final_tags(results, Entity.WORK)
+    author_results = _final_tags(results, Entity.AUTHOR)
+    scouted = {name.casefold(): tags for name, tags in author_results.items()}
     display = {name.casefold(): name for name in author_results}
     works_by_author: dict[str, list[str]] = defaultdict(list)
     for result in results:
@@ -659,9 +815,8 @@ def author_comparison(
     rows: list[dict[str, Any]] = []
     for folded in sorted(set(works_by_author) | set(scouted)):
         titles = works_by_author.get(folded, [])
-        work_tags = [work_results[title].validation.accepted for title in titles]
-        direct = scouted.get(folded)
-        direct_tags = direct.validation.accepted if direct else None
+        work_tags = [work_results[title] for title in titles]
+        direct_tags = scouted.get(folded)
         derived = derive.blend_author_profile(work_tags, None, vocabulary, prior_works, share)
         fields = derive.compare_profiles(derived, direct_tags, vocabulary) if direct_tags and titles else None
         rows.append(
@@ -690,19 +845,18 @@ def radar_comparison(
     it is computed only when ``embed`` is given.
     """
     fields = radar.radar_fields(vocabulary)
-    work_results = _first_parsed(results, Entity.WORK)
+    work_results = _final_tags(results, Entity.WORK)
     anchors = radar.embed_anchors(embed) if embed else None
     rows: list[dict[str, Any]] = []
     for result in results:
         item = result.item
         if item.entity is not Entity.WORK:
             continue
-        record = work_results.get(item.key)
         rows.append(
             {
                 "work": item.key,
                 "a": radar.score_projection(item.current_styles, embed, anchors, vocabulary) if anchors else None,
-                "b": radar.score_position(record.validation.accepted if record else {}, vocabulary),
+                "b": radar.score_position(work_results.get(item.key, {}), vocabulary),
             }
         )
     summary = {}
@@ -729,7 +883,25 @@ def _note_dict(note: ResearchNote | None) -> dict[str, Any] | None:
         "verified": note.verified,
         "enough_evidence": note.enough_evidence,
         "shortfall": note.shortfall,
+        "attempts": note.attempts,
+        "year": note.facts.year,
+        "series": note.facts.series,
         "text": note.text,
+    }
+
+
+def _probe_dict(probe: MemoryProbe | None) -> dict[str, Any] | None:
+    if probe is None:
+        return None
+    return {
+        "known": probe.known,
+        "year": probe.facts.year,
+        "series": probe.facts.series,
+        "series_position": probe.facts.position,
+        "titles": [list(t) for t in probe.facts.titles],
+        "narrators": list(probe.facts.narrators),
+        "detail": probe.detail,
+        "text": probe.text,
     }
 
 
@@ -784,6 +956,8 @@ def build_report(
             "derived_share": share,
             "prior_works": derive.PRIOR_WORKS,
             "divergent_steps": derive.DIVERGENT_STEPS,
+            "majority_threshold": merge.MAJORITY_THRESHOLD,
+            "thin_evidence_fields": merge.THIN_EVIDENCE_FIELDS,
             "radar_a_included": embed is not None,
             "radar_error": radar_error,
         },
@@ -797,6 +971,9 @@ def build_report(
         "agreement": run_agreement(results, vocabulary),
         "consensus": consensus_report(results, vocabulary),
         "research_repeat": research_repeat_agreement(results, vocabulary),
+        "memory_gate": memory_gate_summary(results),
+        "coverage": coverage_report(results, vocabulary),
+        "evidence_vs_memory": disagreement_report(results, vocabulary),
         "authors": author_comparison(results, vocabulary, share),
         "radar": radar_section,
         "items": [
@@ -812,6 +989,11 @@ def build_report(
                 "repeat_research": _note_dict(r.repeat_note),
                 "repeat_research_error": r.repeat_error,
                 "repeat_run": _run_dict(r.repeat_run) if r.repeat_run else None,
+                "memory_probe": _probe_dict(r.probe),
+                "memory_probe_error": r.probe_error,
+                "memory_gate": {"passed": r.gate.passed, "reason": r.gate.reason} if r.gate else None,
+                "memory_run": _run_dict(r.memory_run) if r.memory_run else None,
+                "stored": r.merged.to_dict() if r.merged else None,
             }
             for r in results
         ],
@@ -852,9 +1034,47 @@ def _render_evidence_line(note: dict[str, Any] | None, error: str | None) -> str
         return f"Research call failed: {error}"
     queries = "; ".join(note["search_queries"] or []) or "none"
     return (
-        f"Search fired: **{_fired_text(note['search_fired'])}**. Sources: {note['source_count']}. "
-        f"Verified: {note['verified']}. Queries: {queries}."
+        f"Search fired: **{_fired_text(note['search_fired'])}** (research calls: {note['attempts']}). "
+        f"Sources: {note['source_count']}. Verified: {note['verified']}. Queries: {queries}."
     )
+
+
+def _stored_text(tags: Sequence[dict[str, Any]]) -> str:
+    parts = []
+    for tag in tags:
+        marks = [
+            m
+            for m, on in (
+                ("memory", tag["provenance"] == "memory"),
+                ("proposed", tag["proposed"]),
+                ("disputed", tag["disputed"]),
+            )
+            if on
+        ]
+        parts.append(f"{tag['name']} ({', '.join(marks)})" if marks else tag["name"])
+    return ", ".join(parts) if parts else "—"
+
+
+def _render_gate_line(item: dict[str, Any]) -> str | None:
+    gate = item["memory_gate"]
+    if gate is None:
+        return None
+    probe = item["memory_probe"]
+    said = ""
+    if probe:
+        said = (
+            f" Memory said: known {probe['known']}, year {probe['year']}, series {probe['series'] or 'none'}"
+            f"{', detail ' + probe['detail'] if probe['detail'] else ''}."
+        )
+    stored = item["stored"]
+    cover = ""
+    if stored:
+        c = stored["coverage"]
+        cover = (
+            f" Fields: {c['evidence']} from evidence, {c['memory']} from memory, {c['empty']} empty"
+            f"{' — THIN' if stored['thin'] else ''}."
+        )
+    return f"Memory gate: **{'passed' if gate['passed'] else 'failed'}** ({gate['reason']}).{said}{cover}"
 
 
 def _render_items(report: dict[str, Any], vocabulary: Vocabulary) -> list[str]:
@@ -868,7 +1088,13 @@ def _render_items(report: dict[str, Any], vocabulary: Vocabulary) -> list[str]:
         if item["not_enough_evidence"]:
             reason = item["research"]["shortfall"] if item["research"] else "research call failed"
             lines.extend([f"**Not enough evidence ({reason}): nothing was classified.**", ""])
-        header = ["Field", "Stored today", *[f"Run {r['run']}" for r in runs]]
+        gate_line = _render_gate_line(item)
+        if gate_line:
+            lines.extend([gate_line, ""])
+        stored = item["stored"]
+        memory_run = item["memory_run"]
+        extra = ["Memory said", "Stored"] if stored else []
+        header = ["Field", "Stored today", *[f"Run {r['run']}" for r in runs], *extra]
         rows = []
         for style_field in vocabulary.fields_for(entity):
             cells = []
@@ -878,10 +1104,14 @@ def _render_items(report: dict[str, Any], vocabulary: Vocabulary) -> list[str]:
                     continue
                 proposed = [f"{t} (proposed)" for t in r["proposed"].get(style_field.name, [])]
                 cells.append(_tags_text([*r["accepted"].get(style_field.name, []), *proposed]))
+            if stored:
+                said = memory_run["accepted"].get(style_field.name, []) if memory_run and memory_run["parsed"] else None
+                cells.append("(not asked)" if said is None else _tags_text(said))
+                cells.append(_stored_text(stored["tags"].get(style_field.name, [])))
             rows.append([style_field.name, item["current_styles"].get(style_field.name, "—"), *cells])
         known = {f.name for f in vocabulary.fields_for(entity)}
         rows.extend(
-            [f"{name} (dropped field)", text, *["—" for _ in runs]]
+            [f"{name} (dropped field)", text, *["—" for _ in [*runs, *extra]]]
             for name, text in item["current_styles"].items()
             if name not in known
         )
@@ -1103,6 +1333,106 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
     lines.extend(_render_consensus(report))
 
     repeat = report["research_repeat"]
+    gate = report["memory_gate"]
+    lines.extend(["## Memory gate: does the model demonstrably know the subject?", ""])
+    lines.extend(
+        _table(
+            ["Entity", "Items", "Probed", "Declined", "Passed", "Failed", "Why failed"],
+            [
+                [
+                    name,
+                    g["items"],
+                    g["probed"],
+                    g["declined"],
+                    g["passed"],
+                    g["failed"],
+                    "; ".join(f"{reason} ×{n}" for reason, n in g["reasons"].items()) or "—",
+                ]
+                for name, g in gate.items()
+            ],
+        )
+    )
+    lines.append(
+        "The model is asked, without search, for identity facts; code compares them with the research note. "
+        "Memory fills gaps only where the gate passed."
+    )
+    lines.append("")
+
+    coverage = report["coverage"]
+    lines.extend(["## Coverage before and after memory", ""])
+    lines.extend(
+        _table(
+            ["Entity", "Items with evidence", "Fields", "Mean from evidence", "Mean from memory", "Mean empty", "Thin"],
+            [
+                [
+                    name,
+                    c["items"],
+                    c["fields"],
+                    _num(c["mean_evidence_fields"]),
+                    _num(c["mean_memory_fields"]),
+                    _num(c["mean_empty_fields"]),
+                    c["thin"],
+                ]
+                for name, c in coverage["by_entity"].items()
+            ],
+        )
+    )
+    lines.extend(
+        _table(
+            ["Field", "Items", "From evidence", "From memory", "Filled before memory", "Filled after memory"],
+            [
+                [
+                    key,
+                    c["items"],
+                    c["from_evidence"],
+                    c["from_memory"],
+                    _pct(c["filled_before"]),
+                    _pct(c["filled_after"]),
+                ]
+                for key, c in coverage["by_field"].items()
+            ],
+        )
+    )
+    lines.append(
+        f"Thin = fewer than {meta['thin_evidence_fields']} fields backed by web evidence. Evidence tags are the "
+        f"{meta['majority_threshold']}-of-{meta['runs']} majority of the classification runs (median for scales)."
+    )
+    lines.append("")
+
+    versus = report["evidence_vs_memory"]
+    lines.extend(["## Where evidence and memory both answered", ""])
+    lines.append(
+        "Memory was asked about every field in this trial so the two can be compared. In production memory is "
+        "asked only about fields the evidence left empty, and evidence wins everywhere else."
+    )
+    lines.append("")
+    if versus["fields"]:
+        lines.extend(
+            _table(
+                ["Field", "Both answered", "Differ", "Differ rate", "Mean steps apart"],
+                [
+                    [key, v["both_answered"], v["differ"], _pct(v["differ_rate"]), _num(v["mean_steps"])]
+                    for key, v in versus["fields"].items()
+                ],
+            )
+        )
+        examples = [
+            f"- `{key}`, {e['item']}: evidence {_tags_text(e['evidence'])} · memory {_tags_text(e['memory'])}"
+            for key, v in versus["fields"].items()
+            for e in v["examples"]
+        ]
+        if examples:
+            lines.extend(["Examples:", "", *examples, ""])
+    else:
+        lines.extend(["No field was answered by both.", ""])
+    if versus["disputes"]:
+        lines.extend(["Disputed grammatical person (both recorded, neither read until settled):", ""])
+        lines.extend(
+            f"- {d['item']}: evidence {_tags_text(d['evidence'])} · memory {_tags_text(d['memory'])}"
+            for d in versus["disputes"]
+        )
+        lines.append("")
+
     lines.extend(["## When the research itself is repeated", ""])
     lines.append(
         f"{repeat['items_repeated']} works were researched a second time; {repeat['items_compared']} could be "
@@ -1212,7 +1542,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("input", type=Path, help="JSON file: {works: [...], authors: [...], narrators: [...]}")
     parser.add_argument("--out-dir", type=Path, default=Path("style_trial_out"), help="where to write the report")
-    parser.add_argument("--runs", type=int, default=3, help="classification runs per research note (default 3)")
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=merge.CLASSIFY_RUNS,
+        help=f"classification runs per research note (default {merge.CLASSIFY_RUNS})",
+    )
     parser.add_argument(
         "--repeat-research",
         type=int,
@@ -1240,9 +1575,9 @@ def _embedding_plan(items: Sequence[TrialItem], include_a: bool) -> int:
 
 
 def _default_scout() -> VocabScout:
-    from agentic_librarian.scouts.metadata_scout import StyleScout
+    from agentic_librarian.style_vocab.scout import EvidenceStyleScout
 
-    return StyleScout()
+    return EvidenceStyleScout()
 
 
 def _default_embedder() -> radar.Embedder:
@@ -1273,6 +1608,7 @@ def main(
     print(
         f"Items: {dict(counts)}. Grounded research calls: {len(items) + repeats}. "
         f"Classification calls: up to {len(items) * args.runs + repeats} ({args.runs} per item with evidence). "
+        f"Memory calls: up to {2 * len(items)} (one probe and, if the gate passes, one classification per item). "
         f"Embedding calls: up to {_embedding_plan(items, args.radar_a)}."
     )
 
@@ -1285,6 +1621,8 @@ def main(
         if items:
             sample = style_prompts.build_classify_prompt(items[0].entity, "(the research note goes here)")
             print(f"\n--- sample {items[0].entity.value} classify prompt ---\n{sample}")
+            first = items[0]
+            print(f"\n--- sample {first.entity.value} memory probe prompt ---\n{first.probe_prompt()}")
         print("Dry run: no API calls made, nothing written.")
         return 0
 

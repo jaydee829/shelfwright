@@ -231,12 +231,15 @@ class ValidationResult:
         rejections: Everything that was dropped, with the rule that dropped it.
         normalised: (field, value as written, canonical tag) for each value whose form
             was corrected. Kept for the report; a normalised value is not a rejection.
+        provenance: Where the answer came from: ``evidence`` (a web research note) or
+            ``memory``. Every tag in the result shares it, and it is stored with each tag.
     """
 
     accepted: dict[str, list[str]] = field(default_factory=dict)
     proposed: dict[str, list[str]] = field(default_factory=dict)
     rejections: list[Rejection] = field(default_factory=list)
     normalised: list[tuple[str, str, str]] = field(default_factory=list)
+    provenance: str | None = None
 
     @property
     def is_clean(self) -> bool:
@@ -253,6 +256,7 @@ class ValidationResult:
             "proposed": self.proposed,
             "rejections": [r.to_dict() for r in self.rejections],
             "normalised": [list(n) for n in self.normalised],
+            "provenance": self.provenance,
         }
 
 
@@ -440,6 +444,7 @@ def validate_scout_output(
     entity: Entity,
     known: KnownNames | None = None,
     vocabulary: Vocabulary = SEED_VOCABULARY,
+    provenance: str | None = None,
 ) -> ValidationResult:
     """Validate one scout response.
 
@@ -448,13 +453,14 @@ def validate_scout_output(
         entity: What was scouted.
         known: Title, series, author and narrator names tied to the entity.
         vocabulary: Fields and tags to validate against.
+        provenance: ``evidence`` or ``memory``; recorded on the result.
 
     Returns:
         Accepted tags per field, proposed new tags per field, and every rejection with its rule.
     """
     known = known or KnownNames()
     fields = vocabulary.fields_for(entity)
-    result = ValidationResult(accepted={f.name: [] for f in fields})
+    result = ValidationResult(accepted={f.name: [] for f in fields}, provenance=provenance)
     if not isinstance(raw, dict):
         result.rejections.append(Rejection(None, raw, Rule.NOT_AN_OBJECT, (Rule.NOT_AN_OBJECT,)))
         return result

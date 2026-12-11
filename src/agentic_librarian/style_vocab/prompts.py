@@ -11,6 +11,8 @@ profile is what produced "darker than baseline" values.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, StyleField, Vocabulary
 
 _SUBJECT = {
@@ -40,6 +42,12 @@ def _field_block(style_field: StyleField) -> str:
     return "\n".join(lines)
 
 
+def fields_block(entity: Entity, vocabulary: Vocabulary = SEED_VOCABULARY, only: Sequence[str] | None = None) -> str:
+    """The "Fields" section of a prompt: each field, how many tags it takes, and its tags
+    with definitions. ``only`` narrows it to the named fields."""
+    return "\n\n".join(_field_block(f) for f in vocabulary.fields_for(entity) if only is None or f.name in only)
+
+
 def build_classify_prompt(entity: Entity, evidence: str, vocabulary: Vocabulary = SEED_VOCABULARY) -> str:
     """Prompt that maps an evidence note onto the entity's fields.
 
@@ -51,7 +59,7 @@ def build_classify_prompt(entity: Entity, evidence: str, vocabulary: Vocabulary 
     Returns:
         The prompt text.
     """
-    fields = "\n\n".join(_field_block(f) for f in vocabulary.fields_for(entity))
+    fields = fields_block(entity, vocabulary)
     return (
         f"Below is an evidence note about {_SUBJECT[entity]}, gathered from the web. "
         "Tag it using the fields that follow.\n\n"
