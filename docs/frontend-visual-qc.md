@@ -49,7 +49,7 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
 **Chat** opens on a conversation whose two replies carry book rows in every state a reply can load
-with: undecided (Not for me / Save), On your To Read list, Reading now, Finished and Not for me
+with: undecided (Not for me / Save), On your list, Reading now, Finished and Not for me
 with Undo, including one long title beside the two choices and one beside a state label. The
 `/pitches/*` and Save-by-pitch stubs answer like the server, so tapping Save shows "Saved" with
 Undo, Undo returns the row to undecided, and a saved book then appears on the To Read tab.

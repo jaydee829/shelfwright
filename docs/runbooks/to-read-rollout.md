@@ -239,7 +239,7 @@ Signed in at https://shelfwright.app, in a **New chat**:
 1. Ask for recommendations. Rows appear under the reply, one per book, each with
    **Not for me** and **Save**. Nothing new is on the To Read tab yet.
 2. **Save** one: the row says "Saved" with Undo, and the book is on To Read as "Saved from
-   chat" with its reason. Reload Chat: the row says "On your To Read list".
+   chat" with its reason. Reload Chat: the row says "On your list".
 3. **Not for me** on another, then **Undo**.
 4. Type "save the first one": the Librarian saves it without asking which book (it read
    the work id from the app note) and the row updates on reload.

@@ -420,7 +420,7 @@ describe('ChatView', () => {
       expect(messageRow).toContainElement(groups[0])
       expect(messageRow.lastElementChild).toBe(groups[0])
       expect(screen.getByText('Any time.').closest('.msg-row')!.querySelector('.chat-books')).toBeNull()
-      expect(screen.getByText('On your To Read list')).toBeInTheDocument()
+      expect(screen.getByText('On your list')).toBeInTheDocument()
     })
 
     it('shows the rows when the stream delivers them, and keeps them when the turn finishes', async () => {

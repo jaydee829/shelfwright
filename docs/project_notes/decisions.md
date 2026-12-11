@@ -1929,7 +1929,7 @@ This file documents key architectural decisions, their context, and trade-offs.
   scoped to that reader, so they can only mislead the Librarian about their own books.
 - **Undo after Save removes the entry even if the book was already on the list** before the
   tap (a stale row in another tab): the save returns the existing entry and the row cannot
-  tell. A 409 on Not for me always reads "On your To Read list", also for a book being read;
+  tell. A 409 on Not for me always reads "On your list", also for a book being read;
   a reload shows "Reading now".
 - **`PITCH_COOLDOWN_DAYS` is not in `deploy.yml`.** The deploy replaces the service's env, so
   the variable has to be added there to change the default durably.
