@@ -23,15 +23,19 @@ import ToReadView from './src/views/ToReadView'
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
 const entry = (e: Record<string, unknown>) => ({
   source: 'chat', state: 'saved', format: null, started_at: null, created_at: '2026-12-01T10:00:00+00:00',
-  justification: null, because_tropes: null, because_title: null, tropes: [],
+  justification: null, because_tropes: null, because_title: null, because_kind: null, tropes: [],
   read_status: 'new', last_read: null, rating: null, ...e,
 })
+// "Why this rec" (#68) states, as the server sends them (highlighted tropes first in `tropes`):
+// t1 loved + highlights, t2 read + highlights, t3 highlights with no line, t8 a very long
+// because-title, t6 a line with no highlight; t7, t4 and t5 carry no because-data at all.
 const seedToRead = [
   entry({
     id: 't6', work_id: 'w6', title: 'The Fifth Season', authors: ['N. K. Jemisin'], genres: ['fantasy'],
     state: 'reading', format: 'audiobook', started_at: '2026-12-02T09:00:00+00:00',
     justification: 'A world that ends on a schedule, told in three braided voices. Harder-edged than your usual fantasy, but the structure pays off the way you like.',
     tropes: ['Braided timelines', 'Broken world', 'Second person', 'Found family'],
+    because_title: 'Kindred', because_kind: 'read',
   }),
   entry({
     // imported currently-reading: no format yet, so Finished asks for one
@@ -42,18 +46,28 @@ const seedToRead = [
   entry({
     id: 't1', work_id: 'w1', title: 'Project Hail Mary', authors: ['Andy Weir'], genres: ['science-fiction'],
     justification: 'A lone scientist wakes up light-years from home with a problem only patience and chemistry can solve. The same joyful, step-by-step competence you asked for, with a friendship at its centre.',
-    tropes: ['Lone problem-solver', 'First contact', 'Unlikely friendship', 'Hard science', 'Amnesia'],
+    tropes: ['Lone problem-solver', 'Hard science', 'First contact', 'Unlikely friendship', 'Amnesia'],
+    because_tropes: ['Lone problem-solver', 'Hard science'], because_title: 'The Martian', because_kind: 'loved',
   }),
   entry({
     id: 't2', work_id: 'w2', title: 'The Left Hand of Darkness', authors: ['Ursula K. Le Guin'], genres: ['science-fiction'],
     justification: 'You said you wanted to revisit Le Guin after The Dispossessed. This is the one where the politics stay in the background and two people cross an ice sheet learning to trust each other.',
-    tropes: ['Anthropological SF', 'Slow-built trust', 'Winter journey', 'Envoy among strangers'],
+    tropes: ['Slow-built trust', 'Anthropological SF', 'Winter journey', 'Envoy among strangers'],
+    because_tropes: ['Slow-built trust'], because_title: 'The Dispossessed', because_kind: 'read',
     read_status: 'reread', last_read: '2020-03-01', rating: 4,
   }),
   entry({
     id: 't3', work_id: 'w3', title: 'Jonathan Strange & Mr Norrell', authors: ['Susanna Clarke'], genres: ['fantasy'],
     justification: 'Clarke’s earlier novel: much longer and drier in its wit than Piranesi, but with the same conviction that magic is a kind of scholarship.',
     tropes: ['Scholarly magic', 'Footnotes & false histories', 'Rival magicians', 'Faerie bargains', 'Regency England'],
+    because_tropes: ['Scholarly magic', 'Footnotes & false histories', 'Rival magicians'],
+  }),
+  entry({
+    id: 't8', work_id: 'w8', title: 'A Memory Called Empire', authors: ['Arkady Martine'], genres: ['science-fiction'],
+    justification: 'An ambassador alone in the capital of the empire that may swallow her home, solving her predecessor’s murder in a language she loves.',
+    tropes: ['Court intrigue', 'Outsider at the centre', 'Poetry as politics', 'Inherited memories'],
+    because_tropes: ['Court intrigue'], because_kind: 'loved',
+    because_title: 'The Strange Case of Dr Jekyll and Mr Hyde, with The Merry Men and Other Tales and Fables: The Complete Annotated Centenary Edition',
   }),
   entry({
     id: 't4', work_id: 'w4', title: 'The Remains of the Day', authors: ['Kazuo Ishiguro'], genres: ['literary'],

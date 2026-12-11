@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -19,7 +19,7 @@ from agentic_librarian.db.models import Conversation, Message, Suggestions, ToRe
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.pitches import service
 from agentic_librarian.toread import service as toread
-from test.integration.toread_helpers import count, history_count, make_user, make_work
+from test.integration.toread_helpers import count, history_count, make_read, make_user, make_work
 
 pytestmark = pytest.mark.db_integration
 
@@ -323,6 +323,210 @@ def test_record_pitch_adds_a_new_row_beside_resolved_ones(session, work_id):
     session.commit()
     assert created is True and row.id != old
     assert _row(session, old)["status"] == "Read"  # resolved rows are never rewritten
+
+
+# --- "why this rec" (GH #68): validate_because and the because columns ---------------------------
+
+
+def _record(session, work_id, *, turn_id=None, now=NOW, justification="A reason.", **because):
+    row, _created = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification=justification,
+        conversation_id=None,
+        turn_id=turn_id,
+        turn_position=0,
+        now=now,
+        **because,
+    )
+    session.commit()
+    return _row(session, row.id)
+
+
+def _read(session, title, *, rating=None, completed=date(2024, 5, 1), user_id=ME, author=None):
+    wid = make_work(session, title, author or f"{title} Author")
+    make_read(session, wid, completed, user_id=user_id, rating=rating)
+    session.commit()
+    return wid
+
+
+def _validated_title(session, work_id, title, user_id=ME):
+    _tropes, kept = service.validate_because(
+        session, user_id=user_id, work_id=work_id, because_tropes=None, because_title=title
+    )
+    return kept
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("The Martian", "The Martian"),
+        # Review Focus 2: casing and spacing match, and the catalog's spelling is stored
+        ("the  MARTIAN ", "The Martian"),
+        # an article or subtitle difference is a different title: dropped, not guessed
+        ("Martian", None),
+        ("The Martian: A Novel", None),
+        ("Never Read", None),  # in the catalog, not in anyone's history
+        ("Theirs Alone", None),  # only in another reader's history
+        ("Not In The Catalog", None),
+        ("x" * 2000, None),
+        ("", None),
+        ("   ", None),
+        (None, None),
+        (["The Martian"], None),
+        (42, None),
+    ],
+)
+def test_validate_because_title(session, work_id, given, expected):
+    _read(session, "The Martian", rating=5)
+    make_work(session, "Never Read")
+    other = make_user(session)
+    _read(session, "Theirs Alone", rating=5, user_id=other)
+
+    assert _validated_title(session, work_id, given) == expected
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [(5, "Rated"), (4, "Rated"), (3, "Rated"), (None, "Rated"), (2, None), (1, None)],
+)
+def test_validate_because_title_follows_the_readers_rating(session, work_id, rating, expected):
+    """Owner decision: an unrated or 3-star book still qualifies (many imported books have
+    no rating); a 1- or 2-star book is never offered as a reason."""
+    _read(session, "Rated", rating=rating)
+    assert _validated_title(session, work_id, "rated") == expected
+
+
+@pytest.mark.parametrize(
+    ("reads", "expected"),
+    [
+        # the LATEST rating decides, in both directions
+        ([(date(2019, 1, 1), 5), (date(2024, 1, 1), 1)], None),
+        ([(date(2019, 1, 1), 1), (date(2024, 1, 1), 5)], "Twice Read"),
+        # an unrated re-read does not hide the rating the reader did give
+        ([(date(2019, 1, 1), 2), (date(2024, 1, 1), None)], None),
+        ([(date(2019, 1, 1), 5), (date(2024, 1, 1), None)], "Twice Read"),
+    ],
+)
+def test_validate_because_title_uses_the_latest_rating(session, work_id, reads, expected):
+    wid = make_work(session, "Twice Read")
+    for completed, rating in reads:
+        make_read(session, wid, completed, rating=rating)
+    session.commit()
+    assert _validated_title(session, work_id, "Twice Read") == expected
+    hit = service.history_titles(session, user_id=ME, titles=["twice read"])["twice read"]
+    assert hit.rating == next(r for _d, r in sorted(reads, reverse=True) if r is not None)
+
+
+def test_validate_because_title_ignores_another_readers_rating_of_my_book(session, work_id):
+    wid = _read(session, "Shared Book", rating=5)
+    other = make_user(session)
+    make_read(session, wid, date(2025, 1, 1), user_id=other, rating=1)
+    session.commit()
+    assert _validated_title(session, work_id, "Shared Book") == "Shared Book"
+    assert _validated_title(session, work_id, "Shared Book", user_id=other) is None
+
+
+def test_validate_because_title_is_never_the_pitched_book_itself(session):
+    """A re-read pitch must not explain itself with its own title."""
+    wid = _read(session, "Read Before", rating=5)
+    assert _validated_title(session, wid, "Read Before") is None
+
+
+def test_validate_because_matches_tropes_against_this_work_only(session):
+    mine = make_work(session, "Mine", tropes=[("Found Family", 0.9, "j"), ("Heist", 0.8, None)])
+    make_work(session, "Other", tropes=[("Space Opera", 0.9, "j")])
+    bare = make_work(session, "Bare")
+    session.commit()
+
+    def kept(work, given):
+        tropes, title = service.validate_because(
+            session, user_id=ME, work_id=work, because_tropes=given, because_title=None
+        )
+        assert title is None
+        return tropes
+
+    assert kept(mine, ["found family", "Space Opera", "HEIST"]) == ["Found Family", "Heist"]
+    assert kept(mine, ["Space Opera"]) is None  # a real trope, of another book
+    assert kept(bare, ["Found Family"]) is None  # tropes not landed yet (background enrichment)
+    assert kept(mine, "Found Family") is None
+    assert kept(mine, []) is None
+
+
+def test_record_pitch_stores_the_because_fields_on_insert(session, work_id):
+    stored = _record(session, work_id, because_tropes=["Found Family", "Heist"], because_title="The Martian")
+    assert stored["because_tropes"] == ["Found Family", "Heist"]
+    assert stored["because_title"] == "The Martian"
+    assert (stored["status"], stored["justification"], stored["suggested_at"]) == ("Suggested", "A reason.", NOW)
+
+
+def _because_tropes_is_sql_null(session, pitch_id) -> bool:
+    """IS NULL as SQL sees it. A JSON `null` reads back as Python None too, so only this
+    tells "nothing stored" from "the JSON value null stored"."""
+    return session.execute(
+        text("SELECT because_tropes IS NULL FROM suggestions WHERE id = :id"), {"id": pitch_id}
+    ).scalar_one()
+
+
+@pytest.mark.parametrize("given", [None, []])
+def test_record_pitch_never_stores_an_empty_list(session, work_id, given):
+    stored = _record(session, work_id, because_tropes=given)
+    assert stored["because_tropes"] is None
+    assert _because_tropes_is_sql_null(session, stored["id"])
+
+
+def test_a_repitch_without_tropes_leaves_sql_null_not_json_null(session, work_id):
+    first = _record(session, work_id, turn_id=uuid4(), because_tropes=["Heist"])
+    assert not _because_tropes_is_sql_null(session, first["id"])
+
+    _record(session, work_id, turn_id=uuid4(), now=NOW + timedelta(days=70))
+
+    assert _because_tropes_is_sql_null(session, first["id"])
+
+
+@pytest.mark.parametrize(
+    ("newer", "expected"),
+    [
+        ({}, (None, None)),
+        ({"because_tropes": ["Slow Burn"]}, (["Slow Burn"], None)),
+        ({"because_title": "Artemis"}, (None, "Artemis")),
+        # even a caller that says "nothing was supplied" replaces across turns
+        ({"because_supplied": False}, (None, None)),
+    ],
+)
+def test_repitch_replaces_because_fields_with_null(session, work_id, newer, expected):
+    """Review Focus 5: the reasons follow the latest pitch. A later pitch without them
+    must not leave the older pitch's reasons beside its own justification."""
+    first = _record(session, work_id, turn_id=uuid4(), because_tropes=["Heist"], because_title="The Martian")
+    later = NOW + timedelta(days=70)
+
+    after = _record(session, work_id, turn_id=uuid4(), now=later, justification="A newer reason.", **newer)
+
+    assert after["id"] == first["id"] and count(session, Suggestions) == 1
+    assert (after["because_tropes"], after["because_title"]) == expected
+    assert (after["justification"], after["suggested_at"]) == ("A newer reason.", later)
+
+
+def test_same_turn_retry_without_because_fields_keeps_them(session, work_id):
+    """The retry the model makes to shorten a refused justification is the same pitch: a
+    call that sends no reasons must not wipe the ones it sent a moment earlier."""
+    turn = uuid4()
+    _record(session, work_id, turn_id=turn, justification=None, because_tropes=["Heist"], because_title="The Martian")
+
+    after = _record(session, work_id, turn_id=turn, justification="Shorter.", because_supplied=False)
+
+    assert (after["because_tropes"], after["because_title"]) == (["Heist"], "The Martian")
+    assert after["justification"] == "Shorter."
+
+
+def test_same_turn_retry_that_supplies_because_fields_replaces_them(session, work_id):
+    turn = uuid4()
+    _record(session, work_id, turn_id=turn, because_tropes=["Heist"], because_title="The Martian")
+
+    after = _record(session, work_id, turn_id=turn, because_tropes=None, because_title=None, because_supplied=True)
+
+    assert (after["because_tropes"], after["because_title"]) == (None, None)
 
 
 # --- clear_dismissal, dismiss, undismiss ---------------------------------------------------------

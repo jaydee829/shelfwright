@@ -246,7 +246,9 @@ class Suggestions(Base):
     # GH #163/#68: shipped with the to_read revision so prod is migrated once; nothing reads
     # or writes these until the Save-from-chat and why-this-rec PRs.
     turn_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
-    because_tropes: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # none_as_null: Python None is stored as SQL NULL, not as the JSON value `null` (which
+    # reads back as None too, but is not IS NULL and breaks jsonb_array_length).
+    because_tropes: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     because_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     verdict_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     turn_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)

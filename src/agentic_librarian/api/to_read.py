@@ -67,12 +67,46 @@ def _latest_reads(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, Re
     return latest
 
 
-def _entry_payload(entry: ToRead, last_read: ReadingHistory | None) -> dict:
+def _display_tropes(work_tropes, because_tropes: Any) -> tuple[list[str], list[str] | None]:
+    """(the entry's chips in display order, the highlighted ones among them).
+
+    The tropes the pitch named (GH #68) come first, in ranked order, even when they rank
+    below the top five; the rest of the ranking fills the remaining places. A stored name
+    that is no longer a trope of the work (later enrichment, a works-merge) is not
+    highlighted and not shown. Names are compared ignoring case and spacing and returned as
+    the catalog spells them now. No highlight is None, never an empty list."""
+    ranked = [wt.trope.name for wt in ranked_tropes(work_tropes)]
+    named = because_tropes if isinstance(because_tropes, list) else []
+    wanted = {two_phase._normalize(name) for name in named if isinstance(name, str)}
+    highlighted = [name for name in ranked if two_phase._normalize(name) in wanted][: pitches.MAX_BECAUSE_TROPES]
+    rest = [name for name in ranked if name not in highlighted]
+    return (highlighted + rest)[:TROPES_PER_ENTRY], highlighted or None
+
+
+def _read_titles(session, user_id: UUID, entries: list[ToRead]) -> dict[str, pitches.HistoryTitle]:
+    """The reader's history as it bears on these entries' "because" lines, in one query
+    (none when no entry has a because_title)."""
+    titles = [e.suggestion.because_title for e in entries if e.suggestion and e.suggestion.because_title]
+    return pitches.history_titles(session, user_id=user_id, titles=titles)
+
+
+def _entry_payload(
+    entry: ToRead,
+    last_read: ReadingHistory | None,
+    read_titles: dict[str, pitches.HistoryTitle] | None = None,
+) -> dict:
     """One entry as the frontend's `Entry`. `entry` must come from service.get_entry /
     list_entries (work, contributors, tropes and suggestion eager-loaded). `tropes` is in
-    display order; the client renders it as given."""
+    display order; the client renders it as given.
+
+    `read_titles` (from `_read_titles`) decides the "because" line NOW, not at pitch time:
+    `because_kind` is "loved" or "read" by the reader's current rating of that book, and
+    both it and `because_title` are null once they rate it 1 or 2 or it leaves their
+    history. Nothing about the line is stored beyond the title."""
     work = entry.work
     pitch = entry.suggestion
+    tropes, highlighted = _display_tropes(work.tropes, pitch.because_tropes if pitch else None)
+    because_title, because_kind = pitches.because_line(read_titles or {}, pitch.because_title if pitch else None)
     return {
         "id": str(entry.id),
         "work_id": str(entry.work_id),
@@ -85,9 +119,10 @@ def _entry_payload(entry: ToRead, last_read: ReadingHistory | None) -> dict:
         "started_at": entry.started_at.isoformat() if entry.started_at else None,
         "created_at": entry.created_at.isoformat(),
         "justification": pitch.justification if pitch else None,
-        "because_tropes": pitch.because_tropes if pitch else None,
-        "because_title": pitch.because_title if pitch else None,
-        "tropes": [wt.trope.name for wt in ranked_tropes(work.tropes)[:TROPES_PER_ENTRY]],
+        "because_tropes": highlighted,
+        "because_title": because_title,
+        "because_kind": because_kind,
+        "tropes": tropes,
         "read_status": "reread" if last_read else "new",
         "last_read": last_read.date_completed.isoformat() if last_read else None,
         "rating": last_read.user_rating if last_read else None,
@@ -96,7 +131,8 @@ def _entry_payload(entry: ToRead, last_read: ReadingHistory | None) -> dict:
 
 def _load_payload(session, user_id: UUID, entry_id: UUID) -> dict:
     entry = service.get_entry(session, user_id=user_id, entry_id=entry_id)
-    return _entry_payload(entry, _latest_reads(session, user_id, [entry.work_id]).get(entry.work_id))
+    last_read = _latest_reads(session, user_id, [entry.work_id]).get(entry.work_id)
+    return _entry_payload(entry, last_read, _read_titles(session, user_id, [entry]))
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -232,7 +268,8 @@ def get_to_read(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B
     with db_manager.get_session() as session:
         entries = service.list_entries(session, user_id=user.id)
         reads = _latest_reads(session, user.id, [e.work_id for e in entries])
-        payloads = [_entry_payload(e, reads.get(e.work_id)) for e in entries]
+        read_titles = _read_titles(session, user.id, entries)
+        payloads = [_entry_payload(e, reads.get(e.work_id), read_titles) for e in entries]
     return {
         "reading": [p for p in payloads if p["state"] == "reading"],
         "saved": [p for p in payloads if p["state"] == "saved"],

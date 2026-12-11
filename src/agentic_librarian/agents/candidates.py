@@ -73,6 +73,7 @@ def _candidate_view(r: dict) -> dict:
         "authors": r.get("authors") or [],
         "genres": r.get("genres") or [],
         "description": r.get("description") or "",
+        "tropes": r.get("tropes") or [],
     }
 
 

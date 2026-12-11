@@ -29,8 +29,9 @@ cooldown. New code creates such pairs only through the one-shot CLI path.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Literal, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
 
 from sqlalchemy import Select, and_, case, exists, select, tuple_
@@ -42,15 +43,26 @@ from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
     Author,
     Conversation,
+    Edition,
     Message,
+    ReadingHistory,
     Suggestions,
     ToRead,
+    Trope,
     Work,
     WorkContributor,
+    WorkTrope,
 )
+from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.toread import service as toread
 
 DEFAULT_PITCH_COOLDOWN_DAYS = 60
+
+MAX_BECAUSE_TROPES = 3
+# Longer than any real title: a longer string is the model's prose, not a title to look up.
+MAX_BECAUSE_TITLE_CHARS = 300
+
+BecauseKind = Literal["loved", "read"]
 
 ROW_STATES = ("none", "saved", "reading", "finished", "dismissed")
 
@@ -171,6 +183,138 @@ def block_reason(
     return None
 
 
+# --- "why this rec" (GH #68) ----------------------------------------------------------------
+#
+# `because_tropes` and `because_title` are the Librarian's own account of a pitch. They are
+# checked for EXISTENCE only (the trope is on the work; the title is in this reader's
+# history), never for truth. A value that fails the check is dropped; the pick is never
+# refused over it.
+
+
+class HistoryTitle(NamedTuple):
+    """A title in the reader's history, as `history_titles` found it."""
+
+    work_id: UUID | None
+    title: str
+    rating: int | None
+
+
+def because_kind(rating: int | None) -> BecauseKind | None:
+    """How the "because" line is worded for a book the reader rated `rating` (owner
+    decision 2026-12-10): 4 or 5 stars "loved"; unrated or 3 stars "read" (many imported
+    books carry no rating); 1 or 2 stars no line at all."""
+    if rating is None or rating == 3:
+        return "read"
+    return "loved" if rating >= 4 else None
+
+
+def match_because_tropes(given: Any, on_work: Iterable[str]) -> list[str] | None:
+    """The model's trope names that are tropes of the work, as the catalog spells them:
+    matched ignoring case and spacing, de-duplicated, in the order given, at most
+    MAX_BECAUSE_TROPES. None (never an empty list) when nothing survives or `given` is not
+    a list; a non-string inside the list is skipped."""
+    if not isinstance(given, list):
+        return None
+    catalog: dict[str, str] = {}
+    for name in on_work:
+        catalog.setdefault(_normalize(name), name)
+    kept: list[str] = []
+    for raw in given:
+        name = catalog.get(_normalize(raw)) if isinstance(raw, str) else None
+        if name is not None and name not in kept:
+            kept.append(name)
+    return kept[:MAX_BECAUSE_TROPES] or None
+
+
+def _is_lookup_text(value: Any) -> bool:
+    """Whether a model-supplied title can be sent to the database at all. A NUL or a lone
+    surrogate makes the driver raise, which would fail the whole presenting call instead of
+    dropping one field."""
+    if not isinstance(value, str) or len(value) > MAX_BECAUSE_TITLE_CHARS or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def supplies_because(because_tropes: Any, because_title: Any) -> bool:
+    """Whether a pick sent any reason worth judging: a non-blank trope name or a non-blank
+    title. Blank strings and wrong shapes count as sending nothing, so a same-turn retry
+    carrying them does not wipe the reasons already stored (`record_pitch`)."""
+    has_trope = isinstance(because_tropes, list) and any(isinstance(t, str) and t.strip() for t in because_tropes)
+    return has_trope or (isinstance(because_title, str) and bool(because_title.strip()))
+
+
+def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
+    """Which of `titles` are books this reader has read, keyed by normalized title. One
+    query however many titles.
+
+    The rating is the reader's LATEST rating: that of their most recent read that carries
+    one, so an unrated re-read does not hide an earlier five stars. When two catalog works
+    share a title, their reads are judged together and the most recently read one is named.
+    """
+    keys = {_normalize(t) for t in titles if _is_lookup_text(t)} - {""}
+    if not keys:
+        return {}
+    rows = session.execute(
+        select(Work.id, Work.title, ReadingHistory.user_rating)
+        .join(Edition, Edition.work_id == Work.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, _normalized_col(Work.title).in_(keys))
+        .order_by(ReadingHistory.date_completed.desc(), ReadingHistory.id)
+    )
+    found: dict[str, HistoryTitle] = {}
+    for work_id, title, rating in rows:
+        key = _normalize(title)
+        hit = found.get(key)
+        if hit is None:
+            found[key] = HistoryTitle(work_id, title, rating)
+        elif hit.rating is None and rating is not None:
+            found[key] = hit._replace(rating=rating)
+    return found
+
+
+def because_line(hits: dict[str, HistoryTitle], stored_title: Any) -> tuple[str | None, BecauseKind | None]:
+    """(title, kind) of the "because" line for a pitch's stored `because_title`, judged
+    against the reader's history as it is NOW (`hits` from `history_titles`). Both are
+    None when the book has left their history or they have since rated it 1 or 2."""
+    hit = hits.get(_normalize(stored_title)) if isinstance(stored_title, str) else None
+    kind = because_kind(hit.rating) if hit else None
+    return (hit.title, kind) if hit and kind else (None, None)
+
+
+def validate_because(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_id: UUID,
+    because_tropes: Any,
+    because_title: Any,
+) -> tuple[list[str] | None, str | None]:
+    """What survives of a pick's `because_*` fields, in the form that is stored.
+
+    Returns:
+        (tropes, title). Tropes as `match_because_tropes` against the work's tropes. The
+        title as the catalog spells it, when it is in this reader's history, their latest
+        rating of it is not 1 or 2 stars, and it is not the pitched book itself; else None.
+    """
+    tropes = None
+    if isinstance(because_tropes, list) and because_tropes:
+        on_work = session.execute(
+            select(Trope.name).join(WorkTrope, WorkTrope.trope_id == Trope.id).where(WorkTrope.work_id == work_id)
+        ).scalars()
+        tropes = match_because_tropes(because_tropes, on_work)
+    title = None
+    if isinstance(because_title, str) and because_title.strip():
+        hits = history_titles(session, user_id=user_id, titles=[because_title])
+        hit = hits.get(_normalize(because_title))
+        if hit is not None and hit.work_id != work_id:
+            title, _kind = because_line(hits, because_title)
+    return tropes, title
+
+
 # --- writes -------------------------------------------------------------------------------
 
 
@@ -195,12 +339,24 @@ def record_pitch(
     turn_position: int | None,
     context: str = "chat",
     now: datetime | None = None,
+    because_tropes: list[str] | None = None,
+    because_title: str | None = None,
+    because_supplied: bool = True,
 ) -> tuple[Suggestions, bool]:
     """Record that the Librarian pitched a work. One 'Suggested' row per (user, work): a
     re-pitch refreshes it (`suggested_at`, `turn_id`, `conversation_id`, `turn_position`,
     and `justification` when one is given) instead of inserting. A refresh within the
     same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows
     (and `thread_state` orders by reply and position, never by `suggested_at`).
+
+    `because_tropes` / `because_title` (already through `validate_because`) follow the
+    latest pitch: a re-pitch through this function REPLACES both, with NULL when it has
+    none, so the reasons of an older pitch do not outlive it. The one exception is a retry
+    inside the same turn that supplied neither field (`because_supplied=False`, the call
+    the model makes to shorten a refused justification): that is the same pitch, and its
+    reasons are kept. RESIDUALS: without a turn context (the Claude backend) there is no
+    "same turn", so that retry clears them; and the justification is replaced only when a
+    new one is given, so reasons and justification can come from different calls.
 
     Callers decide whether the pitch is allowed (`block_reason`); this only records it.
 
@@ -227,11 +383,16 @@ def record_pitch(
                 turn_id=turn_id,
                 turn_position=turn_position,
                 suggested_at=when,
+                because_tropes=because_tropes or None,
+                because_title=because_title,
             ),
             _requery,
         )
     if not created:
         same_turn = turn_id is not None and row.turn_id == turn_id
+        if because_supplied or not same_turn:
+            row.because_tropes = because_tropes or None
+            row.because_title = because_title
         row.suggested_at = when
         row.conversation_id = conversation_id
         if not same_turn:

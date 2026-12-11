@@ -26,8 +26,15 @@ const PROVENANCE: Record<ToReadEntry['source'], string> = {
 }
 
 /** Chips past this many are hidden on a phone (CSS). Highlighted tropes arrive first from
- *  the server, so the cut never hides them. */
+ *  the server, and it sends at most three, so the cut never hides them. */
 const CHIPS_ON_A_PHONE = 3
+
+/** The lead-in follows the reader's current rating of that book (#68): 4–5 stars "loved",
+ *  unrated or 3 stars "read". The server sends no kind for 1–2 stars, and then no line. */
+const BECAUSE: Record<NonNullable<ToReadEntry['because_kind']>, string> = {
+  loved: 'Because you loved',
+  read: 'Because you read',
+}
 
 const COULD_NOT_UPDATE = "Couldn't update this book — try again."
 
@@ -60,6 +67,10 @@ export default function ToReadCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reading = entry.state === 'reading'
+  // Gated on the data, not on source === 'chat': a book the reader added and later saved
+  // from a chat row keeps source 'reader' but does have a reason.
+  const because = entry.because_title && entry.because_kind ? BECAUSE[entry.because_kind] : null
+  const highlighted = new Set(entry.because_tropes ?? [])
 
   /** Run one server call. A failure leaves the card exactly where it was, with a line
    *  under it; the step (if one is open) stays open so nothing typed is lost. */
@@ -105,15 +116,19 @@ export default function ToReadCard({
       </div>
       {entry.justification && <p className="rec-why">{entry.justification}</p>}
       <div className="why-block">
-        {entry.because_title && (
-          <span className="because">
-            Because you loved <em>{entry.because_title}</em>
+        {because && (
+          // clamped to two lines in CSS; the title attribute keeps the whole line readable
+          <span className="because" title={`${because} ${entry.because_title}`}>
+            {because} <em>{entry.because_title}</em>
           </span>
         )}
         {entry.tropes.length > 0 ? (
           <div className="chip-row">
             {entry.tropes.map((trope, i) => (
-              <span key={trope} className={`chip${i >= CHIPS_ON_A_PHONE ? ' chip--extra' : ''}`}>
+              <span
+                key={trope}
+                className={`chip${highlighted.has(trope) ? ' chip--special' : ''}${i >= CHIPS_ON_A_PHONE ? ' chip--extra' : ''}`}
+              >
                 {trope}
               </span>
             ))}

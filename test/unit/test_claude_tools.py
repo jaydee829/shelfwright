@@ -79,6 +79,28 @@ def test_claude_present_schema_requires_work_id_and_justification():
     assert "500" in item["properties"]["justification"]["description"]
 
 
+def test_claude_present_schema_has_optional_because_fields():
+    """GH #68: the same two optional fields ADK declares, with the same descriptions."""
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+    from agentic_librarian.mcp.server import RecommendationPick
+
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "present_recommendations"]
+    item = entry[2]["properties"]["picks"]["items"]
+    fields = RecommendationPick.model_fields
+    assert item["properties"]["because_tropes"] == {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": fields["because_tropes"].description,
+    }
+    assert item["properties"]["because_title"] == {
+        "type": "string",
+        "description": fields["because_title"].description,
+    }
+    assert set(item["properties"]) == set(fields)
+    assert item["required"] == ["work_id", "justification"]
+    assert "because_tropes" in entry[1] and "because_title" in entry[1]  # the tool description
+
+
 def test_feedback_tools_are_exposed():
     # The conversational Librarian (ADR-045) needs the feedback tools the ADK Librarian has.
     from agentic_librarian.agents.backends.claude_tools import LIBRARIAN_TOOL_NAMES

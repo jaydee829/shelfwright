@@ -19,7 +19,14 @@ _INT = {"type": "integer"}
 _STR_ARRAY = {"type": "array", "items": {"type": "string"}}
 
 
-_JSON_TYPES = {str: "string", bool: "boolean", int: "integer"}
+# A RecommendationPick field's annotation -> its JSON Schema. A field of a type not listed
+# here fails at import (KeyError) rather than reaching Claude untyped.
+_JSON_SCHEMAS: dict[Any, dict[str, Any]] = {
+    str: _STR,
+    bool: {"type": "boolean"},
+    int: _INT,
+    list[str]: _STR_ARRAY,
+}
 
 
 def _doc(fn) -> str:
@@ -67,7 +74,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "get_recommendation_candidates",
-        "Read-status-aware catalog candidates (unread-first; has_unread flag); pass session constraints as exclude_tropes/exclude_styles.",
+        _doc(mcp_server.get_recommendation_candidates),
         _schema(
             {
                 "target_tropes": _STR_ARRAY,
@@ -101,7 +108,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
                     "type": "array",
                     "items": _schema(
                         {
-                            name: {"type": _JSON_TYPES[field.annotation], "description": field.description}
+                            name: {**_JSON_SCHEMAS[field.annotation], "description": field.description}
                             for name, field in mcp_server.RecommendationPick.model_fields.items()
                         },
                         required=[

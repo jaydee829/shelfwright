@@ -151,6 +151,7 @@ def test_get_splits_reading_and_saved_and_serializes_every_field(client, manager
         "justification": "A house of endless halls.",
         "because_tropes": None,
         "because_title": None,
+        "because_kind": None,
         "tropes": ["labyrinth", "solitude", "fantasy"],
         "read_status": "reread",
         "last_read": "2019-05-01",
@@ -179,6 +180,202 @@ def test_get_never_shows_another_readers_entries_or_reads(client, manager):
     (card,) = client.get("/api/to-read").json()["saved"]
     assert card["id"] == mine
     assert (card["read_status"], card["last_read"], card["rating"]) == ("new", None, None)
+
+
+# --- GET: "why this rec" (GH #68) ----------------------------------------------------------------
+
+_SEVEN = [
+    ("labyrinth", 0.95, "j"),
+    ("solitude", 0.9, "j"),
+    ("memory loss", 0.8, "j"),
+    ("unreliable narrator", 0.7, "j"),
+    ("found manuscript", 0.6, "j"),
+    ("academia", 0.5, "j"),
+    ("fantasy", 1.0, None),
+]
+_TOP_FIVE = ["labyrinth", "solitude", "memory loss", "unreliable narrator", "found manuscript"]
+
+
+def _pitched(manager, work_id, *, because_tropes=None, because_title=None, user_id=ME):
+    with manager.get_session() as s:
+        row = Suggestions(
+            work_id=work_id,
+            user_id=user_id,
+            status="Suggested",
+            context="chat",
+            justification="A house of endless halls.",
+            because_tropes=because_tropes,
+            because_title=because_title,
+        )
+        s.add(row)
+        s.flush()
+        return row.id
+
+
+def _read_book(manager, title, *, rating=None, user_id=ME, completed=date(2023, 3, 1)):
+    with manager.get_session() as s:
+        work_id = make_work(s, title)
+        make_read(s, work_id, completed, user_id=user_id, rating=rating)
+        return work_id
+
+
+def _why(card) -> tuple:
+    return card["because_tropes"], card["because_title"], card["because_kind"]
+
+
+def test_entry_returns_because_fields_from_linked_pitch(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, "Jonathan Strange & Mr Norrell", rating=5)
+    sid = _pitched(
+        manager, work_id, because_tropes=["solitude", "academia"], because_title="Jonathan Strange & Mr Norrell"
+    )
+    entry_id = _saved(manager, work_id, source="chat", suggestion_id=sid)
+    before = _counts(manager)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert card["id"] == entry_id
+    assert _why(card) == (["solitude", "academia"], "Jonathan Strange & Mr Norrell", "loved")
+    # Review Focus 4: 'academia' ranks sixth, and still shows, among the first chips
+    assert card["tropes"] == ["solitude", "academia", "labyrinth", "memory loss", "unreliable narrator"]
+    assert card["justification"] == "A house of endless halls."
+    assert _counts(manager) == before  # a read-only route
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [
+        (5, ("Echoed Book", "loved")),
+        (4, ("Echoed Book", "loved")),
+        (3, ("Echoed Book", "read")),
+        (None, ("Echoed Book", "read")),
+        (2, (None, None)),
+        (1, (None, None)),
+    ],
+)
+def test_because_line_follows_the_readers_current_rating(client, manager, rating, expected):
+    """Owner decision 2026-12-10, on the route the card reads and on the single-entry
+    payload every transition returns."""
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, "Echoed Book", rating=rating)
+    sid = _pitched(manager, work_id, because_title="Echoed Book")
+    entry_id = _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+    started = client.post(f"/api/to-read/{entry_id}/start", json={"format": "ebook"}).json()
+
+    assert (card["because_title"], card["because_kind"]) == expected
+    assert (started["because_title"], started["because_kind"]) == expected
+
+
+def test_because_line_changes_when_the_reader_rates_the_book_later(client, manager):
+    """The kind is computed at read time: nothing stored says "loved"."""
+    work_id = _work(manager, tropes=_SEVEN)
+    echoed = _read_book(manager, "Echoed Book", rating=None, completed=date(2020, 1, 1))
+    sid = _pitched(manager, work_id, because_title="Echoed Book")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    def line():
+        (card,) = client.get("/api/to-read").json()["saved"]
+        return card["because_title"], card["because_kind"]
+
+    assert line() == ("Echoed Book", "read")
+    with manager.get_session() as s:
+        make_read(s, echoed, date(2024, 1, 1), rating=5)
+    assert line() == ("Echoed Book", "loved")
+    with manager.get_session() as s:
+        make_read(s, echoed, date(2025, 1, 1), rating=1)
+    assert line() == (None, None)
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.because_title).where(Suggestions.id == sid)).scalar_one() == "Echoed Book"
+
+
+def test_because_line_never_uses_another_readers_history(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _read_book(manager, "Only They Read It", rating=5, user_id=other)
+    sid = _pitched(manager, work_id, because_title="Only They Read It")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (None, None)
+
+
+@pytest.mark.parametrize("source", ["reader", "import", "chat"])
+def test_entry_because_fields_null_without_pitch(client, manager, source):
+    """Review Focus 3: reader-added, imported, and pitched-before-this-release entries
+    carry nulls and the same five tropes as before."""
+    work_id = _work(manager, tropes=_SEVEN)
+    sid = _pitched(manager, work_id) if source == "chat" else None
+    _saved(manager, work_id, source=source, suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert _why(card) == (None, None, None)
+    assert card["tropes"] == _TOP_FIVE
+
+
+def test_because_trope_no_longer_on_work_is_dropped(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    sid = _pitched(manager, work_id, because_tropes=["Clockwork", "Labyrinth"])
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert card["because_tropes"] == ["labyrinth"]  # matched ignoring case, spelled as the catalog does
+    assert card["tropes"] == _TOP_FIVE
+
+
+def test_reader_added_entry_later_linked_to_pitch_gets_because_fields(client, manager):
+    """The reader added the book themselves, then saved it from a chat row: the entry
+    keeps its first origin and gains the pitch's reasons."""
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, "Echoed Book", rating=4)
+    entry_id = _saved(manager, work_id, source="reader")
+    sid = _pitched(manager, work_id, because_tropes=["academia"], because_title="Echoed Book")
+
+    saved = client.post("/api/to-read", json={"pitch_id": str(sid)})
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert saved.status_code == 200 and saved.json()["id"] == entry_id == card["id"]
+    assert card["source"] == "reader"
+    assert _why(card) == (["academia"], "Echoed Book", "loved")
+    assert _why(saved.json()) == _why(card)
+    assert card["tropes"][0] == "academia"
+
+
+def test_the_list_costs_one_extra_query_for_any_number_of_because_lines(client, manager):
+    """history_titles is one query for the whole list, and none when no entry has a line."""
+    from sqlalchemy import event
+
+    for n in range(3):
+        work_id = _work(manager, f"Book {n}", f"Author {n}", tropes=_SEVEN)
+        _saved(manager, work_id, source="reader")
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    event.listen(manager.engine, "before_cursor_execute", record)
+    try:
+        client.get("/api/to-read")
+        without = len(statements)
+        statements.clear()
+        for n in range(3):
+            _read_book(manager, f"Echoed {n}", rating=5)
+        with manager.get_session() as s:
+            for n, entry in enumerate(s.execute(select(ToRead).order_by(ToRead.created_at)).scalars()):
+                entry.suggestion_id = _pitched(manager, entry.work_id, because_title=f"Echoed {n}")
+        statements.clear()
+        body = client.get("/api/to-read").json()
+        with_lines = len(statements)
+    finally:
+        event.remove(manager.engine, "before_cursor_execute", record)
+
+    assert sorted(c["because_title"] for c in body["saved"]) == ["Echoed 0", "Echoed 1", "Echoed 2"]
+    assert with_lines == without + 1
 
 
 # --- POST /to-read ------------------------------------------------------------------------------

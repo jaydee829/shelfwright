@@ -19,17 +19,26 @@ from agentic_librarian.mcp.server import RecommendationPick
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        (RecommendationPick(work_id="w", justification="why"), ("w", "why", False)),
-        (RecommendationPick(work_id="w", justification="why", reader_asked=True), ("w", "why", True)),
-        ({"work_id": "w", "justification": "why", "reader_asked": True}, ("w", "why", True)),
-        ({"work_id": "w"}, ("w", "", False)),
-        ({"work_id": None, "justification": None}, ("", "", False)),
+        (RecommendationPick(work_id="w", justification="why"), ("w", "why", False, [], "")),
+        (RecommendationPick(work_id="w", justification="why", reader_asked=True), ("w", "why", True, [], "")),
+        (
+            RecommendationPick(work_id="w", justification="why", because_tropes=["Heist"], because_title="Piranesi"),
+            ("w", "why", False, ["Heist"], "Piranesi"),
+        ),
+        ({"work_id": "w", "justification": "why", "reader_asked": True}, ("w", "why", True, None, None)),
+        ({"work_id": "w"}, ("w", "", False, None, None)),
+        ({"work_id": None, "justification": None}, ("", "", False, None, None)),
         # reader_asked overrides a refusal, so only a real boolean true counts
-        ({"work_id": "w", "justification": "why", "reader_asked": "true"}, ("w", "why", False)),
-        ({"work_id": "w", "justification": "why", "reader_asked": 1}, ("w", "why", False)),
-        ({"work_id": "w", "justification": ["not", "text"]}, ("w", "", False)),
-        ("a bare string", ("", "", False)),
-        (None, ("", "", False)),
+        ({"work_id": "w", "justification": "why", "reader_asked": "true"}, ("w", "why", False, None, None)),
+        ({"work_id": "w", "justification": "why", "reader_asked": 1}, ("w", "why", False, None, None)),
+        ({"work_id": "w", "justification": ["not", "text"]}, ("w", "", False, None, None)),
+        # the because-values travel as sent, whatever their type: validate_because judges them
+        (
+            {"work_id": "w", "justification": "why", "because_tropes": "Heist", "because_title": 7},
+            ("w", "why", False, "Heist", 7),
+        ),
+        ("a bare string", ("", "", False, None, None)),
+        (None, ("", "", False, None, None)),
     ],
 )
 def test_coerce_pick_accepts_models_and_dicts(raw, expected):
@@ -56,12 +65,50 @@ def test_adk_declaration_names_pick_fields():
     picks = schema["properties"]["picks"]
     assert picks["type"] == "array"
     item = _resolve(schema, picks["items"])
-    assert set(item["properties"]) == {"work_id", "justification", "reader_asked"}
+    assert set(item["properties"]) == {
+        "work_id",
+        "justification",
+        "reader_asked",
+        "because_tropes",
+        "because_title",
+    }
     assert item["required"] == ["work_id", "justification"]
     assert item["properties"]["work_id"]["type"] == "string"
     assert item["properties"]["justification"]["type"] == "string"
     assert item["properties"]["reader_asked"]["type"] == "boolean"
     assert all(item["properties"][name].get("description") for name in item["properties"])
+
+
+def test_adk_declaration_names_because_fields():
+    """GH #68: Gemini is given the two optional "why" fields as a plain string array and a
+    plain string. No anyOf and no null type: the fields default to empty instead of None so
+    the declaration stays in the plainest JSON Schema subset."""
+    schema = FunctionTool(make_async_tool(server.present_recommendations))._get_declaration().parameters_json_schema
+    item = _resolve(schema, schema["properties"]["picks"]["items"])
+    tropes, title = item["properties"]["because_tropes"], item["properties"]["because_title"]
+    assert (tropes["type"], tropes["items"]) == ("array", {"type": "string"})
+    assert title["type"] == "string"
+    assert "anyOf" not in tropes and "anyOf" not in title
+    assert "because_tropes" not in item["required"] and "because_title" not in item["required"]
+    assert "exactly as a tool returned them" in tropes["description"]
+    assert "reader's history" in title["description"]
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        {"work_id": "w", "justification": "why", "because_tropes": "Heist"},
+        {"work_id": "w", "justification": "why", "because_tropes": {"a": 1}},
+        {"work_id": "w", "justification": "why", "because_title": None},
+        {"work_id": "w", "justification": "why", "because_title": ["a", "b"]},
+    ],
+)
+def test_a_malformed_because_value_still_reaches_the_tool_as_a_pick(pick):
+    """Review Focus 5: whether ADK builds the model from these or hands the raw dict
+    through, the pick must survive coercion with its id and justification intact."""
+    tool = FunctionTool(make_async_tool(server.present_recommendations))
+    (raw,) = tool._preprocess_args({"picks": [pick]})["picks"]
+    assert server._coerce_pick(raw)[:3] == ("w", "why", False)
 
 
 def test_adk_converts_pick_dicts_to_models_and_passes_bad_ones_through():
@@ -71,7 +118,7 @@ def test_adk_converts_pick_dicts_to_models_and_passes_bad_ones_through():
     good = tool._preprocess_args({"picks": [{"work_id": "w", "justification": "why"}]})
     assert good["picks"] == [RecommendationPick(work_id="w", justification="why")]
     bad = tool._preprocess_args({"picks": [{"work_id": "w"}]})
-    assert server._coerce_pick(bad["picks"][0]) == ("w", "", False)
+    assert server._coerce_pick(bad["picks"][0]) == ("w", "", False, None, None)
 
 
 @pytest.mark.parametrize(

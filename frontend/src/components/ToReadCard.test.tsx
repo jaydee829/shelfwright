@@ -74,7 +74,6 @@ describe('ToReadCard — what it shows', () => {
     const chips = Array.from(document.querySelectorAll('.chip-row .chip'))
     expect(chips.map((c) => c.textContent)).toEqual(tropes)
     expect(chips.map((c) => c.classList.contains('chip--extra'))).toEqual([false, false, false, true, true])
-    // no highlight yet: that arrives with the why-this-rec PR
     expect(document.querySelector('.chip--special')).toBeNull()
   })
 
@@ -86,11 +85,6 @@ describe('ToReadCard — what it shows', () => {
   it('says Enriching… while the book has no tropes yet', () => {
     renderCard(toReadEntry({ tropes: [] }))
     expect(screen.getByText('Enriching…')).toBeInTheDocument()
-  })
-
-  it('shows the because-line only when the server sends one', () => {
-    renderCard(toReadEntry({ because_title: 'The Martian' }))
-    expect(screen.getByText('The Martian').closest('.because')).toHaveTextContent('Because you loved The Martian')
   })
 
   it.each([
@@ -130,6 +124,143 @@ describe('ToReadCard — what it shows', () => {
   it('a reading card with no format (imported) shows the provenance alone', () => {
     renderCard(reading({ format: null, source: 'import' }))
     expect(document.querySelector('.prov')).toHaveTextContent(/^Imported$/)
+  })
+})
+
+describe('ToReadCard — why this rec (#68)', () => {
+  const chips = () => Array.from(document.querySelectorAll('.chip-row .chip'))
+  const special = () => chips().filter((c) => c.classList.contains('chip--special'))
+  // as the server sends them: the highlighted tropes first
+  const tropes = ['First contact', 'Hard science', 'Lone problem-solver', 'Unlikely friendship', 'Amnesia']
+
+  it.each([
+    ['loved', 'Because you loved The Martian'],
+    ['read', 'Because you read The Martian'],
+  ] as const)('words the line by the reader’s rating: %s → "%s"', (because_kind, text) => {
+    renderCard(toReadEntry({ because_title: 'The Martian', because_kind }))
+    const line = document.querySelector('.because')
+    expect(line).toHaveTextContent(new RegExp(`^${text}$`))
+    // the title is the emphasised part, not the whole line
+    expect(line?.querySelector('em')).toHaveTextContent(/^The Martian$/)
+    expect(document.querySelectorAll('.because')).toHaveLength(1)
+  })
+
+  it.each([
+    ['a title with no kind (rated 1 or 2 stars)', { because_title: 'The Martian', because_kind: null }],
+    ['a kind with no title', { because_title: null, because_kind: 'loved' }],
+    ['an empty title', { because_title: '', because_kind: 'loved' }],
+    ['a response from before the field existed', { because_title: 'The Martian', because_kind: undefined }],
+  ] as const)('shows no line for %s', (_label, fields) => {
+    renderCard(toReadEntry(fields as Partial<ToReadEntry>))
+    expect(document.querySelector('.because')).toBeNull()
+    expect(screen.queryByText(/Because you/)).not.toBeInTheDocument()
+  })
+
+  it('with both: highlights exactly the named chips, and they are the first chips', () => {
+    renderCard(
+      toReadEntry({
+        tropes,
+        because_tropes: ['First contact', 'Hard science'],
+        because_title: 'The Martian',
+        because_kind: 'loved',
+      }),
+    )
+    expect(document.querySelector('.because')).toHaveTextContent('Because you loved The Martian')
+    expect(chips().map((c) => c.textContent)).toEqual(tropes)
+    expect(chips().map((c) => c.classList.contains('chip--special'))).toEqual([true, true, false, false, false])
+    // the line sits above the chips inside the one why-block
+    const block = document.querySelector('.why-block')!
+    expect(Array.from(block.children).map((c) => c.className)).toEqual(['because', 'chip-row'])
+  })
+
+  it('with tropes only: chips highlighted, no line', () => {
+    renderCard(toReadEntry({ tropes, because_tropes: ['First contact'] }))
+    expect(special().map((c) => c.textContent)).toEqual(['First contact'])
+    expect(document.querySelector('.because')).toBeNull()
+  })
+
+  it('with a title only: the line, and no highlighted chip', () => {
+    renderCard(toReadEntry({ tropes, because_title: 'The Martian', because_kind: 'read' }))
+    expect(document.querySelector('.because')).toHaveTextContent('Because you read The Martian')
+    expect(special()).toHaveLength(0)
+    expect(chips()).toHaveLength(5)
+  })
+
+  it('never hides a highlighted chip on a phone: three highlighted, then the cut', () => {
+    renderCard(toReadEntry({ tropes, because_tropes: tropes.slice(0, 3) }))
+    expect(chips().map((c) => [c.classList.contains('chip--special'), c.classList.contains('chip--extra')])).toEqual([
+      [true, false],
+      [true, false],
+      [true, false],
+      [false, true],
+      [false, true],
+    ])
+  })
+
+  it('four chips, one highlighted: the fourth is cut on a phone and the highlighted one is not', () => {
+    renderCard(toReadEntry({ tropes: tropes.slice(0, 4), because_tropes: ['First contact'] }))
+    expect(chips().map((c) => c.classList.contains('chip--extra'))).toEqual([false, false, false, true])
+    expect(special().every((c) => !c.classList.contains('chip--extra'))).toBe(true)
+  })
+
+  it('highlights by exact name only: a name the server did not list is plain', () => {
+    renderCard(toReadEntry({ tropes, because_tropes: ['first contact', 'Not on this card'] }))
+    expect(special()).toHaveLength(0)
+    expect(chips()).toHaveLength(5)
+  })
+
+  it('a book with no tropes yet still shows its line, with Enriching… and no empty chip row', () => {
+    renderCard(toReadEntry({ tropes: [], because_title: 'The Martian', because_kind: 'loved' }))
+    expect(document.querySelector('.because')).toHaveTextContent('Because you loved The Martian')
+    expect(document.querySelector('.chip-row')).toBeNull()
+    expect(screen.getByText('Enriching…')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['reader', { source: 'reader', justification: null }],
+    ['import', { source: 'import', justification: null }],
+    ['chat, pitched before this release', { source: 'chat' }],
+    ['empty lists rather than nulls', { because_tropes: [], because_title: '', because_kind: null }],
+  ] as const)('an entry with nothing to show (%s) renders exactly the card as it was', (_label, fields) => {
+    const entry = toReadEntry(fields as Partial<ToReadEntry>)
+    renderCard(entry)
+    expect(document.querySelector('.because')).toBeNull()
+    expect(document.querySelector('.chip--special')).toBeNull()
+    // the whole why-block, element for element, as the card rendered before #68
+    expect(document.querySelector('.why-block')!.outerHTML).toBe(
+      '<div class="why-block"><div class="chip-row">' +
+        '<span class="chip">Lone problem-solver</span>' +
+        '<span class="chip">First contact</span>' +
+        '<span class="chip">Unlikely friendship</span>' +
+        '<span class="chip chip--extra">Hard science</span>' +
+        '<span class="chip chip--extra">Amnesia</span>' +
+        '</div></div>',
+    )
+  })
+
+  it('clamps the line to two lines at every width, and never lets it widen the card', () => {
+    const css = readFileSync('src/components/ToReadCard.css', 'utf8')
+    const rule = css.match(/\.because\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/)
+    expect(rule).toMatch(/-webkit-line-clamp:\s*2/)
+    expect(rule).toMatch(/[^-]line-clamp:\s*2/)
+    expect(rule).toMatch(/display:\s*-webkit-box/)
+    expect(rule).toMatch(/-webkit-box-orient:\s*vertical/)
+    expect(rule).toMatch(/overflow:\s*hidden/)
+    // at all widths: the clamp is not inside a media query
+    expect(css).not.toMatch(/@media[^{]*\{[^}]*\.because\s*\{[^}]*line-clamp/)
+  })
+
+  it.each([
+    ['loved', 'Because you loved A Very Long Title: With a Subtitle, and Another'],
+    ['read', 'Because you read A Very Long Title: With a Subtitle, and Another'],
+  ] as const)('carries the whole %s line in a title attribute, so a clamped one can still be read', (kind, full) => {
+    renderCard(
+      toReadEntry({ because_title: 'A Very Long Title: With a Subtitle, and Another', because_kind: kind }),
+    )
+    const line = document.querySelector('.because')!
+    expect(line).toHaveAttribute('title', full)
+    expect(line).toHaveTextContent(full) // the text itself is not cut in the markup
   })
 })
 
