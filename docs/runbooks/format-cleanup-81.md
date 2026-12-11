@@ -159,11 +159,81 @@ Then comment on issue #81 with the counts and close it.
 
 ## Follow-up: the CHECK constraint
 
-Once the verify step shows only the four formats, the database can enforce what the code
-already does. Open an issue (or a PR) for a migration that adds, on `editions.format` and on
-`to_read.format`, `CHECK (format IS NULL OR format IN ('ebook', 'audiobook', 'paperback',
-'hardcover'))`. It is not part of this rollout: it must come after the cleanup, since it
-would fail on the rows the cleanup fixes.
+The cleanup ran on production on 2026-12-11. After it, `editions.format` held 888 `ebook`,
+129 `audiobook`, 114 `hardcover`, 87 `paperback` and no NULL, and `to_read.format` held no
+variant. Migration `f6a7b8c9d0e1` makes the database enforce that: on `editions.format`
+(`ck_editions_format_canonical`) and on `to_read.format` (`ck_to_read_format_canonical`),
+`CHECK (format IS NULL OR format IN ('ebook', 'audiobook', 'paperback', 'hardcover'))`. It
+changes no row. `import_rows.raw_format` gets no constraint (ADR-074).
+
+**Migrate BEFORE merging the PR** (ADR-058): the startup guard refuses to start a revision
+whose migration head is ahead of the database, so merging first makes the deploy fail
+(traffic stays on the old revision). The code serving in between is the code from #198,
+which already writes only the four formats, so there is no window to hurry through.
+
+> **One migration head.** This revision has `down_revision = e5f6a7b8c9d0`, which is what
+> prod is at. If another PR with a migration merges first, re-point this one before
+> migrating.
+
+Same shell as the cleanup: WSL at `~/agentic_librarian`, proxy up, `PROD_DB_URL` set, and
+the PR's branch checked out there (`git fetch && git checkout feat/format-check-constraint
+&& git pull`).
+
+1. **Back up.**
+
+   ```bash
+   gcloud sql backups create --instance=librarian-sql --description="pre format CHECK (#81)"
+   gcloud sql backups list --instance=librarian-sql --limit=3   # the new one is SUCCESSFUL
+   ```
+
+2. **Migrate.**
+
+   ```bash
+   docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+     -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest alembic current
+   # expect: e5f6a7b8c9d0 (head is shown only after the upgrade)
+
+   docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+     -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest alembic upgrade head
+   ```
+
+   One transaction, well under a second of work at this size (about 1,200 editions, a few
+   hundred To Read rows). It locks the two tables for that long. Two ways it can stop, both
+   changing nothing:
+
+   - `canceling statement due to lock timeout`: another transaction held one of the tables
+     for more than 5 seconds. Run the same command again.
+   - `RuntimeError: Refusing to add the book format CHECK constraints; nothing was changed.
+     editions.format: N row(s) outside the four formats: 'e-book' (N) ...`: a variant was
+     written since the cleanup. The message gives each value and its row count per table.
+     Run the cleanup again from step 2 of this runbook (its dry run lists the rows by id),
+     then this migration again. Also find out what wrote it: after #198 nothing should.
+
+3. **Verify.**
+
+   ```bash
+   docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+     -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+     python -c '
+   from sqlalchemy import create_engine, text
+   from agentic_librarian.db.session import resolve_database_url
+   c = create_engine(resolve_database_url()).connect()
+   print("alembic:", c.execute(text("SELECT version_num FROM alembic_version")).scalar())
+   print(c.execute(text("SELECT conrelid::regclass::text, conname, convalidated FROM pg_constraint WHERE conname LIKE $$ck_%_format_canonical$$ ORDER BY 1")).all())
+   print(c.execute(text("SELECT format, count(*) FROM editions GROUP BY 1 ORDER BY 2 DESC")).all())
+   c.close()'
+   ```
+
+   Pass: `alembic: f6a7b8c9d0e1`; two constraints, `editions` and `to_read`, both `True`
+   (validated); the edition counts are the same four formats as before.
+
+4. **Merge the PR** (it auto-deploys; the guard passes because the database is at the new
+   head), watch the deploy go green, then close #81.
+
+**Undo:** `alembic downgrade e5f6a7b8c9d0` drops the two constraints and nothing else. A
+revision built from this PR will then refuse to start (database behind the code), so roll
+the service back first (`rollback.md` section 3) or leave the constraints in place: they do
+not affect code that writes only the four formats.
 
 ## Rollback
 
