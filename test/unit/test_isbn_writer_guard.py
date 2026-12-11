@@ -202,6 +202,16 @@ def test_each_source_is_judged_on_its_own(caplog, scouts, kept_source, discarded
     assert message.startswith(f"{discarded_source} record discarded")
 
 
+def test_a_discarded_record_with_malformed_contributors_does_not_break_the_merge(caplog):
+    malformed = {**BOOK_1, "contributors": 7}
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        result = _manager(Hardcover(malformed), GoogleBooks(THE_BOOK)).enrich("Ender's Shadow", "Ann Author")
+
+    assert result == _merged_from_the_book("GoogleBooks")
+    assert len(_discards(caplog)) == 1
+
+
 def test_two_wrong_records_are_each_discarded_and_each_logged(caplog):
     scouts = (Hardcover(BOOK_1), GoogleBooks(SAME_TITLE_OTHER_AUTHOR))
 

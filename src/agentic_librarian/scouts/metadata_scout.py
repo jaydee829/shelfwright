@@ -101,6 +101,14 @@ def _author_agrees(author: str, source_names: list) -> bool:
     return any(tokens <= wanted or wanted <= tokens for tokens in listed)
 
 
+def _contributor_names(record: dict) -> list:
+    """The names a record lists, whatever shape a scout gave its contributors."""
+    contributors = record.get("contributors")
+    if not isinstance(contributors, list):
+        return []
+    return [c.get("name") for c in contributors if isinstance(c, dict)]
+
+
 def record_agrees(record: dict, *, title: str, author: str) -> bool:
     """Whether a scout record is the book asked for, so that it may be merged (GH #145).
 
@@ -121,9 +129,7 @@ def record_agrees(record: dict, *, title: str, author: str) -> bool:
 
     if _title_strength(_source_titles(record.get("title"), record.get("subtitle")), title) != DIRECT:
         return False
-    contributors = record.get("contributors")
-    names = [c.get("name") for c in contributors if isinstance(c, dict)] if isinstance(contributors, list) else []
-    return _author_agrees(author, names)
+    return _author_agrees(author, _contributor_names(record))
 
 
 class BaseScout(ABC):
@@ -719,7 +725,7 @@ class ScoutManager:
                     "%s record discarded: it is %r by %r, the book asked for is %r by %r (GH #145)",
                     scout.source_name,
                     res.get("title"),
-                    [c.get("name") for c in res.get("contributors") or [] if isinstance(c, dict)],
+                    _contributor_names(res),
                     title,
                     author,
                 )
