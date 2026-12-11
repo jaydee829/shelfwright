@@ -451,12 +451,38 @@ def test_consensus_counts_items_where_or_exceeds_the_field_maximum():
 def test_research_repeat_agreement(results):
     repeat = trial.research_repeat_agreement(results)
     assert repeat["items_repeated"] == 2
+    assert repeat["repeat_failed"] == 0
     # Beta's second note lacked evidence: nothing to compare, and its verdict flipped.
     assert repeat["items_compared"] == 1
     assert repeat["verdict_changed"] == 1
     assert repeat["fields"]["work:pacing"] == {"items": 1, "exact_rate": 1.0, "mean_jaccard": 1.0}
     assert repeat["fields"]["work:tone"] == {"items": 1, "exact_rate": 0.0, "mean_jaccard": 0.5}
     assert "author:pacing" not in repeat["fields"]
+
+
+def test_a_failed_repeat_research_is_recorded_and_told_apart_from_not_requested():
+    class FailsSecondTime(FakeScout):
+        def research_work_style(self, title, authors, series=None):
+            if ("work", title) in self.research_calls:
+                self.research_calls.append(("work", title))
+                raise RuntimeError("quota on repeat")
+            return super().research_work_style(title, authors, series)
+
+    loaded = trial.load_items({"works": [SAMPLE["works"][2], SAMPLE["works"][3]]})
+    out = trial.run_trial(loaded, FailsSecondTime(), runs=3, repeat_research=1, workers=1)
+    gamma, delta = out
+    assert gamma.repeat_note is None
+    assert gamma.repeat_error == "RuntimeError: quota on repeat"
+    assert gamma.repeat_run is None
+    assert len(gamma.runs) == 3  # the first note's runs are untouched
+    assert delta.repeat_error is None  # not requested
+    repeat = trial.research_repeat_agreement(out)
+    assert repeat["repeat_failed"] == 1
+    assert repeat["items_repeated"] == 0
+    report = trial.build_report(out, runs=3)
+    assert report["items"][0]["repeat_research_error"] == "RuntimeError: quota on repeat"
+    assert report["items"][1]["repeat_research_error"] is None
+    assert "Second research calls that failed: 1." in trial.render_markdown(report)
 
 
 # --- author profiles ---
@@ -740,7 +766,7 @@ def test_report_and_markdown_cover_every_section(results):
     assert "| work:tone | 4 | 3 | 1.00 / 25% | 1.00 / 25% | 2.00 / 0% | 0 (max 3) |" in text
     assert "- `work:tone`, Alpha (3 runs): AND Dark · majority Dark · OR Dark, Grim, Hopeful" in text
     assert "- `work:tone`, Delta (2 runs): AND — · majority — · OR Quietly Menacing" in text
-    assert "2 works were researched a second time; 1 could be compared; the evidence verdict changed for 1." in text
+    assert "2 works were researched a second time; 1 could be compared; the evidence verdict changed for 1. " in text
     assert "| work:tone | Quietly Menacing | 2 | Beta; Delta |" in text
     assert "### Work: Alpha [fantasy]" in text
     assert "Search fired: **yes**. Sources: 2. Verified: True. Queries: q1; q2." in text

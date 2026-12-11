@@ -128,6 +128,7 @@ class ItemResult:
         research_error: Why the research call failed, if it did.
         runs: Classification runs of ``note``. Empty when the note lacked evidence.
         repeat_note: A second, independent research note (repeat-research subset only).
+        repeat_error: Why the second research call failed, if it was asked for and failed.
         repeat_run: One classification of ``repeat_note``.
     """
 
@@ -136,6 +137,7 @@ class ItemResult:
     research_error: str | None = None
     runs: list[CallRecord] = field(default_factory=list)
     repeat_note: ResearchNote | None = None
+    repeat_error: str | None = None
     repeat_run: CallRecord | None = None
 
     @property
@@ -308,7 +310,7 @@ def _run_item(scout: VocabScout, item: TrialItem, runs: int, repeat: bool, vocab
     if result.enough_evidence:
         result.runs = [_classify(scout, item, note, run, vocabulary) for run in range(1, runs + 1)]
     if repeat:
-        result.repeat_note, _ = _research(scout, item)
+        result.repeat_note, result.repeat_error = _research(scout, item)
         if result.repeat_note is not None and result.repeat_note.enough_evidence:
             result.repeat_run = _classify(scout, item, result.repeat_note, 1, vocabulary)
     return result
@@ -612,6 +614,7 @@ def research_repeat_agreement(
             }
     return {
         "items_repeated": len(repeated),
+        "repeat_failed": sum(r.repeat_error is not None for r in results),
         "items_compared": len(pairs),
         "verdict_changed": sum(r.enough_evidence != r.repeat_note.enough_evidence for r in repeated),
         "fields": fields,
@@ -807,6 +810,7 @@ def build_report(
                 "not_enough_evidence": not r.enough_evidence,
                 "runs": [_run_dict(run) for run in r.runs],
                 "repeat_research": _note_dict(r.repeat_note),
+                "repeat_research_error": r.repeat_error,
                 "repeat_run": _run_dict(r.repeat_run) if r.repeat_run else None,
             }
             for r in results
@@ -1102,7 +1106,8 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
     lines.extend(["## When the research itself is repeated", ""])
     lines.append(
         f"{repeat['items_repeated']} works were researched a second time; {repeat['items_compared']} could be "
-        f"compared; the evidence verdict changed for {repeat['verdict_changed']}."
+        f"compared; the evidence verdict changed for {repeat['verdict_changed']}. "
+        f"Second research calls that failed: {repeat['repeat_failed']}."
     )
     lines.append("")
     if repeat["fields"]:
