@@ -61,6 +61,15 @@ currently-reading book with no format (its Finished step asks for one) and a jus
 no tropes ("Enriching…"). Adding a book whose title contains `nowhere` returns the 422
 "We couldn't find that book…" message.
 
+The fixtures also cover every "why this rec" state (#68): *Project Hail Mary* ("Because you
+loved" + two highlighted chips), *The Left Hand of Darkness* ("Because you read" + one),
+*Jonathan Strange & Mr Norrell* (three highlighted chips, no line), *A Memory Called Empire*
+(a very long because-title: capture it at 360px wide and check it wraps inside the card),
+*The Fifth Season* (a line, no highlight), and *The Remains of the Day* / *Aurora* with no
+because-data, which must look as they did before. Highlighted chips come first in `tropes`,
+as the server sends them. Check the highlight in **both** themes (violet on light, teal on
+dark), and that a phone shows three chips with the highlighted ones among them.
+
 ## 3. Headless screenshots (for an agent, or batch capture)
 
 This is what lets an AI agent close the loop: drive the harness with Playwright, screenshot every
@@ -154,6 +163,11 @@ await page.locator('.history-list').screenshot({ path: `${OUT}/variant.png` })
   `.nav` at 360 wide and check no label wraps or is clipped (`.nav-label` is `nowrap`, `.nav-item`
   has `min-width: 0`). A page that clips can still *look* tidy, so also assert
   `document.documentElement.scrollWidth <= clientWidth`.
+- **A bar across the middle of a `fullPage` screenshot** → the top bar and the phone tab bar are
+  sticky/fixed, and a full-page capture taken after any scroll stitches them in mid-image. For a
+  whole-list image, set the viewport as tall as the page
+  (`page.setViewportSize({ width, height: document.documentElement.scrollHeight })`), scroll to 0
+  and take a plain viewport screenshot.
 - **Inline steps on a card** → open the step (click Start reading / Finished / ✓ I read this), then
   `scrollIntoView({ block: 'center' })` on `.finish-step` before the viewport screenshot.
 - **Screenshots show no "New" marker** → a fresh browser context is a first visit, which marks

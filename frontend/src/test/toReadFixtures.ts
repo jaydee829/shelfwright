@@ -16,6 +16,7 @@ export function toReadEntry(overrides: Partial<ToReadEntry> = {}): ToReadEntry {
     justification: 'The same joyful competence you asked for.',
     because_tropes: null,
     because_title: null,
+    because_kind: null,
     tropes: ['Lone problem-solver', 'First contact', 'Unlikely friendship', 'Hard science', 'Amnesia'],
     read_status: 'new',
     last_read: null,
