@@ -12,8 +12,39 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-11 - Milestone "2. Picks and recommendations" complete
+- **Status**: Completed. Issues #88, #128, #129, #160, #163, #68 closed.
+- **Description**: The Picks tab became the To Read list (#185), the Librarian stopped
+  auto-filing and gained Save / Not for me rows and a 60-day pitch memory (#186), cards show
+  why a book was recommended (#188), and the pitch and save tools refuse a title that does
+  not match the work id (#194). Design, mock-up and plans: `docs/superpowers/specs/
+  2026-12-10-to-read-list-design.md` and `docs/superpowers/plans/2026-12-10-to-read-list-pr*.md`
+  (#183).
+- **URL**: https://github.com/jaydee829/shelfwright/milestone/3
+- **Notes**:
+  - #88 was closed without code: both halves had shipped in July (#124/#126, #148).
+  - Incident 2026-12-11 (~01:35 UTC): the Gemini API key ran out of prepaid credits (402
+    RESOURCE_EXHAUSTED). Deep enrichment answered 503 and gave up after 8 retries per work,
+    which tripped the 5xx alert. The owner topped up; the two affected works were re-queued
+    by hand and enriched. Follow-up #187 (treat out-of-credits as an outage, defer and alert).
+    Operator slip during the re-queue: two Cloud Tasks were created without the work id in
+    the URL (the WSL `$VAR` stripping gotcha) and were deleted after 16 405 responses.
+  - Not exercised against a live model after #188 and #194 deployed. Things only real use
+    will show: whether the Librarian presents a row for a book discussed by name, saves only
+    what was asked, and fills `because_tropes` from the tools' `tropes` lists.
+  - Rows from the 2026-12-11 test conversation were left as they were: a Cress pitch carrying
+    Cinder's justification, an unrequested Cress entry on the owner's list, and a Cinder
+    entry with no reason.
+  - `PITCH_COOLDOWN_DAYS` (default 60) is not in `deploy.yml`; a hand-set value is lost at
+    the next deploy.
+  - Follow-up issues filed: #182 (structured per-conversation state), #187, #189 to #192
+    (provider-neutral backend, Claude and OpenAI providers, reader-owned access), #193
+    (review which model each agent uses).
+  - NEXT: milestone "3. Catalog data quality" (#145, #82, #81, #72, #178).
+
 ### 2026-12-11 - Pitch identity: the Librarian can only present or save the book it names
-- **Status**: PR open (awaiting merge). Not deployed. No live model run.
+- **Status**: Completed. PR #194 merged 2026-12-11 (`f765a11`) and deployed. Not exercised
+  against a live model: the owner chose to verify through normal use.
 - **Description**: Title check on `present_recommendations` and `save_to_read` (the title
   the Librarian uses must name the work id it sends), catalog title echoed back, prompts
   tightened on both backends, and a chat-directed save now carries its reason and records
@@ -27,8 +58,10 @@ This file tracks work history and ticket references.
   the smoke test (rollout note in ADR-073).
 
 ### 2026-12-10 - GH #128: cleanup tool for the pre-fix group justifications
-- **Status**: PR open (awaiting merge). Length-mode dry run done on prod (0 rows); nothing
-  applied yet.
+- **Status**: Completed. PR #184 merged 2026-12-11 (`bd8e1d3`). Length mode selected 0 rows
+  on prod; ids mode applied to an owner-reviewed list on 2026-12-11: 14 active justifications
+  set to NULL (a 15th had been removed from the list by its reader between review and run,
+  which the dry run refused until it was dropped). 11 active justifications kept.
 - **Description**: `scripts/cleanup_long_justifications.py` sets `justification = NULL` on
   selected active picks. Two selection modes: by length (over `MAX_JUSTIFICATION_CHARS`,
   500) or by a reviewed list (`--ids-file`, one suggestion UUID per line). Dry run writes a
@@ -44,7 +77,10 @@ This file tracks work history and ticket references.
   old text is not recoverable as a per-book reason; the report keeps it for restore-by-id.
 
 ### 2026-12-10 - GH #160, #129: To Read list and Reading now (PR 1 of 3)
-- **Status**: PR open (awaiting prod migration, screenshots review and merge)
+- **Status**: Completed. Prod migrated to `e5f6a7b8c9d0` on 2026-12-11 (224 suggestions
+  unchanged; 205 active picks copied to 205 entries: 28 chat, 176 import saved, 1 import
+  reading; 0 users with differing counts; 0 window drift), then PR #185 merged (`d343285`)
+  and deployed. #129 closed after the owner exercised Start reading and Finished on prod.
 - **Description**: New `to_read` table and `toread.service`; `/api/to-read` routes; To Read tab
   replaces Picks (Reading now / On the list, Start reading, Finished, I read this, Put back,
   Remove with Undo, Add a book); History lists in-progress books first; imports of to-read and
@@ -56,7 +92,7 @@ This file tracks work history and ticket references.
   `/to-read`. Two transitional writes are removed by PR 2 (#163). PR 3 is #68.
 
 ### 2026-12-10 - GH #128: per-book recommendation justifications
-- **Status**: PR open (awaiting merge)
+- **Status**: Completed. PR #181 merged 2026-12-10 (`be3544c`) and deployed; #128 closed.
 - **Description**: `log_suggestion` contract (one call per book, one-or-two-sentence rationale
   about that book) stated in the tool description and both Librarian prompts; justifications
   over 500 characters are not stored; one-shot Critic returns structured picks.
@@ -607,8 +643,11 @@ This file tracks work history and ticket references.
   scope). Follow-up moment: "details filling in" affordance when narrators surface in UI.
 
 ### 2026-12-10 - Save from chat and the Librarian's pitch memory (GH #163, completes #160; ADR-071)
-- **Status**: PR open (stacked on #185), not merged, not deployed. No migration (the columns
-  shipped in `e5f6a7b8c9d0`).
+- **Status**: Completed. PR #186 merged 2026-12-11 (`d2cee11`) and deployed; #163 closed.
+  No migration (the columns shipped in `e5f6a7b8c9d0`). Chat rows were reworked in review:
+  one-line titles with ellipsis, "On your list", a single 46px line on desktop, two lines on
+  phones with the author under the title and Not for me beside Save. The first live
+  conversation exposed the pitch-identity bug fixed in #194.
 - **Description**: The Librarian presents books with `present_recommendations` instead of
   filing them; each reply gets Save / Not for me rows; pitched books are held back for
   `PITCH_COOLDOWN_DAYS` (60) and dismissed books for good; `recall_pitches`,
@@ -620,7 +659,9 @@ This file tracks work history and ticket references.
   real model before merge: nothing in this PR was run against one. Residuals in ADR-071.
 
 ### 2026-12-10 - Why this rec: highlighted tropes and the "because" line on To Read cards (GH #68; ADR-072)
-- **Status**: PR open (stacked on #186), not merged, not deployed. No migration.
+- **Status**: Completed. PR #188 merged 2026-12-11 (`0021eae`) and deployed; #68 closed. No
+  migration. Added in review: candidate, To Read and recall tool results carry each book's
+  top catalog trope names; the because line is clamped to two lines.
 - **Description**: `present_recommendations` picks may carry `because_tropes` and
   `because_title`; both are validated for existence and stored on the pitch. To Read cards
   highlight those tropes (first, `.chip--special`) and show "Because you loved <title>"
