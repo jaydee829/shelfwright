@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
 from agentic_librarian.api import to_read as api
+from agentic_librarian.pitches import service as pitches
 from agentic_librarian.toread import service
 
 TODAY = date(2026, 12, 10)
@@ -395,6 +396,7 @@ def test_entry_payload_shape():
         "justification": "A house of endless halls.",
         "because_tropes": None,
         "because_title": None,
+        "because_kind": None,
         # top five in display order: justified tropes by relevance; the slug fallback last
         "tropes": ["labyrinth", "solitude", "memory loss", "unreliable narrator", "found manuscript"],
         "read_status": "new",
@@ -414,11 +416,116 @@ def test_entry_payload_without_a_pitch_and_with_a_prior_read():
     assert (payload["read_status"], payload["last_read"], payload["rating"]) == ("reread", "2019-05-01", 4)
 
 
-def test_entry_payload_passes_because_fields_through_for_pr3():
-    pitch = SimpleNamespace(justification="j", because_tropes=["labyrinth"], because_title="Jonathan Strange")
-    payload = api._entry_payload(_fake_entry(suggestion=pitch), None)
+# --- payload: "why this rec" (GH #68) -------------------------------------------------------------
 
-    assert (payload["because_tropes"], payload["because_title"]) == (["labyrinth"], "Jonathan Strange")
+_PR1_TOP_FIVE = ["labyrinth", "solitude", "memory loss", "unreliable narrator", "found manuscript"]
+
+
+def _pitch(because_tropes=None, because_title=None):
+    return SimpleNamespace(justification="j", because_tropes=because_tropes, because_title=because_title)
+
+
+def _hits(rating=5, title="Jonathan Strange & Mr Norrell"):
+    return {" ".join(title.lower().split()): pitches.HistoryTitle(work_id=uuid4(), title=title, rating=rating)}
+
+
+def _why(payload) -> tuple:
+    return payload["because_tropes"], payload["because_title"], payload["because_kind"]
+
+
+def test_entry_returns_because_fields_from_linked_pitch():
+    pitch = _pitch(["solitude", "labyrinth"], "jonathan strange & mr norrell")
+
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, _hits())
+
+    # highlighted names in display (ranked) order, not the order stored; the title as the
+    # catalog spells it now
+    assert _why(payload) == (["labyrinth", "solitude"], "Jonathan Strange & Mr Norrell", "loved")
+    assert payload["tropes"] == _PR1_TOP_FIVE  # both were already the top two
+    assert payload["justification"] == "j"
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [
+        (5, ("Jonathan Strange & Mr Norrell", "loved")),
+        (4, ("Jonathan Strange & Mr Norrell", "loved")),
+        (3, ("Jonathan Strange & Mr Norrell", "read")),
+        (None, ("Jonathan Strange & Mr Norrell", "read")),
+        # rated 1 or 2 since the pitch: no line, and no title a client could still print
+        (2, (None, None)),
+        (1, (None, None)),
+    ],
+)
+def test_because_kind_follows_the_readers_current_rating(rating, expected):
+    pitch = _pitch(None, "Jonathan Strange & Mr Norrell")
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, _hits(rating))
+    assert (payload["because_title"], payload["because_kind"]) == expected
+
+
+def test_because_title_no_longer_in_the_readers_history_gives_no_line():
+    pitch = _pitch(["labyrinth"], "Jonathan Strange & Mr Norrell")
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, {})
+    assert _why(payload) == (["labyrinth"], None, None)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"suggestion": None, "source": "reader"},
+        {"suggestion": None, "source": "import"},
+        {"suggestion": _pitch(None, None)},  # pitched before the why-this-rec release
+        {"suggestion": _pitch([], "")},
+    ],
+)
+def test_entry_because_fields_null_without_pitch(overrides):
+    """Review Focus 3: nothing to show means null (never an empty list or string) and the
+    trope order of an entry without reasons is untouched."""
+    payload = api._entry_payload(_fake_entry(**overrides), None, _hits())
+
+    assert _why(payload) == (None, None, None)
+    assert payload["tropes"] == _PR1_TOP_FIVE
+
+
+def test_highlighted_trope_outside_top_five_is_first():
+    """Review Focus 4: 'academia' ranks sixth and the 'fantasy' slug last; both must still
+    appear, first, in ranked order, with five chips and no duplicate."""
+    pitch = _pitch(["Fantasy", "ACADEMIA", "solitude"], None)
+
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, {})
+
+    assert payload["because_tropes"] == ["solitude", "academia", "fantasy"]
+    assert payload["tropes"] == ["solitude", "academia", "fantasy", "labyrinth", "memory loss"]
+    assert len(payload["tropes"]) == len(set(payload["tropes"])) == 5
+
+
+def test_because_trope_no_longer_on_work_is_dropped():
+    """A trope later enrichment (or a works-merge) took off the book is neither
+    highlighted nor shown."""
+    pitch = _pitch(["clockwork", "labyrinth"], None)
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, {})
+    assert payload["because_tropes"] == ["labyrinth"]
+    assert payload["tropes"] == _PR1_TOP_FIVE
+
+    gone = api._entry_payload(_fake_entry(suggestion=_pitch(["clockwork"], None)), None, {})
+    assert gone["because_tropes"] is None
+    assert gone["tropes"] == _PR1_TOP_FIVE
+
+
+@pytest.mark.parametrize("stored", ["labyrinth", {"labyrinth": 1}, 7, [None, 3, ["labyrinth"]]])
+def test_a_malformed_stored_because_tropes_value_is_ignored(stored):
+    """The column is JSONB: a hand-edited or legacy value of the wrong shape must not
+    break the list."""
+    payload = api._entry_payload(_fake_entry(suggestion=_pitch(stored, None)), None, {})
+    assert payload["because_tropes"] is None
+    assert payload["tropes"] == _PR1_TOP_FIVE
+
+
+def test_at_most_three_tropes_are_highlighted_whatever_is_stored():
+    pitch = _pitch(["labyrinth", "solitude", "memory loss", "unreliable narrator", "academia"], None)
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None, {})
+    assert payload["because_tropes"] == ["labyrinth", "solitude", "memory loss"]
+    assert payload["tropes"] == _PR1_TOP_FIVE
 
 
 def test_add_a_work_that_vanishes_before_the_save_is_404_not_500(client, monkeypatch):
