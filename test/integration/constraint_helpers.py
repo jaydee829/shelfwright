@@ -52,3 +52,31 @@ def readd_work_deep_enriched_at(conn: Connection) -> None:
     """Restore works.deep_enriched_at with the exact DDL from migration 48e3762d6c0c, so the
     schema is unchanged for every other test in the run."""
     conn.execute(text("ALTER TABLE works ADD COLUMN IF NOT EXISTS deep_enriched_at timestamptz"))
+
+
+# GH #81: the CHECK constraints from migration f6a7b8c9d0e1, by table. Keep in sync with it.
+FORMAT_CHECK_DDL: dict[str, str] = {
+    table: (
+        f"ALTER TABLE {table} ADD CONSTRAINT ck_{table}_format_canonical "
+        "CHECK (format IS NULL OR format IN ('ebook', 'audiobook', 'paperback', 'hardcover'))"
+    )
+    for table in ("editions", "to_read")
+}
+
+
+def drop_format_checks(conn: Connection) -> None:
+    """Drop the format CHECK constraints — mirrors the schema the format cleanup
+    (etl/format_cleanup.py) was built for: it runs BEFORE migration f6a7b8c9d0e1, on rows the
+    constraints would refuse (CLAUDE.md rule 11)."""
+    for table in FORMAT_CHECK_DDL:
+        conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS ck_{table}_format_canonical"))
+
+
+def restore_format_checks(conn: Connection) -> None:
+    """Put the format CHECK constraints back with the migration's DDL. The rows a test left
+    behind may not satisfy them, so the two tables (and what references them) are emptied
+    first; every db_integration test starts from truncated tables anyway."""
+    conn.execute(text("TRUNCATE editions, to_read CASCADE"))
+    for table, ddl in FORMAT_CHECK_DDL.items():
+        conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS ck_{table}_format_canonical"))
+        conn.execute(text(ddl))
