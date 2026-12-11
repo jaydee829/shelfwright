@@ -105,6 +105,11 @@ def _pick(work_id, justification=_WHY, **extra) -> dict:
     return {"work_id": work_id, "justification": justification, **extra}
 
 
+def _set_status(work_id, status, **extra) -> str:
+    extra.setdefault("title", _title(work_id))
+    return mcp_server.update_suggestion_status(work_id, status, **extra)
+
+
 def _save(work_id, **extra) -> str:
     extra.setdefault("title", _title(work_id))
     return mcp_server.save_to_read(work_id, **extra)
@@ -937,7 +942,7 @@ def test_save_to_read_overlong_justification_still_saves_and_says_so(manager):
 
     retry = _save(work_id, justification="A short one.")
 
-    assert retry == "'Pitched Book' is already on the To Read list — nothing to do."
+    assert retry == "'Pitched Book' is already on the To Read list. Its card now has the reason you gave."
     (after,) = _pitches(manager)
     assert _changed(row, after) == {"justification"} and after["justification"] == "A short one."
     assert _entries(manager) == [entry]
@@ -993,12 +998,40 @@ def test_save_to_read_gives_a_reader_added_book_its_reason(manager):
 
     reply = _save(work_id, justification=_WHY)
 
-    assert reply == "'Pitched Book' is already on the To Read list — nothing to do."
+    assert reply == "'Pitched Book' is already on the To Read list. Its card now has the reason you gave."
     (row,) = _pitches(manager)
     (entry,) = _entries(manager)
     assert row["justification"] == _WHY
-    assert _changed(before, entry) <= {"suggestion_id", "updated_at"}
+    # updated_at moves with the link: it is what marks the row "changed" in the app note
+    assert _changed(before, entry) == {"suggestion_id", "updated_at"}
+    assert entry["updated_at"] > before["updated_at"]
     assert (entry["suggestion_id"], entry["source"]) == (row["id"], "reader")
+
+
+@pytest.mark.parametrize("justification", [["a reason"], 7])
+def test_save_to_read_with_a_justification_that_is_not_text_still_saves(manager, justification):
+    work_id = _work(manager)
+    assert _save(work_id, justification=justification) == "Saved 'Pitched Book' to the To Read list."
+    (row,) = _pitches(manager)
+    assert row["justification"] is None
+    assert _entries(manager)[0]["suggestion_id"] == row["id"]
+
+
+@pytest.mark.parametrize("status", ["Cleared", "Read", "Removed"])
+def test_save_to_read_links_a_latest_pitch_of_any_status(manager, status):
+    """A pitch the reader already resolved is still the book's pitch: the entry links to
+    it, an empty justification is filled, and no second row is written (so the book gets
+    no new row under this reply; ADR-073 residual)."""
+    work_id = _work(manager)
+    pitch = _seed_pitch(manager, work_id, status=status, days_ago=200, justification=None)
+
+    with as_turn(uuid4(), uuid4()):
+        reply = _save(work_id, justification=_WHY)
+
+    assert reply == "Saved 'Pitched Book' to the To Read list."
+    (row,) = _pitches(manager)
+    assert _changed(pitch, row) == {"justification"} and row["justification"] == _WHY
+    assert _entries(manager)[0]["suggestion_id"] == pitch["id"]
 
 
 def test_save_to_read_for_an_unknown_work_writes_nothing(manager):
@@ -1107,6 +1140,120 @@ def test_present_same_id_with_a_wrong_then_a_right_title_is_one_row(manager):
     assert [r["reason"] for r in out["refused"]] == ["title_mismatch"]
     assert [p["title"] for p in out["presented"]] == [CRESS]
     assert len(_pitches(manager)) == 1
+
+
+def test_present_same_id_with_a_right_then_a_wrong_title_refuses_the_second(manager):
+    """Found by the adversarial pass: the duplicate skip ran before the title check, so
+    Cress's id sent twice, as "Cress" and as "Cinder", dropped the Cinder pick without a
+    word and the prose kept recommending a book with no row."""
+    cress = _work(manager, CRESS, MEYER)
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(cress, title="Cress"), _pick(cress, title="Cinder")])
+    assert [p["title"] for p in out["presented"]] == [CRESS]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(cress, "title_mismatch")]
+    assert len(_pitches(manager)) == 1
+
+
+HOUSE = "Dune: House Atreides"
+
+
+@pytest.mark.parametrize(
+    "catalog_title,given,rival_title",
+    [
+        # book 1's title is the series name in front of another volume's colon
+        (HOUSE, "Dune", "Dune"),
+        (HOUSE, "Dune", "Dune (Dune, #1)"),
+        # and the other way round: the id of book 1, named as a later volume
+        ("Red Rising", "Red Rising: Golden Son", "Red Rising: Golden Son (Red Rising Saga, #2)"),
+    ],
+)
+def test_a_colon_match_is_refused_when_the_title_is_another_catalog_book(manager, catalog_title, given, rival_title):
+    """Found by the adversarial pass: by title alone "Dune" for "Dune: House Atreides" looks
+    like "Babel" for "Babel: An Arcane History". The catalog decides: when the given title
+    is another work's own title, the id is the wrong volume. Refused by all three tools,
+    with the other work's id in the message, and nothing written."""
+    sent, rival = _work(manager, catalog_title, "Shared Author"), _work(manager, rival_title, "Shared Author")
+    _work(manager, "Dune Messiah", "Shared Author")  # shares the prefix, is not the given title
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=sent, source="reader")
+    entries = _entries(manager)
+    expected = (
+        f"work_id {sent} is '{catalog_title}', but you called it '{given}', and '{rival_title}' is a different"
+        f" book in the catalog (work_id {rival})"
+    )
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(sent, title=given)])
+        saved = _save(sent, title=given, justification=_WHY)
+        dismissed = _set_status(sent, "Dismissed", title=given)
+
+    assert out["presented"] == []
+    assert out["refused"][0]["reason"] == "title_mismatch" and out["refused"][0]["message"].startswith(expected)
+    assert saved.startswith(f"Error: not saved (title_mismatch): {expected}")
+    assert dismissed.startswith(f"Error: nothing changed (title_mismatch): {expected}")
+    assert _pitches(manager) == []
+    assert _entries(manager) == entries
+
+
+@pytest.mark.parametrize(
+    "catalog_title,given,others",
+    [
+        ("Babel: Or the Necessity of Violence", "Babel", ["Babel-17", "Babel Tower"]),
+        ("Babel", "Babel: An Arcane History", ["Babel-17"]),
+        # RESIDUAL (ADR-073): the other volume is not in the catalog, so nothing says it exists
+        (HOUSE, "Dune", ["Dune Messiah"]),
+    ],
+)
+def test_a_colon_match_with_no_such_other_book_is_accepted(manager, catalog_title, given, others):
+    work_id = _work(manager, catalog_title, "Shared Author")
+    for other in others:
+        _work(manager, other, "Shared Author")
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, title=given)])
+
+    assert out["refused"] == []
+    assert [(p["work_id"], p["title"]) for p in out["presented"]] == [(work_id, catalog_title)]
+
+
+@pytest.mark.parametrize("title", ["100% Wolf", "Under_score", "Back\\slash"])
+def test_a_title_with_like_wildcards_is_only_itself(manager, title):
+    """The rival lookup is a LIKE prefix: % and _ in a title are text, not patterns."""
+    work_id = _work(manager, f"{title}: A Subtitle", "Shared Author")
+    _work(manager, "100 Wolves", "Shared Author")
+    _work(manager, "UnderXscore", "Shared Author")
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, title=title)])
+    assert out["refused"] == [] and len(out["presented"]) == 1
+
+
+@pytest.mark.parametrize("status", ["Dismissed", "Removed"])
+def test_update_suggestion_status_refuses_a_title_that_is_another_book(manager, status):
+    """A dismissal has no expiry. "Cinder's not for me" with Cress's id changes nothing:
+    Cress stays on the list and its pitch stays as it was."""
+    cress = _work(manager, CRESS, MEYER)
+    pitch = _seed_pitch(manager, cress, days_ago=1)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=cress, source="chat", suggestion_id=pitch["id"])
+    entries = _entries(manager)
+
+    reply = _set_status(cress, status, title="Cinder")
+
+    assert reply.startswith(
+        f"Error: nothing changed (title_mismatch): work_id {cress} is '{CRESS}', but you called it 'Cinder'."
+    )
+    assert _pitches(manager) == [pitch]
+    assert _entries(manager) == entries
+    assert _set_status(cress, status, title="Cress").startswith(
+        f"Marked '{CRESS}' as Not for me." if status == "Dismissed" else f"Took '{CRESS}' off the To Read list."
+    )
+
+
+def test_update_suggestion_status_for_an_unknown_work_changes_nothing(manager):
+    missing = str(uuid4())
+    assert _set_status(missing, "Dismissed") == f"Error: no work exists with id {missing}."
+    assert _pitches(manager) == []
+    _no_side_effects(manager)
 
 
 @pytest.mark.parametrize("status", ["Suggested", "Dismissed"])
@@ -1402,18 +1549,16 @@ def test_removed_touches_no_suggestion_row(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch["id"])
 
-    reply = mcp_server.update_suggestion_status(work_id, "Removed")
+    reply = _set_status(work_id, "Removed")
 
-    assert reply == f"Took work {work_id} off the To Read list."
+    assert reply == "Took 'Pitched Book' off the To Read list."
     (entry,) = _entries(manager)
     assert entry["state"] == "removed" and entry["resolved_at"] is not None
     assert _pitches(manager) == [pitch]  # neutral: the pitch is exactly as it was
     with manager.get_session() as s:
         assert history_count(s) == 0
 
-    assert mcp_server.update_suggestion_status(work_id, "removed") == (
-        f"Work {work_id} is not on the To Read list — nothing to do."
-    )
+    assert _set_status(work_id, "removed") == ("'Pitched Book' is not on the To Read list — nothing to do.")
     assert _pitches(manager) == [pitch]
 
 
@@ -1425,9 +1570,9 @@ def test_dismissed_marks_the_pitch_and_takes_the_book_off_the_list(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch["id"])
 
-    reply = mcp_server.update_suggestion_status(work_id, "Dismissed")
+    reply = _set_status(work_id, "Dismissed")
 
-    assert reply == f"Marked work {work_id} as Not for me. It was also taken off the To Read list."
+    assert reply == "Marked 'Pitched Book' as Not for me. It was also taken off the To Read list."
     assert _entries(manager)[0]["state"] == "removed"
     (row,) = _pitches(manager)
     assert row["status"] == "Dismissed" and row["verdict_at"] is not None
@@ -1442,7 +1587,7 @@ def test_dismissed_without_an_entry_marks_only_the_pitch(manager):
     work_id = _work(manager)
     _seed_pitch(manager, work_id, days_ago=1)
 
-    assert mcp_server.update_suggestion_status(work_id, "dismissed") == f"Marked work {work_id} as Not for me."
+    assert _set_status(work_id, "dismissed") == "Marked 'Pitched Book' as Not for me."
     assert _pitches(manager)[0]["status"] == "Dismissed"
     assert _entries(manager) == []
 
@@ -1452,7 +1597,7 @@ def test_dismissed_with_an_entry_but_no_pitch_only_removes(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="reader")
 
-    assert mcp_server.update_suggestion_status(work_id, "Dismissed") == f"Took work {work_id} off the To Read list."
+    assert _set_status(work_id, "Dismissed") == "Took 'Pitched Book' off the To Read list."
     assert _entries(manager)[0]["state"] == "removed"
     assert _pitches(manager) == []
 
@@ -1460,7 +1605,7 @@ def test_dismissed_with_an_entry_but_no_pitch_only_removes(manager):
 @pytest.mark.parametrize("status", ["Dismissed", "Removed"])
 def test_update_suggestion_status_with_nothing_to_do_writes_nothing(manager, status):
     work_id = _work(manager)
-    reply = mcp_server.update_suggestion_status(work_id, status)
+    reply = _set_status(work_id, status)
     assert "nothing to do" in reply
     assert _pitches(manager) == []
     _no_side_effects(manager)
@@ -1475,7 +1620,7 @@ def test_update_suggestion_status_never_touches_another_user(manager, status):
     theirs = _seed_pitch(manager, work_id, user_id=other, days_ago=1)
     their_entries = _entries(manager, other)
 
-    mcp_server.update_suggestion_status(work_id, status)
+    _set_status(work_id, status)
 
     assert _pitches(manager, other) == [theirs]
     assert _entries(manager, other) == their_entries

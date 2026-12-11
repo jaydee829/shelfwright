@@ -2052,27 +2052,40 @@ This file documents key architectural decisions, their context, and trade-offs.
   reason only from a linked pitch (ADR-070, ADR-072).
 
 **Decision:**
-- **The title check.** `RecommendationPick.title` and `save_to_read(title)` are required.
-  Before writing anything, both tools compare it with the catalog title of the work id
-  (`mcp.server.title_problem` -> `pitches/title_match.titles_match`) and refuse:
-  `missing_title` (blank or not text) or `title_mismatch`. In `present_recommendations` the
-  refusal is per pick, comes before `reader_asked` clears a dismissal, takes no turn
+- **The title check.** `RecommendationPick.title`, `save_to_read(title)` and
+  `update_suggestion_status(title)` are required. Before writing anything, the three tools
+  compare it with the catalog title of the work id (`mcp.server.title_problem` ->
+  `pitches/title_match.match_strength`) and refuse: `missing_title` (blank or not text) or
+  `title_mismatch`. In `present_recommendations` the refusal is per pick, comes before
+  `reader_asked` clears a dismissal and before the duplicate-id skip, takes no turn
   position, and does not block the other picks. In `save_to_read` nothing is written: no
-  entry, no pitch, no cleared dismissal. The message names both titles (one line each, cut
-  to 120 characters: both are untrusted text) and says to get the right id.
+  entry, no pitch, no cleared dismissal. In `update_suggestion_status` nothing is changed
+  (a dismissal has no expiry, so it must land on the book the reader meant). The message
+  names both titles (one line each, cut to 120 characters: both are untrusted text) and
+  says to get the right id.
+- **A match made only by cutting at a colon is checked against the catalog.** "Dune" for
+  "Dune: House Atreides" has the same shape as "Babel" for "Babel: An Arcane History". When
+  the match is of that kind (`BY_COLON`), the tool looks at up to 50 catalog titles that
+  start the way the given title does (`_rival_work`); if the given title is another work's
+  own title (`DIRECT`: equal, or equal without a trailing parenthetical), the pick is
+  refused and the message carries that work's id.
 - **The matching rule** (one pure function, parametrized tests). Both titles are folded:
   the repo's `_normalize` (lowercase, collapsed whitespace) after dropping accents,
   apostrophes and punctuation, reading `&` as `and`, and dropping one leading `the/a/an`.
+  Accents are dropped on Latin letters only; in other scripts a mark is part of the word.
   A title's short forms are the title without a trailing parenthetical or bracket group,
-  the title cut before any of its colons, and both. Two titles match when one of them
+  the title cut before one of its first four colons, and both. A title over 500 characters
+  matches nothing (the comparison runs while the reader's presenting lock is held). Two titles match when one of them
   folded IN FULL equals the other in full or one of the other's short forms. One side
   always counts in full, so "Mistborn: The Final Empire" and "Mistborn: The Well of
   Ascension" do not match through their shared "Mistborn". Accepted: "Cress" for "Cress
   (The Lunar Chronicles, #3)"; "Babel" for "Babel: Or the Necessity of Violence"; "Legends
   and Lattes" for "Legends & Lattes". Refused: "Cinder" or "The Lunar Chronicles" for the
-  Cress title; "Dune" for "Dune Messiah"; "Saga, Vol. 1" for "Saga, Vol. 2".
+  Cress title; "Dune" for "Dune Messiah"; "Saga, Vol. 1" for "Saga, Vol. 2"; "Dune" for
+  "Dune: House Atreides" when the catalog also holds "Dune".
 - **The result says what was recorded.** Each presented item carries the catalog `title`
-  and `authors`; the save reply names the catalog title. `update_reading_status` replies
+  and `authors`; the replies of `save_to_read` and `update_suggestion_status` name the
+  catalog title (the latter used to name only the id). `update_reading_status` replies
   to `reading` with the catalog title too. It already resolves the work from title AND
   author (exact, normalized), never from an id, so it cannot attach to another volume; the
   lookup is now ordered so duplicates resolve the same way every time.
@@ -2087,7 +2100,10 @@ This file documents key architectural decisions, their context, and trade-offs.
     conversation and turn ids, the turn's next position) and the entry links to it. No
     cooldown or dismissal gate: the reader asked. This also holds for a book already on the
     list with no pitch (added by hand, or saved before this change): the entry is kept as
-    it is and gains the link.
+    it is and gains the link (`toread.service.link_pitch`, which bumps `updated_at`).
+  - A call that adds a reason to a book already on the list says so; "nothing to do" is
+    only for a call that changed nothing.
+  - A justification that is not text counts as none.
   - The save takes the reader's presenting lock (namespace 163) before reading the turn's
     next position, then writes entry before pitch: the lock order of ADR-071.
 - **A save-created pitch puts the book's row under the reply**, in state "saved". That is
@@ -2096,7 +2112,8 @@ This file documents key architectural decisions, their context, and trade-offs.
   different volume, get that volume's id with `enrich_and_persist_work` first. Present
   whenever the reply is substantially about one book the reader could save that has no row
   in the conversation yet (with `reader_asked`); the old line that a book the reader
-  brought up "needs no call" is gone. Save exactly what was asked; "it" is the book under
+  brought up "needs no call" is gone. `reader_asked` keeps its meaning there: true only if
+  the reader named or described the book. Save exactly what was asked; "it" is the book under
   discussion; never substitute another title's id; name every title saved; pass a
   justification with a save. The app note gains one line: its titles are catalog titles,
   match by title and not by position.
@@ -2122,21 +2139,38 @@ This file documents key architectural decisions, their context, and trade-offs.
   recommendation turn (rows appear, titles match the prose) and one "add it to my list".
 - **The check is about titles only.** Two works with the same title (two authors, or a
   duplicate catalog row) pass for each other. The echoed authors are the only signal.
-- **A series name used as the part before a colon passes for any volume titled that way**:
-  "The Lord of the Rings" matches "The Lord of the Rings: The Two Towers".
+- **A colon match whose other volume is not in the catalog passes.** "Dune" for the id of
+  "Dune: House Atreides", or "The Hunger Games: Catching Fire" for the id of "The Hunger
+  Games": the incident's own shape, when book 1's title is the series name. The catalog
+  check sees only works that exist, only titles that start the same way (a different
+  leading article hides a rival), and only the 50 shortest of those. A series name that is
+  no book's title passes for any volume titled that way ("The Lord of the Rings" for "The
+  Lord of the Rings: The Two Towers").
+- **A trailing parenthetical on the given title is ignored** ("The Girl (Who Lived)" for
+  "The Girl"), and symbols fold away ("C++" for "C").
 - **A model can pass the check and still mislead.** The refusal names the catalog title, so
   the model can call again with it while its prose keeps the other name. The check forces
   the model to state which book the id is, and the result repeats it; it cannot make the
   reply agree. The row the reader sees always shows the catalog title.
 - **Strict in the other direction.** Spelled-out numbers ("1984" / "Nineteen Eighty-Four"),
-  translated titles and subtitles set off by a dash are refused. The refusal names the
+  translated titles, a re-worded series parenthetical ("Cress (Lunar Chronicles Book 3)")
+  and subtitles set off by a dash are refused. `enrich_and_persist_work` returns only the
+  id, so the first present of a freshly enriched book can be refused when the scouts'
+  title differs from the one the model used. The refusal names the
   catalog title, so the cost is one more call. A catalog title with no letters or digits
   matches only itself.
 - **Presenting a book the reply is about is still a prompt rule**, as is "save exactly what
   was asked": the tools cannot know what the reader asked for. `save_to_read` with a
   matching id and title saves any catalog book.
-- **Enriching to present costs a fast-pass enrichment** each time the Librarian swaps in a
-  volume that is not in the catalog (ADR-071's enrichment path; deep analysis runs later).
+- **Enriching to present costs a fast-pass enrichment plus a queued deep pass** each time
+  the Librarian swaps in a volume that is not in the catalog, and each time the reader asks
+  about a book by name that is not in it (the "reply is substantially about one book"
+  rule). That makes enrichment part of ordinary conversation about uncatalogued books; the
+  per-user metering of #155 is the bound.
+- **The Claude backend validates the whole call against the schema first.** A pick without
+  `title` fails the entire `present_recommendations` call there with a validation error,
+  not a per-pick `missing_title`; `because_tropes: null` is rejected the same way. Web chat
+  runs ADK, where an untitled pick reaches the tool and is refused alone.
 - **A save-created pitch starts its cooldown at save time.** Harmless while the book is on
   the list (the list already holds it back). If the reader removes it within the window,
   the remainder of the cooldown still applies, as for a presented book.

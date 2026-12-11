@@ -166,6 +166,21 @@ def save(
     return existing, created
 
 
+def link_pitch(session: Session, entry: ToRead, suggestion_id: UUID) -> bool:
+    """Give an entry the pitch its card takes its reason from, if it has none yet (the
+    same rule `save` applies to an existing entry).
+
+    Returns:
+        Whether the entry was changed.
+    """
+    if entry.suggestion_id is not None:
+        return False
+    entry.suggestion_id = suggestion_id
+    entry.updated_at = _now()
+    session.flush()
+    return True
+
+
 def _clear_dismissal(session: Session, *, user_id: UUID, work_id: UUID) -> None:
     """Keeping a book takes back an earlier "Not for me" on it (GH #163), so a book saved
     and later removed is not held out of recommendations forever. Imported here, not at

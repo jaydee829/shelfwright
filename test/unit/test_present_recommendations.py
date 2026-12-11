@@ -192,6 +192,12 @@ def test_title_problem(given, catalog, expected):
     assert (problem[0] if problem else None) == expected
 
 
+def test_adk_declares_update_suggestion_status_with_a_required_title():
+    schema = FunctionTool(make_async_tool(server.update_suggestion_status))._get_declaration().parameters_json_schema
+    assert sorted(schema["required"]) == ["status", "title", "work_id"]
+    assert schema["properties"]["title"]["type"] == "string"
+
+
 def test_title_problem_names_both_titles_on_one_bounded_line():
     """Both titles are untrusted text (catalog titles are web-derived): flattened to one
     line and cut, so neither can add lines to the tool result."""
@@ -237,6 +243,25 @@ def test_save_to_read_rejects_a_missing_title_before_any_query(title):
     with patch("agentic_librarian.mcp.server.db_manager") as db:
         reply = server.save_to_read(str(uuid4()), title)
     assert reply.startswith("Error: not saved (missing_title).")
+    db.get_session.assert_not_called()
+
+
+@pytest.mark.parametrize("justification", [["a reason"], 7, {"text": "x"}, None])
+def test_save_to_read_tolerates_a_justification_that_is_not_text(justification):
+    """Found by the adversarial pass: a list here raised out of the tool. It is treated as
+    no justification, and the call goes on to its checks (here: the title)."""
+    with patch("agentic_librarian.mcp.server.db_manager") as db:
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Another Book"
+        reply = server.save_to_read(str(uuid4()), "Piranesi", justification=justification)
+    assert reply.startswith("Error: not saved (title_mismatch)")
+
+
+@pytest.mark.parametrize("title", ["", "   ", None, 7])
+def test_update_suggestion_status_rejects_a_missing_title_before_any_query(title):
+    with patch("agentic_librarian.mcp.server.db_manager") as db:
+        reply = server.update_suggestion_status(str(uuid4()), "Dismissed", title)
+    assert reply.startswith("Error: nothing changed (missing_title).")
     db.get_session.assert_not_called()
 
 

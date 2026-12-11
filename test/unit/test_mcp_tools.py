@@ -237,7 +237,7 @@ def test_update_suggestion_status_rejects_legacy_statuses(status):
     """GH #163: only 'Dismissed' and 'Removed' remain. The old statuses are refused before
     any database work (no db_manager is patched here: touching it would fail)."""
     with patch("agentic_librarian.mcp.server.db_manager") as db:
-        resp = update_suggestion_status(work_id=str(uuid4()), status=status)
+        resp = update_suggestion_status(work_id=str(uuid4()), status=status, title="T")
     assert resp == f"Error: status must be one of Dismissed, Removed; got {status!r}."
     db.get_session.assert_not_called()
 

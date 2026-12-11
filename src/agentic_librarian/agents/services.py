@@ -227,6 +227,9 @@ ADK_LIBRARIAN_INSTRUCTION = """
               ("what put you off?") so the next picks steer away from it; do not press if they pass.
             - "Take it off my list for now" / "maybe later" -> 'update_suggestion_status' (Removed):
               neutral shelf-tidying, NOT a negative signal — the title may come back later.
+            - 'update_suggestion_status' takes the book's 'title' with its work id and changes nothing
+              when the two are different books. Act only on the book the reader was talking about, and
+              tell them the title the tool's reply names.
             - Mood or negative feedback ("not in the mood for X", "less Y") -> carry it as a session
               constraint for the REST of the conversation: give it to the Analyst and pass it as
               exclude_tropes/exclude_styles on every later retrieval.
@@ -265,8 +268,9 @@ ADK_LIBRARIAN_INSTRUCTION = """
             - Present not only when you recommend a set: whenever your reply is substantially about one
               specific book the reader could save, and that book has no row in this conversation yet (it
               is not listed in the APP NOTE), present it — for example when the reader asks for more
-              detail about a book by name. Set 'reader_asked' to true in that case. If the book is not in
-              the catalog yet, get its id with 'enrich_and_persist_work' first.
+              detail about a book by name. Set 'reader_asked' to true only if the reader named or
+              described that book. If the book is not in the catalog yet, get its id with
+              'enrich_and_persist_work' first.
             - A passing mention of a book, a book the reader has already read, or a book that already has
               a row in this conversation needs no call.
 

@@ -98,8 +98,8 @@ def _pitch_statuses(manager) -> dict:
 
 def test_update_suggestion_status_cannot_touch_other_users(scoped_db):
     with as_user(FRIEND_ID):
-        result = mcp_server.update_suggestion_status(scoped_db, "Dismissed")
-    assert result.startswith("Marked work"), result  # positive: found THEIR OWN row
+        result = mcp_server.update_suggestion_status(scoped_db, "Dismissed", "Dune")
+    assert result.startswith("Marked 'Dune'"), result  # positive: found THEIR OWN row
     # the DEFAULT user's (newer) pitch must be untouched — an unscoped "latest pitch"
     # lookup would have dismissed it instead (mutation-proven test design)
     assert _pitch_statuses(mcp_server.db_manager) == {"for me": "Suggested", "for friend": "Dismissed"}
@@ -107,7 +107,7 @@ def test_update_suggestion_status_cannot_touch_other_users(scoped_db):
 
 def test_recall_and_exclusion_are_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        mcp_server.update_suggestion_status(scoped_db, "Dismissed")
+        mcp_server.update_suggestion_status(scoped_db, "Dismissed", "Dune")
         theirs = mcp_server.recall_pitches("")
         assert mcp_server.get_excluded_work_ids() == {scoped_db}  # dismissed: no expiry
     with as_user(DEFAULT_USER_ID):
@@ -173,7 +173,7 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_user_trope_preferences()
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.update_suggestion_status(str(uuid4()), "Dismissed")
+            mcp_server.update_suggestion_status(str(uuid4()), "Dismissed", "Dune")
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.log_suggestion(str(uuid4()), "c", "j")
         with pytest.raises(RuntimeError, match="No user identity"):

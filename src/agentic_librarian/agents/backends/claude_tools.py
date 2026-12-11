@@ -165,8 +165,8 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
         "update_suggestion_status",
         _doc(mcp_server.update_suggestion_status),
         _schema(
-            {"work_id": _STR, "status": {**_STR, "enum": list(mcp_server._SUGGESTION_STATUSES)}},
-            required=["work_id", "status"],
+            {"work_id": _STR, "status": {**_STR, "enum": list(mcp_server._SUGGESTION_STATUSES)}, "title": _STR},
+            required=["work_id", "status", "title"],
         ),
         mcp_server.update_suggestion_status,
     ),

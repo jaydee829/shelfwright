@@ -6,7 +6,15 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_librarian.pitches.title_match import fold_title, titles_match
+from agentic_librarian.pitches.title_match import (
+    BY_COLON,
+    DIRECT,
+    MAX_TITLE_CHARS,
+    NO_MATCH,
+    fold_title,
+    match_strength,
+    titles_match,
+)
 
 CRESS = "Cress (The Lunar Chronicles, #3)"
 BABEL = "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Translators' Revolution"
@@ -24,6 +32,8 @@ BABEL = "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Tr
         ("Cress", CRESS),
         ("Cinder (The Lunar Chronicles, #1)", "Cinder"),
         ("Cress [The Lunar Chronicles 3]", "Cress"),
+        ("Cress", "Cress (The Lunar Chronicles, #3)."),  # punctuation after the parenthetical
+        ("Foo", "Foo (Bar) (Baz)"),
         ("The Fifth Season", "The Fifth Season (The Broken Earth, #1)"),
         # a subtitle after a colon left off, or added
         ("Babel", BABEL),
@@ -94,6 +104,12 @@ def test_same_book_matches(given, catalog):
         # the subtitle or the parenthetical alone is not the title
         ("Or the Necessity of Violence", BABEL),
         ("A Novel", "Piranesi: A Novel"),
+        # outside Latin script a mark is part of the word, not an accent
+        ("かき", "がき"),
+        ("ハハ", "パパ"),
+        ("कमल", "कमला"),
+        # over-long on either side
+        ("A" * (MAX_TITLE_CHARS + 1), "A" * (MAX_TITLE_CHARS + 1)),
         # blank or unusable on either side
         ("", "Piranesi"),
         ("   ", "Piranesi"),
@@ -137,3 +153,37 @@ def test_the_rule_is_symmetric(a, b):
 )
 def test_fold_title(text, folded):
     assert fold_title(text) == folded
+
+
+@pytest.mark.parametrize(
+    "given,catalog,strength",
+    [
+        ("Cress", CRESS, DIRECT),
+        (CRESS, "Cress", DIRECT),
+        ("cress", "Cress", DIRECT),
+        ("Babel", BABEL, BY_COLON),
+        (BABEL, "Babel", BY_COLON),
+        # the shape the tools check against the catalog: a series name before a colon
+        ("Dune", "Dune: House Atreides", BY_COLON),
+        ("The Hunger Games: Catching Fire", "The Hunger Games", BY_COLON),
+        ("Thrawn", "Thrawn: Alliances (Star Wars: Thrawn, #2)", BY_COLON),
+        ("Cinder", CRESS, NO_MATCH),
+        ("", "Cress", NO_MATCH),
+    ],
+)
+def test_match_strength(given, catalog, strength):
+    assert match_strength(given, catalog) == strength
+    assert titles_match(given, catalog) is (strength != NO_MATCH)
+
+
+@pytest.mark.parametrize("title", ["a:" * 250, ":" * 499 + "a", "(a)" * 160, "a (" * 160, "[" * 500])
+def test_a_pathological_title_is_cheap_to_compare(title):
+    """Titles are model text or web-derived catalog text, compared while the reader's
+    presenting lock is held. The cuts per title are bounded, so this is fast."""
+    import time
+
+    started = time.perf_counter()
+    match_strength(title, "b")
+    match_strength("b", title)
+    match_strength(title, title)
+    assert time.perf_counter() - started < 0.5
