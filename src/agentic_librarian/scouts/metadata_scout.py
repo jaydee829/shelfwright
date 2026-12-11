@@ -53,15 +53,17 @@ _gbooks_nokey_warned = False
 logger = logging.getLogger(__name__)
 
 
-# --- ISBN GUARD (GH #145) ---
+# --- RECORD GUARD (GH #145) ---
 #
-# An ISBN identifies one book, so it is kept only when the record it came from IS the book that
-# was asked for. Both API scouts search by words and can hand back a different book (a more-read
-# series opener for a sequel, a first hit that only shares a word); before this guard that
-# book's ISBN landed on the work asked for, and prod ended up with one ISBN on several works.
-# ScoutManager.enrich is the only place an ISBN enters a persisted row, so the check lives
-# there. Residuals: it cannot tell two books with the same title AND a matching author name
-# apart, and it does not check the edition's format (Google Books results carry none).
+# A catalog source's record is merged only when it IS the book that was asked for. Both API
+# scouts search by words and can hand back a different book (a more-read series opener for a
+# sequel, a first hit that only shares a word); before this guard that book's ISBN, page count,
+# description and genres landed on the work asked for, and prod ended up with one ISBN on
+# several works. ScoutManager.enrich is the only place a scout record enters a persisted row,
+# so the check lives there, per source: one source's wrong record does not stop another's
+# right one. Residuals: it cannot tell two books with the same title AND a matching author name
+# apart, it does not check the edition's format (Google Books results carry none), and it does
+# not judge the LLM scouts' records (see BaseScout.catalog_record).
 
 
 def _title_strength(source_titles: list[str], title: str) -> int:
@@ -99,8 +101,8 @@ def _author_agrees(author: str, source_names: list) -> bool:
     return any(tokens <= wanted or wanted <= tokens for tokens in listed)
 
 
-def isbn_source_agrees(record: dict, *, title: str, author: str) -> bool:
-    """Whether a scout record is the book asked for, so that its ISBN may be kept (GH #145).
+def record_agrees(record: dict, *, title: str, author: str) -> bool:
+    """Whether a scout record is the book asked for, so that it may be merged (GH #145).
 
     The record's title (alone, or with its subtitle) must name `title` directly: equal once
     folded, or equal once a trailing series parenthetical is removed. A match that needs a cut
@@ -113,7 +115,7 @@ def isbn_source_agrees(record: dict, *, title: str, author: str) -> bool:
         author: The author the scouts were asked for.
 
     Returns:
-        False for a record with no title: an ISBN whose book is unknown is not kept.
+        False for a record with no title: a record whose book is unknown is not the book.
     """
     from agentic_librarian.pitches.title_match import DIRECT
 
@@ -126,6 +128,13 @@ def isbn_source_agrees(record: dict, *, title: str, author: str) -> bool:
 
 class BaseScout(ABC):
     """Abstract base class for all metadata scouts."""
+
+    # True for a source that answers with ONE catalog record of a book (title, contributors,
+    # ISBN, pages). ScoutManager discards such a record whole when it is not the book asked
+    # for (GH #145). The LLM scouts stay False: the style and trope scouts return no title to
+    # judge, and the audiobook scouts' titles come from a page or a model and often carry
+    # "Book 1" or "Unabridged", which the title rule would refuse.
+    catalog_record = False
 
     def __init__(self, api_key: str = None):
         self.api_key = api_key
@@ -152,6 +161,8 @@ class BaseScout(ABC):
 
 class APIScout(BaseScout):
     """Abstract base class for scouts interacting with structured REST/GraphQL APIs."""
+
+    catalog_record = True
 
     def __init__(self, api_key: str = None, timeout: int = 10):
         super().__init__(api_key)
@@ -700,26 +711,30 @@ class ScoutManager:
             if not res:
                 continue
 
+            agrees = record_agrees(res, title=title, author=author)
+            if scout.catalog_record and not agrees:
+                # Nothing of another book's record may reach the work: not its ISBN, and not
+                # its pages, description, genres or contributors either.
+                logger.warning(
+                    "%s record discarded: it is %r by %r, the book asked for is %r by %r (GH #145)",
+                    scout.source_name,
+                    res.get("title"),
+                    [c.get("name") for c in res.get("contributors") or [] if isinstance(c, dict)],
+                    title,
+                    author,
+                )
+                continue
+
             merged_data["source_priority"].append(scout.source_name)
 
             # Prioritized Merge Logic:
             # Only update fields if they are currently empty (None, "", 0, or default title)
             # Since we iterate in priority order, the first valid value found stays.
 
-            if isbn := res.get("isbn_13"):
-                if isbn_source_agrees(res, title=title, author=author):
-                    merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
-                else:
-                    # Only the ISBN is refused; the rest of the record merges as before.
-                    logger.warning(
-                        "ISBN %s from %s not kept: its record is %r by %r, the book asked for is %r by %r (GH #145)",
-                        isbn,
-                        scout.source_name,
-                        res.get("title"),
-                        [c.get("name") for c in res.get("contributors") or [] if isinstance(c, dict)],
-                        title,
-                        author,
-                    )
+            # An ISBN identifies one book, so even a record that is not judged as a whole
+            # (catalog_record False) supplies one only when it is the book asked for.
+            if agrees and (isbn := res.get("isbn_13")):
+                merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
 
             if merged_data["title"] == title and (t := res.get("title")):
                 merged_data["title"] = t

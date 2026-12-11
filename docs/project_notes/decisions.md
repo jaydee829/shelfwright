@@ -2185,7 +2185,7 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **The Claude backend** has the same schemas, descriptions and prompt, and no turn
   context: a save-created pitch there has no `turn_id` and no position.
 
-### ADR-074: An ISBN is kept only when its source record is the book asked for; shared ISBNs are blanked, not adjudicated (2026-12-11)
+### ADR-075: A catalog source's record is merged only when it is the book asked for; shared ISBNs are blanked, not adjudicated (2026-12-11)
 
 **Context:**
 - GH #145 (bugs.md 2026-12-11): prod holds 22 ISBNs on more than one work (19 on two works,
@@ -2198,26 +2198,41 @@ This file documents key architectural decisions, their context, and trade-offs.
   title, kept the hits by the same author and took the most read: a sequel lost to its
   series opener. When no hit matched the author it took the most-read hit of any author.
   Google Books asked for one result of an unquoted `intitle:<title> inauthor:<author>`
-  query and took it. Neither result's title was compared
-  with the title asked for, so the ISBN, and the rest of that record, landed on the work.
+  query and took it. Neither result's title was compared with the title asked for, so the
+  ISBN, and the rest of that record (pages, description, genres, contributors, dates),
+  landed on the work.
 - The source record's title was never stored. Nothing in the database says which member of
   a shared group, if any, is the ISBN's real book.
 
 **Decision:**
-- **The guard is in `ScoutManager.enrich`** (`scouts/metadata_scout.isbn_source_agrees`),
-  the one place an ISBN enters a row. A scout's ISBN is merged only if:
-  - the record's title names the title asked for **directly** under
+- **The guard is in `ScoutManager.enrich`** (`scouts/metadata_scout.record_agrees`), the one
+  place a scout record enters a row. A record agrees when:
+  - its title names the title asked for **directly** under
     `pitches/title_match.match_strength` (ADR-073's folding: equal, or equal once a trailing
     series parenthetical is removed). Google Books gives the subtitle separately, so its
     record is also tried as `title: subtitle`. A match that needs a cut at a colon
     (`BY_COLON`) is refused: "Dune" for "Dune: House Atreides" has the shape of a series
-    name. A record with no title is refused.
+    name. A record with no title does not agree.
   - when the record lists contributors, one of them is the author asked for: one name's
     words contain the other's, ignoring case, accents and punctuation ("Dennis Taylor" /
     "Dennis E. Taylor"). A record that lists nobody passes on its title.
-- **Only the ISBN is refused.** The record's other fields (pages, description, genres,
-  contributors) merge as before, and the refusal is logged at WARNING with both titles. A
-  later scout's matching record can still supply the ISBN.
+- **A catalog source's record that does not agree is discarded whole** (owner's decision,
+  PR #197 review). Nothing of it reaches the merge: no ISBN, page count, description,
+  genres, moods, contributors, dates, rating or thumbnail, and the source is not listed in
+  `source_priority`. One WARNING per discarded record names the source and both titles and
+  authors. Each source is judged on its own: a discarded Hardcover record does not stop an
+  agreeing Google Books record, and the reverse.
+- **"Catalog source" is `BaseScout.catalog_record`**, True on `APIScout` (Hardcover, Google
+  Books) and False on the LLM scouts. The style and trope scouts return no title to judge.
+  The audiobook scouts' titles come from an Audible page or a model and often carry "Book
+  1" or "Unabridged", which the title rule would refuse, so their narrators and minutes
+  merge as before. No LLM scout returns an ISBN today; if one did, it would be merged only
+  from an agreeing record.
+- **When every catalog source is discarded, the scouts found nothing.** `enrich` returns
+  `{}` exactly as when the sources return nothing, so the existing not-found paths apply:
+  no work is created by the fast pass (POST /books 404, To Read add 422, import row
+  `not_found`, the Librarian's enrich tool reports it could not resolve the book), and the
+  completion pass ends `empty` without touching the edition.
 - **Result selection prefers the book asked for.** Hardcover's `_select_hit` ranks by title
   agreement first and reads second, inside each of its existing tiers (author match, then
   no companion, then anything). Google Books requests five results and takes the best by
@@ -2234,27 +2249,37 @@ This file documents key architectural decisions, their context, and trade-offs.
   wrong ISBN into a failed enrichment.
 
 **Alternatives Considered:**
+- Drop only the ISBN and keep the rest of a disagreeing record -> built first, then
+  replaced: an integration test showed the wrong book's page count overwriting a correct
+  one on an existing edition, and its description and genres feed recommendations.
 - A second guard in `persist_enriched_work` / `merge_edition_and_narrators` -> not done:
-  persist sees one merged row and not which record the ISBN came from, so it would need a
-  provenance field threaded through every caller and every test double, in two files with
-  other work in flight. The merge point already has both titles.
-- Drop the whole record when its title disagrees -> not done (owner's direction: keep the
-  rest). It would also empty the fast pass for a book whose only hit is a near match.
-- Accept `BY_COLON` matches -> rejected for now: a missing ISBN costs nothing a reader sees,
-  a wrong one is the bug. Costs ISBNs for works stored with a subtitle that the record
-  does not carry ("Project Hail Mary: A Novel" against "Project Hail Mary").
+  persist sees one merged row and not which record a field came from. The merge point has
+  each source's record and the title asked for.
+- Judge the audiobook scouts' records too -> not done here (see the decision above); it is
+  the same class of risk (the Audible lookup takes the first search hit) and is listed
+  below.
+- Accept `BY_COLON` matches -> rejected (owner kept the rule). With whole-record discard
+  this now decides whether a book can be added at all, not only whether it gets an ISBN;
+  see the first residual.
 - Keep one owner per shared group -> not done: no stored fact identifies it. The provable
   rule is to look each shared ISBN up at its source (Google Books `q=isbn:<isbn>`) and keep
-  the member that passes this same guard; that is a re-fetch, described below.
+  the member that passes this same guard; that is a re-fetch.
 - Title-only guard (no author) -> rejected: two works with one title exist in this catalog,
   and Hardcover's no-author fallback returns the most-read book of that title.
 
 **Consequences / residuals:**
-- **Not run against the live APIs.** How often the guard refuses a correct ISBN (title
-  spelled differently by the source, an author under another name) is unknown; the WARNING
-  line `ISBN ... not kept` is the measure.
-- **A wrong record's other fields still land on the work** (page count, description,
-  genres, extra contributors). The better selection reduces that; nothing refuses it.
+- **A title the sources spell differently is now "not found".** A work asked for as
+  "Project Hail Mary: A Novel" does not agree with a Hardcover record titled "Project Hail
+  Mary" (a colon cut), nor does an author under another name. If both sources are discarded
+  the book cannot be added by that title, and an import row with such a title ends
+  `not_found`, where before it was created with whatever the sources returned. Google Books
+  records are rescued when their own subtitle completes the title. How often this happens
+  is unknown: **nothing here was run against the live APIs.** The WARNING line
+  `... record discarded` is the measure, and the first import after deploy is the test.
+- **Existing works are not re-judged.** Wrong descriptions, page counts and genres written
+  before this change stay; only shared ISBNs are repaired.
+- **The audiobook scouts are not judged** (above): a wrong Audible hit can still supply
+  narrators and minutes.
 - **Format is not checked.** Hardcover falls back to its first edition when none has the
   requested format, and Google Books results carry no format, so an edition can hold the
   ISBN of another format of the same book. Not counted in the 22: it does not cross works.

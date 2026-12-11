@@ -1,8 +1,8 @@
 # Runbook: blank the ISBNs that sit on more than one work (GH #145)
 
 Operator-run, one time, after the PR with the writer guard is merged and deployed. Before
-that guard (ADR-074) a scout could return a different book than the one asked for, and that
-book's ISBN was stored on the work asked for. An ISBN on N distinct works is wrong on at
+that guard (ADR-075) a scout could return a different book than the one asked for, and that
+book's ISBN was stored on the work asked for. The guard now discards such a record whole. An ISBN on N distinct works is wrong on at
 least N - 1 of them, and nothing stored says which one is right, so the repair sets all of
 them to NULL.
 
@@ -120,7 +120,9 @@ Nothing in the app shows an ISBN, so there is nothing to look at in the UI. What
   under `works_same_isbn` or `works_same_isbn_title_mismatch`.
 - A blanked edition counts as "needs completion": the next time a reader changes a history
   entry's format to that edition, the completion pass runs for it and fetches an ISBN
-  through the guarded writer. Until then it stays blank.
+  through the guarded writer. Until then it stays blank. It also stays blank if neither
+  source returns a record that agrees with the work's title and author: the pass then
+  ends `empty` and logs `... record discarded` for each source.
 
 ## Rollback
 

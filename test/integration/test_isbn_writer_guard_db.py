@@ -1,12 +1,14 @@
-"""GH #145, end to end at the database: what each ISBN writer stores when the scouts hand
+"""GH #145, end to end at the database: what each writer stores when a catalog source hands
 back a record for another book. A real ScoutManager merges fake scout records, and the real
-persist code writes the edition."""
+persist code writes the work and the edition."""
 
 from __future__ import annotations
 
-import pytest
+from datetime import date
 
-from agentic_librarian.db.models import Edition, Work
+import pytest
+from sqlalchemy import create_engine, text
+
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.scouts import metadata_scout as md_scout
@@ -15,10 +17,12 @@ pytestmark = pytest.mark.db_integration
 
 BOOK_1_ISBN = "9780000001451"
 BOOK_2_ISBN = "9780000001452"
-EARLIER_ISBN = "9780000001453"
+NEWER_ISBN = "9780000001453"
 
 
-class _FakeScout(md_scout.BaseScout):
+class _CatalogScout(md_scout.BaseScout):
+    catalog_record = True
+
     def __init__(self, data: dict):
         super().__init__()
         self.data = data
@@ -27,25 +31,39 @@ class _FakeScout(md_scout.BaseScout):
         return dict(self.data)
 
 
-def _manager(record: dict) -> md_scout.ScoutManager:
+def _manager(*records: dict) -> md_scout.ScoutManager:
     manager = md_scout.ScoutManager()
-    manager.register_scout(_FakeScout(record), priority=1)
+    for priority, record in enumerate(records, start=1):
+        manager.register_scout(_CatalogScout(record), priority=priority)
     return manager
 
 
-def _record(title: str, isbn: str, pages: int) -> dict:
-    return {
-        "title": title,
-        "contributors": [{"name": "Casualfarmer", "role": "Author"}],
-        "isbn_13": isbn,
-        "page_count": pages,
-        "description": f"About {title}.",
-        "genres": {"fantasy"},
-    }
-
-
-BOOK_1 = _record("Beware of Chicken", BOOK_1_ISBN, 500)
-BOOK_2 = _record("Beware of Chicken 2", BOOK_2_ISBN, 620)
+BOOK_1 = {
+    "title": "Beware of Chicken",
+    "contributors": [
+        {"name": "Casualfarmer", "role": "Author"},
+        {"name": "Book One Illustrator", "role": "Illustrator"},
+    ],
+    "isbn_13": BOOK_1_ISBN,
+    "page_count": 500,
+    "audio_minutes": 900,
+    "description": "About book one.",
+    "genres": {"book-one-genre"},
+    "moods": {"book-one-mood"},
+    "publication_date": "2022-05-01",
+    "original_publication_date": "2021-01-01",
+}
+BOOK_2 = {
+    "title": "Beware of Chicken 2",
+    "contributors": [{"name": "Casualfarmer", "role": "Author"}],
+    "isbn_13": BOOK_2_ISBN,
+    "page_count": 620,
+    "description": "About book two.",
+    "genres": {"fantasy"},
+    "moods": {"cozy"},
+    "publication_date": "2023-06-06",
+    "original_publication_date": "2022-01-01",
+}
 
 
 @pytest.fixture
@@ -56,64 +74,111 @@ def manager(db_url, monkeypatch):
     db.engine.dispose()
 
 
-def _edition(db: DatabaseManager, work_id, fmt: str) -> dict:
-    with db.get_session() as session:
-        work = session.get(Work, work_id)
-        edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).one()
+@pytest.fixture
+def engine(db_url):
+    eng = create_engine(db_url)
+    yield eng
+    eng.dispose()
+
+
+def _catalog(engine) -> dict[str, list[dict]]:
+    """Every row a scout record can reach, with every column."""
+    with engine.connect() as connection:
         return {
-            "title": work.title,
-            "description": work.description,
-            "isbn_13": edition.isbn_13,
-            "page_count": edition.page_count,
+            name: [dict(row) for row in connection.execute(text(f"SELECT * FROM {name} ORDER BY 1")).mappings()]
+            for name in ("works", "editions", "authors", "work_contributors", "tropes", "work_tropes")
         }
 
 
+def _stored(engine, work_id) -> dict:
+    with engine.connect() as connection:
+        work = connection.execute(text("SELECT * FROM works WHERE id = :id"), {"id": work_id}).mappings().one()
+        edition = (
+            connection.execute(text("SELECT * FROM editions WHERE work_id = :id"), {"id": work_id}).mappings().one()
+        )
+        contributors = connection.execute(
+            text(
+                "SELECT a.name, wc.role FROM work_contributors wc JOIN authors a ON a.id = wc.author_id "
+                "WHERE wc.work_id = :id ORDER BY a.name"
+            ),
+            {"id": work_id},
+        ).all()
+    return {
+        "title": work["title"],
+        "description": work["description"],
+        "genres": sorted(work["genres"] or []),
+        "moods": sorted(work["moods"] or []),
+        "original_publication_year": work["original_publication_year"],
+        "contributors": [tuple(row) for row in contributors],
+        "format": edition["format"],
+        "isbn_13": edition["isbn_13"],
+        "page_count": edition["page_count"],
+        "audio_minutes": edition["audio_minutes"],
+        "publication_date": edition["publication_date"],
+    }
+
+
+def _book_2_as_stored() -> dict:
+    return {
+        "title": "Beware of Chicken 2",
+        "description": "About book two.",
+        "genres": ["Fantasy"],
+        "moods": ["Cozy"],
+        "original_publication_year": 2022,
+        "contributors": [("Casualfarmer", "Author")],
+        "format": "ebook",
+        "isbn_13": BOOK_2_ISBN,
+        "page_count": 620,
+        "audio_minutes": None,
+        "publication_date": date(2023, 6, 6),
+    }
+
+
+def test_fast_pass_creates_nothing_when_the_only_record_is_another_book(manager, engine, monkeypatch):
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(BOOK_1))
+    before = _catalog(engine)
+
+    assert two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook") is None
+
+    assert _catalog(engine) == before
+    assert before["works"] == [] and before["editions"] == [] and before["authors"] == []
+
+
 @pytest.mark.parametrize(
-    ("record", "expected_isbn"),
-    [pytest.param(BOOK_1, None, id="record_is_book_1"), pytest.param(BOOK_2, BOOK_2_ISBN, id="record_is_the_book")],
+    "records",
+    [pytest.param((BOOK_1, BOOK_2), id="first_source_wrong"), pytest.param((BOOK_2, BOOK_1), id="second_source_wrong")],
 )
-def test_fast_pass_stores_the_isbn_only_of_the_book_asked_for(manager, monkeypatch, record, expected_isbn):
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(record))
+def test_fast_pass_stores_only_the_agreeing_sources_record(manager, engine, monkeypatch, records):
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(*records))
 
     work_id, created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
 
     assert created is True
-    assert _edition(manager, work_id, "ebook") == {
-        "title": "Beware of Chicken 2",
-        "description": record["description"],
-        "isbn_13": expected_isbn,
-        "page_count": record["page_count"],
-    }
-    with manager.get_session() as session:
-        assert session.query(Edition).count() == 1
+    assert _stored(engine, work_id) == _book_2_as_stored()
+    after = _catalog(engine)
+    assert len(after["works"]) == 1 and len(after["editions"]) == 1
+    assert [author["name"] for author in after["authors"]] == ["Casualfarmer"]
 
 
-@pytest.mark.parametrize(
-    ("record", "expected_isbn"),
-    [
-        pytest.param(BOOK_1, EARLIER_ISBN, id="record_is_book_1_keeps_what_was_stored"),
-        pytest.param(BOOK_2, BOOK_2_ISBN, id="record_is_the_book"),
-    ],
-)
-def test_completion_pass_stores_the_isbn_only_of_the_book_asked_for(manager, monkeypatch, record, expected_isbn):
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager({**BOOK_2, "isbn_13": EARLIER_ISBN}))
+def test_completion_pass_leaves_a_correct_edition_alone_when_the_record_is_another_book(manager, engine, monkeypatch):
+    """Before the guard, book 1's page count and ISBN overwrote the stored ones here."""
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(BOOK_2))
     work_id, _created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
-    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _manager(record))
-
-    assert two_phase.complete_edition(work_id, "ebook") == "done"
-
-    stored = _edition(manager, work_id, "ebook")
-    assert stored["isbn_13"] == expected_isbn
-    # Only the ISBN is guarded: the rest of the record still merges, as it did before.
-    assert stored["page_count"] == record["page_count"]
-
-
-def test_completion_pass_leaves_a_blank_isbn_blank_when_the_record_is_another_book(manager, monkeypatch):
-    """The state the repair tool leaves behind: a later completion must not refill it wrongly."""
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(BOOK_1))
-    work_id, _created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
+    before = _catalog(engine)
     monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _manager(BOOK_1))
 
+    assert two_phase.complete_edition(work_id, "ebook") == "empty"
+
+    assert _catalog(engine) == before
+    assert _stored(engine, work_id) == _book_2_as_stored()
+
+
+def test_completion_pass_merges_the_agreeing_sources_record(manager, engine, monkeypatch):
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(BOOK_2))
+    work_id, _created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
+    newer = {**BOOK_2, "isbn_13": NEWER_ISBN, "page_count": 624}
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _manager(BOOK_1, newer))
+
     assert two_phase.complete_edition(work_id, "ebook") == "done"
 
-    assert _edition(manager, work_id, "ebook")["isbn_13"] is None
+    assert _stored(engine, work_id) == {**_book_2_as_stored(), "isbn_13": NEWER_ISBN, "page_count": 624}

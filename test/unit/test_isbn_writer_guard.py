@@ -1,9 +1,10 @@
-"""GH #145: an ISBN is kept only when the record it came from is the book that was asked for.
+"""GH #145: a catalog source's record reaches a work only when it is the book asked for.
 
 Every writer of `editions.isbn_13` (the fast pass and the Flow-1 ETL through
 persist_enriched_work, the format-completion pass through merge_edition_and_narrators) takes
-its ISBN from ScoutManager.enrich, so the guard lives there. These tests cover the rule, the
-two result selections that used to hand back the wrong book, and each writer driven through a
+its metadata from ScoutManager.enrich, so the guard lives there. These tests cover the rule,
+the merge (a record for another book is discarded whole, each source on its own), the two
+result selections that used to hand back the wrong book, and each writer driven through a
 real ScoutManager."""
 
 import logging
@@ -28,10 +29,24 @@ class _FakeScout(md_scout.BaseScout):
         return dict(self.data)
 
 
-def _manager(*results: dict) -> md_scout.ScoutManager:
+class Hardcover(_FakeScout):
+    """Stands in for a catalog source; the class name is the source name in the log."""
+
+    catalog_record = True
+
+
+class GoogleBooks(_FakeScout):
+    catalog_record = True
+
+
+class LLMStyle(_FakeScout):
+    """Stands in for an LLM scout: its record is not a catalog record of one book."""
+
+
+def _manager(*scouts: md_scout.BaseScout) -> md_scout.ScoutManager:
     manager = md_scout.ScoutManager()
-    for priority, data in enumerate(results, start=1):
-        manager.register_scout(_FakeScout(data), priority=priority)
+    for priority, scout in enumerate(scouts, start=1):
+        manager.register_scout(scout, priority=priority)
     return manager
 
 
@@ -94,51 +109,149 @@ def _record(title, authors=("Ann Author",), **extra) -> dict:
         pytest.param(_record("Relentless", authors=("",)), "Relentless", "Ann Author", True, id="record_author_blank"),
     ],
 )
-def test_isbn_source_agreement(record, title, author, agrees):
-    assert md_scout.isbn_source_agrees(record, title=title, author=author) is agrees
+def test_record_agreement(record, title, author, agrees):
+    assert md_scout.record_agrees(record, title=title, author=author) is agrees
 
 
-# --- ScoutManager.enrich: the single place an ISBN enters a row -----------------------------
+# --- ScoutManager.enrich: the single place a scout record enters a row -----------------------
+
+# Every field a catalog source can supply, so "nothing of it reached the merge" is checkable.
+BOOK_1 = {
+    "title": "Ender's Game",
+    "contributors": [{"name": "Ann Author", "role": "Author"}, {"name": "Nora Narrator", "role": "Narrator"}],
+    "isbn_13": ISBN,
+    "page_count": 324,
+    "description": "Book one.",
+    "genres": {"book-one-genre"},
+    "moods": {"book-one-mood"},
+    "average_rating": 4.3,
+    "thumbnail": "https://example.test/book-one.jpg",
+    "audio_minutes": 710,
+    "publication_date": "1985-01-15",
+    "original_publication_date": "1985-01-15",
+}
+THE_BOOK = {
+    "title": "Ender's Shadow",
+    "contributors": [{"name": "Ann Author", "role": "Author"}],
+    "isbn_13": OTHER_ISBN,
+    "page_count": 379,
+    "description": "The parallel novel.",
+    "genres": {"shadow-genre"},
+    "moods": {"shadow-mood"},
+    "publication_date": "1999-09-01",
+    "original_publication_date": "1999-09-01",
+}
+SAME_TITLE_OTHER_AUTHOR = {**BOOK_1, "title": "Ender's Shadow", "contributors": [{"name": "Somebody Else"}]}
 
 
-def test_enrich_drops_the_isbn_of_a_record_for_another_book_and_keeps_the_rest(caplog):
-    wrong = _record("Ender's Game", page_count=324, description="Book one.", genres=["Sci-Fi"])
+def _merged_from_the_book(source: str) -> dict:
+    """What enrich returns when THE_BOOK is the only record merged."""
+    return {
+        "title": "Ender's Shadow",
+        "contributors": [{"name": "Ann Author", "role": "Author"}],
+        "genres": ["shadow-genre"],
+        "moods": ["shadow-mood"],
+        "source_priority": [source],
+        "author_style": {},
+        "narrator_styles": {},
+        "work_style": {},
+        "narrator_names": [],
+        "enriched_tropes": [],
+        "isbn_13": OTHER_ISBN,
+        "page_count": 379,
+        "description": "The parallel novel.",
+        "publication_date": "1999-09-01",
+        "original_publication_year": 1999,
+    }
+
+
+def _discards(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == md_scout.logger.name and r.levelno == logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [pytest.param(BOOK_1, id="another_title"), pytest.param(SAME_TITLE_OTHER_AUTHOR, id="another_author")],
+)
+def test_enrich_discards_a_catalog_record_for_another_book_whole(caplog, record):
+    """No source contributed, so enrich reports nothing found: not one field of the record."""
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        result = _manager(Hardcover(record)).enrich("Ender's Shadow", "Ann Author")
+
+    assert result == {}
+    (message,) = _discards(caplog)
+    assert message.startswith("Hardcover record discarded")
+    assert repr(record["title"]) in message and repr("Ender's Shadow") in message
+    assert record["contributors"][0]["name"] in message and "Ann Author" in message
+
+
+@pytest.mark.parametrize(
+    ("scouts", "kept_source", "discarded_source"),
+    [
+        pytest.param((Hardcover(BOOK_1), GoogleBooks(THE_BOOK)), "GoogleBooks", "Hardcover", id="first_source_wrong"),
+        pytest.param((Hardcover(THE_BOOK), GoogleBooks(BOOK_1)), "Hardcover", "GoogleBooks", id="second_source_wrong"),
+    ],
+)
+def test_each_source_is_judged_on_its_own(caplog, scouts, kept_source, discarded_source):
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        result = _manager(*scouts).enrich("Ender's Shadow", "Ann Author")
+
+    # The whole merged record: any field of BOOK_1 that leaked in would make this differ.
+    assert result == _merged_from_the_book(kept_source)
+    (message,) = _discards(caplog)
+    assert message.startswith(f"{discarded_source} record discarded")
+
+
+def test_two_wrong_records_are_each_discarded_and_each_logged(caplog):
+    scouts = (Hardcover(BOOK_1), GoogleBooks(SAME_TITLE_OTHER_AUTHOR))
 
     with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
-        result = _manager(wrong).enrich("Ender's Shadow", "Ann Author")
+        result = _manager(*scouts).enrich("Ender's Shadow", "Ann Author")
 
-    assert "isbn_13" not in result
-    assert result["page_count"] == 324
-    assert result["description"] == "Book one."
-    assert result["genres"] == ["Sci-Fi"]
-    assert result["source_priority"] == ["_FakeScout"]
-    refusals = [r.getMessage() for r in caplog.records if ISBN in r.getMessage()]
-    assert len(refusals) == 1
-    assert "Ender's Game" in refusals[0] and "Ender's Shadow" in refusals[0]
+    assert result == {}
+    assert [message.split(" ")[0] for message in _discards(caplog)] == ["Hardcover", "GoogleBooks"]
 
 
-def test_enrich_keeps_the_isbn_of_the_matching_record_without_logging(caplog):
+def test_a_matching_record_is_merged_without_a_warning(caplog):
     with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
-        result = _manager(_record("Ender's Shadow")).enrich("Ender's Shadow", "Ann Author")
+        result = _manager(Hardcover(THE_BOOK)).enrich("Ender's Shadow", "Ann Author")
 
-    assert result["isbn_13"] == ISBN
-    assert caplog.records == []
+    assert result == _merged_from_the_book("Hardcover")
+    assert _discards(caplog) == []
 
 
-def test_enrich_takes_the_next_scouts_isbn_when_the_first_record_is_another_book():
-    wrong = _record("Ender's Game")
-    right = {**_record("Ender's Shadow"), "isbn_13": OTHER_ISBN}
+def test_first_matching_isbn_still_wins_over_a_later_one():
+    later = {**THE_BOOK, "isbn_13": ISBN}
 
-    result = _manager(wrong, right).enrich("Ender's Shadow", "Ann Author")
+    result = _manager(Hardcover(THE_BOOK), GoogleBooks(later)).enrich("Ender's Shadow", "Ann Author")
 
     assert result["isbn_13"] == OTHER_ISBN
+    assert result["source_priority"] == ["Hardcover", "GoogleBooks"]
 
 
-def test_enrich_first_matching_isbn_still_wins_over_a_later_one():
-    first = _record("Ender's Shadow")
-    later = {**_record("Ender's Shadow"), "isbn_13": OTHER_ISBN}
+def test_llm_scout_records_still_merge_when_the_catalog_record_is_discarded():
+    """The deep pass's style and trope records carry no title; they are not catalog records."""
+    styles = {"author_style": {"pacing": "fast"}, "tropes": [{"trope_name": "Child Prodigy"}]}
 
-    assert _manager(first, later).enrich("Ender's Shadow", "Ann Author")["isbn_13"] == ISBN
+    result = _manager(Hardcover(BOOK_1), LLMStyle(styles)).enrich("Ender's Shadow", "Ann Author")
+
+    assert result["source_priority"] == ["LLMStyle"]
+    assert result["author_style"] == {"pacing": "fast"}
+    assert result["enriched_tropes"] == [{"trope_name": "Child Prodigy"}]
+    assert result["contributors"] == [{"name": "Ann Author", "role": "Author"}]
+    assert result["genres"] == [] and result["moods"] == []
+    assert not {"isbn_13", "page_count", "description", "audio_minutes", "publication_date"} & set(result)
+
+
+def test_an_unjudged_record_for_another_book_never_supplies_the_isbn():
+    """An LLM scout's record merges as before, but an ISBN needs the book to agree."""
+    record = {**BOOK_1, "narrator_names": ["Nora Narrator"]}
+
+    result = _manager(LLMStyle(record)).enrich("Ender's Shadow", "Ann Author")
+
+    assert "isbn_13" not in result
+    assert result["narrator_names"] == ["Nora Narrator"]
+    assert result["audio_minutes"] == 710
 
 
 # --- result selection: the two places the wrong book came from ------------------------------
@@ -255,21 +368,28 @@ def test_google_books_reports_the_subtitle_for_the_guard(monkeypatch):
 
 # --- each writer, through a real ScoutManager ------------------------------------------------
 
-_WRONG = _record("Ender's Game", page_count=324)
-_RIGHT = _record("Ender's Shadow", page_count=379)
+
+def test_persist_row_is_absent_when_the_only_record_is_another_book():
+    """enrich_fast and enrich_deep get no row to hand to persist_enriched_work."""
+    manager = _manager(Hardcover(BOOK_1))
+
+    assert two_phase._run_scouts(manager, title="Ender's Shadow", author="Ann Author", fmt="ebook") is None
 
 
-@pytest.mark.parametrize(
-    ("record", "expected_isbn", "expected_pages"),
-    [pytest.param(_WRONG, None, 324, id="another_book"), pytest.param(_RIGHT, ISBN, 379, id="the_book")],
-)
-def test_persist_row_carries_only_a_guarded_isbn(record, expected_isbn, expected_pages):
-    """The row enrich_fast and enrich_deep hand to persist_enriched_work."""
-    row = two_phase._run_scouts(_manager(record), title="Ender's Shadow", author="Ann Author", fmt="ebook")
+def test_persist_row_holds_only_the_agreeing_sources_record():
+    manager = _manager(Hardcover(BOOK_1), GoogleBooks(THE_BOOK))
 
-    assert row.get("isbn_13") == expected_isbn
-    assert row["page_count"] == expected_pages
-    assert row["Title"] == "Ender's Shadow"
+    row = two_phase._run_scouts(manager, title="Ender's Shadow", author="Ann Author", fmt="ebook")
+
+    assert row == {
+        **_merged_from_the_book("GoogleBooks"),
+        "Title": "Ender's Shadow",
+        "Author_1": "Ann Author",
+        "format": "ebook",
+        "skip_enrichment": False,
+        "date_completed": None,
+        "write_fallback_tropes": True,
+    }
 
 
 class _Session:
@@ -285,11 +405,7 @@ class _Session:
         return False
 
 
-@pytest.mark.parametrize(
-    ("record", "expected_isbn", "expected_pages"),
-    [pytest.param(_WRONG, None, 324, id="another_book"), pytest.param(_RIGHT, ISBN, 379, id="the_book")],
-)
-def test_complete_edition_merges_only_a_guarded_isbn(monkeypatch, record, expected_isbn, expected_pages):
+def _wire_completion(monkeypatch, *scouts) -> dict:
     work = MagicMock(title="Ender's Shadow")
     contributor = MagicMock(role="Author")
     contributor.author.name = "Ann Author"
@@ -297,12 +413,31 @@ def test_complete_edition_merges_only_a_guarded_isbn(monkeypatch, record, expect
     db = MagicMock()
     db.get_session = lambda: _Session(work)
     monkeypatch.setattr(two_phase, "db_manager", db)
-    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _manager(record))
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _manager(*scouts))
     merged = {}
     monkeypatch.setattr(two_phase, "merge_edition_and_narrators", lambda session, **kwargs: merged.update(kwargs))
+    return merged
+
+
+def test_complete_edition_merges_nothing_when_the_only_record_is_another_book(monkeypatch):
+    merged = _wire_completion(monkeypatch, Hardcover(BOOK_1))
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "empty"
+
+    assert merged == {}
+
+
+def test_complete_edition_merges_only_the_agreeing_sources_record(monkeypatch):
+    merged = _wire_completion(monkeypatch, Hardcover(BOOK_1), GoogleBooks(THE_BOOK))
 
     assert two_phase.complete_edition(uuid4(), "ebook") == "done"
 
-    assert merged["isbn_13"] == expected_isbn
-    assert merged["page_count"] == expected_pages
-    assert merged["fmt"] == "ebook"
+    scouted = {key: merged[key] for key in ("fmt", "isbn_13", "page_count", "audio_minutes", "publication_date")}
+    assert scouted == {
+        "fmt": "ebook",
+        "isbn_13": OTHER_ISBN,
+        "page_count": 379,
+        "audio_minutes": None,
+        "publication_date": "1999-09-01",
+    }
+    assert merged["narrator_names"] == [] and merged["narrator_styles"] == {}
