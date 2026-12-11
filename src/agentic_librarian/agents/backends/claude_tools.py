@@ -74,7 +74,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "get_recommendation_candidates",
-        "Read-status-aware catalog candidates (unread-first; has_unread flag); pass session constraints as exclude_tropes/exclude_styles.",
+        _doc(mcp_server.get_recommendation_candidates),
         _schema(
             {
                 "target_tropes": _STR_ARRAY,

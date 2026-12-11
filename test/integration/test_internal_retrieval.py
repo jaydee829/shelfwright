@@ -2,8 +2,10 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 
 from agentic_librarian.core.user_context import DEFAULT_USER_ID
 from agentic_librarian.db.models import (
@@ -121,6 +123,105 @@ def test_search_drops_candidates_matching_negative_targets(db_url, monkeypatch):
     titles = [r["title"] for r in results]
     assert "A Courtship" in titles
     assert "The Long War" not in titles
+
+
+def _seed_troped_work(session, title, links, *, genres=None):
+    """A work whose tropes are (name, relevance, justification). Embedded names come from
+    the fixture and are shared between works; any other name is stored without a vector."""
+    author = Author(name=f"{title} Author")
+    work = Work(title=title, genres=genres)
+    session.add_all([author, work])
+    session.flush()
+    session.add(WorkContributor(work=work, author=author, role="Author"))
+    for name, relevance, justification in links:
+        trope = session.query(Trope).filter(Trope.name == name).one_or_none()
+        if trope is None:
+            trope = Trope(name=name, embedding=FIXTURE.get(name))
+            session.add(trope)
+            session.flush()
+        session.add(WorkTrope(work=work, trope=trope, relevance_score=relevance, justification=justification))
+    session.flush()
+    return work
+
+
+_COURTSHIP_LINKS = [
+    ("slow burn romance", 0.6, "j"),
+    ("enemies to lovers", 0.9, "j"),
+    ("Mentor's Death", 0.8, "j"),
+    ("Letters Never Sent", 0.7, "j"),
+    ("A Rival's Wedding", 0.5, "j"),
+    ("Road Trip", 0.4, "j"),
+    ("romance", 1.0, None),  # the genre re-encoded as a trope by the fast pass
+]
+
+
+@pytest.mark.db_integration
+@pytest.mark.parametrize("path", ["candidates", "search"])
+def test_candidates_carry_each_books_top_catalog_tropes(db_url, monkeypatch, path):
+    """GH #68: the Librarian can only name a book's tropes if a tool returns them. Five
+    names, in the To Read card's display order, the genre fallback left out — and copied
+    into because_tropes they are kept as sent."""
+    from agentic_librarian.core.turn_context import as_turn
+    from agentic_librarian.mcp.server import get_recommendation_candidates, present_recommendations
+
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    manager = DatabaseManager(db_url)
+    set_db_manager(manager)
+    with manager.get_session() as session:
+        _seed_troped_work(session, "A Courtship", _COURTSHIP_LINKS, genres=["Romance"])
+        _seed_troped_work(session, "Bare", [("enemies to lovers", 1.0, None)])
+
+    with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", lambda self, text: FIXTURE[text]):
+        if path == "candidates":
+            rows = get_recommendation_candidates(target_tropes=["enemies to lovers"])["candidates"]
+        else:
+            rows = search_internal_database(target_tropes=["enemies to lovers"])
+
+    by_title = {r["title"]: r for r in rows}
+    expected = ["enemies to lovers", "Mentor's Death", "Letters Never Sent", "slow burn romance", "A Rival's Wedding"]
+    assert by_title["A Courtship"]["tropes"] == expected
+    assert by_title["Bare"]["tropes"] == ["enemies to lovers"]
+    assert set(by_title["A Courtship"]) >= {"id", "title", "authors", "genres", "description", "tropes"}
+
+    pick = {"work_id": by_title["A Courtship"]["id"], "justification": "Fits.", "because_tropes": expected[:3]}
+    with as_turn(uuid4(), uuid4()):
+        out = present_recommendations([pick])
+    assert out["presented"][0]["because_tropes"] == expected[:3]
+
+
+@pytest.mark.db_integration
+def test_search_loads_tropes_in_a_fixed_number_of_queries(db_url, monkeypatch):
+    """No N+1: returning tropes costs the same number of statements for one matching work
+    as for four."""
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    manager = DatabaseManager(db_url)
+    set_db_manager(manager)
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    def search() -> tuple[int, list[dict]]:
+        statements.clear()
+        with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", lambda self, text: FIXTURE[text]):
+            rows = search_internal_database(target_tropes=["enemies to lovers"])
+        return len(statements), rows
+
+    with manager.get_session() as session:
+        _seed_troped_work(session, "Book 0", _COURTSHIP_LINKS)
+    event.listen(manager.engine, "before_cursor_execute", record)
+    try:
+        one, rows_one = search()
+        with manager.get_session() as session:
+            for n in range(1, 4):
+                _seed_troped_work(session, f"Book {n}", _COURTSHIP_LINKS)
+        four, rows_four = search()
+    finally:
+        event.remove(manager.engine, "before_cursor_execute", record)
+
+    assert (len(rows_one), len(rows_four)) == (1, 4)
+    assert all(len(r["tropes"]) == 5 for r in rows_four)
+    assert four == one
 
 
 def _set_pitch(manager, work_id, **columns):

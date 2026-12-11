@@ -207,8 +207,9 @@ the critic's full answer into it, and never mention the other recommended titles
 - If a presented pick carries a "note", its justification was not stored: call it again for
   that book with a shorter one.
 - You may also say WHY on a pick. 'because_tropes': up to three tropes that drove the match —
-  only tropes the tools returned for that book, spelled as returned (the critic's answer names
-  them; your own search targets are not that book's tropes). 'because_title': one book
+  only tropes the tools returned for that book. Copy them from that book's 'tropes' list in the
+  tool result, spelled exactly; your own search targets are not that book's tropes. If its
+  'tropes' list is empty, send none. 'because_title': one book
   this pick echoes — only a book from the reader's history, by its exact title. Both are shown
   on the book's card. Leave either out rather than guess, and leave both out for a book still
   under analysis. The result lists what was kept of them: never give the reader a reason that

@@ -2000,20 +2000,31 @@ This file documents key architectural decisions, their context, and trade-offs.
   Martian", or a title without the catalog's subtitle, is dropped; so is a trope written
   "Enemies/Lovers" when the catalog has "Enemies / Lovers".
 - Two catalog works with the same title are judged together (the latest rating across both).
-- A freshly discovered book has no tropes when it is pitched (deep enrichment runs in the
-  background), so its `because_tropes` are dropped and are not recovered later. The prompt
-  tells the Librarian to send none for a book still under analysis.
+- **A freshly discovered book gets no highlight.** It has no tropes when it is pitched (deep
+  enrichment runs in the background): the tools return an empty `tropes` list for it, any
+  `because_tropes` sent are dropped, and nothing fills them in when the tropes land later.
+  The prompt tells the Librarian to send none for it. Unchanged by the tool-tropes addition.
+- The "because" line is clamped to two lines with an ellipsis at every width; the whole line
+  is in the element's `title` attribute, which a touch screen does not show.
 - The card's re-read badge shows the rating of the most recent read (which may be empty);
   the "because" line uses the latest rating that exists. They can differ by design.
 - Nothing here was run against a live model: whether Gemini fills the fields, spells tropes
   as returned, and names history titles exactly is unmeasured.
 - Only pitches made after this ships carry reasons; older cards show none.
-- **The Librarian has no tool of its own that returns a book's tropes.** Candidate rows carry
-  no trope names; only `get_work_details` does, and only the Critic has it. Catalog trope
-  names reach the Librarian through the Critic's answer (its prompt already names each
-  pick's tropes), and the Librarian prompt says so. If highlights turn out rare in real
-  chats, the fix is to add each candidate's top tropes to `get_recommendation_candidates`;
-  not done here because it changes a payload outside this plan.
+- **The tools hand the Librarian each book's catalog trope names (owner-approved addition,
+  2026-12-10).** Without this the Librarian had no tool that returned a book's tropes (only
+  the Critic has `get_work_details`), so `because_tropes` could rarely match. Now
+  `get_recommendation_candidates`, `search_internal_database`, `get_to_read_list` and
+  `recall_pitches` return `tropes` on every item: `mcp.server.tool_trope_names`, the top 5
+  in the To Read card's display order (`ranked_tropes`), as the catalog spells them, with
+  genre/mood fallbacks and junk left out by `is_fallback_trope_name` and any name over 60
+  characters skipped (never cut: a cut name would not match). The prompts tell the
+  Librarian to copy from that list, spelled exactly. Tropes are loaded with one
+  `selectinload` per call (pinned by a query-count test). Cost: about 135 characters per
+  book at typical name lengths (334 at the cap), so about 1.4k characters for a set of
+  ten, on each call by the Librarian and by the Critic. The Critic path is unchanged.
+  Residual: `validate_because` still accepts a fallback trope if the model names one
+  anyway; the tools no longer offer it one.
 - The same-turn exception needs a turn context. The Claude backend has none (ADR-071), so
   there a retry that sends no reasons clears them. Web chat runs ADK.
 - Reasons and justification can come from different calls: the justification is replaced

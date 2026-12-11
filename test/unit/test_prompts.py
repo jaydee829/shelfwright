@@ -40,6 +40,8 @@ CHARTER_PARITY_PHRASES = [
     "'because_tropes'",
     "'because_title'",
     "only tropes the tools returned for that book",
+    "Copy them from that book's 'tropes' list in the tool result, spelled exactly",
+    "If its 'tropes' list is empty, send none",
     "only a book from the reader's history",
     "never give the reader a reason that was dropped",
 ]

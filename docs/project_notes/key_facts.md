@@ -235,6 +235,10 @@ This file tracks important project configuration, constants, and environment det
   they come first in `tropes` (5 total). The card renders `tropes` as given.
 - **Tool fields**: `RecommendationPick.because_tropes: list[str] = []`,
   `because_title: str = ""` (plain types on purpose, see ADR-072).
+- **Where the Librarian gets trope names**: every item of `get_recommendation_candidates`,
+  `search_internal_database`, `get_to_read_list` and `recall_pitches` carries `tropes`
+  (`mcp.server.tool_trope_names`: top 5 in display order, fallbacks excluded, names over
+  60 characters skipped). Changing that list's shape changes what `because_tropes` can match.
 - **QC harness**: To Read fixtures t1 (loved + highlights), t2 (read + highlights), t3
   (highlights, no line), t8 (very long because-title), t4/t5/t7 (no because-data).
 

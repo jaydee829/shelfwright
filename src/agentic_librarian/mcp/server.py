@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload, selectinload
 
+from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
 from agentic_librarian.core import turn_context
@@ -33,6 +34,7 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
@@ -323,7 +325,11 @@ def search_internal_database(
         # 4. Final retrieval; restore the ranked order.
         works = (
             session.query(Work)
-            .options(joinedload(Work.contributors).joinedload(WorkContributor.author))
+            .options(
+                joinedload(Work.contributors).joinedload(WorkContributor.author),
+                # one extra query for all the works' tropes, however many works (no N+1)
+                selectinload(Work.tropes).joinedload(WorkTrope.trope),
+            )
             .filter(Work.id.in_(ordered_ids))
             .all()
         )
@@ -335,6 +341,7 @@ def search_internal_database(
                 "authors": [c.author.name for c in w.contributors],
                 "genres": w.genres,
                 "description": w.description,
+                "tropes": tool_trope_names(w),
             }
             for wid in ordered_ids
             if (w := works_by_id.get(wid)) is not None
@@ -353,6 +360,31 @@ def _as_limit(value, default: int) -> int:
 
 
 _LIST_POOL = 200  # most recently saved entries get_to_read_list ranks
+
+
+TROPES_PER_TOOL_ITEM = 5
+# Catalog trope names run 10-40 characters. A longer one is left out (never cut: a cut
+# name would not match the catalog when the Librarian copies it into because_tropes).
+MAX_TOOL_TROPE_CHARS = 60
+
+
+def tool_trope_names(work) -> list[str]:
+    """The trope names a tool returns for a book (GH #68): the top ones in the same order
+    the To Read card shows them (`ranked_tropes`), as the catalog spells them, so the
+    Librarian can copy them into a pick's `because_tropes` and have them match.
+
+    Genre and mood fallback rows are left out by the one structural predicate
+    (`is_fallback_trope_name`, never by `justification`: real tropes lack one too), as are
+    junk names. `work.tropes` must be eager-loaded with `WorkTrope.trope`."""
+    names: list[str] = []
+    for link in ranked_tropes(work.tropes):
+        name = link.trope.name
+        if len(name) > MAX_TOOL_TROPE_CHARS or is_fallback_trope_name(name, work.genres, work.moods) is not False:
+            continue
+        names.append(name)
+        if len(names) == TROPES_PER_TOOL_ITEM:
+            break
+    return names
 
 
 def _vibe_options() -> list:
@@ -393,7 +425,9 @@ def get_to_read_list(target_tropes: list[str], target_styles: list[str] = None, 
     """The books waiting on the reader's To Read list (saved, not yet started), ranked by
     similarity to the target tropes and styles. Use it when the reader asks what is on their
     list or wants help choosing what to read next from it. Pass empty lists to get the most
-    recently saved. Each item: {id (the work id), title, justification, saved_at}."""
+    recently saved. Each item: {id (the work id), title, justification, saved_at, tropes}.
+    tropes is that book's top catalog tropes: when you present the book, copy the ones that
+    fit into its because_tropes, spelled exactly."""
     user_id = get_required_user_id()
     limit = _as_limit(limit, 5)
     target_tropes = [t for t in (target_tropes or []) if isinstance(t, str) and t.strip()]
@@ -424,13 +458,15 @@ def get_to_read_list(target_tropes: list[str], target_styles: list[str] = None, 
                 # sorted() is stable: equal scores keep the newest-saved-first order.
                 entries = sorted(entries, key=lambda e: _vibe_score(e.work, trope_vec, style_vec), reverse=True)
         else:
-            entries = query.options(joinedload(ToRead.work), joinedload(ToRead.suggestion)).limit(limit).all()
+            work = joinedload(ToRead.work).selectinload(Work.tropes).joinedload(WorkTrope.trope)
+            entries = query.options(work, joinedload(ToRead.suggestion)).limit(limit).all()
         return [
             {
                 "id": str(e.work_id),
                 "title": e.work.title,
                 "justification": e.suggestion.justification if e.suggestion else None,
                 "saved_at": e.created_at.isoformat(),
+                "tropes": tool_trope_names(e.work),
             }
             for e in entries[:limit]
         ]
@@ -446,10 +482,11 @@ def recall_pitches(description: str, limit: int = 5) -> list[dict]:
     while back"). It also returns books pitched recently and books the reader marked Not for
     me, which the candidate tools hold back.
 
-    Each item: {work_id, title, authors, justification, pitched_at, status, on_list}.
+    Each item: {work_id, title, authors, justification, pitched_at, status, on_list, tropes}.
     status is "pitched" or "dismissed". A "dismissed" book is one the reader said was not
     for them: say so instead of offering it again. on_list is true when the book is on their
-    To Read list.
+    To Read list. tropes is that book's top catalog tropes: if you present the book again,
+    copy the ones that fit into its because_tropes, spelled exactly.
 
     Args:
         description: What the reader remembers about the book, in a few words.
@@ -491,6 +528,7 @@ def recall_pitches(description: str, limit: int = 5) -> list[dict]:
                 "pitched_at": r.suggested_at.isoformat(),
                 "status": "dismissed" if r.status == "Dismissed" else "pitched",
                 "on_list": r.work_id in on_list,
+                "tropes": tool_trope_names(r.work),
             }
             for r in ranked[:limit]
         ]
@@ -652,10 +690,12 @@ def get_recommendation_candidates(
     exclude_styles: list[str] | None = None,
 ) -> dict:
     """Read-status-aware, novelty-balanced candidates for a recommendation. Returns
-    {"candidates":[{id,title,authors,genres,description,read_status,last_read,rating}],
+    {"candidates":[{id,title,authors,genres,description,tropes,read_status,last_read,rating}],
     "has_unread","unread_count","reread_count"}. candidates is unread-first and excludes books
     finished <2y ago, books on the reader's To Read list, books they marked Not for me, and
-    books pitched to them recently.
+    books pitched to them recently. tropes is that book's top catalog tropes (empty while a
+    new book is still being analysed): when you present the book, copy the ones that drove
+    the match into its because_tropes, spelled exactly.
     ALWAYS pass the user's session constraints ("less fantasy", "nothing gory") as
     exclude_tropes/exclude_styles — matching candidates are structurally dropped.
     If has_unread is false, delegate to the Explorer for a fresh discovery.

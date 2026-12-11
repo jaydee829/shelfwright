@@ -703,6 +703,7 @@ def test_recall_pitches_includes_cooled_down_and_flags_dismissed(manager, monkey
         "pitched_at": by_title["A Courtship"]["pitched_at"],
         "status": "dismissed",
         "on_list": False,
+        "tropes": ["enemies to lovers"],
     }
     assert (by_title["Something Else"]["status"], by_title["Something Else"]["on_list"]) == ("pitched", False)
     assert (by_title["On My List"]["status"], by_title["On My List"]["on_list"]) == ("pitched", True)
@@ -843,6 +844,7 @@ def test_get_to_read_list_reads_saved_entries_only(manager, monkeypatch):
         "title": "Saved",
         "justification": "An older reason.",
         "saved_at": item["saved_at"],
+        "tropes": ["enemies to lovers"],
     }
     assert datetime.fromisoformat(item["saved_at"]).tzinfo is not None
 
