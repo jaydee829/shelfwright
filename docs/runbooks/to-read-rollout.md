@@ -184,3 +184,67 @@ your approval first, like every other prod backfill.
 against a database at `d4e5f6a7b8c9` (they skip `to_read` and load suggestions with the old
 columns only; `test_works_merge_to_read.py` runs them on the downgraded schema). The API
 itself does not: it refuses to start until the migration has run, which is the point of §0.
+
+## Save from chat and pitch memory (GH #163, ADR-071)
+
+A second PR on top of the one above. **No migration**: its columns came with
+`e5f6a7b8c9d0`. Merge it only after the To Read PR is merged, deployed and §5 is clean.
+
+### Before merging
+
+1. **Count the dismissals that start to exclude.** From this deploy on, a book whose latest
+   pitch row is `Dismissed` is never offered again unless the reader asks for it. That
+   applies to rows dismissed before this PR too. Read-only:
+
+   ```bash
+   docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+     -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+     python -c '
+   from sqlalchemy import create_engine, text
+   from agentic_librarian.db.session import resolve_database_url
+   c = create_engine(resolve_database_url()).connect()
+   print("books newly held back per user (latest pitch row is Dismissed):", c.execute(text("""
+     SELECT d.user_id, count(*) FROM suggestions d
+     WHERE d.status = $$Dismissed$$ AND NOT EXISTS (
+       SELECT 1 FROM suggestions n WHERE n.user_id = d.user_id AND n.work_id = d.work_id
+         AND (n.suggested_at, n.id) > (d.suggested_at, d.id))
+     GROUP BY d.user_id ORDER BY 2 DESC""")).all())
+   print("books held back by the cooldown per user (pitched in the last 60 days):", c.execute(text("""
+     SELECT user_id, count(*) FROM suggestions
+     WHERE status = $$Suggested$$ AND suggested_at >= now() - interval $$60 days$$
+     GROUP BY user_id ORDER BY 2 DESC""")).all())
+   c.close()'
+   ```
+
+   There is no wrong answer; the numbers are so a reader's "why did it stop suggesting X"
+   has an explanation. If a count is large against that reader's catalog, shorten the
+   window with `PITCH_COOLDOWN_DAYS` on the Cloud Run service (no deploy needed to change
+   it later). Dismissals have no window: the reader undoes one by asking for the book.
+
+2. **One smoke turn against a real model.** Nothing in this PR was run against Gemini. The
+   new tool's declaration uses a nested object schema that the tests pin but only the model
+   API can accept or refuse, and a refused declaration fails every chat turn. With this
+   branch checked out and a real `GOOGLE_API_KEY`, run the app locally against the dev
+   database (compose) and send one message that asks for recommendations. Pass: the reply
+   arrives, and book rows appear under it. If the turn errors with a schema or
+   `INVALID_ARGUMENT` message naming `present_recommendations`, do not merge.
+
+### After the deploy
+
+Signed in at https://shelfwright.app, in a **New chat**:
+
+1. Ask for recommendations. Rows appear under the reply, one per book, each with
+   **Not for me** and **Save**. Nothing new is on the To Read tab yet.
+2. **Save** one: the row says "Saved" with Undo, and the book is on To Read as "Saved from
+   chat" with its reason. Reload Chat: the row says "On your To Read list".
+3. **Not for me** on another, then **Undo**.
+4. Type "save the first one": the Librarian saves it without asking which book (it read
+   the work id from the app note) and the row updates on reload.
+5. Ask for more recommendations: none of the books from step 1 is offered again.
+
+### Rollback
+
+Roll the service back to the previous revision. No database change to undo. Pitches made
+by the new revision stay as `suggestions` rows; the previous revision treats `Suggested`
+ones as held back with no expiry and ignores `Cleared`. Books saved from chat rows stay on
+the list.

@@ -591,3 +591,16 @@ This file tracks work history and ticket references.
   Leave-as-is residuals: repoint-path N+1 (bounded), no null-format "—" frontend test,
   legacy non-vocab formats display wrong in the edit select (GH #81's bulk-normalization
   scope). Follow-up moment: "details filling in" affordance when narrators surface in UI.
+
+### 2026-12-10 - Save from chat and the Librarian's pitch memory (GH #163, completes #160; ADR-071)
+- **Status**: PR open (stacked on #185), not merged, not deployed. No migration (the columns
+  shipped in `e5f6a7b8c9d0`).
+- **Description**: The Librarian presents books with `present_recommendations` instead of
+  filing them; each reply gets Save / Not for me rows; pitched books are held back for
+  `PITCH_COOLDOWN_DAYS` (60) and dismissed books for good; `recall_pitches`,
+  `save_to_read`, `get_to_read_list`; an app note tells the Librarian what the reader did
+  with the books of the conversation. Both transitional writes from #160 removed.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/163
+- **Notes**: Plan `docs/superpowers/plans/2026-12-10-to-read-list-pr2.md`. Rollout steps in
+  `docs/runbooks/to-read-rollout.md` ("Save from chat"), including a smoke turn against a
+  real model before merge: nothing in this PR was run against one. Residuals in ADR-071.

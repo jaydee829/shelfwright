@@ -217,11 +217,33 @@ This file tracks important project configuration, constants, and environment det
 - **Formats** are exactly `ebook`, `audiobook`, `paperback`, `hardcover`. New code never
   writes "Unknown".
 - **Migration**: `e5f6a7b8c9d0` (also carries the unused columns for #163 and #68).
-- **Transitional until #163**: grep `TRANSITIONAL` (two helpers in `toread/service.py`, one
-  block in `mcp/server.py`).
+- **Removing a book is neutral** (#163 deleted the transitional writes): it never touches
+  `suggestions`.
 - **Frontend**: `views/ToReadView`, `components/ToReadCard | FinishStep | FormatStep |
   AddToReadForm`; "new since last visit" key is `seen:toread`. The QC harness opens on To Read
   (`qc.html#/history` for another view, `?empty=1` for the empty state).
+
+## Pitch memory and Save from chat (ADR-071, GH #163, 2026-12-10)
+- **Only owner of `suggestions` rules**: `agentic_librarian/pitches/service.py`. Statuses new
+  code writes: `Suggested`, `Dismissed`, `Cleared`. Ask "may this book be offered?" through
+  `excluded_work_ids` / `block_reason`; never filter `suggestions.status` elsewhere.
+- **Cooldown**: env `PITCH_COOLDOWN_DAYS` (default 60, read per call, no deploy needed). Not
+  set in `deploy.yml`; set it on the Cloud Run service only to change the default.
+- **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/stream.py`
+  beside `as_user`. `messages.turn_id` (assistant rows only) = `suggestions.turn_id`.
+- **Chat stream events**: `activity`*, `text`, `recommendations` (only when the turn
+  presented books), `done`; or `error`.
+- **Routes**: `POST /api/pitches/{id}/dismiss | undismiss`; `POST /api/to-read` also takes
+  `{pitch_id}`. `GET /api/conversations/current` adds `recommendations` to assistant
+  messages that presented books.
+- **Librarian tools**: `present_recommendations`, `recall_pitches`, `save_to_read`,
+  `get_to_read_list`; `log_suggestion` is one-shot only. Tool descriptions on both backends
+  are the function docstrings (`claude_tools._doc`).
+- **App note**: `chat/thread_note.py`; prefixed in `api/main._SyncOpener.asend`; never
+  stored. Its exact text is pinned in `test/unit/test_thread_note.py`.
+- **Frontend**: `components/ChatBookRows` under the assistant bubble in `views/ChatView`.
+  QC harness: `qc.html#/` opens Chat with a row in every state; `?saveslow=1` and
+  `?savefail=1` hold or fail Save.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
