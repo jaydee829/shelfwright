@@ -4,7 +4,7 @@ import contextlib
 import logging
 import os
 from datetime import date
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -18,6 +18,7 @@ from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
+from agentic_librarian.api import pitches as pitches_api
 from agentic_librarian.api import to_read as to_read_api
 from agentic_librarian.api.access_requests import router as access_requests_router
 from agentic_librarian.api.analysis import router as analysis_router
@@ -28,9 +29,11 @@ from agentic_librarian.api.firebase_auth_proxy import router as firebase_auth_pr
 from agentic_librarian.api.imports import router as imports_router
 from agentic_librarian.api.internal import router as internal_router
 from agentic_librarian.api.libraries import router as libraries_router
+from agentic_librarian.api.pitches import router as pitches_router
 from agentic_librarian.api.to_read import router as to_read_router
 from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
 from agentic_librarian.chat import stream, transcript
+from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import budgets, tiers, usage
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.get_or_create import get_or_create
@@ -74,7 +77,7 @@ def _pin_default_executor() -> None:
 async def lifespan(app: FastAPI):
     """Build ONE DatabaseManager at startup and inject it into the API-request-path
     modules that each owned a lazy pool (main, auth, transcript, usage, to_read,
-    analysis) — Lift 2 Stage 4 consolidation. mcp/server, enrichment/two_phase, and
+    pitches, analysis) — Lift 2 Stage 4 consolidation. mcp/server, enrichment/two_phase, and
     imports/worker join the fan-out (GH #102); their module-level managers remain as
     fallbacks for non-API processes (Dagster, CLI). Lazy construction means no DB
     connection happens here. Tests that use TestClient WITHOUT a `with` block skip
@@ -95,6 +98,7 @@ async def lifespan(app: FastAPI):
     availability_api.set_db_manager(shared)
     libraries_api.set_db_manager(shared)
     to_read_api.set_db_manager(shared)
+    pitches_api.set_db_manager(shared)
     # GH #102: the in-process chat tools (mcp/server), the enrichment paths
     # (two_phase), and the import worker previously each held their own lazy pool —
     # up to ~9 engines/process. One pool per process keeps the connection math sane.
@@ -120,6 +124,7 @@ api_router.include_router(books_router)
 api_router.include_router(imports_router)
 api_router.include_router(libraries_router)
 api_router.include_router(to_read_router)
+api_router.include_router(pitches_router)
 # GH #165: the only /api routes NOT behind get_current_user — a verified-identity pair for
 # strangers asking to join, and the operator's signed-token decision pages.
 api_router.include_router(access_requests_router)
@@ -433,12 +438,18 @@ class _SyncOpener:
     """The conversation object returned by the factory passed to sse_turn. Lazily opens
     the async mesh conversation on first asend — deferred so the open runs inside the
     event loop, not the sync endpoint frame. session_id = conversation_id.hex so usage
-    rows (keyed off the ADK session uuid) FK to the transcript row."""
+    rows (keyed off the ADK session uuid) FK to the transcript row.
 
-    def __init__(self, user_id, ctx, on_event):
+    GH #163: `note` (the app note) is prefixed HERE, to what the agent receives, and nowhere
+    else. sse_turn keeps persisting the reader's own text, so the stored message, the
+    length check and the chat-turn count never see the note. (Seeding it as a history event
+    instead would put two user events in a row.)"""
+
+    def __init__(self, user_id, ctx, on_event, note: str = ""):
         self._user_id = user_id
         self._ctx = ctx
         self._on_event = on_event
+        self._note = note
         self._conv = None  # opened lazily on first asend
 
     async def asend(self, message: str) -> str:
@@ -449,7 +460,7 @@ class _SyncOpener:
                 history=self._ctx.history,
                 on_event=self._on_event,
             )
-        return await self._conv.asend(message)
+        return await self._conv.asend(compose_agent_message(self._note, message))
 
     def close(self):
         if self._conv is not None:
@@ -460,7 +471,18 @@ class _SyncOpener:
 def get_current_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
     with as_user(user.id):
         ctx = transcript.get_or_create_active_conversation()
-    return {"id": str(ctx.conversation_id), "messages": ctx.history}
+        messages = transcript.messages_with_recommendations(ctx)
+    return {"id": str(ctx.conversation_id), "messages": messages}
+
+
+def _thread_note(conversation_id: UUID) -> str:
+    """The app note for this turn, failing open: without it the Librarian only loses sight
+    of taps and earlier work ids for one turn, which is better than refusing the turn."""
+    try:
+        return transcript.thread_note(conversation_id)
+    except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
+        logger.warning("could not build the app note; sending the turn without it", exc_info=True)
+        return ""
 
 
 @api_router.post("/conversations")
@@ -484,13 +506,24 @@ def chat(user: AuthenticatedUser = Depends(get_current_user), message: str = Bod
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
     with as_user(user.id):
         ctx = transcript.get_or_create_active_conversation()
+        note = _thread_note(ctx.conversation_id)
     adk_user_id = str(user.id)
+    # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
+    # assistant message both carry it, which is what ties book rows to a reply.
+    turn_id = uuid4()
+
+    def _persist(role: str, content: str) -> None:
+        transcript.append_message(ctx.conversation_id, role, content, turn_id=turn_id if role == "assistant" else None)
+
     return StreamingResponse(
         stream.sse_turn(
             message=message,
-            conversation=lambda on_event: _SyncOpener(adk_user_id, ctx, on_event),
-            on_persist=lambda role, content: transcript.append_message(ctx.conversation_id, role, content),
+            conversation=lambda on_event: _SyncOpener(adk_user_id, ctx, on_event, note=note),
+            on_persist=_persist,
             user_id=user.id,
+            conversation_id=ctx.conversation_id,
+            turn_id=turn_id,
+            collect_recommendations=lambda: transcript.turn_recommendations(turn_id),
         ),
         media_type="text/event-stream",
     )

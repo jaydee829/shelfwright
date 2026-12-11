@@ -20,7 +20,6 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.mcp.server import (
     check_reading_history,
-    get_unacted_suggestions,
     log_suggestion,
     search_internal_database,
     set_db_manager,
@@ -40,6 +39,9 @@ def test_mcp_discovery_and_filtering_real_db(db_url, standard_books):
     """Verify high-level MCP tool interactions using a real database."""
     test_db_manager = DatabaseManager(db_url)
     set_db_manager(test_db_manager)
+    # update_reading_status logs the read through two_phase; without this the test only
+    # passed when an earlier test had left two_phase pointed at the test database.
+    two_phase.set_db_manager(test_db_manager)
 
     with test_db_manager.get_session() as session:
         session.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -79,7 +81,8 @@ def test_mcp_discovery_and_filtering_real_db(db_url, standard_books):
             assert status["status"] == "Unread"
 
             # 4. Verify update_reading_status
-            update_reading_status(standard_books[0]["title"], standard_books[0]["author"], "read")
+            reply = update_reading_status(standard_books[0]["title"], standard_books[0]["author"], "read")
+            assert reply.startswith("Successfully updated status"), reply
 
             # 5. Verify check_reading_history (Now: Read)
             status_after = check_reading_history(standard_books[0]["title"], standard_books[0]["author"])
@@ -109,11 +112,17 @@ def test_suggestion_persistence_real_db(db_url, standard_books):
         # Log it
         log_suggestion(work_id=str(work.id), context="Vibe", justification="Logic")
 
-        # Verify it shows up in unacted suggestions. Patch the embedding so semantic ranking
-        # needs no API call — db_integration now runs in CI with only a dummy key.
-        with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", return_value=[0.1] * 1536):
-            results = get_unacted_suggestions(target_tropes=["any"])
-        assert any(r["title"] == "Persistent Title" for r in results)
+        # GH #163: a logged pick is a pitch the Librarian can recall, and is held back from
+        # fresh candidates; it is NOT on the reader's To Read list. Patch the embedding so
+        # ranking needs no API call — db_integration runs in CI with only a dummy key.
+        with (
+            patch("agentic_librarian.mcp.server.TropeManager._get_embedding", return_value=[0.1] * 1536),
+            patch("agentic_librarian.mcp.server._warm_embeddings", lambda texts: None),
+        ):
+            recalled = mcp_server.recall_pitches("any")
+        assert [(r["title"], r["status"], r["on_list"]) for r in recalled] == [("Persistent Title", "pitched", False)]
+        assert mcp_server.get_excluded_work_ids() == {str(work.id)}
+        assert mcp_server.get_to_read_list([], []) == []
 
 
 @pytest.fixture
@@ -200,7 +209,7 @@ def test_log_suggestion_stores_a_one_book_justification_verbatim(db_url, seeded_
 def test_update_suggestion_status_enforces_enum(db_url, seeded_work_id):
     log_suggestion(work_id=seeded_work_id, context="rec", justification="x")
     out = update_suggestion_status(work_id=seeded_work_id, status="Banana")
-    assert "Error" in out and "Accepted" in out  # error names the allowed values
+    assert out == "Error: status must be one of Dismissed, Removed; got 'Banana'."  # names the allowed values
     with mcp_server.db_manager.get_session() as session:
         row = (
             session.query(Suggestions)
@@ -209,17 +218,16 @@ def test_update_suggestion_status_enforces_enum(db_url, seeded_work_id):
             .first()
         )
         assert row.status == "Suggested"  # rejection did not mutate
-    # Case-insensitive normalization to the canonical value:
+    # GH #163: the statuses older releases wrote are refused too, and mutate nothing.
     out = update_suggestion_status(work_id=seeded_work_id, status="already read")
-    assert "Already Read" in out
+    assert out.startswith("Error: status must be one of Dismissed, Removed")
+    # Case-insensitive normalization to the canonical value:
+    out = update_suggestion_status(work_id=seeded_work_id, status="dismissed")
+    assert out == f"Marked work {seeded_work_id} as Not for me."
     with mcp_server.db_manager.get_session() as session:
-        row = (
-            session.query(Suggestions)
-            .filter_by(work_id=seeded_work_id)
-            .order_by(Suggestions.suggested_at.desc())
-            .first()
-        )
-        assert row.status == "Already Read"
+        (row,) = session.query(Suggestions).filter_by(work_id=seeded_work_id).all()
+        assert row.status == "Dismissed"
+        assert row.verdict_at is not None
 
 
 @pytest.mark.db_integration

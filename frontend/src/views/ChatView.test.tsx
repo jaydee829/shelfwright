@@ -8,9 +8,23 @@ vi.mock('../api/client', () => ({
   getCurrentConversation: vi.fn(),
   newConversation: vi.fn(),
   streamChat: vi.fn(),
+  // the book rows under a reply (#163)
+  saveToReadByPitch: vi.fn(),
+  dismissPitch: vi.fn(),
+  undismissPitch: vi.fn(),
+  removeToRead: vi.fn(),
+  ApiError: class ApiError extends Error {},
 }))
 
-import { getCurrentConversation, newConversation, streamChat } from '../api/client'
+import {
+  dismissPitch,
+  getCurrentConversation,
+  newConversation,
+  saveToReadByPitch,
+  streamChat,
+  type ChatRec,
+  type ToReadEntry,
+} from '../api/client'
 import ChatView from './ChatView'
 
 const bubbles = () => Array.from(document.querySelectorAll('.bubble')).map((b) => `${b.classList[1]}: ${b.textContent}`)
@@ -28,9 +42,18 @@ function openStream() {
   })
   return {
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
+    books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
+    error: (detail: string) => act(() => handlers!.onError(detail)),
     finish: () => act(async () => done.resolve()),
   }
 }
+
+const rec = (over: Partial<ChatRec> = {}): ChatRec => ({
+  pitch_id: 'p1', work_id: 'w1', title: 'Piranesi', authors: ['Susanna Clarke'], state: 'none', entry_id: null, ...over,
+})
+const bookGroups = () => screen.queryAllByRole('group', { name: 'Books in this reply' })
+const titlesIn = (group: HTMLElement) =>
+  Array.from(group.querySelectorAll('.book-row__title')).map((t) => t.textContent)
 
 describe('ChatView', () => {
   beforeEach(() => {
@@ -372,6 +395,107 @@ describe('ChatView', () => {
         'user: first',
         'assistant: Thinking done.',
       ])
+    })
+  })
+
+  describe('book rows under a reply (#163)', () => {
+    it('renders the rows of a loaded conversation under the reply that presented them', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce({
+        id: 'c1',
+        messages: [
+          { role: 'user', content: 'something quiet' },
+          { role: 'assistant', content: 'Two for you.', recommendations: [rec(), rec({ pitch_id: 'p2', title: 'Babel', state: 'saved', entry_id: 'e2' })] },
+          { role: 'user', content: 'thanks' },
+          { role: 'assistant', content: 'Any time.' },
+        ],
+      })
+      render(<ChatView />)
+      expect(await screen.findByText('Two for you.')).toBeInTheDocument()
+
+      const groups = bookGroups()
+      expect(groups).toHaveLength(1)
+      expect(titlesIn(groups[0])).toEqual(['Piranesi', 'Babel'])
+      // under ITS reply: same message row as the bubble, after it
+      const messageRow = screen.getByText('Two for you.').closest('.msg-row')!
+      expect(messageRow).toContainElement(groups[0])
+      expect(messageRow.lastElementChild).toBe(groups[0])
+      expect(screen.getByText('Any time.').closest('.msg-row')!.querySelector('.chat-books')).toBeNull()
+      expect(screen.getByText('On your list')).toBeInTheDocument()
+    })
+
+    it('shows the rows when the stream delivers them, and keeps them when the turn finishes', async () => {
+      render(<ChatView />)
+      await screen.findByPlaceholderText(/ask the librarian/i)
+      const stream = openStream()
+      await userEvent.type(composer(), 'recommend{enter}')
+
+      await stream.text('Try this.')
+      expect(bookGroups()).toHaveLength(0)
+      await stream.books([rec()])
+      expect(titlesIn(bookGroups()[0])).toEqual(['Piranesi'])
+      await stream.finish()
+
+      expect(titlesIn(bookGroups()[0])).toEqual(['Piranesi'])
+      expect(screen.getByText('Try this.').closest('.msg-row')).toContainElement(bookGroups()[0])
+      expect(bubbles()).toEqual(['user: recommend', 'assistant: Try this.'])
+    })
+
+    it('renders no container for a turn with no recommendations event', async () => {
+      render(<ChatView />)
+      await screen.findByPlaceholderText(/ask the librarian/i)
+      const stream = openStream()
+      await userEvent.type(composer(), 'just chatting{enter}')
+      await stream.text('Lovely weather.')
+      await stream.finish()
+
+      expect(bookGroups()).toHaveLength(0)
+      expect(document.querySelector('.chat-books')).toBeNull()
+    })
+
+    it('a tap on a row never sends a chat message, and survives the next turn', async () => {
+      vi.mocked(saveToReadByPitch).mockResolvedValueOnce({ id: 'e1', state: 'saved' } as ToReadEntry)
+      vi.mocked(dismissPitch).mockResolvedValueOnce({ pitch_id: 'p2', state: 'dismissed' })
+      render(<ChatView />)
+      await screen.findByPlaceholderText(/ask the librarian/i)
+      const first = openStream()
+      await userEvent.type(composer(), 'recommend{enter}')
+      await first.text('Two for you.')
+      await first.books([rec(), rec({ pitch_id: 'p2', title: 'Babel' })])
+      await first.finish()
+      expect(streamChat).toHaveBeenCalledTimes(1)
+
+      await userEvent.click(screen.getByRole('button', { name: 'Save Piranesi to To Read' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Not for me: Babel' }))
+
+      expect(await screen.findByText('Saved')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByText('Babel').closest('.book-row')).toHaveClass('is-dismissed'))
+      expect(streamChat).toHaveBeenCalledTimes(1) // the taps cost no turn
+      expect(bubbles()).toEqual(['user: recommend', 'assistant: Two for you.'])
+
+      // the next turn rewrites the tail of the thread; the earlier rows keep their state
+      const second = openStream()
+      await userEvent.type(composer(), 'more{enter}')
+      await second.text('One more.')
+      await second.books([rec({ pitch_id: 'p3', title: 'Circe' })])
+      await second.finish()
+
+      expect(bookGroups()).toHaveLength(2)
+      expect(screen.getByText('Saved')).toBeInTheDocument()
+      expect(screen.getByText('Babel').closest('.book-row')).toHaveClass('is-dismissed')
+      expect(titlesIn(bookGroups()[1])).toEqual(['Circe'])
+    })
+
+    it('"New chat" clears the rows with the thread', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValueOnce({
+        id: 'c1',
+        messages: [{ role: 'assistant', content: 'Try this.', recommendations: [rec()] }],
+      })
+      render(<ChatView />)
+      expect(await screen.findByText('Piranesi')).toBeInTheDocument()
+
+      await userEvent.click(newChatButton())
+
+      await waitFor(() => expect(bookGroups()).toHaveLength(0))
     })
   })
 })

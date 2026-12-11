@@ -62,6 +62,23 @@ const STEP_LABELS: Record<string, StepPool> = {
     stepKind: 'milestone',
     phrases: ['Cataloging a discovery', 'Filing it under the right tropes', 'Enriching a new find'],
   },
+  // GH #163: the Librarian's pitch-memory tools.
+  present_recommendations: {
+    stepKind: 'milestone',
+    phrases: ['Setting out your books', 'Laying a few on the desk', 'Marking the ones for you'],
+  },
+  recall_pitches: {
+    stepKind: 'milestone',
+    phrases: ['Checking what I suggested before', 'Leafing back through my notes', 'Recalling an old recommendation'],
+  },
+  save_to_read: {
+    stepKind: 'milestone',
+    phrases: ['Adding it to your To Read list', 'Slipping in a bookmark', 'Setting it aside for you'],
+  },
+  get_to_read_list: {
+    stepKind: 'milestone',
+    phrases: ['Looking over your To Read list', 'Checking your saved books', 'Running a finger down your list'],
+  },
 }
 
 /** Map a raw (kind, detail) activity event to a display label, or null to hide it.

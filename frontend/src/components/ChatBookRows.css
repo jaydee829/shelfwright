@@ -1,0 +1,90 @@
+/* Compact book rows under a Librarian reply (GH #163). Existing tokens only.
+
+   These rows are a small add-on to a reply, so each is as short as its controls allow: one
+   line of text ("Title · Author"), with the state or the actions at the right. Controls that
+   are drawn shorter than a comfortable tap target keep a 44px-tall tappable area through an
+   invisible ::after, so compact does not mean fiddly. */
+.chat-books {
+  align-self: flex-start; width: min(100%, 560px); margin: 2px 0 var(--space-1);
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden;
+}
+.book-row {
+  display: flex; align-items: center; gap: 0 var(--space-3); flex-wrap: wrap;
+  min-height: 46px; padding: 6px var(--space-3) 6px var(--space-4); position: relative;
+}
+.book-row + .book-row { border-top: 1px solid var(--border); }
+.book-row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--spine); opacity: .85; }
+
+/* The text line. Title then author in one row, each clipped with its own ellipsis by CSS only
+   (the full text of each is in its `title` attribute and in the buttons' labels; nothing is
+   cut in the data). The title takes the width it needs and the author gets what is left, so
+   the author is what gets cut first.
+
+   The line is a WRAPPING flex row exactly one line tall with its overflow hidden: when there
+   is not room for the title plus a readable stub of the author (5.5em), the author wraps to a
+   second line, which is clipped away. So a title that fills the line shows alone, with no
+   stray separator or lone ellipsis after it.
+
+   The 45% basis is the wrap rule for the whole row: the state label shares this line only
+   while the text keeps about that much of the row; on a narrower row the label drops to its
+   own line. min-width: 0 is what lets a flex child shrink below its content at all. */
+.book-row__main {
+  display: flex; flex-wrap: wrap; align-items: baseline; flex: 1 1 45%; min-width: 0;
+  height: 1.5rem; line-height: 1.5rem; overflow: hidden;
+}
+.book-row__clip { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.book-row__title { flex: 0 1 auto; min-width: 0; max-width: 100%; font-family: var(--font-display); font-weight: 500; font-size: 1.02rem; color: var(--text); }
+.book-row__author { flex: 1 1 5.5em; min-width: 5.5em; font-size: var(--fs-sm); font-style: italic; color: var(--text-muted); }
+.book-row__author::before { content: "·"; margin: 0 .45em; font-style: normal; }
+
+/* Save at one end, Not for me a quiet link at the other */
+.book-row__actions { display: flex; align-items: center; gap: var(--space-4); margin-left: auto; flex: 0 0 auto; }
+.book-row .btn {
+  position: relative; min-height: 32px; padding: 0 12px; font-size: .8125rem;
+  white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
+}
+.book-row .link-btn { position: relative; padding: 4px 2px; white-space: nowrap; }
+/* the tappable area: 44px tall, centred on the control, a little wider than a short link */
+.book-row .btn::after, .book-row .link-btn::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%);
+}
+.book-row .link-btn::after { left: -6px; right: -6px; }
+.book-row__state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
+.book-row__state svg { color: var(--done-mark); flex-shrink: 0; }
+.book-row.is-dismissed .book-row__title, .book-row.is-dismissed .book-row__author { opacity: .55; }
+
+.book-row__error { flex-basis: 100%; margin: 2px 0 0; font-size: var(--fs-sm); line-height: 1.3; color: var(--danger); }
+
+/* Phones: two lines, so the author is always shown. The markup is the same; the one-line
+   wrapper dissolves (display: contents) and title, author and actions become children of the
+   wrapping row, placed with `order`.
+
+   Decided rows:    line 1  title ........................ state [Undo]
+                    line 2  author
+   Undecided rows:  line 1  title
+                    line 2  author ............ Not for me   [ Save ]
+
+   The top padding of a decided row is what keeps Undo's 44px tap area inside the row. */
+@media (max-width: 767px) {
+  .book-row { padding-top: 10px; padding-bottom: 8px; row-gap: 1px; }
+  .book-row__main { display: contents; }
+  .book-row__title { order: 1; flex: 1 1 45%; max-width: none; line-height: 1.5rem; }
+  .book-row__actions { order: 2; gap: var(--space-3); }
+  .book-row__author { order: 3; flex: 1 1 100%; min-width: 0; line-height: 1.25rem; }
+  .book-row__author::before { content: none; }
+  .book-row__error { order: 4; }
+
+  /* Undecided: the title has line 1 to itself; the author shares line 2 with the two actions,
+     which sit together at the right with a clear gap between them. The author keeps at least
+     5.5em; if a row were ever too narrow for that, the actions would wrap to a third line
+     rather than the author disappearing. Save is drawn 40px tall; with its ::after both it and
+     Not for me are 44px to the finger. */
+  .book-row.is-undecided { padding-top: 8px; row-gap: 3px; }
+  .book-row.is-undecided .book-row__title { flex-basis: 100%; }
+  .book-row.is-undecided .book-row__author { order: 2; flex: 1 1 0; min-width: 5.5em; }
+  .book-row.is-undecided .book-row__actions { order: 3; gap: var(--space-5); }
+  /* min-width: "Saving…" is wider than "Save"; without it the button grows mid-tap and takes
+     the width from the author beside it. */
+  .book-row .btn { min-height: 40px; min-width: 94px; padding: 0 14px; justify-content: center; font-size: var(--fs-sm); }
+}

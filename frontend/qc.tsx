@@ -111,13 +111,36 @@ const analysis = {
   ],
 }
 
+// Chat: one book row in every state a reply can load with (none / saved / reading / finished /
+// dismissed), plus two long titles, one beside the two choices and one beside a state label.
+const rec = (r: Record<string, unknown>) => ({ state: 'none', entry_id: null, ...r })
 const conversation = {
   id: 'c1',
   messages: [
     { role: 'user', content: 'I want something hopeful but not saccharine after a run of bleak sci-fi.' },
-    { role: 'assistant', content: 'Try **The Goblin Emperor** — a court fantasy where decency is the quiet superpower. If you want to stay in SF, **A Psalm for the Wild-Built** is gentle and searching without being sentimental.' },
+    {
+      role: 'assistant',
+      content: 'Try **The Goblin Emperor** — a court fantasy where decency is the quiet superpower. If you want to stay in SF, **A Psalm for the Wild-Built** is gentle and searching without being sentimental, and the first **Wayfarers** book is the same warmth at novel length.',
+      recommendations: [
+        rec({ pitch_id: 'q1', work_id: 'c-w1', title: 'The Goblin Emperor', authors: ['Katherine Addison'] }),
+        rec({ pitch_id: 'q2', work_id: 'c-w2', title: 'A Psalm for the Wild-Built', authors: ['Becky Chambers'], state: 'saved', entry_id: 'c-e2' }),
+        rec({ pitch_id: 'q3', work_id: 'c-w3', title: 'The Long Way to a Small, Angry Planet: A Wayfarers Novel, Tenth Anniversary Illustrated Edition', authors: ['Becky Chambers'] }),
+      ],
+    },
+    { role: 'user', content: 'Lovely. Anything with more bite, in case I change my mind?' },
+    {
+      role: 'assistant',
+      content: 'A few with teeth. You are already partway through **The Fifth Season**, and you finished **Piranesi** in June, so those are here only for comparison. **Babel** is the sharpest of the new ones.',
+      recommendations: [
+        rec({ pitch_id: 'q4', work_id: 'c-w4', title: 'The Fifth Season', authors: ['N. K. Jemisin'], state: 'reading', entry_id: 'c-e4' }),
+        rec({ pitch_id: 'q5', work_id: 'c-w5', title: 'Piranesi', authors: ['Susanna Clarke'], state: 'finished' }),
+        rec({ pitch_id: 'q6', work_id: 'c-w6', title: 'The Hundred Thousand Kingdoms: Book One of the Inheritance Trilogy', authors: ['N. K. Jemisin'], state: 'dismissed' }),
+        rec({ pitch_id: 'q7', work_id: 'c-w7', title: 'Babel', authors: ['R. F. Kuang'] }),
+      ],
+    },
   ],
 }
+const chatBooks = conversation.messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 
 // ---- fetch stub ----
 const json = (data: unknown, status = 200) =>
@@ -129,7 +152,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   // the real client prefixes every route with /api (#151); fixtures are keyed by the bare path
   const path = new URL(url, location.origin).pathname.replace(/^\/api(?=\/)/, '')
   // let font/asset/HMR requests pass through to the real dev server
-  if (!path.match(/^\/(to-read|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
+  if (!path.match(/^\/(to-read|pitches|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
   const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
   // The To Read stub keeps state, so a GET after an action agrees with what the action returned.
   if (path === '/to-read' && init?.method !== 'POST')
@@ -137,6 +160,23 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
       reading: toRead.filter((e) => e.state === 'reading'),
       saved: toRead.filter((e) => e.state === 'saved'),
     }))
+  if (path === '/to-read' && body.pitch_id) {
+    // Save on a chat row. `?savefail=1` answers 500 (the row's error state); `?saveslow=1`
+    // never answers (the row stays on "Saving…").
+    if (params.has('savefail')) return Promise.resolve(json({ detail: 'Internal Server Error' }, 500))
+    if (params.has('saveslow')) return new Promise<Response>(() => {})
+    const book = chatBooks.find((b) => b.pitch_id === body.pitch_id)
+    if (!book) return Promise.resolve(json({ detail: 'That recommendation could not be found.' }, 404))
+    const saved = entry({
+      id: `t-${body.pitch_id}`, work_id: book.work_id, title: book.title, authors: book.authors, genres: [],
+      created_at: new Date().toISOString(),
+    })
+    toRead = [saved, ...toRead.filter((e) => e.id !== saved.id)]
+    return Promise.resolve(json(saved))
+  }
+  const verdict = path.match(/^\/pitches\/([^/]+)\/(dismiss|undismiss)$/)
+  if (verdict)
+    return Promise.resolve(json({ pitch_id: verdict[1], state: verdict[2] === 'dismiss' ? 'dismissed' : 'none' }))
   if (path === '/to-read') {
     // a title containing "nowhere" exercises the could-not-find-it message
     if (String(body.title ?? '').toLowerCase().includes('nowhere'))

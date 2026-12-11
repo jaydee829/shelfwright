@@ -1812,3 +1812,127 @@ This file documents key architectural decisions, their context, and trade-offs.
   than queueing readers behind its ALTERs.
 - Prod behavior was not exercised: no migration was run against prod and no live model call
   was made for this change.
+
+### ADR-071: Pitch memory — the Librarian presents instead of filing; one service owns the exclusion rule; a per-turn id ties book rows to a reply (2026-12-10)
+
+**Context:**
+- GH #163 (completes #160), spec `docs/superpowers/specs/2026-12-10-to-read-list-design.md`
+  Delivery item 2, plan `docs/superpowers/plans/2026-12-10-to-read-list-pr2.md`. Builds on
+  ADR-070, whose two transitional writes this removes.
+- Until now the Librarian filed every book it recommended (`log_suggestion`), and
+  `Dismissed` was read by no retrieval code: dismissing a book freed it to be offered again.
+- The mesh is rebuilt every turn from text-only history, so the Librarian never sees its
+  own earlier tool calls and has no work ids for books pitched in previous turns.
+- The SSE generator runs after the endpoint returns, so nothing the endpoint sets in a
+  context variable reaches the tools.
+
+**Decision:**
+- **`pitches/service.py` owns every rule about `suggestions` rows.** It writes only
+  `Suggested`, `Dismissed` and `Cleared`. Both search paths
+  (`search_internal_database` at the ranking source, and `candidates.py` through
+  `mcp.server.get_excluded_work_ids`), the Librarian's tools and the API take their answer
+  from it. `get_active_suggestion_work_ids` is gone (no alias: the name would be untrue).
+- **Exclusion rule:** a work is held back when it is on the reader's list (saved or
+  reading), when the reader's LATEST pitch row for it by `(suggested_at, id)` is `Dismissed`
+  (no expiry), or when it has a `Suggested` row pitched within `PITCH_COOLDOWN_DAYS` (env,
+  default 60, read per call, invalid or non-positive falls back to 60). Removing a book from
+  the list is neutral and writes nothing to `suggestions`.
+- **`Cleared`:** taking back a dismissal sets the row to `Suggested`, or to the inert
+  `Cleared` when another `Suggested` row for the work exists (`uq_suggestions_active` allows
+  one). The write runs in a savepoint, so a concurrent insert of such a row ends in `Cleared`
+  rather than a 500. `toread.service.save` and `restore` call it (function-local import;
+  `pitches` imports `toread`, never the reverse at import time), so Save, Add a book,
+  `save_to_read`, an import and Undo-remove all clear a dismissal through one call site.
+- **Row locks:** `dismiss`, `undismiss` and `clear_dismissal` lock the pitch rows they judge.
+  A Save and a Not for me at the same moment serialize: Save clears the dismissal, or Not for
+  me finds the book on the list and answers 409. Lock order everywhere: To Read entry, then
+  pitch.
+- **Tools.** `present_recommendations(picks)` replaces `log_suggestion` in chat: it records
+  each pitch, refuses per pick (`cooldown`, `dismissed`, `unknown_work`, `invalid_work_id`,
+  `too_many`) and never touches the list. `reader_asked: true` on a pick overrides a hold
+  (and clears a dismissal). New: `recall_pitches`, `save_to_read`, `get_to_read_list`
+  (replaces `get_unacted_suggestions`; renamed rather than keeping a name that describes the
+  old meaning). `update_reading_status` accepts `reading` (never writes history; asks for a
+  format when none is known). `update_suggestion_status` accepts only `Dismissed` and
+  `Removed`; `Dismissed` on a listed book removes the entry and marks the pitch.
+  `log_suggestion` stays for the one-shot pipelines only.
+- **Same-turn exemption:** a pitch whose row carries the current `turn_id` is not inside its
+  own cooldown, so a second `present_recommendations` call in one turn (the retry after a
+  refused pick or a too-long justification) is not refused, adds no row and keeps the book's
+  position.
+- **`turn_id` threading:** `api/main.chat` makes one `uuid4()` per turn. `chat/stream.py`
+  enters `as_turn(conversation_id, turn_id)` in the same `with` as `as_user`, inside
+  `drive()`: the only frame whose context the ADK run inherits (`make_async_tool`'s
+  `asyncio.to_thread` copies it). `core/turn_context.get_turn()` never raises: the CLI and
+  the Claude backend have no turn. The assistant message is stored with the id; the user
+  message is not.
+- **Book rows come from one query.** After the reply is stored, the stream asks
+  `pitches.recommendations_for_turns` for that turn and emits a `recommendations` SSE event
+  between `text` and `done` (only when non-empty). `/conversations/current` runs the same
+  query over its messages' turn ids, so the live event and a reload cannot disagree, and a
+  reload shows live state. A failure of that lookup is logged and costs only the rows.
+- **The app note** (`chat/thread_note.py`) is built from the database before each turn (the
+  conversation's latest 20 pitches with their outcome and a "changed since your last reply"
+  marker, and their work ids) and prefixed in `_SyncOpener.asend` to what the agent
+  receives. It is never a `messages` row, never returned to the client and never counted by
+  `chat_turns_today`; the stored user message is byte-for-byte what was typed. It fails open
+  to no note. Catalog text in it is flattened to one line, stripped of the note's own
+  structural characters and cut to 120 characters.
+- **API:** `POST /api/pitches/{id}/dismiss` (409 on a listed book) and `/undismiss`;
+  `POST /api/to-read` takes a third shape, `{pitch_id}` (source `chat`, linked to the pitch).
+  None calls a model, adds a message or writes history.
+- **The note and the rows list a reply's books in the same order** (newest reply first,
+  then `turn_position`), never by `suggested_at`: a turn can present in more than one call,
+  and "save the third one" is resolved against the note while the reader looks at the rows.
+- **One presenting call per reader at a time** (`pg_advisory_xact_lock`, namespace 163, key
+  = user id): parallel calls in one turn would each read the same next position, and two
+  tabs presenting overlapping books in opposite orders could deadlock on the pitch rows.
+- **A history write that resolves a pitch to `Read` shows the row as "Finished"** even when
+  the book was never on the list (a small addition to the plan's row-state table).
+
+**Alternatives Considered:**
+- Collect the turn's rows in a context-held list the tool appends to → rejected: the live
+  event and the reload path would be two sources that can disagree.
+- Seed the note as an extra history event → rejected: two user events in a row, and it would
+  be stored state.
+- Order "latest verdict" by `verdict_at` → not done: the design says `suggested_at`, and
+  existing `Dismissed` rows have no `verdict_at`.
+- `picks: list[dict]` → rejected: a typed model list gives Gemini named fields. The tool
+  still accepts plain dicts, because the Claude path passes JSON through.
+
+**Consequences / residuals:**
+- **Presenting is a prompt rule.** If the Librarian recommends in prose without calling
+  `present_recommendations`, no rows appear and no pitch is recorded.
+- **`reader_asked` is set by the model.** A wrong `true` re-offers a held-back book.
+- **Never run against a live model in this PR.** The ADK declaration for
+  `present_recommendations` uses a JSON-Schema `$ref` for the pick object (what google-adk
+  2.14 emits for a Pydantic parameter; a unit test pins the shape). Gemini's documentation
+  lists `$ref`/`$defs` as supported, but a rejected declaration would fail every chat turn,
+  so the rollout runbook has a pre-merge smoke turn.
+- **Orphan pitches still cool down.** Pitches written in a turn that then fails, or whose
+  client disconnects, carry a `turn_id` no message has. They show no rows and are not in the
+  note, but the books are held back for the cooldown. A book re-presented (`reader_asked`)
+  in such a turn also loses its row under the older reply.
+- **A re-pitched book's row moves** to the newer reply on reload (one row per user and work).
+- **Latest verdict is by `suggested_at`.** Dismissing an older row while a newer `Suggested`
+  row for the same work exists shows "Not for me" on that row but holds the book back only
+  for the newer row's cooldown. New code creates such pairs only through the one-shot path.
+- **One-shot pitches** (`log_suggestion`: CLI `--once`, both backends) have no `turn_id` and
+  no list entry. A repeat now refreshes `suggested_at`, so the cooldown restarts.
+- **`two_phase._resolve_active_pick` still writes `Read`**, although the design says new
+  code stops writing it. Left as is (plan decision 5).
+- **"Not for me" about a book with no pitch row** (reader-added, never pitched) only removes
+  it from the list; nothing remembers the dislike.
+- **Existing `Dismissed` rows start excluding at deploy** (new behavior applied to old data;
+  the runbook counts them per user first).
+- **A reader can type a fake `[APP NOTE` block.** It is not neutralised: every tool is
+  scoped to that reader, so they can only mislead the Librarian about their own books.
+- **Undo after Save removes the entry even if the book was already on the list** before the
+  tap (a stale row in another tab): the save returns the existing entry and the row cannot
+  tell. A 409 on Not for me always reads "On your list", also for a book being read;
+  a reload shows "Reading now".
+- **`PITCH_COOLDOWN_DAYS` is not in `deploy.yml`.** The deploy replaces the service's env, so
+  the variable has to be added there to change the default durably.
+- **The Claude backend** gets the same tools and prompt, but has no turn context: its
+  pitches are recorded with no `turn_id`, so it has no rows and no note. Web chat always
+  runs ADK.

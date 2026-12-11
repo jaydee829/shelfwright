@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { getCurrentConversation, newConversation, streamChat, type ChatMessage } from '../api/client'
+import { getCurrentConversation, newConversation, streamChat, type ChatMessage, type ChatRec } from '../api/client'
 import { labelForActivity, type ActivityStep } from '../api/activityLabels'
+import ChatBookRows from '../components/ChatBookRows'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
 
@@ -102,9 +103,14 @@ export default function ChatView() {
     // as a bubble until text arrives — the live trail is the pending indicator).
     setMessages((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '' }])
     let reply = ''
+    // The books this reply presented (#163). They arrive after the text, and every later
+    // rewrite of the in-flight message must carry them, or the rows would vanish.
+    let books: ChatRec[] | undefined
+    const inFlight = (): ChatMessage =>
+      books ? { role: 'assistant', content: reply, recommendations: books } : { role: 'assistant', content: reply }
     const fail = (detail: string) => {
       reply = reply || detail
-      setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
+      setMessages((m) => [...m.slice(0, -1), inFlight()])
     }
     const turn = streamChat(text, {
       onActivity: (kind, detail) => {
@@ -129,7 +135,11 @@ export default function ChatView() {
       },
       onText: (chunk) => {
         reply += chunk
-        setMessages((m) => [...m.slice(0, -1), { role: 'assistant', content: reply }])
+        setMessages((m) => [...m.slice(0, -1), inFlight()])
+      },
+      onRecommendations: (items) => {
+        books = items
+        setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
       onError: fail,
     })
@@ -188,6 +198,9 @@ export default function ChatView() {
               <div className={`bubble ${m.role}`}>
                 {m.role === 'assistant' ? <FormattedText text={m.content} /> : m.content}
               </div>
+            )}
+            {m.role === 'assistant' && m.recommendations && m.recommendations.length > 0 && (
+              <ChatBookRows items={m.recommendations} />
             )}
           </div>
         ))}

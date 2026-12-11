@@ -7,10 +7,9 @@ from uuid import uuid4
 
 import pytest
 
-from agentic_librarian.db.models import Author, Suggestions, Work, WorkContributor
+from agentic_librarian.db.models import Author, Work, WorkContributor
 from agentic_librarian.mcp.server import (
     check_reading_history,
-    get_unacted_suggestions,
     get_user_trope_preferences,
     get_work_details,
     search_internal_database,
@@ -33,11 +32,15 @@ def mock_db_manager():
     with (
         patch("agentic_librarian.mcp.server.db_manager") as mock,
         patch("agentic_librarian.mcp.server.toread") as to_read,
+        patch("agentic_librarian.mcp.server.pitches") as pitches,
     ):
         session = MagicMock()
         mock.get_session.return_value.__enter__.return_value = session
         to_read.active_work_ids.return_value = set()
+        to_read.active_entry.return_value = None
         to_read.remove_for_work.return_value = False
+        to_read.VALID_FORMATS = ("ebook", "audiobook", "paperback", "hardcover")
+        pitches.excluded_work_ids.return_value = set()
         mock.to_read = to_read
         yield mock
 
@@ -86,11 +89,11 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock
     mock_query.distinct.return_value = mock_query
     mock_query.options.return_value = mock_query  # Support .options()
 
-    # session.query(...).all() calls, in order: active-suggestion exclusion set, trope
-    # prefilter, style prefilter, final Work retrieval (#125 rewrite — the ranked pool
-    # itself now comes from session.execute(<select>).all(), mocked separately below).
+    # session.query(...).all() calls, in order: trope prefilter, style prefilter, final Work
+    # retrieval (#125 rewrite — the ranked pool itself comes from
+    # session.execute(<select>).all(), mocked separately below). The exclusion set comes
+    # from pitches.excluded_work_ids (#163), stubbed empty by the fixture.
     mock_query.all.side_effect = [
-        [],  # active-suggestion exclusion set (none suggested)
         [mock_trope],  # nearest-tag trope prefilter
         [mock_style],  # nearest-tag style prefilter
         mock_works,  # final Work retrieval
@@ -114,24 +117,6 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock
         assert row["authors"] == [c.author.name for c in work.contributors]
         assert row["genres"] == work.genres
         assert row["description"] == work.description
-
-
-def test_get_unacted_suggestions_mock(mock_db_manager, mock_trope_manager, mock_style_manager):
-    session = mock_db_manager.get_session.return_value.__enter__.return_value
-
-    mock_work = Work(title="Previously Suggested")
-    mock_suggestion = Suggestions(work=mock_work, status="Suggested", justification="Matches vibe")
-
-    mock_query = MagicMock()
-    session.query.return_value = mock_query
-    mock_query.filter.return_value = mock_query
-    mock_query.join.return_value = mock_query
-    mock_query.options.return_value = mock_query  # Support .options()
-    mock_query.all.return_value = [mock_suggestion]
-
-    results = get_unacted_suggestions(target_tropes=["fantasy"], target_styles=["grimdark"])
-    assert len(results) == 1
-    assert results[0]["title"] == "Previously Suggested"
 
 
 def test_check_reading_history_mock(mock_db_manager):
@@ -247,82 +232,14 @@ def test_update_reading_status_falls_back_to_unknown_format(mock_db_manager, edi
     assert mock_add_read_event.call_args.kwargs["fmt"] == "Unknown"
 
 
-def test_update_suggestion_status_reports_already_resolved_when_active_absent(mock_db_manager):
-    """GH #130 fix: history writes auto-resolve the active pick, so the charter's mandated
-    follow-up 'update_suggestion_status' call finds no ACTIVE row on the most common feedback
-    path. Instead of the old, agent-confusing "No active suggestion found", it should calmly
-    report the most recent resolved status and write nothing."""
-    session = mock_db_manager.get_session.return_value.__enter__.return_value
-    mock_query = session.query.return_value
-    mock_query.filter_by.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    resolved_row = MagicMock(status="Read")
-    mock_query.first.side_effect = [None, resolved_row]  # 1st: active lookup, 2nd: most-recent-any
-
-    resp = update_suggestion_status(work_id=str(uuid4()), status="Dismissed")
-
-    assert "already resolved" in resp
-    assert "Read" in resp
-    session.flush.assert_not_called()  # no status was written
-
-
-def test_update_suggestion_status_reports_no_active_suggestion_when_none_exist(mock_db_manager):
-    session = mock_db_manager.get_session.return_value.__enter__.return_value
-    mock_query = session.query.return_value
-    mock_query.filter_by.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    mock_query.first.side_effect = [None, None]  # no active row, no row at all
-
-    work_id = str(uuid4())
-    resp = update_suggestion_status(work_id=work_id, status="Dismissed")
-
-    assert resp == f"No active suggestion found for work {work_id}."
-    session.flush.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("status", "leaves_list"),
-    [("Removed", True), ("Dismissed", True), ("Accepted", False), ("Already Read", False)],
-)
-def test_update_suggestion_status_only_removed_and_dismissed_touch_the_list(mock_db_manager, status, leaves_list):
-    """GH #160: 'Removed' and 'Dismissed' take the book off the To Read list (user- and
-    work-scoped); the other statuses never call into the list."""
-    session = mock_db_manager.get_session.return_value.__enter__.return_value
-    mock_query = session.query.return_value
-    mock_query.filter_by.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    active = MagicMock(status="Suggested")
-    mock_query.first.return_value = active
-    work_id = uuid4()
-
-    resp = update_suggestion_status(work_id=str(work_id), status=status)
-
-    assert resp == f"Updated suggestion for work {work_id} to status: {status}."
-    assert active.status == status
-    calls = mock_db_manager.to_read.remove_for_work.call_args_list
-    if leaves_list:
-        assert len(calls) == 1
-        assert calls[0].args == (session,)
-        assert calls[0].kwargs["work_id"] == work_id
-        assert "user_id" in calls[0].kwargs
-    else:
-        assert calls == []
-
-
-def test_update_suggestion_status_reports_list_removal_when_no_pick_exists(mock_db_manager):
-    """A reader-added book has no pick. 'Take it off my list' must still work and say so,
-    instead of the old "No active suggestion found"."""
-    session = mock_db_manager.get_session.return_value.__enter__.return_value
-    mock_query = session.query.return_value
-    mock_query.filter_by.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    mock_query.first.return_value = None
-    mock_db_manager.to_read.remove_for_work.return_value = True
-    work_id = str(uuid4())
-
-    resp = update_suggestion_status(work_id=work_id, status="Removed")
-
-    assert resp == f"Took work {work_id} off the To Read list."
+@pytest.mark.parametrize("status", ["Accepted", "Already Read", "Read", "Suggested", "Cleared", "", None, 3])
+def test_update_suggestion_status_rejects_legacy_statuses(status):
+    """GH #163: only 'Dismissed' and 'Removed' remain. The old statuses are refused before
+    any database work (no db_manager is patched here: touching it would fail)."""
+    with patch("agentic_librarian.mcp.server.db_manager") as db:
+        resp = update_suggestion_status(work_id=str(uuid4()), status=status)
+    assert resp == f"Error: status must be one of Dismissed, Removed; got {status!r}."
+    db.get_session.assert_not_called()
 
 
 def test_get_user_trope_preferences_mock(mock_db_manager):

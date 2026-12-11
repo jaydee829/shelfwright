@@ -448,108 +448,77 @@ def test_remove_for_work_removes_without_touching_the_pick(session, work_id):
     assert service.remove_for_work(session, user_id=ME, work_id=work_id) is False
 
 
-# --- the two transitional pick writes (deleted by the Save-from-chat PR, #163) --------------
+# --- Remove is neutral: it never writes the pitch (GH #163) ----------------------------------
 
 
-def test_transitional_remove_marks_the_linked_pick_removed(session, work_id):
-    sid = make_suggestion(session, work_id)
-    entry_id = _saved(session, work_id, source="chat", suggestion_id=sid)
+def _pitch_row(session, suggestion_id) -> dict:
+    session.expire_all()
+    return dict(session.execute(select(Suggestions.__table__).where(Suggestions.id == suggestion_id)).mappings().one())
 
-    service.remove(session, user_id=ME, entry_id=entry_id)
+
+@pytest.mark.parametrize("status", ["Suggested", "Read", "Dismissed", "Accepted", "Already Read", "Removed", "Cleared"])
+@pytest.mark.parametrize("linked", [True, False])
+def test_remove_leaves_pitch_untouched(session, work_id, status, linked):
+    """Removing a book records no verdict: every column of the reader's pitch for the work
+    is as it was, whether or not the entry is linked to it."""
+    sid = make_suggestion(session, work_id, status=status)
+    # A raw row for the cases toread.save would itself change (it clears a dismissal).
+    entry = ToRead(user_id=ME, work_id=work_id, source="chat", state="saved", suggestion_id=sid if linked else None)
+    session.add(entry)
+    session.commit()
+    before = _pitch_row(session, sid)
+
+    service.remove(session, user_id=ME, entry_id=entry.id)
     session.commit()
 
-    assert suggestion_status(session, sid) == "Removed"
-    assert snapshot(session, entry_id)["suggestion_id"] == sid
+    assert _pitch_row(session, sid) == before
+    assert snapshot(session, entry.id)["suggestion_id"] == (sid if linked else None)
+    assert history_count(session) == 0
 
 
-def test_transitional_remove_frees_an_unlinked_migrated_import_pick(session, work_id):
-    """An entry the migration copied from an import has no pitch link, but its original
-    'Suggested' row is still there. Remove must resolve it too (and record the link so
-    Undo can reverse it), or the book stays excluded from search forever."""
-    sid = make_suggestion(session, work_id, context="imported:to-read", justification=None)
-    entry_id = _saved(session, work_id, source="import")
-    assert snapshot(session, entry_id)["suggestion_id"] is None
-
-    service.remove(session, user_id=ME, entry_id=entry_id)
-    session.commit()
-
-    assert suggestion_status(session, sid) == "Removed"
-    assert snapshot(session, entry_id)["suggestion_id"] == sid
-
-    service.restore(session, user_id=ME, entry_id=entry_id)
-    session.commit()
-    assert suggestion_status(session, sid) == "Suggested"
-
-
-@pytest.mark.parametrize("status", ["Read", "Dismissed", "Accepted", "Already Read"])
-def test_transitional_remove_leaves_a_resolved_pick_alone(session, work_id, status):
+@pytest.mark.parametrize("status", ["Suggested", "Read", "Removed", "Cleared"])
+def test_restore_leaves_a_pitch_that_is_not_dismissed_untouched(session, work_id, status):
     sid = make_suggestion(session, work_id, status=status)
     entry_id = _saved(session, work_id, source="chat", suggestion_id=sid)
-
     service.remove(session, user_id=ME, entry_id=entry_id)
     session.commit()
+    before = _pitch_row(session, sid)
 
-    assert suggestion_status(session, sid) == status
-
-
-def test_transitional_remove_never_touches_another_users_pick(session, work_id):
-    other = make_user(session)
-    theirs = make_suggestion(session, work_id, user_id=other)
-    entry_id = _saved(session, work_id)
-
-    service.remove(session, user_id=ME, entry_id=entry_id)
+    service.restore(session, user_id=ME, entry_id=entry_id)
     session.commit()
 
-    assert suggestion_status(session, theirs) == "Suggested"
-    assert snapshot(session, entry_id)["suggestion_id"] is None
+    assert _pitch_row(session, sid) == before
+    assert snapshot(session, entry_id)["state"] == "saved"
 
 
-def test_transitional_restore_puts_the_pick_back(session, work_id):
+def test_restore_takes_back_a_dismissal_made_while_the_book_was_off_the_list(session, work_id):
+    """Removed, then marked Not for me, then Undo on the remove: the reader chose to keep
+    the book last, so the dismissal must not outlive the entry's next removal."""
     sid = make_suggestion(session, work_id)
     entry_id = _saved(session, work_id, source="chat", suggestion_id=sid)
     service.remove(session, user_id=ME, entry_id=entry_id)
+    session.execute(Suggestions.__table__.update().where(Suggestions.id == sid).values(status="Dismissed"))
     session.commit()
 
     service.restore(session, user_id=ME, entry_id=entry_id)
     session.commit()
 
     assert suggestion_status(session, sid) == "Suggested"
-
-
-@pytest.mark.parametrize("status", ["Read", "Dismissed"])
-def test_transitional_restore_only_reverses_a_removed_pick(session, work_id, status):
-    """Restore reverses its own write and nothing else: a pick resolved some other way
-    (the Librarian marked it Dismissed) stays resolved."""
-    sid = make_suggestion(session, work_id)
-    entry_id = _saved(session, work_id, source="chat", suggestion_id=sid)
-    service.remove(session, user_id=ME, entry_id=entry_id)
-    session.execute(Suggestions.__table__.update().where(Suggestions.id == sid).values(status=status))
-    session.commit()
-
-    service.restore(session, user_id=ME, entry_id=entry_id)
-    session.commit()
-
-    assert suggestion_status(session, sid) == status
     assert snapshot(session, entry_id)["state"] == "saved"
 
 
-def test_transitional_restore_yields_to_another_active_pick(session, work_id):
-    """uq_suggestions_active allows one 'Suggested' row per (user, work). If one exists
-    when the entry is restored, the old pick stays 'Removed' and the restore still
-    succeeds — no unique violation."""
-    old = make_suggestion(session, work_id)
-    entry_id = _saved(session, work_id, source="chat", suggestion_id=old)
+def test_remove_and_restore_never_touch_another_users_pitch(session, work_id):
+    other = make_user(session)
+    theirs = make_suggestion(session, work_id, user_id=other, status="Dismissed")
+    entry_id = _saved(session, work_id)
+    before = _pitch_row(session, theirs)
+
     service.remove(session, user_id=ME, entry_id=entry_id)
     session.commit()
-    newer = make_suggestion(session, work_id)
-    session.commit()
-
     service.restore(session, user_id=ME, entry_id=entry_id)
     session.commit()
 
-    assert snapshot(session, entry_id)["state"] == "saved"
-    assert suggestion_status(session, old) == "Removed"
-    assert suggestion_status(session, newer) == "Suggested"
+    assert _pitch_row(session, theirs) == before
 
 
 # --- mark_finished ------------------------------------------------------------------------

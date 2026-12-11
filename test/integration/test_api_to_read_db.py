@@ -327,7 +327,7 @@ def test_start_put_back_remove_restore_round_trip(client, manager):
     assert row["state"] == "removed"
     assert row["resolved_at"] is not None
     with manager.get_session() as s:
-        assert suggestion_status(s, sid) == "Removed"  # transitional: frees the book for search
+        assert suggestion_status(s, sid) == "Suggested"  # Remove is neutral: the pitch is untouched
     assert client.get("/api/to-read").json() == {"reading": [], "saved": []}
 
     restored = client.post(f"/api/to-read/{entry_id}/restore")

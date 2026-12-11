@@ -1,0 +1,533 @@
+"""Every rule about the Librarian's pitch log, the `suggestions` table (GH #163).
+
+A `suggestions` row is one pitch of one work to one reader. `Suggested` = pitched, no
+verdict; `Dismissed` = not for me; `Cleared` = a dismissal the reader took back while
+another `Suggested` row for the work already existed (uq_suggestions_active allows one).
+These three are the only statuses this module writes. `Read`, `Removed`, `Accepted` and
+`Already Read` rows from earlier releases are read, never written.
+
+INVARIANT: candidate search (both paths), the Librarian's tools and the API all take
+their answer to "may this book be offered?" from `excluded_work_ids` / `block_reason`
+here. The To Read list itself stays in toread/service.py; this module reads it and is
+called by it (`toread.save` clears a dismissal) but never writes `to_read`.
+
+Functions take an open Session and never commit. Every query is scoped to the user:
+another reader's pitch id is PitchNotFound.
+
+LOCKS: `dismiss`, `undismiss` and `clear_dismissal` row-lock the pitch rows they judge.
+A Save and a Not for me tapped at the same moment therefore serialize: whichever commits
+second sees the other's write (Save clears the dismissal; Not for me finds the book on
+the list and refuses). Callers that also hold a To Read row lock take it BEFORE calling
+in here (toread.save inserts its entry first), never after.
+
+RESIDUAL: "latest verdict" is ordered by (suggested_at, id), as the design states. A
+reader who dismisses an OLDER row while a newer `Suggested` row for the same work exists
+is shown "Not for me" on that row, but the work is held back only by the newer row's
+cooldown. New code creates such pairs only through the one-shot CLI path.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime, timedelta
+from typing import Literal, TypedDict
+from uuid import UUID
+
+from sqlalchemy import Select, and_, case, exists, select, tuple_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased
+
+from agentic_librarian.db.get_or_create import insert_or_requery
+from agentic_librarian.db.models import (
+    TO_READ_ACTIVE_STATES,
+    Author,
+    Conversation,
+    Message,
+    Suggestions,
+    ToRead,
+    Work,
+    WorkContributor,
+)
+from agentic_librarian.toread import service as toread
+
+DEFAULT_PITCH_COOLDOWN_DAYS = 60
+
+ROW_STATES = ("none", "saved", "reading", "finished", "dismissed")
+
+# What the app note tells the Librarian about each row state.
+OUTCOMES = {
+    "none": "no response yet",
+    "saved": "saved to To Read",
+    "reading": "reading now",
+    "finished": "finished",
+    "dismissed": "marked Not for me",
+}
+
+
+class PitchNotFound(Exception):  # noqa: N818 - name fixed by the plan
+    """No pitch with that id belongs to this user."""
+
+
+class PitchOnList(Exception):  # noqa: N818 - as above
+    """The pitched book is on the reader's To Read list, so it cannot be dismissed."""
+
+
+class RecItem(TypedDict):
+    """One book row under a chat reply."""
+
+    pitch_id: str
+    work_id: str
+    title: str
+    authors: list[str]
+    state: str
+    entry_id: str | None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def pitch_cooldown_days() -> int:
+    """Days a pitched book stays out of fresh candidates. `PITCH_COOLDOWN_DAYS`, read per
+    call; invalid or non-positive falls back to 60. To change it in prod, add it to the
+    env list in deploy.yml: the deploy replaces the service's whole env, so a value set
+    by hand on Cloud Run lasts only until the next deploy."""
+    raw = os.environ.get("PITCH_COOLDOWN_DAYS", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_PITCH_COOLDOWN_DAYS
+    return value if value > 0 else DEFAULT_PITCH_COOLDOWN_DAYS
+
+
+# --- the exclusion rule -------------------------------------------------------------------
+
+
+def _latest_dismissed_select(user_id: UUID, work_id: UUID | None = None) -> Select:
+    """Works whose LATEST pitch row for the user, by (suggested_at, id), is 'Dismissed'.
+    A dismissal has no expiry; a newer row of any status supersedes it."""
+    newer = aliased(Suggestions)
+    stmt = select(Suggestions.work_id).where(
+        Suggestions.user_id == user_id,
+        Suggestions.status == "Dismissed",
+        ~exists().where(
+            newer.user_id == Suggestions.user_id,
+            newer.work_id == Suggestions.work_id,
+            tuple_(newer.suggested_at, newer.id) > tuple_(Suggestions.suggested_at, Suggestions.id),
+        ),
+    )
+    if work_id is not None:
+        stmt = stmt.where(Suggestions.work_id == work_id)
+    return stmt
+
+
+def _cooling_select(user_id: UUID, cutoff: datetime, work_id: UUID | None = None) -> Select:
+    """(work_id, turn_id) of the user's 'Suggested' rows pitched at or after `cutoff`."""
+    stmt = select(Suggestions.work_id, Suggestions.turn_id).where(
+        Suggestions.user_id == user_id,
+        Suggestions.status == "Suggested",
+        Suggestions.suggested_at >= cutoff,
+    )
+    if work_id is not None:
+        stmt = stmt.where(Suggestions.work_id == work_id)
+    return stmt
+
+
+def _cutoff(now: datetime | None) -> datetime:
+    return (now or _now()) - timedelta(days=pitch_cooldown_days())
+
+
+def excluded_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
+    """Works that must not be offered to the user as fresh candidates: on their To Read
+    list (saved or reading), dismissed (latest verdict, no expiry), or pitched within the
+    cooldown. A book removed from the list is neutral: only its cooldown, if any, applies."""
+    dismissed = set(session.execute(_latest_dismissed_select(user_id)).scalars())
+    cooling = {wid for wid, _turn in session.execute(_cooling_select(user_id, _cutoff(now)))}
+    return toread.active_work_ids(session, user_id=user_id) | dismissed | cooling
+
+
+def block_reason(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_id: UUID,
+    turn_id: UUID | None = None,
+    now: datetime | None = None,
+) -> Literal["dismissed", "cooldown"] | None:
+    """Why the Librarian may not present this work right now, or None when it may.
+
+    A book on the reader's list may always be presented (the row shows its list state).
+    A pitch made earlier in THIS turn is not inside its own cooldown: a second
+    present_recommendations call in one turn (a retry) must not be refused.
+    """
+    if toread.active_entry(session, user_id=user_id, work_id=work_id) is not None:
+        return None
+    if session.execute(_latest_dismissed_select(user_id, work_id)).first() is not None:
+        return "dismissed"
+    for _wid, row_turn in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
+        if turn_id is not None and row_turn == turn_id:
+            continue
+        return "cooldown"
+    return None
+
+
+# --- writes -------------------------------------------------------------------------------
+
+
+def _suggested_row(session: Session, user_id: UUID, work_id: UUID) -> Suggestions | None:
+    return session.execute(
+        select(Suggestions).where(
+            Suggestions.user_id == user_id,
+            Suggestions.work_id == work_id,
+            Suggestions.status == "Suggested",
+        )
+    ).scalar_one_or_none()
+
+
+def record_pitch(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_id: UUID,
+    justification: str | None,
+    conversation_id: UUID | None,
+    turn_id: UUID | None,
+    turn_position: int | None,
+    context: str = "chat",
+    now: datetime | None = None,
+) -> tuple[Suggestions, bool]:
+    """Record that the Librarian pitched a work. One 'Suggested' row per (user, work): a
+    re-pitch refreshes it (`suggested_at`, `turn_id`, `conversation_id`, `turn_position`,
+    and `justification` when one is given) instead of inserting. A refresh within the
+    same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows
+    (and `thread_state` orders by reply and position, never by `suggested_at`).
+
+    Callers decide whether the pitch is allowed (`block_reason`); this only records it.
+
+    Returns:
+        (row, created).
+    """
+    when = now or _now()
+
+    def _requery() -> Suggestions | None:
+        return _suggested_row(session, user_id, work_id)
+
+    row = _requery()
+    created = False
+    if row is None:
+        row, created = insert_or_requery(
+            session,
+            Suggestions(
+                user_id=user_id,
+                work_id=work_id,
+                status="Suggested",
+                context=context,
+                justification=justification,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                turn_position=turn_position,
+                suggested_at=when,
+            ),
+            _requery,
+        )
+    if not created:
+        same_turn = turn_id is not None and row.turn_id == turn_id
+        row.suggested_at = when
+        row.conversation_id = conversation_id
+        if not same_turn:
+            row.turn_id = turn_id
+            row.turn_position = turn_position
+        if justification is not None:
+            row.justification = justification
+        session.flush()
+    return row, created
+
+
+def _take_back(session: Session, row: Suggestions, when: datetime) -> None:
+    """Reverse a dismissal on `row`: back to 'Suggested', or to the inert 'Cleared' when
+    the reader already has another 'Suggested' row for the work. The savepoint turns a
+    concurrent insert of such a row (which trips uq_suggestions_active at flush) into
+    'Cleared' rather than an error."""
+    other = session.execute(
+        select(Suggestions.id).where(
+            Suggestions.user_id == row.user_id,
+            Suggestions.work_id == row.work_id,
+            Suggestions.status == "Suggested",
+            Suggestions.id != row.id,
+        )
+    ).first()
+    if other is None:
+        try:
+            with session.begin_nested():
+                row.status = "Suggested"
+                row.verdict_at = when
+                session.flush()
+            return
+        except IntegrityError:
+            session.refresh(row)
+    row.status = "Cleared"
+    row.verdict_at = when
+    session.flush()
+
+
+def clear_dismissal(session: Session, *, user_id: UUID, work_id: UUID, now: datetime | None = None) -> bool:
+    """The reader chose to keep this book (Save, Add a book, an import, asking the
+    Librarian for it): if their latest verdict on it is a dismissal, take it back.
+
+    Returns:
+        Whether a dismissal was cleared.
+    """
+    latest = (
+        session.execute(
+            select(Suggestions)
+            .where(Suggestions.user_id == user_id, Suggestions.work_id == work_id)
+            .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .first()
+    )
+    if latest is None or latest.status != "Dismissed":
+        return False
+    _take_back(session, latest, now or _now())
+    return True
+
+
+def _get(session: Session, *, user_id: UUID, pitch_id: UUID) -> Suggestions:
+    row = session.execute(
+        select(Suggestions)
+        .where(Suggestions.id == pitch_id, Suggestions.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if row is None:
+        raise PitchNotFound(str(pitch_id))
+    return row
+
+
+def get_pitch(session: Session, *, user_id: UUID, pitch_id: UUID) -> Suggestions:
+    """The user's pitch row (not locked).
+
+    Raises:
+        PitchNotFound: Not this user's pitch.
+    """
+    row = session.execute(
+        select(Suggestions).where(Suggestions.id == pitch_id, Suggestions.user_id == user_id)
+    ).scalar_one_or_none()
+    if row is None:
+        raise PitchNotFound(str(pitch_id))
+    return row
+
+
+def dismiss(session: Session, *, user_id: UUID, pitch_id: UUID, now: datetime | None = None) -> Suggestions:
+    """Not for me. Any status but 'Dismissed' becomes 'Dismissed'; already dismissed is a
+    no-op. Writes nothing else: no history, no list change.
+
+    Raises:
+        PitchNotFound: Not this user's pitch.
+        PitchOnList: The book is on the reader's list; nothing is changed.
+    """
+    row = _get(session, user_id=user_id, pitch_id=pitch_id)
+    if toread.active_entry(session, user_id=user_id, work_id=row.work_id) is not None:
+        raise PitchOnList(str(pitch_id))
+    if row.status != "Dismissed":
+        row.status = "Dismissed"
+        row.verdict_at = now or _now()
+        session.flush()
+    return row
+
+
+def undismiss(session: Session, *, user_id: UUID, pitch_id: UUID, now: datetime | None = None) -> Suggestions:
+    """Undo a Not for me on this row (the `clear_dismissal` rule). A row that is not
+    dismissed is left as it is.
+
+    Raises:
+        PitchNotFound: Not this user's pitch.
+    """
+    row = _get(session, user_id=user_id, pitch_id=pitch_id)
+    if row.status == "Dismissed":
+        _take_back(session, row, now or _now())
+    return row
+
+
+def latest_pitch(session: Session, *, user_id: UUID, work_id: UUID) -> Suggestions | None:
+    """The user's most recent pitch row for a work, any status."""
+    return (
+        session.execute(
+            select(Suggestions)
+            .where(Suggestions.user_id == user_id, Suggestions.work_id == work_id)
+            .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
+        )
+        .scalars()
+        .first()
+    )
+
+
+# --- reads for chat rows and the app note -----------------------------------------------
+
+
+def row_state(pitch_status: str, latest_entry_state: str | None) -> str:
+    """The state a chat row shows. The list wins over the pitch: a book on the list is
+    never shown as dismissed. `latest_entry_state` is the state of the reader's active
+    entry for the work, else of their most recent one, else None. A pitch that a history
+    write resolved to 'Read' is finished whether or not the book was ever on the list."""
+    if latest_entry_state in TO_READ_ACTIVE_STATES:
+        return latest_entry_state
+    if pitch_status == "Dismissed":
+        return "dismissed"
+    if latest_entry_state == "finished" or pitch_status == "Read":
+        return "finished"
+    return "none"
+
+
+def _authors_by_work(session: Session, work_ids: set[UUID]) -> dict[UUID, list[str]]:
+    authors: dict[UUID, list[str]] = {wid: [] for wid in work_ids}
+    if not work_ids:
+        return authors
+    rows = session.execute(
+        select(WorkContributor.work_id, Author.name)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id.in_(work_ids), WorkContributor.role == "Author")
+        .order_by(WorkContributor.work_id, Author.name)
+    )
+    for work_id, name in rows:
+        authors[work_id].append(name)
+    return authors
+
+
+def _entries_by_work(session: Session, user_id: UUID, work_ids: set[UUID]) -> dict[UUID, ToRead]:
+    """Per work: the reader's active entry, else their most recently changed one."""
+    entries: dict[UUID, ToRead] = {}
+    if not work_ids:
+        return entries
+    rows = session.execute(
+        select(ToRead)
+        .where(ToRead.user_id == user_id, ToRead.work_id.in_(work_ids))
+        .order_by(
+            case((ToRead.state.in_(TO_READ_ACTIVE_STATES), 0), else_=1),
+            ToRead.updated_at.desc(),
+            ToRead.id,
+        )
+        .execution_options(populate_existing=True)
+    ).scalars()
+    for entry in rows:
+        entries.setdefault(entry.work_id, entry)
+    return entries
+
+
+def _state_and_entry_id(pitch: Suggestions, entry: ToRead | None) -> tuple[str, str | None]:
+    state = row_state(pitch.status, entry.state if entry else None)
+    active = entry is not None and entry.state in TO_READ_ACTIVE_STATES
+    return state, (str(entry.id) if active else None)
+
+
+def rec_item(session: Session, pitch: Suggestions) -> RecItem:
+    """One pitch as a chat row, with its live state."""
+    work_ids = {pitch.work_id}
+    entry = _entries_by_work(session, pitch.user_id, work_ids).get(pitch.work_id)
+    state, entry_id = _state_and_entry_id(pitch, entry)
+    title = session.execute(select(Work.title).where(Work.id == pitch.work_id)).scalar_one()
+    return {
+        "pitch_id": str(pitch.id),
+        "work_id": str(pitch.work_id),
+        "title": title,
+        "authors": _authors_by_work(session, work_ids)[pitch.work_id],
+        "state": state,
+        "entry_id": entry_id,
+    }
+
+
+def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list[UUID]) -> dict[UUID, list[RecItem]]:
+    """The book rows of each given turn, in the order the Librarian presented them, each
+    with its live state. Turns with no pitch are absent from the result."""
+    wanted = [t for t in turn_ids if t is not None]
+    if not wanted:
+        return {}
+    rows = session.execute(
+        select(Suggestions, Work.title)
+        .join(Work, Work.id == Suggestions.work_id)
+        .where(Suggestions.user_id == user_id, Suggestions.turn_id.in_(wanted))
+        .order_by(Suggestions.turn_position.asc().nulls_last(), Suggestions.suggested_at, Suggestions.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    work_ids = {pitch.work_id for pitch, _title in rows}
+    authors = _authors_by_work(session, work_ids)
+    entries = _entries_by_work(session, user_id, work_ids)
+    by_turn: dict[UUID, list[RecItem]] = {}
+    for pitch, title in rows:
+        state, entry_id = _state_and_entry_id(pitch, entries.get(pitch.work_id))
+        by_turn.setdefault(pitch.turn_id, []).append(
+            {
+                "pitch_id": str(pitch.id),
+                "work_id": str(pitch.work_id),
+                "title": title,
+                "authors": authors[pitch.work_id],
+                "state": state,
+                "entry_id": entry_id,
+            }
+        )
+    return by_turn
+
+
+def thread_state(
+    session: Session,
+    *,
+    user_id: UUID,
+    conversation_id: UUID,
+    since: datetime | None,
+    limit: int = 20,
+) -> list[dict]:
+    """What the reader did with the books pitched in this conversation:
+    `{"work_id", "title", "authors", "outcome", "changed"}`, newest reply first and, within
+    a reply, in the order its rows are shown (`recommendations_for_turns`). The order
+    matters: the Librarian resolves "the second one" against this list while the reader is
+    looking at the rows, so the two must agree even when a turn presented its books in
+    more than one call.
+
+    Only pitches whose turn is on a stored message of the conversation count: a pitch
+    written in a turn that then failed was never shown to the reader. `changed` marks a
+    row whose pitch, verdict or list entry moved after `since` (the reader acted on it
+    since the Librarian last replied).
+    """
+    rows = session.execute(
+        select(Suggestions, Work.title)
+        .join(Work, Work.id == Suggestions.work_id)
+        .join(Message, Message.turn_id == Suggestions.turn_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            and_(
+                Suggestions.user_id == user_id,
+                Message.conversation_id == conversation_id,
+                Message.role == "assistant",
+                Conversation.user_id == user_id,
+            )
+        )
+        .order_by(
+            Message.created_at.desc(),
+            Message.id.desc(),
+            Suggestions.turn_position.asc().nulls_last(),
+            Suggestions.suggested_at,
+            Suggestions.id,
+        )
+        .limit(limit)
+        .execution_options(populate_existing=True)
+    ).all()
+    work_ids = {pitch.work_id for pitch, _title in rows}
+    authors = _authors_by_work(session, work_ids)
+    entries = _entries_by_work(session, user_id, work_ids)
+    items = []
+    for pitch, title in rows:
+        entry = entries.get(pitch.work_id)
+        state, _entry_id = _state_and_entry_id(pitch, entry)
+        moments = [pitch.suggested_at, pitch.verdict_at, entry.updated_at if entry else None]
+        items.append(
+            {
+                "work_id": str(pitch.work_id),
+                "title": title,
+                "authors": authors[pitch.work_id],
+                "outcome": OUTCOMES[state],
+                "changed": since is not None and any(m is not None and m > since for m in moments),
+            }
+        )
+    return items

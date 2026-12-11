@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 import numpy as np
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
+from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import get_required_user_id
-from agentic_librarian.db.get_or_create import get_or_create
+from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     Author,
     AuthorStyle,
@@ -19,6 +21,7 @@ from agentic_librarian.db.models import (
     ReadingHistory,
     Style,
     Suggestions,
+    ToRead,
     Trope,
     UserLibrary,
     Work,
@@ -30,6 +33,7 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.pitches import service as pitches
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
@@ -241,7 +245,8 @@ def search_internal_database(
     exclude_tropes/exclude_styles are NEGATIVE targets (session constraints like
     "less fantasy", "nothing gory"): candidates closer to a negative than to the
     positive targets are dropped; near-misses rank below all clean candidates.
-    Results never include works already pitched and awaiting the user's reaction.
+    Results never include books on the reader's To Read list, books they marked
+    Not for me, or books pitched to them recently.
     """
     limit = max(int(limit), 0)
     if limit == 0:
@@ -254,10 +259,11 @@ def search_internal_database(
         pool_limit = max(limit, 1) * _POOL_OVERFETCH
         pos_scores: dict[UUID, float] = {}
 
-        # Works with an active 'Suggested' suggestion for this user, or on their To Read
-        # list, are excluded at the ranking source: a deflected title must not be retrievable by Critic-direct search,
-        # and it must not consume a result slot ahead of the limit (#125 follow-up).
-        suggested = list(_excluded_work_ids(session, get_required_user_id()))
+        # The pitch-memory rule (#163: on the list, dismissed, or pitched within the
+        # cooldown) is applied at the ranking source: a held-back title must not be
+        # retrievable by Critic-direct search, and it must not consume a result slot ahead
+        # of the limit (#125 follow-up).
+        suggested = list(pitches.excluded_work_ids(session, user_id=get_required_user_id()))
 
         # 1. Trope arm — ranked into the pool.
         if target_tropes:
@@ -335,127 +341,170 @@ def search_internal_database(
         ]
 
 
+def _as_limit(value, default: int) -> int:
+    """A model-supplied `limit` as a non-negative int. Models send null, strings and floats
+    where an integer belongs; none of those may raise into the agent loop."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return max(int(value), 0)
+    except (TypeError, ValueError):
+        return default
+
+
+_LIST_POOL = 200  # most recently saved entries get_to_read_list ranks
+
+
+def _vibe_options() -> list:
+    """Eager loads for everything `_vibe_score` reads on a work."""
+    return [
+        selectinload(Work.tropes).joinedload(WorkTrope.trope),
+        selectinload(Work.styles).joinedload(WorkStyle.style),
+        selectinload(Work.contributors)
+        .joinedload(WorkContributor.author)
+        .selectinload(Author.styles)
+        .joinedload(AuthorStyle.style),
+    ]
+
+
+def _vibe_score(work, trope_vec, style_vec) -> float:
+    """How well a work matches target vectors: the dot product (cosine similarity for
+    normalized embeddings) of each target with the mean of the work's trope embeddings and
+    of its style embeddings (its own plus its primary author's). A target that is None, or
+    a work with nothing embedded on that side, contributes 0."""
+    score = 0.0
+    if trope_vec is not None:
+        trope_vecs = [np.array(wt.trope.embedding) for wt in work.tropes if wt.trope.embedding is not None]
+        if trope_vecs:
+            score += float(np.dot(trope_vec, np.mean(trope_vecs, axis=0)))
+    if style_vec is not None:
+        style_links = list(work.styles)
+        primary_contributor = next((c for c in work.contributors if c.role == "Author"), None)
+        if primary_contributor:
+            style_links.extend(primary_contributor.author.styles)
+        style_vecs = [np.array(sl.style.embedding) for sl in style_links if sl.style.embedding is not None]
+        if style_vecs:
+            score += float(np.dot(style_vec, np.mean(style_vecs, axis=0)))
+    return score
+
+
 @mcp.tool()
-def get_unacted_suggestions(target_tropes: list[str], target_styles: list[str] = None, limit: int = 5) -> list[dict]:
-    """
-    Pulls previous recommendations that were never read or ignored,
-    ranked by similarity to current target vibes.
-    """
+def get_to_read_list(target_tropes: list[str], target_styles: list[str] = None, limit: int = 5) -> list[dict]:
+    """The books waiting on the reader's To Read list (saved, not yet started), ranked by
+    similarity to the target tropes and styles. Use it when the reader asks what is on their
+    list or wants help choosing what to read next from it. Pass empty lists to get the most
+    recently saved. Each item: {id (the work id), title, justification, saved_at}."""
     user_id = get_required_user_id()
-    # GH #123: warm before the session opens — a no-op cache-hit in-session either way
-    # if there turn out to be no suggestions to rank.
-    _warm_embeddings([*(target_tropes or []), *(target_styles or [])])
+    limit = _as_limit(limit, 5)
+    target_tropes = [t for t in (target_tropes or []) if isinstance(t, str) and t.strip()]
+    target_styles = [t for t in (target_styles or []) if isinstance(t, str) and t.strip()]
+    ranking = bool(target_tropes or target_styles)
+    # GH #123: warm before the session opens, so in-session embedding calls are cache hits.
+    _warm_embeddings([*target_tropes, *target_styles])
 
     with db_manager.get_session() as session:
-        # 1. Get all unacted suggestions with Eager Loading (Fixes N+1)
         query = (
-            session.query(Suggestions)
-            .filter(Suggestions.status == "Suggested", Suggestions.user_id == user_id)
-            .options(
-                joinedload(Suggestions.work).options(
-                    selectinload(Work.tropes).joinedload(WorkTrope.trope),
-                    selectinload(Work.styles).joinedload(WorkStyle.style),
-                    selectinload(Work.contributors)
-                    .joinedload(WorkContributor.author)
-                    .selectinload(Author.styles)
-                    .joinedload(AuthorStyle.style),
-                )
-            )
+            session.query(ToRead)
+            .filter(ToRead.user_id == user_id, ToRead.state == "saved")
+            .order_by(ToRead.created_at.desc(), ToRead.id)
         )
-        suggestions = query.all()
-
-        if not suggestions:
-            return []
-
-        # 2. Rank them semantically if targets are provided
-        if not target_tropes and not target_styles:
-            return [
-                {
-                    "id": str(s.work.id),
-                    "title": s.work.title,
-                    "justification": s.justification,
-                    "suggested_at": s.suggested_at.isoformat() if s.suggested_at else None,
-                }
-                for s in suggestions[:limit]
-            ]
-
-        # Use TropeManager/StyleManager to get embeddings for ranking
-        tm = TropeManager(session=session)
-        sm = StyleManager(session=session)
-
-        target_trope_vec = None
-        if target_tropes:
-            t_embeddings = [tm._get_embedding(t) for t in target_tropes]
-            target_trope_vec = np.mean(t_embeddings, axis=0)
-
-        target_style_vec = None
-        if target_styles:
-            s_embeddings = [sm._get_embedding(s) for s in target_styles]
-            target_style_vec = np.mean(s_embeddings, axis=0)
-
-        def score_suggestion(s):
-            score = 0
-            # Score by tropes linked to this suggestion's work
-            if target_trope_vec is not None and s.work.tropes:
-                work_trope_vecs = [
-                    np.array(wt.trope.embedding) for wt in s.work.tropes if wt.trope.embedding is not None
-                ]
-                if work_trope_vecs:
-                    avg_work_trope = np.mean(work_trope_vecs, axis=0)
-                    score += np.dot(target_trope_vec, avg_work_trope)  # Cosine similarity assumes normalized
-
-            # Score by styles linked to this suggestion's work or author
-            if target_style_vec is not None:
-                style_links = list(s.work.styles)
-                # Primary author styles
-                primary_contributor = next((c for c in s.work.contributors if c.role == "Author"), None)
-                if primary_contributor:
-                    style_links.extend(primary_contributor.author.styles)
-
-                work_style_vecs = [np.array(sl.style.embedding) for sl in style_links if sl.style.embedding is not None]
-                if work_style_vecs:
-                    avg_work_style = np.mean(work_style_vecs, axis=0)
-                    score += np.dot(target_style_vec, avg_work_style)
-
-            return score
-
-        ranked = sorted(suggestions, key=score_suggestion, reverse=True)
-
+        if ranking:
+            # Ranking reads every candidate's trope and style embeddings: bound the pool. An
+            # import can put hundreds of books on the list.
+            work = joinedload(ToRead.work).options(*_vibe_options())
+            entries = query.options(work, joinedload(ToRead.suggestion)).limit(_LIST_POOL).all()
+            try:
+                tm = TropeManager(session=session)
+                sm = StyleManager(session=session)
+                trope_vec = np.mean([tm._get_embedding(t) for t in target_tropes], axis=0) if target_tropes else None
+                style_vec = np.mean([sm._get_embedding(t) for t in target_styles], axis=0) if target_styles else None
+            except Exception:  # noqa: BLE001 - degrade to newest-first, never fail the turn
+                logger.warning("get_to_read_list could not embed the targets; returning newest first")
+            else:
+                # sorted() is stable: equal scores keep the newest-saved-first order.
+                entries = sorted(entries, key=lambda e: _vibe_score(e.work, trope_vec, style_vec), reverse=True)
+        else:
+            entries = query.options(joinedload(ToRead.work), joinedload(ToRead.suggestion)).limit(limit).all()
         return [
             {
-                "id": str(s.work.id),
-                "title": s.work.title,
-                "justification": s.justification,
-                "suggested_at": s.suggested_at.isoformat() if s.suggested_at else None,
+                "id": str(e.work_id),
+                "title": e.work.title,
+                "justification": e.suggestion.justification if e.suggestion else None,
+                "saved_at": e.created_at.isoformat(),
             }
-            for s in ranked[:limit]
+            for e in entries[:limit]
         ]
 
 
-def _excluded_work_ids(session, user_id: UUID) -> set[UUID]:
-    """The one exclusion rule both search paths use (GH #160): works with an active
-    'Suggested' suggestion for the user, plus works on their To Read list (saved or
-    reading). The union matters in both directions — a reader-added or imported entry has
-    no suggestion, and a pick whose entry is gone may still be 'Suggested'."""
-    suggested = {
-        wid
-        for (wid,) in session.query(Suggestions.work_id)
-        .filter(Suggestions.status == "Suggested", Suggestions.user_id == user_id)
-        .all()
-    }
-    return suggested | toread.active_work_ids(session, user_id=user_id)
+_RECALL_POOL = 200  # most recent pitch rows considered by recall_pitches
 
 
-def get_active_suggestion_work_ids() -> set[str]:
-    """Work ids excluded from fresh candidates for the current user: an ACTIVE
-    ('Suggested') suggestion, or a book on their To Read list (GH #160). Fresh
-    candidate sets exclude these (#125): a pitched-but-unacted book must not be
-    re-offered on the next request; resolving the suggestion (Accepted / Dismissed /
-    Already Read) frees the work again. A curation-layer helper (candidates.py), not
-    an MCP tool — the LLM never needs it directly."""
+@mcp.tool()
+def recall_pitches(description: str, limit: int = 5) -> list[dict]:
+    """Find books you pitched to this reader before, best match to a description first. Use
+    it when the reader refers to an earlier recommendation ("that heist book you suggested a
+    while back"). It also returns books pitched recently and books the reader marked Not for
+    me, which the candidate tools hold back.
+
+    Each item: {work_id, title, authors, justification, pitched_at, status, on_list}.
+    status is "pitched" or "dismissed". A "dismissed" book is one the reader said was not
+    for them: say so instead of offering it again. on_list is true when the book is on their
+    To Read list.
+
+    Args:
+        description: What the reader remembers about the book, in a few words.
+        limit: How many matches to return.
+    """
+    user_id = get_required_user_id()
+    limit = _as_limit(limit, 5)
+    description = description.strip()[:500] if isinstance(description, str) else ""
+    if description:
+        _warm_embeddings([description])
+
+    with db_manager.get_session() as session:
+        rows = (
+            session.query(Suggestions)
+            .filter(Suggestions.user_id == user_id)
+            .options(joinedload(Suggestions.work).options(*_vibe_options()))
+            .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
+            .limit(_RECALL_POOL)
+            .all()
+        )
+        latest: dict[UUID, Suggestions] = {}
+        for row in rows:
+            latest.setdefault(row.work_id, row)  # newest first, so the first seen is the latest verdict
+        ranked = list(latest.values())
+        if description and ranked:
+            try:
+                vec = np.array(TropeManager(session=session)._get_embedding(description))
+            except Exception:  # noqa: BLE001 - recall degrades to newest-first, never fails the turn
+                logger.warning("recall_pitches could not embed the description; returning newest first")
+            else:
+                ranked = sorted(ranked, key=lambda r: _vibe_score(r.work, vec, vec), reverse=True)
+        on_list = toread.active_work_ids(session, user_id=user_id)
+        return [
+            {
+                "work_id": str(r.work_id),
+                "title": r.work.title,
+                "authors": [c.author.name for c in r.work.contributors if c.role == "Author"],
+                "justification": r.justification,
+                "pitched_at": r.suggested_at.isoformat(),
+                "status": "dismissed" if r.status == "Dismissed" else "pitched",
+                "on_list": r.work_id in on_list,
+            }
+            for r in ranked[:limit]
+        ]
+
+
+def get_excluded_work_ids() -> set[str]:
+    """Work ids that must not be offered to the current user as fresh candidates (the one
+    rule in pitches.service.excluded_work_ids, GH #163): books on their To Read list, books
+    whose latest verdict is Not for me, and books pitched within the cooldown. A
+    curation-layer helper (candidates.py), not an MCP tool — the LLM never needs it
+    directly."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        return {str(wid) for wid in _excluded_work_ids(session, user_id)}
+        return {str(wid) for wid in pitches.excluded_work_ids(session, user_id=user_id)}
 
 
 def reread_eligibility(date_completed: date) -> tuple[bool, float]:
@@ -605,7 +654,8 @@ def get_recommendation_candidates(
     """Read-status-aware, novelty-balanced candidates for a recommendation. Returns
     {"candidates":[{id,title,authors,genres,description,read_status,last_read,rating}],
     "has_unread","unread_count","reread_count"}. candidates is unread-first and excludes books
-    finished <2y ago, plus books already pitched and awaiting the user's reaction.
+    finished <2y ago, books on the reader's To Read list, books they marked Not for me, and
+    books pitched to them recently.
     ALWAYS pass the user's session constraints ("less fantasy", "nothing gory") as
     exclude_tropes/exclude_styles — matching candidates are structurally dropped.
     If has_unread is false, delegate to the Explorer for a fresh discovery.
@@ -617,12 +667,31 @@ def get_recommendation_candidates(
     )
 
 
-_READING_STATUSES = ("read",)
+_READING_STATUSES = ("read", "reading")
+ASK_FORMAT_REPLY = "Ask the reader which format (ebook, audiobook, paperback, hardcover), then call again with format."
 
 
 def _valid_name(value, max_len: int = 500) -> bool:
     """Non-empty string within length bounds — for agent-supplied titles/authors (SEC-002)."""
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
+
+
+def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> str:
+    """Move the reader's entry for a work to 'reading', putting the book on the list first
+    if it is not there. Writes nothing when no format is known. Never writes history."""
+    entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+    if entry is not None and entry.state == "reading":
+        return f"'{title}' is already marked as reading."
+    chosen = fmt or (entry.format if entry is not None and entry.format in toread.VALID_FORMATS else None)
+    if chosen is None:
+        return ASK_FORMAT_REPLY
+    if entry is None:
+        pitch = pitches.latest_pitch(session, user_id=user_id, work_id=work_id)
+        entry, _created = toread.save(
+            session, user_id=user_id, work_id=work_id, source="chat", suggestion_id=pitch.id if pitch else None
+        )
+    toread.start(session, user_id=user_id, entry_id=entry.id, fmt=chosen)
+    return f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
 
 
 @mcp.tool()
@@ -633,17 +702,35 @@ def update_reading_status(
     notes: str | None = None,
     date_completed: str | None = None,
     year: int | None = None,
+    format: str | None = None,
 ) -> str:
-    """Updates history based on feedback (e.g. 'I read that years ago'). date_completed
-    (ISO YYYY-MM-DD) takes precedence over year (a bare year is written as Jan 1 of that
-    year — the documented convention for an unknown month/day, not a claim the user said
-    "January 1"); with neither, the completion date is ASSUMED to be today and the reply
-    says so — the caller should ask the user roughly when they read it if the exact date
-    matters, since an assumed-today date wrongly blocks the 2-year re-read rule for years.
-    Two 'read' calls with the same year (no exact date) resolve to the same Jan 1 date and
-    dedup to a single row rather than logging a second read. A year-only entry also opens
-    the 2-year re-read window up to ~11 months early, since it is dated Jan 1 regardless of
-    which month the book was actually finished."""
+    """Record that the reader finished a book (status 'read') or has started one (status
+    'reading'). The book must already be in the catalog.
+
+    'reading' puts the book under Reading now on their To Read list (adding it to the list
+    if needed) and writes no reading history. It needs a format: pass `format` if the reader
+    said it, otherwise the one already on the entry is used; when neither is known the reply
+    asks you to ask the reader, and nothing is written.
+
+    'read' logs a finished read. date_completed (ISO YYYY-MM-DD) takes precedence over year
+    (a bare year is written as Jan 1 of that year — the documented convention for an unknown
+    month/day, not a claim the user said "January 1"); with neither, the completion date is
+    ASSUMED to be today and the reply says so — ask the user roughly when they read it if
+    the exact date matters, since an assumed-today date wrongly blocks the 2-year re-read
+    rule for years. Two 'read' calls with the same year (no exact date) resolve to the same
+    Jan 1 date and dedup to a single row rather than logging a second read. A year-only
+    entry also opens the 2-year re-read window up to ~11 months early, since it is dated
+    Jan 1 regardless of which month the book was actually finished.
+
+    Args:
+        title: The book's title.
+        author: The book's author.
+        status: 'read' or 'reading'.
+        notes: Optional reader notes, stored with a 'read'.
+        date_completed: For 'read': ISO date the book was finished.
+        year: For 'read': the year it was finished, when the exact date is unknown.
+        format: ebook, audiobook, paperback or hardcover.
+    """
     if not _valid_name(title):
         return "Error: title must be a non-empty string of at most 500 characters."
     if not _valid_name(author):
@@ -654,25 +741,31 @@ def update_reading_status(
         # false-success). Reject honestly instead (SEC-002).
         return f"Error: status must be one of {', '.join(_READING_STATUSES)}; got {status!r}."
     notes = notes[:2000] if isinstance(notes, str) else None
+    chosen_fmt = None
+    if format is not None and str(format).strip():
+        chosen_fmt = _normalize_status(format, toread.VALID_FORMATS)
+        if chosen_fmt is None:
+            return f"Error: format must be one of {', '.join(toread.VALID_FORMATS)}; got {format!r}."
 
     # date resolution (GH #112): date_completed > year (Jan 1 convention) > today-fallback.
     assumed_today = False
-    if date_completed is not None:
-        try:
-            completed = date.fromisoformat(str(date_completed))
-        except ValueError:
-            return f"Error: date_completed must be ISO YYYY-MM-DD; got {date_completed!r}."
-        if completed > date.today():
-            return f"Error: date_completed {completed.isoformat()} is in the future."
-    elif year is not None:
-        if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= date.today().year:
-            return f"Error: year must be between 1900 and {date.today().year}; got {year!r}."
-        completed = date(year, 1, 1)  # convention: unknown month/day -> Jan 1 (documented)
-    else:
-        completed = date.today()
-        assumed_today = True
+    completed = date.today()
+    if canonical == "read":
+        if date_completed is not None:
+            try:
+                completed = date.fromisoformat(str(date_completed))
+            except ValueError:
+                return f"Error: date_completed must be ISO YYYY-MM-DD; got {date_completed!r}."
+            if completed > date.today():
+                return f"Error: date_completed {completed.isoformat()} is in the future."
+        elif year is not None:
+            if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= date.today().year:
+                return f"Error: year must be between 1900 and {date.today().year}; got {year!r}."
+            completed = date(year, 1, 1)  # convention: unknown month/day -> Jan 1 (documented)
+        else:
+            assumed_today = True
 
-    get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     try:
         with db_manager.get_session() as session:
             work = (
@@ -686,16 +779,23 @@ def update_reading_status(
             if not work:
                 return f"Work '{title}' by {author} not found in database."
             work_id = work.id
-            # Reuse the work's own edition format when it's unambiguous (exactly one
-            # edition); otherwise "Unknown" as before. Scalar captured before the session
-            # closes to avoid a DetachedInstanceError on the ORM object.
+            if canonical == "reading":
+                return _start_reading(session, user_id=user_id, work_id=work_id, title=title, fmt=chosen_fmt)
+            # Format for the history row: what the reader said, else what they chose at Start
+            # reading, else the work's own edition format when it is unambiguous (exactly one
+            # edition), else "Unknown" as before. Scalars captured before the session closes
+            # to avoid a DetachedInstanceError on the ORM object.
+            entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
             editions = session.query(Edition).filter(Edition.work_id == work_id).all()
-            edition_fmt = editions[0].format if len(editions) == 1 else "Unknown"
-            edition_fmt = edition_fmt or "Unknown"
-        if canonical == "read":
-            logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
-            if logged["already_logged"]:
-                return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
+            edition_fmt = (
+                chosen_fmt
+                or (entry.format if entry is not None else None)
+                or (editions[0].format if len(editions) == 1 else None)
+                or "Unknown"
+            )
+        logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
+        if logged["already_logged"]:
+            return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
@@ -777,11 +877,12 @@ def add_book_to_history(
 MAX_JUSTIFICATION_CHARS = 500
 
 
-def check_justification(justification: str | None) -> tuple[str | None, str | None]:
+def check_justification(justification: str | None, tool: str = "log_suggestion") -> tuple[str | None, str | None]:
     """Applies the one-book justification contract to model-supplied text.
 
     Args:
-        justification: The rationale passed to log_suggestion.
+        justification: The rationale the model supplied for one book.
+        tool: The tool the model should call again with a shorter one.
 
     Returns:
         (text to store, problem). Over-long text stores nothing rather than a truncated
@@ -794,18 +895,20 @@ def check_justification(justification: str | None) -> tuple[str | None, str | No
         return None, (
             f"justification was NOT stored: {len(text)} characters exceeds the {MAX_JUSTIFICATION_CHARS} limit."
             " It must be one or two sentences about this book only — not your reply, and no other"
-            " recommended titles. Call log_suggestion again for this work_id with a short one."
+            f" recommended titles. Call {tool} again for this work_id with a short one."
         )
     return text, None
 
 
 @mcp.tool()
 def log_suggestion(work_id: str, context: str, justification: str, conversation_id: str | None = None) -> str:
-    """Logs ONE recommended book as an active pick. Call it once per recommended book: three
-    recommendations means three calls, each with that book's own work_id and justification.
+    """Records ONE recommended book as a pitch (one-shot pipelines only; the chat Librarian
+    uses present_recommendations). Call it once per recommended book: three recommendations
+    means three calls, each with that book's own work_id and justification. It does not put
+    the book on the reader's To Read list.
 
-    The justification is shown to the user on that book's card, on its own, away from the
-    chat. Write one or two sentences on why THIS book fits this reader, about this book only.
+    The justification is shown to the user on that book's card if they save it, on its own,
+    away from the chat. Write one or two sentences on why THIS book fits this reader, about this book only.
     Never paste your reply or a specialist's full answer, and never name or pitch the other
     recommended titles in it.
 
@@ -841,13 +944,10 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
                     "conversation_id": _parse_uuid(conversation_id),
                 },
             )
-            # --- TRANSITIONAL (#163 removes this block) -------------------------------------
-            # Until the Librarian presents picks with Save rows instead of filing them, a
-            # logged pick still lands on the reader's list, as it did on the Picks tab. On
-            # both branches: a pick that already existed may have no entry yet.
-            toread.save(session, user_id=user_id, work_id=uuid_obj, source="chat", suggestion_id=suggestion.id)
-            # --- END TRANSITIONAL -----------------------------------------------------------
             if not created:
+                # A re-pitch restarts the cooldown (#163); without this a book whose pitch
+                # is older than the window would be offered on every later run.
+                suggestion.suggested_at = datetime.now(UTC)
                 # The retry path after a refused justification, and picks logged without one
                 # (imports). An existing rationale is never overwritten.
                 reply = f"Already an active suggestion for work {work_id} — not duplicated."
@@ -863,16 +963,213 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
         return f"Error logging suggestion: {str(e)}"
 
 
-_SUGGESTION_STATUSES = ("Accepted", "Dismissed", "Already Read", "Removed")
-_STATUSES_THAT_LEAVE_THE_LIST = ("Dismissed", "Removed")
+MAX_PICKS_PER_CALL = 10
+PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is styles (db/get_or_create.py)
+
+_REFUSALS = {
+    "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
+    "unknown_work": "No catalog book has this id. Use 'enrich_and_persist_work' for a discovery first.",
+    "dismissed": (
+        "The reader marked this book Not for me. Do not recommend it. Only if the reader named or described"
+        " this book in this conversation and asked for it, call again with reader_asked=true."
+    ),
+    "cooldown": (
+        "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
+        " described this book in this conversation, call again with reader_asked=true."
+    ),
+    "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
+}
+
+
+class RecommendationPick(BaseModel):
+    """One book the Librarian is presenting in its reply."""
+
+    work_id: str = Field(description="Catalog id (UUID) of the book, exactly as a tool returned it.")
+    justification: str = Field(
+        description=(
+            f"One or two sentences, at most {MAX_JUSTIFICATION_CHARS} characters, on why THIS book fits this"
+            " reader. About this book only: never your reply, never the other recommended titles."
+        )
+    )
+    reader_asked: bool = Field(
+        default=False,
+        description=(
+            "true ONLY when the reader named or described this book in this conversation and asked for it."
+            " It overrides the hold on recently pitched and Not for me books."
+        ),
+    )
+
+
+def _coerce_pick(raw) -> tuple[str, str, bool]:
+    """(work_id, justification, reader_asked) from a model instance (ADK converts the tool
+    arguments) or a plain dict (the Claude backend passes JSON through). Anything else is an
+    empty pick, refused as an invalid id."""
+    if isinstance(raw, BaseModel):
+        raw = raw.model_dump()
+    if not isinstance(raw, dict):
+        return "", "", False
+    justification = raw.get("justification")
+    return (
+        str(raw.get("work_id") or ""),
+        justification if isinstance(justification, str) else "",
+        raw.get("reader_asked") is True,
+    )
+
+
+@mcp.tool()
+def present_recommendations(picks: list[RecommendationPick]) -> dict:
+    """Present books to the reader. Call it in the same turn as your reply, with every book
+    you recommend in that reply, in the order you mention them. It records each pitch and
+    puts a Save / Not for me row for each book under your reply. A book you did not present
+    gets no row. It does NOT put anything on the reader's To Read list.
+
+    Returns {"presented": [{work_id, title, state, note?}], "refused": [{work_id, reason,
+    message}]}. state is what the reader has done with the book: "none", "saved", "reading",
+    "finished" or "dismissed". A "note" means that book's justification was not stored: call
+    again for that work_id with a shorter one.
+
+    A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
+    (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
+    "unknown_work" / "invalid_work_id" (not a catalog id), "too_many". The other books in
+    the same call are still presented.
+
+    Args:
+        picks: The books, at most 10. Each has work_id, justification, and reader_asked
+            (true only when the reader named or described that book in this conversation).
+    """
+    user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    conversation_id, turn_id = turn_context.get_turn()
+    if isinstance(picks, (dict, BaseModel)):
+        picks = [picks]  # one book sent bare instead of in a list
+    if not isinstance(picks, list):
+        # Say so: an empty success would leave the model recommending in prose with no rows.
+        return {
+            "presented": [],
+            "refused": [],
+            "error": "Nothing was presented: picks must be a list of {work_id, justification} objects.",
+        }
+    coerced = [_coerce_pick(p) for p in picks]
+    presented: list[dict] = []
+    refused: list[dict] = []
+
+    def _refuse(work_id: str, reason: str) -> None:
+        refused.append({"work_id": work_id, "reason": reason, "message": _REFUSALS[reason]})
+
+    try:
+        with db_manager.get_session() as session:
+            # One presenting call per reader at a time. The model may issue several calls in
+            # one turn in parallel (each would read the same "next position"), and two tabs
+            # presenting overlapping books in opposite orders could otherwise deadlock on
+            # each other's pitch rows.
+            advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
+            now = datetime.now(UTC)
+            position = None
+            if turn_id is not None:
+                last = session.execute(
+                    select(func.max(Suggestions.turn_position)).where(
+                        Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
+                    )
+                ).scalar()
+                position = 0 if last is None else last + 1
+            seen: set[UUID] = set()
+            for index, (raw_id, justification, reader_asked) in enumerate(coerced):
+                if index >= MAX_PICKS_PER_CALL:
+                    _refuse(raw_id, "too_many")
+                    continue
+                work_id = _parse_uuid(raw_id)
+                if work_id is None:
+                    _refuse(raw_id, "invalid_work_id")
+                    continue
+                if work_id in seen:
+                    continue  # the same book twice in one call is one row
+                # SEC-002 referent check: a pitch must point at a real catalog work.
+                title = session.execute(select(Work.title).where(Work.id == work_id)).scalar_one_or_none()
+                if title is None:
+                    _refuse(raw_id, "unknown_work")
+                    continue
+                if reader_asked:
+                    pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
+                else:
+                    reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    if reason is not None:
+                        _refuse(raw_id, reason)
+                        continue
+                seen.add(work_id)
+                rationale, problem = check_justification(justification, tool="present_recommendations")
+                pitch, _created = pitches.record_pitch(
+                    session,
+                    user_id=user_id,
+                    work_id=work_id,
+                    justification=rationale,
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    turn_position=position,
+                    now=now,
+                )
+                if position is not None and pitch.turn_position == position:
+                    position += 1
+                item = {
+                    "work_id": str(work_id),
+                    "title": title,
+                    "state": pitches.rec_item(session, pitch)["state"],
+                }
+                if problem:
+                    item["note"] = problem
+                presented.append(item)
+        return {"presented": presented, "refused": refused}
+    except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
+        logger.exception("present_recommendations failed")
+        return {"presented": [], "refused": refused, "error": f"Nothing was presented: {e}"}
+
+
+@mcp.tool()
+def save_to_read(work_id: str) -> str:
+    """Put a book on the reader's To Read list. Call it only when the reader explicitly asks
+    you to save or add the book ("save the second one", "add that to my list"); never because
+    you recommended it. The reply says whether it was saved or was already on the list.
+
+    Args:
+        work_id: Catalog id (UUID) of the book.
+    """
+    uuid_obj = _parse_uuid(work_id)
+    if uuid_obj is None:
+        return f"Error: work_id must be a valid UUID, got {work_id!r}."
+    user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    try:
+        with db_manager.get_session() as session:
+            title = session.execute(select(Work.title).where(Work.id == uuid_obj)).scalar_one_or_none()
+            if title is None:
+                return f"Error: no work exists with id {work_id}."
+            pitch = pitches.latest_pitch(session, user_id=user_id, work_id=uuid_obj)
+            _entry, created = toread.save(
+                session,
+                user_id=user_id,
+                work_id=uuid_obj,
+                source="chat",
+                suggestion_id=pitch.id if pitch else None,
+            )
+            if created:
+                return f"Saved '{title}' to the To Read list."
+            return f"'{title}' is already on the To Read list — nothing to do."
+    except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
+        return f"Error saving to the To Read list: {e}"
+
+
+_SUGGESTION_STATUSES = ("Dismissed", "Removed")
 
 
 @mcp.tool()
 def update_suggestion_status(work_id: str, status: str) -> str:
-    """
-    Updates the status of a suggestion (e.g. 'Accepted', 'Dismissed', 'Already Read', 'Removed'
-    — 'Removed' = neutral take-it-off-my-list-for-now, not negative feedback).
-    This ensures unacted suggestions are cleaned up based on feedback.
+    """Act on the reader's feedback about one book.
+
+    'Dismissed' = the reader said the book is not for them. It is remembered: the book is
+    not offered again unless they ask for it, and it comes off their To Read list if it was
+    there. 'Removed' = take it off the To Read list for now. That is neutral, not negative
+    feedback: nothing is remembered and the book may be recommended again later.
+
+    Args:
+        work_id: Catalog id (UUID) of the book.
+        status: 'Dismissed' or 'Removed'.
     """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:
@@ -883,33 +1180,20 @@ def update_suggestion_status(work_id: str, status: str) -> str:
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     try:
         with db_manager.get_session() as session:
-            suggestion = (
-                session.query(Suggestions)
-                .filter_by(work_id=uuid_obj, status="Suggested", user_id=user_id)
-                .order_by(Suggestions.suggested_at.desc())
-                .first()
-            )
-            # GH #160: 'Removed' and 'Dismissed' both take the book off the To Read list,
-            # whether or not a pick is behind the entry (the reader may have added it).
-            off_list = canonical in _STATUSES_THAT_LEAVE_THE_LIST and toread.remove_for_work(
-                session, user_id=user_id, work_id=uuid_obj
-            )
-            if not suggestion:
+            # Entry before pitch: the same lock order as every other writer (toread.service).
+            off_list = toread.remove_for_work(session, user_id=user_id, work_id=uuid_obj)
+            if canonical == "Removed":
                 if off_list:
                     return f"Took work {work_id} off the To Read list."
-                last = (
-                    session.query(Suggestions)
-                    .filter_by(work_id=uuid_obj, user_id=user_id)
-                    .order_by(Suggestions.suggested_at.desc())
-                    .first()
-                )
-                if last:
-                    return f"Suggestion for work {work_id} already resolved (status: {last.status}) — nothing to do."
-                return f"No active suggestion found for work {work_id}."
-
-            suggestion.status = canonical
-            session.flush()
-            return f"Updated suggestion for work {work_id} to status: {canonical}."
+                return f"Work {work_id} is not on the To Read list — nothing to do."
+            pitch = pitches.latest_pitch(session, user_id=user_id, work_id=uuid_obj)
+            if pitch is None:
+                if off_list:
+                    return f"Took work {work_id} off the To Read list."
+                return f"No pitch or To Read entry found for work {work_id} — nothing to do."
+            pitches.dismiss(session, user_id=user_id, pitch_id=pitch.id)
+            reply = f"Marked work {work_id} as Not for me."
+            return f"{reply} It was also taken off the To Read list." if off_list else reply
     except Exception as e:
         return f"Error updating suggestion status: {str(e)}"
 

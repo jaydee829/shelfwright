@@ -12,7 +12,31 @@ def test_agent_mesh_delegation_structure():
     assert "Analyst" in tool_names
     assert "Explorer" in tool_names
     assert "Critic" in tool_names
-    assert "get_unacted_suggestions" in tool_names
+    # GH #163: the Librarian presents picks and reads the To Read list; it no longer files
+    # every recommendation (log_suggestion) or reads unacted suggestions.
+    for name in ("present_recommendations", "recall_pitches", "save_to_read", "get_to_read_list"):
+        assert name in tool_names
+    assert "log_suggestion" not in tool_names
+    assert "get_unacted_suggestions" not in tool_names
+    assert len(tool_names) == len(set(tool_names))
+
+
+def test_adk_and_claude_expose_the_same_librarian_tools():
+    """Backend parity: every function tool the ADK Librarian holds is one the Claude
+    Librarian session is allowed, and the Claude server offers nothing beyond the ADK
+    mesh's function tools (the Librarian's plus the specialists')."""
+    import pytest
+
+    pytest.importorskip("claude_agent_sdk")
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+
+    mesh = create_agent_mesh()
+    specialists = {"Analyst", "Explorer", "Critic"}
+    adk_librarian = {t.name for t in mesh["librarian"].tools} - specialists
+    adk_mesh = adk_librarian | {t.name for role in ("analyst", "critic") for t in mesh[role].tools}
+    claude = {short for short, _desc, _schema, _fn in _TOOL_SCHEMAS}
+    assert adk_librarian <= claude
+    assert claude == adk_mesh
 
 
 def test_analyst_tool_assignment():

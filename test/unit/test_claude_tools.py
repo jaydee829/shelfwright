@@ -8,8 +8,75 @@ def test_build_librarian_mcp_server_exposes_tools():
 
     server = build_librarian_mcp_server()
     assert server is not None
-    for short in ("search_internal_database", "get_work_details", "get_user_trope_preferences", "log_suggestion"):
+    for short in (
+        "search_internal_database",
+        "get_work_details",
+        "get_user_trope_preferences",
+        "present_recommendations",
+        "recall_pitches",
+        "save_to_read",
+        "get_to_read_list",
+    ):
         assert f"mcp__librarian__{short}" in LIBRARIAN_TOOL_NAMES
+    # GH #163: the chat Librarian no longer files picks; log_suggestion is one-shot only.
+    assert "mcp__librarian__log_suggestion" not in LIBRARIAN_TOOL_NAMES
+    assert "mcp__librarian__get_unacted_suggestions" not in LIBRARIAN_TOOL_NAMES
+
+
+_DOCSTRING_TOOLS = (
+    "present_recommendations",
+    "recall_pitches",
+    "save_to_read",
+    "get_to_read_list",
+    "update_reading_status",
+    "update_suggestion_status",
+)
+
+
+@pytest.mark.parametrize("short", _DOCSTRING_TOOLS)
+def test_claude_tool_descriptions_are_the_docstrings(short):
+    """ADK builds each description from the function docstring; the Claude schema must use
+    the same text, so the two backends cannot drift on a tool's contract."""
+    import inspect
+
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+    from agentic_librarian.mcp import server
+
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == short]
+    _name, description, _schema, fn = entry
+    assert fn is getattr(server, short)
+    assert description == inspect.getdoc(fn)
+    assert len(description) > 80
+
+
+@pytest.mark.parametrize("short", _DOCSTRING_TOOLS)
+def test_claude_schema_properties_match_the_function_signature(short):
+    """The handler drops keys the function does not accept, so a parameter missing from
+    the schema is one Claude can never send (the old date_completed/year gap)."""
+    import inspect
+
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == short]
+    _name, _description, schema, fn = entry
+    params = inspect.signature(fn).parameters
+    assert set(schema["properties"]) == set(params)
+    assert set(schema["required"]) == {n for n, p in params.items() if p.default is inspect.Parameter.empty}
+
+
+def test_claude_present_schema_requires_work_id_and_justification():
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "present_recommendations"]
+    picks = entry[2]["properties"]["picks"]
+    assert picks["type"] == "array"
+    item = picks["items"]
+    assert item["type"] == "object"
+    assert item["required"] == ["work_id", "justification"]
+    assert item["properties"]["work_id"]["type"] == "string"
+    assert item["properties"]["justification"]["type"] == "string"
+    assert item["properties"]["reader_asked"]["type"] == "boolean"
+    assert "500" in item["properties"]["justification"]["description"]
 
 
 def test_feedback_tools_are_exposed():

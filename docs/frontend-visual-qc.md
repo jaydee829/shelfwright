@@ -41,10 +41,18 @@ It opens on **To Read**. Use the nav to move between views and the 🌙/☀ butt
 toggle light/dark. "New" markers mean new since the last visit, so a first visit shows none; to
 see one, load the page once, then add a book (or seed `localStorage['seen:toread']` as below).
 
-Two URL switches, for screenshots and for states the nav cannot reach:
+URL switches, for screenshots and for states the nav cannot reach:
 
-- `qc.html#/history` (any route after `#`) opens the harness on that view.
+- `qc.html#/history` (any route after `#`) opens the harness on that view; `qc.html#/` is Chat.
 - `qc.html?empty=1` starts with an empty To Read list (the "Nothing saved yet" panel).
+- `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
+- `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
+
+**Chat** opens on a conversation whose two replies carry book rows in every state a reply can load
+with: undecided (Not for me / Save), On your list, Reading now, Finished and Not for me
+with Undo, including one long title beside the two choices and one beside a state label. The
+`/pitches/*` and Save-by-pitch stubs answer like the server, so tapping Save shows "Saved" with
+Undo, Undo returns the row to undecided, and a saved book then appears on the To Read tab.
 
 The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
 all answer like the server and a later reload of the list agrees with them. The fixtures cover

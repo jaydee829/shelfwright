@@ -6,7 +6,7 @@ from agentic_librarian.agents import candidates
 def _patch(monkeypatch, internal, status, suggested=frozenset()):
     monkeypatch.setattr(candidates, "search_internal_database", lambda **kw: internal)
     monkeypatch.setattr(candidates, "get_read_status", lambda ids: status)
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: set(suggested))
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set(suggested))
 
 
 def test_curate_orders_unread_first_and_drops_recent_reads(monkeypatch):
@@ -83,7 +83,7 @@ def test_curate_does_not_reinject_prior_suggestions(monkeypatch):
             i: {"status": "Unread", "last_read": None, "is_re_read_candidate": True, "rating": None} for i in ids
         },
     )
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: set())
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set())
 
     out = candidates.curate_candidates(["x"])
     assert [c["id"] for c in out["candidates"]] == ["w1"]
@@ -115,7 +115,7 @@ def test_curate_forwards_exclusions_to_search(monkeypatch, exclude_tropes, exclu
 
     monkeypatch.setattr(candidates, "search_internal_database", fake_search)
     monkeypatch.setattr(candidates, "get_read_status", lambda ids: {})
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: set())
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set())
 
     candidates.curate_candidates(["x"], None, exclude_tropes=exclude_tropes, exclude_styles=exclude_styles)
     assert seen.get("exclude_tropes") == exclude_tropes
@@ -132,7 +132,7 @@ def test_extract_candidate_ids_passes_session_constraints_as_exclusions(monkeypa
         return [{"id": "w1"}, {"id": "w2"}]
 
     monkeypatch.setattr(candidates, "search_internal_database", fake_search)
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: set())
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set())
 
     state = {"targets": {"tropes": ["heist"], "styles": ["witty"], "session_constraints": ["high fantasy", "gore"]}}
     ids = candidates.extract_candidate_ids(state)
@@ -146,7 +146,7 @@ def test_extract_candidate_ids_passes_session_constraints_as_exclusions(monkeypa
 
 def test_extract_candidate_ids_excludes_actively_suggested(monkeypatch):
     monkeypatch.setattr(candidates, "search_internal_database", lambda **kw: [{"id": "w-pitched"}, {"id": "w-new"}])
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: {"w-pitched"})
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: {"w-pitched"})
 
     state = {"targets": {"tropes": ["heist"], "styles": [], "session_constraints": []}}
     assert candidates.extract_candidate_ids(state) == ["w-new"]
@@ -161,7 +161,7 @@ def test_extract_candidate_ids_does_not_reinject_prior_suggestions(monkeypatch):
         lambda **kw: called.append(kw) or [{"id": "s1"}],
         raising=False,
     )
-    monkeypatch.setattr(candidates, "get_active_suggestion_work_ids", lambda: set())
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set())
 
     state = {"targets": {"tropes": ["heist"], "styles": [], "session_constraints": []}}
     assert candidates.extract_candidate_ids(state) == ["w1"]

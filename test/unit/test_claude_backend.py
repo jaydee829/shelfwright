@@ -110,7 +110,7 @@ class _FakeSDKClient:
         yield _FakeAssistantMessage(
             [
                 task_block,
-                _FakeToolUseBlock("mcp__librarian__get_unacted_suggestions"),
+                _FakeToolUseBlock("mcp__librarian__get_to_read_list"),
                 _FakeTextBlock("thinking..."),
             ]
         )
@@ -133,7 +133,7 @@ def test_claude_conversation_reuses_one_session_and_fires_events():
         conv.close()
     assert fake.queries == ["first", "second"]  # ONE client, one session, two turns
     assert ("agent", "explorer") in seen  # Task delegation maps to an agent event (ADK parity)
-    assert ("tool", "mcp__librarian__get_unacted_suggestions") in seen
+    assert ("tool", "mcp__librarian__get_to_read_list") in seen
     assert fake.disconnected
 
 

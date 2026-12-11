@@ -106,10 +106,26 @@ export interface Analysis {
   style_cloud?: Ranked[]
 }
 
+/** One book the Librarian presented in a reply (GH #163): a Save / Not for me row. */
+export interface ChatRec {
+  pitch_id: string
+  work_id: string
+  title: string
+  authors: string[]
+  /** What the reader has done with the book, as of when the reply was loaded. */
+  state: 'none' | 'saved' | 'reading' | 'finished' | 'dismissed'
+  /** The reader's active To Read entry for the book, when it is on the list. */
+  entry_id: string | null
+}
+
+const CHAT_REC_STATES: ReadonlySet<string> = new Set(['none', 'saved', 'reading', 'finished', 'dismissed'])
+
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   steps?: ActivityStep[]
+  /** Present only on an assistant message that presented books. */
+  recommendations?: ChatRec[]
 }
 
 export interface Conversation {
@@ -278,6 +294,28 @@ export function addToRead(book: { work_id: string } | { title: string; author: s
   return postToRead<ToReadEntry>('/to-read', 'add to read', book)
 }
 
+/** Save a book from its chat row (GH #163). The entry is linked to the pitch; saving a book
+ *  that is already on the list returns that entry. Costs no chat turn. */
+export function saveToReadByPitch(pitchId: string): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>('/to-read', 'save', { pitch_id: pitchId })
+}
+
+export interface PitchVerdict {
+  pitch_id: string
+  /** The row's state after the change, as the server now sees it. */
+  state: ChatRec['state']
+}
+
+/** Not for me. Rejects with a 409 ApiError when the book is on the To Read list. */
+export function dismissPitch(pitchId: string): Promise<PitchVerdict> {
+  return postToRead<PitchVerdict>(`/pitches/${encodeURIComponent(pitchId)}/dismiss`, 'dismiss')
+}
+
+/** Undo a Not for me. */
+export function undismissPitch(pitchId: string): Promise<PitchVerdict> {
+  return postToRead<PitchVerdict>(`/pitches/${encodeURIComponent(pitchId)}/undismiss`, 'undismiss')
+}
+
 export function startReading(id: string, format: BookFormat): Promise<ToReadEntry> {
   return postToRead<ToReadEntry>(`/to-read/${encodeURIComponent(id)}/start`, 'start reading', { format })
 }
@@ -348,6 +386,8 @@ export interface ChatHandlers {
   onActivity: (kind: string, detail: string) => void
   onText: (text: string) => void
   onError: (detail: string) => void
+  /** The books the reply presented, sent after its text (GH #163). Absent for a turn with none. */
+  onRecommendations?: (items: ChatRec[]) => void
   signal?: AbortSignal
 }
 
@@ -355,7 +395,8 @@ const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
 
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
- *  buffers across network chunk boundaries. Events: activity, text, error, done. */
+ *  buffers across network chunk boundaries. Events: activity, text, recommendations, error,
+ *  done. */
 export async function streamChat(message: string, handlers: ChatHandlers): Promise<void> {
   let res: Response
   try {
@@ -562,16 +603,36 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
       data = data ? `${data}\n${content}` : content
     }
   }
-  let payload: Record<string, string> = {}
+  let payload: Record<string, unknown> = {}
   if (data) {
     try {
-      payload = JSON.parse(data)
+      const parsed: unknown = JSON.parse(data)
+      if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>
     } catch {
       return // ignore an unparseable frame rather than crash the stream
     }
   }
-  if (event === 'activity') handlers.onActivity(payload.kind ?? '', payload.detail ?? '')
-  else if (event === 'text') handlers.onText(payload.text ?? '')
-  else if (event === 'error') handlers.onError(payload.detail ?? GENERIC_CHAT_ERROR)
+  const text = (key: string, fallback = '') => (typeof payload[key] === 'string' ? (payload[key] as string) : fallback)
+  if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
+  else if (event === 'text') handlers.onText(text('text'))
+  else if (event === 'error') handlers.onError(text('detail', GENERIC_CHAT_ERROR))
+  else if (event === 'recommendations') {
+    // The reply has already arrived; a frame this client cannot read costs only the rows.
+    const items = Array.isArray(payload.items) ? payload.items.filter(isChatRec) : []
+    if (items.length > 0) handlers.onRecommendations?.(items)
+  }
   // 'done' → stream end, no callback
+}
+
+function isChatRec(value: unknown): value is ChatRec {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return (
+    typeof v.pitch_id === 'string' &&
+    typeof v.work_id === 'string' &&
+    typeof v.title === 'string' &&
+    Array.isArray(v.authors) &&
+    typeof v.state === 'string' &&
+    CHAT_REC_STATES.has(v.state)
+  )
 }

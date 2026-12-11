@@ -19,6 +19,15 @@ _INT = {"type": "integer"}
 _STR_ARRAY = {"type": "array", "items": {"type": "string"}}
 
 
+_JSON_TYPES = {str: "string", bool: "boolean", int: "integer"}
+
+
+def _doc(fn) -> str:
+    """A tool's description is its function's docstring (GH #128, #163): ADK builds its
+    description from the same text, so the two backends cannot drift on a tool's contract."""
+    return inspect.getdoc(fn) or ""
+
+
 def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     """Full JSON Schema object so we control `required` ourselves — the SDK's dict[str, type]
     shorthand marks EVERY key required, which would force Claude to supply optional params."""
@@ -26,7 +35,7 @@ def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
 
 
 # Per-tool JSON Schemas matching the real function signatures in mcp/server.py. `required` lists ONLY
-# the params without defaults; optional params (target_styles, limit, conversation_id) are omitted from
+# the params without defaults; optional params (target_styles, limit, reader_asked) are omitted from
 # `required` so Claude may leave them out and the function's defaults apply. `fn(**args)` forwards them.
 _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     (
@@ -51,10 +60,10 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
         mcp_server.search_internal_database,
     ),
     (
-        "get_unacted_suggestions",
-        "Prior unread suggestions ranked by vibe.",
+        "get_to_read_list",
+        _doc(mcp_server.get_to_read_list),
         _schema({"target_tropes": _STR_ARRAY, "target_styles": _STR_ARRAY, "limit": _INT}, required=["target_tropes"]),
-        mcp_server.get_unacted_suggestions,
+        mcp_server.get_to_read_list,
     ),
     (
         "get_recommendation_candidates",
@@ -84,40 +93,65 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
         mcp_server.check_reading_history,
     ),
     (
-        "log_suggestion",
-        # The function's own docstring is the contract (GH #128): ADK builds its description
-        # from it too, so the two backends cannot drift on what a justification is.
-        inspect.getdoc(mcp_server.log_suggestion) or "",
+        "present_recommendations",
+        _doc(mcp_server.present_recommendations),
         _schema(
             {
-                "work_id": {**_STR, "description": "Catalog id (UUID) of the single book being recommended."},
-                "context": {**_STR, "description": "A few words on what prompted the pick."},
-                "justification": {
-                    **_STR,
-                    "description": (
-                        "One or two sentences, at most "
-                        f"{mcp_server.MAX_JUSTIFICATION_CHARS} characters, about this book only."
+                "picks": {
+                    "type": "array",
+                    "items": _schema(
+                        {
+                            name: {"type": _JSON_TYPES[field.annotation], "description": field.description}
+                            for name, field in mcp_server.RecommendationPick.model_fields.items()
+                        },
+                        required=[
+                            name
+                            for name, field in mcp_server.RecommendationPick.model_fields.items()
+                            if field.is_required()
+                        ],
                     ),
-                },
-                "conversation_id": _STR,
+                }
             },
-            required=["work_id", "context", "justification"],
+            required=["picks"],
         ),
-        mcp_server.log_suggestion,
+        mcp_server.present_recommendations,
+    ),
+    (
+        "recall_pitches",
+        _doc(mcp_server.recall_pitches),
+        _schema({"description": _STR, "limit": _INT}, required=["description"]),
+        mcp_server.recall_pitches,
+    ),
+    (
+        "save_to_read",
+        _doc(mcp_server.save_to_read),
+        _schema({"work_id": _STR}, required=["work_id"]),
+        mcp_server.save_to_read,
     ),
     (
         "update_reading_status",
-        "Update reading history from user feedback (e.g. 'I read that').",
+        _doc(mcp_server.update_reading_status),
         _schema(
-            {"title": _STR, "author": _STR, "status": _STR, "notes": _STR},
+            {
+                "title": _STR,
+                "author": _STR,
+                "status": {**_STR, "enum": list(mcp_server._READING_STATUSES)},
+                "notes": _STR,
+                "date_completed": _STR,
+                "year": _INT,
+                "format": {**_STR, "enum": list(mcp_server.toread.VALID_FORMATS)},
+            },
             required=["title", "author", "status"],
         ),
         mcp_server.update_reading_status,
     ),
     (
         "update_suggestion_status",
-        "Update a suggestion's status (Accepted / Dismissed / Already Read / Removed).",
-        _schema({"work_id": _STR, "status": _STR}, required=["work_id", "status"]),
+        _doc(mcp_server.update_suggestion_status),
+        _schema(
+            {"work_id": _STR, "status": {**_STR, "enum": list(mcp_server._SUGGESTION_STATUSES)}},
+            required=["work_id", "status"],
+        ),
         mcp_server.update_suggestion_status,
     ),
     (

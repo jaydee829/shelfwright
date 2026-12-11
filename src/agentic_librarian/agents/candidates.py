@@ -8,7 +8,7 @@ import json
 import re
 
 from agentic_librarian.mcp.server import (
-    get_active_suggestion_work_ids,
+    get_excluded_work_ids,
     get_read_status,
     search_internal_database,
 )
@@ -42,7 +42,8 @@ def coerce_schema_value(value) -> dict:
 def extract_candidate_ids(state: dict) -> list[str]:
     """Gather internal DB candidates from the Analyst's targets, de-duplicated, order preserved.
     The Analyst's session_constraints become negative retrieval targets (#125: 'less fantasy'
-    must exclude structurally), and actively-suggested works never re-enter a fresh set."""
+    must exclude structurally), and books the pitch-memory rule holds back (on the To Read
+    list, marked Not for me, pitched recently) never re-enter a fresh set."""
     targets = coerce_schema_value(state.get("targets"))
     tropes = targets.get("tropes") or []
     styles = targets.get("styles") or []
@@ -55,11 +56,11 @@ def extract_candidate_ids(state: dict) -> list[str]:
         exclude_tropes=constraints or None,
         exclude_styles=constraints or None,
     )
-    suggested = get_active_suggestion_work_ids()
+    held_back = get_excluded_work_ids()
     seen: list[str] = []
     for r in rows:
         wid = r.get("id")
-        if wid and wid not in seen and wid not in suggested:
+        if wid and wid not in seen and wid not in held_back:
             seen.append(wid)
     return seen
 
@@ -84,9 +85,9 @@ def curate_candidates(
 ) -> dict:
     """Deterministic, read-status-aware candidate set for recommendations (spec A1/A3 + #125).
     Vector-searches the catalog (relevance-ranked, negative targets honored), DROPS books
-    finished <2y ago AND books already pitched with an unresolved suggestion (never re-offer
-    what the user hasn't reacted to), orders unread-first, and reports has_unread so the
-    caller can fall back to the Explorer for a fresh discovery."""
+    finished <2y ago AND books the pitch-memory rule holds back (on the To Read list, marked
+    Not for me, or pitched within the cooldown), orders unread-first, and reports has_unread
+    so the caller can fall back to the Explorer for a fresh discovery."""
     rows = search_internal_database(
         target_tropes=target_tropes,
         target_styles=target_styles,
@@ -94,11 +95,11 @@ def curate_candidates(
         exclude_tropes=exclude_tropes,
         exclude_styles=exclude_styles,
     )
-    suggested = get_active_suggestion_work_ids()
+    held_back = get_excluded_work_ids()
     by_id: dict[str, dict] = {}
     for r in rows:
         wid = r.get("id")
-        if wid and wid not in by_id and wid not in suggested:
+        if wid and wid not in by_id and wid not in held_back:
             by_id[wid] = r
     if not by_id:
         return {"candidates": [], "has_unread": False, "unread_count": 0, "reread_count": 0}
