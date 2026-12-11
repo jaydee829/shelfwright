@@ -226,6 +226,27 @@ def match_because_tropes(given: Any, on_work: Iterable[str]) -> list[str] | None
     return kept[:MAX_BECAUSE_TROPES] or None
 
 
+def _is_lookup_text(value: Any) -> bool:
+    """Whether a model-supplied title can be sent to the database at all. A NUL or a lone
+    surrogate makes the driver raise, which would fail the whole presenting call instead of
+    dropping one field."""
+    if not isinstance(value, str) or len(value) > MAX_BECAUSE_TITLE_CHARS or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def supplies_because(because_tropes: Any, because_title: Any) -> bool:
+    """Whether a pick sent any reason worth judging: a non-blank trope name or a non-blank
+    title. Blank strings and wrong shapes count as sending nothing, so a same-turn retry
+    carrying them does not wipe the reasons already stored (`record_pitch`)."""
+    has_trope = isinstance(because_tropes, list) and any(isinstance(t, str) and t.strip() for t in because_tropes)
+    return has_trope or (isinstance(because_title, str) and bool(because_title.strip()))
+
+
 def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
     """Which of `titles` are books this reader has read, keyed by normalized title. One
     query however many titles.
@@ -234,7 +255,7 @@ def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) ->
     one, so an unrated re-read does not hide an earlier five stars. When two catalog works
     share a title, their reads are judged together and the most recently read one is named.
     """
-    keys = {_normalize(t) for t in titles if isinstance(t, str) and len(t) <= MAX_BECAUSE_TITLE_CHARS} - {""}
+    keys = {_normalize(t) for t in titles if _is_lookup_text(t)} - {""}
     if not keys:
         return {}
     rows = session.execute(
@@ -329,11 +350,13 @@ def record_pitch(
     (and `thread_state` orders by reply and position, never by `suggested_at`).
 
     `because_tropes` / `because_title` (already through `validate_because`) follow the
-    latest pitch: a re-pitch REPLACES both, with NULL when it has none, so a card never
-    shows the reasons of an older pitch beside a newer justification. The one exception is
-    a retry inside the same turn that supplied neither field (`because_supplied=False`,
-    the call the model makes to shorten a refused justification): that is the same pitch,
-    and its reasons are kept.
+    latest pitch: a re-pitch through this function REPLACES both, with NULL when it has
+    none, so the reasons of an older pitch do not outlive it. The one exception is a retry
+    inside the same turn that supplied neither field (`because_supplied=False`, the call
+    the model makes to shorten a refused justification): that is the same pitch, and its
+    reasons are kept. RESIDUALS: without a turn context (the Claude backend) there is no
+    "same turn", so that retry clears them; and the justification is replaced only when a
+    new one is given, so reasons and justification can come from different calls.
 
     Callers decide whether the pitch is allowed (`block_reason`); this only records it.
 

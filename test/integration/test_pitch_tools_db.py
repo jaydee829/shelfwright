@@ -518,6 +518,9 @@ def test_present_reports_kept_because_fields(manager, as_model):
         {"because_tropes": [None, 7, ["Heist"]]},
         {"because_tropes": [f"Trope {n}" for n in range(50)]},
         {"because_title": "x" * 2000},
+        # the driver refuses these outright; they must not take the whole call down
+        {"because_title": "Dune\x00"},
+        {"because_title": "Dune \ud800"},
         {"because_title": ["The Martian"]},
         {"because_title": 7},
         {"because_tropes": None, "because_title": None},
@@ -593,7 +596,11 @@ def test_a_later_repitch_without_reasons_clears_the_old_ones(manager):
     assert (row["because_tropes"], row["because_title"], row["justification"]) == (None, None, "A new reason.")
 
 
-def test_the_shorter_justification_retry_keeps_the_reasons_it_does_not_resend(manager):
+@pytest.mark.parametrize(
+    "resent",
+    [{}, {"because_tropes": [], "because_title": ""}, {"because_title": "   "}, {"because_tropes": '["Heist"]'}],
+)
+def test_the_shorter_justification_retry_keeps_the_reasons_it_does_not_resend(manager, resent):
     work_id = _troped_work(manager)
     _history(manager, "The Martian", rating=5)
 
@@ -601,7 +608,7 @@ def test_the_shorter_justification_retry_keeps_the_reasons_it_does_not_resend(ma
         first = mcp_server.present_recommendations(
             [_pick(work_id, "x" * 501, because_tropes=["Heist"], because_title="The Martian")]
         )
-        retry = mcp_server.present_recommendations([_pick(work_id, "A short one.")])
+        retry = mcp_server.present_recommendations([_pick(work_id, "A short one.", **resent)])
 
     assert "note" in first["presented"][0]
     (item,) = retry["presented"]

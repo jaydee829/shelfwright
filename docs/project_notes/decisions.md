@@ -1961,9 +1961,11 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Existence only.** Both values are checked for existence, never for truth. What reaches
   the card is always a catalog trope name or a catalog title, never the model's free text.
 - **Replace on re-pitch.** The reasons follow the latest pitch: a later pitch of the same
-  book overwrites both columns, with NULL when it has none. One exception: a call in the
-  SAME turn that sends neither field (the retry that shortens a refused justification) is
-  the same pitch and keeps them.
+  book through `record_pitch` overwrites both columns, with SQL NULL when it has none (the
+  column is `JSONB(none_as_null=True)`; without it SQLAlchemy stores the JSON value `null`,
+  which reads back as None but is not `IS NULL`). One exception: a call in the SAME turn
+  that sends no usable reason (the retry that shortens a refused justification; blank and
+  malformed values count as none) is the same pitch and keeps them.
 - **Wording by rating, computed at read time (owner decision 2026-12-10).** The entry
   payload gains `because_kind`: `"loved"` for 4 or 5 stars, `"read"` for unrated or 3
   stars, `null` for 1 or 2 stars or when the book is no longer in the reader's history.
@@ -2006,3 +2008,22 @@ This file documents key architectural decisions, their context, and trade-offs.
 - Nothing here was run against a live model: whether Gemini fills the fields, spells tropes
   as returned, and names history titles exactly is unmeasured.
 - Only pitches made after this ships carry reasons; older cards show none.
+- **The Librarian has no tool of its own that returns a book's tropes.** Candidate rows carry
+  no trope names; only `get_work_details` does, and only the Critic has it. Catalog trope
+  names reach the Librarian through the Critic's answer (its prompt already names each
+  pick's tropes), and the Librarian prompt says so. If highlights turn out rare in real
+  chats, the fix is to add each candidate's top tropes to `get_recommendation_candidates`;
+  not done here because it changes a payload outside this plan.
+- The same-turn exception needs a turn context. The Claude backend has none (ADR-071), so
+  there a retry that sends no reasons clears them. Web chat runs ADK.
+- Reasons and justification can come from different calls: the justification is replaced
+  only when a new one is stored (a refused over-long one keeps the old text), and the
+  one-shot `log_suggestion` can add a justification to a row without touching its reasons.
+- Python and SQL normalize titles slightly differently (non-breaking spaces, a few
+  non-ASCII case mappings). A mismatch drops the line; it never shows a wrong one.
+- Any trope linked to the work can be highlighted, including a genre or mood fallback row
+  that the ranking otherwise pushes last. They cannot be told apart structurally (#69).
+- A browser tab still on the previous bundle prints "Because you loved" for every non-null
+  `because_title` until it reloads.
+- ADK logs a conversion warning when the model sends `null` for either field (they are
+  plain types); the pick is still presented with that field dropped.

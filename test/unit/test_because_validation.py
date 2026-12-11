@@ -66,6 +66,33 @@ def test_because_kind_follows_the_rating(rating, kind):
     assert pitches.because_kind(rating) == kind
 
 
+@pytest.mark.parametrize("title", ["Dune\x00", "\x00", "Dune \ud800", "x" * 2000, None, 7, ["Dune"], "", "   "])
+def test_a_title_the_database_cannot_take_is_never_looked_up(title):
+    """A NUL or lone surrogate makes the driver raise, which would turn one bad field into
+    "Nothing was presented" for every pick. No session is touched: None would raise."""
+    assert pitches.history_titles(None, user_id=None, titles=[title]) == {}
+
+
+@pytest.mark.parametrize(
+    ("tropes", "title", "expected"),
+    [
+        (["Heist"], "", True),
+        ([], "The Martian", True),
+        (["", "Heist"], None, True),
+        ([], "", False),
+        (None, None, False),
+        # blank or malformed values are "sent nothing": they must not wipe stored reasons
+        ([], "   ", False),
+        (["", "  "], "", False),
+        ('["Heist"]', "", False),
+        ([None, 3], 7, False),
+        ({"a": 1}, ["x"], False),
+    ],
+)
+def test_supplies_because(tropes, title, expected):
+    assert pitches.supplies_because(tropes, title) is expected
+
+
 HITS = {
     "the martian": pitches.HistoryTitle(work_id=None, title="The Martian", rating=5),
     "artemis": pitches.HistoryTitle(work_id=None, title="Artemis", rating=None),

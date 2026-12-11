@@ -1141,7 +1141,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     now=now,
                     because_tropes=because_tropes,
                     because_title=because_title,
-                    because_supplied=bool(raw_tropes) or bool(raw_title),
+                    because_supplied=pitches.supplies_because(raw_tropes, raw_title),
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1

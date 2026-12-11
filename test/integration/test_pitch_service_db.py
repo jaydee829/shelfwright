@@ -461,8 +461,28 @@ def test_record_pitch_stores_the_because_fields_on_insert(session, work_id):
     assert (stored["status"], stored["justification"], stored["suggested_at"]) == ("Suggested", "A reason.", NOW)
 
 
-def test_record_pitch_never_stores_an_empty_list(session, work_id):
-    assert _record(session, work_id, because_tropes=[])["because_tropes"] is None
+def _because_tropes_is_sql_null(session, pitch_id) -> bool:
+    """IS NULL as SQL sees it. A JSON `null` reads back as Python None too, so only this
+    tells "nothing stored" from "the JSON value null stored"."""
+    return session.execute(
+        text("SELECT because_tropes IS NULL FROM suggestions WHERE id = :id"), {"id": pitch_id}
+    ).scalar_one()
+
+
+@pytest.mark.parametrize("given", [None, []])
+def test_record_pitch_never_stores_an_empty_list(session, work_id, given):
+    stored = _record(session, work_id, because_tropes=given)
+    assert stored["because_tropes"] is None
+    assert _because_tropes_is_sql_null(session, stored["id"])
+
+
+def test_a_repitch_without_tropes_leaves_sql_null_not_json_null(session, work_id):
+    first = _record(session, work_id, turn_id=uuid4(), because_tropes=["Heist"])
+    assert not _because_tropes_is_sql_null(session, first["id"])
+
+    _record(session, work_id, turn_id=uuid4(), now=NOW + timedelta(days=70))
+
+    assert _because_tropes_is_sql_null(session, first["id"])
 
 
 @pytest.mark.parametrize(
