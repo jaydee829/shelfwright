@@ -2184,3 +2184,336 @@ This file documents key architectural decisions, their context, and trade-offs.
   never wrote to `suggestions`; it now records the pitch when there is none.
 - **The Claude backend** has the same schemas, descriptions and prompt, and no turn
   context: a save-created pitch there has no `turn_id` and no position.
+
+### ADR-074: Four book formats, one normaliser, and a merge-aware cleanup of the stored ones (2026-12-11)
+
+**Context:**
+- GH #81: the catalog held `ebook` and `e-book`, `paperback`, `trade paperback` and `mass
+  market paperback`, `audiobook` and `audio drama`. The Analysis page counted them as
+  different formats, and 16 works had two editions for what a reader calls one format.
+- Three places each kept their own list: the CSV import (`_BINDING_TO_FORMAT`), `PATCH
+  /history` (`HISTORY_FORMATS`, ADR-061) and the To Read service (`VALID_FORMATS`). The paths
+  fed by a model (`add_book_to_history`, `enrich_and_persist_work`) and `POST /books` stored
+  whatever string they were given.
+- `uq_editions_work_format (work_id, format)` is case-sensitive and allows one edition per
+  spelling, so renaming `e-book` to `ebook` on a work that has both violates it.
+
+**Decision:**
+- **Four formats, owner's call:** `ebook`, `audiobook`, `paperback`, `hardcover`. Every
+  variant collapses into one of them and no finer distinction is stored (mass market and
+  trade paperback are both `paperback`; leatherbound is `hardcover`; audio CD and audio drama
+  are `audiobook`).
+- **One module, `core/formats.py`:** the vocabulary and the variant table.
+  `canonical_format(value)` returns one of the four or None. `require_format(value)`
+  returns one of the four or raises `UnknownFormatError` (a `ValueError`). Matching ignores
+  case, surrounding whitespace, hyphens and underscores.
+- **Nothing outside the four is stored** (owner's decision, 2026-12-11, during review of the
+  PR; the first version of this ADR let unrecognised input through). Each boundary refuses in
+  its own way and writes nothing:
+  - `POST /books`, `PATCH /history`, the To Read routes: 422.
+  - `add_book_to_history`, `enrich_and_persist_work`, `update_reading_status`: an `Error:`
+    reply naming the four values, for the model to act on. A missing or blank format on the
+    first two still means `ebook`.
+  - `update_reading_status` no longer logs a read as `Unknown`. With no format from the
+    reader, none on the To Read entry and no single edition with a usable one, it replies
+    that nothing was logged and asks for the format.
+  - The legacy Dagster ETL skips the row with a warning naming the format and title
+    (`cleaning.drop_unknown_formats`, called from `HistoryIngestor.clean`). Skip rather than
+    fail: one bad row should not stop a partition, and the log says what to fix.
+  - The CSV import keeps its deliberate default: an unrecognised or blank binding is `ebook`
+    (`imports/parsing._normalize_format`). The worker applies the same rule again to a row
+    staged before this change.
+- **A last line of defence under the boundaries.** `two_phase.enrich_fast` and
+  `add_read_event` call `require_format` before opening a session, and
+  `persist.merge_edition_and_narrators` calls it before creating an edition (a None format
+  included), so a caller that skipped its own check raises instead of storing a fifth value.
+- **An existing edition is still found by its exact string.** `merge_edition_and_narrators`
+  looks that up first, so a pass that read a pre-cleanup spelling off an existing edition
+  (the deep pass, the completion pass) updates that row instead of failing or adding a
+  sibling. Only creation is restricted.
+- **The model is told the four values**: both copies of the Librarian prompt, the tool
+  docstrings, and an `enum` on `format` in the Claude backend's tool schemas.
+- **Cleanup tool** (`etl/format_cleanup.py`, `scripts/cleanup_formats.py`, runbook
+  `docs/runbooks/format-cleanup-81.md`): dry run writes a report of every operation by id;
+  apply locks the tables, plans again and refuses unless the plan equals the report.
+  - Survivor of a merge: the edition already spelled canonically, else the lowest id.
+  - The survivor keeps its own `isbn_13`, `page_count`, `audio_minutes` and
+    `publication_date` and takes a loser's only where its own is NULL; narrators are unioned.
+  - Reading history is repointed. One reader with the same completion date on two merged
+    editions is one read recorded twice: one row is kept, filled from the other where NULL,
+    and the other is deleted. A differing rating, note or start date on the deleted row is
+    listed in the report as `discarded`.
+  - `to_read.format` and `import_rows.raw_format` are renamed too.
+  - A stored format that cannot be mapped is listed in the report by table and id
+    (`summary.unmappable_rows`), the dry run prints `BLOCKED`, and apply refuses while one
+    exists, including one that appears after the review. A NULL format is not a fifth value
+    and does not block.
+  - The tool reads the foreign keys to `editions` and `reading_history` from the database
+    and refuses if they are not the ones it handles.
+- **No migration in the PR that added the normaliser and the cleanup tool (#198).** The
+  CHECK constraint could not be added first: it would fail on the rows the cleanup exists
+  to fix.
+- **The database enforces it once the cleanup has run** (follow-up PR, 2026-12-11, after the
+  production cleanup left only the four values). Migration `f6a7b8c9d0e1` adds
+  `ck_editions_format_canonical` and `ck_to_read_format_canonical`:
+  `format IS NULL OR format IN ('ebook', 'audiobook', 'paperback', 'hardcover')`. Both are
+  declared on the ORM models too.
+  - The migration locks both tables, counts non-conforming rows, and refuses with the values
+    and counts per table if there are any, before adding anything.
+  - Plain `ADD CONSTRAINT`, not `NOT VALID` then `VALIDATE`: inside one migration
+    transaction the two-step form holds the same lock for the same time, and the scan is
+    about 1,200 and a few hundred rows.
+  - The migration writes the four values out and does not import `core/formats.py`. A unit
+    test fails when `CANONICAL_FORMATS` stops matching them.
+
+**Residuals:**
+- **The constraint is exact-match and knows no variants.** Raw SQL, an operator script or
+  new code that writes `e-book` or `Paperback` without going through the normaliser now gets
+  an IntegrityError from the database, not a stored fifth value. Through the API that would
+  be a 500, so the boundaries above still have to do the refusing. The works-merge tool
+  moves existing editions between works and does not set formats.
+- **Changing the vocabulary takes a migration.** Adding a fifth format to
+  `CANONICAL_FORMATS` without replacing both constraints makes every write of the new value
+  fail. The unit test that pins the migration's list to `CANONICAL_FORMATS` is the reminder;
+  Alembic's autogenerate does not compare CHECK constraints, so the schema drift test
+  (`test_migrations.py`) cannot be. A separate integration test compares CHECK constraint
+  names between the models and the migrated database, for every table.
+- **The exact-string lookup of an existing edition is now only reachable for the four
+  values and NULL.** `merge_edition_and_narrators` still finds an existing `e-book` edition
+  by that string; with the constraint in place no such row can exist. The code is left as it
+  is, and its tests for that case drop the constraints first.
+- **The cleanup tool stays in the repository** and still runs against the constrained
+  schema (it plans nothing). Its integration tests drop the two constraints to seed the
+  variants it was written for.
+- **`import_rows.raw_format` gets no constraint.** It is a staging value; the worker maps it
+  on the way out and the cleanup renames or reports what is stored.
+- **NULL formats stay.** No new edition is created with one, existing ones are untouched,
+  and `to_read.format` is NULL by design until the reader picks.
+- **`/internal/complete-edition` takes a format** and is not validated: it only looks up an
+  existing `(work_id, format)` edition and returns "missing" when there is none, so it
+  cannot create one.
+- **`enrich_and_persist_work` now has a third kind of return value**: a string starting
+  `Error:`, besides a work id and None. The two programmatic callers (`agents/pipeline.py`,
+  the Claude backend) never pass a format, so they cannot receive it.
+- **The Librarian asks for a format more often.** "I read that" about a book with several
+  editions and no To Read format now takes one more turn. How the model handles the new
+  error replies has not been run against a live model.
+- **The variant table is a list.** A spelling not on it is refused, not guessed. In stored
+  data the cleanup reports it and will not apply until someone corrects the row or adds the
+  spelling.
+- **A discarded note is gone after apply** unless the operator acts on the report first. The
+  tool does not concatenate notes.
+- **Between deploy and the cleanup run** a work whose only ebook edition is spelled `e-book`
+  gets a second, canonical edition the first time a read is logged against it. The cleanup
+  merges it; this is the same thing that produced the 16 existing pairs.
+- **The apply blocks everything but plain reads** on five tables for one transaction
+  (EXCLUSIVE mode, so that a session that row-locks and then updates cannot deadlock with the
+  tool's own row updates). A transaction already in progress makes it give up after 10
+  seconds without changing anything. Taking five table locks can still deadlock with a
+  request holding one and wanting another; Postgres aborts one of the two. Not exercised
+  under load.
+- **`availability_cache.payload`** holds Libby's own labels (`eBook`, `Audiobook`). They are
+  display text from the library, not catalog formats, and are not touched.
+- **Amends ADR-061**: `PATCH /history` now also accepts known variants and stores the
+  canonical format; its own `HISTORY_FORMATS` set is gone.
+
+### ADR-075: A catalog source's record is merged only when it is the book asked for, in an English edition of the format asked for; shared ISBNs are blanked, not adjudicated (2026-12-11)
+
+**Context:**
+- GH #145 (bugs.md 2026-12-11): prod holds 22 ISBNs on more than one work (19 on two works,
+  2 on three, 1 on five; 49 works). The works-merge gate found it on 2026-07-15 and stopped
+  trusting a shared ISBN without title agreement; the data stayed wrong.
+- Every ISBN in `editions.isbn_13` comes from `ScoutManager.enrich`: the fast pass and the
+  Flow-1 ETL through `persist_enriched_work`, the format-completion pass through
+  `merge_edition_and_narrators`. No import column and no user input writes one.
+- Both API scouts search by words and returned whatever ranked first. Hardcover searched by
+  title, kept the hits by the same author and took the most read: a sequel lost to its
+  series opener. When no hit matched the author it took the most-read hit of any author.
+  Google Books asked for one result of an unquoted `intitle:<title> inauthor:<author>`
+  query and took it. Neither result's title was compared with the title asked for, so the
+  ISBN, and the rest of that record (pages, description, genres, contributors, dates),
+  landed on the work.
+- Seen in the live responses (2026-12-11, `test/data/scout_live`):
+  - A Goodreads-style title in the query ("Cinder (The Lunar Chronicles, #1)", the shape
+    of 293 of 1190 prod titles) makes Hardcover answer with the boxed sets first.
+  - Searches return study guides, summaries, excerpts and sets next to the book ("...:
+    Spark Notes", "Cinder: Chapters 1-5", "... Boxed Set: ...").
+  - Hardcover's edition list is unordered and mostly translations for a popular book (582
+    editions for Harry Potter, the first one Portuguese). The scout took the first edition
+    whenever none had exactly the requested format string, and "ebook" never equals
+    "Kindle Edition": that is where Polish, German and Hungarian ISBNs and page counts came
+    from.
+  - Hardcover's search-hit `subtitle` holds edition text ("Chapters 1-5" on Cinder, "The
+    Illustrated Edition" on Harry Potter and the Philosopher's Stone).
+  - Hardcover's first five hits for "The Shadow of the Gods" did not include the book.
+- The source record's title was never stored. Nothing in the database says which member of
+  a shared group, if any, is the ISBN's real book.
+
+**Decision:**
+- **The guard is `scouts/record_guard.judge_record`, called from `ScoutManager.enrich`**,
+  the one place a scout record enters a row. The record's title is its title plus its
+  subtitle where the source gives one apart (Google Books only; Hardcover's is not used).
+  A refusal of every source means "book not found", so the rule accepts the ways one
+  book's title is written:
+  - **Labels are dropped first**: from both titles a kind of book (`: A Novel`, `: A
+    LitRPG/Gamelit Adventure`: optional A/An, up to three words, then novel, novella,
+    memoir, thriller, mystery, adventure, romance, story, stories) and an edition label
+    (`Collector's Edition`, `- Ravenclaw Edition`); from the record's title also a series
+    label (`: Book One of the Lunar Chronicles`). In a title asked for, "Dungeon Crawler
+    Carl: Book 2" says which volume is meant, so it stays.
+  - **Derivative**: a record whose title holds a word from a fixed list (spark notes, study
+    guide, summary, analysis, sampler, excerpt, chapters N, workbook, companion, colouring
+    book, trivia, boxed set, collection set, N books, omnibus, graphic novel, ...) or that
+    Hardcover flags as a compilation is never the book, in either tier, unless the title
+    asked for carries the same word.
+  - **Direct**: the titles are equal under `pitches/title_match.match_strength` (ADR-073's
+    folding: equal, or equal once a trailing series parenthetical is removed); or the title
+    asked for equals one of the record's alternative titles in full (Hardcover: "Harry
+    Potter and the Sorcerer's Stone" for "... the Philosopher's Stone"); or it is a series
+    label that points at the record ("Dungeon Crawler Carl Book 4" for position 4 of the
+    series "Dungeon Crawler Carl"). Accepted unless the record lists contributors and none
+    is the author asked for (one name's words contain the other's, ignoring case, accents
+    and punctuation).
+  - **Subtitle** (weaker): one title equals the other's part before a colon or before
+    `, or` ("The Hobbit" / "The Hobbit, or There and Back Again"); or both carry subtitles,
+    the lead parts are equal and one subtitle holds the other as a run of words ("Babel: An
+    Arcane History" / "Babel, or The Necessity of Violence: An Arcane History of the Oxford
+    Translators' Revolution"). A series name before a colon has the first shape ("Dune" /
+    "Dune: House Atreides"), so it is accepted only when all of these hold:
+    - the source had **no direct match among its results**. Selection computes this
+      (`direct_candidate`) and the record carries it; a record that does not say gets no
+      weaker match. A direct title by a different author, or on a derivative, does not
+      count as a candidate.
+    - the record **lists contributors and one is the author**;
+    - both titles hold the **same numbers** ("Saga: Volume 2" is not "Saga");
+    - **record longer** ("Mistborn" asked, "Mistborn: The Well of Ascension" returned):
+      refused if the record is past position 1 of a series named like the title asked for
+      (Hardcover's `series_names` and `featured_series_position`, from the search hit);
+    - **asked longer** ("Dune: House Atreides" asked, "Dune" returned): the source must give
+      series data, and the record's title must not be the name of its own series. A source
+      with no series data (Google Books) gets no match in this direction.
+  - Anything else is another book. A record with no title is refused.
+- **A catalog source's record that is refused is discarded whole** (owner's decision,
+  PR #197 review). Nothing of it reaches the merge: no ISBN, page count, description,
+  genres, moods, contributors, dates, rating or thumbnail, and the source is not listed in
+  `source_priority`. One WARNING per discarded record names the source, the check that
+  failed (`title:`, `derivative:`, `author:` or `subtitle match:` and why) and both titles
+  and authors. Each source is judged on its own.
+- **"Catalog source" is `BaseScout.catalog_record`**, True on `APIScout` (Hardcover, Google
+  Books) and False on the LLM scouts. The style and trope scouts return no title to judge.
+  The audiobook scouts' titles come from an Audible page or a model and often carry "Book
+  1" or "Unabridged", which the title rule would refuse, so their narrators and minutes
+  merge as before. No LLM scout returns an ISBN today; if one did, it would be merged only
+  from an agreeing record.
+- **When every catalog source is discarded, the scouts found nothing.** `enrich` returns
+  `{}` exactly as when the sources return nothing, so the existing not-found paths apply:
+  no work is created by the fast pass (POST /books 404, To Read add 422, import row
+  `not_found`, the Librarian's enrich tool reports it could not resolve the book), and the
+  completion pass ends `empty` without touching the edition.
+- **Search and selection.** Both scouts search with `record_guard.search_title`: the title
+  without trailing series parentheticals and labels. Hardcover asks for ten hits (was
+  five). Results are ordered by `candidate_rank`: a real book before a derivative, the
+  author's before another author's, a direct title match before a subtitle match, a match
+  by the record's own title before one by an alternative title, a plain title before one
+  with an edition label; Hardcover then by readers, Google Books by its own order. So
+  asked "Dune" takes "Dune" and never "Dune: House Atreides" when both are returned.
+- **Which edition.** A stored ISBN describes one edition, so it comes only from an English
+  edition in the medium asked for (audio, ebook or print; `record_guard.medium` reads
+  "Kindle Edition", "Audible Audio", "Mass Market Paperback" and falls back to Hardcover's
+  `reading_format`).
+  - Hardcover: the editions query is filtered to English, ordered by users and limited to
+    40. Among those in the right medium that are not a boxed set: one with an ISBN first,
+    then the exact format, then a US edition, then the most used. With none, the ISBN,
+    edition date and audio minutes stay blank and the page count is the book's own.
+  - Google Books: a volume is one edition. Its ISBN is kept only when the volume is English
+    and `saleInfo.isEbook` matches the medium asked for; never for an audiobook.
+  - Last check, for every source and medium (`record_guard.english_isbn`, applied in both
+    scouts and again at the merge): an ISBN is stored only if it is 13 digits in an
+    English-language registration group (978-0, 978-1, 979-8). A source's language label
+    can be wrong: Hardcover files 9783748087328 (978-3) under a Dungeon Crawler Carl
+    edition it labels English, US and Audible, and the audiobook request stored it.
+- **The repair blanks every member of a shared group**
+  (`etl/isbn_repair.py`, `scripts/repair_shared_isbns.py`, runbook `isbn-repair-145.md`).
+  Selection: `isbn_13` also present on an edition of a different work. Dry run writes a JSON
+  report (every edition id, its work title, its ISBN); `--apply --report` recomputes the
+  selection under `LOCK TABLE editions IN SHARE ROW EXCLUSIVE MODE` and writes only if it is
+  exactly the reported set (edition id, work id and ISBN). Statements name their columns.
+- **A live smoke script, never CI**: `scripts/scout_smoke.py` runs a title list through the
+  fast scouts against the real APIs and prints what each source returned, the guard's
+  verdict and what would be stored. The unit tests replay recorded responses; only the
+  smoke shows what the sources answer today.
+- **No migration.** A unique constraint on `isbn_13` is not added: one work's ebook and
+  audiobook editions may hold the same ISBN, and a cross-work uniqueness rule would turn a
+  wrong ISBN into a failed enrichment.
+
+**Alternatives Considered:**
+- Drop only the ISBN and keep the rest of a disagreeing record -> built first, then
+  replaced: an integration test showed the wrong book's page count overwriting a correct
+  one on an existing edition, and its description and genres feed recommendations.
+- Refuse every match that needs a colon cut -> built second, then replaced: with
+  whole-record discard it made common titles impossible to add.
+- Rules written from the API documentation -> replaced after the first live run: the
+  documented `subtitle` field turned a correct record into "Cinder: Chapters 1-5", and no
+  document mentions study guides or the edition order. The rule is now derived from
+  recorded responses and re-checked with the smoke script.
+- Take Hardcover's `default_ebook_edition` / `default_physical_edition` -> rejected: live,
+  Cinder's default ebook has no ISBN while another English ebook edition has one, and
+  Beware of Chicken 2's default physical edition is a 1500-page "Web Novel".
+- Fall back to an English edition of another format for the ISBN -> rejected (owner): the
+  ISBN would describe an edition the reader does not have. Only the book-level page count
+  is used then.
+- A second guard in `persist_enriched_work` / `merge_edition_and_narrators` -> not done:
+  persist sees one merged row and not which record a field came from.
+- Judge the audiobook scouts' records too -> not done here; it is the same class of risk
+  (the Audible lookup takes the first search hit) and is listed below.
+- Keep one owner per shared group -> not done: no stored fact identifies it. The provable
+  rule is to look each shared ISBN up at its source and keep the member that passes this
+  same guard; that is a re-fetch.
+- Title-only guard (no author) -> rejected: two works with one title exist in this catalog,
+  and live "Cinder" returns five books of that title by five authors.
+
+**Consequences / residuals:**
+- **Live result, 2026-12-11** (`scripts/scout_smoke.py`, 35 titles: the titles of #145 and
+  its review plus ten popular books; run once each for ebook, audiobook and paperback on
+  the final code): 35 found in every format; with an ISBN 29 (ebook), 26 (audiobook), 35
+  (paperback); no ISBN outside the English-language groups, no study guide. Before this change, on the same list:
+  31 found, 4 not found, 1 study guide accepted, 10 ISBNs with a non-English registration
+  group (Polish, German, Hungarian, ...) and one stored value that is not an ISBN.
+  The stored ISBNs were not checked one by one against a third source: they are the ones
+  Hardcover files under an English edition of that medium.
+- **Fewer ISBNs, by design.** Six of the 35 ebooks and nine of the audiobooks have none:
+  the sources hold no English edition of that medium with an English-group ISBN. Before,
+  such a row took a print or foreign ISBN. The registration group says where a publisher
+  registered, not the language, so an English book from a publisher registered in
+  Germany, the Netherlands or India also ends blank.
+- **A title the sources spell differently can still be "not found"**: a translated or
+  abbreviated title, a subtitle set off by a dash, spelled-out numbers, an author under
+  another name, a subtitle match from a record that lists no author. If both sources are
+  discarded the book cannot be added by that title and an import row ends `not_found`,
+  where before it was created with whatever the sources returned. The WARNING line
+  `... record discarded` is the measure after deploy.
+- **The lists are lists.** A guide titled without any derivative word, a kind of book or
+  an edition label that is not listed, is not recognised. A novel whose own title holds a
+  derivative word ("The Companion") is found only when asked for by that title.
+- **Trusted as given**: Hardcover's series names, positions and alternative titles. An
+  alternative title is an edition's title, so a record also answers to the title of a set
+  that contains it.
+- **A later volume can still pass as its series opener** in one case: the title asked for
+  is also a series name ("Mistborn"), the source has no series data (Google Books, or a
+  Hardcover hit with none), its results hold no direct match, and the only candidate is
+  "Series: Volume Title" by the same author. Covered by a test that states it.
+- **A subtitle match by the same author that is not a series volume passes**: asked
+  "Relentless", only candidate "Relentless: The Long Road Home" by that author.
+- **Hardcover's ten hits may still not include the book**, and its `reading_format` is
+  sometimes wrong (an "Audiobook" edition filed as "Read"); the format text wins.
+- **Existing works are not re-judged.** Wrong descriptions, page counts, genres and
+  single-work wrong ISBNs written before this change stay; only shared ISBNs are repaired.
+- **The audiobook scouts are not judged** (above).
+- **Same title and same author name** (a reissue under one title, two authors with one
+  name) passes the guard.
+- **Blanked editions stay blank** until a completion pass runs for them: the history
+  format-change endpoint enqueues one when the target edition has no ISBN
+  (`api/main.py`). A bulk re-fetch is not built.
+- The repair's lock makes writers of `editions` wait for the length of the apply
+  transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
+  writer.

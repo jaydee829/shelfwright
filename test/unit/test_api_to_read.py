@@ -130,6 +130,10 @@ def test_finish_refuses_other_ratings(rating):
         ("audiobook", "hardcover", "hardcover"),  # an explicit choice wins
         (None, " Ebook ", "ebook"),
         ("audiobook", "", "audiobook"),
+        # GH #81: a known variant is the format it collapses to.
+        (None, "e-book", "ebook"),
+        (None, "Trade Paperback", "paperback"),
+        ("ebook", "Audio CD", "audiobook"),
     ],
 )
 def test_finish_format_resolution(entry_format, requested, expected):
@@ -138,7 +142,7 @@ def test_finish_format_resolution(entry_format, requested, expected):
 
 @pytest.mark.parametrize(
     ("entry_format", "requested"),
-    [(None, None), (None, ""), (None, "Unknown"), ("ebook", "Unknown"), (None, "kindle"), (None, 3), ("Unknown", None)],
+    [(None, None), (None, ""), (None, "Unknown"), ("ebook", "Unknown"), (None, "vinyl"), (None, 3), ("Unknown", None)],
 )
 def test_finish_never_resolves_to_an_unknown_format(entry_format, requested):
     with pytest.raises(HTTPException) as excinfo:
@@ -253,7 +257,7 @@ def test_service_refusals_map_to_404_and_409(client, monkeypatch, route, functio
     assert isinstance(resp.json()["detail"], str)
 
 
-@pytest.mark.parametrize("body", [{}, {"format": None}, {"format": ""}, {"format": "Unknown"}, {"format": "kindle"}])
+@pytest.mark.parametrize("body", [{}, {"format": None}, {"format": ""}, {"format": "Unknown"}, {"format": "vinyl"}])
 def test_start_requires_one_of_the_four_formats_before_touching_the_service(client, monkeypatch, body):
     monkeypatch.setattr(service, "start", _raises(AssertionError("service reached with a bad format")))
 

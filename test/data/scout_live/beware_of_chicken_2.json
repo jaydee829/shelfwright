@@ -1,0 +1,246 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "Beware of Chicken 2",
+  "author": "Casualfarmer",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "637816",
+         "title": "Beware of Chicken 2",
+         "subtitle": "A Xianxia Cultivation Novel",
+         "author_names": [
+          "CasualFarmer"
+         ],
+         "users_read_count": 277,
+         "series_names": [
+          "Beware of Chicken"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Beware of Chicken 2: A Xianxia Cultivation Novel",
+          "Beware of Chicken 2",
+          "Beware of Chicken 2: A Xianxia Cultivation Novel: Book 2"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Beware of Chicken 2",
+      "description": "(trimmed)",
+      "pages": 525,
+      "release_date": "2023-01-01",
+      "contributions": [
+       {
+        "author": {
+         "name": "CasualFarmer"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "adventurous"
+       },
+       {
+        "tagSlug": "lighthearted"
+       },
+       {
+        "tagSlug": "funny"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "science-fiction-fantasy-4c14c349-8d52-4893-aaf0-34f7e33bf275"
+       },
+       {
+        "tagSlug": "comedy-humor"
+       },
+       {
+        "tagSlug": "fantasy"
+       }
+      ],
+      "editions": [
+       {
+        "title": "Beware of Chicken 2",
+        "isbn_13": "9781039415713",
+        "edition_format": "Kindle",
+        "pages": 525,
+        "audio_seconds": null,
+        "release_date": "2023-03-28",
+        "users_count": 111,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2",
+        "isbn_13": null,
+        "edition_format": "Audible",
+        "pages": null,
+        "audio_seconds": 65220,
+        "release_date": "2023-03-28",
+        "users_count": 28,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 65220,
+        "release_date": "2023-03-28",
+        "users_count": 18,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2023-03-28",
+        "users_count": 7,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2: A Xianxia Cultivation Novel",
+        "isbn_13": null,
+        "edition_format": "Web Novel",
+        "pages": 1500,
+        "audio_seconds": null,
+        "release_date": "2023-03-28",
+        "users_count": 3,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2",
+        "isbn_13": null,
+        "edition_format": "Unabridged Audiobook",
+        "pages": null,
+        "audio_seconds": 65220,
+        "release_date": "2023-03-28",
+        "users_count": 2,
+        "country": {
+         "name": "Australia"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Beware of Chicken 2: A Xianxia Cultivation Novel",
+        "isbn_13": null,
+        "edition_format": "Web novel",
+        "pages": 1500,
+        "audio_seconds": null,
+        "release_date": "2023-03-28",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "NNOn0AEACAAJ",
+     "volumeInfo": {
+      "title": "Beware of Chicken 2",
+      "subtitle": "A Xianxia Cultivation Novel",
+      "authors": [
+       "Casualfarmer"
+      ],
+      "publishedDate": "2024-05-07",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "1039452272"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9781039452275"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    }
+   ]
+  }
+ ]
+}

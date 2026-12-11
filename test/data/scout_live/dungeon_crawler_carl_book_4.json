@@ -1,0 +1,523 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "Dungeon Crawler Carl Book 4",
+  "author": "Matt Dinniman",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "446722",
+         "title": "The Gate of the Feral Gods",
+         "subtitle": "Dungeon Crawler Carl, Book 4",
+         "author_names": [
+          "Matt Dinniman"
+         ],
+         "users_read_count": 5307,
+         "series_names": [
+          "Dungeon Crawler Carl"
+         ],
+         "featured_series_position": 4.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Il varco degli dei selvaggi",
+          "Врата Диких Богов",
+          "The Gate of the Feral Gods",
+          "#4/10 The Gate of the Feral Gods",
+          "Il varco degli dèi selvaggi: Dungeon Crawler Carl, Vol. 4",
+          "Le Portail des dieux infernaux - Tome 4",
+          "The Gate of the Feral Gods: Dungeon Crawler Carl, Book 4",
+          "Dungeon Crawler Carl 4. Il varco degli dèi selvaggi",
+          "The Gate of the Feral Gods: Dungeon Crawler Carl Book 4",
+          "El portal de los dioses ferales",
+          "Le Portail des Dieux Infernaux",
+          "Dungeon Crawler Carl Book 4 - The Gate of the Feral Gods",
+          "El Portal de los dioses salvajes: Dungeon Crawler Carl, Vol. 4",
+          "Carlovo bombastické evangelium",
+          "Dungeon Crawler Carl - Tome 4 Le Portail des dieux infernaux"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "The Gate of the Feral Gods",
+      "description": "(trimmed)",
+      "pages": 589,
+      "release_date": "2021-01-01",
+      "contributions": [
+       {
+        "author": {
+         "name": "Matt Dinniman"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "adventurous"
+       },
+       {
+        "tagSlug": "funny"
+       },
+       {
+        "tagSlug": "tense"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "fantasy"
+       },
+       {
+        "tagSlug": "litrpg"
+       },
+       {
+        "tagSlug": "science-fiction"
+       }
+      ],
+      "editions": [
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": "9780593955970",
+        "edition_format": "Hardcover",
+        "pages": 589,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 2265,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": "Kindle",
+        "pages": 586,
+        "audio_seconds": null,
+        "release_date": "2021-07-01",
+        "users_count": 1200,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 64980,
+        "release_date": "2021-09-16",
+        "users_count": 876,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": "Audible",
+        "pages": null,
+        "audio_seconds": 64980,
+        "release_date": "2021-09-16",
+        "users_count": 217,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": "9783748087359",
+        "edition_format": "Audible",
+        "pages": null,
+        "audio_seconds": 64980,
+        "release_date": "2021-09-16",
+        "users_count": 184,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": "9798217287192",
+        "edition_format": "Paperback",
+        "pages": 608,
+        "audio_seconds": null,
+        "release_date": "2021-06-14",
+        "users_count": 39,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": "9780241829912",
+        "edition_format": "Hardcover",
+        "pages": 608,
+        "audio_seconds": null,
+        "release_date": "2021-06-14",
+        "users_count": 20,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": "9798520410171",
+        "edition_format": "",
+        "pages": 571,
+        "audio_seconds": null,
+        "release_date": "2021-01-01",
+        "users_count": 13,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 4,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": 589,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2021-07-01",
+        "users_count": 0,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2025-03-11",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Gate of the Feral Gods",
+        "isbn_13": null,
+        "edition_format": "Unabridged Audiobook",
+        "pages": null,
+        "audio_seconds": 64980,
+        "release_date": "2021-09-16",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "GICY0gEACAAJ",
+     "volumeInfo": {
+      "title": "Dungeon Crawler Carl, Vol. 4 (Graphic Novel)",
+      "authors": [
+       "Matt Dinniman",
+       "Aethon",
+       "Actus"
+      ],
+      "publishedDate": "2027-06-08",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "1638495122"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9781638495123"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Comics & Graphic Novels"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "0mjKEQAAQBAJ",
+     "volumeInfo": {
+      "title": "Dungeon Crawler Carl: Deluxe Edition",
+      "authors": [
+       "Matt Dinniman"
+      ],
+      "publishedDate": "2026-11-17",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9798217192199"
+       }
+      ],
+      "pageCount": 465,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "HwGlEQAAQBAJ",
+     "volumeInfo": {
+      "title": "Dungeon Crawler Carl: Dungeon Crawler Carl, Book One",
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "WNEQ0QEACAAJ",
+     "volumeInfo": {
+      "title": "Dungeon Crawler Carl Complete Collection (8 Hardcover Books) - Dungeon Crawler Carl, Carl's Doomsday Scenario, Dungeon Anarchist's Cookbook, Gate of the Feral Gods, Butcher's Masquerade & More",
+      "authors": [
+       "Matt Dinniman"
+      ],
+      "publishedDate": "2026-05-12",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9798897223800"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Comics & Graphic Novels"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "vrZ1EQAAQBAJ",
+     "volumeInfo": {
+      "title": "The Dungeon Anarchist's Cookbook: Dungeon Crawler Carl Book 3",
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    }
+   ]
+  }
+ ]
+}

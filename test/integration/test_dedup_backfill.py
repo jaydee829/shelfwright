@@ -175,8 +175,8 @@ def test_duplicate_narrators_repoint_edition_and_style(db_url):
         session.flush()
 
         e1 = Edition(work_id=w.id, format="audiobook")
-        e2 = Edition(work_id=w.id, format="audiobook_abridged")
-        e3 = Edition(work_id=w.id, format="audiobook_full_cast")
+        e2 = Edition(work_id=w.id, format="ebook")
+        e3 = Edition(work_id=w.id, format="paperback")
         session.add_all([e1, e2, e3])
         session.flush()
         # n1 linked on three editions (most-linked survivor)

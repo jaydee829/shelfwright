@@ -32,6 +32,7 @@ from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
 from agentic_librarian.db.get_or_create import insert_or_requery
 from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
@@ -42,7 +43,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 
-VALID_FORMATS = ("ebook", "audiobook", "paperback", "hardcover")
+VALID_FORMATS = CANONICAL_FORMATS
 VALID_SOURCES = TO_READ_SOURCES
 ACTIVE_STATES = TO_READ_ACTIVE_STATES
 
@@ -194,15 +195,18 @@ def start(session: Session, *, user_id: UUID, entry_id: UUID, fmt: str | None) -
     """'saved' -> 'reading'. Sets `format` and `started_at`.
 
     `fmt` is None only for an imported currently-reading book, whose format the reader is
-    asked for when they finish it. Any other value must be one of VALID_FORMATS.
+    asked for when they finish it. Any other value must be one of VALID_FORMATS or a known
+    variant of one ("e-book"), which is stored as the canonical format.
 
     Raises:
         EntryNotFound: Not this user's entry.
         InvalidTransition: The entry is not 'saved'.
         ValueError: `fmt` is not a known format.
     """
-    if fmt is not None and fmt not in VALID_FORMATS:
-        raise ValueError(f"format must be one of: {', '.join(VALID_FORMATS)}")
+    if fmt is not None:
+        fmt = canonical_format(fmt)
+        if fmt is None:
+            raise ValueError(f"format must be one of: {', '.join(VALID_FORMATS)}")
     entry = _get(session, user_id=user_id, entry_id=entry_id)
     _require(entry, "saved", action="start")
     now = _now()

@@ -364,6 +364,21 @@ def test_start_moves_saved_to_reading(session, work_id, fmt):
     assert history_count(session) == 0
 
 
+@pytest.mark.parametrize(
+    ("given", "stored"), [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("Audio CD", "audiobook")]
+)
+def test_start_stores_a_format_variant_as_its_canonical_format(session, work_id, given, stored):
+    """GH #81: `to_read.format` only ever holds one of the four."""
+    entry_id = _saved(session, work_id)
+
+    service.start(session, user_id=ME, entry_id=entry_id, fmt=given)
+    session.commit()
+
+    after = snapshot(session, entry_id)
+    assert after["state"] == "reading"
+    assert after["format"] == stored
+
+
 def test_put_back_returns_to_saved_and_keeps_format(session, work_id):
     entry_id = _saved(session, work_id)
     service.start(session, user_id=ME, entry_id=entry_id, fmt="paperback")
