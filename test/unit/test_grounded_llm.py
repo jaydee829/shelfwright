@@ -141,3 +141,73 @@ def test_claude_generate_works_inside_running_loop(monkeypatch):
         return gl.ClaudeGroundedLLM().generate("p", grounded=True)
 
     assert asyncio.run(driver()) == "CLAUDE_JSON"
+
+
+def _grounded_response(queries, uris, text="NOTE"):
+    resp = MagicMock()
+    resp.text = text
+    meta = MagicMock()
+    meta.web_search_queries = queries
+    meta.grounding_chunks = [MagicMock(web=MagicMock(uri=u)) for u in uris]
+    resp.candidates = [MagicMock(grounding_metadata=meta)]
+    return resp
+
+
+def _gemini_returning(monkeypatch, response, captured):
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            captured["config"] = config
+            return response
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.models = FakeModels()
+
+    monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: None)
+    return gl.GeminiGroundedLLM(api_key="k")
+
+
+def test_generate_with_grounding_reports_queries_and_distinct_sources(monkeypatch):
+    captured = {}
+    resp = _grounded_response(["book x review", "book x pov"], ["https://a", "https://b", "https://a"])
+    # The evidence method always offers the tool, even where generate() would not.
+    monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
+    answer = _gemini_returning(monkeypatch, resp, captured).generate_with_grounding("p")
+    assert answer == gl.GroundedAnswer("NOTE", ("book x review", "book x pov"), ("https://a", "https://b"))
+    assert captured["config"]["tools"] == [{"google_search": {}}]
+
+
+def test_generate_with_grounding_shows_when_the_tool_did_not_fire(monkeypatch):
+    resp = MagicMock()
+    resp.text = "from memory"
+    resp.candidates = [MagicMock(grounding_metadata=None)]
+    answer = _gemini_returning(monkeypatch, resp, {}).generate_with_grounding("p")
+    assert answer == gl.GroundedAnswer("from memory", (), ())
+
+
+def test_generate_with_grounding_tolerates_a_response_without_candidates(monkeypatch):
+    resp = MagicMock()
+    resp.text = None
+    resp.candidates = []
+    answer = _gemini_returning(monkeypatch, resp, {}).generate_with_grounding("p")
+    assert answer == gl.GroundedAnswer("", (), ())
+
+
+def test_helper_marks_grounding_unknown_for_a_provider_that_cannot_report_it():
+    class TextOnly:
+        def generate(self, prompt, grounded=True):
+            return f"{prompt}:{grounded}"
+
+    assert gl.generate_with_grounding(TextOnly(), "p") == gl.GroundedAnswer("p:True", None, None)
+
+
+def test_helper_uses_the_providers_own_method_when_present():
+    class Reporting:
+        def generate(self, prompt, grounded=True):
+            raise AssertionError("must use generate_with_grounding")
+
+        def generate_with_grounding(self, prompt):
+            return gl.GroundedAnswer("t", ("q",), ("u",))
+
+    assert gl.generate_with_grounding(Reporting(), "p") == gl.GroundedAnswer("t", ("q",), ("u",))

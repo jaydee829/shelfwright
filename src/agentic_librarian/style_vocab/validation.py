@@ -1,14 +1,17 @@
 """Validate a style scout's raw JSON against the vocabulary. Pure functions, no I/O.
 
-A value is accepted whole or rejected whole. Nothing here trims, re-cases, splits or
-nearest-matches a value: repairing a bad value is how one book's detail ended up on other
-books (GH #82). The only tolerated normalisation is the JSON container (a bare string for a
-one-item list and the reverse), which carries no content.
+Two different things can be wrong with a value, and they are treated differently.
+
+* FORM (case, hyphen versus space, doubled spaces, "3rd" for "Third") is normalised: the
+  value is compared case-, hyphen- and space-insensitively and the vocabulary's canonical
+  spelling is stored. Form carries no content, so fixing it invents nothing.
+* CONTENT (a name, a parenthesis, a qualifier or comparison, extra words, a placeholder)
+  is rejected whole. Nothing here trims, splits or nearest-matches a value: repairing
+  content is how one book's detail ended up on other books (GH #82).
 
 Name detection is a heuristic, and the residual is deliberate: a name the catalog does not
-hold (a character, say) that is Title Case and otherwise well-formed passes as a PROPOSED
-tag. That is safe only because proposed tags are invisible to every consumer until a human
-approves them.
+hold (a character, say) that is otherwise well-formed passes as a PROPOSED tag. That is
+safe only because proposed tags are invisible to every consumer until they are accepted.
 """
 
 from __future__ import annotations
@@ -49,6 +52,10 @@ class Rule(StrEnum):
 
 
 MAX_WORDS = 3
+
+# Form, not content: the validator normalises these and never rejects for them. They stay
+# in ``shape_violations`` because the seed itself must be stored in canonical form.
+_FORM_RULES = frozenset({Rule.WHITESPACE, Rule.TITLE_CASE})
 
 # Words that hedge or compare. A style applies or it does not.
 QUALIFIER_WORDS: frozenset[str] = frozenset(
@@ -102,6 +109,18 @@ QUALIFIER_WORDS: frozenset[str] = frozenset(
 PLACEHOLDER_VALUES: frozenset[str] = frozenset(
     {"none", "n/a", "unknown", "null", "nil", "na", "other", "various", "unspecified", "undetermined", "not applicable"}
 )
+
+# Ordinals and small numbers a model writes in place of the words a tag uses.
+_NUMBER_WORDS: dict[str, str] = {
+    "1st": "first",
+    "2nd": "second",
+    "3rd": "third",
+    "4th": "fourth",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+}
 
 _MINOR_WORDS: frozenset[str] = frozenset({"of", "by", "and", "in", "the", "to", "for", "a"})
 _ACRONYMS: frozenset[str] = frozenset({"POV", "POVs"})
@@ -210,11 +229,14 @@ class ValidationResult:
             when the scout gave nothing usable.
         proposed: New tags per field that passed the shape rules. Only fields with proposals.
         rejections: Everything that was dropped, with the rule that dropped it.
+        normalised: (field, value as written, canonical tag) for each value whose form
+            was corrected. Kept for the report; a normalised value is not a rejection.
     """
 
     accepted: dict[str, list[str]] = field(default_factory=dict)
     proposed: dict[str, list[str]] = field(default_factory=dict)
     rejections: list[Rejection] = field(default_factory=list)
+    normalised: list[tuple[str, str, str]] = field(default_factory=list)
 
     @property
     def is_clean(self) -> bool:
@@ -230,6 +252,7 @@ class ValidationResult:
             "accepted": self.accepted,
             "proposed": self.proposed,
             "rejections": [r.to_dict() for r in self.rejections],
+            "normalised": [list(n) for n in self.normalised],
         }
 
 
@@ -243,6 +266,37 @@ def _is_title_case_part(part: str, *, first: bool) -> bool:
     if not first and part in _MINOR_WORDS:
         return True
     return part[:1].isupper() and (len(part) == 1 or part[1:].islower())
+
+
+def match_key(value: str) -> str:
+    """Form-insensitive comparison key: lower case, hyphens as spaces, single spaces, and
+    "3rd" spelled "third". Two values with one key differ only in form."""
+    words = value.lower().replace("-", " ").split()
+    return " ".join(_NUMBER_WORDS.get(word, word) for word in words)
+
+
+def _canonical_part(part: str, *, first: bool) -> str:
+    lowered = part.lower()
+    acronym = next((a for a in _ACRONYMS if a.lower() == lowered), None)
+    if acronym:
+        return acronym
+    if not first and lowered in _MINOR_WORDS:
+        return lowered
+    return lowered.capitalize()
+
+
+def canonical_form(value: str) -> str:
+    """Rewrite a NEW tag's form only: single spaces and Title Case.
+
+    Hyphens, digits and every other character are kept, so content problems stay visible
+    to ``shape_violations``. Numbers are spelled out only when the result is a known tag
+    (``match_key``), never to make a new one.
+    """
+    words = []
+    for index, word in enumerate(value.split()):
+        parts = word.split("-")
+        words.append("-".join(_canonical_part(p, first=(index == 0 and i == 0)) for i, p in enumerate(parts)))
+    return " ".join(words)
 
 
 def shape_violations(value: str) -> tuple[Rule, ...]:
@@ -332,46 +386,53 @@ def _validate_field(
     raw_value: Any,
     known: KnownNames,
     vocabulary_words: frozenset[str],
-) -> tuple[list[str], list[str], list[Rejection]]:
+) -> tuple[list[str], list[str], list[Rejection], list[tuple[str, str, str]]]:
     name = style_field.name
     items, type_error = _as_items(raw_value)
     if items is None:
-        return [], [], [Rejection(name, raw_value, type_error, (type_error,))]
-    items = _dedupe(items)
+        return [], [], [Rejection(name, raw_value, type_error, (type_error,))], []
 
     accepted: list[str] = []
     proposed: list[str] = []
     rejections: list[Rejection] = []
+    normalised: list[tuple[str, str, str]] = []
     approved = set(style_field.approved_names)
+    rows_by_key = {match_key(tag.name): tag for tag in style_field.tags}
 
-    for item in items:
-        if item in approved:
-            accepted.append(item)
-            continue
-        row = style_field.tag(item)
-        if row is not None and row.status is TagStatus.REJECTED:
-            if row.alias_to in approved:
+    for item in _dedupe(items):
+        row = rows_by_key.get(match_key(item))
+        if row is not None:
+            if row.name != item:
+                normalised.append((name, item, row.name))
+            if row.status is TagStatus.APPROVED:
+                accepted.append(row.name)
+            elif row.status is TagStatus.REJECTED and row.alias_to in approved:
                 accepted.append(row.alias_to)
+            elif row.status is TagStatus.PROPOSED and not style_field.is_scale:
+                proposed.append(row.name)
             else:
                 rejections.append(Rejection(name, item, Rule.REJECTED_TAG, (Rule.REJECTED_TAG,)))
             continue
-        if row is not None and row.status is TagStatus.PROPOSED and not style_field.is_scale:
-            proposed.append(item)
-            continue
-        broken = _value_violations(item, known, vocabulary_words)
+        # Not a known tag in any spelling. Placeholders are judged as written; everything
+        # else is judged in canonical form, so form alone can never be the reason to reject.
+        candidate = item if item.strip().lower() in PLACEHOLDER_VALUES else canonical_form(item)
+        broken = tuple(r for r in _value_violations(candidate, known, vocabulary_words) if r not in _FORM_RULES)
         if broken:
             rejections.append(Rejection(name, item, broken[0], broken))
         elif style_field.is_scale:
             rejections.append(Rejection(name, item, Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)))
         else:
-            proposed.append(item)
+            if candidate != item:
+                normalised.append((name, item, candidate))
+            proposed.append(candidate)
 
     accepted = _dedupe(accepted)
+    proposed = _dedupe(proposed)
     if len(accepted) + len(proposed) > style_field.max_tags:
         # Over the limit the scout has not chosen, and choosing for it would be a repair.
         rejections.append(Rejection(name, raw_value, Rule.CARDINALITY, (Rule.CARDINALITY,)))
-        return [], [], rejections
-    return accepted, proposed, rejections
+        return [], [], rejections, []
+    return accepted, proposed, rejections, normalised
 
 
 def validate_scout_output(
@@ -407,9 +468,10 @@ def validate_scout_output(
             # co-author names became field names.
             result.rejections.append(Rejection(str(key), raw_value, Rule.UNKNOWN_FIELD, (Rule.UNKNOWN_FIELD,)))
             continue
-        accepted, proposed, rejections = _validate_field(style_field, raw_value, known, vocabulary_words)
+        accepted, proposed, rejections, normalised = _validate_field(style_field, raw_value, known, vocabulary_words)
         result.accepted[key] = accepted
         if proposed:
             result.proposed[key] = proposed
         result.rejections.extend(rejections)
+        result.normalised.extend(normalised)
     return result

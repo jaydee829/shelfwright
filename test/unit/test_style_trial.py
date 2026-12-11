@@ -1,4 +1,4 @@
-"""Report maths for the style vocabulary trial, driven by a scripted fake scout. No API calls."""
+"""Report maths for the two-step style trial, driven by a scripted fake scout. No API calls."""
 
 import json
 import re
@@ -10,84 +10,116 @@ from agentic_librarian.api.analysis_style import ANCHORS
 from agentic_librarian.scouts import grounded_llm
 from agentic_librarian.scouts import utils as scout_utils
 from agentic_librarian.scouts.metadata_scout import StyleScout
-from agentic_librarian.style_vocab import derive, radar, trial
+from agentic_librarian.style_vocab import derive, trial
+from agentic_librarian.style_vocab.research import ResearchNote
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
 
 SAMPLE = {
+    "sample_summary": {"note": "extra keys are ignored"},
     "works": [
         {
             "title": "Alpha",
             "authors": ["Ann Author"],
             "series": "Greek Letters",
             "narrators": ["Nia Narrator"],
+            "genre": "fantasy",
             "current_styles": {"pacing": "brisk; darker than baseline", "genre": "fantasy"},
         },
         {"title": "Beta", "authors": ["Ann Author", "Bo Writer"], "narrators": [], "current_styles": {}},
         {"title": "Gamma", "authors": ["Ann Author"], "current_styles": {"pacing": "slow"}},
         {"title": "Delta", "authors": ["Bo Writer"], "current_styles": {}},
+        # Added by hand, as a new release would be: title and authors only.
+        {"title": "Epsilon", "authors": ["New Writer"]},
     ],
     "authors": [{"name": "ann author", "current_styles": {"tone": "wry"}}, {"name": "Solo Scribe"}],
     "narrators": [{"name": "Nia Narrator", "current_styles": {"pacing": "steady"}}],
 }
 
-# What the fake scout answers, per (entity, key), one entry per run.
-SCRIPT = {
-    ("work", "Alpha"): [
+
+def _good(text: str) -> ResearchNote:
+    return ResearchNote(text, True, 3, ("q1", "q2"), 2)
+
+
+# Research answers per (entity, key): first note, then the repeat-research note.
+RESEARCH = {
+    ("work", "Alpha"): [_good("work:Alpha"), _good("work:Alpha#2")],
+    ("work", "Beta"): [_good("work:Beta"), ResearchNote("work:Beta#2", False, 1, ("q",), 1)],
+    ("work", "Gamma"): [_good("work:Gamma")],
+    ("work", "Delta"): [_good("work:Delta")],
+    # A confident answer from memory: the model claims sources but no search ran.
+    ("work", "Epsilon"): [ResearchNote("work:Epsilon", True, 5, (), 0)],
+    ("edition", "Alpha (audiobook)"): [_good("edition:Alpha")],
+    ("author", "ann author"): [_good("author:ann")],
+    ("author", "Solo Scribe"): [RuntimeError("quota")],
+    ("narrator", "Nia Narrator"): [ResearchNote("narrator:Nia", False, 1, ("q",), 1)],
+}
+
+# Classification answers per research-note text, one per run.
+CLASSIFY = {
+    "work:Alpha": [
         {"pacing": "Brisk", "humor": "Serious", "tone": ["Dark", "Grim"], "genre": "Fantasy"},
-        {"pacing": "Fast-Paced", "humor": "Serious", "tone": ["Dark"]},
+        {"pacing": "fast paced", "humor": "Serious", "tone": ["Dark"]},
+        {"pacing": "Brisk", "humor": "Serious", "tone": ["Dark", "Hopeful"]},
     ],
-    ("work", "Beta"): [
-        {"pacing": "Brisk", "tone": ["Dark", "Quietly Menacing"]},
-        {"pacing": "Brisk", "tone": ["Dark", "Quietly Menacing"]},
-    ],
-    ("work", "Gamma"): [
+    "work:Alpha#2": [{"pacing": "Brisk", "tone": ["Dark"]}],
+    "work:Beta": [{"pacing": "Brisk", "tone": ["Dark", "Quietly Menacing"]}] * 3,
+    "work:Gamma": [
         {"pacing": "Slow-Burn", "tone": ["Hopeful"], "humor": "none (not a comedy)"},
         None,
+        {"pacing": "Slow-Burn", "tone": ["Hopeful", "Earnest"]},
     ],
-    ("work", "Delta"): [RuntimeError("quota"), {"pacing": "Measured", "tone": ["Quietly Menacing"]}],
-    ("edition", "Alpha (audiobook)"): [
+    "work:Delta": [
+        RuntimeError("boom"),
+        {"pacing": "Measured", "tone": ["Quietly Menacing"]},
+        {"pacing": "Measured", "tone": []},
+    ],
+    "edition:Alpha": [
         {"production_quality": "Clean Audio", "performance_type": ["Solo Narration"]},
         {"production_quality": "Studio Polish", "performance_type": ["Solo Narration"]},
+        {"production_quality": "Clean Audio", "performance_type": ["Solo Narration", "Sound Design"]},
     ],
-    ("author", "ann author"): [
-        {"pacing": "Fast-Paced", "tone": ["Dark", "Cynical"]},
-        {"pacing": "Fast-Paced", "tone": ["Dark", "Cynical"]},
-    ],
-    ("author", "Solo Scribe"): [{}, {}],
-    ("narrator", "Nia Narrator"): [
-        {"pacing": "Measured", "consistency": "Steady", "accent_dialect": ["British Accent"]},
-        {"pacing": "Measured", "consistency": "Steady", "accent_dialect": []},
-    ],
+    "author:ann": [{"pacing": "Slow-Burn", "tone": ["Cynical", "Gritty"]}] * 3,
 }
 
 
 class FakeScout:
-    """Answers from SCRIPT and records how it was called. Thread-safe enough: one list append."""
+    """Answers from the scripts above and records every call. Run with workers=1."""
 
     def __init__(self):
-        self.calls: list[tuple[str, str, bool]] = []
-        self._seen: dict[tuple[str, str], int] = {}
+        self.research_calls: list[tuple[str, str]] = []
+        self.classify_calls: list[tuple[str, str]] = []
+        self._research_seen: dict[tuple[str, str], int] = {}
+        self._classify_seen: dict[str, int] = {}
 
-    def _answer(self, entity: str, key: str, grounded: bool):
-        self.calls.append((entity, key, grounded))
-        index = self._seen.get((entity, key), 0)
-        self._seen[(entity, key)] = index + 1
-        answer = SCRIPT[(entity, key)][index]
+    def _research(self, entity: str, key: str) -> ResearchNote:
+        self.research_calls.append((entity, key))
+        index = self._research_seen.get((entity, key), 0)
+        self._research_seen[(entity, key)] = index + 1
+        answer = RESEARCH[(entity, key)][index]
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    def scout_work_vocab(self, title, authors, series=None, grounded=True):
-        return self._answer("work", title, grounded)
+    def research_work_style(self, title, authors, series=None):
+        return self._research("work", title)
 
-    def scout_author_vocab(self, name, grounded=True):
-        return self._answer("author", name, grounded)
+    def research_author_style(self, name):
+        return self._research("author", name)
 
-    def scout_narrator_vocab(self, name, grounded=True):
-        return self._answer("narrator", name, grounded)
+    def research_narrator_style(self, name):
+        return self._research("narrator", name)
 
-    def scout_edition_vocab(self, title, authors, narrators, grounded=True):
-        return self._answer("edition", f"{title} (audiobook)", grounded)
+    def research_edition_style(self, title, authors, narrators):
+        return self._research("edition", f"{title} (audiobook)")
+
+    def classify_style_evidence(self, entity, note):
+        self.classify_calls.append((entity.value, note.text))
+        index = self._classify_seen.get(note.text, 0)
+        self._classify_seen[note.text] = index + 1
+        answer = CLASSIFY[note.text][index]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 @pytest.fixture(scope="module")
@@ -96,9 +128,20 @@ def items():
 
 
 @pytest.fixture(scope="module")
-def records(items):
-    # workers=1 keeps the scripted run order deterministic.
-    return trial.run_trial(items, FakeScout(), runs=2, grounded=True, workers=1)
+def results(items):
+    return trial.run_trial(items, FakeScout(), runs=3, repeat_research=2, workers=1)
+
+
+@pytest.fixture(scope="module")
+def records(results):
+    return trial.classification_records(results)
+
+
+def _by_key(results):
+    return {(r.item.entity.value, r.item.key): r for r in results}
+
+
+# --- input ---
 
 
 def test_load_items_builds_work_edition_author_and_narrator_items(items):
@@ -108,17 +151,22 @@ def test_load_items_builds_work_edition_author_and_narrator_items(items):
         (Entity.WORK, "Beta"),
         (Entity.WORK, "Gamma"),
         (Entity.WORK, "Delta"),
+        (Entity.WORK, "Epsilon"),
         (Entity.AUTHOR, "ann author"),
         (Entity.AUTHOR, "Solo Scribe"),
         (Entity.NARRATOR, "Nia Narrator"),
     ]
     alpha = items[0]
+    assert alpha.genre == "fantasy"
     assert alpha.known_names.title == "Alpha"
     assert alpha.known_names.series == "Greek Letters"
     assert alpha.known_names.authors == ("Ann Author",)
     assert alpha.known_names.narrators == ("Nia Narrator",)
-    assert items[5].known_names.authors == ("ann author",)
-    assert items[7].known_names.narrators == ("Nia Narrator",)
+    assert items[6].known_names.authors == ("ann author",)
+    assert items[8].known_names.narrators == ("Nia Narrator",)
+    # The hand-added work needs nothing but a title and authors.
+    assert items[5].current_styles == {}
+    assert items[5].genre is None
 
 
 def test_limit_caps_each_section_separately():
@@ -153,53 +201,122 @@ def test_malformed_input_is_refused(bad):
         trial.load_items(bad)
 
 
-def test_every_item_is_scouted_once_per_run_in_the_requested_mode(items):
+# --- running: research once, classify N times, never classify without evidence ---
+
+
+def test_each_item_is_researched_once_and_the_one_note_classified_three_times(items):
     scout = FakeScout()
-    out = trial.run_trial(items, scout, runs=2, grounded=False, workers=1)
-    assert len(out) == 16
-    assert len(scout.calls) == 16
-    assert {grounded for _, _, grounded in scout.calls} == {False}
-    assert [(r.key, r.run) for r in out[:4]] == [
-        ("Alpha", 1),
-        ("Alpha", 2),
-        ("Alpha (audiobook)", 1),
-        ("Alpha (audiobook)", 2),
+    trial.run_trial(items, scout, runs=3, repeat_research=0, workers=1)
+    assert scout.research_calls == [(i.entity.value, i.key) for i in items]
+    assert scout.classify_calls == [
+        *[("work", "work:Alpha")] * 3,
+        *[("edition", "edition:Alpha")] * 3,
+        *[("work", "work:Beta")] * 3,
+        *[("work", "work:Gamma")] * 3,
+        *[("work", "work:Delta")] * 3,
+        *[("author", "author:ann")] * 3,
     ]
 
 
-def test_a_failed_call_is_recorded_and_does_not_stop_the_run(records):
-    delta = [r for r in records if r.key == "Delta"]
-    assert delta[0].error == "RuntimeError: quota"
+def test_an_item_without_evidence_is_never_classified(results):
+    by_key = _by_key(results)
+    epsilon = by_key[("work", "Epsilon")]
+    assert epsilon.runs == []
+    assert epsilon.shortfall == "search did not fire"
+    assert by_key[("narrator", "Nia Narrator")].runs == []
+    assert by_key[("narrator", "Nia Narrator")].shortfall == "not verified"
+    solo = by_key[("author", "Solo Scribe")]
+    assert solo.note is None
+    assert solo.research_error == "RuntimeError: quota"
+    assert solo.shortfall == "research call failed"
+    assert solo.runs == []
+
+
+def test_repeat_research_covers_only_the_first_n_works(results):
+    by_key = _by_key(results)
+    assert [key for key, r in by_key.items() if r.repeat_note is not None] == [("work", "Alpha"), ("work", "Beta")]
+    assert by_key[("work", "Alpha")].repeat_run.validation.accepted["tone"] == ["Dark"]
+    # The second note for Beta was not verified, so it was not classified.
+    assert by_key[("work", "Beta")].repeat_run is None
+
+
+def test_a_failed_classification_is_recorded_and_does_not_stop_the_item(results):
+    delta = _by_key(results)[("work", "Delta")].runs
+    assert delta[0].error == "RuntimeError: boom"
     assert not delta[0].parsed
-    assert delta[1].parsed
     assert delta[1].validation.accepted["pacing"] == ["Measured"]
+    assert [r.run for r in delta] == [1, 2, 3]
 
 
-def test_call_rates(records):
+# --- report maths ---
+
+
+def test_evidence_summary(results):
+    evidence = trial.evidence_summary(results)
+    assert evidence["work"] == {
+        "items": 5,
+        "research_errors": 0,
+        "search_fired": 4,
+        "search_not_fired": 1,
+        "search_unknown": 0,
+        "verified": 5,
+        "enough_evidence": 4,
+        "not_enough_evidence": 1,
+        "reasons": {"search did not fire": 1},
+        "mean_sources": 1.6,
+        "mean_queries": 1.6,
+    }
+    assert evidence["author"]["research_errors"] == 1
+    assert evidence["author"]["reasons"] == {"research call failed": 1}
+    assert evidence["narrator"]["reasons"] == {"not verified": 1}
+    assert evidence["narrator"]["verified"] == 0
+    assert evidence["edition"]["enough_evidence"] == 1
+    assert evidence["all"]["items"] == 9
+    assert evidence["all"]["enough_evidence"] == 6
+    assert evidence["all"]["not_enough_evidence"] == 3
+
+
+def test_search_unknown_is_counted_apart_from_did_not_fire():
+    item = trial.TrialItem(Entity.WORK, "X", title="X")
+    unknown = trial.ItemResult(item, ResearchNote("n", True, 2, None, None))
+    evidence = trial.evidence_summary([unknown])
+    assert evidence["work"]["search_unknown"] == 1
+    assert evidence["work"]["search_not_fired"] == 0
+    assert evidence["work"]["enough_evidence"] == 1
+    assert evidence["work"]["mean_queries"] is None
+
+
+def test_call_rates_cover_classification_calls_only(records):
     rates = trial.call_rates(records)
-    # Alpha run 1 (genre), Gamma run 1 (bad humor), Gamma run 2 (None) and Delta run 1 (error) are not valid.
+    # Not valid: Alpha run 1 (genre key), Gamma run 1 (bad humor), Gamma run 2 (None), Delta run 1 (error).
     assert rates["work"] == {
-        "calls": 8,
+        "calls": 12,
         "errors": 1,
-        "parsed": 6,
-        "schema_valid": 4,
-        "parse_rate": 0.75,
-        "schema_valid_rate": 0.5,
+        "parsed": 10,
+        "schema_valid": 8,
+        "parse_rate": pytest.approx(10 / 12),
+        "schema_valid_rate": pytest.approx(8 / 12),
+        "normalised_values": 1,
     }
     assert rates["edition"]["schema_valid_rate"] == 1.0
-    assert rates["author"]["schema_valid"] == 4
-    # The narrator's "British Accent" is a name rejection.
-    assert rates["narrator"]["schema_valid"] == 1
-    assert rates["all"]["calls"] == 16
-    assert rates["all"]["parsed"] == 14
-    assert rates["all"]["schema_valid"] == 11
+    assert rates["author"]["schema_valid"] == 3
+    assert "narrator" not in rates
+    assert rates["all"]["calls"] == 18
+    assert rates["all"]["parsed"] == 16
+    assert rates["all"]["schema_valid"] == 14
+
+
+def test_a_normalised_value_is_accepted_and_is_not_a_rejection(results):
+    run_two = _by_key(results)[("work", "Alpha")].runs[1]
+    assert run_two.validation.accepted["pacing"] == ["Fast-Paced"]
+    assert run_two.validation.normalised == [("pacing", "fast paced", "Fast-Paced")]
+    assert run_two.schema_valid
 
 
 def test_rejection_counts_by_rule_and_field(records):
     counts = trial.rejection_counts(records)
-    assert counts["by_rule"] == {"not_an_object": 2, "unknown_field": 1, "parentheses": 1, "name": 1}
+    assert counts["by_rule"] == {"not_an_object": 2, "unknown_field": 1, "parentheses": 1}
     assert counts["by_field"] == {
-        "narrator:accent_dialect": {"name": 1},
         "work:(whole response)": {"not_an_object": 2},
         "work:genre": {"unknown_field": 1},
         "work:humor": {"parentheses": 1},
@@ -208,13 +325,13 @@ def test_rejection_counts_by_rule_and_field(records):
 
 def test_empty_field_rates_are_over_parsed_answers(records):
     empty = trial.empty_field_rates(records)
-    assert empty["work:pacing"] == {"empty": 0, "answers": 6, "rate": 0.0}
-    # humor answered by Alpha twice only; Gamma's was rejected.
-    assert empty["work:humor"] == {"empty": 4, "answers": 6, "rate": pytest.approx(4 / 6)}
+    assert empty["work:pacing"] == {"empty": 0, "answers": 10, "rate": 0.0}
+    assert empty["work:humor"] == {"empty": 7, "answers": 10, "rate": 0.7}
+    assert empty["work:tone"] == {"empty": 1, "answers": 10, "rate": 0.1}
     assert empty["work:style"]["rate"] == 1.0
-    assert empty["narrator:accent_dialect"] == {"empty": 2, "answers": 2, "rate": 1.0}
-    assert empty["author:pacing"] == {"empty": 2, "answers": 4, "rate": 0.5}
+    assert empty["author:pacing"] == {"empty": 0, "answers": 3, "rate": 0.0}
     assert empty["edition:performance_type"]["rate"] == 0.0
+    assert empty["narrator:pacing"] == {"empty": 0, "answers": 0, "rate": None}
 
 
 def test_proposed_tags_count_distinct_items_not_runs(records):
@@ -226,42 +343,123 @@ def test_proposed_tags_count_distinct_items_not_runs(records):
 def test_tag_spread(records):
     spread = trial.tag_spread(records)
     pacing = spread["work:pacing"]
-    assert pacing["counts"] == {"Slow-Burn": 1, "Measured": 1, "Brisk": 3, "Fast-Paced": 1}
+    assert pacing["counts"] == {"Slow-Burn": 2, "Measured": 2, "Brisk": 5, "Fast-Paced": 1}
     assert pacing["unused"] == []
     assert pacing["top_tag"] == "Brisk"
     assert pacing["top_share"] == 0.5
     assert pacing["dominated"] is False
     tone = spread["work:tone"]
-    assert tone["counts"]["Dark"] == 4
-    assert tone["top_share"] == pytest.approx(4 / 6)
-    assert tone["dominated"] is True
+    assert tone["counts"]["Dark"] == 6
+    assert tone["counts"]["Hopeful"] == 3
+    # Exactly at the threshold is not "more than".
+    assert tone["top_share"] == 0.6
+    assert tone["dominated"] is False
     assert "Quietly Menacing" not in tone["counts"]
     assert "Elegiac" in tone["unused"]
+    casting = spread["edition:performance_type"]
+    assert casting["top_tag"] == "Solo Narration"
+    assert casting["top_share"] == 1.0
+    assert casting["dominated"] is True
     assert spread["work:style"]["top_tag"] is None
     assert spread["work:style"]["top_share"] == 0.0
 
 
-def test_run_agreement(records):
-    agreement = trial.run_agreement(records)
-    # Two parsed runs exist for Alpha and Beta only (Gamma and Delta each lost a run).
+def test_run_agreement_across_three_runs(results):
+    agreement = trial.run_agreement(results)
+    # Alpha and Beta have three parsed runs; Gamma and Delta each lost one and have two.
     assert agreement["work:pacing"] == {
-        "items": 2,
-        "exact_rate": 0.5,
-        "mean_jaccard": 0.5,
-        "mean_step_distance": 0.5,
-    }
-    # Alpha: {Dark, Grim} vs {Dark} = 0.5; Beta: identical incl. the proposal = 1.0.
-    assert agreement["work:tone"] == {
-        "items": 2,
-        "exact_rate": 0.5,
+        "items": 4,
+        "exact_rate": 0.75,
         "mean_jaccard": 0.75,
+        "mean_step_distance": 0.25,
+    }
+    # Pairwise overlaps: Alpha 1/2, 1/3, 1/2; Beta 1, 1, 1; Gamma 1/2; Delta 0.
+    assert agreement["work:tone"] == {
+        "items": 4,
+        "exact_rate": 0.25,
+        "mean_jaccard": pytest.approx((0.5 + 1 / 3 + 0.5 + 3 + 0.5 + 0) / 8),
         "mean_step_distance": None,
     }
     # Never answered: the runs agree on emptiness, and there is no overlap to average.
-    assert agreement["work:style"] == {"items": 2, "exact_rate": 1.0, "mean_jaccard": None, "mean_step_distance": None}
-    assert agreement["edition:production_quality"]["mean_step_distance"] == 1.0
-    assert agreement["narrator:consistency"]["exact_rate"] == 1.0
+    assert agreement["work:style"] == {"items": 4, "exact_rate": 1.0, "mean_jaccard": None, "mean_step_distance": None}
+    assert agreement["edition:production_quality"]["exact_rate"] == 0.0
+    assert agreement["edition:production_quality"]["mean_step_distance"] == pytest.approx(2 / 3)
     assert agreement["author:tone"]["mean_jaccard"] == 1.0
+    assert agreement["narrator:pacing"]["items"] == 0
+
+
+@pytest.mark.parametrize(
+    ("tag_sets", "expected"),
+    [
+        (
+            [["Dark", "Grim"], ["Dark"], ["Dark", "Hopeful"]],
+            {"and": ["Dark"], "majority": ["Dark"], "or": ["Dark", "Grim", "Hopeful"]},
+        ),
+        (
+            [["Dark", "Grim"], ["Grim"], ["Dark", "Grim"]],
+            {"and": ["Grim"], "majority": ["Dark", "Grim"], "or": ["Dark", "Grim"]},
+        ),
+        # With two runs a majority needs both.
+        (
+            [["Hopeful"], ["Hopeful", "Earnest"]],
+            {"and": ["Hopeful"], "majority": ["Hopeful"], "or": ["Hopeful", "Earnest"]},
+        ),
+        ([["Dark"], []], {"and": [], "majority": [], "or": ["Dark"]}),
+        ([[], [], []], {"and": [], "majority": [], "or": []}),
+        # A tag repeated inside one run counts once.
+        ([["Dark", "Dark"], ["Grim"], ["Grim"]], {"and": [], "majority": ["Grim"], "or": ["Dark", "Grim"]}),
+    ],
+)
+def test_consensus_sets(tag_sets, expected):
+    assert trial.consensus_sets(tag_sets) == expected
+
+
+def test_consensus_report_shows_what_each_rule_keeps_with_examples(results):
+    consensus = trial.consensus_report(results)
+    assert "work:pacing" not in consensus  # scales are not merged
+    tone = consensus["work:tone"]
+    assert tone["items"] == 4
+    assert tone["max_tags"] == 3
+    assert tone["differing_items"] == 3
+    assert tone["rules"] == {
+        "and": {"mean_tags": 1.0, "empty_rate": 0.25, "over_max": 0},
+        "majority": {"mean_tags": 1.0, "empty_rate": 0.25, "over_max": 0},
+        "or": {"mean_tags": 2.0, "empty_rate": 0.0, "over_max": 0},
+    }
+    assert tone["examples"] == [
+        {"item": "Alpha", "runs": 3, "and": ["Dark"], "majority": ["Dark"], "or": ["Dark", "Grim", "Hopeful"]},
+        {"item": "Gamma", "runs": 2, "and": ["Hopeful"], "majority": ["Hopeful"], "or": ["Hopeful", "Earnest"]},
+        {"item": "Delta", "runs": 2, "and": [], "majority": [], "or": ["Quietly Menacing"]},
+    ]
+    casting = consensus["edition:performance_type"]
+    assert casting["rules"]["and"]["mean_tags"] == 1.0
+    assert casting["rules"]["or"]["mean_tags"] == 2.0
+
+
+def test_consensus_counts_items_where_or_exceeds_the_field_maximum():
+    item = trial.TrialItem(Entity.WORK, "X", title="X")
+    answers = [{"humor_style": ["Dry", "Witty"]}, {"humor_style": ["Dry", "Snarky"]}]
+    runs = [
+        trial.CallRecord(Entity.WORK, "X", n, raw, trial.validate_scout_output(raw, Entity.WORK))
+        for n, raw in enumerate(answers, start=1)
+    ]
+    consensus = trial.consensus_report([trial.ItemResult(item, _good("n"), None, runs)])
+    assert consensus["work:humor_style"]["rules"]["or"] == {"mean_tags": 3.0, "empty_rate": 0.0, "over_max": 1}
+    assert consensus["work:humor_style"]["rules"]["and"]["over_max"] == 0
+
+
+def test_research_repeat_agreement(results):
+    repeat = trial.research_repeat_agreement(results)
+    assert repeat["items_repeated"] == 2
+    # Beta's second note lacked evidence: nothing to compare, and its verdict flipped.
+    assert repeat["items_compared"] == 1
+    assert repeat["verdict_changed"] == 1
+    assert repeat["fields"]["work:pacing"] == {"items": 1, "exact_rate": 1.0, "mean_jaccard": 1.0}
+    assert repeat["fields"]["work:tone"] == {"items": 1, "exact_rate": 0.0, "mean_jaccard": 0.5}
+    assert "author:pacing" not in repeat["fields"]
+
+
+# --- author profiles ---
 
 
 @pytest.mark.parametrize(
@@ -277,90 +475,163 @@ def test_lower_median_of_nothing_is_an_error():
         derive.lower_median([])
 
 
+_FAST_DARK = {"pacing": ["Fast-Paced"], "tone": ["Dark"]}
+_SLOW_HOPEFUL = {"pacing": ["Slow-Burn"], "tone": ["Hopeful"]}
+
+
 @pytest.mark.parametrize(
-    ("share", "min_works", "expected_tone"),
+    ("n_works", "expected_pacing", "expected_tone"),
     [
-        # Dark on 3 of 4 works, Grim on 2 of 4, Hopeful on 1 of 4.
-        (0.5, 2, ["Dark", "Grim"]),
-        (0.75, 2, ["Dark"]),
-        (0.25, 1, ["Dark", "Grim", "Hopeful"]),
-        (0.9, 2, []),
+        # Works are all Fast-Paced + Dark; the scouted view is Slow-Burn + Hopeful, worth two works.
+        (0, ["Slow-Burn"], ["Hopeful"]),
+        (1, ["Slow-Burn"], ["Hopeful"]),
+        # Two against two: the lower middle keeps the scouted pace; both tags reach a half share.
+        (2, ["Slow-Burn"], ["Dark", "Hopeful"]),
+        (3, ["Fast-Paced"], ["Dark"]),
+        (6, ["Fast-Paced"], ["Dark"]),
     ],
 )
-def test_derived_profile_keeps_tags_on_a_clear_share_of_works(share, min_works, expected_tone):
+def test_blend_moves_from_the_scouted_view_to_the_works_without_a_cliff(n_works, expected_pacing, expected_tone):
+    profile = derive.blend_author_profile([_FAST_DARK] * n_works, _SLOW_HOPEFUL)
+    assert profile["pacing"] == expected_pacing
+    assert profile["tone"] == expected_tone
+    assert set(profile) == {f.name for f in SEED_VOCABULARY.fields_for(Entity.AUTHOR)}
+
+
+@pytest.mark.parametrize(
+    ("prior_works", "expected_tone"),
+    [(0, ["Dark"]), (2, ["Dark"]), (3, ["Dark", "Hopeful"]), (4, ["Hopeful"]), (9, ["Hopeful"])],
+)
+def test_prior_weight_is_a_parameter(prior_works, expected_tone):
+    # Dark on 3 of 3 works; Hopeful only in the scouted profile.
+    profile = derive.blend_author_profile([_FAST_DARK] * 3, _SLOW_HOPEFUL, prior_works=prior_works)
+    assert profile["tone"] == expected_tone
+
+
+def test_blend_without_a_scouted_profile_is_the_works_only_profile():
     works = [
         {"pacing": ["Brisk"], "tone": ["Dark", "Grim"]},
         {"pacing": ["Fast-Paced"], "tone": ["Grim", "Dark"]},
         {"pacing": ["Slow-Burn"], "tone": ["Dark", "Unapproved Proposal"]},
         {"tone": ["Hopeful"]},
+        {},
     ]
-    profile = derive.derive_author_profile(works, share=share, min_works=min_works)
-    assert profile["tone"] == expected_tone
+    profile = derive.blend_author_profile(works)
+    # The untagged work is ignored: Dark 3 of 4, Grim 2 of 4, Hopeful 1 of 4.
+    assert profile["tone"] == ["Dark", "Grim"]
     # Positions 0, 2, 3 over the three works that answered: the median is Brisk.
     assert profile["pacing"] == ["Brisk"]
     assert profile["humor"] == []
-    assert set(profile) == {f.name for f in SEED_VOCABULARY.fields_for(Entity.AUTHOR)}
 
 
-def test_derived_tags_are_capped_at_the_field_maximum_most_common_first():
+def test_blended_tags_are_capped_at_the_field_maximum_most_common_first():
     works = [
         {"humor_style": ["Dry", "Witty"]},
         {"humor_style": ["Witty", "Snarky"]},
         {"humor_style": ["Witty", "Snarky"]},
         {"humor_style": ["Dry", "Snarky"]},
     ]
-    assert derive.derive_author_profile(works, share=0.5)["humor_style"] == ["Witty", "Snarky"]
+    assert derive.blend_author_profile(works)["humor_style"] == ["Witty", "Snarky"]
 
 
-def test_author_comparison_lists_authors_with_two_or_more_parsed_works(items, records):
-    rows = trial.author_comparison(items, records)
+def test_a_scouted_value_outside_the_approved_list_is_ignored_in_the_blend():
+    profile = derive.blend_author_profile([_FAST_DARK], {"pacing": ["Glacial"], "tone": ["Unapproved"]})
+    assert profile["pacing"] == ["Fast-Paced"]
+    # One real work of three counted: Dark has a one-third share and drops out.
+    assert profile["tone"] == []
+
+
+@pytest.mark.parametrize(
+    ("derived", "scouted", "field_name", "divergent"),
+    [
+        ({"pacing": ["Slow-Burn"]}, {"pacing": ["Brisk"]}, "pacing", True),
+        ({"pacing": ["Slow-Burn"]}, {"pacing": ["Measured"]}, "pacing", False),
+        ({"pacing": ["Slow-Burn"]}, {}, "pacing", False),
+        ({"tone": ["Dark"]}, {"tone": ["Hopeful", "Earnest"]}, "tone", True),
+        ({"tone": ["Dark", "Grim"]}, {"tone": ["Grim"]}, "tone", False),
+        # One side empty is a gap, not a disagreement.
+        ({"tone": ["Dark"]}, {"tone": []}, "tone", False),
+        ({}, {}, "tone", False),
+    ],
+)
+def test_divergence_flag(derived, scouted, field_name, divergent):
+    assert derive.compare_profiles(derived, scouted)[field_name]["divergent"] is divergent
+
+
+@pytest.mark.parametrize(
+    ("n_works", "scouted", "source", "thin"),
+    [
+        (1, _SLOW_HOPEFUL, "scouted", True),
+        (2, _SLOW_HOPEFUL, "scouted", True),
+        (3, _SLOW_HOPEFUL, "derived", False),
+        (2, None, "derived", True),
+        (2, {"pacing": [], "tone": []}, "derived", True),
+    ],
+)
+def test_hard_switch_alternative_uses_the_scouted_profile_below_three_works(n_works, scouted, source, thin):
+    profile = derive.author_profile([_FAST_DARK] * n_works, scouted)
+    assert (profile.source, profile.thin, profile.tagged_works) == (source, thin, n_works)
+    assert profile.tags["pacing"] == (["Slow-Burn"] if source == "scouted" else ["Fast-Paced"])
+
+
+def test_author_comparison_shows_scouted_works_only_and_blended(results):
+    rows = trial.author_comparison(results)
     assert [(row["author"], row["works"]) for row in rows] == [
-        ("Ann Author", ["Alpha", "Beta", "Gamma"]),
+        ("ann author", ["Alpha", "Beta", "Gamma"]),
         ("Bo Writer", ["Beta", "Delta"]),
     ]
     ann, bo = rows
     # Works' first parsed runs: Brisk, Brisk, Slow-Burn -> median Brisk. Dark on 2 of 3.
     assert ann["derived"]["pacing"] == ["Brisk"]
     assert ann["derived"]["tone"] == ["Dark"]
+    assert ann["derived"]["humor"] == ["Serious"]
     # Matched to the directly scouted author despite the different capitalisation.
-    assert ann["scouted"]["pacing"] == ["Fast-Paced"]
+    assert ann["scouted"]["pacing"] == ["Slow-Burn"]
+    assert ann["scouted"]["tone"] == ["Cynical", "Gritty"]
+    # Positions 2, 2, 0 plus the scouted 0 twice: the median is Slow-Burn. No tone reaches half of five.
+    assert ann["blended"]["pacing"] == ["Slow-Burn"]
+    assert ann["blended"]["tone"] == []
+    assert ann["blended"]["humor"] == ["Serious"]
     assert ann["fields"]["pacing"] == {
         "derived": ["Brisk"],
-        "scouted": ["Fast-Paced"],
+        "scouted": ["Slow-Burn"],
         "match": False,
-        "step_distance": 1,
+        "step_distance": 2,
+        "divergent": True,
     }
-    assert ann["fields"]["tone"] == {
-        "derived": ["Dark"],
-        "scouted": ["Dark", "Cynical"],
-        "match": False,
-        "jaccard": 0.5,
-    }
-    assert ann["fields"]["style"] == {"derived": [], "scouted": [], "match": True, "jaccard": None}
-    assert ann["fields"]["humor"]["step_distance"] is None
-    # Bo was not scouted directly: derived only. Brisk + Measured -> lower middle = Measured.
-    assert bo["derived"]["pacing"] == ["Measured"]
+    assert ann["fields"]["tone"]["jaccard"] == 0.0
+    assert ann["divergent_fields"] == ["pacing", "tone"]
+    assert ann["hard_switch_source"] == "derived"
+    # Bo was not scouted: works only. Brisk + Measured -> lower middle = Measured; Dark on 1 of 2.
     assert bo["scouted"] is None
     assert bo["fields"] is None
+    assert bo["divergent_fields"] == []
+    assert bo["derived"]["pacing"] == ["Measured"]
+    assert bo["blended"] == bo["derived"]
+    assert bo["blended"]["tone"] == ["Dark"]
+
+
+def test_a_scouted_author_with_no_sampled_work_is_still_listed():
+    item = trial.TrialItem(Entity.AUTHOR, "Lone Author", name="Lone Author")
+    raw = {"pacing": "Brisk"}
+    run = trial.CallRecord(Entity.AUTHOR, "Lone Author", 1, raw, trial.validate_scout_output(raw, Entity.AUTHOR))
+    rows = trial.author_comparison([trial.ItemResult(item, _good("n"), None, [run])])
+    assert [(row["author"], row["works"]) for row in rows] == [("Lone Author", [])]
+    assert rows[0]["blended"]["pacing"] == ["Brisk"]
+    assert rows[0]["fields"] is None
+    assert rows[0]["hard_switch_source"] == "scouted"
+
+
+# --- radar ---
 
 
 def _axis_embedder():
-    """A 9-d fake embedding: one dimension per radar axis, anchors at 0 and 1 on their axis.
-
-    Scale tags are placed at a known coordinate so calibrated positions are predictable;
-    pacing is deliberately given an out-of-order coordinate for one tag.
-    """
+    """A fake embedding with one dimension per radar axis; anchors sit at 0 and 1."""
     axes = list(ANCHORS)
     coords: dict[str, tuple[str, float]] = {}
     for axis, (low, high) in ANCHORS.items():
         coords[low] = (axis, 0.0)
         coords[high] = (axis, 1.0)
-    for style_field in radar.radar_fields():
-        steps = len(style_field.approved_tags)
-        for index, tag in enumerate(style_field.approved_tags):
-            coords[radar.calibration_text(style_field, tag)] = (style_field.radar_axis, (index + 1) / (steps + 1))
-    pacing = SEED_VOCABULARY.get(Entity.WORK, "pacing")
-    coords[radar.calibration_text(pacing, pacing.tag("Brisk"))] = ("pace", 0.1)
     coords["brisk; darker than baseline"] = ("pace", 0.9)
     coords["slow"] = ("pace", -0.5)
     calls: list[str] = []
@@ -375,181 +646,201 @@ def _axis_embedder():
     return embed, calls
 
 
-def test_radar_b_only_needs_no_embedder(items, records):
-    out = trial.radar_comparison(items, records)
+def test_radar_position_scores_need_no_embedder(results):
+    out = trial.radar_comparison(results)
     rows = {row["work"]: row for row in out["works"]}
     assert rows["Alpha"]["a"] is None
-    assert rows["Alpha"]["c"] is None
     assert rows["Alpha"]["b"]["pacing"] == pytest.approx(2 / 3)
     assert rows["Alpha"]["b"]["humor"] == 0.0
     assert rows["Alpha"]["b"]["lexicon"] is None
     assert rows["Gamma"]["b"]["pacing"] == 0.0
     # Delta's first parsed run is its second call.
     assert rows["Delta"]["b"]["pacing"] == pytest.approx(1 / 3)
-    assert out["summary"]["pacing"] == {
-        "axis": "pace",
-        "mean_abs_a_minus_b": None,
-        "mean_abs_b_minus_c": None,
-        "mean_abs_a_minus_c": None,
-        "c_monotonic": None,
-    }
-    assert out["scales"]["pacing"][3] == {"tag": "Fast-Paced", "b_position": 1.0, "c_calibrated": None}
+    # Never classified: no position on any axis.
+    assert set(rows["Epsilon"]["b"].values()) == {None}
+    assert out["summary"]["pacing"] == {"axis": "pace", "works_compared": 0, "mean_abs_a_minus_b": None}
+    assert out["scales"]["pacing"] == [
+        {"tag": "Slow-Burn", "position": 0.0},
+        {"tag": "Measured", "position": pytest.approx(1 / 3)},
+        {"tag": "Brisk", "position": pytest.approx(2 / 3)},
+        {"tag": "Fast-Paced", "position": 1.0},
+    ]
+    assert "c" not in rows["Alpha"]
 
 
-def test_radar_a_b_c_side_by_side(items, records):
+def test_radar_a_beside_b(results):
     embed, calls = _axis_embedder()
-    out = trial.radar_comparison(items, records, embed, include_a=True, include_c=True)
+    out = trial.radar_comparison(results, embed)
     rows = {row["work"]: row for row in out["works"]}
     # A: projection of the old text, clamped to [0, 1].
     assert rows["Alpha"]["a"]["pacing"] == pytest.approx(0.9)
     assert rows["Gamma"]["a"]["pacing"] == 0.0
     assert rows["Alpha"]["a"]["humor"] is None
     assert rows["Beta"]["a"]["pacing"] is None
-    # C: the tag's calibrated position, read from the table (no per-work embedding).
-    assert rows["Alpha"]["c"]["pacing"] == pytest.approx(0.1)
-    assert rows["Gamma"]["c"]["pacing"] == pytest.approx(0.2)
-    assert rows["Alpha"]["c"]["humor"] == pytest.approx(0.2)
-    assert rows["Alpha"]["c"]["lexicon"] is None
-    assert out["scales"]["pacing"] == [
-        {"tag": "Slow-Burn", "b_position": 0.0, "c_calibrated": pytest.approx(0.2)},
-        {"tag": "Measured", "b_position": pytest.approx(1 / 3), "c_calibrated": pytest.approx(0.4)},
-        {"tag": "Brisk", "b_position": pytest.approx(2 / 3), "c_calibrated": pytest.approx(0.1)},
-        {"tag": "Fast-Paced", "b_position": 1.0, "c_calibrated": pytest.approx(0.8)},
-    ]
-    summary = out["summary"]
-    # The planted out-of-order Brisk is caught; every other scale keeps its order.
-    assert summary["pacing"]["c_monotonic"] is False
-    assert summary["humor"]["c_monotonic"] is True
     # A vs B over Alpha (0.9 vs 2/3) and Gamma (0 vs 0).
-    assert summary["pacing"]["mean_abs_a_minus_b"] == pytest.approx((0.9 - 2 / 3) / 2)
-    # B vs C over Alpha, Beta (both Brisk: 2/3 vs 0.1), Gamma (0 vs 0.2), Delta (1/3 vs 0.4).
-    assert summary["pacing"]["mean_abs_b_minus_c"] == pytest.approx((2 * (2 / 3 - 0.1) + 0.2 + (0.4 - 1 / 3)) / 4)
-    assert summary["pacing"]["mean_abs_a_minus_c"] == pytest.approx((0.8 + 0.2) / 2)
-    assert summary["humor"]["mean_abs_a_minus_b"] is None
-    # 16 anchors + 34 scale tags + 2 old texts, each embedded exactly once.
-    assert len(calls) == 16 + 34 + 2
+    assert out["summary"]["pacing"]["works_compared"] == 2
+    assert out["summary"]["pacing"]["mean_abs_a_minus_b"] == pytest.approx((0.9 - 2 / 3) / 2)
+    assert out["summary"]["humor"]["mean_abs_a_minus_b"] is None
+    # 16 anchors + 2 old texts, each embedded exactly once. No per-tag calibration.
+    assert len(calls) == 16 + 2
     assert len(set(calls)) == len(calls)
 
 
-def test_radar_c_without_a_embeds_no_old_text(items, records):
-    embed, calls = _axis_embedder()
-    out = trial.radar_comparison(items, records, embed, include_a=False, include_c=True)
-    assert all(row["a"] is None for row in out["works"])
-    assert len(calls) == 16 + 34
+# --- report ---
 
 
-def test_report_and_markdown_cover_every_section(items, records):
+def test_report_and_markdown_cover_every_section(results):
     embed, _ = _axis_embedder()
-    usage = [{"vendor": "gemini", "model": "m", "calls": 16, "input_tokens": 1000, "output_tokens": 200}]
-    report = trial.build_report(
-        items, records, grounded=True, runs=2, usage=usage, embed=embed, include_a=True, include_c=True, seconds=1.5
-    )
+    usage = [
+        {"phase": "classify", "vendor": "gemini", "model": "m", "calls": 19, "input_tokens": 900, "output_tokens": 90},
+        {"phase": "research", "vendor": "gemini", "model": "m", "calls": 11, "input_tokens": 500, "output_tokens": 700},
+    ]
+    report = trial.build_report(results, runs=3, usage=usage, embed=embed, seconds=1.5)
     json.dumps(report)  # must serialise
-    assert report["meta"]["items"] == {"work": 4, "edition": 1, "author": 2, "narrator": 1}
+    assert report["meta"]["items"] == {"work": 5, "edition": 1, "author": 2, "narrator": 1}
     assert report["meta"]["radar_a_included"] is True
+    assert report["meta"]["prior_works"] == 2
     alpha = report["items"][0]
+    assert alpha["genre"] == "fantasy"
     assert alpha["current_styles"] == {"pacing": "brisk; darker than baseline", "genre": "fantasy"}
+    assert alpha["research"] == {
+        "search_fired": True,
+        "search_queries": ["q1", "q2"],
+        "source_count": 2,
+        "grounding_sources": 2,
+        "stated_sources": 3,
+        "verified": True,
+        "enough_evidence": True,
+        "shortfall": None,
+        "text": "work:Alpha",
+    }
+    assert alpha["not_enough_evidence"] is False
     assert alpha["runs"][0]["accepted"]["tone"] == ["Dark", "Grim"]
     assert alpha["runs"][0]["raw"]["genre"] == "Fantasy"
     assert alpha["runs"][0]["rejections"][0]["rule"] == "unknown_field"
+    assert alpha["runs"][1]["normalised"] == [["pacing", "fast paced", "Fast-Paced"]]
+    assert alpha["repeat_research"]["text"] == "work:Alpha#2"
+    assert alpha["repeat_run"]["accepted"]["pacing"] == ["Brisk"]
+    epsilon = next(i for i in report["items"] if i["key"] == "Epsilon")
+    assert epsilon["not_enough_evidence"] is True
+    assert epsilon["research"]["search_fired"] is False
+    assert epsilon["research"]["shortfall"] == "search did not fire"
+    assert epsilon["runs"] == []
+    solo = next(i for i in report["items"] if i["key"] == "Solo Scribe")
+    assert solo["research"] is None
+    assert solo["research_error"] == "RuntimeError: quota"
 
     text = trial.render_markdown(report)
-    assert "Mode: **grounded**" in text
-    assert "| work | 8 | 1 | 6 | 4 | 75% | 50% |" in text
-    assert "| gemini | m | 16 | 1000 | 200 |" in text
+    assert "then 3 ungrounded classification runs of that note" in text
+    assert "| work | 5 | 4 | 1 | 0 | 5 | 4 | 1 | search did not fire 1 | 1.60 | 1.60 |" in text
+    assert "| research | gemini | m | 11 | 500 | 700 |" in text
+    assert "| classify | gemini | m | 19 | 900 | 90 |" in text
+    assert "| work | 12 | 1 | 10 | 8 | 83% | 67% | 1 |" in text
     assert "| not_an_object | 2 |" in text
+    assert "| work:tone | 4 | 3 | 1.00 / 25% | 1.00 / 25% | 2.00 / 0% | 0 (max 3) |" in text
+    assert "- `work:tone`, Alpha (3 runs): AND Dark · majority Dark · OR Dark, Grim, Hopeful" in text
+    assert "- `work:tone`, Delta (2 runs): AND — · majority — · OR Quietly Menacing" in text
+    assert "2 works were researched a second time; 1 could be compared; the evidence verdict changed for 1." in text
     assert "| work:tone | Quietly Menacing | 2 | Beta; Delta |" in text
-    assert "| pacing | brisk; darker than baseline | Brisk | Fast-Paced |" in text
-    assert "| genre (dropped field) | fantasy | — | — |" in text
-    assert "| tone | — | Dark, Quietly Menacing (proposed) | Dark, Quietly Menacing (proposed) |" in text
+    assert "### Work: Alpha [fantasy]" in text
+    assert "Search fired: **yes**. Sources: 2. Verified: True. Queries: q1; q2." in text
+    assert "Search fired: **NO**. Sources: 0. Verified: True. Queries: none." in text
+    assert "**Not enough evidence (search did not fire): nothing was classified.**" in text
+    assert "**Not enough evidence (not verified): nothing was classified.**" in text
+    assert "Research call failed: RuntimeError: quota" in text
+    assert "| pacing | brisk; darker than baseline | Brisk | Fast-Paced | Brisk |" in text
+    assert "| genre (dropped field) | fantasy | — | — | — |" in text
     assert '- Run 1, `humor`: "none (not a comedy)" rejected by **parentheses**' in text
-    assert "(no JSON: RuntimeError: quota)" in text
+    assert '- Run 2, `pacing`: "fast paced" normalised to Fast-Paced' in text
+    assert "(no JSON: RuntimeError: boom)" in text
     assert "(no JSON: unparseable)" in text
-    assert "### Ann Author (3 works: Alpha; Beta; Gamma)" in text
-    assert "| pacing | Brisk | Fast-Paced | no | 1.00 |" in text
-    assert "(not scouted)" in text
-    assert "| NO |" in text  # pacing calibration out of order
-    assert "| Alpha | 0.90 / 0.67 / 0.10 |" in text
-    assert "67% ⚠" in text
+    assert "### ann author (3 tagged works: Alpha; Beta; Gamma)" in text
+    assert "Divergent fields: pacing, tone. The hard-switch alternative would use: derived." in text
+    assert "| pacing | Slow-Burn | Brisk | Slow-Burn | ⚠ |" in text
+    assert "| pacing | (not scouted) | Measured | Measured |  |" in text
+    assert "| Alpha | 0.90 / 0.67 |" in text
+    assert "100% ⚠" in text
+    assert "calibrat" not in text.lower()
 
 
-def test_markdown_says_when_a_and_c_were_not_computed(items, records):
-    report = trial.build_report(items, records, grounded=False, runs=2)
-    text = trial.render_markdown(report)
-    assert "Mode: **ungrounded**" in text
-    assert "A was not computed" in text
-    assert "C was not computed" in text
+def test_markdown_says_when_a_was_not_computed_and_usage_is_absent(results):
+    text = trial.render_markdown(trial.build_report(results, runs=3))
+    assert "A was not computed (run with `--radar-a`)." in text
     assert "The client reported no token usage." in text
 
 
-def test_an_embedding_failure_keeps_the_scout_results_and_reports_b_only(items, records):
+def test_an_embedding_failure_keeps_the_scout_results_and_reports_b_only(results):
     def broken_embed(text: str) -> list[float]:
         raise ValueError("API key not valid")
 
-    report = trial.build_report(
-        items, records, grounded=True, runs=2, embed=broken_embed, include_a=True, include_c=True
-    )
+    report = trial.build_report(results, runs=3, embed=broken_embed)
     assert report["meta"]["radar_error"] == "ValueError: API key not valid"
     assert report["meta"]["radar_a_included"] is False
-    assert report["meta"]["radar_c_included"] is False
-    assert report["rates"]["all"]["calls"] == 16
+    assert report["rates"]["all"]["calls"] == 18
     alpha = next(row for row in report["radar"]["works"] if row["work"] == "Alpha")
     assert alpha["b"]["pacing"] == pytest.approx(2 / 3)
     assert alpha["a"] is None
-    assert alpha["c"] is None
     assert "Embedding failed, so only B is shown: ValueError: API key not valid" in trial.render_markdown(report)
 
 
+# --- command line ---
+
+
 def _exploding_factory():
-    raise AssertionError("a dry run must not build a scout or an embedder")
+    raise AssertionError("this run must not build a scout or an embedder")
+
+
+def _write_sample(tmp_path):
+    source = tmp_path / "sample.json"
+    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
+    return source
 
 
 def test_dry_run_makes_no_calls_and_writes_nothing(tmp_path, capsys):
-    source = tmp_path / "sample.json"
-    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
     out_dir = tmp_path / "out"
     code = trial.main(
-        [str(source), "--dry-run", "--radar-a", "--out-dir", str(out_dir)],
+        [str(_write_sample(tmp_path)), "--dry-run", "--radar-a", "--out-dir", str(out_dir)],
         scout_factory=_exploding_factory,
         embedder_factory=_exploding_factory,
     )
     printed = capsys.readouterr().out
     assert code == 0
     assert not out_dir.exists()
-    assert "Scout calls: 16 (grounded, 2 per item)" in printed
-    assert "Embedding calls: up to 52" in printed
-    assert "--- sample work prompt (Alpha) ---" in printed
-    assert "--- sample edition prompt (Alpha (audiobook)) ---" in printed
-    assert "--- sample narrator prompt (Nia Narrator) ---" in printed
+    assert "Grounded research calls: 14." in printed
+    assert "Classification calls: up to 32 (3 per item with evidence)." in printed
+    assert "Embedding calls: up to 18." in printed
+    assert "--- sample work research prompt (Alpha) ---" in printed
+    assert "--- sample edition research prompt (Alpha (audiobook)) ---" in printed
+    assert "--- sample narrator research prompt (Nia Narrator) ---" in printed
+    assert "--- sample work classify prompt ---" in printed
     assert "Dry run: no API calls made, nothing written." in printed
 
 
-def test_main_writes_both_reports_and_honours_limit_and_mode(tmp_path):
-    source = tmp_path / "sample.json"
-    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
+def test_main_writes_both_reports_and_honours_limit_runs_and_repeat(tmp_path):
     out_dir = tmp_path / "out"
     scout = FakeScout()
+    argv = [str(_write_sample(tmp_path)), "--limit", "1", "--workers", "1", "--runs", "2", "--repeat-research", "0"]
     code = trial.main(
-        [str(source), "--ungrounded", "--limit", "1", "--workers", "1", "--no-radar-c", "--out-dir", str(out_dir)],
-        scout_factory=lambda: scout,
-        embedder_factory=_exploding_factory,
+        [*argv, "--out-dir", str(out_dir)], scout_factory=lambda: scout, embedder_factory=_exploding_factory
     )
     assert code == 0
     written = sorted(p.name for p in out_dir.iterdir())
     assert [re.sub(r"\d{8}T\d{6}Z", "STAMP", name) for name in written] == [
-        "style_trial_ungrounded_STAMP.json",
-        "style_trial_ungrounded_STAMP.md",
+        "style_trial_STAMP.json",
+        "style_trial_STAMP.md",
     ]
-    assert sorted(set(scout.calls)) == [
-        ("author", "ann author", False),
-        ("edition", "Alpha (audiobook)", False),
-        ("narrator", "Nia Narrator", False),
-        ("work", "Alpha", False),
+    assert scout.research_calls == [
+        ("work", "Alpha"),
+        ("edition", "Alpha (audiobook)"),
+        ("author", "ann author"),
+        ("narrator", "Nia Narrator"),
     ]
+    assert len(scout.classify_calls) == 6
     report = json.loads((out_dir / written[0]).read_text(encoding="utf-8"))
-    assert report["meta"]["grounded"] is False
-    assert report["rates"]["all"]["calls"] == 8
-    assert report["meta"]["radar_c_included"] is False
+    assert report["meta"]["runs"] == 2
+    assert report["rates"]["all"]["calls"] == 6
+    assert report["research_repeat"]["items_repeated"] == 0
+    assert report["meta"]["radar_a_included"] is False
 
 
 def test_a_second_run_in_the_same_second_refuses_to_overwrite(tmp_path, monkeypatch):
@@ -559,40 +850,61 @@ def test_a_second_run_in_the_same_second_refuses_to_overwrite(tmp_path, monkeypa
             return datetime(2026, 12, 11, 9, 30, 0, tzinfo=UTC)
 
     monkeypatch.setattr(trial, "datetime", _FrozenClock)
-    source = tmp_path / "sample.json"
-    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
-    argv = [str(source), "--limit", "1", "--workers", "1", "--no-radar-c", "--out-dir", str(tmp_path / "out")]
+    argv = [str(_write_sample(tmp_path)), "--limit", "1", "--workers", "1", "--repeat-research", "0"]
+    argv = [*argv, "--out-dir", str(tmp_path / "out")]
     assert trial.main(argv, scout_factory=FakeScout, embedder_factory=_exploding_factory) == 0
-    first = (tmp_path / "out" / "style_trial_grounded_20261211T093000Z.json").read_text(encoding="utf-8")
+    report_path = tmp_path / "out" / "style_trial_20261211T093000Z.json"
+    first = report_path.read_text(encoding="utf-8")
     with pytest.raises(FileExistsError):
         trial.main(argv, scout_factory=FakeScout, embedder_factory=_exploding_factory)
-    assert (tmp_path / "out" / "style_trial_grounded_20261211T093000Z.json").read_text(encoding="utf-8") == first
+    assert report_path.read_text(encoding="utf-8") == first
 
 
 class _MeteredLLM:
     """Stands in for a real provider: answers, and meters through the module's hook."""
 
+    def generate_with_grounding(self, prompt: str) -> grounded_llm.GroundedAnswer:
+        grounded_llm.record_llm_call("gemini", "fake-model", 300, 500)
+        return grounded_llm.GroundedAnswer("Evidence.\nVERIFIED: true\nSOURCES: 2", ("q",), ("https://a", "https://b"))
+
     def generate(self, prompt: str, grounded: bool = True) -> str:
+        assert grounded is False, "classification must not be grounded"
         grounded_llm.record_llm_call("gemini", "fake-model", 100, 20)
         return '{"pacing": "Brisk"}'
 
 
-def test_usage_is_captured_into_the_report_and_the_metering_hook_is_restored(tmp_path):
-    source = tmp_path / "sample.json"
-    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
+def test_usage_is_split_by_phase_and_the_metering_hook_is_restored(tmp_path):
     hooks_before = (grounded_llm.record_llm_call, scout_utils.record_llm_call)
     code = trial.main(
-        [str(source), "--limit", "1", "--no-radar-c", "--out-dir", str(tmp_path / "out")],
+        [str(_write_sample(tmp_path)), "--limit", "1", "--out-dir", str(tmp_path / "out")],
         scout_factory=lambda: StyleScout(api_key="fake-key", llm=_MeteredLLM()),
         embedder_factory=_exploding_factory,
     )
     assert code == 0
     assert (grounded_llm.record_llm_call, scout_utils.record_llm_call) == hooks_before
-    (report_path,) = (tmp_path / "out").glob("style_trial_grounded_*.json")
+    (report_path,) = (tmp_path / "out").glob("style_trial_*.json")
     report = json.loads(report_path.read_text(encoding="utf-8"))
+    # Four items researched once, plus the one work researched again; each note classified
+    # three times, plus once for the repeat.
     assert report["usage"] == [
-        {"vendor": "gemini", "model": "fake-model", "calls": 8, "input_tokens": 800, "output_tokens": 160}
+        {
+            "phase": "classify",
+            "vendor": "gemini",
+            "model": "fake-model",
+            "calls": 13,
+            "input_tokens": 1300,
+            "output_tokens": 260,
+        },
+        {
+            "phase": "research",
+            "vendor": "gemini",
+            "model": "fake-model",
+            "calls": 5,
+            "input_tokens": 1500,
+            "output_tokens": 2500,
+        },
     ]
+    assert report["evidence"]["all"]["search_fired"] == 4
 
 
 def test_metering_hook_is_restored_when_the_run_raises():

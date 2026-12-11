@@ -5,7 +5,9 @@ import pytest
 from agentic_librarian.style_vocab.validation import (
     KnownNames,
     Rule,
+    canonical_form,
     contains_name,
+    match_key,
     shape_violations,
     validate_scout_output,
 )
@@ -249,34 +251,136 @@ def test_json_container_shape_is_tolerated(field_name, value, expected):
             "perspective",
             PROD_PERSPECTIVE,
             Rule.PARENTHESES,
-            (Rule.PARENTHESES, Rule.DIGITS, Rule.PUNCTUATION, Rule.WORD_COUNT, Rule.TITLE_CASE),
+            (Rule.PARENTHESES, Rule.DIGITS, Rule.PUNCTUATION, Rule.WORD_COUNT),
         ),
-        ("tone", PROD_TONE, Rule.QUALIFIER, (Rule.QUALIFIER, Rule.TITLE_CASE)),
-        ("perspective", PROD_NAME, Rule.TITLE_CASE, (Rule.TITLE_CASE, Rule.NAME)),
+        ("tone", PROD_TONE, Rule.QUALIFIER, (Rule.QUALIFIER,)),
+        ("perspective", PROD_NAME, Rule.NAME, (Rule.NAME,)),
         ("perspective", "Erica-Focused", Rule.NAME, (Rule.NAME,)),
         (
             "humor",
             PROD_HUMOR,
             Rule.PARENTHESES,
-            (Rule.PARENTHESES, Rule.PUNCTUATION, Rule.WORD_COUNT, Rule.QUALIFIER, Rule.TITLE_CASE),
+            (Rule.PARENTHESES, Rule.PUNCTUATION, Rule.WORD_COUNT, Rule.QUALIFIER),
         ),
         ("humor_style", "None", Rule.PLACEHOLDER, (Rule.PLACEHOLDER,)),
-        ("tone", "dark", Rule.TITLE_CASE, (Rule.TITLE_CASE,)),
-        ("pacing", "fast-paced", Rule.TITLE_CASE, (Rule.TITLE_CASE,)),
+        ("humor_style", "unknown", Rule.PLACEHOLDER, (Rule.PLACEHOLDER,)),
+        ("humor_style", "N/A", Rule.PLACEHOLDER, (Rule.PLACEHOLDER, Rule.PUNCTUATION)),
+        ("humor", "none", Rule.PLACEHOLDER, (Rule.PLACEHOLDER,)),
         ("pacing", "Glacial", Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)),
+        ("pacing", "glacial", Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)),
         # A tag that is valid for another field is still off this scale.
         ("pacing", "Dark", Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)),
         ("pacing", "Brisk To Fast-Paced", Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)),
         ("pacing", "Brisk, Fast-Paced", Rule.PUNCTUATION, (Rule.PUNCTUATION,)),
+        ("tone", "somewhat dark", Rule.QUALIFIER, (Rule.QUALIFIER,)),
+        ("tone", "Dark (mostly)", Rule.PARENTHESES, (Rule.PARENTHESES, Rule.QUALIFIER)),
+        # Digits are spelled out only when that yields a known tag; they never make a new one.
+        ("perspective", "5 rotating povs", Rule.DIGITS, (Rule.DIGITS,)),
+        ("perspective", "3rd Person Sideways", Rule.DIGITS, (Rule.DIGITS,)),
     ],
 )
-def test_bad_value_is_rejected_whole_with_its_rule(field_name, value, rule, all_rules):
+def test_bad_content_is_rejected_whole_with_its_rule(field_name, value, rule, all_rules):
     result = _work({field_name: [value] if field_name not in {"pacing", "humor"} else value})
     assert [(r.field, r.value, r.rule, r.all_rules) for r in result.rejections] == [
         (field_name, value, rule, all_rules)
     ]
     assert result.accepted[field_name] == []
     assert result.proposed == {}
+    assert result.normalised == []
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "canonical"),
+    [
+        ("pacing", "fast paced", "Fast-Paced"),
+        ("pacing", "fast-paced", "Fast-Paced"),
+        ("pacing", "FAST-PACED", "Fast-Paced"),
+        ("pacing", "Fast  Paced", "Fast-Paced"),
+        ("pacing", "slow burn", "Slow-Burn"),
+        ("tone", "dark", "Dark"),
+        ("tone", "emotionally intense", "Emotionally Intense"),
+        ("perspective", "3rd Person Limited", "Third-Person Limited"),
+        ("perspective", "3rd-person limited", "Third-Person Limited"),
+        ("perspective", "third person omniscient", "Third-Person Omniscient"),
+        ("perspective", "1st person", "First-Person"),
+        ("perspective", "1st-Person", "First-Person"),
+        ("perspective", "2nd person", "Second-Person"),
+        ("perspective", "rotating povs", "Rotating POVs"),
+        ("perspective", "dual pov", "Dual POV"),
+        ("narrative_structure", "Stream Of Consciousness", "Stream of Consciousness"),
+        ("narrative_structure", "non-linear timeline", None),
+        ("dialogue_style", "subtext heavy", "Subtext-Heavy"),
+        ("interiority", "plot focused", "Plot-Focused"),
+    ],
+)
+def test_form_is_normalised_to_the_canonical_tag(field_name, value, canonical):
+    result = _work({field_name: value})
+    if canonical is None:
+        # "non-linear" has a different key from "Nonlinear": a spelling difference is not
+        # a form difference, so this is a new proposal and not a silent match.
+        assert result.accepted[field_name] == []
+        assert result.proposed == {field_name: ["Non-Linear Timeline"]}
+        return
+    assert result.is_clean
+    assert result.accepted[field_name] == [canonical]
+    assert result.proposed == {}
+    assert result.normalised == [(field_name, value, canonical)]
+
+
+def test_a_value_already_in_canonical_form_is_not_reported_as_normalised():
+    result = _work({"pacing": "Fast-Paced", "tone": ["Dark"]})
+    assert result.normalised == []
+
+
+def test_two_spellings_of_one_tag_count_once():
+    result = _work({"tone": ["Dark", "dark", "DARK"]})
+    assert result.accepted["tone"] == ["Dark"]
+    assert result.is_clean
+
+
+def test_a_new_tag_is_stored_in_title_case_whatever_case_it_arrived_in():
+    result = _work({"tone": ["quietly menacing"], "style": ["STACCATO  rhythm"]})
+    assert result.is_clean
+    assert result.proposed == {"tone": ["Quietly Menacing"], "style": ["Staccato Rhythm"]}
+    assert result.normalised == [
+        ("tone", "quietly menacing", "Quietly Menacing"),
+        ("style", "STACCATO  rhythm", "Staccato Rhythm"),
+    ]
+
+
+@pytest.mark.parametrize("style_field", SEED_FIELDS, ids=lambda f: f"{f.entities[0].value}:{f.name}")
+def test_no_two_tags_of_a_field_share_a_match_key(style_field):
+    keys = [match_key(t.name) for t in style_field.tags]
+    assert len(keys) == len(set(keys))
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ("Fast-Paced", "fast paced"),
+        ("fast  PACED", "fast paced"),
+        ("3rd-Person Limited", "third person limited"),
+        ("1st person", "first person"),
+        ("Rotating POVs", "rotating povs"),
+    ],
+)
+def test_match_key(value, key):
+    assert match_key(value) == key
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("quietly menacing", "Quietly Menacing"),
+        ("stream OF consciousness", "Stream of Consciousness"),
+        ("of mice", "Of Mice"),
+        ("dual pov", "Dual POV"),
+        ("slow-burn  romance", "Slow-Burn Romance"),
+        ("3rd person", "3rd Person"),
+    ],
+)
+def test_canonical_form(value, expected):
+    assert canonical_form(value) == expected
 
 
 def test_a_bad_value_does_not_take_good_neighbours_with_it():
@@ -442,7 +546,8 @@ def test_result_serialises_for_the_report():
     as_dict = result.to_dict()
     assert as_dict["accepted"]["tone"] == ["Dark"]
     assert as_dict["proposed"] == {"tone": ["Quietly Menacing"]}
+    assert as_dict["normalised"] == []
     assert as_dict["rejections"] == [
-        {"field": "tone", "value": PROD_TONE, "rule": "qualifier", "all_rules": ["qualifier", "title_case"]},
+        {"field": "tone", "value": PROD_TONE, "rule": "qualifier", "all_rules": ["qualifier"]},
         {"field": "genre", "value": "Fantasy", "rule": "unknown_field", "all_rules": ["unknown_field"]},
     ]

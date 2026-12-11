@@ -12,8 +12,11 @@ from googleapiclient.discovery import build
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.grounded_llm import GroundedLLM, generate_with_grounding, get_grounded_llm
 from agentic_librarian.style_vocab import prompts as style_prompts
+from agentic_librarian.style_vocab import research as style_research
+from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
+from agentic_librarian.style_vocab.vocabulary import Entity as StyleEntity
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -540,36 +543,42 @@ class StyleScout(LLMScout):
         text = self._llm.generate(prompt, grounded=True)
         return _flatten_style_map(self._safe_extract_json(text, "Narrator Style", name))
 
-    # --- Style vocabulary trial (GH #72/#82/#178) ---
+    # --- Two-step vocabulary scout (GH #72/#82/#178) ---
     # Not called by production enrichment: search() above still uses the free-text prompts.
-    # These return the model's parsed JSON untouched (no flattening, no hoisting) so that
-    # style_vocab.validation sees, and can count, exactly what the model wrote.
+    # Step 1 researches with web search and proves the search ran; step 2 classifies ONLY
+    # the resulting note, ungrounded. See style_vocab/research.py for why it is two steps.
 
-    def scout_work_vocab(
-        self, title: str, authors: list[str], series: str | None = None, grounded: bool = True
-    ) -> dict | None:
-        """Scouts one work against the style vocabulary. Returns raw JSON, or None if unparseable."""
-        prompt = style_prompts.build_work_prompt(title, authors, series)
-        text = self._llm.generate(prompt, grounded=grounded)
-        return self._safe_extract_json(text, "Work Vocab", title)
+    def _research(self, prompt: str) -> ResearchNote:
+        answer = generate_with_grounding(self._llm, prompt)
+        return parse_research_note(answer.text, answer.search_queries, answer.source_uris)
 
-    def scout_author_vocab(self, name: str, grounded: bool = True) -> dict | None:
-        """Scouts an author against the style vocabulary (trial comparison only)."""
-        text = self._llm.generate(style_prompts.build_author_prompt(name), grounded=grounded)
-        return self._safe_extract_json(text, "Author Vocab", name)
+    def research_work_style(self, title: str, authors: list[str], series: str | None = None) -> ResearchNote:
+        """Web-researched evidence note on how one book is written."""
+        return self._research(style_research.build_work_research_prompt(title, authors, series))
 
-    def scout_narrator_vocab(self, name: str, grounded: bool = True) -> dict | None:
-        """Scouts a narrator against the style vocabulary."""
-        text = self._llm.generate(style_prompts.build_narrator_prompt(name), grounded=grounded)
-        return self._safe_extract_json(text, "Narrator Vocab", name)
+    def research_author_style(self, name: str) -> ResearchNote:
+        """Web-researched evidence note on how an author writes."""
+        return self._research(style_research.build_author_research_prompt(name))
 
-    def scout_edition_vocab(
-        self, title: str, authors: list[str], narrators: list[str], grounded: bool = True
-    ) -> dict | None:
-        """Scouts one audiobook recording's casting and production against the style vocabulary."""
-        prompt = style_prompts.build_edition_prompt(title, authors, narrators)
-        text = self._llm.generate(prompt, grounded=grounded)
-        return self._safe_extract_json(text, "Edition Vocab", title)
+    def research_narrator_style(self, name: str) -> ResearchNote:
+        """Web-researched evidence note on a narrator's performances across titles."""
+        return self._research(style_research.build_narrator_research_prompt(name))
+
+    def research_edition_style(self, title: str, authors: list[str], narrators: list[str]) -> ResearchNote:
+        """Web-researched evidence note on one audiobook recording."""
+        return self._research(style_research.build_edition_research_prompt(title, authors, narrators))
+
+    def classify_style_evidence(self, entity: StyleEntity, note: ResearchNote) -> dict | None:
+        """Maps an evidence note onto the vocabulary, without web search.
+
+        Returns the model's parsed JSON untouched (no flattening, no hoisting) for
+        style_vocab.validation, or None when the note may not be classified (search did not
+        fire, unverified, or no sources) or the answer is not a JSON object.
+        """
+        if not note.enough_evidence:
+            return None
+        text = self._llm.generate(style_prompts.build_classify_prompt(entity, note.text), grounded=False)
+        return self._safe_extract_json(text, "Style Classify", entity.value)
 
 
 class LLMTropeScout(LLMScout):

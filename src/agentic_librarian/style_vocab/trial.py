@@ -1,18 +1,20 @@
-"""Sample trial of the style vocabulary: scout, validate, measure, report.
+"""Sample trial of the two-step style scout: research, classify, validate, measure, report.
 
-Operator tool behind ``scripts/style_trial.py``. It reads a JSON file and writes a Markdown
-and a JSON report. It opens no database session: usage metering is redirected into the
-report for the length of the run (see ``capture_usage``), because the metering hook would
+Operator tool behind ``scripts/style_trial.py``. For each sampled item it runs ONE grounded
+research call, checks that the web search really fired, and then classifies that one
+evidence note several times without search. It reads a JSON file and writes a Markdown and
+a JSON report. It opens no database session: usage metering is redirected into the report
+for the length of the run (see ``capture_usage``), because the metering hook would
 otherwise try to write a ``usage`` row.
 
-The report maths are pure functions over ``CallRecord`` lists so they can be tested with a
-fake LLM.
+The report maths are pure functions so they can be tested with a scripted fake scout.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import itertools
 import json
 import os
 import threading
@@ -25,29 +27,29 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from agentic_librarian.style_vocab import derive, radar
+from agentic_librarian.style_vocab import derive, radar, research
 from agentic_librarian.style_vocab import prompts as style_prompts
+from agentic_librarian.style_vocab.research import ResearchNote
 from agentic_librarian.style_vocab.validation import KnownNames, ValidationResult, validate_scout_output
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
 # One tag on more than this share of a field's answers means the field barely discriminates.
 SPREAD_WARNING_SHARE = 0.6
+CONSENSUS_EXAMPLES = 3
 
 
 class VocabScout(Protocol):
-    """The four StyleScout methods the trial calls."""
+    """The StyleScout methods the trial calls."""
 
-    def scout_work_vocab(
-        self, title: str, authors: list[str], series: str | None = None, grounded: bool = True
-    ) -> dict | None: ...
+    def research_work_style(self, title: str, authors: list[str], series: str | None = None) -> ResearchNote: ...
 
-    def scout_author_vocab(self, name: str, grounded: bool = True) -> dict | None: ...
+    def research_author_style(self, name: str) -> ResearchNote: ...
 
-    def scout_narrator_vocab(self, name: str, grounded: bool = True) -> dict | None: ...
+    def research_narrator_style(self, name: str) -> ResearchNote: ...
 
-    def scout_edition_vocab(
-        self, title: str, authors: list[str], narrators: list[str], grounded: bool = True
-    ) -> dict | None: ...
+    def research_edition_style(self, title: str, authors: list[str], narrators: list[str]) -> ResearchNote: ...
+
+    def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None: ...
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ class TrialItem:
         authors: Author names (work and edition items).
         series: Series name, if any.
         narrators: Narrator names (work and edition items).
+        genre: Genre bucket from the sampling query, if given.
         current_styles: Today's stored free text per field, for the side-by-side.
     """
 
@@ -72,6 +75,7 @@ class TrialItem:
     authors: tuple[str, ...] = ()
     series: str | None = None
     narrators: tuple[str, ...] = ()
+    genre: str | None = None
     current_styles: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -80,20 +84,20 @@ class TrialItem:
         narrators = self.narrators or ((self.name,) if self.entity is Entity.NARRATOR and self.name else ())
         return KnownNames(title=self.title, series=self.series, authors=authors, narrators=narrators)
 
-    def prompt(self) -> str:
-        """The prompt this item is scouted with."""
+    def research_prompt(self) -> str:
+        """The research prompt this item is scouted with."""
         if self.entity is Entity.WORK:
-            return style_prompts.build_work_prompt(self.title or "", list(self.authors), self.series)
+            return research.build_work_research_prompt(self.title or "", list(self.authors), self.series)
         if self.entity is Entity.EDITION:
-            return style_prompts.build_edition_prompt(self.title or "", list(self.authors), list(self.narrators))
+            return research.build_edition_research_prompt(self.title or "", list(self.authors), list(self.narrators))
         if self.entity is Entity.AUTHOR:
-            return style_prompts.build_author_prompt(self.name or "")
-        return style_prompts.build_narrator_prompt(self.name or "")
+            return research.build_author_research_prompt(self.name or "")
+        return research.build_narrator_research_prompt(self.name or "")
 
 
 @dataclass
 class CallRecord:
-    """One scout call and what the validator made of it."""
+    """One classification call and what the validator made of it."""
 
     entity: Entity
     key: str
@@ -114,6 +118,38 @@ class CallRecord:
         return self.parsed and self.validation.is_clean
 
 
+@dataclass
+class ItemResult:
+    """Everything the trial did for one item.
+
+    Attributes:
+        item: The item.
+        note: The research note; None when the research call itself failed.
+        research_error: Why the research call failed, if it did.
+        runs: Classification runs of ``note``. Empty when the note lacked evidence.
+        repeat_note: A second, independent research note (repeat-research subset only).
+        repeat_run: One classification of ``repeat_note``.
+    """
+
+    item: TrialItem
+    note: ResearchNote | None = None
+    research_error: str | None = None
+    runs: list[CallRecord] = field(default_factory=list)
+    repeat_note: ResearchNote | None = None
+    repeat_run: CallRecord | None = None
+
+    @property
+    def enough_evidence(self) -> bool:
+        return self.note is not None and self.note.enough_evidence
+
+    @property
+    def shortfall(self) -> str | None:
+        """Why nothing was classified, or None when classification ran."""
+        if self.note is None:
+            return "research call failed"
+        return self.note.shortfall
+
+
 # --- input ---
 
 
@@ -128,6 +164,8 @@ def load_items(data: dict[str, Any], limit: int | None = None) -> list[TrialItem
 
     Each work becomes a WORK item; a work that lists narrators also becomes an EDITION item
     for its audiobook recording. ``limit`` caps works, authors and narrators separately.
+    Works added to the file by hand need only a title and authors. Keys other than
+    ``works``, ``authors`` and ``narrators`` are ignored.
 
     Raises:
         ValueError: The file is not the documented shape.
@@ -156,6 +194,7 @@ def load_items(data: dict[str, Any], limit: int | None = None) -> list[TrialItem
             "authors": _strings(work.get("authors")),
             "series": work.get("series") or None,
             "narrators": _strings(work.get("narrators")),
+            "genre": work.get("genre") or None,
         }
         items.append(TrialItem(Entity.WORK, key, current_styles=dict(work.get("current_styles") or {}), **common))
         if common["narrators"]:
@@ -172,62 +211,39 @@ def load_items(data: dict[str, Any], limit: int | None = None) -> list[TrialItem
     return items
 
 
-# --- running ---
+# --- usage ---
+
+_phase = threading.local()
 
 
-def _scout_once(scout: VocabScout, item: TrialItem, grounded: bool) -> dict | None:
-    if item.entity is Entity.WORK:
-        return scout.scout_work_vocab(item.title or "", list(item.authors), item.series, grounded=grounded)
-    if item.entity is Entity.EDITION:
-        return scout.scout_edition_vocab(item.title or "", list(item.authors), list(item.narrators), grounded=grounded)
-    if item.entity is Entity.AUTHOR:
-        return scout.scout_author_vocab(item.name or "", grounded=grounded)
-    return scout.scout_narrator_vocab(item.name or "", grounded=grounded)
-
-
-def _call(scout: VocabScout, item: TrialItem, run: int, grounded: bool, vocabulary: Vocabulary) -> CallRecord:
-    started = time.monotonic()
-    raw: Any = None
-    error: str | None = None
+@contextlib.contextmanager
+def _in_phase(name: str) -> Iterator[None]:
+    previous = getattr(_phase, "name", "other")
+    _phase.name = name
     try:
-        raw = _scout_once(scout, item, grounded)
-    except Exception as exc:  # noqa: BLE001 — one failed call must not lose the other results
-        error = f"{type(exc).__name__}: {exc}"
-    validation = validate_scout_output(raw, item.entity, item.known_names, vocabulary)
-    return CallRecord(item.entity, item.key, run, raw, validation, error, time.monotonic() - started)
-
-
-def run_trial(
-    items: Sequence[TrialItem],
-    scout: VocabScout,
-    runs: int = 2,
-    grounded: bool = True,
-    workers: int = 4,
-    vocabulary: Vocabulary = SEED_VOCABULARY,
-) -> list[CallRecord]:
-    """Scout every item ``runs`` times. Records come back in (item, run) order."""
-    jobs = [(item, run) for item in items for run in range(1, runs + 1)]
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        return list(pool.map(lambda job: _call(scout, job[0], job[1], grounded, vocabulary), jobs))
+        yield
+    finally:
+        _phase.name = previous
 
 
 class UsageTotals:
-    """Thread-safe tally of metered LLM and embedding calls."""
+    """Thread-safe tally of metered calls, split by trial phase (research, classify, embedding)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._rows: dict[tuple[str, str], dict[str, int]] = {}
+        self._rows: dict[tuple[str, str, str], dict[str, int]] = {}
 
     def record(self, vendor: str, model: str, input_tokens: int, output_tokens: int, *_: Any, **__: Any) -> None:
+        phase = getattr(_phase, "name", "other")
         with self._lock:
-            row = self._rows.setdefault((vendor, model), {"calls": 0, "input_tokens": 0, "output_tokens": 0})
+            row = self._rows.setdefault((phase, vendor, model), {"calls": 0, "input_tokens": 0, "output_tokens": 0})
             row["calls"] += 1
             row["input_tokens"] += int(input_tokens or 0)
             row["output_tokens"] += int(output_tokens or 0)
 
     def to_list(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [{"vendor": v, "model": m, **row} for (v, m), row in sorted(self._rows.items())]
+            return [{"phase": p, "vendor": v, "model": m, **row} for (p, v, m), row in sorted(self._rows.items())]
 
 
 @contextlib.contextmanager
@@ -251,6 +267,82 @@ def capture_usage() -> Iterator[UsageTotals]:
         grounded_llm.record_llm_call, scout_utils.record_llm_call = saved
 
 
+# --- running ---
+
+
+def _research_once(scout: VocabScout, item: TrialItem) -> ResearchNote:
+    if item.entity is Entity.WORK:
+        return scout.research_work_style(item.title or "", list(item.authors), item.series)
+    if item.entity is Entity.EDITION:
+        return scout.research_edition_style(item.title or "", list(item.authors), list(item.narrators))
+    if item.entity is Entity.AUTHOR:
+        return scout.research_author_style(item.name or "")
+    return scout.research_narrator_style(item.name or "")
+
+
+def _classify(scout: VocabScout, item: TrialItem, note: ResearchNote, run: int, vocabulary: Vocabulary) -> CallRecord:
+    started = time.monotonic()
+    raw: Any = None
+    error: str | None = None
+    try:
+        with _in_phase("classify"):
+            raw = scout.classify_style_evidence(item.entity, note)
+    except Exception as exc:  # noqa: BLE001 — one failed call must not lose the other results
+        error = f"{type(exc).__name__}: {exc}"
+    validation = validate_scout_output(raw, item.entity, item.known_names, vocabulary)
+    return CallRecord(item.entity, item.key, run, raw, validation, error, time.monotonic() - started)
+
+
+def _research(scout: VocabScout, item: TrialItem) -> tuple[ResearchNote | None, str | None]:
+    try:
+        with _in_phase("research"):
+            return _research_once(scout, item), None
+    except Exception as exc:  # noqa: BLE001 — one failed call must not lose the other results
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _run_item(scout: VocabScout, item: TrialItem, runs: int, repeat: bool, vocabulary: Vocabulary) -> ItemResult:
+    note, error = _research(scout, item)
+    result = ItemResult(item, note, error)
+    # No evidence, no tags: classifying an unverified note is how memory-guesses got stored.
+    if result.enough_evidence:
+        result.runs = [_classify(scout, item, note, run, vocabulary) for run in range(1, runs + 1)]
+    if repeat:
+        result.repeat_note, _ = _research(scout, item)
+        if result.repeat_note is not None and result.repeat_note.enough_evidence:
+            result.repeat_run = _classify(scout, item, result.repeat_note, 1, vocabulary)
+    return result
+
+
+def run_trial(
+    items: Sequence[TrialItem],
+    scout: VocabScout,
+    runs: int = 3,
+    repeat_research: int = 0,
+    workers: int = 4,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> list[ItemResult]:
+    """Research every item once and classify its note ``runs`` times.
+
+    The first ``repeat_research`` WORK items are researched a second time and that second
+    note classified once, to measure how much the research step itself varies.
+    """
+    work_keys = [item.key for item in items if item.entity is Entity.WORK]
+    repeat_keys = set(work_keys[: max(0, repeat_research)])
+
+    def job(item: TrialItem) -> ItemResult:
+        repeat = item.entity is Entity.WORK and item.key in repeat_keys
+        return _run_item(scout, item, runs, repeat, vocabulary)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        return list(pool.map(job, items))
+
+
+def classification_records(results: Sequence[ItemResult]) -> list[CallRecord]:
+    """Every classification run of the first research note, in (item, run) order."""
+    return [record for result in results for record in result.runs]
+
+
 # --- report maths ---
 
 
@@ -262,10 +354,45 @@ def _rate(part: int, whole: int) -> float | None:
     return part / whole if whole else None
 
 
-def call_rates(records: Sequence[CallRecord]) -> dict[str, dict[str, Any]]:
-    """Per entity and overall: calls, errors, parsed, schema-valid, and the two rates.
+def _mean(values: Sequence[float]) -> float | None:
+    return sum(values) / len(values) if values else None
 
-    ``schema_valid_rate`` is over ALL calls, so an unparseable answer counts against it.
+
+def evidence_summary(results: Sequence[ItemResult]) -> dict[str, dict[str, Any]]:
+    """Per entity and overall: did search fire, was the subject verified, was there evidence.
+
+    ``search_unknown`` counts notes from a provider that cannot report its searches.
+    ``not_enough_evidence`` items were not classified; ``reasons`` says why.
+    """
+    groups: dict[str, list[ItemResult]] = defaultdict(list)
+    for result in results:
+        groups[result.item.entity.value].append(result)
+        groups["all"].append(result)
+    out: dict[str, dict[str, Any]] = {}
+    for name, group in groups.items():
+        notes = [r.note for r in group if r.note is not None]
+        enough = sum(r.enough_evidence for r in group)
+        out[name] = {
+            "items": len(group),
+            "research_errors": sum(r.note is None for r in group),
+            "search_fired": sum(n.search_fired is True for n in notes),
+            "search_not_fired": sum(n.search_fired is False for n in notes),
+            "search_unknown": sum(n.search_fired is None for n in notes),
+            "verified": sum(n.verified is True for n in notes),
+            "enough_evidence": enough,
+            "not_enough_evidence": len(group) - enough,
+            "reasons": dict(Counter(r.shortfall for r in group if r.shortfall).most_common()),
+            "mean_sources": _mean([n.source_count for n in notes]),
+            "mean_queries": _mean([len(n.search_queries) for n in notes if n.search_queries is not None]),
+        }
+    return out
+
+
+def call_rates(records: Sequence[CallRecord]) -> dict[str, dict[str, Any]]:
+    """Per entity and overall: classification calls, errors, parsed, schema-valid, and rates.
+
+    ``schema_valid_rate`` is over ALL classification calls, so an unparseable answer counts
+    against it. Items with no evidence were never classified and are not in these numbers.
     """
     out: dict[str, dict[str, Any]] = {}
     groups: dict[str, list[CallRecord]] = defaultdict(list)
@@ -282,6 +409,7 @@ def call_rates(records: Sequence[CallRecord]) -> dict[str, dict[str, Any]]:
             "schema_valid": valid,
             "parse_rate": _rate(parsed, len(group)),
             "schema_valid_rate": _rate(valid, len(group)),
+            "normalised_values": sum(len(r.validation.normalised) for r in group),
         }
     return out
 
@@ -301,7 +429,10 @@ def rejection_counts(records: Sequence[CallRecord]) -> dict[str, dict[str, int]]
 
 
 def empty_field_rates(records: Sequence[CallRecord], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
-    """Share of parsed answers that left each field with no accepted and no proposed tag."""
+    """Share of parsed answers that left each field with no accepted and no proposed tag.
+
+    Under the evidence-only rule an empty field is often correct: the note said nothing.
+    """
     out: dict[str, Any] = {}
     for entity in Entity:
         parsed = [r for r in records if r.entity is entity and r.parsed]
@@ -346,234 +477,339 @@ def tag_spread(records: Sequence[CallRecord], vocabulary: Vocabulary = SEED_VOCA
     return out
 
 
-def _first_two_parsed(records: Sequence[CallRecord]) -> dict[tuple[Entity, str], list[CallRecord]]:
-    by_item: dict[tuple[Entity, str], list[CallRecord]] = defaultdict(list)
-    for record in sorted(records, key=lambda r: r.run):
-        if record.parsed and len(by_item[(record.entity, record.key)]) < 2:
-            by_item[(record.entity, record.key)].append(record)
-    return {key: pair for key, pair in by_item.items() if len(pair) == 2}
+def _parsed_runs(results: Sequence[ItemResult], entity: Entity) -> list[tuple[str, list[CallRecord]]]:
+    """Items of ``entity`` with at least two parsed classification runs."""
+    out = []
+    for result in results:
+        parsed = [r for r in result.runs if r.parsed]
+        if result.item.entity is entity and len(parsed) >= 2:
+            out.append((result.item.key, parsed))
+    return out
 
 
-def run_agreement(records: Sequence[CallRecord], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
-    """Run-to-run agreement per field, over items with two parsed runs.
+def run_agreement(results: Sequence[ItemResult], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
+    """Agreement between classification runs of ONE research note, per field.
 
-    ``exact_rate`` is the share of items whose two runs gave the same tag set (two empty
-    answers agree). ``mean_jaccard`` averages set overlap over items where at least one run
-    answered. ``mean_step_distance`` (scale fields) averages how many scale steps apart the
-    two runs were, over items where both runs answered.
+    Over items with at least two parsed runs. ``exact_rate`` is the share of items where
+    every run gave the same tag set (all-empty agrees). ``mean_jaccard`` averages pairwise
+    set overlap, skipping pairs where both runs were empty. ``mean_step_distance`` (scale
+    fields) averages how many scale steps apart pairs of runs were, where both answered.
     """
-    pairs = _first_two_parsed(records)
     out: dict[str, Any] = {}
     for entity in Entity:
-        entity_pairs = [pair for (e, _), pair in pairs.items() if e is entity]
+        per_item = _parsed_runs(results, entity)
         for style_field in vocabulary.fields_for(entity):
             exact = 0
             overlaps: list[float] = []
-            steps: list[int] = []
-            for first, second in entity_pairs:
-                a, b = first.validation.tags(style_field.name), second.validation.tags(style_field.name)
-                exact += set(a) == set(b)
-                overlap = derive.jaccard(a, b)
-                if overlap is not None:
-                    overlaps.append(overlap)
-                pa = style_field.position(a[0]) if a else None
-                pb = style_field.position(b[0]) if b else None
-                if pa is not None and pb is not None:
-                    steps.append(abs(pa - pb))
+            steps: list[float] = []
+            for _, runs in per_item:
+                tag_sets = [r.validation.tags(style_field.name) for r in runs]
+                exact += all(set(tags) == set(tag_sets[0]) for tags in tag_sets)
+                for a, b in itertools.combinations(tag_sets, 2):
+                    overlap = derive.jaccard(a, b)
+                    if overlap is not None:
+                        overlaps.append(overlap)
+                    pa = style_field.position(a[0]) if a else None
+                    pb = style_field.position(b[0]) if b else None
+                    if pa is not None and pb is not None:
+                        steps.append(abs(pa - pb))
             out[_field_key(entity, style_field.name)] = {
-                "items": len(entity_pairs),
-                "exact_rate": _rate(exact, len(entity_pairs)),
-                "mean_jaccard": sum(overlaps) / len(overlaps) if overlaps else None,
-                "mean_step_distance": (sum(steps) / len(steps) if steps else None) if style_field.is_scale else None,
+                "items": len(per_item),
+                "exact_rate": _rate(exact, len(per_item)),
+                "mean_jaccard": _mean(overlaps),
+                "mean_step_distance": _mean(steps) if style_field.is_scale else None,
             }
     return out
 
 
-def _first_parsed(records: Sequence[CallRecord], entity: Entity) -> dict[str, CallRecord]:
+def consensus_sets(tag_sets: Sequence[Sequence[str]]) -> dict[str, list[str]]:
+    """What three merge rules keep from several runs' tag lists for one field.
+
+    Returns:
+        ``and``: tags every run gave. ``majority``: tags more than half the runs gave
+        (2 of 3). ``or``: tags any run gave. Each in first-seen order.
+    """
+    counts: Counter[str] = Counter()
+    for tags in tag_sets:
+        for tag in dict.fromkeys(tags):
+            counts[tag] += 1
+    n = len(tag_sets)
+    return {
+        "and": [t for t in counts if counts[t] == n],
+        "majority": [t for t in counts if counts[t] * 2 > n],
+        "or": list(counts),
+    }
+
+
+def consensus_report(results: Sequence[ItemResult], vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, Any]:
+    """Per pick-several field: what AND, majority and OR would each keep across the runs.
+
+    Over items with at least two parsed runs. For each rule: the mean number of tags kept,
+    the share of items left empty, and how many items would exceed the field's maximum.
+    ``examples`` lists the first few items where the three rules disagree.
+    """
+    out: dict[str, Any] = {}
+    for entity in Entity:
+        per_item = _parsed_runs(results, entity)
+        for style_field in vocabulary.fields_for(entity):
+            if style_field.is_scale:
+                continue
+            kept = {rule: [] for rule in ("and", "majority", "or")}
+            examples: list[dict[str, Any]] = []
+            for key, runs in per_item:
+                sets = consensus_sets([r.validation.tags(style_field.name) for r in runs])
+                for rule, tags in sets.items():
+                    kept[rule].append(tags)
+                if set(sets["and"]) != set(sets["or"]) and len(examples) < CONSENSUS_EXAMPLES:
+                    examples.append({"item": key, "runs": len(runs), **sets})
+            out[_field_key(entity, style_field.name)] = {
+                "items": len(per_item),
+                "max_tags": style_field.max_tags,
+                "differing_items": sum(set(a) != set(o) for a, o in zip(kept["and"], kept["or"], strict=True)),
+                "rules": {
+                    rule: {
+                        "mean_tags": _mean([len(tags) for tags in lists]),
+                        "empty_rate": _rate(sum(not tags for tags in lists), len(lists)),
+                        "over_max": sum(len(tags) > style_field.max_tags for tags in lists),
+                    }
+                    for rule, lists in kept.items()
+                },
+                "examples": examples,
+            }
+    return out
+
+
+def research_repeat_agreement(
+    results: Sequence[ItemResult], vocabulary: Vocabulary = SEED_VOCABULARY
+) -> dict[str, Any]:
+    """How much the answer moves when the RESEARCH step is repeated.
+
+    For each item researched twice, compares run 1 on the first note with the run on the
+    second note. ``verdict_changed`` counts items where one note had enough evidence and
+    the other did not.
+    """
+    repeated = [r for r in results if r.repeat_note is not None]
+    pairs = [
+        (r, first, r.repeat_run)
+        for r in repeated
+        for first in [next((run for run in r.runs if run.parsed), None)]
+        if first is not None and r.repeat_run is not None and r.repeat_run.parsed
+    ]
+    fields: dict[str, Any] = {}
+    for entity in Entity:
+        entity_pairs = [(a, b) for r, a, b in pairs if r.item.entity is entity]
+        if not entity_pairs:
+            continue
+        for style_field in vocabulary.fields_for(entity):
+            tag_pairs = [
+                (a.validation.tags(style_field.name), b.validation.tags(style_field.name)) for a, b in entity_pairs
+            ]
+            overlaps = [o for o in (derive.jaccard(a, b) for a, b in tag_pairs) if o is not None]
+            fields[_field_key(entity, style_field.name)] = {
+                "items": len(tag_pairs),
+                "exact_rate": _rate(sum(set(a) == set(b) for a, b in tag_pairs), len(tag_pairs)),
+                "mean_jaccard": _mean(overlaps),
+            }
+    return {
+        "items_repeated": len(repeated),
+        "items_compared": len(pairs),
+        "verdict_changed": sum(r.enough_evidence != r.repeat_note.enough_evidence for r in repeated),
+        "fields": fields,
+    }
+
+
+def _first_parsed(results: Sequence[ItemResult], entity: Entity) -> dict[str, CallRecord]:
     out: dict[str, CallRecord] = {}
-    for record in sorted(records, key=lambda r: r.run):
-        if record.entity is entity and record.parsed:
-            out.setdefault(record.key, record)
+    for result in results:
+        first = next((run for run in result.runs if run.parsed), None)
+        if result.item.entity is entity and first is not None:
+            out[result.item.key] = first
     return out
 
 
 def author_comparison(
-    items: Sequence[TrialItem],
-    records: Sequence[CallRecord],
+    results: Sequence[ItemResult],
     vocabulary: Vocabulary = SEED_VOCABULARY,
     share: float = derive.DEFAULT_SHARE,
-    min_works: int = derive.DEFAULT_MIN_WORKS,
+    prior_works: int = derive.PRIOR_WORKS,
 ) -> list[dict[str, Any]]:
-    """Derived-from-works versus directly scouted profile, for authors with >= 2 sampled works.
+    """Scouted, works-only and blended profile side by side, per author.
 
-    Each side uses the first parsed run. An author who was not scouted directly (or whose
-    scout failed) is still listed, with ``scouted`` and ``fields`` set to None.
+    Lists every author with at least one tagged sampled work or a classified scouted
+    profile. Each side uses the first parsed classification run. ``derived`` is the
+    works-only blend (no prior); ``blended`` is the rule the design proposes. ``fields``
+    compares scouted with works-only and flags divergent fields; it is None when either
+    side is missing. ``hard_switch_source`` is what the alternative rule would use.
     """
-    work_results = _first_parsed(records, Entity.WORK)
-    scouted = _first_parsed(records, Entity.AUTHOR)
+    work_results = _first_parsed(results, Entity.WORK)
+    author_results = _first_parsed(results, Entity.AUTHOR)
+    scouted = {name.casefold(): record for name, record in author_results.items()}
+    display = {name.casefold(): name for name in author_results}
     works_by_author: dict[str, list[str]] = defaultdict(list)
-    display: dict[str, str] = {}
-    for item in items:
+    for result in results:
+        item = result.item
         if item.entity is Entity.WORK and item.key in work_results:
             for author in item.authors:
                 works_by_author[author.casefold()].append(item.key)
                 display.setdefault(author.casefold(), author)
-    scouted_by_fold = {name.casefold(): record for name, record in scouted.items()}
 
     rows: list[dict[str, Any]] = []
-    for folded, titles in sorted(works_by_author.items()):
-        if len(titles) < 2:
-            continue
-        derived = derive.derive_author_profile(
-            [work_results[title].validation.accepted for title in titles], vocabulary, share, min_works
-        )
-        direct = scouted_by_fold.get(folded)
+    for folded in sorted(set(works_by_author) | set(scouted)):
+        titles = works_by_author.get(folded, [])
+        work_tags = [work_results[title].validation.accepted for title in titles]
+        direct = scouted.get(folded)
+        direct_tags = direct.validation.accepted if direct else None
+        derived = derive.blend_author_profile(work_tags, None, vocabulary, prior_works, share)
+        fields = derive.compare_profiles(derived, direct_tags, vocabulary) if direct_tags and titles else None
         rows.append(
             {
                 "author": display[folded],
                 "works": titles,
+                "scouted": direct_tags,
                 "derived": derived,
-                "scouted": direct.validation.accepted if direct else None,
-                "fields": derive.compare_profiles(derived, direct.validation.accepted, vocabulary) if direct else None,
+                "blended": derive.blend_author_profile(work_tags, direct_tags, vocabulary, prior_works, share),
+                "fields": fields,
+                "divergent_fields": [name for name, row in (fields or {}).items() if row["divergent"]],
+                "hard_switch_source": derive.author_profile(work_tags, direct_tags, vocabulary, share).source,
             }
         )
     return rows
 
 
-def _mean_abs_diff(rows: Sequence[dict[str, Any]], field_name: str, left: str, right: str) -> float | None:
-    diffs = [
-        abs(row[left][field_name] - row[right][field_name])
-        for row in rows
-        if row.get(left) and row.get(right) and row[left][field_name] is not None and row[right][field_name] is not None
-    ]
-    return sum(diffs) / len(diffs) if diffs else None
-
-
 def radar_comparison(
-    items: Sequence[TrialItem],
-    records: Sequence[CallRecord],
+    results: Sequence[ItemResult],
     embed: radar.Embedder | None = None,
-    include_a: bool = False,
-    include_c: bool = False,
     vocabulary: Vocabulary = SEED_VOCABULARY,
 ) -> dict[str, Any]:
-    """Radar scores per sampled work under A (projection), B (position) and C (calibrated).
+    """Radar scores per sampled work: B (scale position, the design) and optionally A.
 
-    B needs nothing. C embeds the anchors and every scale tag once. A additionally embeds
-    each work's old stored text for the eight radar fields. A and C need ``embed``.
+    A embeds each work's old stored text and projects it as the Analysis page does today;
+    it is computed only when ``embed`` is given.
     """
     fields = radar.radar_fields(vocabulary)
-    work_results = _first_parsed(records, Entity.WORK)
-    anchors = radar.embed_anchors(embed) if embed and (include_a or include_c) else None
-    calibration = radar.calibrate_scale_positions(embed, anchors, vocabulary) if anchors and include_c else None
-
+    work_results = _first_parsed(results, Entity.WORK)
+    anchors = radar.embed_anchors(embed) if embed else None
     rows: list[dict[str, Any]] = []
-    for item in items:
+    for result in results:
+        item = result.item
         if item.entity is not Entity.WORK:
             continue
         record = work_results.get(item.key)
-        tags = record.validation.accepted if record else {}
         rows.append(
             {
                 "work": item.key,
-                "a": radar.score_projection(item.current_styles, embed, anchors, vocabulary)
-                if anchors and include_a
-                else None,
-                "b": radar.score_position(tags, vocabulary),
-                "c": radar.score_calibrated(tags, calibration, vocabulary) if calibration else None,
+                "a": radar.score_projection(item.current_styles, embed, anchors, vocabulary) if anchors else None,
+                "b": radar.score_position(record.validation.accepted if record else {}, vocabulary),
             }
         )
-    summary = {
-        f.name: {
-            "axis": f.radar_axis,
-            "mean_abs_a_minus_b": _mean_abs_diff(rows, f.name, "a", "b"),
-            "mean_abs_b_minus_c": _mean_abs_diff(rows, f.name, "b", "c"),
-            "mean_abs_a_minus_c": _mean_abs_diff(rows, f.name, "a", "c"),
-            "c_monotonic": radar.is_monotonic(calibration[f.name], f) if calibration else None,
-        }
-        for f in fields
-    }
-    scale_table = {
-        f.name: [
-            {
-                "tag": name,
-                "b_position": f.position_score(name),
-                "c_calibrated": calibration[f.name][name] if calibration else None,
-            }
-            for name in f.approved_names
+    summary = {}
+    for f in fields:
+        diffs = [
+            abs(row["a"][f.name] - row["b"][f.name])
+            for row in rows
+            if row["a"] and row["a"][f.name] is not None and row["b"][f.name] is not None
         ]
-        for f in fields
+        summary[f.name] = {"axis": f.radar_axis, "works_compared": len(diffs), "mean_abs_a_minus_b": _mean(diffs)}
+    scales = {f.name: [{"tag": n, "position": f.position_score(n)} for n in f.approved_names] for f in fields}
+    return {"scales": scales, "summary": summary, "works": rows}
+
+
+def _note_dict(note: ResearchNote | None) -> dict[str, Any] | None:
+    if note is None:
+        return None
+    return {
+        "search_fired": note.search_fired,
+        "search_queries": list(note.search_queries) if note.search_queries is not None else None,
+        "source_count": note.source_count,
+        "grounding_sources": note.grounding_sources,
+        "stated_sources": note.stated_sources,
+        "verified": note.verified,
+        "enough_evidence": note.enough_evidence,
+        "shortfall": note.shortfall,
+        "text": note.text,
     }
-    return {"scales": scale_table, "summary": summary, "works": rows}
+
+
+def _run_dict(record: CallRecord) -> dict[str, Any]:
+    return {
+        "run": record.run,
+        "error": record.error,
+        "parsed": record.parsed,
+        "seconds": round(record.seconds, 2),
+        "raw": record.raw,
+        **record.validation.to_dict(),
+    }
 
 
 def build_report(
-    items: Sequence[TrialItem],
-    records: Sequence[CallRecord],
+    results: Sequence[ItemResult],
     *,
-    grounded: bool,
     runs: int,
     usage: Sequence[dict[str, Any]] | Callable[[], list[dict[str, Any]]] = (),
     embed: radar.Embedder | None = None,
-    include_a: bool = False,
-    include_c: bool = False,
     share: float = derive.DEFAULT_SHARE,
     vocabulary: Vocabulary = SEED_VOCABULARY,
     seconds: float | None = None,
 ) -> dict[str, Any]:
-    """Assemble every trial measurement into one JSON-serialisable report."""
-    by_item: dict[tuple[Entity, str], list[CallRecord]] = defaultdict(list)
-    for record in records:
-        by_item[(record.entity, record.key)].append(record)
-    # Radar first: its embedding calls must land in the usage tally before it is read.
+    """Assemble every trial measurement into one JSON-serialisable report.
+
+    Args:
+        results: One ``ItemResult`` per item.
+        runs: Classification runs requested per item.
+        usage: Usage rows, or a callable returning them (read after the radar's embeddings).
+        embed: Embedder for radar option A; None to skip A.
+        share: Share of works a derived author tag needs.
+        vocabulary: Fields and tags.
+        seconds: Wall time of the run.
+    """
+    records = classification_records(results)
     radar_error: str | None = None
     try:
-        radar_section = radar_comparison(items, records, embed, include_a, include_c, vocabulary)
+        with _in_phase("embedding"):
+            radar_section = radar_comparison(results, embed, vocabulary)
     except Exception as exc:  # noqa: BLE001 — a bad embedding key must not discard paid scout results
         radar_error = f"{type(exc).__name__}: {exc}"
         embed = None
-        radar_section = radar_comparison(items, records, None, False, False, vocabulary)
+        radar_section = radar_comparison(results, None, vocabulary)
     return {
         "meta": {
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "grounded": grounded,
             "runs": runs,
             "backend": os.environ.get("AGENT_BACKEND", "adk"),
-            "items": dict(Counter(item.entity.value for item in items)),
+            "items": dict(Counter(r.item.entity.value for r in results)),
             "wall_seconds": seconds,
             "derived_share": share,
-            "derived_min_works": derive.DEFAULT_MIN_WORKS,
-            "radar_a_included": include_a and embed is not None,
-            "radar_c_included": include_c and embed is not None,
+            "prior_works": derive.PRIOR_WORKS,
+            "divergent_steps": derive.DIVERGENT_STEPS,
+            "radar_a_included": embed is not None,
             "radar_error": radar_error,
         },
         "usage": list(usage() if callable(usage) else usage),
+        "evidence": evidence_summary(results),
         "rates": call_rates(records),
         "rejections": rejection_counts(records),
         "empty_fields": empty_field_rates(records, vocabulary),
         "proposed_tags": proposed_tag_counts(records),
         "tag_spread": tag_spread(records, vocabulary),
-        "agreement": run_agreement(records, vocabulary),
-        "authors": author_comparison(items, records, vocabulary, share),
+        "agreement": run_agreement(results, vocabulary),
+        "consensus": consensus_report(results, vocabulary),
+        "research_repeat": research_repeat_agreement(results, vocabulary),
+        "authors": author_comparison(results, vocabulary, share),
         "radar": radar_section,
         "items": [
             {
-                "entity": item.entity.value,
-                "key": item.key,
-                "current_styles": item.current_styles,
-                "runs": [
-                    {
-                        "run": r.run,
-                        "error": r.error,
-                        "parsed": r.parsed,
-                        "seconds": round(r.seconds, 2),
-                        "raw": r.raw,
-                        **r.validation.to_dict(),
-                    }
-                    for r in by_item[(item.entity, item.key)]
-                ],
+                "entity": r.item.entity.value,
+                "key": r.item.key,
+                "genre": r.item.genre,
+                "current_styles": r.item.current_styles,
+                "research_error": r.research_error,
+                "research": _note_dict(r.note),
+                "not_enough_evidence": not r.enough_evidence,
+                "runs": [_run_dict(run) for run in r.runs],
+                "repeat_research": _note_dict(r.repeat_note),
+                "repeat_run": _run_dict(r.repeat_run) if r.repeat_run else None,
             }
-            for item in items
+            for r in results
         ],
     }
 
@@ -603,13 +839,31 @@ def _tags_text(tags: Sequence[str]) -> str:
     return ", ".join(tags) if tags else "—"
 
 
+def _fired_text(fired: bool | None) -> str:
+    return {True: "yes", False: "NO", None: "unknown"}[fired]
+
+
+def _render_evidence_line(note: dict[str, Any] | None, error: str | None) -> str:
+    if note is None:
+        return f"Research call failed: {error}"
+    queries = "; ".join(note["search_queries"] or []) or "none"
+    return (
+        f"Search fired: **{_fired_text(note['search_fired'])}**. Sources: {note['source_count']}. "
+        f"Verified: {note['verified']}. Queries: {queries}."
+    )
+
+
 def _render_items(report: dict[str, Any], vocabulary: Vocabulary) -> list[str]:
-    lines = ["## Old values next to new tags", ""]
+    lines = ["## Per item: evidence, old values, new tags", ""]
     for item in report["items"]:
         entity = Entity(item["entity"])
-        lines.append(f"### {item['entity'].title()}: {item['key']}")
-        lines.append("")
+        genre = f" [{item['genre']}]" if item.get("genre") else ""
+        lines.extend([f"### {item['entity'].title()}: {item['key']}{genre}", ""])
+        lines.extend([_render_evidence_line(item["research"], item["research_error"]), ""])
         runs = item["runs"]
+        if item["not_enough_evidence"]:
+            reason = item["research"]["shortfall"] if item["research"] else "research call failed"
+            lines.extend([f"**Not enough evidence ({reason}): nothing was classified.**", ""])
         header = ["Field", "Stored today", *[f"Run {r['run']}" for r in runs]]
         rows = []
         for style_field in vocabulary.fields_for(entity):
@@ -628,13 +882,85 @@ def _render_items(report: dict[str, Any], vocabulary: Vocabulary) -> list[str]:
             if name not in known
         )
         lines.extend(_table(header, rows))
-        rejected = [
+        notes = [
             f"- Run {r['run']}, `{x['field']}`: {json.dumps(x['value'], ensure_ascii=False)} rejected by **{x['rule']}**"
             for r in runs
             for x in r["rejections"]
         ]
-        if rejected:
-            lines.extend([*rejected, ""])
+        notes.extend(
+            f"- Run {r['run']}, `{n[0]}`: {json.dumps(n[1], ensure_ascii=False)} normalised to {n[2]}"
+            for r in runs
+            for n in r["normalised"]
+        )
+        if notes:
+            lines.extend([*notes, ""])
+    return lines
+
+
+def _render_cost(report: dict[str, Any]) -> list[str]:
+    lines = ["## Cost", ""]
+    if report["usage"]:
+        lines.extend(
+            _table(
+                ["Phase", "Vendor", "Model", "Calls", "Input tokens", "Output tokens"],
+                [
+                    [u["phase"], u["vendor"], u["model"], u["calls"], u["input_tokens"], u["output_tokens"]]
+                    for u in report["usage"]
+                ],
+            )
+        )
+        lines.append(
+            "Research calls are grounded (web search); classify calls are not. Embedding rows count cache "
+            "misses only, with input tokens estimated as characters ÷ 4."
+        )
+    else:
+        lines.append("The client reported no token usage.")
+    lines.extend([f"Wall time: {_num(report['meta']['wall_seconds'])} seconds.", ""])
+    return lines
+
+
+def _render_consensus(report: dict[str, Any]) -> list[str]:
+    lines = [
+        "## Merging runs on pick-several fields: AND, majority, OR",
+        "",
+        "AND keeps tags every run gave, majority keeps tags more than half the runs gave, OR keeps tags any "
+        "run gave. Runs here classify the same research note.",
+        "",
+    ]
+    rows = []
+    examples: list[str] = []
+    for key, c in report["consensus"].items():
+        rules = c["rules"]
+        rows.append(
+            [
+                key,
+                c["items"],
+                c["differing_items"],
+                *[f"{_num(rules[r]['mean_tags'])} / {_pct(rules[r]['empty_rate'])}" for r in ("and", "majority", "or")],
+                f"{rules['or']['over_max']} (max {c['max_tags']})",
+            ]
+        )
+        examples.extend(
+            f"- `{key}`, {e['item']} ({e['runs']} runs): AND {_tags_text(e['and'])} · "
+            f"majority {_tags_text(e['majority'])} · OR {_tags_text(e['or'])}"
+            for e in c["examples"]
+        )
+    lines.extend(
+        _table(
+            [
+                "Field",
+                "Items",
+                "Items where rules differ",
+                "AND: mean tags / empty",
+                "Majority: mean tags / empty",
+                "OR: mean tags / empty",
+                "OR over the field maximum",
+            ],
+            rows,
+        )
+    )
+    if examples:
+        lines.extend(["Examples where the rules differ:", "", *examples, ""])
     return lines
 
 
@@ -642,17 +968,67 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
     """Render the report as Markdown for the owner to read."""
     meta = report["meta"]
     lines = [
-        "# Style vocabulary trial",
+        "# Style vocabulary trial (research, then classify)",
         "",
-        f"Generated {meta['generated_at']}. Mode: **{'grounded' if meta['grounded'] else 'ungrounded'}**, "
-        f"{meta['runs']} runs per item, backend `{meta['backend']}`. Items: {meta['items']}.",
+        f"Generated {meta['generated_at']}. One grounded research call per item, then {meta['runs']} ungrounded "
+        f"classification runs of that note. Backend `{meta['backend']}`. Items: {meta['items']}.",
         "",
-        "## Calls and cost",
+        "## Evidence: did the search fire, and was there enough to classify?",
         "",
     ]
     lines.extend(
         _table(
-            ["Entity", "Calls", "Errors", "Parsed", "Schema-valid", "Parse rate", "Schema-valid rate"],
+            [
+                "Entity",
+                "Items",
+                "Search fired",
+                "Search did NOT fire",
+                "Unknown",
+                "Verified",
+                "Classified",
+                "Not enough evidence",
+                "Why",
+                "Mean sources",
+                "Mean queries",
+            ],
+            [
+                [
+                    name,
+                    e["items"],
+                    e["search_fired"],
+                    e["search_not_fired"],
+                    e["search_unknown"],
+                    e["verified"],
+                    e["enough_evidence"],
+                    e["not_enough_evidence"],
+                    ", ".join(f"{reason} {n}" for reason, n in e["reasons"].items()) or "—",
+                    _num(e["mean_sources"]),
+                    _num(e["mean_queries"]),
+                ]
+                for name, e in report["evidence"].items()
+            ],
+        )
+    )
+    lines.append(
+        "An item is classified only when the search demonstrably ran, the model verified the subject, and at "
+        "least one source was used. Unknown means the provider cannot report its searches."
+    )
+    lines.append("")
+    lines.extend(_render_cost(report))
+
+    lines.extend(["## Classification calls", ""])
+    lines.extend(
+        _table(
+            [
+                "Entity",
+                "Calls",
+                "Errors",
+                "Parsed",
+                "Schema-valid",
+                "Parse rate",
+                "Schema-valid rate",
+                "Values normalised",
+            ],
             [
                 [
                     name,
@@ -662,28 +1038,20 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
                     r["schema_valid"],
                     _pct(r["parse_rate"]),
                     _pct(r["schema_valid_rate"]),
+                    r["normalised_values"],
                 ]
                 for name, r in report["rates"].items()
             ],
         )
     )
-    lines.append("Schema-valid means the answer was a JSON object and the validator rejected nothing in it.")
-    lines.append("")
-    if report["usage"]:
-        lines.extend(
-            _table(
-                ["Vendor", "Model", "Calls", "Input tokens", "Output tokens"],
-                [[u["vendor"], u["model"], u["calls"], u["input_tokens"], u["output_tokens"]] for u in report["usage"]],
-            )
-        )
-        lines.append("Embedding rows count cache misses only, with input tokens estimated as characters ÷ 4.")
-    else:
-        lines.append("The client reported no token usage.")
-    lines.append(f"Wall time: {_num(meta['wall_seconds'])} seconds.")
+    lines.append(
+        "Schema-valid means the answer was a JSON object and the validator rejected nothing in it. A normalised "
+        "value had its case, hyphens or spacing corrected to the canonical tag; that is not a rejection."
+    )
     lines.append("")
 
     lines.extend(["## Rejections by rule", ""])
-    lines.extend(_table(["Rule", "Count"], list(report["rejections"]["by_rule"].items())) or [])
+    lines.extend(_table(["Rule", "Count"], list(report["rejections"]["by_rule"].items())))
     lines.extend(
         _table(
             ["Field", "Rules"],
@@ -703,8 +1071,8 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
                 "Top tag",
                 "Top share",
                 "Unused tags",
-                "Same in both runs",
-                "Mean overlap",
+                "All runs identical",
+                "Mean pairwise overlap",
                 "Mean steps apart",
             ],
             [
@@ -723,10 +1091,27 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
         )
     )
     lines.append(
-        f"⚠ marks a field where one tag is on more than {SPREAD_WARNING_SHARE:.0%} of answers. "
-        "Mean overlap is the Jaccard overlap of the two runs' tag sets. Empty rate and spread are over parsed answers."
+        f"⚠ marks a field where one tag is on more than {SPREAD_WARNING_SHARE:.0%} of answers. Overlap is the "
+        "Jaccard overlap of two runs' tag sets. Empty rate and spread are over parsed answers; an empty field "
+        "means the evidence said nothing about it."
     )
     lines.append("")
+    lines.extend(_render_consensus(report))
+
+    repeat = report["research_repeat"]
+    lines.extend(["## When the research itself is repeated", ""])
+    lines.append(
+        f"{repeat['items_repeated']} works were researched a second time; {repeat['items_compared']} could be "
+        f"compared; the evidence verdict changed for {repeat['verdict_changed']}."
+    )
+    lines.append("")
+    if repeat["fields"]:
+        lines.extend(
+            _table(
+                ["Field", "Items", "Same tags from both notes", "Mean overlap"],
+                [[k, f["items"], _pct(f["exact_rate"]), _num(f["mean_jaccard"])] for k, f in repeat["fields"].items()],
+            )
+        )
 
     lines.extend(["## Proposed new tags", ""])
     if report["proposed_tags"]:
@@ -739,84 +1124,71 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
     else:
         lines.extend(["None.", ""])
 
-    lines.extend(["## Author profile: derived from works versus scouted directly", ""])
+    lines.extend(["## Author profiles: scouted, from works only, and blended", ""])
     lines.append(
-        f"Derived = median scale position (lower middle on an even count) and tags on at least "
-        f"{meta['derived_share']:.0%} of the author's sampled works (minimum {meta['derived_min_works']})."
+        f"Blended = the scouted profile counted as {meta['prior_works']} works alongside the author's tagged "
+        f"works: median scale position (lower middle on an even count), and list tags with a blended share of "
+        f"at least {meta['derived_share']:.0%}. ⚠ marks a field where scouted and works-only are "
+        f"{meta['divergent_steps']} or more scale steps apart, or share no list tag."
     )
     lines.append("")
     if not report["authors"]:
-        lines.extend(["No author has two or more sampled works.", ""])
+        lines.extend(["No author has a tagged work or a scouted profile in the sample.", ""])
     for author in report["authors"]:
-        lines.extend([f"### {author['author']} ({len(author['works'])} works: {'; '.join(author['works'])})", ""])
-        if author["fields"] is None:
-            lines.extend(
-                _table(
-                    ["Field", "Derived", "Scouted"],
-                    [[f, _tags_text(t), "(not scouted)"] for f, t in author["derived"].items()],
-                )
-            )
-            continue
+        works = "; ".join(author["works"]) or "none sampled"
+        flagged = ", ".join(author["divergent_fields"]) or "none"
+        lines.extend(
+            [
+                f"### {author['author']} ({len(author['works'])} tagged works: {works})",
+                "",
+                f"Divergent fields: {flagged}. The hard-switch alternative would use: {author['hard_switch_source']}.",
+                "",
+            ]
+        )
+        scouted_tags = author["scouted"]
         lines.extend(
             _table(
-                ["Field", "Derived", "Scouted", "Same", "Steps apart / overlap"],
+                ["Field", "Scouted", "Works only", "Blended", "Flag"],
                 [
                     [
-                        f,
-                        _tags_text(row["derived"]),
-                        _tags_text(row["scouted"]),
-                        "yes" if row["match"] else "no",
-                        _num(row.get("step_distance", row.get("jaccard"))),
+                        name,
+                        _tags_text(scouted_tags.get(name, [])) if scouted_tags else "(not scouted)",
+                        _tags_text(author["derived"][name]) if author["works"] else "(no works)",
+                        _tags_text(blended),
+                        "⚠" if name in author["divergent_fields"] else "",
                     ]
-                    for f, row in author["fields"].items()
+                    for name, blended in author["blended"].items()
                 ],
             )
         )
 
     radar_section = report["radar"]
-    lines.extend(["## Radar scoring: A (projection of old text), B (scale position), C (calibrated tag)", ""])
+    lines.extend(["## Radar: scale position (B), with today's projection (A) for comparison", ""])
     if meta["radar_error"]:
         lines.append(f"Embedding failed, so only B is shown: {meta['radar_error']}")
-    if not meta["radar_a_included"]:
+    elif not meta["radar_a_included"]:
         lines.append("A was not computed (run with `--radar-a`).")
-    if not meta["radar_c_included"]:
-        lines.append("C was not computed (run without `--no-radar-c`).")
     lines.append("")
-    lines.extend(
-        _table(
-            [
-                "Field",
-                "Scale, low → high: tag (B / C)",
-                "C keeps the scale order",
-                "Mean |A−B|",
-                "Mean |B−C|",
-                "Mean |A−C|",
-            ],
-            [
-                [
-                    name,
-                    " · ".join(
-                        f"{t['tag']} ({_num(t['b_position'])} / {_num(t['c_calibrated'])})"
-                        for t in radar_section["scales"][name]
-                    ),
-                    {True: "yes", False: "NO", None: "n/a"}[s["c_monotonic"]],
-                    _num(s["mean_abs_a_minus_b"]),
-                    _num(s["mean_abs_b_minus_c"]),
-                    _num(s["mean_abs_a_minus_c"]),
-                ]
-                for name, s in radar_section["summary"].items()
-            ],
-        )
-    )
     field_names = list(radar_section["summary"])
     lines.extend(
         _table(
-            ["Work", *[f"{name} A / B / C" for name in field_names]],
+            ["Field", "Scale positions, low → high", "Works compared", "Mean |A−B|"],
             [
                 [
-                    row["work"],
-                    *[" / ".join(_num((row[m] or {}).get(name)) for m in ("a", "b", "c")) for name in field_names],
+                    name,
+                    " · ".join(f"{t['tag']} {_num(t['position'])}" for t in radar_section["scales"][name]),
+                    radar_section["summary"][name]["works_compared"],
+                    _num(radar_section["summary"][name]["mean_abs_a_minus_b"]),
                 ]
+                for name in field_names
+            ],
+        )
+    )
+    lines.extend(
+        _table(
+            ["Work", *[f"{name} A / B" for name in field_names]],
+            [
+                [row["work"], *[" / ".join(_num((row[m] or {}).get(name)) for m in ("a", "b")) for name in field_names]]
                 for row in radar_section["works"]
             ],
         )
@@ -830,44 +1202,36 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Trial the style vocabulary on a sample. Reads a JSON file, calls the scout, writes a report. "
-        "Writes to no database."
+        description="Trial the two-step style scout on a sample: one grounded research call per item, then "
+        "several ungrounded classification runs of that note. Writes a report. Writes to no database."
     )
     parser.add_argument("input", type=Path, help="JSON file: {works: [...], authors: [...], narrators: [...]}")
     parser.add_argument("--out-dir", type=Path, default=Path("style_trial_out"), help="where to write the report")
-    parser.add_argument("--runs", type=int, default=2, help="scout calls per item (default 2, to measure stability)")
+    parser.add_argument("--runs", type=int, default=3, help="classification runs per research note (default 3)")
+    parser.add_argument(
+        "--repeat-research",
+        type=int,
+        default=5,
+        help="research the first N works a second time to measure research variance (default 5; 0 to skip)",
+    )
     parser.add_argument("--limit", type=int, default=None, help="cap works, authors and narrators at this many each")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--grounded", dest="grounded", action="store_true", default=True, help="scout with web search (default)"
-    )
-    mode.add_argument("--ungrounded", dest="grounded", action="store_false", help="scout from model knowledge only")
-    parser.add_argument(
-        "--dry-run", action="store_true", help="make no API calls; print the call plan and sample prompts"
-    )
+    parser.add_argument("--dry-run", action="store_true", help="make no API calls; print the call plan and prompts")
     parser.add_argument("--radar-a", action="store_true", help="also embed each work's old text for radar option A")
-    parser.add_argument(
-        "--no-radar-c", dest="radar_c", action="store_false", help="skip calibrating scale tags (option C)"
-    )
-    parser.add_argument("--workers", type=int, default=4, help="concurrent scout calls")
+    parser.add_argument("--workers", type=int, default=4, help="items scouted concurrently")
     parser.add_argument(
         "--share", type=float, default=derive.DEFAULT_SHARE, help="share of works for a derived author tag"
     )
     return parser.parse_args(argv)
 
 
-def _embedding_plan(items: Sequence[TrialItem], include_a: bool, include_c: bool) -> int:
+def _embedding_plan(items: Sequence[TrialItem], include_a: bool) -> int:
+    if not include_a:
+        return 0
     fields = radar.radar_fields()
-    anchors = 2 * len(fields) if include_a or include_c else 0
-    tags = sum(len(f.approved_names) for f in fields) if include_c else 0
-    old = (
-        sum(
-            bool((i.current_styles.get(f.name) or "").strip()) for i in items if i.entity is Entity.WORK for f in fields
-        )
-        if include_a
-        else 0
+    old = sum(
+        bool((i.current_styles.get(f.name) or "").strip()) for i in items if i.entity is Entity.WORK for f in fields
     )
-    return anchors + tags + old
+    return 2 * len(fields) + old
 
 
 def _default_scout() -> VocabScout:
@@ -892,7 +1256,7 @@ def main(
     Args:
         argv: Arguments; defaults to ``sys.argv[1:]``.
         scout_factory: Builds the scout. Only called on a real run.
-        embedder_factory: Builds the embedder. Only called when option A or C is computed.
+        embedder_factory: Builds the embedder. Only called when option A is computed.
 
     Returns:
         Process exit code.
@@ -900,11 +1264,11 @@ def main(
     args = _parse_args(argv)
     items = load_items(json.loads(args.input.read_text(encoding="utf-8")), args.limit)
     counts = Counter(item.entity.value for item in items)
-    scout_calls = len(items) * args.runs
-    embed_calls = _embedding_plan(items, args.radar_a, args.radar_c)
-    mode = "grounded" if args.grounded else "ungrounded"
+    repeats = min(max(0, args.repeat_research), counts.get("work", 0))
     print(
-        f"Items: {dict(counts)}. Scout calls: {scout_calls} ({mode}, {args.runs} per item). Embedding calls: up to {embed_calls}."
+        f"Items: {dict(counts)}. Grounded research calls: {len(items) + repeats}. "
+        f"Classification calls: up to {len(items) * args.runs + repeats} ({args.runs} per item with evidence). "
+        f"Embedding calls: up to {_embedding_plan(items, args.radar_a)}."
     )
 
     if args.dry_run:
@@ -912,30 +1276,28 @@ def main(
         for item in items:
             if item.entity not in seen:
                 seen.add(item.entity)
-                print(f"\n--- sample {item.entity.value} prompt ({item.key}) ---\n{item.prompt()}")
+                print(f"\n--- sample {item.entity.value} research prompt ({item.key}) ---\n{item.research_prompt()}")
+        if items:
+            sample = style_prompts.build_classify_prompt(items[0].entity, "(the research note goes here)")
+            print(f"\n--- sample {items[0].entity.value} classify prompt ---\n{sample}")
         print("Dry run: no API calls made, nothing written.")
         return 0
 
     started = time.monotonic()
     with capture_usage() as usage:
-        records = run_trial(items, scout_factory(), args.runs, args.grounded, args.workers)
-        embed = embedder_factory() if (args.radar_a or args.radar_c) else None
+        results = run_trial(items, scout_factory(), args.runs, args.repeat_research, args.workers)
         report = build_report(
-            items,
-            records,
-            grounded=args.grounded,
+            results,
             runs=args.runs,
             usage=usage.to_list,
-            embed=embed,
-            include_a=args.radar_a,
-            include_c=args.radar_c,
+            embed=embedder_factory() if args.radar_a else None,
             share=args.share,
             seconds=round(time.monotonic() - started, 1),
         )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     # A paid run must never overwrite an earlier one: stamp the name, and open with "x" so
     # two runs landing in the same second fail loudly instead of replacing a report.
-    stem = f"style_trial_{mode}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    stem = f"style_trial_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
     for suffix, body in ((".json", json.dumps(report, indent=2, ensure_ascii=False)), (".md", render_markdown(report))):
         with (args.out_dir / f"{stem}{suffix}").open("x", encoding="utf-8") as handle:
             handle.write(body)
