@@ -13,7 +13,7 @@ from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
 from agentic_librarian.core import turn_context
-from agentic_librarian.core.formats import canonical_format, normalize_format
+from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
@@ -724,7 +724,7 @@ def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: st
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
         return f"'{title}' is already marked as reading."
-    chosen = fmt or (entry.format if entry is not None and entry.format in toread.VALID_FORMATS else None)
+    chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
     if chosen is None:
         return ASK_FORMAT_REPLY
     if entry is None:
@@ -787,7 +787,7 @@ def update_reading_status(
     if format is not None and str(format).strip():
         chosen_fmt = canonical_format(format)
         if chosen_fmt is None:
-            return f"Error: format must be one of {', '.join(toread.VALID_FORMATS)}; got {format!r}."
+            return f"Error: format must be one of {FORMAT_CHOICES}; got {format!r}."
 
     # date resolution (GH #112): date_completed > year (Jan 1 convention) > today-fallback.
     assumed_today = False
@@ -830,16 +830,18 @@ def update_reading_status(
                 return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
             # Format for the history row: what the reader said, else what they chose at Start
             # reading, else the work's own edition format when it is unambiguous (exactly one
-            # edition), else "Unknown" as before. Scalars captured before the session closes
-            # to avoid a DetachedInstanceError on the ORM object.
+            # edition). With none of those the reader is asked: nothing is guessed and nothing
+            # is written (GH #81; this used to log the read as "Unknown"). Scalars captured
+            # before the session closes to avoid a DetachedInstanceError on the ORM object.
             entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
             editions = session.query(Edition).filter(Edition.work_id == work_id).all()
             edition_fmt = (
                 chosen_fmt
-                or (entry.format if entry is not None else None)
-                or (editions[0].format if len(editions) == 1 else None)
-                or "Unknown"
+                or (canonical_format(entry.format) if entry is not None else None)
+                or (canonical_format(editions[0].format) if len(editions) == 1 else None)
             )
+            if edition_fmt is None:
+                return f"Error: nothing was logged for '{work.title}'. {ASK_FORMAT_REPLY}"
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
             return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
@@ -865,7 +867,9 @@ def add_book_to_history(
     analysis runs in the background — the return message says when that applies), then logs
     a READ EVENT. History is a log of read events: a re-read (different completion date)
     inserts a new row; the same work+date is a duplicate and is not double-logged.
-    date_completed defaults to today (the Phase-4 UI will auto-fill it visibly)."""
+    date_completed defaults to today (the Phase-4 UI will auto-fill it visibly).
+    format is one of ebook, audiobook, paperback, hardcover (default ebook); any other
+    value is refused and nothing is written."""
     if not _valid_name(title):
         return "Error: title must be a non-empty string of at most 500 characters."
     if not _valid_name(author):
@@ -882,7 +886,10 @@ def add_book_to_history(
     # bool is an int subclass — reject it explicitly so rating=True can't slip in as 1.
     if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5):
         return f"Error: rating must be an integer from 1 to 5; got {rating!r}."
-    format = normalize_format((format or "ebook")[:50])
+    given_format = format
+    format = canonical_format(format) if format is not None and str(format).strip() else "ebook"
+    if format is None:
+        return f"Error: format must be one of {FORMAT_CHOICES}; got {given_format!r}. Nothing was written."
     notes = notes[:2000] if isinstance(notes, str) else None
     get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
 
@@ -1655,7 +1662,9 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
     persist immediately, then queue the deep pass (tropes/styles) via Cloud Tasks —
     the same two-phase path bulk import uses (GH #93/#94: the old all-scouts inline run
     blocked the event loop for minutes). Returns the work_id, or None if the title did
-    not resolve. A NEWLY persisted work has no trope/style fingerprint until the deep
+    not resolve. format is one of ebook, audiobook, paperback, hardcover (default ebook);
+    any other value returns a string starting "Error:" and nothing is looked up or written.
+    A NEWLY persisted work has no trope/style fingerprint until the deep
     pass lands (~1-2 min): tell the user you are still investigating it, and do not
     anchor trope-based recommendations on it this turn. This is the single write
     surface for discoveries — a future authorization layer (SEC-002) wraps here."""
@@ -1666,8 +1675,12 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
     if not _valid_name(author):
         logger.warning("enrich_and_persist_work rejected invalid author %r", author)
         return None
+    fmt = canonical_format(format) if format is not None and str(format).strip() else "ebook"
+    if fmt is None:
+        logger.warning("enrich_and_persist_work rejected unrecognised format %r", format)
+        return f"Error: format must be one of {FORMAT_CHOICES}; got {format!r}. Nothing was written."
     try:
-        resolved = two_phase.enrich_fast(title, author, format or "ebook")
+        resolved = two_phase.enrich_fast(title, author, fmt)
         if resolved is None:
             return None
         work_id, created = resolved

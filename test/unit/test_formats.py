@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format, normalize_format
+from agentic_librarian.core.formats import (
+    CANONICAL_FORMATS,
+    UnknownFormatError,
+    canonical_format,
+    require_format,
+)
 
 
 def test_the_vocabulary_is_exactly_four_formats():
@@ -75,16 +80,18 @@ def test_every_variant_resolves_inside_the_vocabulary():
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [
-        ("e-book", "ebook"),
-        ("Trade Paperback", "paperback"),
-        ("hardcover", "hardcover"),
-        # Not recognised: handed back exactly as given, not trimmed or lowercased.
-        ("Unknown", "Unknown"),
-        (" Graphic Novel ", " Graphic Novel "),
-        ("", ""),
-        (None, None),
-    ],
+    [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("hardcover", "hardcover"), (" AUDIO CD ", "audiobook")],
 )
-def test_normalize_format_leaves_unrecognised_values_alone(value, expected):
-    assert normalize_format(value) == expected
+def test_require_format_returns_the_canonical_format(value, expected):
+    assert require_format(value) == expected
+
+
+@pytest.mark.parametrize("value", ["Unknown", " Graphic Novel ", "", "   ", None, 7, True, ["ebook"]])
+def test_require_format_refuses_anything_outside_the_vocabulary(value):
+    with pytest.raises(UnknownFormatError) as excinfo:
+        require_format(value)
+
+    assert str(excinfo.value) == f"format must be one of ebook, audiobook, paperback, hardcover; got {value!r}"
+    assert excinfo.value.value == value
+    # Callers that already catch ValueError for bad input keep working.
+    assert isinstance(excinfo.value, ValueError)

@@ -175,3 +175,20 @@ def test_split_authors_all_rows_authorless_adds_no_columns():
     result = split_authors(df)
     assert list(result.columns) == ["Title"]
     assert len(result) == 2
+
+
+def test_drop_unknown_formats_keeps_only_the_four_and_reindexes(caplog):
+    from agentic_librarian.etl.cleaning import drop_unknown_formats
+
+    df = pd.DataFrame(
+        {"Title": ["A", "B", "C", "D"], "format": ["hardcover", "Scroll", float("nan"), "audiobook"]},
+        index=[3, 5, 7, 9],
+    )
+
+    with caplog.at_level("WARNING", logger="agentic_librarian.etl.cleaning"):
+        result = drop_unknown_formats(df)
+
+    assert result["Title"].tolist() == ["A", "D"]
+    assert result["format"].tolist() == ["hardcover", "audiobook"]
+    assert result.index.tolist() == [0, 1]
+    assert len(caplog.records) == 2

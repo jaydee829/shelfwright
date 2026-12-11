@@ -146,15 +146,19 @@ def test_update_reading_status_mock(mock_db_manager):
     mock_add_read_event.assert_called_once()
 
 
-def _mock_work_lookup(session, work_id="work-uuid", editions=()):
+def _mock_work_lookup(session, work_id="work-uuid", editions=None):
     """update_reading_status's rewritten body needs the work lookup to resolve an id, plus
     an edition-format lookup (same session, same mocked query chain) — the read-event write
     itself goes through two_phase.add_read_event (mocked separately per test), not this
-    session. `editions` stubs the edition-format query's .all() result."""
+    session. `editions` stubs the edition-format query's .all() result; by default the work
+    has one ebook edition, so a "read" with no format has one to reuse."""
+    if editions is None:
+        editions = [MagicMock(format="ebook")]
     mock_work = Work(id=work_id, title="Test Book")
     mock_query = session.query.return_value
     mock_query.join.return_value = mock_query
     mock_query.filter.return_value = mock_query
+    mock_query.order_by.return_value = mock_query
     mock_query.first.return_value = mock_work
     mock_query.all.return_value = list(editions)
     return mock_work
@@ -217,19 +221,40 @@ def test_update_reading_status_reuses_sole_edition_format(mock_db_manager):
     [
         [],
         [MagicMock(format="ebook"), MagicMock(format="audiobook")],
+        [MagicMock(format="Unknown")],
+        [MagicMock(format=None)],
     ],
-    ids=["zero_editions", "two_editions"],
+    ids=["zero_editions", "two_editions", "sole_edition_unmappable", "sole_edition_no_format"],
 )
-def test_update_reading_status_falls_back_to_unknown_format(mock_db_manager, editions):
-    """Zero or multiple (ambiguous) editions -> "Unknown", same as before the fix."""
+def test_update_reading_status_asks_for_a_format_it_cannot_determine(mock_db_manager, editions):
+    """GH #81: no format from the reader, none on the To Read entry, and no single edition
+    with a usable one. The tool asks instead of logging the read as "Unknown", and writes
+    nothing."""
     session = mock_db_manager.get_session.return_value.__enter__.return_value
     _mock_work_lookup(session, editions=editions)
+
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        resp = update_reading_status("Test Book", "Author", "read")
+
+    assert resp == (
+        "Error: nothing was logged for 'Test Book'. Ask the reader which format "
+        "(ebook, audiobook, paperback, hardcover), then call again with format."
+    )
+    mock_add_read_event.assert_not_called()
+    session.add.assert_not_called()
+    mock_db_manager.to_read.mark_finished.assert_not_called()
+    mock_db_manager.to_read.start.assert_not_called()
+
+
+def test_update_reading_status_reuses_a_sole_edition_with_a_legacy_spelling(mock_db_manager):
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session, editions=[MagicMock(format="e-book")])
 
     with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
         mock_add_read_event.return_value = {"read_number": 1, "already_logged": False}
         update_reading_status("Test Book", "Author", "read")
 
-    assert mock_add_read_event.call_args.kwargs["fmt"] == "Unknown"
+    assert mock_add_read_event.call_args.kwargs["fmt"] == "ebook"
 
 
 @pytest.mark.parametrize("status", ["Accepted", "Already Read", "Read", "Suggested", "Cleared", "", None, 3])
@@ -406,8 +431,7 @@ def test_update_reading_status_collapses_a_format_variant(mock_db_manager, given
         ("Audio Drama", "audiobook"),
         ("hardcover", "hardcover"),
         (None, "ebook"),
-        # Not recognised: stored as given, as before (ADR-074 names this residual).
-        ("graphic novel", "graphic novel"),
+        ("", "ebook"),
     ],
 )
 def test_add_book_to_history_collapses_a_format_variant(given, expected):
@@ -425,3 +449,58 @@ def test_add_book_to_history_collapses_a_format_variant(given, expected):
     assert enrich_fast.call_args.args == ("Test Book", "Author", expected)
     assert add_read_event.call_args.kwargs["fmt"] == expected
     assert resp.startswith("Added 'Test Book'")
+
+
+@pytest.mark.parametrize("given", ["graphic novel", "Unknown", "vinyl", 7])
+def test_add_book_to_history_refuses_an_unrecognised_format_and_writes_nothing(given):
+    from agentic_librarian.mcp import server
+
+    with (
+        patch.object(server, "db_manager") as db,
+        patch.object(server.two_phase, "enrich_fast") as enrich_fast,
+        patch.object(server.two_phase, "add_read_event") as add_read_event,
+        patch.object(server, "enqueue_enrichment") as enqueue,
+    ):
+        resp = server.add_book_to_history("Test Book", "Author", date_completed="2020-01-02", format=given)
+
+    assert resp == (
+        f"Error: format must be one of ebook, audiobook, paperback, hardcover; got {given!r}. Nothing was written."
+    )
+    enrich_fast.assert_not_called()
+    add_read_event.assert_not_called()
+    enqueue.assert_not_called()
+    db.get_session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [("e-book", "ebook"), ("Audio CD", "audiobook"), ("hardcover", "hardcover"), (None, "ebook"), ("", "ebook")],
+)
+def test_enrich_and_persist_work_passes_the_canonical_format(given, expected):
+    from agentic_librarian.mcp import server
+
+    work_id = uuid4()
+    with patch.object(server.two_phase, "enrich_fast", return_value=(work_id, False)) as enrich_fast:
+        result = server.enrich_and_persist_work("Test Book", "Author", given)
+
+    assert result == str(work_id)
+    assert enrich_fast.call_args.args == ("Test Book", "Author", expected)
+
+
+@pytest.mark.parametrize("given", ["graphic novel", "Unknown", "vinyl", 7])
+def test_enrich_and_persist_work_refuses_an_unrecognised_format_and_writes_nothing(given):
+    from agentic_librarian.mcp import server
+
+    with (
+        patch.object(server, "db_manager") as db,
+        patch.object(server.two_phase, "enrich_fast") as enrich_fast,
+        patch.object(server, "enqueue_enrichment") as enqueue,
+    ):
+        result = server.enrich_and_persist_work("Test Book", "Author", given)
+
+    assert result == (
+        f"Error: format must be one of ebook, audiobook, paperback, hardcover; got {given!r}. Nothing was written."
+    )
+    enrich_fast.assert_not_called()
+    enqueue.assert_not_called()
+    db.get_session.assert_not_called()

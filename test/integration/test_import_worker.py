@@ -156,3 +156,23 @@ def test_reimport_does_not_duplicate(wired):
     with wired.get_session() as s:
         assert s.query(ReadingHistory).filter_by(user_id=DEFAULT_USER_ID).count() == 1
         assert s.get(ImportRow, r2).outcome == "duplicate"
+
+
+@pytest.mark.parametrize(
+    ("staged", "stored"),
+    [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("Unknown Binding", "ebook"), (None, "ebook")],
+)
+def test_row_staged_with_an_old_spelling_is_logged_under_a_canonical_format(wired, staged, stored):
+    """GH #81: a row parsed before the vocabulary was shared can hold a spelling the write
+    path now refuses. The worker applies the import's own rule again: a known variant
+    collapses, anything else is ebook."""
+    work_id = _seed_work(wired)
+    row_id = _make_row(wired, raw_format=staged)
+
+    assert worker.process_import_row(row_id) == "done"
+
+    with wired.get_session() as s:
+        (read,) = s.query(ReadingHistory).all()
+        assert read.edition.format == stored
+        assert read.edition.work_id == work_id
+        assert {e.format for e in s.query(Edition).all()} == {"ebook", stored}

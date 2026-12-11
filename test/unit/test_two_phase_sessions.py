@@ -128,7 +128,7 @@ def test_enrich_deep_empty_path_returns_missing_if_work_vanished(monkeypatch):
 
 @pytest.mark.parametrize(
     ("given", "expected"),
-    [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("audiobook", "audiobook"), ("Unknown", "Unknown")],
+    [("e-book", "ebook"), ("Trade Paperback", "paperback"), ("audiobook", "audiobook")],
 )
 def test_add_read_event_logs_against_the_canonical_format_edition(monkeypatch, given, expected):
     """The edition a read is attached to is looked up (and created) by the collapsed format."""
@@ -186,3 +186,42 @@ def test_enrich_fast_scouts_and_persists_the_canonical_format(monkeypatch, given
         two_phase.enrich_fast("New Book", "New Author", given)
 
     assert seen["fmt"] == expected
+
+
+class _UntouchableManager:
+    """Any use of the database fails the test: the refusal has to come first."""
+
+    def get_session(self):
+        raise AssertionError("a session was opened for a format the catalog does not store")
+
+
+@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", "", None, 7])
+def test_add_read_event_refuses_an_unrecognised_format_before_any_session(monkeypatch, fmt):
+    from uuid import uuid4
+
+    from agentic_librarian.core.formats import UnknownFormatError
+
+    resolved = []
+    monkeypatch.setattr(two_phase, "db_manager", _UntouchableManager())
+    monkeypatch.setattr(two_phase.toread, "mark_finished", lambda s, **k: resolved.append("entry"))
+    monkeypatch.setattr(two_phase, "_resolve_active_pick", lambda s, **k: resolved.append("pick"))
+
+    with pytest.raises(UnknownFormatError, match="format must be one of ebook, audiobook, paperback, hardcover"):
+        two_phase.add_read_event(uuid4(), completed=None, rating=None, notes=None, fmt=fmt)
+
+    assert resolved == []
+
+
+@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", "vinyl", 7])
+def test_enrich_fast_refuses_an_unrecognised_format_before_any_session_or_scout(monkeypatch, fmt):
+    from agentic_librarian.core.formats import UnknownFormatError
+
+    scouted = []
+    monkeypatch.setattr(two_phase, "db_manager", _UntouchableManager())
+    monkeypatch.setattr(two_phase, "_run_scouts", lambda manager, **kwargs: scouted.append(kwargs))
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: scouted.append("manager"))
+
+    with pytest.raises(UnknownFormatError):
+        two_phase.enrich_fast("New Book", "New Author", fmt)
+
+    assert scouted == []

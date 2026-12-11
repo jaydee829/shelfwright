@@ -378,3 +378,121 @@ def test_remove_from_the_list_leaves_a_recent_pitch_cooling_down(manager, monkey
 
     assert _search_titles() == {"Pitched"}
     assert mcp_server.get_excluded_work_ids() == set()
+
+
+# --- GH #81: the Librarian's tools never write a format outside the four --------------------
+
+
+def _catalog_counts(manager) -> dict[str, int]:
+    from agentic_librarian.db.models import Edition, Work
+
+    with manager.get_session() as s:
+        return {
+            "works": count(s, Work),
+            "editions": count(s, Edition),
+            "history": history_count(s),
+            "to_read": count(s, ToRead),
+            "suggestions": count(s, Suggestions),
+        }
+
+
+def _edition_formats(manager, work_id) -> list[str | None]:
+    from agentic_librarian.db.models import Edition
+
+    with manager.get_session() as s:
+        return sorted(
+            (e.format for e in s.query(Edition).filter_by(work_id=work_id).all()), key=lambda value: value or ""
+        )
+
+
+def _suggest(manager, work_id):
+    with manager.get_session() as s:
+        return make_suggestion(s, work_id)
+
+
+def _add_edition(manager, work_id, fmt) -> None:
+    from agentic_librarian.db.models import Edition
+
+    with manager.get_session() as s:
+        s.add(Edition(work_id=work_id, format=fmt))
+
+
+def test_read_with_no_format_and_an_ambiguous_work_asks_and_writes_nothing(manager):
+    """Two editions, no format from the reader, and a saved entry that has none either. This
+    used to log the read against a new "Unknown" edition."""
+    work_id = _work(manager, "Two Editions", "T Author")
+    _add_edition(manager, work_id, "ebook")
+    _add_edition(manager, work_id, "audiobook")
+    entry_id = _save(manager, work_id)
+    pick_id = _suggest(manager, work_id)
+    formats_before = _edition_formats(manager, work_id)
+    counts_before = _catalog_counts(manager)
+    with manager.get_session() as s:
+        entry_before = snapshot(s, entry_id)
+
+    reply = mcp_server.update_reading_status("Two Editions", "T Author", "read")
+
+    assert reply == (
+        "Error: nothing was logged for 'Two Editions'. Ask the reader which format "
+        "(ebook, audiobook, paperback, hardcover), then call again with format."
+    )
+    assert _catalog_counts(manager) == counts_before
+    assert _edition_formats(manager, work_id) == formats_before
+    with manager.get_session() as s:
+        assert snapshot(s, entry_id) == entry_before  # still saved, not finished
+        assert suggestion_status(s, pick_id) == "Suggested"  # the pick is not resolved either
+
+
+def test_read_after_the_reader_names_the_format_logs_it(manager):
+    work_id = _work(manager, "Two Editions", "T Author")
+    _add_edition(manager, work_id, "ebook")
+    _add_edition(manager, work_id, "audiobook")
+    assert mcp_server.update_reading_status("Two Editions", "T Author", "read").startswith("Error: nothing was logged")
+
+    reply = mcp_server.update_reading_status("Two Editions", "T Author", "read", format="Audio CD")
+
+    assert reply.startswith("Successfully updated status")
+    with manager.get_session() as s:
+        (read,) = s.query(ReadingHistory).all()
+        assert read.edition.format == "audiobook"
+    assert "Unknown" not in _edition_formats(manager, work_id)
+
+
+@pytest.mark.parametrize("fmt", ["graphic novel", "Unknown", "vinyl"])
+def test_add_book_to_history_with_an_unrecognised_format_writes_nothing(manager, fmt):
+    work_id = _work(manager, "Already Here", "H Author")
+    entry_id = _save(manager, work_id)
+    counts_before = _catalog_counts(manager)
+    formats_before = _edition_formats(manager, work_id)
+
+    reply = mcp_server.add_book_to_history("Already Here", "H Author", date_completed="2020-01-02", format=fmt)
+
+    assert reply == (
+        f"Error: format must be one of ebook, audiobook, paperback, hardcover; got {fmt!r}. Nothing was written."
+    )
+    assert _catalog_counts(manager) == counts_before
+    assert _edition_formats(manager, work_id) == formats_before
+    with manager.get_session() as s:
+        assert snapshot(s, entry_id)["state"] == "saved"
+
+
+@pytest.mark.parametrize("fmt", ["graphic novel", "Unknown", None, ""])
+def test_add_read_event_with_an_unrecognised_format_writes_nothing(manager, fmt):
+    """Underneath the tools and routes: the write path itself refuses, before the To Read
+    entry or the pick is resolved."""
+    from agentic_librarian.core.formats import UnknownFormatError
+
+    work_id = _work(manager, "Guarded", "G Author")
+    entry_id = _save(manager, work_id)
+    pick_id = _suggest(manager, work_id)
+    counts_before = _catalog_counts(manager)
+    formats_before = _edition_formats(manager, work_id)
+
+    with as_user(ME), pytest.raises(UnknownFormatError):
+        two_phase.add_read_event(work_id, completed=date(2020, 1, 2), rating=4, notes="n", fmt=fmt)
+
+    assert _catalog_counts(manager) == counts_before
+    assert _edition_formats(manager, work_id) == formats_before
+    with manager.get_session() as s:
+        assert snapshot(s, entry_id)["state"] == "saved"
+        assert suggestion_status(s, pick_id) == "Suggested"

@@ -5,12 +5,13 @@ Every place a format string enters the database goes through this module, so a v
 ("e-book", "Trade Paperback", "Audio CD") collapses to its canonical value in one place.
 No finer distinction is kept: a mass market and a trade paperback are both "paperback".
 
-Two entry points, because callers disagree about input that is not recognised at all:
+Nothing outside the four is stored. Two entry points, for the two kinds of caller:
 
-- `canonical_format` answers None, and the caller applies its own rule (the CSV import
-  defaults to "ebook"; the API and the Librarian's tools refuse).
-- `normalize_format` hands the value back unchanged, for the paths that have always stored
-  what they were given.
+- `canonical_format` answers None for a value it does not recognise. Boundaries use it and
+  answer in their own way: the API with a 422, the Librarian's tools with an error the model
+  can act on, the CSV import with its deliberate "ebook" default.
+- `require_format` raises `UnknownFormatError`. The write paths underneath the boundaries
+  call it, so a caller that forgot to check cannot store a fifth value.
 """
 
 from __future__ import annotations
@@ -78,14 +79,30 @@ def canonical_format(value: object) -> str | None:
     return _VARIANTS.get(_fold(value))
 
 
-def normalize_format(value: str | None) -> str | None:
-    """Collapse a recognised variant to its canonical format; leave anything else alone.
+FORMAT_CHOICES = ", ".join(CANONICAL_FORMATS)
+
+
+class UnknownFormatError(ValueError):
+    """A format that is not one of the four and not a known spelling of one."""
+
+    def __init__(self, value: object):
+        self.value = value
+        super().__init__(f"format must be one of {FORMAT_CHOICES}; got {value!r}")
+
+
+def require_format(value: object) -> str:
+    """The canonical format for a value, or an error.
 
     Args:
-        value: A format string, or None.
+        value: A format string as some source spells it.
 
     Returns:
-        The canonical format when the value is a known spelling of one; otherwise the value
-        exactly as given (None stays None).
+        One of `CANONICAL_FORMATS`.
+
+    Raises:
+        UnknownFormatError: The value is not a string or not a spelling this module knows.
     """
-    return canonical_format(value) or value
+    canonical = canonical_format(value)
+    if canonical is None:
+        raise UnknownFormatError(value)
+    return canonical
