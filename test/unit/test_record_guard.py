@@ -66,8 +66,8 @@ def _record(
         pytest.param("The Never Ending Story", "The Never Ending Story", id="kind_word_in_the_title"),
     ],
 )
-def test_strip_descriptor(title, stripped):
-    assert rg.strip_descriptor(title) == stripped
+def test_strip_labels_kinds_of_book(title, stripped):
+    assert rg.strip_labels(title) == stripped
 
 
 # --- title tiers ----------------------------------------------------------------------------
@@ -248,19 +248,394 @@ def test_known_residual_a_later_volume_passes_when_the_source_has_no_series_data
     assert rg.judge_record(record, title="Mistborn", author=AUTHOR) is None
 
 
-# --- direct candidates ----------------------------------------------------------------------
+# --- what the live responses taught (test/data/scout_live) ----------------------------------
 
 
 @pytest.mark.parametrize(
-    ("title", "subtitle", "names", "expected"),
+    ("title", "stripped"),
     [
-        pytest.param("Dune", None, [AUTHOR], True, id="direct"),
-        pytest.param("Dune", "A Novel", [AUTHOR], True, id="direct_after_descriptor"),
-        pytest.param("Dune", None, [], True, id="no_author_listed"),
-        pytest.param("Dune", None, ["Somebody Else"], False, id="other_author"),
-        pytest.param("Dune", "House Atreides", [AUTHOR], False, id="subtitle_only"),
-        pytest.param("Dune Messiah", None, [AUTHOR], False, id="other_title"),
+        pytest.param("Babel Collector's Edition", "Babel", id="collectors_edition"),
+        pytest.param("Dungeon Crawler Carl: Deluxe Edition", "Dungeon Crawler Carl", id="deluxe_edition"),
+        pytest.param(
+            "Harry Potter and the Philosopher's Stone - Ravenclaw Edition",
+            "Harry Potter and the Philosopher's Stone",
+            id="house_edition",
+        ),
+        pytest.param("Project Hail Mary: A Novel: Special Edition", "Project Hail Mary", id="edition_then_kind"),
+        pytest.param("The Final Edition", "The Final Edition", id="edition_is_the_title"),
+        pytest.param(
+            "Cinder: Book One of the Lunar Chronicles", "Cinder: Book One of the Lunar Chronicles", id="series"
+        ),
     ],
 )
-def test_is_direct_candidate(title, subtitle, names, expected):
-    assert rg.is_direct_candidate(title, subtitle, names, asked="Dune", author=AUTHOR) is expected
+def test_strip_labels_editions(title, stripped):
+    assert rg.strip_labels(title) == stripped
+
+
+@pytest.mark.parametrize(
+    ("title", "stripped"),
+    [
+        pytest.param("Cinder: Book One of the Lunar Chronicles", "Cinder", id="book_one_of"),
+        pytest.param("The Well of Ascension: Book Two of Mistborn", "The Well of Ascension", id="book_two_of"),
+        pytest.param(
+            "The Dungeon Anarchist's Cookbook: Dungeon Crawler Carl, Book 3",
+            "The Dungeon Anarchist's Cookbook",
+            id="series_book_n",
+        ),
+        pytest.param("The Book of Three", "The Book of Three", id="book_in_the_title"),
+    ],
+)
+def test_a_records_series_label_is_dropped(title, stripped):
+    assert rg.strip_labels(title, series_label=True) == stripped
+
+
+def test_a_series_label_in_the_title_asked_for_says_which_volume():
+    """Dropped from the record only: asked "Dungeon Crawler Carl: Book 2" is not book 1."""
+    record = _record("Dungeon Crawler Carl", series_names=["Dungeon Crawler Carl"], series_position=1)
+
+    refusal = rg.judge_record(record, title="Dungeon Crawler Carl: Book 2", author=AUTHOR)
+
+    assert refusal is not None and refusal.startswith("subtitle match: the two titles hold different numbers")
+
+
+@pytest.mark.parametrize(
+    ("title", "query"),
+    [
+        pytest.param("Cinder (The Lunar Chronicles, #1)", "Cinder", id="goodreads_series"),
+        pytest.param("The Hunger Games (The Hunger Games, #1)", "The Hunger Games", id="goodreads_same_name"),
+        pytest.param("Project Hail Mary: A Novel", "Project Hail Mary", id="kind"),
+        pytest.param("We Are Legion (We Are Bob) (Bobiverse, #1)", "We Are Legion", id="two_brackets"),
+        pytest.param("Babel: An Arcane History", "Babel: An Arcane History", id="real_subtitle_kept"),
+        pytest.param("(Untitled)", "(Untitled)", id="only_a_bracket"),
+        pytest.param("Piranesi", "Piranesi", id="plain"),
+    ],
+)
+def test_search_title(title, query):
+    assert rg.search_title(title) == query
+
+
+@pytest.mark.parametrize(
+    ("record_title", "asked", "compilation", "expected"),
+    [
+        # Every title here is one a live search returned for the book asked for.
+        pytest.param(
+            "Harry Potter and the Sorcerer's Stone: Spark Notes",
+            "Harry Potter and the Sorcerer's Stone",
+            False,
+            True,
+            id="spark_notes",
+        ),
+        pytest.param(
+            "Harry Potter and the Sorcerer's Stone by J.K Rowling -- Summary & More!",
+            "Harry Potter and the Sorcerer's Stone",
+            False,
+            True,
+            id="summary",
+        ),
+        pytest.param(
+            "The Writer's Study Guide: Harry Potter and the Sorcerer's Stone",
+            "Harry Potter and the Sorcerer's Stone",
+            False,
+            True,
+            id="study_guide",
+        ),
+        pytest.param(
+            "Harry Potter and the Sorcerer’s Stone Ultimate Trivia Test",
+            "Harry Potter and the Sorcerer's Stone",
+            False,
+            True,
+            id="trivia",
+        ),
+        pytest.param("Cinder: Chapters 1-5", "Cinder", False, True, id="chapters"),
+        pytest.param(
+            "The Lunar Chronicles Boxed Set: Cinder, Scarlet, Cress, Fairest, Winter",
+            "Cinder",
+            False,
+            True,
+            id="boxed_set",
+        ),
+        pytest.param(
+            "Dungeon Crawler Carl: 3 Books Collection Set", "Dungeon Crawler Carl", True, True, id="collection_set"
+        ),
+        pytest.param(
+            "Harry Potter Books 1-7 Special Edition Boxed Set",
+            "Harry Potter and the Sorcerer's Stone",
+            False,
+            True,
+            id="books_1_7",
+        ),
+        pytest.param("The Hobbit: A Graphic Novel", "The Hobbit", False, True, id="graphic_novel"),
+        pytest.param("The Hobbit: An Unexpected Journey - Visual Companion", "The Hobbit", False, True, id="companion"),
+        pytest.param(
+            "SUMMARY AND ANALYSIS OF PROJECT HAIL MARY BY ANDY WEIR",
+            "Project Hail Mary",
+            False,
+            True,
+            id="summary_and_analysis",
+        ),
+        pytest.param("Some Bundle", "Dune", True, True, id="source_says_compilation"),
+        pytest.param("Cinder", "Cinder", False, False, id="the_book"),
+        pytest.param("Cinder Collector's Edition", "Cinder", False, False, id="an_edition_is_the_book"),
+        pytest.param("Project Hail Mary (Movie Tie-In)", "Project Hail Mary", False, False, id="tie_in_is_the_book"),
+        pytest.param("The Hobbit Companion", "The Hobbit Companion", False, False, id="asked_for_the_companion"),
+        pytest.param(
+            "Saga: Book One Graphic Novel", "Saga Graphic Novel", False, False, id="asked_for_the_graphic_novel"
+        ),
+        pytest.param(
+            "The Lunar Chronicles Boxed Set", "The Lunar Chronicles Boxed Set", True, False, id="asked_for_the_set"
+        ),
+        pytest.param(None, "Cinder", False, False, id="no_title"),
+    ],
+)
+def test_is_derivative(record_title, asked, compilation, expected):
+    assert rg.is_derivative(record_title, asked, compilation=compilation) is expected
+
+
+BABEL_HARDCOVER = "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution"
+BABEL_GOOGLE = "Babel: Or the Necessity of Violence: an Arcane History of the Oxford Translators' Revolution"
+
+
+@pytest.mark.parametrize(
+    ("record_title", "asked", "expected"),
+    [
+        pytest.param(BABEL_HARDCOVER, "Babel: An Arcane History", (rg.SUBTITLE, None), id="babel_hardcover"),
+        pytest.param(BABEL_GOOGLE, "Babel: An Arcane History", (rg.SUBTITLE, None), id="babel_google"),
+        pytest.param("Babel: An Arcane History", BABEL_HARDCOVER, (rg.SUBTITLE, None), id="babel_reversed"),
+        pytest.param(BABEL_HARDCOVER, "Babel", (rg.SUBTITLE, "record"), id="babel_short_title_asked"),
+        pytest.param(
+            "Mistborn: The Well of Ascension", "Mistborn: The Final Empire", (rg.NO_MATCH, None), id="two_volumes"
+        ),
+        pytest.param("Dune: House Harkonnen", "Dune: House Atreides", (rg.NO_MATCH, None), id="two_houses"),
+        pytest.param(
+            "Dune: The Machine Crusade", "Dune: The Machine", (rg.SUBTITLE, None), id="subtitle_prefix_of_the_other"
+        ),
+        pytest.param("Cinder: Book One of the Lunar Chronicles", "Cinder", (rg.DIRECT, None), id="record_series_label"),
+        pytest.param(
+            "Cinder Collector's Edition: Book One of the Lunar Chronicles",
+            "Cinder",
+            (rg.DIRECT, None),
+            id="edition_and_series",
+        ),
+        pytest.param(
+            "Project Hail Mary (Movie Tie-In): A Novel", "Project Hail Mary", (rg.DIRECT, None), id="tie_in_and_kind"
+        ),
+    ],
+)
+def test_title_tier_shapes_seen_live(record_title, asked, expected):
+    assert rg.title_tier(record_title, asked) == expected
+
+
+@pytest.mark.parametrize(
+    ("record", "asked", "refusal"),
+    [
+        pytest.param(
+            _record(BABEL_HARDCOVER, series_names=[]), "Babel: An Arcane History", ACCEPT, id="babel_both_subtitled"
+        ),
+        pytest.param(
+            _record(BABEL_HARDCOVER, direct_candidate=True),
+            "Babel: An Arcane History",
+            "subtitle match: the source had a direct",
+            id="babel_but_direct_candidate",
+        ),
+        pytest.param(
+            _record(BABEL_HARDCOVER, authors=()),
+            "Babel: An Arcane History",
+            "subtitle match: the record lists no author",
+            id="babel_no_author",
+        ),
+        pytest.param(
+            _record("Harry Potter and the Sorcerer's Stone: Spark Notes", authors=("SparkNotes", AUTHOR)),
+            "Harry Potter and the Sorcerer's Stone",
+            "derivative:",
+            id="spark_notes_listing_the_author",
+        ),
+        pytest.param(_record("Cinder", subtitle="Chapters 1-5"), "Cinder", "derivative:", id="excerpt"),
+        pytest.param(_record("The Hobbit: A Graphic Novel"), "The Hobbit", "derivative:", id="graphic_novel"),
+        pytest.param(
+            {**_record("Dungeon Crawler Carl"), "compilation": True},
+            "Dungeon Crawler Carl",
+            "derivative:",
+            id="compilation_flag",
+        ),
+        pytest.param(
+            {
+                **_record("Harry Potter and the Philosopher's Stone"),
+                "alternative_titles": ["Harry Potter à l'école des sorciers", "Harry Potter and the Sorcerer's Stone"],
+            },
+            "Harry Potter and the Sorcerer's Stone",
+            ACCEPT,
+            id="alternative_title",
+        ),
+        pytest.param(
+            {
+                **_record("Harry Potter and the Philosopher's Stone", authors=("Somebody Else",)),
+                "alternative_titles": ["Harry Potter and the Sorcerer's Stone"],
+            },
+            "Harry Potter and the Sorcerer's Stone",
+            "author:",
+            id="alternative_title_other_author",
+        ),
+        pytest.param(
+            {
+                **_record("Harry Potter and the Philosopher's Stone"),
+                "alternative_titles": ["Harry Potter and the Sorcerer's Stone: The Illustrated Edition Extra"],
+            },
+            "Harry Potter and the Sorcerer's Stone",
+            "title:",
+            id="alternative_title_must_match_in_full",
+        ),
+        pytest.param(
+            _record("The Gate of the Feral Gods", series_names=["Dungeon Crawler Carl"], series_position=4.0),
+            "Dungeon Crawler Carl Book 4",
+            ACCEPT,
+            id="series_position",
+        ),
+        pytest.param(
+            _record("The Dungeon Anarchist's Cookbook", series_names=["Dungeon Crawler Carl"], series_position=3.0),
+            "Dungeon Crawler Carl Book 4",
+            "title:",
+            id="series_position_differs",
+        ),
+        pytest.param(
+            _record("The Gate of the Feral Gods", series_names=["Another Series"], series_position=4.0),
+            "Dungeon Crawler Carl Book 4",
+            "title:",
+            id="series_name_differs",
+        ),
+        pytest.param(
+            _record("The Gate of the Feral Gods", series_position=4.0),
+            "Dungeon Crawler Carl Book 4",
+            "title:",
+            id="no_series_data",
+        ),
+    ],
+)
+def test_judge_record_shapes_seen_live(record, asked, refusal):
+    verdict = rg.judge_record(record, title=asked, author=AUTHOR)
+
+    assert (verdict is None) if refusal is ACCEPT else (verdict or "").startswith(refusal)
+
+
+# --- ranking search results -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("better", "worse"),
+    [
+        pytest.param(
+            {"title": "Cinder", "names": [AUTHOR]},
+            {"title": "Cinder", "names": ["Somebody Else"]},
+            id="author_over_other_author",
+        ),
+        pytest.param(
+            {"title": "Cinder", "subtitle": "Book One of the Lunar Chronicles", "names": [AUTHOR]},
+            {"title": "Cinder", "names": ["Perfection Learning Corporation"]},
+            id="the_authors_labelled_record_over_another_authors_plain_one",
+        ),
+        pytest.param(
+            {"title": "Cinder", "names": [AUTHOR]},
+            {"title": "Cinder: Chapters 1-5", "names": [AUTHOR]},
+            id="book_over_excerpt",
+        ),
+        pytest.param(
+            {"title": "Something Else", "names": ["Somebody Else"]},
+            {"title": "Cinder Study Guide", "names": [AUTHOR]},
+            id="derivative_last",
+        ),
+        pytest.param(
+            {"title": "Dune", "names": [AUTHOR]},
+            {"title": "Dune: House Atreides", "names": [AUTHOR]},
+            id="direct_over_subtitle",
+        ),
+        pytest.param(
+            {"title": "Cinder", "names": [AUTHOR]}, {"title": "Cinder", "names": []}, id="listed_author_over_none"
+        ),
+        pytest.param(
+            {"title": "Project Hail Mary", "names": [AUTHOR]},
+            {"title": "Project Hail Mary (Movie Tie-In)", "subtitle": "A Novel", "names": [AUTHOR]},
+            id="plain_title_over_tie_in",
+        ),
+        pytest.param(
+            {"title": "Harry Potter and the Sorcerer's Stone", "names": [AUTHOR]},
+            {
+                "title": "Harry Potter and the Philosopher's Stone",
+                "names": [AUTHOR],
+                "alternative_titles": ["Harry Potter and the Sorcerer's Stone"],
+            },
+            id="own_title_over_alternative_title",
+        ),
+    ],
+)
+def test_candidate_rank_orders(better, worse):
+    asked = worse.get("alternative_titles", [None])[0] or better["title"].split(":")[0]
+
+    def rank(candidate: dict) -> tuple:
+        return rg.candidate_rank(
+            candidate["title"],
+            candidate.get("subtitle"),
+            candidate["names"],
+            asked=asked,
+            author=AUTHOR,
+            alternative_titles=candidate.get("alternative_titles"),
+        )
+
+    assert rank(better) > rank(worse)
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        pytest.param({"title": "Dune", "names": [AUTHOR]}, True, id="direct"),
+        pytest.param({"title": "Dune", "subtitle": "A Novel", "names": [AUTHOR]}, True, id="direct_after_label"),
+        pytest.param({"title": "Dune", "names": []}, True, id="no_author_listed"),
+        pytest.param({"title": "Dune", "names": ["Somebody Else"]}, False, id="other_author"),
+        pytest.param({"title": "Dune", "subtitle": "House Atreides", "names": [AUTHOR]}, False, id="subtitle_only"),
+        pytest.param({"title": "Dune Messiah", "names": [AUTHOR]}, False, id="other_title"),
+        pytest.param(
+            {"title": "Dune: Spark Notes", "names": [AUTHOR], "alternative_titles": ["Dune"]},
+            False,
+            id="derivative_alias",
+        ),
+        pytest.param(
+            {"title": "Duna", "names": [AUTHOR], "alternative_titles": ["Dune"]}, True, id="alternative_title"
+        ),
+    ],
+)
+def test_is_direct_candidate(candidate, expected):
+    rank = rg.candidate_rank(
+        candidate["title"],
+        candidate.get("subtitle"),
+        candidate["names"],
+        asked="Dune",
+        author=AUTHOR,
+        alternative_titles=candidate.get("alternative_titles"),
+    )
+
+    assert rg.is_direct_candidate(rank) is expected
+
+
+# --- editions -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("format_text", "reading_format", "expected"),
+    [
+        pytest.param("ebook", None, rg.EBOOK, id="ebook"),
+        pytest.param("Kindle Edition", "Read", rg.EBOOK, id="kindle_filed_as_read"),
+        pytest.param("Audiobook", "Read", rg.AUDIO, id="audiobook_filed_as_read"),
+        pytest.param("Audible Audio", "Listened", rg.AUDIO, id="audible"),
+        pytest.param("Audio CD", "Listened", rg.AUDIO, id="audio_cd"),
+        pytest.param("OverDrive Listen audiobook", "Listened", rg.AUDIO, id="overdrive"),
+        pytest.param("Paperback", "Read", rg.PRINT, id="paperback"),
+        pytest.param("Hardcover", None, rg.PRINT, id="hardcover"),
+        pytest.param("Mass Market Paperback", None, rg.PRINT, id="mass_market"),
+        pytest.param(None, "Ebook", rg.EBOOK, id="only_reading_format_ebook"),
+        pytest.param("", "Listened", rg.AUDIO, id="only_reading_format_audio"),
+        pytest.param(None, "Read", rg.PRINT, id="only_reading_format_print"),
+        pytest.param("Web Novel", "Read", None, id="web_novel"),
+        pytest.param(None, None, None, id="nothing"),
+        pytest.param("Accordion", None, None, id="cd_inside_a_word_is_not_audio"),
+    ],
+)
+def test_medium(format_text, reading_format, expected):
+    assert rg.medium(format_text, reading_format) == expected

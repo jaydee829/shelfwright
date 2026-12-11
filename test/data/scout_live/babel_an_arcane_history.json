@@ -1,0 +1,766 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "Babel: An Arcane History",
+  "author": "R.F. Kuang",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "496492",
+         "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+         "subtitle": "An Arcane History of the Oxford Translators' Revolution",
+         "author_names": [
+          "R.F. Kuang"
+         ],
+         "users_read_count": 2859,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "Babel",
+          "Babel eller nødvendigheden af vold",
+          "Babel - Uma História Arcana",
+          "Babel, czyli o konieczności przemocy",
+          "Babel: Or the Necessity of Violence",
+          "Babel — Edição Ilustrada",
+          "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+          "Babel : mystinen kertomus",
+          "Вавилон. Сокрытая история",
+          "Babil: Oxford Çevirmenler Devriminin Gizemli Hikayesi",
+          "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+          "Babel. Una storia arcana",
+          "Babel: Ou a necessidade de violência",
+          "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+          "بابل: لا مفر من العنف",
+          "巴別塔",
+          "Babel: Una historia arcana",
+          "Babel: An Arcane History",
+          "Вавилон. Прихована історія",
+          "Babel, or the Necessity of Violence",
+          "Вавилон: Тайна история",
+          "Βαβέλ: Μια απόκρυφη ιστορία",
+          "Bábel, ​avagy az erőszak szükségszerűsége",
+          "Babylon neboli Nutnost násilí: Skryté dějiny revoluce oxfordských překladatelů",
+          "Babel: Akadémia jazykov a mágie"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+      "description": "(trimmed)",
+      "pages": 544,
+      "release_date": "2022-08-23",
+      "contributions": [
+       {
+        "author": {
+         "name": "R.F. Kuang"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "dark"
+       },
+       {
+        "tagSlug": "emotional"
+       },
+       {
+        "tagSlug": "challenging"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "fantasy"
+       },
+       {
+        "tagSlug": "historical-fiction"
+       },
+       {
+        "tagSlug": "dark-academia"
+       }
+      ],
+      "editions": [
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": "9780063021426",
+        "edition_format": "Hardcover",
+        "pages": 544,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 5937,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+        "isbn_13": "9780008501815",
+        "edition_format": "Hardcover",
+        "pages": 546,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 365,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel: An Arcane History",
+        "isbn_13": "9780063021457",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": 78360,
+        "release_date": "2022-08-23",
+        "users_count": 132,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780008501853",
+        "edition_format": null,
+        "pages": 546,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 88,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780063021440",
+        "edition_format": "Kindle",
+        "pages": 557,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 82,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780063021433",
+        "edition_format": "Paperback",
+        "pages": 545,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 72,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780008501839",
+        "edition_format": null,
+        "pages": 547,
+        "audio_seconds": null,
+        "release_date": "2022-09-01",
+        "users_count": 52,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": "9798885783644",
+        "edition_format": "Library Binding",
+        "pages": 953,
+        "audio_seconds": null,
+        "release_date": "2022-11-30",
+        "users_count": 27,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": null,
+        "edition_format": "ebook",
+        "pages": 708,
+        "audio_seconds": null,
+        "release_date": "2022-01-01",
+        "users_count": 24,
+        "country": {
+         "name": "Canada"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel: Or the Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+        "isbn_13": "9780008501822",
+        "edition_format": "Paperback",
+        "pages": 400,
+        "audio_seconds": null,
+        "release_date": "2022-01-01",
+        "users_count": 22,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel: Or the Necessity of Violence",
+        "isbn_13": null,
+        "edition_format": "Audible Audio",
+        "pages": null,
+        "audio_seconds": 78360,
+        "release_date": "2022-08-23",
+        "users_count": 8,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780063356085",
+        "edition_format": "Paperback",
+        "pages": 548,
+        "audio_seconds": null,
+        "release_date": "2023-08-29",
+        "users_count": 5,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+        "isbn_13": null,
+        "edition_format": "Audible Audio",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 5,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Babel: Or the Necessity of Violence: An Arcane History of The Oxford Translators' Revolution",
+        "isbn_13": "9798200975860",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 4,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": "9780063294189",
+        "edition_format": "Hardcover",
+        "pages": 560,
+        "audio_seconds": null,
+        "release_date": "2022-01-01",
+        "users_count": 3,
+        "country": {
+         "name": "Japan"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": "Unknown Binding",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 2,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 2,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": "9780063282056",
+        "edition_format": "",
+        "pages": 560,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 1,
+        "country": {
+         "name": "Japan"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or the Necessity of Violence",
+        "isbn_13": "9780008660567",
+        "edition_format": "Paperback",
+        "pages": 560,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2022-08-23",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "5YCBzwEACAAJ",
+     "volumeInfo": {
+      "title": "Babel",
+      "subtitle": "Or the Necessity of Violence: an Arcane History of the Oxford Translators' Revolution",
+      "authors": [
+       "R. F Kuang"
+      ],
+      "publishedDate": "2023-08",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "0008501858"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9780008501853"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "ZWRQEAAAQBAJ",
+     "volumeInfo": {
+      "title": "Babel",
+      "subtitle": "Or the Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+      "authors": [
+       "R. F. Kuang"
+      ],
+      "publishedDate": "2022-08-23",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780063021440"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0063021447"
+       }
+      ],
+      "pageCount": 830,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "EVn_zgEACAAJ",
+     "volumeInfo": {
+      "title": "Babel Indigo Special Edition",
+      "subtitle": "A Novel",
+      "authors": [
+       "R. F. Kuang"
+      ],
+      "publishedDate": "2022-08-23",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "0063282054"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9780063282056"
+       }
+      ],
+      "pageCount": 560,
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "jF2aEQAAQBAJ",
+     "volumeInfo": {
+      "title": "Babel Collector's Edition",
+      "subtitle": "Or the Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution",
+      "authors": [
+       "R. F. Kuang"
+      ],
+      "publishedDate": "2026-06-16",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780063432895"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0063432897"
+       }
+      ],
+      "pageCount": 779,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "pMSs0QEACAAJ",
+     "volumeInfo": {
+      "title": "P418: Babel",
+      "authors": [
+       "R.F. Kuang"
+      ],
+      "publishedDate": "2022",
+      "industryIdentifiers": [
+       {
+        "type": "OTHER",
+        "identifier": "OCLC:1544898794"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    }
+   ]
+  }
+ ]
+}

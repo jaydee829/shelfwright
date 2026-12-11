@@ -1,0 +1,1145 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "The Hobbit",
+  "author": "J.R.R. Tolkien",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "2459845",
+         "title": "The Hobbit, or There and Back Again",
+         "subtitle": "Heartache, Heritage, and Happiness",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 11356,
+         "series_names": [
+          "Middle Earth"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "哈比人",
+          "The Annotated Hobbit",
+          "The Hobbit ; The Fellowship of the Ring ; The Two Towers ; The Return of the King",
+          "Hobbit, czyli tam i z powrotem",
+          "Bilbo : en hobbits äventyr",
+          "The Hobbit Or, There and Back Again",
+          "The Hobbit",
+          "Хоббит, или Туда и обратно",
+          "El Hobbit",
+          "Le Hobbit",
+          "Hobbitten eller Ud og hjem igen",
+          "Hobbiten",
+          "A hobbit",
+          "The Hobbit, Part One",
+          "Der Hobbit",
+          "El Hobbit. La Desolacion de Smaug",
+          "Hobitas",
+          "Bilbo le Hobbit ou Histoire d'un aller et retour",
+          "Lo Hobbit",
+          "ホビットの冒険 上",
+          "Hobitti, eli, Sinne ja takaisin",
+          "Der Hobbit: Oder Hin und zurück",
+          "Hobbit, The",
+          "Хоббит",
+          "The Hobbit, or There and Back Again"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1683808",
+         "title": "The Hobbit: A Graphic Novel",
+         "subtitle": "A Graphic Novel",
+         "author_names": [
+          "Chuck Dixon",
+          "J.R.R. Tolkien",
+          "David Wenzel"
+         ],
+         "users_read_count": 484,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit",
+          "The Hobbit: A Graphic Novel",
+          "A hobbit",
+          "The Hobbit: Graphic Novel"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "485045",
+         "title": "The History of the Hobbit, Part One: Mr. Baggins",
+         "subtitle": "Mr. Baggins",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 42,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The History of the Hobbit, Part One: Mr. Baggins"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "503281",
+         "title": "The History of the Hobbit, One-Volume Edition",
+         "subtitle": "Mr Baggins and Return to Bag-End",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 8,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "compilation": false,
+         "alternative_titles": [
+          "The History of the Hobbit",
+          "The History of the Hobbit, One-Volume Edition",
+          "History of the Hobbit, The",
+          "The History of the Hobbit: One Volume Edition"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "503279",
+         "title": "The Hobbit: An Unexpected Journey - Visual Companion",
+         "subtitle": "An Unexpected Journey - Visual Companion",
+         "author_names": [
+          "Jude Fisher"
+         ],
+         "users_read_count": 19,
+         "series_names": [
+          "The Hobbit Film Series Visual Companions"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit",
+          "The Hobbit: An Unexpected Journey Visual Companion",
+          "The Hobbit: An Unexpected Journey - Visual Companion"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "213209",
+         "title": "The Hobbit: An Unexpected Journey - The Movie Storybook",
+         "subtitle": "An Unexpected Journey - The Movie Storybook",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 13,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit",
+          "The Hobbit: An Unexpected Journey - The Movie Storybook"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "253171",
+         "title": "The Hobbit: An Unexpected Journey Chronicles: Art Design",
+         "subtitle": "An Unexpected Journey Chronicles: Art & Design",
+         "author_names": [
+          "Daniel Falconer",
+          "Dan Hennah",
+          "Richard Taylor"
+         ],
+         "users_read_count": 10,
+         "series_names": [
+          "The Hobbit Chronicles"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit An Unexpected Journey",
+          "The Hobbit: An Unexpected Journey - Chronicles I: Art & Design"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "820935",
+         "title": "The Hobbit: The Desolation of Smaug - Visual Companion",
+         "subtitle": "The Desolation of Smaug - Visual Companion",
+         "author_names": [
+          "Jude Fisher",
+          "Richard Armitage"
+         ],
+         "users_read_count": 10,
+         "series_names": [
+          "The Hobbit Film Series Visual Companions"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit: The Desolation of Smaug - Visual Companion"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "485044",
+         "title": "The History of the Hobbit, Part Two: Return to Bag-End",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 4,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The History of the Hobbit, Part Two: Return to Bag-End"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1317461",
+         "title": "The Hobbit: The Desolation of Smaug - Chronicles III: Art & Design",
+         "subtitle": "The Desolation of Smaug - Chronicles III: Art & Design",
+         "author_names": [
+          "Daniel Falconer",
+          "Ra Vincent",
+          "Alan Lee"
+         ],
+         "users_read_count": 2,
+         "series_names": [
+          "The Hobbit Chronicles"
+         ],
+         "featured_series_position": 3.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The Hobbit: The Desolation of Smaug - Chronicles III: Art & Design"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "The Hobbit, or There and Back Again",
+      "description": "(trimmed)",
+      "pages": 320,
+      "release_date": "1937-09-21",
+      "contributions": [
+       {
+        "author": {
+         "name": "J.R.R. Tolkien"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "adventurous"
+       },
+       {
+        "tagSlug": "lighthearted"
+       },
+       {
+        "tagSlug": "funny"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "fantasy"
+       },
+       {
+        "tagSlug": "classics"
+       },
+       {
+        "tagSlug": "adventure"
+       }
+      ],
+      "editions": [
+       {
+        "title": "The Hobbit, or There and Back Again",
+        "isbn_13": "9780618260300",
+        "edition_format": "Paperback",
+        "pages": 365,
+        "audio_seconds": null,
+        "release_date": "2002-08-15",
+        "users_count": 9673,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780618968633",
+        "edition_format": "Paperback",
+        "pages": 300,
+        "audio_seconds": null,
+        "release_date": "2007-09-21",
+        "users_count": 1560,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit or, There and Back Again",
+        "isbn_13": "9780547951966",
+        "edition_format": null,
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2012-02-15",
+        "users_count": 413,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780547951973",
+        "edition_format": null,
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2012-02-15",
+        "users_count": 347,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9781705009048",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 41040,
+        "release_date": "2020-09-21",
+        "users_count": 330,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780544115552",
+        "edition_format": "ebook",
+        "pages": 322,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 290,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780261103344",
+        "edition_format": "Paperback",
+        "pages": 305,
+        "audio_seconds": null,
+        "release_date": "1996-05-07",
+        "users_count": 250,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": "ebook",
+        "pages": 322,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 230,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780007322602",
+        "edition_format": null,
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2009-04-20",
+        "users_count": 187,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780261102217",
+        "edition_format": "Paperback",
+        "pages": 310,
+        "audio_seconds": null,
+        "release_date": "2008-12-13",
+        "users_count": 61,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780006754022",
+        "edition_format": "Paperback",
+        "pages": 365,
+        "audio_seconds": null,
+        "release_date": "1998-11-02",
+        "users_count": 54,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9781461836179",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 39900,
+        "release_date": "2011-05-13",
+        "users_count": 44,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "1996-05-07",
+        "users_count": 44,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit, or There and Back Again",
+        "isbn_13": "9780618002214",
+        "edition_format": "Paperback",
+        "pages": 275,
+        "audio_seconds": null,
+        "release_date": "1999-01-01",
+        "users_count": 42,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit: Or There and Back Again",
+        "isbn_13": "9780544445796",
+        "edition_format": "Leather Bound",
+        "pages": 300,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 39,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780061952845",
+        "edition_format": null,
+        "pages": 322,
+        "audio_seconds": null,
+        "release_date": "2009-04-20",
+        "users_count": 37,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780008376116",
+        "edition_format": "Hardcover",
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2020-06-25",
+        "users_count": 34,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit, Part One",
+        "isbn_13": "9780007926664",
+        "edition_format": "Paperback",
+        "pages": 230,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 30,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780395177112",
+        "edition_format": "Leather Bound",
+        "pages": 317,
+        "audio_seconds": null,
+        "release_date": "1973-10-24",
+        "users_count": 22,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780547928227",
+        "edition_format": "Paperback",
+        "pages": 300,
+        "audio_seconds": null,
+        "release_date": "2012-09-18",
+        "users_count": 22,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "1993-01-01",
+        "users_count": 22,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9781705009055",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 37500,
+        "release_date": "2020-09-21",
+        "users_count": 21,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780008433840",
+        "edition_format": "Audible",
+        "pages": null,
+        "audio_seconds": 37440,
+        "release_date": "2020-09-03",
+        "users_count": 17,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": "Hardcover",
+        "pages": 271,
+        "audio_seconds": null,
+        "release_date": "2002-08-15",
+        "users_count": 15,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9781470337582",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 39900,
+        "release_date": "2012-10-09",
+        "users_count": 14,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780048230706",
+        "edition_format": "Paperback",
+        "pages": 288,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 13,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780544174221",
+        "edition_format": "Hardcover",
+        "pages": 384,
+        "audio_seconds": null,
+        "release_date": "2013-10-01",
+        "users_count": 13,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780007270613",
+        "edition_format": "Paperback",
+        "pages": 384,
+        "audio_seconds": null,
+        "release_date": "2008-04-01",
+        "users_count": 11,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": 39900,
+        "release_date": "2012-10-09",
+        "users_count": 11,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780048231888",
+        "edition_format": "Paperback",
+        "pages": 287,
+        "audio_seconds": null,
+        "release_date": "1989-01-01",
+        "users_count": 10,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780544045521",
+        "edition_format": "Hardcover",
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2012-10-30",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780048231475",
+        "edition_format": "Hardcover",
+        "pages": 256,
+        "audio_seconds": null,
+        "release_date": "1978-08-31",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit, or, There and Back Again",
+        "isbn_13": "9780606008112",
+        "edition_format": "Mass Market Paperback",
+        "pages": 304,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": "Paperback",
+        "pages": 389,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 8,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780345253422",
+        "edition_format": "Mass Market Paperback",
+        "pages": 287,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 8,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780345235121",
+        "edition_format": "Paperback",
+        "pages": 306,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 7,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780007487295",
+        "edition_format": "",
+        "pages": 400,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 7,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780788789823",
+        "edition_format": "Audio CD",
+        "pages": null,
+        "audio_seconds": 39900,
+        "release_date": "1937-09-21",
+        "users_count": 7,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": null,
+        "edition_format": "ebook",
+        "pages": 320,
+        "audio_seconds": null,
+        "release_date": "2009-04-20",
+        "users_count": 6,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Hobbit",
+        "isbn_13": "9780007487288",
+        "edition_format": "Paperback",
+        "pages": 389,
+        "audio_seconds": null,
+        "release_date": "1937-09-21",
+        "users_count": 6,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "U799AY3yfqcC",
+     "volumeInfo": {
+      "title": "The Hobbit",
+      "authors": [
+       "J. R. R. Tolkien"
+      ],
+      "publishedDate": "2009-04-20",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780007322602"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0007322607"
+       }
+      ],
+      "pageCount": 329,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "Fse0EAAAQBAJ",
+     "volumeInfo": {
+      "title": "The Hobbit Illustrated by the Author",
+      "subtitle": "Illustrated by J.R.R. Tolkien",
+      "authors": [
+       "J. R. R. Tolkien"
+      ],
+      "publishedDate": "2023-09-19",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780063347540"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0063347547"
+       }
+      ],
+      "pageCount": 396,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "Xca0EAAAQBAJ",
+     "volumeInfo": {
+      "title": "The Hobbit: Illustrated by the Author",
+      "authors": [
+       "J. R. R. Tolkien"
+      ],
+      "publishedDate": "2023-09-14",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780008627843"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0008627843"
+       }
+      ],
+      "pageCount": 387,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "OlCHcjX0RT4C",
+     "volumeInfo": {
+      "title": "The Hobbit",
+      "authors": [
+       "J.R.R. Tolkien"
+      ],
+      "publishedDate": "2012-11-08",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780544115552"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0544115554"
+       }
+      ],
+      "pageCount": 167,
+      "language": "en",
+      "categories": [
+       "Young Adult Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "bDWhYgEACAAJ",
+     "volumeInfo": {
+      "title": "The Hobbit, by J.r.r. Tolkien (3 Cassettes).",
+      "authors": [
+       "J. R. R. Tolkien",
+       "Nicol* Williamson"
+      ],
+      "industryIdentifiers": [
+       {
+        "type": "OTHER",
+        "identifier": "OCLC:655784299"
+       }
+      ],
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    }
+   ]
+  }
+ ]
+}

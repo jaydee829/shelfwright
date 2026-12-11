@@ -27,6 +27,24 @@ a plain WSL shell at `~/agentic_librarian` with the Cloud SQL proxy running and
 `PROD_DB_URL` set, docker-wrapped Python. The checkout in that directory must contain this
 tool (pull `main` after the PR merges).
 
+## 0. Smoke the scouts against the live APIs (optional, read-only)
+
+After the deploy and before the repair, check that the sources still answer the way the
+guard expects. This calls Hardcover and Google Books only; it does not touch the database.
+
+```bash
+docker run --rm -v "$PWD":/app -w /app \
+  -e HARDCOVER_API_KEY -e GOOGLE_BOOKS_API_KEY -e GOOGLE_SEARCH_API_KEY \
+  agentic_librarian-app:latest python scripts/scout_smoke.py
+```
+
+It runs 35 titles (about a hundred requests, a few minutes) and prints, per title, what each
+source returned, `accepted` or `discarded (<which check failed>)`, and the ISBN and page count
+that would be stored. On 2026-12-11 it ended `35 of 35 found; 29 with an ISBN.` A title that
+is `NOT FOUND`, a study guide or boxed set shown as `accepted`, or an ISBN that is not an
+English edition's is a reason to stop and look before more books are enriched. To try other
+titles: `--titles file` with one `Title | Author | format` per line.
+
 ## 1. Back up first
 
 Take an on-demand backup and note its ID and time (`rollback.md` section 5 has the commands
@@ -59,6 +77,9 @@ left untouched.
 Open the JSON file. Check:
 
 - `database` is the database you meant and `generated_at` is this run.
+- Do not assume which member of a group is the wrong one. The issue took 9781039452275 for
+  *Beware of Chicken* book 1's ISBN; Google Books files it under book 2. The tool blanks
+  every member for that reason.
 - `summary.shared_isbns` and `summary.isbns_by_number_of_works` are close to the census
   above (22; `{"2": 19, "3": 2, "5": 1}`). They can be a little higher if books were added
   since.

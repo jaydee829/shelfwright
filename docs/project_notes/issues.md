@@ -681,6 +681,9 @@ This file tracks work history and ticket references.
   Result selection in both prefers the asked-for title. `scripts/repair_shared_isbns.py` blanks every ISBN that is on
   more than one work (dry run, reviewed report, apply). No migration.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/145
-- **Notes**: Runbook `docs/runbooks/isbn-repair-145.md`. Not run against the live APIs.
-  Residuals in ADR-075: a title the sources spell differently is now "not found", format is
-  not checked, blanked editions refill only through the completion pass.
+- **Notes**: Runbook `docs/runbooks/isbn-repair-145.md`. Checked against the live APIs with
+  `scripts/scout_smoke.py` on 2026-12-11 (35 titles: 35 found, 29 with an ISBN; before the
+  change 31 found, with translations' ISBNs and a study guide). Responses recorded in
+  `test/data/scout_live`. Residuals in ADR-075: a title the sources spell differently is
+  "not found", the ISBN is blank when no English edition of the format has one, blanked
+  editions refill only through the completion pass.

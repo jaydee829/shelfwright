@@ -1,0 +1,713 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "Cinder (The Lunar Chronicles, #1)",
+  "author": "Marissa Meyer",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "309809",
+         "title": "Cinder",
+         "subtitle": "Chapters 1-5",
+         "author_names": [
+          "Marissa Meyer"
+         ],
+         "users_read_count": 1535,
+         "series_names": [
+          "The Lunar Chronicles"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Золушка",
+          "Cinder",
+          "Σίντερ",
+          "Sindė",
+          "Wie Monde so silbern",
+          "Сіндер",
+          "Синдер",
+          "The Lunar Chronicles",
+          "Cinder: Chapters 1-5"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "530244",
+         "title": "Cinder",
+         "author_names": [
+          "Marie Sexton"
+         ],
+         "users_read_count": 13,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1147693",
+         "title": "Cinder",
+         "author_names": [
+          "Jessica Sorensen"
+         ],
+         "users_read_count": 8,
+         "series_names": [
+          "Death Collectors"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder X",
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2029078",
+         "title": "Cinder",
+         "author_names": [
+          "D.N. Bryn"
+         ],
+         "users_read_count": 4,
+         "series_names": [
+          "The GriMM Tales"
+         ],
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2675489",
+         "title": "Cinder",
+         "author_names": [
+          "Hailey Rodger"
+         ],
+         "users_read_count": 4,
+         "series_names": [
+          "Maplewood Fire"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2804900",
+         "title": "Cinder",
+         "author_names": [
+          "Penny Dee"
+         ],
+         "users_read_count": 3,
+         "series_names": [
+          "MC Fables"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1374381",
+         "title": "Cinder",
+         "author_names": [
+          "Nyx Halliwell"
+         ],
+         "users_read_count": 1,
+         "series_names": [
+          "The Sister Witches of Story Cove"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder",
+          "Cinder, Sister Witches of Story Cove Spellbinding Cozy Mystery Series, Book 1"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1753446",
+         "title": "Cinder",
+         "author_names": [
+          "Derekica Snake"
+         ],
+         "users_read_count": 0,
+         "series_names": [
+          "Blood Nation"
+         ],
+         "featured_series_position": 2.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1300152",
+         "title": "Cinder",
+         "author_names": [
+          "Chelle Bliss"
+         ],
+         "users_read_count": 0,
+         "series_names": [
+          "Men of Inked: Heatwave"
+         ],
+         "featured_series_position": 13.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1875892",
+         "title": "Cinder",
+         "author_names": [
+          "Will  Wright"
+         ],
+         "users_read_count": 0,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "Cinder"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Cinder",
+      "description": "(trimmed)",
+      "pages": 448,
+      "release_date": "2012-01-03",
+      "contributions": [
+       {
+        "author": {
+         "name": "Marissa Meyer"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "adventurous"
+       },
+       {
+        "tagSlug": "tense"
+       },
+       {
+        "tagSlug": "emotional"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "science-fiction"
+       },
+       {
+        "tagSlug": "fantasy"
+       },
+       {
+        "tagSlug": "dystopian"
+       }
+      ],
+      "editions": [
+       {
+        "title": "Cinder",
+        "isbn_13": "9781427215017",
+        "edition_format": "OverDrive Listen audiobook",
+        "pages": null,
+        "audio_seconds": 36179,
+        "release_date": "2012-01-03",
+        "users_count": 396,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780312641894",
+        "edition_format": "Hardcover",
+        "pages": 390,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 283,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781250768889",
+        "edition_format": "Hardcover",
+        "pages": 448,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 266,
+        "country": {
+         "name": "Belgium"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781250007209",
+        "edition_format": "Paperback",
+        "pages": 440,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 51,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781466800113",
+        "edition_format": "ebook",
+        "pages": 400,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 33,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": null,
+        "edition_format": "Kindle",
+        "pages": 418,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 24,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781250851031",
+        "edition_format": "",
+        "pages": 448,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 17,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780545551939",
+        "edition_format": "Paperback",
+        "pages": 390,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 10,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781427215000",
+        "edition_format": "Audio CD",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780545567473",
+        "edition_format": "Paperback",
+        "pages": 390,
+        "audio_seconds": null,
+        "release_date": "2013-01-03",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780141971742",
+        "edition_format": "ebook",
+        "pages": 400,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 8,
+        "country": {
+         "name": "Canada"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780141340135",
+        "edition_format": "Paperback",
+        "pages": 355,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 7,
+        "country": {
+         "name": "Canada"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781489394934",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 7,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781427237088",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 2,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781432875855",
+        "edition_format": null,
+        "pages": 497,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder: Chapters 1-5",
+        "isbn_13": "9781466805880",
+        "edition_format": "Kindle Edition",
+        "pages": 32,
+        "audio_seconds": null,
+        "release_date": "2011-01-01",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9781410446077",
+        "edition_format": "",
+        "pages": 495,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Cinder",
+        "isbn_13": "9780606286336",
+        "edition_format": "Library Binding",
+        "pages": 448,
+        "audio_seconds": null,
+        "release_date": "2012-01-03",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "UEU5zgEACAAJ",
+     "volumeInfo": {
+      "title": "Cinder",
+      "authors": [
+       "Perfection Learning Corporation"
+      ],
+      "publishedDate": "2021-02",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "1663604975"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9781663604972"
+       }
+      ],
+      "language": "en"
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "uYZNjZ57xaAC",
+     "volumeInfo": {
+      "title": "Cinder: Chapters 1-5",
+      "authors": [
+       "Marissa Meyer"
+      ],
+      "publishedDate": "2011-12-06",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9781466805880"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "1466805889"
+       }
+      ],
+      "pageCount": 62,
+      "language": "en",
+      "categories": [
+       "Young Adult Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "DdR-cUp7ooYC",
+     "volumeInfo": {
+      "title": "Cinder",
+      "subtitle": "Book One of the Lunar Chronicles",
+      "authors": [
+       "Marissa Meyer"
+      ],
+      "publishedDate": "2012-01-03",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9781466800113"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "1466800119"
+       }
+      ],
+      "pageCount": 400,
+      "language": "en",
+      "categories": [
+       "Young Adult Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "68FrzQEACAAJ",
+     "volumeInfo": {
+      "title": "The Lunar Chronicles Boxed Set: Cinder, Scarlet, Cress, Fairest, Stars Above, Winter",
+      "authors": [
+       "Marissa Meyer"
+      ],
+      "publishedDate": "2020-10-13",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "1250774071"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9781250774071"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Young Adult Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "Afmx_Es3oJwC",
+     "volumeInfo": {
+      "title": "The Lunar Chronicles: Cinder",
+      "authors": [
+       "Marissa Meyer"
+      ],
+      "publishedDate": "2012-01-05",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780141340135"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0141340134"
+       }
+      ],
+      "pageCount": 320,
+      "language": "en",
+      "categories": [
+       "Juvenile Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    }
+   ]
+  }
+ ]
+}
