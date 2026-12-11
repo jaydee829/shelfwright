@@ -2184,3 +2184,109 @@ This file documents key architectural decisions, their context, and trade-offs.
   never wrote to `suggestions`; it now records the pitch when there is none.
 - **The Claude backend** has the same schemas, descriptions and prompt, and no turn
   context: a save-created pitch there has no `turn_id` and no position.
+
+### ADR-074: Four book formats, one normaliser, and a merge-aware cleanup of the stored ones (2026-12-11)
+
+**Context:**
+- GH #81: the catalog held `ebook` and `e-book`, `paperback`, `trade paperback` and `mass
+  market paperback`, `audiobook` and `audio drama`. The Analysis page counted them as
+  different formats, and 16 works had two editions for what a reader calls one format.
+- Three places each kept their own list: the CSV import (`_BINDING_TO_FORMAT`), `PATCH
+  /history` (`HISTORY_FORMATS`, ADR-061) and the To Read service (`VALID_FORMATS`). The paths
+  fed by a model (`add_book_to_history`, `enrich_and_persist_work`) and `POST /books` stored
+  whatever string they were given.
+- `uq_editions_work_format (work_id, format)` is case-sensitive and allows one edition per
+  spelling, so renaming `e-book` to `ebook` on a work that has both violates it.
+
+**Decision:**
+- **Four formats, owner's call:** `ebook`, `audiobook`, `paperback`, `hardcover`. Every
+  variant collapses into one of them and no finer distinction is stored (mass market and
+  trade paperback are both `paperback`; leatherbound is `hardcover`; audio CD and audio drama
+  are `audiobook`).
+- **One module, `core/formats.py`:** the vocabulary and the variant table.
+  `canonical_format(value)` returns one of the four or None. `require_format(value)`
+  returns one of the four or raises `UnknownFormatError` (a `ValueError`). Matching ignores
+  case, surrounding whitespace, hyphens and underscores.
+- **Nothing outside the four is stored** (owner's decision, 2026-12-11, during review of the
+  PR; the first version of this ADR let unrecognised input through). Each boundary refuses in
+  its own way and writes nothing:
+  - `POST /books`, `PATCH /history`, the To Read routes: 422.
+  - `add_book_to_history`, `enrich_and_persist_work`, `update_reading_status`: an `Error:`
+    reply naming the four values, for the model to act on. A missing or blank format on the
+    first two still means `ebook`.
+  - `update_reading_status` no longer logs a read as `Unknown`. With no format from the
+    reader, none on the To Read entry and no single edition with a usable one, it replies
+    that nothing was logged and asks for the format.
+  - The legacy Dagster ETL skips the row with a warning naming the format and title
+    (`cleaning.drop_unknown_formats`, called from `HistoryIngestor.clean`). Skip rather than
+    fail: one bad row should not stop a partition, and the log says what to fix.
+  - The CSV import keeps its deliberate default: an unrecognised or blank binding is `ebook`
+    (`imports/parsing._normalize_format`). The worker applies the same rule again to a row
+    staged before this change.
+- **A last line of defence under the boundaries.** `two_phase.enrich_fast` and
+  `add_read_event` call `require_format` before opening a session, and
+  `persist.merge_edition_and_narrators` calls it before creating an edition (a None format
+  included), so a caller that skipped its own check raises instead of storing a fifth value.
+- **An existing edition is still found by its exact string.** `merge_edition_and_narrators`
+  looks that up first, so a pass that read a pre-cleanup spelling off an existing edition
+  (the deep pass, the completion pass) updates that row instead of failing or adding a
+  sibling. Only creation is restricted.
+- **The model is told the four values**: both copies of the Librarian prompt, the tool
+  docstrings, and an `enum` on `format` in the Claude backend's tool schemas.
+- **Cleanup tool** (`etl/format_cleanup.py`, `scripts/cleanup_formats.py`, runbook
+  `docs/runbooks/format-cleanup-81.md`): dry run writes a report of every operation by id;
+  apply locks the tables, plans again and refuses unless the plan equals the report.
+  - Survivor of a merge: the edition already spelled canonically, else the lowest id.
+  - The survivor keeps its own `isbn_13`, `page_count`, `audio_minutes` and
+    `publication_date` and takes a loser's only where its own is NULL; narrators are unioned.
+  - Reading history is repointed. One reader with the same completion date on two merged
+    editions is one read recorded twice: one row is kept, filled from the other where NULL,
+    and the other is deleted. A differing rating, note or start date on the deleted row is
+    listed in the report as `discarded`.
+  - `to_read.format` and `import_rows.raw_format` are renamed too.
+  - A stored format that cannot be mapped is listed in the report by table and id
+    (`summary.unmappable_rows`), the dry run prints `BLOCKED`, and apply refuses while one
+    exists, including one that appears after the review. A NULL format is not a fifth value
+    and does not block.
+  - The tool reads the foreign keys to `editions` and `reading_history` from the database
+    and refuses if they are not the ones it handles.
+- **No migration in this PR. Follow-up after the production cleanup:** a CHECK constraint
+  on `editions.format` and on `to_read.format` (`format IS NULL OR format IN (the four)`).
+  It cannot be added first: it would fail on the rows the cleanup exists to fix.
+
+**Residuals:**
+- **Enforcement is in code until the CHECK constraint lands.** Raw SQL, an operator
+  script, or new code that constructs an `Edition` or sets `to_read.format` without going
+  through the paths above is not stopped by the database. The works-merge tool moves
+  existing editions between works and does not set formats.
+- **`import_rows.raw_format` gets no constraint.** It is a staging value; the worker maps it
+  on the way out and the cleanup renames or reports what is stored.
+- **NULL formats stay.** No new edition is created with one, existing ones are untouched,
+  and `to_read.format` is NULL by design until the reader picks.
+- **`/internal/complete-edition` takes a format** and is not validated: it only looks up an
+  existing `(work_id, format)` edition and returns "missing" when there is none, so it
+  cannot create one.
+- **`enrich_and_persist_work` now has a third kind of return value**: a string starting
+  `Error:`, besides a work id and None. The two programmatic callers (`agents/pipeline.py`,
+  the Claude backend) never pass a format, so they cannot receive it.
+- **The Librarian asks for a format more often.** "I read that" about a book with several
+  editions and no To Read format now takes one more turn. How the model handles the new
+  error replies has not been run against a live model.
+- **The variant table is a list.** A spelling not on it is refused, not guessed. In stored
+  data the cleanup reports it and will not apply until someone corrects the row or adds the
+  spelling.
+- **A discarded note is gone after apply** unless the operator acts on the report first. The
+  tool does not concatenate notes.
+- **Between deploy and the cleanup run** a work whose only ebook edition is spelled `e-book`
+  gets a second, canonical edition the first time a read is logged against it. The cleanup
+  merges it; this is the same thing that produced the 16 existing pairs.
+- **The apply blocks everything but plain reads** on five tables for one transaction
+  (EXCLUSIVE mode, so that a session that row-locks and then updates cannot deadlock with the
+  tool's own row updates). A transaction already in progress makes it give up after 10
+  seconds without changing anything. Taking five table locks can still deadlock with a
+  request holding one and wanting another; Postgres aborts one of the two. Not exercised
+  under load.
+- **`availability_cache.payload`** holds Libby's own labels (`eBook`, `Audiobook`). They are
+  display text from the library, not catalog formats, and are not touched.
+- **Amends ADR-061**: `PATCH /history` now also accepts known variants and stores the
+  canonical format; its own `HISTORY_FORMATS` set is gone.

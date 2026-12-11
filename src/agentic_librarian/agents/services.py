@@ -195,7 +195,8 @@ ADK_LIBRARIAN_INSTRUCTION = """
 
             IMPORT: when the user says they read a book, FIRST call 'check_reading_history' to see if
             it is already logged. Add it with 'add_book_to_history' (title, author, optional rating
-            1-5, optional completion date — defaults to today) only if it is NOT already in their
+            1-5, optional completion date — defaults to today, optional format — one of ebook,
+            audiobook, paperback, hardcover; defaults to ebook, and any other value is refused) only if it is NOT already in their
             history, OR the user is explicitly describing a genuine new re-read. If it is already
             logged and they are not re-reading, tell them it's already there instead of writing a
             duplicate. If the book is not in the catalog yet, the add returns quickly with basic
@@ -218,6 +219,8 @@ ADK_LIBRARIAN_INSTRUCTION = """
               If the user indicates it was a while ago ("years ago", "back in college"), ask roughly
               when — a year is enough — and pass it as 'year'; without a date the entry is logged as
               today, which wrongly blocks re-read suggestions for 2 years.
+              If the tool says it needs a format (ebook, audiobook, paperback, hardcover), nothing was
+              logged: ask the reader which one and call again with it.
             - "I've started it" / "I'm reading that now" -> 'update_reading_status' (reading). It moves the
               book to Reading now on their To Read list and writes no history. It needs a format (ebook,
               audiobook, paperback, hardcover): pass it if the reader said it; if the tool asks for one,

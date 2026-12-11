@@ -1,7 +1,12 @@
+import logging
 import re
 from datetime import date
 
 import pandas as pd
+
+from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
+
+logger = logging.getLogger(__name__)
 
 
 def split_formats(df: pd.DataFrame) -> pd.DataFrame:
@@ -11,11 +16,36 @@ def split_formats(df: pd.DataFrame) -> pd.DataFrame:
 
     df["format"] = df["format"].str.split(",")
     df = df.explode("format")
-    df["format"] = df["format"].str.strip()
+    # A known spelling becomes its canonical format; anything else is left as written for
+    # `drop_unknown_formats` to report and remove.
+    df["format"] = df["format"].str.strip().map(lambda value: canonical_format(value) or value)
     # explode() duplicates index labels for multi-format rows; reset so the downstream column-wise
     # concats in split_authors/split_narrators can align (a non-unique index raises InvalidIndexError).
     df = df.reset_index(drop=True)
     return df
+
+
+def drop_unknown_formats(df: pd.DataFrame) -> pd.DataFrame:
+    """Remove rows whose format is not one of the catalog's four, with a warning.
+
+    The catalog stores nothing else (GH #81, ADR-074), and persist would refuse the row. A
+    skipped row is named in the log so the source file can be corrected and re-run.
+
+    Args:
+        df: Rows after `split_formats`.
+
+    Returns:
+        The rows whose format is canonical, re-indexed.
+    """
+    known = df["format"].map(lambda value: canonical_format(value) is not None)
+    for _, row in df[~known].iterrows():
+        logger.warning(
+            "skipping row with unrecognised format %r (title %r): the catalog stores only %s",
+            row["format"],
+            row.get("Title"),
+            ", ".join(CANONICAL_FORMATS),
+        )
+    return df[known].reset_index(drop=True)
 
 
 def parse_completion_date(date_str: str, fallback_year: int | None = None) -> date | None:

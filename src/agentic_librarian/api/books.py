@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
+from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
@@ -35,6 +36,14 @@ class AddBookRequest(BaseModel):
         if not v or not v.strip():
             raise ValueError("must be a non-empty string")
         return v.strip()
+
+    @field_validator("format")
+    @classmethod
+    def _format_vocab(cls, v: str) -> str:
+        normalized = canonical_format(v)
+        if normalized is None:
+            raise ValueError(f"format must be one of: {FORMAT_CHOICES}")
+        return normalized
 
     @field_validator("rating", mode="before")
     @classmethod

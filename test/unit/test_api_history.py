@@ -221,7 +221,13 @@ def test_patch_history_format_vocab_validation(body, expected_status):
 
 
 @pytest.mark.parametrize(
-    "raw", [pytest.param("Audiobook", id="capitalized"), pytest.param("  audiobook  ", id="padded")]
+    "raw",
+    [
+        pytest.param("Audiobook", id="capitalized"),
+        pytest.param("  audiobook  ", id="padded"),
+        pytest.param("Audio CD", id="known_variant"),
+        pytest.param("audio-book", id="hyphenated"),
+    ],
 )
 def test_patch_history_format_is_case_and_space_normalized(raw):
     """Accepted spellings normalize to the canonical lowercase vocab before any DB work —

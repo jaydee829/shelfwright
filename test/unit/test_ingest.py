@@ -53,12 +53,12 @@ def test_ingestor_year_inference_strict():
     # Scenario: Row with ambiguous date, row with full date, and tricky day/month numbers
     df = pd.DataFrame(
         [
-            {"Title": "A", "Author": "X", "Date complete": "15-May", "format": "hc"},
+            {"Title": "A", "Author": "X", "Date complete": "15-May", "format": "hardcover"},
             {
                 "Title": "B",
                 "Author": "Y",
                 "Date complete": "12/14/2023",
-                "format": "hc",
+                "format": "hardcover",
             },  # 12 and 14 shouldn't match as years
         ]
     )
@@ -92,3 +92,24 @@ def test_ingestor_to_models(sample_df):
     assert len(boundless.contributors) > 0
     assert boundless.contributors[0].author.name == "R.A. Salvatore"
     assert boundless.contributors[0].role == "Author"
+
+
+def test_ingestor_skips_rows_with_an_unrecognised_format_and_says_so(caplog):
+    """GH #81: the catalog stores four formats; a row in any other is left out, loudly."""
+    df = pd.DataFrame(
+        [
+            {"Title": "Kept", "Author": "X", "Date complete": "1/2/2023", "format": "Trade Paperback"},
+            {"Title": "Skipped", "Author": "Y", "Date complete": "1/3/2023", "format": "scroll"},
+            {"Title": "Both", "Author": "Z", "Date complete": "1/4/2023", "format": "e-book, vinyl"},
+        ]
+    )
+
+    with caplog.at_level("WARNING", logger="agentic_librarian.etl.cleaning"):
+        cleaned = HistoryIngestor(df).clean()
+
+    assert list(zip(cleaned["Title"], cleaned["format"], strict=True)) == [("Kept", "paperback"), ("Both", "ebook")]
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 2
+    assert "'scroll'" in warnings[0] and "'Skipped'" in warnings[0]
+    assert "'vinyl'" in warnings[1] and "'Both'" in warnings[1]
+    assert all("ebook, audiobook, paperback, hardcover" in message for message in warnings)

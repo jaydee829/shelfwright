@@ -317,3 +317,38 @@ def test_add_book_not_on_the_list_reports_to_read_not_resolved(client, monkeypat
 
     assert resp.status_code == 200
     assert resp.json()["to_read_resolved"] is False
+
+
+@pytest.mark.parametrize("fmt", ["graphic novel", "Unknown", "vinyl", "", 7])
+def test_add_book_rejects_a_format_outside_the_four_and_writes_nothing(client, db_url, monkeypatch, fmt):
+    """GH #81: 422 before the scouts run, and no work, edition or read is created."""
+    scouted, enqueued = [], []
+    monkeypatch.setattr(books_mod, "enqueue_enrichment", lambda wid, user_id=None: enqueued.append(wid) or True)
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: scouted.append("fast") or _FakeManager({}))
+
+    resp = client.post("/api/books", json={"title": "Refused", "author": "An Author", "format": fmt})
+
+    assert resp.status_code == 422
+    assert scouted == [] and enqueued == []
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as s:
+        assert s.query(Work).count() == 0
+        assert s.query(Edition).count() == 0
+        assert s.query(ReadingHistory).count() == 0
+        assert s.query(Author).count() == 0
+    manager.engine.dispose()
+
+
+@pytest.mark.parametrize(("given", "stored"), [("e-book", "ebook"), ("Trade Paperback", "paperback")])
+def test_add_book_stores_a_known_variant_as_its_canonical_format(client, db_url, monkeypatch, given, stored):
+    monkeypatch.setattr(books_mod, "enqueue_enrichment", lambda wid, user_id=None: True)
+    _stub_fast(monkeypatch, {"title": "Variant", "contributors": [{"name": "V Author", "role": "Author"}]})
+
+    resp = client.post("/api/books", json={"title": "Variant", "author": "V Author", "format": given})
+
+    assert resp.status_code == 200
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as s:
+        assert [e.format for e in s.query(Edition).all()] == [stored]
+        assert s.query(ReadingHistory).count() == 1
+    manager.engine.dispose()

@@ -81,7 +81,9 @@ def test_mcp_discovery_and_filtering_real_db(db_url, standard_books):
             assert status["status"] == "Unread"
 
             # 4. Verify update_reading_status
-            reply = update_reading_status(standard_books[0]["title"], standard_books[0]["author"], "read")
+            reply = update_reading_status(
+                standard_books[0]["title"], standard_books[0]["author"], "read", format="ebook"
+            )
             assert reply.startswith("Successfully updated status"), reply
 
             # 5. Verify check_reading_history (Now: Read)
@@ -264,9 +266,9 @@ def test_update_reading_status_dup_guard_same_resolved_date(db_url, seeded_work_
         title = work.title
         author = work.contributors[0].author.name
 
-    out1 = mcp_server.update_reading_status(title=title, author=author, status="read", year=2019)
+    out1 = mcp_server.update_reading_status(title=title, author=author, status="read", year=2019, format="ebook")
     assert "Successfully updated" in out1
-    out2 = mcp_server.update_reading_status(title=title, author=author, status="read", year=2019)
+    out2 = mcp_server.update_reading_status(title=title, author=author, status="read", year=2019, format="ebook")
     assert "already logged" in out2
 
     with mcp_server.db_manager.get_session() as session:

@@ -265,7 +265,7 @@ def test_update_suggestion_status_rejects_a_missing_title_before_any_query(title
     db.get_session.assert_not_called()
 
 
-@pytest.mark.parametrize("fmt", ["kindle", "Unknown", "audio"])
+@pytest.mark.parametrize("fmt", ["vinyl", "Unknown", "graphic novel"])
 @pytest.mark.parametrize("status", ["read", "reading"])
 def test_update_reading_status_rejects_an_unknown_format_before_any_query(fmt, status):
     with patch("agentic_librarian.mcp.server.db_manager") as db:
