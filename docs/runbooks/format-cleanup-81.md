@@ -1,0 +1,156 @@
+# Runbook: collapse stored book formats to the four canonical values (GH #81)
+
+Operator-run, one time, after the PR for #81 is merged and deployed. The catalog has four
+formats: `ebook`, `audiobook`, `paperback`, `hardcover` (ADR-074). Rows written before every
+writer used the shared normaliser hold variants. On 2026-12-11 production had: `e-book` 174,
+`trade paperback` 7, `audio drama` 1, `mass market paperback` 1, and 16 works with both an
+`ebook` and an `e-book` edition.
+
+- Tool: `scripts/cleanup_formats.py` (logic in `src/agentic_librarian/etl/format_cleanup.py`,
+  vocabulary in `src/agentic_librarian/core/formats.py`).
+- It renames a variant edition in place when it is the work's only edition in that format.
+- It merges editions of one work that collapse to the same format: one survives, the others
+  are deleted, and their reading history and narrators move to the survivor.
+- It renames variant values in `to_read.format` and `import_rows.raw_format`.
+- It leaves alone a NULL format and any value the vocabulary does not recognise, and reports
+  how many there are.
+- No migration. It needs the `to_read` table (migration `e5f6a7b8c9d0`, already on prod).
+
+**Deploy first.** Run this only after the code from the PR is serving. Until then the app can
+still write new variants, and the cleanup would need running again.
+
+**Where it runs:** same as the other prod data tools (`phase6-3-schema-rollout.md` step 1): a
+plain WSL shell at `~/agentic_librarian` with the Cloud SQL proxy running and `PROD_DB_URL`
+set, docker-wrapped Python. The checkout in that directory must contain this tool (pull
+`main` after the PR merges).
+
+## 1. Back up first
+
+Take an on-demand backup and note its ID and time (`rollback.md` section 5 has the commands
+and what a restore costs). This tool deletes rows (merged editions, duplicate reads), so the
+backup is the recovery path for anything the report does not let you rebuild by hand.
+
+## 2. Dry run
+
+```bash
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+  python scripts/cleanup_formats.py --dry-run \
+  --report "data/reports/format-cleanup-81-$STAMP.json"
+```
+
+`--dry-run` is the default; the flag is there to make the command say what it does. The run
+uses a READ ONLY transaction, so Postgres itself would reject a write. `data/reports/` is
+gitignored. The report holds work titles, user ids and, for duplicate reads only, readers'
+ratings and notes, so keep it out of the repository and out of chat. The terminal output
+holds counts and format strings only.
+
+It refuses (exit code 1, nothing written) if:
+
+- the report path already exists. Pick a new path; reports are never overwritten;
+- a table it does not know references `editions` or `reading_history` (a foreign key added
+  since this tool was written). The tool needs updating before it can run.
+
+## 3. Review the report
+
+Open the JSON file. Check `database` is the database you meant and `generated_at` is this run.
+
+`summary`, against the 2026-12-11 census (numbers will have moved a little):
+
+- `edition_renames` + `editions_deleted_by_merge` + survivors that needed renaming should
+  account for every variant edition; `editions_by_format_change` lists them by spelling
+  (expect `e-book -> ebook` near 174).
+- `edition_merges` should be near 16, all `ebook`.
+- `unrecognised_formats` should be empty. If it is not, those rows are left as they are:
+  decide separately whether the vocabulary in `core/formats.py` should learn the value.
+
+`operations.edition_merges`, every one:
+
+- `survivor` is the edition that stays: the one already spelled canonically, or the lowest
+  id when none is. `losers` are deleted.
+- `survivor_after` is what the survivor will hold. It keeps each of its own values and takes
+  a loser's only where its own is null. If a loser has the better ISBN or page count and the
+  survivor already has one, the loser's is dropped: that is the rule, and this is the place
+  to see it.
+- `history` lists each read event the merge touches. `repoint` moves a read to the survivor.
+  A `keep` / `delete` pair is one reader with the same completion date on two of the merged
+  editions: the same read recorded twice. The kept row takes the deleted row's rating, notes
+  and start date only where its own are null (`set`).
+- **Read every `delete` entry whose `discarded` is not empty.** That is a rating, note or
+  start date that differs from the kept row's and will be gone after apply.
+  `summary.history_rows_deleted_with_discarded_values` counts them. If one matters, stop,
+  copy the value into the kept read through the app (History, edit), and start again from
+  step 2.
+
+`operations.edition_renames` and `operations.format_renames`: skim the `from` / `to` pairs.
+
+Do not edit the file. Apply plans again and refuses unless the new plan equals the file.
+
+## 4. Apply
+
+Use the exact report path from step 2.
+
+```bash
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+  python scripts/cleanup_formats.py --apply \
+  --report "data/reports/format-cleanup-81-$STAMP.json"
+```
+
+One short transaction. For its length, writes to `editions`,
+`reading_history`, `edition_narrators`, `to_read` and `import_rows` wait; reads are not
+blocked. It prints the database address and a `NOTE:` line if the report was generated
+against a different address (expected only if the proxy port or host name changed between
+the two commands). On success it prints `APPLIED exactly the reported plan` and the same
+counts as the dry run.
+
+It refuses, changing nothing (exit code 1, `REFUSED: ...`), when:
+
+- the plan for the database now differs from the report in any way. Every differing
+  operation is named. Typical causes between the two commands: a reader logged, edited or
+  deleted a read on an edition that is being merged; an enrichment pass filled a field on
+  one; an edition was added to an affected work;
+- the report is unreadable or was edited;
+- another session holds a conflicting lock for more than 10 seconds (`could not lock the
+  tables`). Run it again;
+- a foreign key it does not know references `editions` or `reading_history`.
+
+A refusal for drift means: run a new dry run to a new path, review that report, apply that
+one. Run the two commands close together.
+
+Running apply a second time with the same report refuses with every operation "in the report
+but not planned now". That is the expected answer, not a fault.
+
+## 5. Verify
+
+Run the dry run again to a new path. It must print:
+
+```text
+Editions to rename in place: 0
+Edition merges (one survivor each): 0
+```
+
+and `0` for both `values to rename` lines. Then, with the proxy still up:
+
+```sql
+SELECT format, count(*) FROM editions GROUP BY format ORDER BY 2 DESC;
+```
+
+shows only the four formats. In the app: the Analysis page's format breakdown has no
+`e-book` segment, and editing a history entry that used to be `e-book` shows Ebook selected.
+
+Then comment on issue #81 with the counts and close it.
+
+## Rollback
+
+- **A rename** (`edition_renames`, `format_renames`): the report holds each row's id and its
+  old value. `UPDATE editions SET format = :from WHERE id = :edition_id AND format = :to`.
+  There is rarely a reason to.
+- **A merge:** the report holds each deleted edition's id, fields and narrator ids, which
+  reads were repointed (and from which edition), and each deleted read's values. Rebuilding
+  one merge by hand from that is possible; the deleted read's id and the pre-merge values of
+  the kept read (`before`) are all there.
+- **Anything larger or uncertain:** restore from the backup taken in step 1 (`rollback.md`
+  section 5). Point-in-time recovery into a new instance and copying rows back by id avoids
+  losing other writes.

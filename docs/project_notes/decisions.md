@@ -2184,3 +2184,72 @@ This file documents key architectural decisions, their context, and trade-offs.
   never wrote to `suggestions`; it now records the pitch when there is none.
 - **The Claude backend** has the same schemas, descriptions and prompt, and no turn
   context: a save-created pitch there has no `turn_id` and no position.
+
+### ADR-074: Four book formats, one normaliser, and a merge-aware cleanup of the stored ones (2026-12-11)
+
+**Context:**
+- GH #81: the catalog held `ebook` and `e-book`, `paperback`, `trade paperback` and `mass
+  market paperback`, `audiobook` and `audio drama`. The Analysis page counted them as
+  different formats, and 16 works had two editions for what a reader calls one format.
+- Three places each kept their own list: the CSV import (`_BINDING_TO_FORMAT`), `PATCH
+  /history` (`HISTORY_FORMATS`, ADR-061) and the To Read service (`VALID_FORMATS`). The paths
+  fed by a model (`add_book_to_history`, `enrich_and_persist_work`) and `POST /books` stored
+  whatever string they were given.
+- `uq_editions_work_format (work_id, format)` is case-sensitive and allows one edition per
+  spelling, so renaming `e-book` to `ebook` on a work that has both violates it.
+
+**Decision:**
+- **Four formats, owner's call:** `ebook`, `audiobook`, `paperback`, `hardcover`. Every
+  variant collapses into one of them and no finer distinction is stored (mass market and
+  trade paperback are both `paperback`; leatherbound is `hardcover`; audio CD and audio drama
+  are `audiobook`).
+- **One module, `core/formats.py`:** the vocabulary and the variant table.
+  `canonical_format(value)` returns one of the four or None. `normalize_format(value)`
+  returns the canonical format for a known variant and the value unchanged otherwise.
+  Matching ignores case, surrounding whitespace, hyphens and underscores.
+- **Every writer uses it.** CSV import parsing; `two_phase.enrich_fast` and
+  `add_read_event` (so `POST /books`, the import worker and both chat tools inherit it);
+  `persist.merge_edition_and_narrators`; `PATCH /history`; the To Read API and service;
+  `update_reading_status` and `add_book_to_history`; the legacy ETL's `split_formats`.
+- **An edition is only created under a normalised format.** `merge_edition_and_narrators`
+  looks up the exact string first, so a pass that read a pre-cleanup spelling off an existing
+  edition still updates that row, and collapses the format only when nothing matches.
+- **Unrecognised input keeps each path's previous behaviour** (owner's instruction for this
+  PR): the CSV import defaults to `ebook` (`imports/parsing._normalize_format`); the API
+  validators and `update_reading_status` refuse; `add_book_to_history`, `POST /books` and
+  the ETL store the value as given.
+- **Cleanup tool** (`etl/format_cleanup.py`, `scripts/cleanup_formats.py`, runbook
+  `docs/runbooks/format-cleanup-81.md`): dry run writes a report of every operation by id;
+  apply locks the tables, plans again and refuses unless the plan equals the report.
+  - Survivor of a merge: the edition already spelled canonically, else the lowest id.
+  - The survivor keeps its own `isbn_13`, `page_count`, `audio_minutes` and
+    `publication_date` and takes a loser's only where its own is NULL; narrators are unioned.
+  - Reading history is repointed. One reader with the same completion date on two merged
+    editions is one read recorded twice: one row is kept, filled from the other where NULL,
+    and the other is deleted. A differing rating, note or start date on the deleted row is
+    listed in the report as `discarded`.
+  - `to_read.format` and `import_rows.raw_format` are renamed too.
+  - The tool reads the foreign keys to `editions` and `reading_history` from the database
+    and refuses if they are not the ones it handles.
+- **No migration and no CHECK constraint.** See residuals.
+
+**Residuals:**
+- **A fifth value can still be stored.** `add_book_to_history`, `POST /books`,
+  `enrich_and_persist_work` (creation only) and the ETL pass an unrecognised string through,
+  and `update_reading_status` still writes `Unknown` when the reader gives no format, the
+  entry has none and the work does not have exactly one edition. Production had no such
+  value on 2026-12-11. Closing this needs a product decision (refuse and ask, or default)
+  and then a CHECK constraint; neither is in this PR.
+- **The variant table is a list.** A spelling not on it is "unrecognised", not wrong. The
+  cleanup reports unrecognised values and leaves them.
+- **A discarded note is gone after apply** unless the operator acts on the report first. The
+  tool does not concatenate notes.
+- **Between deploy and the cleanup run** a work whose only ebook edition is spelled `e-book`
+  gets a second, canonical edition the first time a read is logged against it. The cleanup
+  merges it; this is the same thing that produced the 16 existing pairs.
+- **The apply blocks writers** of five tables for one transaction (readers are not blocked);
+  a writer already in progress makes it give up after 10 seconds without changing anything.
+- **`availability_cache.payload`** holds Libby's own labels (`eBook`, `Audiobook`). They are
+  display text from the library, not catalog formats, and are not touched.
+- **Amends ADR-061**: `PATCH /history` now also accepts known variants and stores the
+  canonical format; its own `HISTORY_FORMATS` set is gone.
