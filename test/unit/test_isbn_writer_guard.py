@@ -2,10 +2,10 @@
 
 Every writer of `editions.isbn_13` (the fast pass and the Flow-1 ETL through
 persist_enriched_work, the format-completion pass through merge_edition_and_narrators) takes
-its metadata from ScoutManager.enrich, so the guard lives there. These tests cover the rule,
-the merge (a record for another book is discarded whole, each source on its own), the two
-result selections that used to hand back the wrong book, and each writer driven through a
-real ScoutManager."""
+its metadata from ScoutManager.enrich, so the guard lives there. These tests cover the merge
+(a record for another book is discarded whole, each source on its own), the two result
+selections that used to hand back the wrong book and what they tell the guard, and each
+writer driven through a real ScoutManager. The rule itself is in test_record_guard.py."""
 
 import logging
 from unittest.mock import MagicMock
@@ -15,6 +15,7 @@ import pytest
 
 import agentic_librarian.scouts.metadata_scout as md_scout
 from agentic_librarian.enrichment import two_phase
+from agentic_librarian.scouts import record_guard
 
 ISBN = "9780000000145"
 OTHER_ISBN = "9780000000999"
@@ -48,69 +49,6 @@ def _manager(*scouts: md_scout.BaseScout) -> md_scout.ScoutManager:
     for priority, scout in enumerate(scouts, start=1):
         manager.register_scout(scout, priority=priority)
     return manager
-
-
-def _record(title, authors=("Ann Author",), **extra) -> dict:
-    return {
-        "title": title,
-        "contributors": [{"name": name, "role": "Author"} for name in authors],
-        "isbn_13": ISBN,
-        **extra,
-    }
-
-
-# --- the rule -------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("record", "title", "author", "agrees"),
-    [
-        pytest.param(_record("Ender's Shadow"), "Ender's Shadow", "Ann Author", True, id="same_title"),
-        pytest.param(_record("ENDER’S SHADOW"), "Ender's Shadow", "Ann Author", True, id="case_and_apostrophe"),
-        pytest.param(_record("Cress"), "Cress (The Lunar Chronicles, #3)", "Ann Author", True, id="series_bracket"),
-        pytest.param(
-            _record("Babel", subtitle="An Arcane History"),
-            "Babel: An Arcane History",
-            "Ann Author",
-            True,
-            id="record_subtitle_completes_the_title",
-        ),
-        pytest.param(_record("Ender's Game"), "Ender's Shadow", "Ann Author", False, id="another_book_same_author"),
-        pytest.param(_record("Beware of Chicken"), "Beware of Chicken 2", "Ann Author", False, id="sequel_gets_book_1"),
-        pytest.param(_record("Of Dawn and Darkness"), "Of Darkness and Dawn", "Ann Author", False, id="mirrored"),
-        pytest.param(_record("Dune"), "Dune: House Atreides", "Ann Author", False, id="series_name_before_colon"),
-        pytest.param(_record("Dune: House Atreides"), "Dune", "Ann Author", False, id="volume_for_series_opener"),
-        pytest.param(_record(None), "Ender's Shadow", "Ann Author", False, id="record_has_no_title"),
-        pytest.param(_record(""), "Ender's Shadow", "Ann Author", False, id="record_title_blank"),
-        pytest.param(
-            _record("Relentless", authors=("Somebody Else",)),
-            "Relentless",
-            "Ann Author",
-            False,
-            id="same_title_other_author",
-        ),
-        pytest.param(
-            _record("Relentless", authors=("Ann B. Author",)), "Relentless", "Ann Author", True, id="middle_initial"
-        ),
-        pytest.param(
-            _record("Relentless", authors=("A. N. Author",)), "Relentless", "A.N. Author", True, id="initials_spacing"
-        ),
-        pytest.param(
-            _record("Relentless", authors=("Ánn Author",)), "Relentless", "Ann Author", True, id="accented_name"
-        ),
-        pytest.param(
-            _record("Relentless", authors=("Somebody Else", "Ann Author")),
-            "Relentless",
-            "Ann Author",
-            True,
-            id="co_author",
-        ),
-        pytest.param(_record("Relentless", authors=()), "Relentless", "Ann Author", True, id="record_lists_no_author"),
-        pytest.param(_record("Relentless", authors=("",)), "Relentless", "Ann Author", True, id="record_author_blank"),
-    ],
-)
-def test_record_agreement(record, title, author, agrees):
-    assert md_scout.record_agrees(record, title=title, author=author) is agrees
 
 
 # --- ScoutManager.enrich: the single place a scout record enters a row -----------------------
@@ -169,18 +107,25 @@ def _discards(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == md_scout.logger.name and r.levelno == logging.WARNING]
 
 
+SUBTITLE_ONLY = {**BOOK_1, "title": "Ender's Shadow: The Graphic Retelling", "direct_candidate": True}
+
+
 @pytest.mark.parametrize(
-    "record",
-    [pytest.param(BOOK_1, id="another_title"), pytest.param(SAME_TITLE_OTHER_AUTHOR, id="another_author")],
+    ("record", "reason"),
+    [
+        pytest.param(BOOK_1, "title", id="another_title"),
+        pytest.param(SAME_TITLE_OTHER_AUTHOR, "author", id="another_author"),
+        pytest.param(SUBTITLE_ONLY, "subtitle match", id="subtitle_match_with_a_direct_candidate"),
+    ],
 )
-def test_enrich_discards_a_catalog_record_for_another_book_whole(caplog, record):
+def test_enrich_discards_a_catalog_record_for_another_book_whole(caplog, record, reason):
     """No source contributed, so enrich reports nothing found: not one field of the record."""
     with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
         result = _manager(Hardcover(record)).enrich("Ender's Shadow", "Ann Author")
 
     assert result == {}
     (message,) = _discards(caplog)
-    assert message.startswith("Hardcover record discarded")
+    assert message.startswith(f"Hardcover record discarded ({reason}:")
     assert repr(record["title"]) in message and repr("Ender's Shadow") in message
     assert record["contributors"][0]["name"] in message and "Ann Author" in message
 
@@ -374,6 +319,285 @@ def test_google_books_reports_the_subtitle_for_the_guard(monkeypatch):
     result = scout.search("Babel: An Arcane History", "Ann Author")
 
     assert (result["title"], result["subtitle"], result["isbn_13"]) == ("Babel", "An Arcane History", ISBN)
+
+
+# --- selection feeds the guard: the title shapes readers and sources actually use -------------
+
+
+def _doc(book_id, title, reads=100, authors=("Ann Author",), **extra) -> dict:
+    return {
+        "document": {
+            "id": str(book_id),
+            "title": title,
+            "author_names": list(authors),
+            "users_read_count": reads,
+            **extra,
+        }
+    }
+
+
+OTHER = ("Somebody Else",)
+DUNE_SERIES = {"series_names": ["Dune"], "featured_series_position": 1}
+ACCEPT = None
+
+# (hits, title asked for, id picked, direct candidate among the hits, the guard's verdict on the pick)
+HARDCOVER_CASES = [
+    pytest.param(
+        [_doc(1, "Carl's Doomsday Scenario", 9000), _doc(2, "Dungeon Crawler Carl: A LitRPG/Gamelit Adventure")],
+        "Dungeon Crawler Carl",
+        2,
+        True,
+        ACCEPT,
+        id="dcc_descriptor_in_the_record_title",
+    ),
+    pytest.param(
+        [_doc(1, "Project Hail Mary", subtitle="A Novel")],
+        "Project Hail Mary",
+        1,
+        True,
+        ACCEPT,
+        id="phm_subtitle_field",
+    ),
+    pytest.param(
+        [_doc(1, "Project Hail Mary")], "Project Hail Mary: A Novel", 1, True, ACCEPT, id="phm_asked_with_descriptor"
+    ),
+    pytest.param(
+        [_doc(1, "Beware of Chicken", 9000), _doc(2, "Beware of Chicken 2: A Xianxia Cultivation Novel")],
+        "Beware of Chicken 2",
+        2,
+        True,
+        ACCEPT,
+        id="boc2_beats_the_more_read_opener",
+    ),
+    pytest.param(
+        [_doc(1, "Beware of Chicken", 9000)], "Beware of Chicken 2", 1, False, "title:", id="boc2_only_the_opener"
+    ),
+    pytest.param(
+        [_doc(1, "The Hobbit, or There and Back Again"), _doc(2, "The Hobbit Companion", 5, authors=OTHER)],
+        "The Hobbit",
+        1,
+        False,
+        ACCEPT,
+        id="hobbit_or_subtitle",
+    ),
+    pytest.param(
+        [_doc(1, "Cress", 9000), _doc(2, "Cinder")],
+        "Cinder (The Lunar Chronicles, #1)",
+        2,
+        True,
+        ACCEPT,
+        id="cinder_bracket",
+    ),
+    pytest.param([_doc(1, "Cinder", 9000)], "Cress", 1, False, "title:", id="cress_only_cinder"),
+    pytest.param(
+        [_doc(1, "Dune: House Atreides", 9000), _doc(2, "Dune", 10, **DUNE_SERIES)],
+        "Dune",
+        2,
+        True,
+        ACCEPT,
+        id="dune_takes_dune_not_the_more_read_volume",
+    ),
+    pytest.param(
+        [_doc(1, "Dune", 9000, **DUNE_SERIES), _doc(2, "Dune: House Atreides", 10)],
+        "Dune: House Atreides",
+        2,
+        True,
+        ACCEPT,
+        id="house_atreides_takes_the_volume_not_the_opener",
+    ),
+    pytest.param(
+        [_doc(1, "Dune", 9000, **DUNE_SERIES)],
+        "Dune: House Atreides",
+        1,
+        False,
+        "subtitle match: the record names its series",
+        id="house_atreides_only_the_opener",
+    ),
+    pytest.param(
+        [_doc(1, "Dune: House Atreides", authors=("Brian Herbert", "Kevin J. Anderson"))],
+        "Dune",
+        1,
+        False,
+        "author:",
+        id="dune_only_the_volume_by_its_real_authors",
+    ),
+    pytest.param(
+        [_doc(1, "Relentless", 9000, authors=OTHER), _doc(2, "Relentless: The Long Road Home")],
+        "Relentless",
+        2,
+        False,
+        ACCEPT,
+        id="a_direct_title_by_another_author_is_not_a_candidate",
+    ),
+    pytest.param(
+        [_doc(1, "Babel", series_names=[])],
+        "Babel: An Arcane History",
+        1,
+        False,
+        ACCEPT,
+        id="real_subtitle_asked_and_the_record_is_in_no_series",
+    ),
+    pytest.param(
+        [_doc(1, "Babel")],
+        "Babel: An Arcane History",
+        1,
+        False,
+        "subtitle match: the title asked for is the longer one and the source gives no series",
+        id="real_subtitle_asked_and_the_hit_has_no_series_data",
+    ),
+]
+
+
+@pytest.mark.parametrize(("hits", "asked", "picked", "direct_candidate", "verdict"), HARDCOVER_CASES)
+def test_hardcover_selection_and_what_the_guard_makes_of_it(
+    monkeypatch, hits, asked, picked, direct_candidate, verdict
+):
+    """The whole scout: search hits in, record out, judged as ScoutManager judges it."""
+    scout = md_scout.HardcoverScout(api_key="key")
+    by_id = {int(hit["document"]["id"]): hit["document"] for hit in hits}
+
+    def fake_request(method, url, **kwargs):
+        variables = kwargs["json"]["variables"]
+        if "q" in variables:
+            return {"data": {"search": {"results": {"hits": hits}}}}
+        doc = by_id[variables["id"]]
+        contributions = [{"author": {"name": name}, "contribution": "Author"} for name in doc["author_names"]]
+        return {"data": {"books": [{"title": doc["title"], "contributions": contributions, "editions": []}]}}
+
+    monkeypatch.setattr(scout, "_make_request", fake_request)
+
+    record = scout.search(asked, "Ann Author")
+
+    assert record["title"] == by_id[picked]["title"]
+    assert record["direct_candidate"] is direct_candidate
+    assert md_scout.HardcoverScout._select_hit(hits, "Ann Author", asked) == picked
+    refusal = record_guard.judge_record(record, title=asked, author="Ann Author")
+    assert (refusal is None) if verdict is ACCEPT else (refusal or "").startswith(verdict)
+
+
+def _vol(volume_id, title, authors=("Ann Author",), subtitle=None) -> dict:
+    info = {"title": title, "authors": list(authors)}
+    if subtitle:
+        info["subtitle"] = subtitle
+    return {"id": volume_id, "volumeInfo": info}
+
+
+GOOGLE_CASES = [
+    pytest.param(
+        [
+            _vol("g1", "Carl's Doomsday Scenario"),
+            _vol("g2", "Dungeon Crawler Carl", subtitle="A LitRPG/Gamelit Adventure"),
+        ],
+        "Dungeon Crawler Carl",
+        "g2",
+        True,
+        ACCEPT,
+        id="dcc_descriptor_subtitle",
+    ),
+    pytest.param([_vol("g1", "Project Hail Mary: A Novel")], "Project Hail Mary", "g1", True, ACCEPT, id="phm"),
+    pytest.param(
+        [_vol("g1", "Project Hail Mary")], "Project Hail Mary: A Novel", "g1", True, ACCEPT, id="phm_reversed"
+    ),
+    pytest.param(
+        [_vol("g1", "Beware of Chicken"), _vol("g2", "Beware of Chicken 2", subtitle="A Xianxia Cultivation Novel")],
+        "Beware of Chicken 2",
+        "g2",
+        True,
+        ACCEPT,
+        id="boc2",
+    ),
+    pytest.param(
+        [_vol("g1", "Beware of Chicken")], "Beware of Chicken 2", "g1", False, "title:", id="boc2_only_the_opener"
+    ),
+    pytest.param([_vol("g1", "The Hobbit, or There and Back Again")], "The Hobbit", "g1", False, ACCEPT, id="hobbit"),
+    pytest.param(
+        [_vol("g1", "The Hobbit", subtitle="Or, There and Back Again")],
+        "The Hobbit",
+        "g1",
+        False,
+        ACCEPT,
+        id="hobbit_subtitle_field",
+    ),
+    pytest.param(
+        [_vol("g1", "Cress"), _vol("g2", "Cinder")],
+        "Cinder (The Lunar Chronicles, #1)",
+        "g2",
+        True,
+        ACCEPT,
+        id="cinder",
+    ),
+    pytest.param([_vol("g1", "Cinder")], "Cress", "g1", False, "title:", id="cress_only_cinder"),
+    pytest.param(
+        [_vol("g1", "Dune", subtitle="House Atreides"), _vol("g2", "Dune")],
+        "Dune",
+        "g2",
+        True,
+        ACCEPT,
+        id="dune_takes_dune",
+    ),
+    pytest.param(
+        [_vol("g1", "Dune"), _vol("g2", "Dune", subtitle="House Atreides")],
+        "Dune: House Atreides",
+        "g2",
+        True,
+        ACCEPT,
+        id="house_atreides_takes_the_volume",
+    ),
+    pytest.param(
+        [_vol("g1", "Dune")],
+        "Dune: House Atreides",
+        "g1",
+        False,
+        "subtitle match: the title asked for is the longer one",
+        id="house_atreides_only_the_opener",
+    ),
+    pytest.param(
+        [_vol("g1", "Dune", authors=("Brian Herbert", "Kevin J. Anderson"), subtitle="House Atreides")],
+        "Dune",
+        "g1",
+        False,
+        "author:",
+        id="dune_only_the_volume_by_its_real_authors",
+    ),
+    pytest.param(
+        [_vol("g1", "The Hobbit, or There and Back Again", authors=())],
+        "The Hobbit",
+        "g1",
+        False,
+        "subtitle match: the record lists no author",
+        id="subtitle_match_without_an_author",
+    ),
+]
+
+
+@pytest.mark.parametrize(("items", "asked", "picked", "direct_candidate", "verdict"), GOOGLE_CASES)
+def test_google_books_selection_and_what_the_guard_makes_of_it(
+    monkeypatch, items, asked, picked, direct_candidate, verdict
+):
+    scout = md_scout.GoogleBooksScout(api_key="key")
+    monkeypatch.setattr(scout, "_make_request", lambda *a, **k: {"items": items})
+
+    record = scout.search(asked, "Ann Author")
+
+    assert record["google_id"] == picked
+    assert record["direct_candidate"] is direct_candidate
+    refusal = record_guard.judge_record(record, title=asked, author="Ann Author")
+    assert (refusal is None) if verdict is ACCEPT else (refusal or "").startswith(verdict)
+
+
+def test_selection_fields_never_reach_the_merged_row():
+    """direct_candidate, series and subtitle are for the guard; persist must not see them."""
+    record = {
+        **THE_BOOK,
+        "subtitle": "A Novel",
+        "direct_candidate": True,
+        "series_names": ["Ender"],
+        "series_position": 5,
+    }
+
+    result = _manager(Hardcover(record)).enrich("Ender's Shadow", "Ann Author")
+
+    assert result == _merged_from_the_book("Hardcover")
 
 
 # --- each writer, through a real ScoutManager ------------------------------------------------

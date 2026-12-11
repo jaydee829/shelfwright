@@ -1,6 +1,6 @@
 """Blank every ISBN that sits on more than one work (GH #145, ADR-075).
 
-Before the writer guard in `scouts.metadata_scout` (`record_agrees`), a scout could hand
+Before the writer guard (`scouts.record_guard.judge_record`), a scout could hand
 back a different book than the one asked for and that book's ISBN was stored on the work asked
 for. An ISBN identifies one book, so an ISBN on N distinct works is wrong on at least N - 1 of
 them. Nothing stored says which one, if any, is the true owner (the source record's title was

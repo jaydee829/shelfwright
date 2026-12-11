@@ -676,7 +676,8 @@ This file tracks work history and ticket references.
 - **Status**: Code in review (PR refs #145). The prod repair is an operator step after merge
   and deploy; the issue stays open until it has run.
 - **Description**: A Hardcover or Google Books record is merged only when it is the book
-  asked for (title directly, author where listed); otherwise the whole record is discarded.
+  asked for (direct title match, or a guarded subtitle match; author where listed);
+  otherwise the whole record is discarded.
   Result selection in both prefers the asked-for title. `scripts/repair_shared_isbns.py` blanks every ISBN that is on
   more than one work (dry run, reviewed report, apply). No migration.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/145

@@ -2205,22 +2205,40 @@ This file documents key architectural decisions, their context, and trade-offs.
   a shared group, if any, is the ISBN's real book.
 
 **Decision:**
-- **The guard is in `ScoutManager.enrich`** (`scouts/metadata_scout.record_agrees`), the one
-  place a scout record enters a row. A record agrees when:
-  - its title names the title asked for **directly** under
-    `pitches/title_match.match_strength` (ADR-073's folding: equal, or equal once a trailing
-    series parenthetical is removed). Google Books gives the subtitle separately, so its
-    record is also tried as `title: subtitle`. A match that needs a cut at a colon
-    (`BY_COLON`) is refused: "Dune" for "Dune: House Atreides" has the shape of a series
-    name. A record with no title does not agree.
-  - when the record lists contributors, one of them is the author asked for: one name's
-    words contain the other's, ignoring case, accents and punctuation ("Dennis Taylor" /
-    "Dennis E. Taylor"). A record that lists nobody passes on its title.
+- **The guard is `scouts/record_guard.judge_record`, called from `ScoutManager.enrich`**,
+  the one place a scout record enters a row. The record's title is its title plus its
+  subtitle where the source gives one apart (Google Books, Hardcover search hits). The rule
+  has two tiers, because a refusal of every source means "book not found" and readers type
+  short titles while sources often put a subtitle in the title field:
+  - **Descriptor subtitles are ignored on both sides first**: a trailing `: A Novel`,
+    `: A Memoir`, `: Stories`, `: A LitRPG/Gamelit Adventure` (an optional `A/An`, up to
+    three words, then one of novel, novella, memoir, thriller, mystery, adventure, romance,
+    story, stories). `: The Final Empire` is not one.
+  - **Direct**: the titles are then equal under `pitches/title_match.match_strength`
+    (ADR-073's folding: equal, or equal once a trailing series parenthetical is removed).
+    Accepted unless the record lists contributors and none is the author asked for (one
+    name's words contain the other's, ignoring case, accents and punctuation).
+  - **Subtitle** (weaker): one title equals the other's part before a colon, or before
+    `, or` ("The Hobbit" / "The Hobbit, or There and Back Again"). A series name before a
+    colon has the same shape ("Dune" / "Dune: House Atreides"), so it is accepted only when
+    all of these hold:
+    - the source had **no direct match among its results**. Selection computes this
+      (`direct_candidate`) and the record carries it; a record that does not say gets no
+      weaker match. A direct title by a different author does not count as a candidate.
+    - the record **lists contributors and one is the author**;
+    - both titles hold the **same numbers** ("Saga: Volume 2" is not "Saga");
+    - **record longer** ("Mistborn" asked, "Mistborn: The Well of Ascension" returned):
+      refused if the record is past position 1 of a series named like the title asked for
+      (Hardcover's `series_names` and `featured_series_position`, from the search hit);
+    - **asked longer** ("Dune: House Atreides" asked, "Dune" returned): the source must give
+      series data, and the record's title must not be the name of its own series. A source
+      with no series data (Google Books) gets no match in this direction.
+  - Anything else is another book. A record with no title is refused.
 - **A catalog source's record that does not agree is discarded whole** (owner's decision,
   PR #197 review). Nothing of it reaches the merge: no ISBN, page count, description,
   genres, moods, contributors, dates, rating or thumbnail, and the source is not listed in
-  `source_priority`. One WARNING per discarded record names the source and both titles and
-  authors. Each source is judged on its own: a discarded Hardcover record does not stop an
+  `source_priority`. One WARNING per discarded record names the source, the tier that
+  failed (`title:`, `author:` or `subtitle match:` and why) and both titles and authors. Each source is judged on its own: a discarded Hardcover record does not stop an
   agreeing Google Books record, and the reverse.
 - **"Catalog source" is `BaseScout.catalog_record`**, True on `APIScout` (Hardcover, Google
   Books) and False on the LLM scouts. The style and trope scouts return no title to judge.
@@ -2233,10 +2251,12 @@ This file documents key architectural decisions, their context, and trade-offs.
   no work is created by the fast pass (POST /books 404, To Read add 422, import row
   `not_found`, the Librarian's enrich tool reports it could not resolve the book), and the
   completion pass ends `empty` without touching the edition.
-- **Result selection prefers the book asked for.** Hardcover's `_select_hit` ranks by title
-  agreement first and reads second, inside each of its existing tiers (author match, then
-  no companion, then anything). Google Books requests five results and takes the best by
-  title agreement, then author; with no better match it is still the first hit. This is the
+- **Result selection prefers the book asked for.** Hardcover's `_select` ranks by title
+  tier first (direct, then subtitle) and reads second, inside each of its existing tiers
+  (author match, then no companion, then anything). Google Books requests five results and
+  takes the best by title tier, then author; with no better match it is still the first
+  hit. So asked "Dune" takes the record "Dune" and never "Dune: House Atreides" when both
+  are returned, and the reverse. This is the
   root-cause fix; the guard is what holds when the right book is not among the hits.
 - **The repair blanks every member of a shared group**
   (`etl/isbn_repair.py`, `scripts/repair_shared_isbns.py`, runbook `isbn-repair-145.md`).
@@ -2258,9 +2278,13 @@ This file documents key architectural decisions, their context, and trade-offs.
 - Judge the audiobook scouts' records too -> not done here (see the decision above); it is
   the same class of risk (the Audible lookup takes the first search hit) and is listed
   below.
-- Accept `BY_COLON` matches -> rejected (owner kept the rule). With whole-record discard
-  this now decides whether a book can be added at all, not only whether it gets an ISBN;
-  see the first residual.
+- Refuse every match that needs a colon cut -> built first, then replaced (owner, PR #197
+  review): with whole-record discard it made "Dungeon Crawler Carl", "Project Hail Mary"
+  and "The Hobbit" impossible to add when the source's title carried a subtitle.
+- Accept every colon-cut match with an agreeing author -> rejected: a volume and its series
+  opener often share the author, so the series and number signals were added.
+- A longer descriptor list, or "any subtitle starting with A/An" -> rejected: "Mistborn: A
+  Secret History" is a different book from "Mistborn".
 - Keep one owner per shared group -> not done: no stored fact identifies it. The provable
   rule is to look each shared ISBN up at its source (Google Books `q=isbn:<isbn>`) and keep
   the member that passes this same guard; that is a re-fetch.
@@ -2268,14 +2292,24 @@ This file documents key architectural decisions, their context, and trade-offs.
   and Hardcover's no-author fallback returns the most-read book of that title.
 
 **Consequences / residuals:**
-- **A title the sources spell differently is now "not found".** A work asked for as
-  "Project Hail Mary: A Novel" does not agree with a Hardcover record titled "Project Hail
-  Mary" (a colon cut), nor does an author under another name. If both sources are discarded
-  the book cannot be added by that title, and an import row with such a title ends
-  `not_found`, where before it was created with whatever the sources returned. Google Books
-  records are rescued when their own subtitle completes the title. How often this happens
-  is unknown: **nothing here was run against the live APIs.** The WARNING line
-  `... record discarded` is the measure, and the first import after deploy is the test.
+- **A title the sources spell differently can still be "not found".** What remains
+  refused: a title that differs by more than a descriptor, a series parenthetical or a
+  subtitle (a translated or abbreviated title, a subtitle set off by a dash, spelled-out
+  numbers); an author under another name; a subtitle match from a record that lists no
+  author; a stored title with a real subtitle ("Babel: An Arcane History") when only Google
+  Books has the book and files it as plain "Babel" with no subtitle. If both sources are
+  discarded the book cannot be added by that title and an import row ends `not_found`,
+  where before it was created with whatever the sources returned. How often this happens
+  is unknown: **nothing here was run against the live APIs**, including the shape of
+  Hardcover's `subtitle`, `series_names` and `featured_series_position` in search hits,
+  which is taken from its API documentation. The WARNING line `... record discarded` is
+  the measure, and the first import after deploy is the test.
+- **A later volume can still pass as its series opener** in one case: the title asked for
+  is also a series name ("Mistborn"), the source has no series data (Google Books, or a
+  Hardcover hit with none), its results hold no direct match, and the only candidate is
+  "Series: Volume Title" by the same author. Covered by a test that states it.
+- **A subtitle match by the same author that is not a series volume passes**: asked
+  "Relentless", only candidate "Relentless: The Long Road Home" by that author.
 - **Existing works are not re-judged.** Wrong descriptions, page counts and genres written
   before this change stay; only shared ISBNs are repaired.
 - **The audiobook scouts are not judged** (above): a wrong Audible hit can still supply

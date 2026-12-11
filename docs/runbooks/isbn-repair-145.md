@@ -122,7 +122,7 @@ Nothing in the app shows an ISBN, so there is nothing to look at in the UI. What
   entry's format to that edition, the completion pass runs for it and fetches an ISBN
   through the guarded writer. Until then it stays blank. It also stays blank if neither
   source returns a record that agrees with the work's title and author: the pass then
-  ends `empty` and logs `... record discarded` for each source.
+  ends `empty` and logs `... record discarded (<which check failed>)` for each source.
 
 ## Rollback
 

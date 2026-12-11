@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import re
-import unicodedata
 from abc import ABC, abstractmethod
 from contextlib import suppress
 
@@ -15,6 +14,14 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.record_guard import (
+    author_listed,
+    contributor_names,
+    is_direct_candidate,
+    judge_record,
+    record_title,
+    title_tier,
+)
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -51,85 +58,6 @@ _page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
 _gbooks_nokey_warned = False
 
 logger = logging.getLogger(__name__)
-
-
-# --- RECORD GUARD (GH #145) ---
-#
-# A catalog source's record is merged only when it IS the book that was asked for. Both API
-# scouts search by words and can hand back a different book (a more-read series opener for a
-# sequel, a first hit that only shares a word); before this guard that book's ISBN, page count,
-# description and genres landed on the work asked for, and prod ended up with one ISBN on
-# several works. ScoutManager.enrich is the only place a scout record enters a persisted row,
-# so the check lives there, per source: one source's wrong record does not stop another's
-# right one. Residuals: it cannot tell two books with the same title AND a matching author name
-# apart, it does not check the edition's format (Google Books results carry none), and it does
-# not judge the LLM scouts' records (see BaseScout.catalog_record).
-
-
-def _title_strength(source_titles: list[str], title: str) -> int:
-    """How well any of a record's titles names `title` (pitches.title_match.match_strength)."""
-    # Imported here: title_match imports enrichment.two_phase, which imports this module.
-    from agentic_librarian.pitches.title_match import match_strength
-
-    return max((match_strength(source, title) for source in source_titles if source), default=0)
-
-
-def _source_titles(title: object, subtitle: object = None) -> list[str]:
-    """A record's title as its source gives it, and with its subtitle when that is separate."""
-    if not isinstance(title, str) or not title.strip():
-        return []
-    if isinstance(subtitle, str) and subtitle.strip():
-        return [title, f"{title}: {subtitle}"]
-    return [title]
-
-
-def _name_tokens(name: object) -> frozenset[str]:
-    """A person's name as a set of lowercase words, without accents or punctuation."""
-    if not isinstance(name, str):
-        return frozenset()
-    plain = "".join(ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch))
-    return frozenset(re.sub(r"[^\w]+", " ", plain.casefold()).split())
-
-
-def _author_agrees(author: str, source_names: list) -> bool:
-    """Whether a record's contributors include `author`: one name's words contain the other's
-    ("Dennis Taylor" / "Dennis E. Taylor"). A record that lists nobody cannot disagree."""
-    wanted = _name_tokens(author)
-    listed = [tokens for tokens in (_name_tokens(name) for name in source_names) if tokens]
-    if not wanted or not listed:
-        return True
-    return any(tokens <= wanted or wanted <= tokens for tokens in listed)
-
-
-def _contributor_names(record: dict) -> list:
-    """The names a record lists, whatever shape a scout gave its contributors."""
-    contributors = record.get("contributors")
-    if not isinstance(contributors, list):
-        return []
-    return [c.get("name") for c in contributors if isinstance(c, dict)]
-
-
-def record_agrees(record: dict, *, title: str, author: str) -> bool:
-    """Whether a scout record is the book asked for, so that it may be merged (GH #145).
-
-    The record's title (alone, or with its subtitle) must name `title` directly: equal once
-    folded, or equal once a trailing series parenthetical is removed. A match that needs a cut
-    at a colon is refused, because a series name in front of a colon looks the same ("Dune" /
-    "Dune: House Atreides"). When the record lists contributors, one of them must be `author`.
-
-    Args:
-        record: One scout's result.
-        title: The title the scouts were asked for (the work's title).
-        author: The author the scouts were asked for.
-
-    Returns:
-        False for a record with no title: a record whose book is unknown is not the book.
-    """
-    from agentic_librarian.pitches.title_match import DIRECT
-
-    if _title_strength(_source_titles(record.get("title"), record.get("subtitle")), title) != DIRECT:
-        return False
-    return _author_agrees(author, _contributor_names(record))
 
 
 class BaseScout(ABC):
@@ -279,6 +207,9 @@ class GoogleBooksScout(APIScout):
         # max() keeps the first of equals, so with no better match this is still the first hit.
         item = max(data["items"], key=lambda candidate: self._match_rank(candidate, title, author))
         book = item.get("volumeInfo") or {}
+        # What the record guard needs from selection (scouts/record_guard.py): a weaker,
+        # subtitle-only title match is usable only if no result matched directly.
+        direct_candidate = any(self._is_direct(candidate, title, author) for candidate in data["items"])
         isbn_13 = ""
         identifiers = book.get("industryIdentifiers", [])
         for id_obj in identifiers:
@@ -300,16 +231,21 @@ class GoogleBooksScout(APIScout):
             "genres": book.get("categories", []),
             "average_rating": book.get("averageRating"),
             "thumbnail": book.get("imageLinks", {}).get("thumbnail"),
+            "direct_candidate": direct_candidate,
         }
 
     @staticmethod
     def _match_rank(item: dict, title: str, author: str) -> tuple[int, bool]:
-        """Title agreement first, then whether the volume lists the author."""
+        """Title agreement first (direct, then subtitle), then whether the volume lists the author."""
         info = item.get("volumeInfo") or {}
-        authors = info.get("authors") or []
-        return (
-            _title_strength(_source_titles(info.get("title"), info.get("subtitle")), title),
-            bool(authors) and _author_agrees(author, authors),
+        tier, _longer = title_tier(record_title(info.get("title"), info.get("subtitle")), title)
+        return tier, author_listed(author, info.get("authors") or []) is True
+
+    @staticmethod
+    def _is_direct(item: dict, title: str, author: str) -> bool:
+        info = item.get("volumeInfo") or {}
+        return is_direct_candidate(
+            info.get("title"), info.get("subtitle"), info.get("authors") or [], asked=title, author=author
         )
 
 
@@ -324,13 +260,26 @@ class HardcoverScout(APIScout):
         format_val = kwargs.get("format", "Paperback")
         if not self.api_key:
             return {}
-        book_id = self._find_book_id(title, author)
+        hit, direct_candidate = self._find_hit(title, author)
+        try:
+            book_id = int(hit.get("id")) if hit else None
+        except (TypeError, ValueError):
+            book_id = None
         if book_id is None:
             return {}
         book = self._fetch_book(book_id)
         if not book:
             return {}
-        return self._book_to_metadata(book, format_val)
+        # What the record guard needs from selection (scouts/record_guard.py), all from the
+        # search hit: its subtitle, its series, and whether any hit matched the title directly.
+        return {
+            **self._book_to_metadata(book, format_val),
+            "subtitle": hit.get("subtitle"),
+            # Not defaulted: a hit that carries no series data must not read as "in no series".
+            "series_names": hit.get("series_names"),
+            "series_position": hit.get("featured_series_position"),
+            "direct_candidate": direct_candidate,
+        }
 
     def _graphql(self, query: str, variables: dict) -> dict:
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
@@ -338,15 +287,31 @@ class HardcoverScout(APIScout):
         data = self._make_request("POST", url, headers=headers, json={"query": query, "variables": variables})
         return data.get("data") or {}
 
-    def _find_book_id(self, title: str, author: str) -> int | None:
+    def _find_hit(self, title: str, author: str) -> tuple[dict | None, bool]:
         # Search by TITLE only (adding the author can rank companion "workbook" entries first).
         query = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 5) { results } }'
         data = self._graphql(query, {"q": title})
         hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
-        return self._select_hit(hits, author, title)
+        return self._select(hits, author, title)
+
+    @classmethod
+    def _select_hit(cls, hits: list, author: str, title: str | None = None) -> int | None:
+        """The id of the hit `_select` picks."""
+        best, _direct_candidate = cls._select(hits, author, title)
+        try:
+            return int(best.get("id")) if best else None
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
-    def _select_hit(hits: list, author: str, title: str | None = None) -> int | None:
+    def _select(hits: list, author: str, title: str | None = None) -> tuple[dict | None, bool]:
+        """Pick the hit for the book asked for.
+
+        Returns:
+            The hit's document (None when there is none), and whether ANY hit was a direct
+            match for the title and author asked for.
+        """
+
         def norm(s: str) -> str:
             return " ".join((s or "").lower().split())
 
@@ -370,14 +335,23 @@ class HardcoverScout(APIScout):
         if not candidates:
             candidates = [d for d in docs if not is_companion(d)] or docs
         if not candidates:
-            return None
-        # GH #145: the asked-for title first, reads only between equals. By reads alone a
-        # sequel lost to its more-read series opener and took that book's ISBN.
-        best = max(candidates, key=lambda d: (_title_strength(_source_titles(d.get("title")), title or ""), reads(d)))
-        try:
-            return int(best.get("id"))
-        except (TypeError, ValueError):
-            return None
+            return None, False
+        asked = title or ""
+
+        def tier(d: dict) -> int:
+            return title_tier(record_title(d.get("title"), d.get("subtitle")), asked)[0]
+
+        # GH #145: the asked-for title first (direct, then subtitle), reads only between
+        # equals. By reads alone a sequel lost to its more-read series opener.
+        best = max(candidates, key=lambda d: (tier(d), reads(d)))
+        direct_candidate = any(
+            is_direct_candidate(
+                d.get("title"), d.get("subtitle"), d.get("author_names") or [], asked=asked, author=author
+            )
+            for d in docs
+            if not is_companion(d)
+        )
+        return best, direct_candidate
 
     def _fetch_book(self, book_id: int) -> dict | None:
         query = """
@@ -717,15 +691,17 @@ class ScoutManager:
             if not res:
                 continue
 
-            agrees = record_agrees(res, title=title, author=author)
+            refusal = judge_record(res, title=title, author=author)
+            agrees = refusal is None
             if scout.catalog_record and not agrees:
                 # Nothing of another book's record may reach the work: not its ISBN, and not
                 # its pages, description, genres or contributors either.
                 logger.warning(
-                    "%s record discarded: it is %r by %r, the book asked for is %r by %r (GH #145)",
+                    "%s record discarded (%s): it is %r by %r, the book asked for is %r by %r (GH #145)",
                     scout.source_name,
-                    res.get("title"),
-                    _contributor_names(res),
+                    refusal,
+                    record_title(res.get("title"), res.get("subtitle")),
+                    contributor_names(res),
                     title,
                     author,
                 )
