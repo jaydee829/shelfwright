@@ -2247,8 +2247,12 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Between deploy and the cleanup run** a work whose only ebook edition is spelled `e-book`
   gets a second, canonical edition the first time a read is logged against it. The cleanup
   merges it; this is the same thing that produced the 16 existing pairs.
-- **The apply blocks writers** of five tables for one transaction (readers are not blocked);
-  a writer already in progress makes it give up after 10 seconds without changing anything.
+- **The apply blocks everything but plain reads** on five tables for one transaction
+  (EXCLUSIVE mode, so that a session that row-locks and then updates cannot deadlock with the
+  tool's own row updates). A transaction already in progress makes it give up after 10
+  seconds without changing anything. Taking five table locks can still deadlock with a
+  request holding one and wanting another; Postgres aborts one of the two. Not exercised
+  under load.
 - **`availability_cache.payload`** holds Libby's own labels (`eBook`, `Audiobook`). They are
   display text from the library, not catalog formats, and are not touched.
 - **Amends ADR-061**: `PATCH /history` now also accepts known variants and stores the

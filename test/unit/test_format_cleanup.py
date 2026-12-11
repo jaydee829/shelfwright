@@ -574,11 +574,10 @@ def test_format_cells_skip_null_and_canonical_values():
     assert where.startswith("to_read.format IS NOT NULL AND (to_read.format NOT IN (")
 
 
-def test_apply_locks_writers_out_of_every_table_it_reads_or_writes():
+def test_apply_locks_everything_but_plain_reads_out_of_every_table_it_touches():
     lock = str(fc.LOCK_TABLES)
 
-    assert lock.startswith("LOCK TABLE editions, reading_history, edition_narrators, to_read, import_rows ")
-    assert lock.endswith("IN SHARE ROW EXCLUSIVE MODE")
+    assert lock == "LOCK TABLE editions, reading_history, edition_narrators, to_read, import_rows IN EXCLUSIVE MODE"
     assert "lock_timeout = '10s'" in str(fc.LOCK_TIMEOUT)
 
 

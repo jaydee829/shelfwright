@@ -54,7 +54,10 @@ It needs `to_read` to exist (migration e5f6a7b8c9d0).
 What the gate does not cover: `works.title` is in the report for the reviewer only and is
 not compared. The dry run's snapshot and the apply are separate transactions by design; the
 equality check is what ties them together. During the apply the five tables are locked
-against writers (readers are not blocked), for the length of one short transaction.
+against everything but plain reads, for the length of one short transaction. Taking five
+table locks can deadlock with a request that holds one of them and wants another; Postgres
+then aborts one of the two, which is either this tool (it refuses, nothing changed) or that
+one request (it fails once). Run the apply at a quiet time.
 """
 
 from __future__ import annotations
@@ -125,13 +128,17 @@ READ_ONLY_SNAPSHOT = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ
 TRANSACTION_READ_ONLY = text("SHOW transaction_read_only")
 # A lock held by a stuck session should fail the apply, not hang it.
 LOCK_TIMEOUT = text("SET LOCAL lock_timeout = '10s'")
-# Blocks every writer of these tables and no reader, until the transaction ends. The plan is
-# compared and executed under it, so nothing can change between the check and the writes.
-LOCK_TABLES = text(
-    "LOCK TABLE editions, reading_history, edition_narrators, to_read, import_rows IN SHARE ROW EXCLUSIVE MODE"
-)
-# SQLSTATE lock_not_available: what lock_timeout raises.
-LOCK_NOT_AVAILABLE = "55P03"
+# Until the transaction ends, lets plain reads through and nothing else: no writer, and no
+# session taking row locks (SELECT ... FOR UPDATE, a foreign-key check). The plan is compared
+# and executed under it, so nothing can change between the check and the writes. EXCLUSIVE
+# rather than SHARE ROW EXCLUSIVE because the app locks a To Read row and then updates it: a
+# mode that admitted the row lock but not the update would deadlock against this tool's own
+# update of that row.
+LOCK_TABLES = text("LOCK TABLE editions, reading_history, edition_narrators, to_read, import_rows IN EXCLUSIVE MODE")
+# SQLSTATEs lock_not_available (what lock_timeout raises) and deadlock_detected (this
+# statement takes five table locks in turn; a session holding one and wanting another can
+# cross it).
+LOCK_FAILURES = frozenset({"55P03", "40P01"})
 REFERENCES_SQL = text(
     """
     SELECT referencing.relname AS table_name, attribute.attname AS column_name
@@ -885,11 +892,11 @@ def apply_report(connection: Connection, report: Report) -> dict[str, Any]:
     try:
         connection.execute(LOCK_TABLES)
     except OperationalError as error:
-        if getattr(error.orig, "pgcode", None) != LOCK_NOT_AVAILABLE:
+        if getattr(error.orig, "pgcode", None) not in LOCK_FAILURES:
             raise
         raise CleanupRefusedError(
             "could not lock the tables: another session held a conflicting lock for longer than the lock "
-            "timeout. Nothing was changed; run the apply again."
+            "timeout, or the two deadlocked. Nothing was changed; run the apply again."
         ) from error
     check_references(connection)
 

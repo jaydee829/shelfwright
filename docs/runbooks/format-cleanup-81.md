@@ -98,9 +98,10 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
   --report "data/reports/format-cleanup-81-$STAMP.json"
 ```
 
-One short transaction. For its length, writes to `editions`,
-`reading_history`, `edition_narrators`, `to_read` and `import_rows` wait; reads are not
-blocked. It prints the database address and a `NOTE:` line if the report was generated
+One short transaction. For its length, anything but a plain read of `editions`,
+`reading_history`, `edition_narrators`, `to_read` and `import_rows` waits. Run it at a quiet
+time: a request caught mid-write can deadlock with the lock, and Postgres then aborts either
+the apply (it refuses, run it again) or that one request. It prints the database address and a `NOTE:` line if the report was generated
 against a different address (expected only if the proxy port or host name changed between
 the two commands). On success it prints `APPLIED exactly the reported plan` and the same
 counts as the dry run.
@@ -112,8 +113,8 @@ It refuses, changing nothing (exit code 1, `REFUSED: ...`), when:
   deleted a read on an edition that is being merged; an enrichment pass filled a field on
   one; an edition was added to an affected work;
 - the report is unreadable or was edited;
-- another session holds a conflicting lock for more than 10 seconds (`could not lock the
-  tables`). Run it again;
+- another session holds a conflicting lock for more than 10 seconds, or deadlocks with it
+  (`could not lock the tables`). Run it again;
 - a foreign key it does not know references `editions` or `reading_history`.
 
 A refusal for drift means: run a new dry run to a new path, review that report, apply that

@@ -869,8 +869,24 @@ def test_a_statement_that_misses_its_rows_stops_the_run(db_url, engine):
     assert ids["lone_ebook"] in before["editions"]
 
 
-def test_apply_gives_up_cleanly_when_a_writer_holds_a_table(db_url, engine, tmp_path, capsys, monkeypatch):
-    """An open write transaction on a locked table: apply times out, says so and changes nothing."""
+@pytest.mark.parametrize(
+    ("held", "key"),
+    [
+        # A write in progress.
+        ("UPDATE editions SET page_count = page_count WHERE id = :id", "clean_hard"),
+        # The app's To Read transitions lock the row first and update it afterwards. If apply
+        # could start between the two, each would wait on the other.
+        ("SELECT id FROM to_read WHERE id = :id FOR UPDATE", "to_read_variant"),
+        # A foreign-key check holds a key-share lock on the edition a new read points at.
+        ("SELECT id FROM editions WHERE id = :id FOR KEY SHARE", "dup_variant"),
+    ],
+    ids=["writer", "row_lock_before_update", "foreign_key_check"],
+)
+def test_apply_gives_up_cleanly_when_another_session_is_mid_transaction(
+    db_url, engine, tmp_path, capsys, monkeypatch, held, key
+):
+    """An open transaction that wrote or row-locked a table: apply times out, says so and
+    changes nothing; once that session is done the same report applies."""
     ids = _seed(db_url)
     report_path = tmp_path / "report.json"
     assert _dry_run(report_path) == 0
@@ -879,7 +895,7 @@ def test_apply_gives_up_cleanly_when_a_writer_holds_a_table(db_url, engine, tmp_
     capsys.readouterr()
 
     with engine.connect() as writer:
-        writer.execute(text("UPDATE editions SET page_count = page_count WHERE id = :id"), {"id": ids["clean_hard"]})
+        writer.execute(text(held), {"id": ids[key]})
         assert _apply(report_path) == 1
         writer.rollback()
 
