@@ -9,9 +9,10 @@ import pytest
 from agentic_librarian.api.analysis_style import ANCHORS
 from agentic_librarian.scouts import grounded_llm
 from agentic_librarian.scouts import utils as scout_utils
-from agentic_librarian.scouts.metadata_scout import StyleScout
-from agentic_librarian.style_vocab import derive, trial
-from agentic_librarian.style_vocab.research import ResearchNote
+from agentic_librarian.style_vocab import derive, merge, trial
+from agentic_librarian.style_vocab.memory import parse_memory_probe
+from agentic_librarian.style_vocab.research import IdentityFacts, ResearchNote
+from agentic_librarian.style_vocab.scout import EvidenceStyleScout
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
 
 SAMPLE = {
@@ -36,8 +37,12 @@ SAMPLE = {
 }
 
 
-def _good(text: str) -> ResearchNote:
-    return ResearchNote(text, True, 3, ("q1", "q2"), 2)
+_WORK_FACTS = IdentityFacts(year=2020, series=None, series_stated=True)
+_AUTHOR_FACTS = IdentityFacts(titles=(("Alpha", 2020), ("Beta", 2021), ("Gamma", 2019)))
+
+
+def _good(text: str, facts: IdentityFacts = _WORK_FACTS) -> ResearchNote:
+    return ResearchNote(text, True, 3, ("q1", "q2"), 2, facts)
 
 
 # Research answers per (entity, key): first note, then the repeat-research note.
@@ -49,7 +54,7 @@ RESEARCH = {
     # A confident answer from memory: the model claims sources but no search ran.
     ("work", "Epsilon"): [ResearchNote("work:Epsilon", True, 5, (), 0)],
     ("edition", "Alpha (audiobook)"): [_good("edition:Alpha")],
-    ("author", "ann author"): [_good("author:ann")],
+    ("author", "ann author"): [_good("author:ann", _AUTHOR_FACTS)],
     ("author", "Solo Scribe"): [RuntimeError("quota")],
     ("narrator", "Nia Narrator"): [ResearchNote("narrator:Nia", False, 1, ("q",), 1)],
 }
@@ -82,12 +87,44 @@ CLASSIFY = {
 }
 
 
+# What the model says, unsearched, about each subject's identity.
+PROBES = {
+    ("work", "Alpha"): parse_memory_probe("KNOWN: true\nYEAR: 2020\nSERIES: none\nDETAIL: a lighthouse keeper"),
+    # Declines, as the model did for the new releases in round two.
+    ("work", "Beta"): parse_memory_probe("KNOWN: false"),
+    # Knows of a book by that name but gets the year wrong.
+    ("work", "Gamma"): parse_memory_probe("KNOWN: true\nYEAR: 2015\nSERIES: none"),
+    ("work", "Delta"): RuntimeError("probe quota"),
+    ("edition", "Alpha"): parse_memory_probe("KNOWN: true\nNARRATORS: Nia Narrator"),
+    ("author", "ann author"): parse_memory_probe("KNOWN: true\nKNOWN_WORKS: Alpha (2020); Beta (2021)"),
+}
+
+# What the model tags from memory, per subject line, when the gate passes.
+MEMORY = {
+    '"Alpha" by Ann Author': {
+        "pacing": "Fast-Paced",
+        "humor": "Serious",
+        "tone": ["Dark"],
+        "lexicon": "Plain",
+        "perspective": ["First-Person"],
+        "dialogue_style": ["Terse"],
+    },
+    'the audiobook of "Alpha" by Ann Author, narrated by Nia Narrator': {
+        "production_quality": "Studio Polish",
+        "performance_type": ["Full Cast"],
+    },
+    "ann author": {"pacing": "Slow-Burn", "lexicon": "Plain"},
+}
+
+
 class FakeScout:
     """Answers from the scripts above and records every call. Run with workers=1."""
 
     def __init__(self):
         self.research_calls: list[tuple[str, str]] = []
         self.classify_calls: list[tuple[str, str]] = []
+        self.probe_calls: list[tuple[str, str]] = []
+        self.memory_calls: list[tuple[str, str, object]] = []
         self._research_seen: dict[tuple[str, str], int] = {}
         self._classify_seen: dict[str, int] = {}
 
@@ -120,6 +157,21 @@ class FakeScout:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def probe_style_memory(self, entity, title=None, authors=(), name=None):
+        key = (entity.value, title or name)
+        self.probe_calls.append(key)
+        answer = PROBES[key]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def classify_style_from_memory(self, entity, subject, only=None):
+        self.memory_calls.append((entity.value, subject, only))
+        return MEMORY[subject]
+
+
+FakeScout.__doc__ = "Answers from the scripts above and records every call. Run with workers=1."
 
 
 @pytest.fixture(scope="module")
@@ -215,6 +267,20 @@ def test_each_item_is_researched_once_and_the_one_note_classified_three_times(it
         *[("work", "work:Gamma")] * 3,
         *[("work", "work:Delta")] * 3,
         *[("author", "author:ann")] * 3,
+    ]
+    # Memory is probed only for items with verified research, and classified only where the gate passed.
+    assert scout.probe_calls == [
+        ("work", "Alpha"),
+        ("edition", "Alpha"),
+        ("work", "Beta"),
+        ("work", "Gamma"),
+        ("work", "Delta"),
+        ("author", "ann author"),
+    ]
+    assert scout.memory_calls == [
+        ("work", '"Alpha" by Ann Author', None),
+        ("edition", 'the audiobook of "Alpha" by Ann Author, narrated by Nia Narrator', None),
+        ("author", "ann author", None),
     ]
 
 
@@ -607,17 +673,21 @@ def test_author_comparison_shows_scouted_works_only_and_blended(results):
         ("Bo Writer", ["Beta", "Delta"]),
     ]
     ann, bo = rows
-    # Works' first parsed runs: Brisk, Brisk, Slow-Burn -> median Brisk. Dark on 2 of 3.
+    # Works' stored tags: Brisk, Brisk, Slow-Burn -> median Brisk. Dark on 2 of 3.
     assert ann["derived"]["pacing"] == ["Brisk"]
     assert ann["derived"]["tone"] == ["Dark"]
     assert ann["derived"]["humor"] == ["Serious"]
     # Matched to the directly scouted author despite the different capitalisation.
     assert ann["scouted"]["pacing"] == ["Slow-Burn"]
-    assert ann["scouted"]["tone"] == ["Cynical", "Gritty"]
+    # Merged tags come out in vocabulary order.
+    assert ann["scouted"]["tone"] == ["Gritty", "Cynical"]
     # Positions 2, 2, 0 plus the scouted 0 twice: the median is Slow-Burn. No tone reaches half of five.
     assert ann["blended"]["pacing"] == ["Slow-Burn"]
     assert ann["blended"]["tone"] == []
     assert ann["blended"]["humor"] == ["Serious"]
+    # A memory-filled value counts like any stored tag: Alpha's Plain plus the scouted Plain.
+    assert ann["blended"]["lexicon"] == ["Plain"]
+    assert ann["derived"]["perspective"] == []
     assert ann["fields"]["pacing"] == {
         "derived": ["Brisk"],
         "scouted": ["Slow-Burn"],
@@ -641,7 +711,8 @@ def test_a_scouted_author_with_no_sampled_work_is_still_listed():
     item = trial.TrialItem(Entity.AUTHOR, "Lone Author", name="Lone Author")
     raw = {"pacing": "Brisk"}
     run = trial.CallRecord(Entity.AUTHOR, "Lone Author", 1, raw, trial.validate_scout_output(raw, Entity.AUTHOR))
-    rows = trial.author_comparison([trial.ItemResult(item, _good("n"), None, [run])])
+    merged = merge.combine({"pacing": ["Brisk"]}, {}, None, Entity.AUTHOR)
+    rows = trial.author_comparison([trial.ItemResult(item, _good("n"), None, [run], merged=merged)])
     assert [(row["author"], row["works"]) for row in rows] == [("Lone Author", [])]
     assert rows[0]["blended"]["pacing"] == ["Brisk"]
     assert rows[0]["fields"] is None
@@ -678,9 +749,11 @@ def test_radar_position_scores_need_no_embedder(results):
     assert rows["Alpha"]["a"] is None
     assert rows["Alpha"]["b"]["pacing"] == pytest.approx(2 / 3)
     assert rows["Alpha"]["b"]["humor"] == 0.0
-    assert rows["Alpha"]["b"]["lexicon"] is None
+    # Filled from memory: Plain is the bottom of the scale.
+    assert rows["Alpha"]["b"]["lexicon"] == 0.0
+    assert rows["Alpha"]["b"]["world_building"] is None
     assert rows["Gamma"]["b"]["pacing"] == 0.0
-    # Delta's first parsed run is its second call.
+    # Delta lost run 1; runs 2 and 3 agree on Measured.
     assert rows["Delta"]["b"]["pacing"] == pytest.approx(1 / 3)
     # Never classified: no position on any axis.
     assert set(rows["Epsilon"]["b"].values()) == {None}
@@ -726,6 +799,8 @@ def test_report_and_markdown_cover_every_section(results):
     assert report["meta"]["items"] == {"work": 5, "edition": 1, "author": 2, "narrator": 1}
     assert report["meta"]["radar_a_included"] is True
     assert report["meta"]["prior_works"] == 2
+    assert report["meta"]["majority_threshold"] == 2
+    assert report["meta"]["thin_evidence_fields"] == 5
     alpha = report["items"][0]
     assert alpha["genre"] == "fantasy"
     assert alpha["current_styles"] == {"pacing": "brisk; darker than baseline", "genre": "fantasy"}
@@ -738,6 +813,9 @@ def test_report_and_markdown_cover_every_section(results):
         "verified": True,
         "enough_evidence": True,
         "shortfall": None,
+        "attempts": 1,
+        "year": 2020,
+        "series": None,
         "text": "work:Alpha",
     }
     assert alpha["not_enough_evidence"] is False
@@ -747,11 +825,32 @@ def test_report_and_markdown_cover_every_section(results):
     assert alpha["runs"][1]["normalised"] == [["pacing", "fast paced", "Fast-Paced"]]
     assert alpha["repeat_research"]["text"] == "work:Alpha#2"
     assert alpha["repeat_run"]["accepted"]["pacing"] == ["Brisk"]
+    assert alpha["research"]["attempts"] == 1
+    assert alpha["memory_gate"] == {"passed": True, "reason": "year and series agree"}
+    assert alpha["memory_probe"]["detail"] == "a lighthouse keeper"
+    assert alpha["memory_run"]["provenance"] == "memory"
+    assert alpha["runs"][0]["provenance"] == "evidence"
+    assert alpha["stored"]["coverage"] == {"fields": 14, "evidence": 3, "memory": 3, "empty": 8}
+    assert alpha["stored"]["thin"] is True
+    assert alpha["stored"]["tags"]["pacing"] == [
+        {"name": "Brisk", "provenance": "evidence", "proposed": False, "disputed": False}
+    ]
+    assert alpha["stored"]["tags"]["lexicon"] == [
+        {"name": "Plain", "provenance": "memory", "proposed": False, "disputed": False}
+    ]
+    delta = next(i for i in report["items"] if i["key"] == "Delta")
+    assert delta["memory_probe"] is None
+    assert delta["memory_probe_error"] == "RuntimeError: probe quota"
+    assert delta["memory_gate"] == {"passed": False, "reason": "memory probe failed"}
+    assert delta["memory_run"] is None
     epsilon = next(i for i in report["items"] if i["key"] == "Epsilon")
     assert epsilon["not_enough_evidence"] is True
     assert epsilon["research"]["search_fired"] is False
     assert epsilon["research"]["shortfall"] == "search did not fire"
     assert epsilon["runs"] == []
+    assert epsilon["stored"] is None
+    assert epsilon["memory_probe"] is None
+    assert epsilon["memory_gate"] == {"passed": False, "reason": "no verified research to check memory against"}
     solo = next(i for i in report["items"] if i["key"] == "Solo Scribe")
     assert solo["research"] is None
     assert solo["research_error"] == "RuntimeError: quota"
@@ -769,13 +868,41 @@ def test_report_and_markdown_cover_every_section(results):
     assert "2 works were researched a second time; 1 could be compared; the evidence verdict changed for 1. " in text
     assert "| work:tone | Quietly Menacing | 2 | Beta; Delta |" in text
     assert "### Work: Alpha [fantasy]" in text
-    assert "Search fired: **yes**. Sources: 2. Verified: True. Queries: q1; q2." in text
-    assert "Search fired: **NO**. Sources: 0. Verified: True. Queries: none." in text
+    assert "Search fired: **yes** (research calls: 1). Sources: 2. Verified: True. Queries: q1; q2." in text
+    assert "Search fired: **NO** (research calls: 1). Sources: 0. Verified: True. Queries: none." in text
     assert "**Not enough evidence (search did not fire): nothing was classified.**" in text
     assert "**Not enough evidence (not verified): nothing was classified.**" in text
     assert "Research call failed: RuntimeError: quota" in text
-    assert "| pacing | brisk; darker than baseline | Brisk | Fast-Paced | Brisk |" in text
-    assert "| genre (dropped field) | fantasy | — | — | — |" in text
+    assert "| pacing | brisk; darker than baseline | Brisk | Fast-Paced | Brisk | Fast-Paced | Brisk |" in text
+    assert "| lexicon | — | — | — | — | Plain | Plain (memory) |" in text
+    assert (
+        "| tone | — | Dark, Quietly Menacing (proposed) | Dark, Quietly Menacing (proposed) | Dark, Quietly Menacing (proposed) | (not asked) | Dark, Quietly Menacing (proposed) |"
+        in text
+    )
+    assert "| genre (dropped field) | fantasy | — | — | — | — | — |" in text
+    assert (
+        "Memory gate: **passed** (year and series agree). Memory said: known True, year 2020, series none, "
+        "detail a lighthouse keeper. Fields: 3 from evidence, 3 from memory, 8 empty — THIN." in text
+    )
+    assert (
+        "Memory gate: **failed** (model declined). Memory said: known False, year None, series none. Fields: 2 from evidence, 0 from memory, 12 empty — THIN."
+        in text
+    )
+    assert "Memory gate: **failed** (no verified research to check memory against)." in text
+    assert (
+        "| work | 5 | 3 | 1 | 1 | 4 | model declined ×1; year differs (memory 2015, research 2020) ×1; memory probe failed ×1; no verified research to check memory against ×1 |"
+        in text
+    )
+    assert "| work | 4 | 14 | 2.00 | 0.75 | 11.25 | 4 |" in text
+    assert "| work:lexicon | 4 | 0 | 1 | 0% | 25% |" in text
+    assert "| work:pacing | 4 | 4 | 0 | 100% | 100% |" in text
+    assert "| work:pacing | 1 | 1 | 100% | 1.00 |" in text
+    assert "- `work:pacing`, Alpha: evidence Brisk · memory Fast-Paced" in text
+    assert "| edition:performance_type | 1 | 1 | 100% | n/a |" in text
+    assert (
+        "edition:production_quality |"
+        not in text.split("## Where evidence and memory both answered")[1].split("## When the research")[0]
+    )
     assert '- Run 1, `humor`: "none (not a comedy)" rejected by **parentheses**' in text
     assert '- Run 2, `pacing`: "fast paced" normalised to Fast-Paced' in text
     assert "(no JSON: RuntimeError: boom)" in text
@@ -834,7 +961,9 @@ def test_dry_run_makes_no_calls_and_writes_nothing(tmp_path, capsys):
     assert not out_dir.exists()
     assert "Grounded research calls: 14." in printed
     assert "Classification calls: up to 32 (3 per item with evidence)." in printed
+    assert "Memory calls: up to 18 (one probe and, if the gate passes, one classification per item)." in printed
     assert "Embedding calls: up to 18." in printed
+    assert "--- sample work memory probe prompt ---" in printed
     assert "--- sample work research prompt (Alpha) ---" in printed
     assert "--- sample edition research prompt (Alpha (audiobook)) ---" in printed
     assert "--- sample narrator research prompt (Nia Narrator) ---" in printed
@@ -891,7 +1020,8 @@ class _MeteredLLM:
 
     def generate_with_grounding(self, prompt: str) -> grounded_llm.GroundedAnswer:
         grounded_llm.record_llm_call("gemini", "fake-model", 300, 500)
-        return grounded_llm.GroundedAnswer("Evidence.\nVERIFIED: true\nSOURCES: 2", ("q",), ("https://a", "https://b"))
+        text = "Evidence.\nYEAR: 2020\nSERIES: none\nVERIFIED: true\nSOURCES: 2"
+        return grounded_llm.GroundedAnswer(text, ("q",), ("https://a", "https://b"))
 
     def generate(self, prompt: str, grounded: bool = True) -> str:
         assert grounded is False, "classification must not be grounded"
@@ -903,7 +1033,7 @@ def test_usage_is_split_by_phase_and_the_metering_hook_is_restored(tmp_path):
     hooks_before = (grounded_llm.record_llm_call, scout_utils.record_llm_call)
     code = trial.main(
         [str(_write_sample(tmp_path)), "--limit", "1", "--out-dir", str(tmp_path / "out")],
-        scout_factory=lambda: StyleScout(api_key="fake-key", llm=_MeteredLLM()),
+        scout_factory=lambda: EvidenceStyleScout(api_key="fake-key", llm=_MeteredLLM()),
         embedder_factory=_exploding_factory,
     )
     assert code == 0
@@ -912,7 +1042,19 @@ def test_usage_is_split_by_phase_and_the_metering_hook_is_restored(tmp_path):
     report = json.loads(report_path.read_text(encoding="utf-8"))
     # Four items researched once, plus the one work researched again; each note classified
     # three times, plus once for the repeat.
-    assert report["usage"] == [
+    # Every ungrounded answer here is the same JSON, so each probe has no KNOWN line, the gate
+    # fails, and no memory classification is made: four probes, nothing in a "memory" phase.
+    assert [u["phase"] for u in report["usage"]] == ["classify", "probe", "research"]
+    assert report["usage"][1] == {
+        "phase": "probe",
+        "vendor": "gemini",
+        "model": "fake-model",
+        "calls": 4,
+        "input_tokens": 400,
+        "output_tokens": 80,
+    }
+    assert report["memory_gate"]["all"]["reasons"] == {"no KNOWN line": 4}
+    assert [report["usage"][0], report["usage"][2]] == [
         {
             "phase": "classify",
             "vendor": "gemini",

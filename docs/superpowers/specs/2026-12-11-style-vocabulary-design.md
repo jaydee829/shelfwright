@@ -1,11 +1,12 @@
-# Style vocabulary: closed scales, seeded tags, and an evidence-based scout
+# Style vocabulary: closed scales, seeded tags, and an evidence-first scout
 
-Date: 2026-12-11, revised after the first trial. Issues: #72, #82, #178 (milestone 3,
+Date: 2026-12-11, revised after the first and second trials. Issues: #72, #82, #178 (milestone 3,
 Catalog data quality).
 
-This PR ships the vocabulary seed, the validator, a two-step scout (research, then
-classify) and a trial script. It changes no production behaviour and no data. The
-migration is a later PR, after the owner has read the second trial report.
+This PR ships the vocabulary seed, the validator, an evidence-first scout (research,
+classify, then gated memory for the gaps) and a trial script. It changes no production
+behaviour and no data. The migration is a later PR, after the owner has read the third
+trial report.
 
 ## Intent
 
@@ -83,13 +84,35 @@ The last finding matters most. Offering a search tool does not make the model us
 prompt that looks like a classification task is answered from memory, and for a book the
 model has never seen, memory invents.
 
+## What round two found (2026-12-11)
+
+Round two ran the two-step scout on 32 works, 17 audiobook editions, 20 authors and 15
+narrators.
+
+| Finding | Evidence | Consequence |
+|---|---|---|
+| The search fires for a factual question | 28 of 32 works; 4 recorded "search did not fire" | Research is retried, more firmly, when the search does not fire (decision 16) |
+| Nothing was invented | Both new releases were verified from 2–3 sources and got zero tags, because their reviews said nothing about style | The evidence gate works |
+| Lists are stable once they rest on a note | 86–100% identical across runs, except `tone` 50% and `style` 57% | Two-of-three majority (decision 13) |
+| Linear no longer dominates | Down to 25% of works | Kept |
+| **Coverage is poor** | Work fields left empty: `dialogue_style` 86%, `interiority` 71%, `lexicon` 71%, `prose_density` 70%, `humor_style` 70%, `perspective` 51%, `pacing` 40% | Memory fills gaps for subjects the model demonstrably knows (decision 15) |
+| Evidence is sometimes wrong | A second-person novel lost Second-Person and gained Epistolary | Disputed grammatical person is recorded from both sources and flagged (decision 15) |
+| Proposals are weak | 15 proposals, mostly words like "Tight", "Layered", "Devastating" | A proposal needs two runs to agree; memory may not propose |
+
+Reviews talk about plot, pace and tone. They rarely mention dialogue or vocabulary. So
+evidence alone is safe but leaves most of the profile blank, and the blank fields are the
+ones the model's own reading would know for a famous book.
+
 ## Goals
 
 - Every style value is a tag from a vocabulary: Title Case, one to three words.
 - The eight radar axes are closed ordered scales. Each work has at most one position on
   each.
 - The pick-several fields are seeded lists that can grow through a controlled process.
-- A tag is stored only when a web search demonstrably ran and found the subject.
+- Web evidence comes first. A tag from evidence is stored only when a web search
+  demonstrably ran and found the subject.
+- The model's memory fills only the fields evidence left empty, and only for a subject
+  the model demonstrably knows. Every stored tag records which of the two it came from.
 - Form (case, hyphens, spacing) is normalised. Content that breaks a rule is rejected
   whole; nothing is trimmed or split into shape.
 - Free text cannot be written as a style, by any code path.
@@ -108,7 +131,9 @@ model has never seen, memory invents.
 
 ## Anti-goals
 
-- No tag may be stored from the model's memory alone.
+- No tag from memory for a subject that has not passed the memory gate.
+- No stored tag without its provenance (`evidence` or `memory`).
+- No memory tag may override a tag that rests on evidence.
 - No embedding distance may link, merge or alias anything on its own.
 - No name of any kind in a stored value: character, author, narrator, series, place, title.
 - No scale may gain a step except by an owner-approved vocabulary change.
@@ -142,8 +167,9 @@ Owner decisions of 2026-12-11, including those made after the first trial.
    is not a tone tag. The non-comic sense is covered by the tone tag Playful.
 8. **Every work gets its own absolute value.** The scout does not mention the author's
    other books. A field the evidence says nothing about stays empty.
-9. **Author profiles** blend a scouted career-wide profile with the author's tagged works
-   (pending owner confirmation; the hard-switch alternative is described beside it).
+9. **Author profiles** blend a scouted career-wide profile, worth two virtual works, with
+   the author's tagged works (confirmed by the owner; the hard-switch alternative is
+   described beside it for the record).
 10. **Narrator styles stay.** `consistency` stays on the narrator. `production_quality`
     and `performance_type` describe a recording and attach to the audiobook edition.
 11. **Radar scoring is even spacing**: scale index ÷ (steps − 1). Calibrated positions
@@ -153,11 +179,24 @@ Owner decisions of 2026-12-11, including those made after the first trial.
     must search and returns an evidence note with a verdict. Classify: an ungrounded call
     that maps only that note onto the vocabulary. No evidence, no tags. Narrators and
     audiobook editions are researched from listener and critic reviews.
-13. **Merging repeated runs is undecided** between keeping tags every run gives (AND) and
-    tags any run gives (OR). The trial classifies each note three times and reports what
-    AND, 2-of-3 majority and OR would each keep.
+13. **Merge rule: two of three.** Each evidence note is classified three times. A list
+    tag is kept if at least two runs give it; a scale takes the median of the runs. Both
+    numbers are named constants (`CLASSIFY_RUNS`, `MAJORITY_THRESHOLD`). The trial keeps
+    reporting what AND and OR would have kept.
 14. **Migration is a full re-scout.** Every existing style row and link is retired. Not in
     this PR.
+15. **Evidence first, then memory for the gaps.** After research and classification, the
+    model is asked without search for identity facts about the subject; code compares them
+    with the research. If the model did not decline and the facts agree, a classification
+    from memory fills only the fields evidence left empty. Evidence wins on any field it
+    covers, with one exception for the grammatical person in `perspective`. Every stored
+    tag carries its provenance. Memory is never used for an audiobook's
+    `production_quality`.
+16. **Retry when the search does not fire**: up to two more research calls with a firmer
+    instruction before recording "search did not fire".
+17. **Thin results are re-scouted.** Each work records how many fields rest on evidence
+    and when it was scouted; thin works are re-scouted after an interval, because new
+    releases gain reviews. Design only in this PR.
 
 ## The vocabulary
 
@@ -360,13 +399,23 @@ Notes on the seed:
   enters a value.
 - `humor_style` is not counted in the style cloud in the seed. See open questions.
 
-## The scout: research, then classify
+## The scout: research, classify, then memory for the gaps
 
 Code: `style_vocab/research.py` (research prompts and the evidence gate),
-`style_vocab/prompts.py` (classify prompt), and additive methods on `StyleScout`
-(`research_work_style`, `research_author_style`, `research_narrator_style`,
-`research_edition_style`, `classify_style_evidence`). `StyleScout.search`, which production
-enrichment calls, is unchanged.
+`style_vocab/prompts.py` (classify prompt), `style_vocab/memory.py` (memory probe, gate and
+memory prompt), `style_vocab/merge.py` (majority merge, provenance, coverage) and
+`style_vocab/scout.py` (`EvidenceStyleScout`, which makes the calls). `StyleScout` in
+`scouts/metadata_scout.py`, which production enrichment calls, is not touched by this PR.
+
+The steps for one subject:
+
+1. Research, grounded. Retried while the search does not fire.
+2. Evidence gate. Fails: record "not enough evidence" and stop.
+3. Classify the note, ungrounded, three times. Merge by majority.
+4. Probe memory, ungrounded, for identity facts.
+5. Memory gate: compare the probe with the research, in code.
+6. If the gate passed, classify from memory the fields evidence left empty.
+7. Store every tag with its provenance, and the coverage counts.
 
 ### Step one: research (grounded)
 
@@ -385,6 +434,16 @@ SOURCES: the number of distinct web pages you actually drew on
 
 The prompt contains no tag list and no request for JSON, because a prompt that looks like
 a classification task is what stopped the search in the first trial.
+
+The footer also asks for identity facts on fixed lines, which the memory gate compares
+later: `YEAR`, `SERIES` and `SERIES_POSITION` for a work; `KNOWN_WORKS` (up to five titles
+with years) for an author; `KNOWN_RECORDINGS` for a narrator.
+
+**Retry.** When the provider reports that no search ran, the same prompt is sent again
+with a firmer first line ("You MUST run web searches for this request…"), up to
+`RESEARCH_RETRIES = 2` more times. Only then is "search did not fire" recorded. The note
+keeps the number of calls it took. A provider that cannot report its searches is not
+retried, because a retry could not show anything new.
 
 **Narrators and audiobook editions** get a wider aperture. The narrator prompt asks what
 listeners and critics say about the narrator across several titles; the edition prompt
@@ -434,6 +493,89 @@ The answer is a raw JSON object, parsed by `_safe_extract_json` and checked by t
 validator. Empty fields are expected and are not a failure: a small book with three
 reviews will often have nothing said about its lexicon.
 
+### Merging the three runs
+
+`merge.merge_runs`. A list tag is kept when at least `MAJORITY_THRESHOLD = 2` of
+`CLASSIFY_RUNS = 3` runs give it, most-agreed first, capped at the field's maximum. A scale
+takes the median position of the runs that answered (the lower middle of two), and stays
+empty when fewer than two answered. A proposed new tag needs two runs as well, and takes
+only the room accepted tags leave. If a run fails to parse, the remaining runs still need
+two in agreement, so a single surviving run stores nothing.
+
+### Memory gate
+
+Memory is what invented tags in the first trial, so it is admitted only for a subject the
+model demonstrably knows.
+
+**The probe** is an ungrounded question that says "do not search, and do not guess" and
+makes declining a valid answer (`KNOWN: false`). It asks for the same fixed lines the
+research footer has, plus a free-text `DETAIL` (protagonist or setting). It is not told the
+series or the narrators, because those are what is being checked.
+
+**The gate** (`memory.memory_gate`) is code, not a third model call:
+
+| Subject | Passes when |
+|---|---|
+| Work | The model did not decline; its year is within one of the research year; and the series matches (same name after dropping articles and words like "series" and "trilogy", or both say none). A stated position must match when both give one |
+| Author | The model did not decline; at least two of the titles it names appear in the research (in its `KNOWN_WORKS` line or its text); and no shared title's year differs by more than one |
+| Narrator | The same, with recordings and no years |
+| Audiobook edition | The model did not decline and names at least one of the catalog's narrators for that recording |
+
+It fails closed: no verified research, a failed probe, a missing `KNOWN` line, or a year
+or series line missing on either side all fail. Cases from round two, kept as unit tests:
+the model declined both new releases (fail); it placed a real book in the wrong series
+(fail); a well-known series book and a well-known standalone whose facts agree pass.
+
+Residuals of the gate:
+
+- Agreement on year and series shows the model knows *of* the book. It does not prove it
+  remembers how the book is written. That is why memory tags carry their provenance.
+- `DETAIL` is shown in the trial report for a human to read; code does not compare it.
+- Failing closed costs coverage. A book whose series is named differently by the two
+  sources ("Cosmere" against a sub-series name) fails though the model knows it. The
+  trial report lists gate failures by reason so this can be seen.
+- Two shared titles is a low bar for a famous author or narrator.
+
+### Memory classification
+
+`memory.build_memory_classify_prompt`. It names the subject, offers only the approved tags
+of the fields asked about, forbids new tags, and says to leave a field empty when unsure.
+In production it is asked only about the fields evidence left empty. In the trial it is
+asked about every allowed field, so evidence and memory can be compared where both
+answered.
+
+Fields memory may never fill: an edition's `production_quality` and a narrator's
+`consistency`. Both are judgements about recordings that only listener and critic reviews
+can support. (The owner named `production_quality`; `consistency` is excluded on the same
+reasoning and is listed under open questions.)
+
+### Combining evidence and memory
+
+`merge.combine`:
+
+- A field with an approved evidence tag keeps its evidence tags. Memory adds nothing to it.
+- A field with no approved evidence tag takes memory's tags, marked `memory`. A proposal
+  does not count as covering a field, since nothing reads it yet.
+- Memory's tags must be approved tags. Memory cannot propose.
+
+**The one exception: grammatical person.** The owner asked that a disagreement on
+`perspective` person or tense be recorded from both sides and flagged, not settled
+silently. What is built:
+
+- If evidence and memory both name a person (First-Person, Second-Person, Third-Person
+  Limited, Third-Person Omniscient) and the persons differ, **both are stored** with their
+  provenance and marked `disputed`. Consumers skip disputed tags, so neither is trusted,
+  until a re-scout agrees or the owner settles it. The rest of the field (Rotating POVs
+  and so on) is unaffected.
+- If evidence covers `perspective` but names no person at all, memory may supply the
+  person. The same for Present Tense.
+- Tense is never disputed. It is a single tag, so one source having it and the other not
+  cannot be told apart from silence.
+
+Person is treated this way because it is a fact about the text, reviews often omit it or
+get it wrong, and memory is often right about it. Round two's second-person novel is the
+case in point.
+
 ### Structured output
 
 `GroundedLLM.generate` returns text and has no schema parameter; this PR does not change
@@ -444,17 +586,19 @@ normalisation or proposals.
 
 ### Cost shape
 
-One grounded research call per item, then N ungrounded classification calls of the same
-note. Production would use N = 1 or N = 3 depending on decision 13. The research call
-carries the search cost and most of the output tokens; classification calls are cheap. The
-trial report separates the two.
+Per subject: one grounded research call (up to three when the search has to be demanded),
+three ungrounded classification calls, one ungrounded probe, and one ungrounded memory
+classification when the gate passes. The research call carries the search cost and most of
+the output tokens; the others are short. The trial report separates research, classify,
+probe and memory.
 
 ## Validation rules
 
 Code: `style_vocab/validation.py`, `validate_scout_output(raw, entity, known_names)`. It
 returns accepted tags per field, proposed new tags per field, every rejection with the rule
-that rejected it, and every value whose form was normalised. It is pure: no database, no
-network.
+that rejected it, every value whose form was normalised, and the `provenance` of the
+answer it validated (`evidence` or `memory`, passed in by the caller). It is pure: no
+database, no network.
 
 ### Form is normalised
 
@@ -686,7 +830,13 @@ left to constrain, because a tag belongs to a field.
 decided_by, decided_at, reason, alias_to, evidence JSON).
 
 **Link tables**, one per owner, each (owner id, `vocabulary_id`) with both columns in the
-primary key and a foreign key to `style_vocabulary`:
+primary key and a foreign key to `style_vocabulary`. Every link row also has:
+
+- `provenance`: `evidence` or `memory`, NOT NULL. Memory tags can then be down-weighted in
+  matching, shown differently, or deleted in one statement, with no re-scout.
+- `disputed`: boolean, default false. Set on both sides of a grammatical-person conflict.
+
+The tables:
 
 - `work_style_tags` (`work_id`)
 - `narrator_style_tags` (`narrator_id`): pacing, voice differentiation, gender range,
@@ -700,11 +850,36 @@ ends the "one style row under five fields" problem. A scale field's "one per own
 is enforced in the write path, which replaces an owner's links for a field in one
 transaction (re-scouting must replace, not add).
 
-**Evidence record.** One row per scouted entity in `style_evidence` (entity type and id,
-scouted_at, search queries, source count, verified, outcome `tagged` or
-`not_enough_evidence` with the reason). The note text is kept for a period for audit. A
-work with `not_enough_evidence` has no style links and is retried later; new books gather
-reviews.
+**Evidence record.** One row per scouted entity in `style_evidence`:
+
+| Column | Notes |
+|---|---|
+| entity type and id | |
+| `scouted_at` | When this scout ran |
+| `research_attempts`, `search_queries`, `source_count`, `verified` | From the research note |
+| `outcome` | `tagged` or `not_enough_evidence`, with the reason |
+| `memory_gate` | `passed`, `failed` with the reason, or `not_asked` |
+| `evidence_fields`, `memory_fields`, `empty_fields` | The coverage counts |
+| note text | Kept for a period, for audit |
+
+**Thin results and re-scouting** (design only; no scheduler in this PR). A scouted entity
+is **thin** when fewer than `THIN_EVIDENCE_FIELDS = 5` of its fields rest on web evidence
+(of 14 for a work). Memory fills do not make it less thin: thin is a statement about
+evidence. A `not_enough_evidence` outcome is the limiting case.
+
+A periodic sweep re-scouts thin entities whose `scouted_at` is older than an interval:
+
+| Case | Interval |
+|---|---|
+| Thin, and published within the last year | 30 days |
+| Thin, older | 180 days |
+| `not_enough_evidence` because the search did not fire | 7 days (a provider problem, not a lack of reviews) |
+| Not thin | Never, unless the vocabulary changes |
+
+A re-scout replaces the entity's evidence tags. Memory tags on a field are replaced the
+moment evidence covers that field. A dispute is cleared when the new evidence agrees with
+memory. The sweep is bounded per run so it cannot exhaust a daily quota, and it is the
+same code path as the first scout. The intervals are proposals (open question).
 
 **Edition-level link.** `production_quality` and `performance_type` describe one
 recording: the same narrator appears in solo and full-cast productions, and recording
@@ -725,7 +900,9 @@ retired by the migration, not altered.
 
 ## Consumer changes
 
-All consumers read `approved` rows only.
+All consumers read `approved` vocabulary rows through links that are not `disputed`.
+Whether memory tags are weighted below evidence tags in matching is open; the
+`provenance` column makes either choice a query change.
 
 | Consumer | Today | Change |
 |---|---|---|
@@ -753,7 +930,8 @@ for the sampled works.
 
 ## Author profiles
 
-Code: `style_vocab/derive.py`. Pending owner confirmation.
+Code: `style_vocab/derive.py`. Confirmed by the owner. The blend reads stored tags of
+either provenance; disputed tags are left out.
 
 **The rule: blend, with the scouted profile as a prior.** Every author gets one directly
 scouted, career-wide profile (research + classify, same vocabulary). The effective profile
@@ -821,7 +999,7 @@ Estimated size: about 1,200 works, 700 authors, 110 narrators and the audiobook 
 one research call and one to three classification calls each. The second trial's token
 counts, split by phase, replace the earlier $10–25 guess.
 
-## The sample trial (round two)
+## The sample trial (round three)
 
 `scripts/style_trial.py` (logic in `style_vocab/trial.py`). It reads a JSON file, runs the
 two-step scout, validates, and writes `style_trial_<UTC timestamp>.md` and `.json`, so a
@@ -829,8 +1007,12 @@ later run never overwrites an earlier report. It opens no database session. The
 usage-metering hook, which would write a `usage` row, is redirected into the report for
 the length of the run.
 
-For each item: one research call; if the evidence gate passes, three classification runs
-of that one note. For the first five works the research is done a second time and that
+For each item: one research call (retried if the search does not fire); if the evidence
+gate passes, three classification runs of that one note, merged two-of-three; then a
+memory probe and the memory gate; and if that passes, one memory classification. In the
+trial the memory classification covers every allowed field, so that evidence and memory
+can be compared where both answered; what is reported as "stored" still follows the
+production rule. For the first five works the research is done a second time and that
 second note classified once, to measure how much the research step itself varies.
 
 ### Input
@@ -1118,13 +1300,14 @@ uv run python scripts/style_trial.py style_trial_input.json --limit 2 --out-dir 
 uv run python scripts/style_trial.py style_trial_input.json --radar-a
 ```
 
-Run the `--limit 2` smoke test first and read its evidence table: if "Search fired" is not
-"yes" for the works, stop, because the research prompt is not making the tool fire and the
-full run would produce nothing.
+Run the `--limit 2` smoke test first and read its evidence and memory-gate tables. If
+"Search fired" is not "yes" for the works, stop. If the memory gate fails for a famous
+book, read the reason before the full run: a missing `YEAR` or `SERIES` line means the
+model is not writing the footer the gate reads.
 
 | Option | Meaning |
 |---|---|
-| `--dry-run` | No API calls. Prints the number of research, classification and embedding calls, one sample research prompt per entity and a sample classify prompt. Writes nothing |
+| `--dry-run` | No API calls. Prints the number of research, classification, memory and embedding calls, one sample research prompt per entity, a sample classify prompt and a sample memory probe. Writes nothing |
 | `--limit N` | Caps works, authors and narrators at N each |
 | `--runs N` | Classification runs per research note, default 3 |
 | `--repeat-research N` | Research the first N works a second time, default 5; 0 to skip |
@@ -1138,17 +1321,25 @@ unset or `adk`). The evidence gate needs Gemini's grounding record; on the Claud
 every item would show search "unknown". `GROUNDING_MODEL` selects the Gemini model as it
 does in production. No database variable is needed.
 
-Size of the full sample: 30 works (32 with two added by hand), their audiobook editions,
-20 authors and 15 narrators. With 12 narrated works that is 79 items: 84 grounded research
-calls (79 plus 5 repeats) and at most 242 classification calls (79 × 3 plus 5).
+Size of the full sample, taking round two's 84 items (32 works, 17 editions, 20 authors,
+15 narrators): 89 grounded research calls (84 plus 5 repeats) before any retries, at most
+168 more if every search had to be demanded twice; at most 257 classification calls
+(84 × 3 plus 5); and at most 168 memory calls (one probe and one classification each).
 
 ### What the report contains
 
 - **Evidence**: per entity, how often the search fired, did not fire or is unknown; how
   many subjects were verified; how many items were classified and how many had not enough
   evidence, with the reasons; mean sources and queries.
-- **Cost**: calls and tokens split into research (grounded), classify (ungrounded) and
+- **Cost**: calls and tokens split into research (grounded), classify, probe, memory and
   embedding, and wall time.
+- **Memory gate**: per entity, how many were probed, declined, passed and failed, with the
+  failure reasons.
+- **Coverage before and after memory**: per entity, the mean number of fields from
+  evidence, from memory and empty, and how many items are thin; per field, the share
+  filled before and after memory.
+- **Where evidence and memory both answered**: per field, how often they differ (and by
+  how many scale steps), with examples; and the disputed grammatical persons.
 - **Classification calls**: parse rate, schema-valid rate, and the number of values whose
   form was normalised.
 - Rejection counts by rule, and by field.
@@ -1164,56 +1355,71 @@ calls (79 plus 5 repeats) and at most 242 classification calls (79 × 3 plus 5).
 - **Author profiles**: scouted, works-only and blended side by side, with divergent fields
   flagged.
 - Radar: each work's position score, and A beside it with `--radar-a`.
-- **Per item**: whether the search fired, the queries, the source count and the verdict;
-  the old stored value beside the new tags from each run; every rejection and every
-  normalisation. The JSON report also holds each research note in full.
+- **Per item**: whether the search fired and how many research calls it took, the
+  queries, the source count and the verdict; the memory gate's verdict with what memory
+  said; the counts of fields from evidence, from memory and empty; the old stored value
+  beside each run's tags, what memory said, and what would be stored with its provenance;
+  every rejection and every normalisation. The JSON report also holds each research note
+  and each probe in full.
 
-### What round two should settle
+### What round three should settle
 
-1. Does the research prompt make the search fire, including for the two new releases?
-2. How many items have not enough evidence, and are they the ones that should?
-3. How many fields stay empty under the evidence-only rule, and is that acceptable?
-4. AND, majority or OR for merging runs?
-5. Do narrator and edition fields discriminate once they rest on reviews?
-6. Is tag spread, including Linear, healthy across genres?
-7. Is the author blend sensible, and is a prior of two works the right weight?
-8. What does a full re-scout cost, research and classification separately?
+1. Does the retry recover the works whose search did not fire?
+2. Does the memory gate pass the books the model knows and fail the ones it does not
+   (both new releases must fail)? Which failure reasons are false alarms?
+3. How much does memory raise coverage, field by field?
+4. Where both answered, how often does memory disagree with evidence, and on which
+   fields? A field where they often differ is one where memory fills deserve less trust.
+5. Are the disputed grammatical persons real conflicts, and who was right?
+6. How many works are thin at a threshold of five evidence fields?
+7. What does a full re-scout cost, by phase?
 
 ## Delivery
 
-This PR: the spec, the seed, the validator, the research and classify prompts, the
-additive `StyleScout` and `GeminiGroundedLLM` methods, the trial script and their unit
-tests. Production enrichment still calls the old prompts; `StyleScout.search` and
-`GroundedLLM.generate` are unchanged.
+This PR: the spec, the seed, the validator, the research, classify and memory prompts, the
+gates, the merge rules, `EvidenceStyleScout`, the additive
+`GeminiGroundedLLM.generate_with_grounding`, the trial script and their unit tests.
+Production enrichment still calls the old prompts: `scouts/metadata_scout.py` is not
+changed by this PR, and `GroundedLLM.generate` is unchanged.
 
 Later, each its own PR: schema and seed migration; write path and edition scout;
 discriminator, digest and removal command; consumer switch; retirement of the old tables.
 
 ## Open questions
 
-1. **AND, majority or OR** for merging classification runs (decision 13), and therefore
-   whether production classifies once or three times.
-2. **Author blend or hard switch** (decision 9), and the prior's weight.
-3. **`humor_style` in the style cloud?** The seed leaves it out; only `narrative_structure`
+1. **Should memory tags weigh less than evidence tags** in matching and in the radar, and
+   should the reader ever see the difference?
+2. **Narrator `consistency`** is closed to memory on the same reasoning as
+   `production_quality`. Confirm, or open it.
+3. **Re-scout intervals** (30 days for a thin recent book, 180 for an older one, 7 after
+   a search that did not fire) and the thin threshold of five evidence fields.
+4. **Who settles a disputed grammatical person** when a re-scout does not: the owner by
+   hand, or a dedicated check that fetches a sample of the text?
+5. **One memory classification, not three.** Evidence is merged from three runs; memory
+   is asked once. Round three's disagreement table will show whether that is enough.
+6. **`humor_style` in the style cloud?** The seed leaves it out; only `narrative_structure`
    was named as a new cloud field.
-4. **Scale wording for `consistency` and `production_quality`.** Proposed: Uneven · Steady
+7. **Scale wording for `consistency` and `production_quality`.** Proposed: Uneven · Steady
    · Unwavering, and Rough Audio · Clean Audio · Studio Polish. `gender_range` is a
    two-step scale (Own-Gender Focus · Cross-Gender Voices). If these still do not
-   discriminate in round two, they may need to go.
-5. **`performance_type` maximum of three** (a casting tag plus Read by Author plus Sound
+   discriminate once they rest on reviews, they may need to go.
+8. **`performance_type` maximum of three** (a casting tag plus Read by Author plus Sound
    Design). Should it be open to proposals at all, or closed like a scale?
-6. **What a reader sees for a book with not enough evidence**, and how often such a book
+9. **What a reader sees for a book with not enough evidence**, and how often such a book
    is retried.
-7. **Should the Analyst be given the tag list** so reader requests become exact tags?
-8. **How long are the old tables kept** after the switch, and how long is a research note
-   kept?
-9. **Digest frequency**, and whether an accepted tag should wait for the first digest
-   before appearing in classify prompts.
-10. **The Claude backend** has no grounding record. Is Gemini-only acceptable for the
+10. **Should the Analyst be given the tag list** so reader requests become exact tags?
+11. **How long are the old tables kept** after the switch, and how long is a research note
+    kept?
+12. **Digest frequency**, and whether an accepted tag should wait for the first digest
+    before appearing in classify prompts.
+13. **The Claude backend** has no grounding record. Is Gemini-only acceptable for the
     style scout, or must an equivalent record be built first?
 
 ## Known residuals
 
+- The memory gate shows the model knows of a subject, not that it remembers the prose.
+  A famous title with a forgettable style can pass and be tagged from a vague impression.
+- A memory tag on a field evidence never covers is never checked against anything.
 - The evidence gate proves that a search ran and returned sources. It does not prove that
   each line of the note came from those sources; the model can still mix in memory. The
   "not found" instruction and the per-item report are the checks on that.
@@ -1225,6 +1431,7 @@ discriminator, digest and removal command; consumer switch; retirement of the ol
 - A scale has no "varies" step; a book with deliberately uneven pace is forced to one step.
 - The genre buckets in the sampling query are regular expressions over free-text genres
   and will misfile some works.
-- Cost figures for the discriminator and the re-scout are estimates until round two runs.
+- Cost figures for the discriminator and the re-scout are estimates until round three's
+  per-phase token counts are in.
 - The trial measures search behaviour, obedience and stability, not whether a tag is
   *right* for a book. That is the owner's read of the per-item section.

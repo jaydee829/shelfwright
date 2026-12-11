@@ -3,10 +3,10 @@
 import pytest
 
 from agentic_librarian.scouts.grounded_llm import GroundedAnswer
-from agentic_librarian.scouts.metadata_scout import StyleScout
 from agentic_librarian.style_vocab import research
 from agentic_librarian.style_vocab.prompts import build_classify_prompt
 from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
+from agentic_librarian.style_vocab.scout import EvidenceStyleScout
 from agentic_librarian.style_vocab.vocabulary import SEED_FIELDS, SEED_VOCABULARY, Entity
 
 NOTE = "Published 2010. Told in third person through several viewpoint characters.\nVERIFIED: true\nSOURCES: 4"
@@ -177,7 +177,7 @@ def test_research_note_gate(text, queries, uris, verified, sources, fired, enoug
 
 def test_research_methods_send_their_prompt_and_carry_the_grounding_record():
     llm = _ScriptedLLM(GroundedAnswer(NOTE, ("way of kings review",), ("https://a", "https://b")))
-    scout = StyleScout(api_key="fake-key", llm=llm)
+    scout = EvidenceStyleScout(api_key="fake-key", llm=llm)
     notes = [
         scout.research_work_style("The Way of Kings", ["Brandon Sanderson"], "The Stormlight Archive"),
         scout.research_author_style("Brandon Sanderson"),
@@ -193,7 +193,7 @@ def test_research_methods_send_their_prompt_and_carry_the_grounding_record():
 def test_classify_sends_only_the_note_ungrounded_and_returns_raw_json():
     raw_text = '{"pacing": "Brisk", "James Patterson": {"tone": ["Dark"]}}'
     llm = _ScriptedLLM(GroundedAnswer(NOTE, ("q",), ("https://a",)), raw_text)
-    scout = StyleScout(api_key="fake-key", llm=llm)
+    scout = EvidenceStyleScout(api_key="fake-key", llm=llm)
     note = scout.research_work_style("The Way of Kings", ["Brandon Sanderson"])
     out = scout.classify_style_evidence(Entity.WORK, note)
     # Returned untouched: the nested key is NOT hoisted the way _flatten_style_map would.
@@ -211,7 +211,7 @@ def test_classify_sends_only_the_note_ungrounded_and_returns_raw_json():
 )
 def test_classify_refuses_a_note_without_evidence_and_makes_no_call(answer):
     llm = _ScriptedLLM(answer)
-    scout = StyleScout(api_key="fake-key", llm=llm)
+    scout = EvidenceStyleScout(api_key="fake-key", llm=llm)
     note = scout.research_work_style("A Book Released Last Week", ["New Author"])
     assert scout.classify_style_evidence(Entity.WORK, note) is None
     assert llm.classify_calls == []
@@ -220,18 +220,30 @@ def test_classify_refuses_a_note_without_evidence_and_makes_no_call(answer):
 @pytest.mark.parametrize("text", ["", "The evidence is thin.", '["Brisk"]'])
 def test_unparseable_classification_returns_none(text):
     llm = _ScriptedLLM(GroundedAnswer(NOTE, ("q",), ("https://a",)), text)
-    scout = StyleScout(api_key="fake-key", llm=llm)
+    scout = EvidenceStyleScout(api_key="fake-key", llm=llm)
     note = scout.research_work_style("Piranesi", ["Susanna Clarke"])
     assert scout.classify_style_evidence(Entity.WORK, note) is None
 
 
-def test_production_search_still_uses_the_free_text_prompts():
-    llm = _ScriptedLLM(GroundedAnswer("unused"), '{"pacing": "fast"}')
-    scout = StyleScout(api_key="fake-key", llm=llm)
-    scout.search("Piranesi", "Susanna Clarke", narrators=["Chiwetel Ejiofor"])
-    prompts = [p for p, _ in llm.classify_calls]
-    assert len(prompts) == 3
-    assert llm.research_prompts == []
-    assert all(grounded for _, grounded in llm.classify_calls)
-    assert all("Fields:" not in p and "Evidence note" not in p for p in prompts)
-    assert "typical style baseline" in prompts[1]
+@pytest.mark.parametrize(
+    ("kind", "line"),
+    [
+        ("work", "YEAR: the year of first publication, or unknown"),
+        ("work", "SERIES: the series name, or none"),
+        ("work", "SERIES_POSITION: this book's number in the series, or none"),
+        ("author", "KNOWN_WORKS: up to five of their best-known books, as Title (year); Title (year)"),
+        ("narrator", "KNOWN_RECORDINGS: up to five audiobooks they narrated, as Title; Title"),
+    ],
+)
+def test_research_prompts_ask_for_the_identity_facts_the_memory_gate_compares(kind, line):
+    assert line in ALL_RESEARCH[kind]
+
+
+def test_research_note_carries_the_identity_facts_from_its_footer():
+    note = parse_research_note(
+        "Body.\nYEAR: 2010\nSERIES: The Stormlight Archive\nSERIES_POSITION: 1\nVERIFIED: true\nSOURCES: 3",
+        ["q"],
+        ["u"],
+    )
+    assert (note.facts.year, note.facts.series, note.facts.position) == (2010, "The Stormlight Archive", 1.0)
+    assert note.attempts == 1
