@@ -12,8 +12,10 @@ writer used the shared normaliser hold variants. On 2026-12-11 production had: `
 - It merges editions of one work that collapse to the same format: one survives, the others
   are deleted, and their reading history and narrators move to the survivor.
 - It renames variant values in `to_read.format` and `import_rows.raw_format`.
-- It leaves alone a NULL format and any value the vocabulary does not recognise, and reports
-  how many there are.
+- It leaves a NULL format alone.
+- It does not guess at a format it cannot map (`Unknown`, `graphic novel`). The dry run lists
+  each such row by table and id, and apply refuses until every one has been corrected
+  (step 3).
 - No migration. It needs the `to_read` table (migration `e5f6a7b8c9d0`, already on prod).
 
 **Deploy first.** Run this only after the code from the PR is serving. Until then the app can
@@ -62,8 +64,18 @@ Open the JSON file. Check `database` is the database you meant and `generated_at
   account for every variant edition; `editions_by_format_change` lists them by spelling
   (expect `e-book -> ebook` near 174).
 - `edition_merges` should be near 16, all `ebook`.
-- `unrecognised_formats` should be empty. If it is not, those rows are left as they are:
-  decide separately whether the vocabulary in `core/formats.py` should learn the value.
+- `unmappable_rows` must be empty, and the terminal must not have printed `BLOCKED`. The
+  2026-12-11 census had no such value, so expect none. If there are any, apply will refuse.
+  For each row (the list gives `table`, `id` and `value`), decide what it is:
+  - a spelling of one of the four that the vocabulary does not know: add it to `_VARIANTS`
+    in `core/formats.py` through a PR, deploy, and start again from step 2;
+  - a mistake: set the row to the right one of the four, by hand, for example
+    `UPDATE editions SET format = 'paperback' WHERE id = :id AND format = :value`. If the
+    work already has an edition in that format, that UPDATE fails on the unique index. Set
+    the row to a variant spelling of the format instead (`e-book`, `audio book`,
+    `trade paperback`, `hardback`); the next dry run then plans the merge of the two
+    editions like any other.
+  Then start again from step 2 with a new report path.
 
 `operations.edition_merges`, every one:
 
@@ -115,7 +127,9 @@ It refuses, changing nothing (exit code 1, `REFUSED: ...`), when:
 - the report is unreadable or was edited;
 - another session holds a conflicting lock for more than 10 seconds, or deadlocks with it
   (`could not lock the tables`). Run it again;
-- a foreign key it does not know references `editions` or `reading_history`.
+- a foreign key it does not know references `editions` or `reading_history`;
+- any stored format cannot be mapped (`N stored format(s) cannot be mapped`, with each row),
+  whether it was in the report or appeared since. Correct the rows as in step 3.
 
 A refusal for drift means: run a new dry run to a new path, review that report, apply that
 one. Run the two commands close together.
@@ -142,6 +156,14 @@ shows only the four formats. In the app: the Analysis page's format breakdown ha
 `e-book` segment, and editing a history entry that used to be `e-book` shows Ebook selected.
 
 Then comment on issue #81 with the counts and close it.
+
+## Follow-up: the CHECK constraint
+
+Once the verify step shows only the four formats, the database can enforce what the code
+already does. Open an issue (or a PR) for a migration that adds, on `editions.format` and on
+`to_read.format`, `CHECK (format IS NULL OR format IN ('ebook', 'audiobook', 'paperback',
+'hardcover'))`. It is not part of this rollout: it must come after the cleanup, since it
+would fail on the rows the cleanup fixes.
 
 ## Rollback
 

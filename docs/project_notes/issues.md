@@ -682,5 +682,7 @@ This file tracks work history and ticket references.
   `to_read.format` and `import_rows.raw_format`. Dry run writes a report; apply refuses unless
   a fresh plan equals it.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/81
-- **Notes**: No migration. Unrecognised input keeps each path's earlier behaviour; the paths
-  that can still store a fifth value are listed in ADR-074's residuals.
+- **Notes**: No migration. Every writer refuses a format outside the four (the CSV import
+  keeps its `ebook` default), and the cleanup will not apply while a stored format cannot be
+  mapped. Follow-up after the production cleanup: a CHECK constraint on `editions.format` and
+  `to_read.format`.
