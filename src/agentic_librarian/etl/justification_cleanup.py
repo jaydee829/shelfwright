@@ -4,7 +4,9 @@ Before PR #181, `log_suggestion` could store the Librarian's whole multi-book ch
 one pick's justification. The per-book reason was never recorded, so it cannot be rebuilt;
 the repair is to set those justifications to NULL (a pick with no justification shows none).
 
-Selection, and the only rows ever written:
+Two selection modes. Each defines the only rows that run can write.
+
+Length mode (the default):
 
     status = 'Suggested' AND justification IS NOT NULL
     AND char_length(btrim(justification)) > MAX_JUSTIFICATION_CHARS
@@ -13,12 +15,21 @@ Selection, and the only rows ever written:
 repeated. The distinguisher is structural (the stored text's own length against that bound),
 not a sometimes-populated label column.
 
+Ids mode (`--ids-file`): exactly the suggestion ids in a file the operator wrote, each of
+which must exist, be 'Suggested' and hold a justification. It exists because the length rule
+selected nothing in production (2026-12-10): every active justification there is within the
+bound, and the pre-fix damage is short group-style reasons ("Selected these three because",
+one reason shared by three picks) that no rule on the row separates from good ones. A person
+read the active justifications and chose the ids; the tool's job in this mode is to write
+exactly that list and nothing else.
+
 Workflow: a dry run writes a JSON report holding every selected row with its full text and a
 SHA-256 of that text. The operator reads it. `--apply` takes that same file and sets
 `justification = NULL` for exactly its ids in one transaction, refusing — and changing
 nothing — when anything drifted since the report was written: a reported row that is gone, no
-longer active, already NULL or holds different text, or a row that matches the selection now
-but is not in the report.
+longer active, already NULL or holds different text, or (length mode only) a row that matches
+the selection now but is not in the report. In ids mode the selection is the reviewed list
+itself, so no other row can "match" it and that last check has nothing to compare.
 
 Invariant: every statement names its columns. `suggestions` is reached through a lightweight
 `table()` construct listing only the six columns used here, and `works` through one listing
@@ -28,8 +39,8 @@ two; nothing loads the `Suggestions` ORM model or selects `*`. Another branch ad
 leave columns it has never heard of alone.
 
 What the gate does not cover: the reported rows are locked (`FOR UPDATE`) before they are
-compared, so they cannot change between the check and the UPDATE. The "matches now but not in
-the report" check takes no table lock, so a row that starts matching after that check and
+compared, so they cannot change between the check and the UPDATE. Length mode's "matches now
+but not in the report" check takes no table lock, so a row that starts matching after that check and
 before the commit is not noticed by this run. Such a row is not written either (the UPDATE is
 limited to the reported ids) and shows up in the next dry run.
 """
@@ -56,7 +67,10 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.mcp.server import MAX_JUSTIFICATION_CHARS
 
 TOOL_NAME = "justification-cleanup-128"
-FORMAT_VERSION = 1
+# 2 added `selection_mode`. A version 1 report has no such field and is a length-mode report.
+FORMAT_VERSION = 2
+MODE_LENGTH = "length"
+MODE_IDS = "ids"
 ACTIVE_STATUS = "Suggested"
 
 # Only the columns this tool reads or writes — see the module invariant.
@@ -85,6 +99,10 @@ class CleanupRefusedError(Exception):
 
 class ReportError(CleanupRefusedError):
     """The report file is not a report this tool wrote, or was edited after it was written."""
+
+
+class IdsFileError(CleanupRefusedError):
+    """The ids file is unreadable, malformed, repeats an id or lists none."""
 
 
 class DriftError(CleanupRefusedError):
@@ -122,6 +140,7 @@ class Report:
     max_justification_chars: int
     untouched_active_rows: int
     rows: tuple[ReportRow, ...]
+    selection_mode: str = MODE_LENGTH
 
 
 @dataclass(frozen=True)
@@ -170,8 +189,7 @@ def _over_limit() -> tuple[ColumnElement[bool], ...]:
     return (*_active_with_justification(), _stored_length() > MAX_JUSTIFICATION_CHARS)
 
 
-def selection_statement() -> Select:
-    """Every over-limit active justification, with the work title for the reviewer."""
+def _report_select(*where: ColumnElement[bool]) -> Select:
     return (
         select(
             SUGGESTIONS.c.id,
@@ -183,9 +201,14 @@ def selection_statement() -> Select:
             SUGGESTIONS.c.justification,
         )
         .select_from(SUGGESTIONS.outerjoin(WORKS, WORKS.c.id == SUGGESTIONS.c.work_id))
-        .where(*_over_limit())
+        .where(*where)
         .order_by(SUGGESTIONS.c.user_id, SUGGESTIONS.c.suggested_at, SUGGESTIONS.c.id)
     )
+
+
+def selection_statement() -> Select:
+    """Length mode: every over-limit active justification, with the work title for the reviewer."""
+    return _report_select(*_over_limit())
 
 
 def selected_ids_statement() -> Select:
@@ -216,6 +239,36 @@ def null_justification_statement(suggestion_ids: Sequence[UUID]) -> Update:
     return update(SUGGESTIONS).where(SUGGESTIONS.c.id.in_(suggestion_ids), *_over_limit()).values(justification=null())
 
 
+def listed_state_statement(suggestion_ids: Sequence[UUID]) -> Select:
+    """Ids mode, dry run: status and text of the listed ids, to say why one cannot be used."""
+    return select(SUGGESTIONS.c.id, SUGGESTIONS.c.status, SUGGESTIONS.c.justification).where(
+        SUGGESTIONS.c.id.in_(suggestion_ids)
+    )
+
+
+def listed_selection_statement(suggestion_ids: Sequence[UUID]) -> Select:
+    """Ids mode: the listed rows that are active and hold a justification."""
+    return _report_select(SUGGESTIONS.c.id.in_(suggestion_ids), *_active_with_justification())
+
+
+def unlisted_count_statement(suggestion_ids: Sequence[UUID]) -> Select:
+    """Ids mode: active justifications that are not listed — context only, never written."""
+    return (
+        select(func.count())
+        .select_from(SUGGESTIONS)
+        .where(*_active_with_justification(), SUGGESTIONS.c.id.not_in(suggestion_ids))
+    )
+
+
+def null_listed_justification_statement(suggestion_ids: Sequence[UUID]) -> Update:
+    """Ids mode's one write: NULL the justification of the given ids while active and non-NULL."""
+    return (
+        update(SUGGESTIONS)
+        .where(SUGGESTIONS.c.id.in_(suggestion_ids), *_active_with_justification())
+        .values(justification=null())
+    )
+
+
 # --- pure helpers ---------------------------------------------------------------------------
 
 
@@ -244,6 +297,13 @@ def _summary(report: Report) -> dict:
     }
 
 
+def _selection_sql(report: Report) -> str:
+    active = f"status = '{ACTIVE_STATUS}' AND justification IS NOT NULL"
+    if report.selection_mode == MODE_IDS:
+        return f"id IN (the ids listed in the ids file) AND {active}"
+    return f"{active} AND char_length(btrim(justification)) > {report.max_justification_chars}"
+
+
 def serialize_report(report: Report) -> str:
     """Render the report as the JSON file an operator reviews and `--apply` reads back."""
     payload = {
@@ -251,10 +311,8 @@ def serialize_report(report: Report) -> str:
         "format_version": FORMAT_VERSION,
         "generated_at": report.generated_at,
         "database": report.database,
-        "selection": (
-            f"status = '{ACTIVE_STATUS}' AND justification IS NOT NULL "
-            f"AND char_length(btrim(justification)) > {report.max_justification_chars}"
-        ),
+        "selection_mode": report.selection_mode,
+        "selection": _selection_sql(report),
         "max_justification_chars": report.max_justification_chars,
         "summary": _summary(report),
         "rows": [asdict(row) for row in report.rows],
@@ -316,9 +374,23 @@ def parse_report(report_text: str) -> Report:
         raise ReportError(f"the report is not valid JSON ({error})") from error
     if not isinstance(payload, dict) or payload.get("tool") != TOOL_NAME:
         raise ReportError(f"the file is not a justification-cleanup report (expected tool {TOOL_NAME!r})")
-    if payload.get("format_version") != FORMAT_VERSION:
-        raise ReportError(f"unsupported report format version {payload.get('format_version')!r}")
-    if payload.get("max_justification_chars") != MAX_JUSTIFICATION_CHARS:
+    version = payload.get("format_version")
+    if version not in (1, FORMAT_VERSION) or isinstance(version, bool):
+        raise ReportError(f"unsupported report format version {version!r}")
+    if version == 1:
+        # Version 1 predates ids mode and never carried the field.
+        if "selection_mode" in payload:
+            raise ReportError("a format version 1 report cannot carry a selection_mode")
+        mode = MODE_LENGTH
+    else:
+        mode = payload.get("selection_mode")
+        if mode not in (MODE_LENGTH, MODE_IDS):
+            raise ReportError(f"the report has no valid selection_mode (got {mode!r})")
+    limit = payload.get("max_justification_chars")
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise ReportError("the report has no valid 'max_justification_chars' limit")
+    # The limit is part of the selection only in length mode.
+    if mode == MODE_LENGTH and limit != MAX_JUSTIFICATION_CHARS:
         raise ReportError(
             f"the report was written for a limit of {payload.get('max_justification_chars')!r} characters; "
             f"the limit is now {MAX_JUSTIFICATION_CHARS}"
@@ -345,6 +417,7 @@ def parse_report(report_text: str) -> Report:
         max_justification_chars=payload["max_justification_chars"],
         untouched_active_rows=untouched,
         rows=rows,
+        selection_mode=mode,
     )
 
 
@@ -355,6 +428,11 @@ def format_summary(report: Report) -> str:
         "GH #128 justification cleanup - dry run (nothing was changed)",
         f"Database: {report.database}",
         f"Generated at: {report.generated_at}",
+        (
+            "Selection: the ids listed in the ids file"
+            if report.selection_mode == MODE_IDS
+            else f"Selection: active justifications over {report.max_justification_chars} characters"
+        ),
         f"Rows selected: {summary['rows_selected']}",
     ]
     if report.rows:
@@ -364,10 +442,15 @@ def format_summary(report: Report) -> str:
             "Justification length in characters: "
             f"min {summary['length_min']} / median {summary['length_median']} / max {summary['length_max']}"
         )
-    lines.append(
-        f"Active rows with a justification of {report.max_justification_chars} or fewer characters "
-        f"(untouched): {report.untouched_active_rows}"
-    )
+    if report.selection_mode == MODE_IDS:
+        lines.append(
+            f"Active rows with a justification that are not listed (untouched): {report.untouched_active_rows}"
+        )
+    else:
+        lines.append(
+            f"Active rows with a justification of {report.max_justification_chars} or fewer characters "
+            f"(untouched): {report.untouched_active_rows}"
+        )
     return "\n".join(lines)
 
 
@@ -416,6 +499,91 @@ def describe_drift(drift: Drift) -> str:
     return "\n".join(lines)
 
 
+_COMMENT = "#"
+
+
+def parse_ids_file(ids_text: str) -> list[UUID]:
+    """Read a reviewed list of suggestion ids.
+
+    One UUID per line in the hyphenated 8-4-4-4-12 form, either case. Blank lines are
+    ignored, as is everything from a `#` to the end of its line.
+
+    Args:
+        ids_text: The ids file's contents.
+
+    Returns:
+        The ids in file order.
+
+    Raises:
+        IdsFileError: A line is not one such UUID, an id is listed twice, or no id is listed.
+            Every offending line or id is named.
+    """
+    ids: list[UUID] = []
+    malformed: list[str] = []
+    for number, line in enumerate(ids_text.splitlines(), start=1):
+        entry = line.split(_COMMENT, 1)[0].strip()
+        if not entry:
+            continue
+        try:
+            parsed = UUID(entry)
+        except ValueError:
+            parsed = None
+        # UUID() also accepts braces, urn: prefixes and bare hex; a reviewed list should
+        # hold ids exactly as the database prints them.
+        if parsed is None or str(parsed) != entry.lower():
+            malformed.append(f"line {number}: {entry!r}")
+            continue
+        ids.append(parsed)
+    if malformed:
+        raise IdsFileError("not a suggestion UUID (one per line):\n" + "\n".join(f"  {item}" for item in malformed))
+    repeated = sorted(str(suggestion_id) for suggestion_id, count in Counter(ids).items() if count > 1)
+    if repeated:
+        raise IdsFileError("ids listed more than once:\n" + "\n".join(f"  {item}" for item in repeated))
+    if not ids:
+        raise IdsFileError("the ids file lists no suggestion ids")
+    return ids
+
+
+_LISTED_LABELS = {
+    "missing": "in the ids file that do not exist in the database",
+    "not_active": f"in the ids file that are not '{ACTIVE_STATUS}'",
+    "already_null": "in the ids file whose justification is already NULL",
+}
+
+
+def classify_listed(suggestion_ids: Iterable[UUID], current: Mapping[UUID, CurrentRow]) -> Drift:
+    """Find the listed ids a dry run cannot select.
+
+    Args:
+        suggestion_ids: The ids from the ids file.
+        current: Status and text of each listed id that exists.
+
+    Returns:
+        The unusable ids, grouped as missing, not active or already NULL (first that fits).
+    """
+    groups: dict[str, list[str]] = {name: [] for name in _LISTED_LABELS}
+    for suggestion_id in suggestion_ids:
+        now = current.get(suggestion_id)
+        if now is None:
+            groups["missing"].append(str(suggestion_id))
+        elif now.status != ACTIVE_STATUS:
+            groups["not_active"].append(str(suggestion_id))
+        elif now.justification is None:
+            groups["already_null"].append(str(suggestion_id))
+    return Drift(**{name: tuple(ids) for name, ids in groups.items()})
+
+
+def describe_listed(problems: Drift) -> str:
+    """List every unusable id from the ids file under the reason it cannot be used."""
+    lines: list[str] = []
+    for name, label in _LISTED_LABELS.items():
+        ids = getattr(problems, name)
+        if ids:
+            lines.append(f"{len(ids)} id(s) {label}:")
+            lines.extend(f"  {suggestion_id}" for suggestion_id in ids)
+    return "\n".join(lines)
+
+
 # --- database -------------------------------------------------------------------------------
 
 
@@ -432,7 +600,9 @@ def database_label(engine: Engine) -> str:
     return f"{url.host}:{url.port}/{url.database}"
 
 
-def build_report(connection: Connection, *, generated_at: str, database: str) -> Report:
+def build_report(
+    connection: Connection, *, generated_at: str, database: str, listed_ids: Sequence[UUID] | None = None
+) -> Report:
     """Run the selection in a read-only snapshot.
 
     Args:
@@ -440,18 +610,35 @@ def build_report(connection: Connection, *, generated_at: str, database: str) ->
             transaction REPEATABLE READ and READ ONLY; the caller ends it.
         generated_at: Timestamp recorded in the report.
         database: Label of the database, recorded in the report.
+        listed_ids: Ids mode: select exactly these ids. None selects by the length rule.
 
     Returns:
         The report of every selected row.
 
     Raises:
-        CleanupRefusedError: The database is not PostgreSQL.
+        CleanupRefusedError: The database is not PostgreSQL, or (ids mode) a listed id does
+            not exist, is not active or has no justification.
         RuntimeError: The transaction did not become read-only.
     """
     _require_postgres(connection.dialect.name)
     connection.execute(READ_ONLY_SNAPSHOT)
     if connection.execute(TRANSACTION_READ_ONLY).scalar() != "on":
         raise RuntimeError("the dry-run transaction is not READ ONLY; refusing to continue")
+    if listed_ids is None:
+        mode, selection, untouched_count = MODE_LENGTH, selection_statement(), untouched_count_statement()
+    else:
+        listed_ids = list(listed_ids)
+        current = {
+            row.id: CurrentRow(status=row.status, justification=row.justification)
+            for row in connection.execute(listed_state_statement(listed_ids))
+        }
+        problems = classify_listed(listed_ids, current)
+        if problems:
+            raise CleanupRefusedError(
+                f"the ids file lists ids that cannot be selected; no report was written.\n{describe_listed(problems)}"
+            )
+        mode, selection = MODE_IDS, listed_selection_statement(listed_ids)
+        untouched_count = unlisted_count_statement(listed_ids)
     rows = tuple(
         ReportRow(
             suggestion_id=str(row.id),
@@ -463,15 +650,19 @@ def build_report(connection: Connection, *, generated_at: str, database: str) ->
             justification_sha256=justification_sha256(row.justification),
             justification=row.justification,
         )
-        for row in connection.execute(selection_statement())
+        for row in connection.execute(selection)
     )
-    untouched = connection.execute(untouched_count_statement()).scalar_one()
+    # Same snapshot as the check above, so this can only differ if the statements disagree.
+    if listed_ids is not None and {row.suggestion_id for row in rows} != {str(i) for i in listed_ids}:
+        raise RuntimeError("the ids-mode selection did not return exactly the listed ids; refusing to continue")
+    untouched = connection.execute(untouched_count).scalar_one()
     return Report(
         generated_at=generated_at,
         database=database,
         max_justification_chars=MAX_JUSTIFICATION_CHARS,
         untouched_active_rows=untouched,
         rows=rows,
+        selection_mode=mode,
     )
 
 
@@ -498,7 +689,9 @@ def apply_report(connection: Connection, report: Report) -> list[str]:
     if suggestion_ids:
         for row in connection.execute(current_state_statement(suggestion_ids)):
             current[row.id] = CurrentRow(status=row.status, justification=row.justification)
-    selected_now = set(connection.execute(selected_ids_statement()).scalars())
+    ids_mode = report.selection_mode == MODE_IDS
+    # Ids mode: the selection is the reviewed list, so there is no "matches now" set.
+    selected_now: set[UUID] = set() if ids_mode else set(connection.execute(selected_ids_statement()).scalars())
 
     drift = classify_drift(report.rows, current, selected_now)
     if drift:
@@ -506,7 +699,12 @@ def apply_report(connection: Connection, report: Report) -> list[str]:
     if not suggestion_ids:
         return []
 
-    updated = connection.execute(null_justification_statement(suggestion_ids)).rowcount
+    statement = (
+        null_listed_justification_statement(suggestion_ids)
+        if ids_mode
+        else null_justification_statement(suggestion_ids)
+    )
+    updated = connection.execute(statement).rowcount
     if updated != len(suggestion_ids):
         raise CleanupRefusedError(
             f"the UPDATE matched {updated} rows but the report lists {len(suggestion_ids)}; rolled back, "
@@ -518,13 +716,30 @@ def apply_report(connection: Connection, report: Report) -> list[str]:
 # --- CLI ------------------------------------------------------------------------------------
 
 
-def _dry_run(engine: Engine, report_path: Path) -> None:
+def _read_ids_file(ids_path: Path) -> list[UUID]:
+    try:
+        ids_text = ids_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise IdsFileError(f"cannot read the ids file at {ids_path}: {error}") from error
+    try:
+        return parse_ids_file(ids_text)
+    except IdsFileError as error:
+        raise IdsFileError(f"{ids_path}: {error}") from error
+
+
+def _dry_run(engine: Engine, report_path: Path, ids_path: Path | None) -> None:
     if report_path.exists():
         raise CleanupRefusedError(
             f"{report_path} already exists; choose a new --report path (reports are never overwritten)"
         )
+    listed_ids = None if ids_path is None else _read_ids_file(ids_path)
     with engine.connect() as connection:
-        report = build_report(connection, generated_at=datetime.now(UTC).isoformat(), database=database_label(engine))
+        report = build_report(
+            connection,
+            generated_at=datetime.now(UTC).isoformat(),
+            database=database_label(engine),
+            listed_ids=listed_ids,
+        )
         connection.rollback()
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -560,6 +775,13 @@ def _apply(engine: Engine, report_path: Path) -> None:
             f"NOTE: the report was generated against {report.database}, not {target}. "
             "Every reported id and text hash is still checked against this database."
         )
+    if report.selection_mode == MODE_IDS:
+        print(
+            "Selection mode: ids. Only the reported rows are checked; the 'matches the selection now "
+            "but is not in the report' check does not apply to a reviewed list."
+        )
+    else:
+        print("Selection mode: length.")
     with engine.connect() as connection:
         updated = apply_report(connection, report)
         connection.commit()
@@ -600,7 +822,17 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Dry run: path of the JSON report to create (must not exist). Apply: the reviewed report.",
     )
+    parser.add_argument(
+        "--ids-file",
+        type=Path,
+        help=(
+            "Dry run only: select exactly the suggestion ids in this file (one UUID per line; blank lines "
+            "and # comments ignored) instead of selecting by length."
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.apply and args.ids_file is not None:
+        parser.error("--ids-file is a dry-run option; --apply takes only the reviewed --report")
 
     engine = DatabaseManager().engine
     try:
@@ -608,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply:
             _apply(engine, args.report)
         else:
-            _dry_run(engine, args.report)
+            _dry_run(engine, args.report, args.ids_file)
     except CleanupRefusedError as refusal:
         print(f"REFUSED: {refusal}")
         return 1

@@ -12,16 +12,22 @@ This file tracks work history and ticket references.
 
 ## Log
 
-### 2026-12-10 - GH #128: cleanup tool for the pre-fix multi-book justifications
-- **Status**: PR open (awaiting merge). Tool not yet run on prod.
+### 2026-12-10 - GH #128: cleanup tool for the pre-fix group justifications
+- **Status**: PR open (awaiting merge). Length-mode dry run done on prod (0 rows); nothing
+  applied yet.
 - **Description**: `scripts/cleanup_long_justifications.py` sets `justification = NULL` on
-  active picks whose stored justification is over `MAX_JUSTIFICATION_CHARS` (500). Dry run
-  writes a JSON report (full text + SHA-256 per row); `--apply --report` writes exactly
-  those ids in one transaction and refuses on any drift.
+  selected active picks. Two selection modes: by length (over `MAX_JUSTIFICATION_CHARS`,
+  500) or by a reviewed list (`--ids-file`, one suggestion UUID per line). Dry run writes a
+  JSON report (full text + SHA-256 per row); `--apply --report` writes exactly those ids in
+  one transaction and refuses on any drift.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/128
-- **Notes**: Runbook `docs/runbooks/justification-cleanup-128.md`. Column-explicit SQL so it
-  runs before and after the picks migration that adds columns to `suggestions`. The old
-  text is not recoverable as a per-book reason; the report keeps it for restore-by-id.
+- **Notes**: Runbook `docs/runbooks/justification-cleanup-128.md`. The length rule found
+  nothing in prod: every active justification is 500 characters or shorter (longest 332),
+  and the damage is short group-style reasons (one reason shared by several picks, or about
+  another book) that no rule on the row can tell from good ones. Ids mode was added so a
+  person's reviewed list is applied with the same report and drift gate. Column-explicit SQL
+  so it runs before and after the picks migration that adds columns to `suggestions`. The
+  old text is not recoverable as a per-book reason; the report keeps it for restore-by-id.
 
 ### 2026-12-10 - GH #128: per-book recommendation justifications
 - **Status**: PR open (awaiting merge)

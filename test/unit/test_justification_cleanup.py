@@ -385,3 +385,252 @@ def test_apply_refuses_a_missing_or_malformed_report_before_touching_the_databas
     assert jc.main(["--apply", "--report", str(report)]) == 1
 
     assert "REFUSED" in capsys.readouterr().out
+
+
+# --- ids mode: the reviewed-list selection --------------------------------------------------
+
+LISTED_PREDICATE = "suggestions.status = 'Suggested' AND suggestions.justification IS NOT NULL"
+
+
+def test_listed_selection_names_its_columns_and_takes_only_listed_active_rows_with_text():
+    first, second = uuid4(), uuid4()
+    assert _sql(jc.listed_selection_statement([first, second])) == (
+        "SELECT suggestions.id, suggestions.user_id, suggestions.work_id, works.title AS work_title, "
+        "suggestions.suggested_at, char_length(btrim(suggestions.justification)) AS justification_length, "
+        "suggestions.justification "
+        "FROM suggestions LEFT OUTER JOIN works ON works.id = suggestions.work_id "
+        f"WHERE suggestions.id IN ('{first}', '{second}') AND {LISTED_PREDICATE} "
+        "ORDER BY suggestions.user_id, suggestions.suggested_at, suggestions.id"
+    )
+
+
+def test_listed_state_reads_status_and_text_without_locking():
+    only = uuid4()
+    assert _sql(jc.listed_state_statement([only])) == (
+        "SELECT suggestions.id, suggestions.status, suggestions.justification FROM suggestions "
+        f"WHERE suggestions.id IN ('{only}')"
+    )
+
+
+def test_unlisted_count_is_every_other_active_row_with_text():
+    only = uuid4()
+    assert _sql(jc.unlisted_count_statement([only])) == (
+        f"SELECT count(*) AS count_1 FROM suggestions WHERE {LISTED_PREDICATE} AND (suggestions.id NOT IN ('{only}'))"
+    )
+
+
+def test_listed_update_sets_only_justification_and_has_no_length_predicate():
+    first, second = uuid4(), uuid4()
+    sql = _sql(jc.null_listed_justification_statement([first, second]))
+    assert sql == (
+        f"UPDATE suggestions SET justification=NULL WHERE suggestions.id IN ('{first}', '{second}') "
+        f"AND {LISTED_PREDICATE}"
+    )
+    assert "char_length" not in sql
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        jc.listed_selection_statement([uuid4()]),
+        jc.listed_state_statement([uuid4()]),
+        jc.unlisted_count_statement([uuid4()]),
+        jc.null_listed_justification_statement([uuid4()]),
+    ],
+    ids=["listed_selection", "listed_state", "unlisted_count", "listed_update"],
+)
+def test_no_ids_mode_statement_expands_to_every_column(statement):
+    sql = _sql(statement)
+    assert "*" not in sql.replace("count(*)", "")
+    named = set(re.findall(r"suggestions\.(\w+)", sql))
+    assert named <= {"id", "user_id", "work_id", "suggested_at", "status", "justification"}
+
+
+def test_ids_file_is_one_uuid_per_line_with_blanks_and_comments_ignored():
+    first, second, third = uuid4(), uuid4(), uuid4()
+    text = (
+        "# reviewed list\n"
+        "\n"
+        f"{first}\n"
+        f"   {second}   \n"
+        "   # an indented comment\n"
+        f"{str(third).upper()}  # shared reason on three picks\r\n"
+        "\n"
+    )
+    assert jc.parse_ids_file(text) == [first, second, third]
+
+
+@pytest.mark.parametrize(
+    "lines, message",
+    [
+        (["not-a-uuid"], "line 1"),
+        (["{first}", "1234"], "line 2"),
+        (["{first}", "{first} {second}"], "line 2"),
+        (["{first}", "", "# c", "{first}"], "more than once"),
+        (["{first}", "{FIRST}"], "more than once"),
+        (["{hex}"], "line 1"),
+        (["urn:uuid:{first}"], "line 1"),
+        ([], "no suggestion ids"),
+        (["# only a comment", ""], "no suggestion ids"),
+    ],
+    ids=[
+        "malformed",
+        "too_short",
+        "two_on_a_line",
+        "duplicate",
+        "duplicate_differing_in_case",
+        "no_hyphens",
+        "urn_form",
+        "empty_file",
+        "comments_only",
+    ],
+)
+def test_ids_file_refuses_malformed_duplicate_or_empty_lists(lines, message):
+    first, second = uuid4(), uuid4()
+    text = "\n".join(line.format(first=first, second=second, FIRST=str(first).upper(), hex=first.hex) for line in lines)
+    with pytest.raises(jc.IdsFileError, match=message):
+        jc.parse_ids_file(text)
+
+
+def test_ids_file_error_names_every_bad_line_and_every_duplicate():
+    repeated = uuid4()
+    with pytest.raises(jc.IdsFileError) as error:
+        jc.parse_ids_file(f"bad-one\n{repeated}\nbad-two\n{repeated}\n")
+    message = str(error.value)
+    assert "line 1" in message
+    assert "line 3" in message
+    with pytest.raises(jc.IdsFileError) as error:
+        jc.parse_ids_file(f"{repeated}\n{repeated}\n")
+    assert str(repeated) in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "current, expected_field",
+    [
+        (None, "missing"),
+        (jc.CurrentRow(status="Read", justification="a reason"), "not_active"),
+        (jc.CurrentRow(status="Dismissed", justification=None), "not_active"),
+        (jc.CurrentRow(status="Suggested", justification=None), "already_null"),
+    ],
+    ids=["unknown_id", "not_suggested", "not_suggested_and_null", "null_justification"],
+)
+def test_each_way_a_listed_id_can_be_unusable(current, expected_field):
+    bad, good = uuid4(), uuid4()
+    state = {good: jc.CurrentRow(status="Suggested", justification="Selected these three because...")}
+    if current is not None:
+        state[bad] = current
+    problems = jc.classify_listed([bad, good], state)
+    assert problems
+    expected = {
+        name: (str(bad),) if name == expected_field else ()
+        for name in ("missing", "not_active", "already_null", "justification_changed", "unreported")
+    }
+    assert {name: getattr(problems, name) for name in expected} == expected
+    described = jc.describe_listed(problems)
+    assert str(bad) in described
+    assert str(good) not in described
+    assert "ids file" in described
+
+
+def test_listed_ids_that_are_all_usable_have_no_problems():
+    listed = [uuid4(), uuid4()]
+    state = {i: jc.CurrentRow(status="Suggested", justification="") for i in listed}
+    assert not jc.classify_listed(listed, state)
+
+
+def test_ids_mode_report_round_trips_and_records_its_mode():
+    report = _report(_row("Selected these three because they share a mood."), selection_mode=jc.MODE_IDS)
+    text = jc.serialize_report(report)
+    payload = json.loads(text)
+    assert payload["selection_mode"] == "ids"
+    assert payload["format_version"] == 2
+    assert "char_length" not in payload["selection"]
+    assert "ids file" in payload["selection"]
+    assert jc.parse_report(text) == report
+
+
+def test_length_mode_report_records_its_mode():
+    payload = json.loads(jc.serialize_report(_report(_row())))
+    assert payload["selection_mode"] == "length"
+    assert jc.parse_report(json.dumps(payload)).selection_mode == jc.MODE_LENGTH
+
+
+def _as_version_1(payload):
+    payload["format_version"] = 1
+    del payload["selection_mode"]
+
+
+def test_a_version_1_report_still_parses_as_length_mode():
+    report = _report(_row())
+    assert jc.parse_report(_edited(report, _as_version_1)) == report
+
+
+@pytest.mark.parametrize(
+    "edit, message",
+    [
+        (_set(["selection_mode"], "everything"), "selection_mode"),
+        (lambda payload: payload.pop("selection_mode"), "selection_mode"),
+        (lambda payload: payload.update(format_version=1), "selection_mode"),
+    ],
+    ids=["unknown_mode", "mode_missing", "version_1_claiming_ids"],
+)
+def test_ids_mode_report_with_an_inconsistent_mode_is_rejected(edit, message):
+    report = _report(_row("a short shared reason"), selection_mode=jc.MODE_IDS)
+    with pytest.raises(jc.ReportError, match=message):
+        jc.parse_report(_edited(report, edit))
+
+
+def test_ids_mode_report_does_not_depend_on_the_length_limit():
+    report = _report(_row("a short shared reason"), selection_mode=jc.MODE_IDS)
+    edited = _edited(report, _set(["max_justification_chars"], MAX_JUSTIFICATION_CHARS + 100))
+    assert jc.parse_report(edited).rows == report.rows
+
+
+def test_ids_mode_summary_says_the_mode_and_counts_unlisted_rows():
+    reader = str(uuid4())
+    report = _report(
+        _row("one shared reason", user_id=reader),
+        _row("one shared reason", user_id=reader),
+        selection_mode=jc.MODE_IDS,
+        untouched_active_rows=13,
+    )
+    summary = jc.format_summary(report)
+    assert "Selection: the ids listed in the ids file" in summary
+    assert "Rows selected: 2" in summary
+    assert f"  {reader}: 2" in summary
+    assert "Active rows with a justification that are not listed (untouched): 13" in summary
+    assert "or fewer characters" not in summary
+    assert "one shared reason" not in summary
+
+
+def test_length_mode_summary_says_the_mode():
+    summary = jc.format_summary(_report(_row()))
+    assert f"Selection: active justifications over {MAX_JUSTIFICATION_CHARS} characters" in summary
+
+
+def test_ids_file_cannot_be_combined_with_apply(tmp_path, capsys):
+    ids_file = tmp_path / "ids.txt"
+    ids_file.write_text(f"{uuid4()}\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        jc.main(["--apply", "--ids-file", str(ids_file), "--report", str(tmp_path / "r.json")])
+    assert exit_info.value.code == 2
+    assert "--ids-file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [(None, "cannot read the ids file"), ("not-a-uuid\n", "line 1"), ("", "no suggestion ids")],
+    ids=["missing_file", "malformed", "empty"],
+)
+def test_dry_run_refuses_a_bad_ids_file_before_touching_the_database(monkeypatch, tmp_path, capsys, content, message):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody:nothing@127.0.0.1:1/nowhere")
+    ids_file, report = tmp_path / "ids.txt", tmp_path / "report.json"
+    if content is not None:
+        ids_file.write_text(content, encoding="utf-8")
+
+    assert jc.main(["--ids-file", str(ids_file), "--report", str(report)]) == 1
+
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert message in printed
+    assert not report.exists()

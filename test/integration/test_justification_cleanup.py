@@ -528,3 +528,339 @@ def test_schema_is_back_to_the_models_after_the_fixture(db_url, engine):
         )
     assert columns == {column.name for column in Suggestions.__table__.columns}
     assert UUID(_seed(db_url)["long_reply"])
+
+
+# --- ids mode: a reviewed list instead of the length rule -----------------------------------
+#
+# The prod dry run in length mode selected nothing: the pre-fix damage there is short
+# group-style reasons, which no length rule separates from good ones. The owner picks the ids.
+
+LISTED_KEYS = ("short", "short_other_reader", "long_reply")
+
+
+def _write_ids(path: Path, ids: dict[str, str], keys=LISTED_KEYS, extra: tuple[str, ...] = ()) -> Path:
+    lines = ["# reviewed 2026-12-10", ""]
+    lines += [f"{ids[key]}  # {key}" for key in keys]
+    lines += list(extra)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _listed(ids: dict[str, str], keys=LISTED_KEYS) -> set[str]:
+    return {ids[key] for key in keys}
+
+
+def _dry_run_ids(ids_file: Path, report: Path) -> int:
+    return jc.main(["--dry-run", "--ids-file", str(ids_file), "--report", str(report)])
+
+
+def test_ids_dry_run_reports_exactly_the_listed_rows(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+
+    assert _table(engine) == before
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["selection_mode"] == "ids"
+    rows = {row["suggestion_id"]: row for row in payload["rows"]}
+    assert set(rows) == _listed(ids)
+    for suggestion_id, row in rows.items():
+        stored = before[suggestion_id]
+        assert row["justification"] == stored["justification"]
+        assert row["justification_sha256"] == jc.justification_sha256(stored["justification"])
+        assert row["justification_length"] == len(stored["justification"].strip(" "))
+        assert row["user_id"] == str(stored["user_id"])
+        assert row["work_id"] == str(stored["work_id"])
+        assert datetime.fromisoformat(row["suggested_at"]) == stored["suggested_at"]
+    assert rows[ids["short"]]["work_title"] == "Invented Title: short"
+    assert payload["summary"]["rows_selected"] == 3
+    assert payload["summary"]["rows_per_user"] == {ids["reader"]: 2, ids["other"]: 1}
+    # 8 active rows hold a justification (3 long, 2 at the limit, 2 short, 1 empty); 3 are listed.
+    assert payload["summary"]["untouched_active_rows"] == 5
+
+    printed = capsys.readouterr().out
+    assert "Selection: the ids listed in the ids file" in printed
+    assert "Rows selected: 3" in printed
+    assert f"  {ids['reader']}: 2" in printed
+    assert "not listed (untouched): 5" in printed
+    assert "@" not in printed
+    assert "example.test" not in report_path.read_text(encoding="utf-8")
+
+
+def test_ids_apply_nulls_exactly_the_listed_rows_and_nothing_else(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    report_bytes = report_path.read_bytes()
+    capsys.readouterr()
+
+    assert _apply(report_path) == 0
+
+    after = _table(engine)
+    assert after == _expected_after_apply(before, _listed(ids))
+    # The over-limit rows that were not listed keep their text: the length rule plays no part.
+    assert after[ids["long_one_over"]]["justification"] == before[ids["long_one_over"]]["justification"]
+    assert after[ids["long_other_reader"]]["justification"] is not None
+    assert report_path.read_bytes() == report_bytes
+    printed = capsys.readouterr().out
+    assert "APPLIED: set justification = NULL on 3 suggestion row(s)" in printed
+    assert "does not apply" in printed
+    for suggestion_id in _listed(ids):
+        assert suggestion_id in printed
+
+
+def test_ids_second_apply_refuses_and_changes_nothing(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    assert _apply(report_path) == 0
+    after_first = _table(engine)
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == after_first
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert "3 row(s) in the report but the justification is already NULL" in printed
+    assert "APPLIED" not in printed
+
+
+def test_ids_dry_run_with_the_same_list_after_apply_refuses(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    ids_file = _write_ids(tmp_path / "ids.txt", ids)
+    assert _dry_run_ids(ids_file, tmp_path / "first.json") == 0
+    assert _apply(tmp_path / "first.json") == 0
+    after_first = _table(engine)
+    capsys.readouterr()
+
+    assert _dry_run_ids(ids_file, tmp_path / "second.json") == 1
+
+    assert "3 id(s) in the ids file whose justification is already NULL" in capsys.readouterr().out
+    assert not (tmp_path / "second.json").exists()
+    assert _table(engine) == after_first
+
+
+@pytest.mark.parametrize(
+    "bad_key, reason",
+    [
+        ("unknown", "in the ids file that do not exist in the database"),
+        ("long_but_read", "in the ids file that are not 'Suggested'"),
+        ("long_but_dismissed", "in the ids file that are not 'Suggested'"),
+        ("no_justification", "in the ids file whose justification is already NULL"),
+    ],
+    ids=["unknown_id", "read", "dismissed", "null_justification"],
+)
+def test_ids_dry_run_refuses_an_unusable_id_and_writes_no_report(db_url, engine, tmp_path, capsys, bad_key, reason):
+    ids = _seed(db_url)
+    ids["unknown"] = str(uuid4())
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    ids_file = _write_ids(tmp_path / "ids.txt", ids, keys=(*LISTED_KEYS, bad_key))
+
+    assert _dry_run_ids(ids_file, report_path) == 1
+
+    assert not report_path.exists()
+    assert _table(engine) == before
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert f"1 id(s) {reason}" in printed
+    assert f"  {ids[bad_key]}" in printed
+    for key in LISTED_KEYS:
+        assert ids[key] not in printed
+
+
+def test_ids_dry_run_names_every_unusable_id(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    ids["unknown"] = str(uuid4())
+    bad = ("unknown", "long_but_read", "long_but_dismissed", "no_justification")
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids, keys=(*LISTED_KEYS, *bad)), report_path) == 1
+
+    printed = capsys.readouterr().out
+    assert "2 id(s) in the ids file that are not 'Suggested'" in printed
+    for key in bad:
+        assert ids[key] in printed
+    assert not report_path.exists()
+
+
+def test_ids_dry_run_refuses_to_overwrite_a_report(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    ids_file = _write_ids(tmp_path / "ids.txt", ids)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(ids_file, report_path) == 0
+    first = report_path.read_bytes()
+    before = _table(engine)
+    capsys.readouterr()
+
+    assert _dry_run_ids(ids_file, report_path) == 1
+
+    assert "already exists" in capsys.readouterr().out
+    assert report_path.read_bytes() == first
+    assert _table(engine) == before
+
+
+def test_ids_dry_run_transaction_cannot_write(db_url, engine):
+    ids = _seed(db_url)
+    listed = [UUID(ids[key]) for key in LISTED_KEYS]
+    with engine.connect() as connection:
+        report = jc.build_report(
+            connection, generated_at="2026-12-10T00:00:00+00:00", database="test", listed_ids=listed
+        )
+        assert report.selection_mode == jc.MODE_IDS
+        assert len(report.rows) == 3
+        with pytest.raises(InternalError, match="read-only transaction"):
+            connection.execute(text("UPDATE suggestions SET justification = NULL WHERE id = :id"), {"id": ids["short"]})
+
+
+def _ids_delete(connection, ids):
+    connection.execute(text("DELETE FROM suggestions WHERE id = :id"), {"id": ids["short"]})
+    return ids["short"]
+
+
+def _ids_dismiss(connection, ids):
+    connection.execute(text("UPDATE suggestions SET status = 'Dismissed' WHERE id = :id"), {"id": ids["short"]})
+    return ids["short"]
+
+
+def _ids_edit(connection, ids):
+    connection.execute(
+        text("UPDATE suggestions SET justification = 'A different short reason.' WHERE id = :id"),
+        {"id": ids["short_other_reader"]},
+    )
+    return ids["short_other_reader"]
+
+
+def _ids_null(connection, ids):
+    connection.execute(text("UPDATE suggestions SET justification = NULL WHERE id = :id"), {"id": ids["long_reply"]})
+    return ids["long_reply"]
+
+
+@pytest.mark.parametrize(
+    "mutate, reason",
+    [
+        (_ids_delete, "in the report but no longer in the database"),
+        (_ids_dismiss, "in the report but no longer 'Suggested'"),
+        (_ids_edit, "in the report but the stored justification differs (sha256 mismatch)"),
+        (_ids_null, "in the report but the justification is already NULL"),
+    ],
+    ids=["row_deleted", "status_changed", "text_edited", "one_row_already_nulled"],
+)
+def test_ids_apply_refuses_on_drift_and_changes_nothing(db_url, engine, tmp_path, capsys, mutate, reason):
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    with engine.begin() as connection:
+        drifted_id = mutate(connection, ids)
+    drifted_state = _table(engine)
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == drifted_state
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert f"1 row(s) {reason}" in printed
+    assert f"  {drifted_id}" in printed
+    assert "APPLIED" not in printed
+
+
+def test_ids_apply_ignores_changes_to_rows_that_are_not_listed(db_url, engine, tmp_path, capsys):
+    """Length mode refuses when an unreported row matches its rule. Ids mode has no rule to
+    match: a change to an unlisted row is neither drift nor a reason to write that row."""
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE suggestions SET justification = repeat('n', :n) WHERE id = :id"),
+            {"id": ids["exactly_at_limit"], "n": MAX_JUSTIFICATION_CHARS * 2},
+        )
+        connection.execute(
+            text("UPDATE suggestions SET status = 'Suggested' WHERE id = :id"), {"id": ids["long_but_dismissed"]}
+        )
+    changed = _table(engine)
+
+    assert _apply(report_path) == 0
+
+    assert _table(engine) == _expected_after_apply(changed, _listed(ids))
+
+
+def test_ids_report_cannot_be_pointed_at_a_row_that_was_not_reviewed(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload["rows"][0]["suggestion_id"] = ids["exactly_at_limit"]
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _table(engine) == before
+    assert "the stored justification differs" in capsys.readouterr().out
+
+
+def test_ids_round_trip_leaves_columns_the_tool_does_not_know_about_alone(
+    db_url, engine, tmp_path, _future_suggestions_columns
+):
+    ids = _seed(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE suggestions SET turn_id = gen_random_uuid(), "
+                "because_tropes = '[\"found family\"]'::jsonb, "
+                "because_title = 'Invented Earlier Read', verdict_at = now(), turn_position = 1"
+            )
+        )
+    before = _table(engine)
+    assert all(row[name] is not None for row in before.values() for name in FUTURE_COLUMNS)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+    assert _table(engine) == before
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert {row["suggestion_id"] for row in payload["rows"]} == _listed(ids)
+    assert not set(FUTURE_COLUMNS) & set(payload["rows"][0])
+
+    assert _apply(report_path) == 0
+    assert _table(engine) == _expected_after_apply(before, _listed(ids))
+
+    assert _apply(report_path) == 1
+    assert _table(engine) == _expected_after_apply(before, _listed(ids))
+
+
+def test_schema_is_back_to_the_models_after_the_ids_mode_fixture(engine):
+    with engine.connect() as connection:
+        columns = set(
+            connection.execute(
+                text("SELECT column_name FROM information_schema.columns WHERE table_name = 'suggestions'")
+            ).scalars()
+        )
+    assert columns == {column.name for column in Suggestions.__table__.columns}
+
+
+# --- length mode is unchanged by the format bump --------------------------------------------
+
+
+def test_length_mode_report_says_its_mode_and_a_version_1_report_still_applies(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    before = _table(engine)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["selection_mode"] == "length"
+    payload["format_version"] = 1
+    del payload["selection_mode"]
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(report_path) == 0
+
+    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+    assert "does not apply" not in capsys.readouterr().out
