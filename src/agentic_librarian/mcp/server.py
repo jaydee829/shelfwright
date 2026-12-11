@@ -36,6 +36,7 @@ from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
+from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
@@ -808,19 +809,24 @@ def update_reading_status(
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     try:
         with db_manager.get_session() as session:
+            # The work is the one the title AND author name, never a work id from elsewhere
+            # (ADR-073). Ordered, so two catalog rows with the same title and author always
+            # resolve to the same one.
             work = (
                 session.query(Work)
                 .join(WorkContributor)
                 .join(Author)
                 .filter(_normalized_col(Work.title) == _normalize(title))
                 .filter(_normalized_col(Author.name) == _normalize(author))
+                .order_by(Work.id)
                 .first()
             )
             if not work:
                 return f"Work '{title}' by {author} not found in database."
             work_id = work.id
             if canonical == "reading":
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=title, fmt=chosen_fmt)
+                # The reply carries the catalog title, so the model sees which book it marked.
+                return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
             # Format for the history row: what the reader said, else what they chose at Start
             # reading, else the work's own edition format when it is unambiguous (exactly one
             # edition), else "Unknown" as before. Scalars captured before the session closes
@@ -1006,6 +1012,37 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 MAX_PICKS_PER_CALL = 10
 PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is styles (db/get_or_create.py)
 
+_PRESENT_MISMATCH_HELP = (
+    "Nothing was recorded for this pick. Present the work you are actually recommending: enrich it with"
+    " enrich_and_persist_work (title and author) to get its id, then present that id. Only if the book you"
+    " mean really is the one this work_id names, call again with that title and call it that in your reply."
+)
+_SAVE_MISMATCH_HELP = (
+    "Nothing was saved. Save the book the reader asked for: find its work_id (the APP NOTE, recall_pitches, or"
+    " enrich_and_persist_work for a book that is not in the catalog yet) and call again with that id and its"
+    " title. Do not save this one unless the reader asked for it."
+)
+
+
+_STATUS_MISMATCH_HELP = (
+    "Act on the book the reader was talking about: find its work_id (the APP NOTE or recall_pitches) and call"
+    " again with that id and its title. If that book was never pitched or saved, there is nothing to change."
+)
+
+
+def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | None:
+    """The position the next pitch of this turn takes under the reply; None with no turn.
+    Callers hold the reader's presenting lock, or two calls would read the same answer."""
+    if turn_id is None:
+        return None
+    last = session.execute(
+        select(func.max(Suggestions.turn_position)).where(
+            Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
+        )
+    ).scalar()
+    return 0 if last is None else last + 1
+
+
 _REFUSALS = {
     "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
     "unknown_work": "No catalog book has this id. Use 'enrich_and_persist_work' for a discovery first.",
@@ -1018,13 +1055,94 @@ _REFUSALS = {
         " described this book in this conversation, call again with reader_asked=true."
     ),
     "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
+    "missing_title": (
+        "Each pick needs 'title': the title you are using for this book in your reply. Nothing was recorded for"
+        " this pick. Call again with it."
+    ),
 }
+
+# The titles in a refusal are catalog text (web-derived) and model text: one line, bounded.
+_MAX_ECHO_CHARS = 120
+
+
+def _echo(text) -> str:
+    return " ".join(str(text or "").split())[:_MAX_ECHO_CHARS]
+
+
+_RIVAL_POOL = 50  # catalog titles looked at when a title matched only by its part before a colon
+
+
+def _like_prefix(text: str) -> str:
+    escaped = text.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}%"
+
+
+def _rival_work(session, work_id, given: str) -> tuple[UUID, str] | None:
+    """Another catalog work that `given` names more exactly than it names `work_id`.
+
+    Called only when the title matched by a colon cut ("Dune" for "Dune: House Atreides",
+    or "Red Rising: Golden Son" for "Red Rising"). Such a title is a short form of one book
+    and may be the whole title of another volume. Best effort: it looks at catalog titles
+    that start the way the given title does, so a rival spelled with a different leading
+    article is missed, and a rival that is not in the catalog cannot be seen at all.
+    """
+    head = given.split(":")[0].strip()
+    if not head:
+        return None
+    rows = session.execute(
+        select(Work.id, Work.title)
+        .where(Work.id != work_id, func.lower(Work.title).like(_like_prefix(head), escape="\\"))
+        .order_by(func.length(Work.title), Work.id)
+        .limit(_RIVAL_POOL)
+    )
+    for other_id, other_title in rows:
+        if match_strength(given, other_title) == DIRECT:
+            return other_id, other_title
+    return None
+
+
+def title_problem(work_id, given, catalog: str, session=None) -> tuple[str, str] | None:
+    """The title check every tool applies before it acts on a work id for the reader
+    (ADR-073): the model says which book it means, and the id must be that book.
+
+    Args:
+        work_id: The id the model sent.
+        given: The title the model sent for it.
+        catalog: The title of the work with that id.
+        session: When given, a title that matched only by its part before a colon is also
+            refused if the catalog holds another work it names exactly (`_rival_work`).
+
+    Returns:
+        None when the title names the work; else (reason, what is wrong), with reason
+        "missing_title" or "title_mismatch". The caller adds what to do next.
+    """
+    if not isinstance(given, str) or not given.strip():
+        return "missing_title", "no title was given for this work_id"
+    strength = match_strength(given, catalog)
+    what = f"work_id {work_id} is '{_echo(catalog)}', but you called it '{_echo(given)}'"
+    if strength == NO_MATCH:
+        return "title_mismatch", what
+    if strength != DIRECT and session is not None:
+        rival = _rival_work(session, work_id, given)
+        if rival is not None:
+            return (
+                "title_mismatch",
+                f"{what}, and '{_echo(rival[1])}' is a different book in the catalog (work_id {rival[0]})",
+            )
+    return None
 
 
 class RecommendationPick(BaseModel):
     """One book the Librarian is presenting in its reply."""
 
     work_id: str = Field(description="Catalog id (UUID) of the book, exactly as a tool returned it.")
+    title: str = Field(
+        description=(
+            "The title you are using for this book in your reply. It must be the title of the book with this"
+            " work_id: a pick whose title names a different book (another volume of the series, for example)"
+            " is refused."
+        )
+    )
     justification: str = Field(
         description=(
             f"One or two sentences, at most {MAX_JUSTIFICATION_CHARS} characters, on why THIS book fits this"
@@ -1057,8 +1175,8 @@ class RecommendationPick(BaseModel):
     )
 
 
-def _coerce_pick(raw) -> tuple[str, str, bool, object, object]:
-    """(work_id, justification, reader_asked, because_tropes, because_title) from a model
+def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
+    """(work_id, title, justification, reader_asked, because_tropes, because_title) from a model
     instance (ADK converts the tool arguments) or a plain dict (the Claude backend passes
     JSON through). Anything else is an empty pick, refused as an invalid id. The two
     because-values are passed on as sent, whatever their type: pitches.validate_because
@@ -1066,10 +1184,12 @@ def _coerce_pick(raw) -> tuple[str, str, bool, object, object]:
     if isinstance(raw, BaseModel):
         raw = raw.model_dump()
     if not isinstance(raw, dict):
-        return "", "", False, None, None
+        return "", "", "", False, None, None
     justification = raw.get("justification")
+    title = raw.get("title")
     return (
         str(raw.get("work_id") or ""),
+        title if isinstance(title, str) else "",
         justification if isinstance(justification, str) else "",
         raw.get("reader_asked") is True,
         raw.get("because_tropes"),
@@ -1084,8 +1204,17 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     puts a Save / Not for me row for each book under your reply. A book you did not present
     gets no row. It does NOT put anything on the reader's To Read list.
 
-    Returns {"presented": [{work_id, title, state, because_tropes, because_title, note?}],
-    "refused": [{work_id, reason, message}]}. state is what the reader has done with the
+    The book you present must be the book you name. Each pick carries the title you are
+    using for the book in your reply, and it is checked against the catalog title of its
+    work_id. A pick whose title names a different book, such as another volume of the same
+    series, is refused with "title_mismatch" and nothing is recorded for it. To recommend a
+    different volume than the candidate you were given, get that volume's own id with
+    enrich_and_persist_work and present that.
+
+    Returns {"presented": [{work_id, title, authors, state, because_tropes, because_title,
+    note?}], "refused": [{work_id, reason, message}]}. title and authors are the CATALOG
+    title and authors of the book that was recorded: that is the book the reader gets a row
+    for, so name that book in your reply. state is what the reader has done with the
     book: "none", "saved", "reading", "finished" or "dismissed". A "note" means that book's
     justification was not stored: call again for that work_id with a shorter one.
 
@@ -1095,11 +1224,12 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
-    "unknown_work" / "invalid_work_id" (not a catalog id), "too_many". The other books in
-    the same call are still presented.
+    "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
+    not this work_id's title), "missing_title", "too_many". The other books in the same call
+    are still presented.
 
     Args:
-        picks: The books, at most 10. Each has work_id, justification, reader_asked
+        picks: The books, at most 10. Each has work_id, title, justification, reader_asked
             (true only when the reader named or described that book in this conversation),
             and optionally because_tropes (up to 3 tropes of that book that drove the match)
             and because_title (one book from the reader's history that it echoes).
@@ -1113,14 +1243,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         return {
             "presented": [],
             "refused": [],
-            "error": "Nothing was presented: picks must be a list of {work_id, justification} objects.",
+            "error": "Nothing was presented: picks must be a list of {work_id, title, justification} objects.",
         }
     coerced = [_coerce_pick(p) for p in picks]
     presented: list[dict] = []
     refused: list[dict] = []
 
-    def _refuse(work_id: str, reason: str) -> None:
-        refused.append({"work_id": work_id, "reason": reason, "message": _REFUSALS[reason]})
+    def _refuse(work_id: str, reason: str, message: str | None = None) -> None:
+        refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
         with db_manager.get_session() as session:
@@ -1130,16 +1260,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
             # each other's pitch rows.
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
-            position = None
-            if turn_id is not None:
-                last = session.execute(
-                    select(func.max(Suggestions.turn_position)).where(
-                        Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
-                    )
-                ).scalar()
-                position = 0 if last is None else last + 1
+            position = _next_turn_position(session, user_id, turn_id)
             seen: set[UUID] = set()
-            for index, (raw_id, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
+            for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
                     _refuse(raw_id, "too_many")
                     continue
@@ -1147,13 +1270,21 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 if work_id is None:
                     _refuse(raw_id, "invalid_work_id")
                     continue
-                if work_id in seen:
-                    continue  # the same book twice in one call is one row
                 # SEC-002 referent check: a pitch must point at a real catalog work.
                 title = session.execute(select(Work.title).where(Work.id == work_id)).scalar_one_or_none()
                 if title is None:
                     _refuse(raw_id, "unknown_work")
                     continue
+                # Before anything is written, reader_asked's dismissal-clearing included, and
+                # before the duplicate skip: the same id sent again under another book's name
+                # must be refused, not dropped without a word.
+                mismatch = title_problem(work_id, given, title, session)
+                if mismatch is not None:
+                    reason, what = mismatch
+                    _refuse(raw_id, reason, None if reason == "missing_title" else f"{what}. {_PRESENT_MISMATCH_HELP}")
+                    continue
+                if work_id in seen:
+                    continue  # the same book twice in one call is one row
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
@@ -1185,10 +1316,13 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1
+                row = pitches.rec_item(session, pitch)
                 item = {
                     "work_id": str(work_id),
+                    # the catalog's title and authors: what the reader's row will say
                     "title": title,
-                    "state": pitches.rec_item(session, pitch)["state"],
+                    "authors": row["authors"],
+                    "state": row["state"],
                     # what the row holds, so the Librarian never claims a dropped reason
                     "because_tropes": list(pitch.because_tropes or []),
                     "because_title": pitch.because_title,
@@ -1203,34 +1337,129 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
 
 @mcp.tool()
-def save_to_read(work_id: str) -> str:
+def save_to_read(
+    work_id: str,
+    title: str,
+    justification: str = "",
+    because_tropes: list[str] = None,
+    because_title: str = "",
+) -> str:
     """Put a book on the reader's To Read list. Call it only when the reader explicitly asks
     you to save or add the book ("save the second one", "add that to my list"); never because
-    you recommended it. The reply says whether it was saved or was already on the list.
+    you recommended it. Save exactly the book the reader asked for: one call per book.
+
+    The title is checked against the catalog title of work_id. If it names a different book
+    (another volume of the series, for example) NOTHING is saved and the reply says which
+    book that work_id is: find the right id and call again.
+
+    The reply names the catalog title of the book that was saved, or says it was already on
+    the list. Tell the reader that title.
+
+    Pass a justification: the reader's card for this book shows it. If you have not
+    presented this book before, the save also puts its row under your reply, shown as on
+    their list. A reason already stored for the book is kept, not replaced.
 
     Args:
         work_id: Catalog id (UUID) of the book.
+        title: The title of the book the reader asked you to save, as you have been calling it.
+        justification: One or two sentences, at most 500 characters, on why THIS book fits
+            this reader, drawn from what you told them. About this book only. Longer text is
+            not stored (the book is still saved, and the reply says so).
+        because_tropes: Optional. Up to 3 tropes of this book that drove the match, spelled
+            exactly as a tool returned them for it. Others are dropped.
+        because_title: Optional. The exact title of one book from the reader's history that
+            this book echoes. Dropped if it is not in their history.
     """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:
         return f"Error: work_id must be a valid UUID, got {work_id!r}."
+    if not isinstance(title, str) or not title.strip():
+        return (
+            "Error: not saved (missing_title). Pass the title of the book the reader asked you to save,"
+            " together with its work_id."
+        )
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    conversation_id, turn_id = turn_context.get_turn()
+    # A justification that is not text is no justification; it must not fail the save.
+    rationale, justification_problem = check_justification(
+        justification if isinstance(justification, str) else "", tool="save_to_read"
+    )
     try:
         with db_manager.get_session() as session:
-            title = session.execute(select(Work.title).where(Work.id == uuid_obj)).scalar_one_or_none()
-            if title is None:
+            catalog_title = session.execute(select(Work.title).where(Work.id == uuid_obj)).scalar_one_or_none()
+            if catalog_title is None:
                 return f"Error: no work exists with id {work_id}."
+            # Before anything is written: a mismatch leaves no entry, no pitch and no
+            # cleared dismissal behind.
+            mismatch = title_problem(uuid_obj, title, catalog_title, session)
+            if mismatch is not None:
+                reason, what = mismatch
+                return f"Error: not saved ({reason}): {what}. {_SAVE_MISMATCH_HELP}"
+            # The same lock as present_recommendations: a save may record a pitch, which
+            # takes the turn's next position.
+            advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             pitch = pitches.latest_pitch(session, user_id=user_id, work_id=uuid_obj)
-            _entry, created = toread.save(
+            # Entry before pitch: the same lock order as every other writer (toread.service).
+            entry, created = toread.save(
                 session,
                 user_id=user_id,
                 work_id=uuid_obj,
                 source="chat",
                 suggestion_id=pitch.id if pitch else None,
             )
+            supplied = pitches.supplies_because(because_tropes, because_title)
+            kept_tropes, kept_title = pitches.validate_because(
+                session,
+                user_id=user_id,
+                work_id=uuid_obj,
+                because_tropes=because_tropes,
+                because_title=because_title,
+            )
+            if pitch is None:
+                # The reader asked for a book that was never presented. The save is the
+                # pitch: it carries the reason the card shows, and its turn id puts the
+                # book's row under this reply. No cooldown or dismissal gate applies to
+                # an explicit request (and with no pitch row there is no dismissal).
+                pitch, _new = pitches.record_pitch(
+                    session,
+                    user_id=user_id,
+                    work_id=uuid_obj,
+                    justification=rationale,
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    turn_position=_next_turn_position(session, user_id, turn_id),
+                    because_tropes=kept_tropes,
+                    because_title=kept_title,
+                )
+                toread.link_pitch(session, entry, pitch.id)
+                reason_added = rationale is not None or bool(kept_tropes or kept_title)
+            else:
+                # An earlier pitch keeps its words. Only what it lacks is filled in, and
+                # the two because-reasons only together, so they come from one call.
+                reason_added = False
+                if rationale and not (pitch.justification or "").strip():
+                    pitch.justification = rationale
+                    reason_added = True
+                if not pitch.because_tropes and not pitch.because_title and (kept_tropes or kept_title):
+                    pitch.because_tropes = kept_tropes
+                    pitch.because_title = kept_title
+                    reason_added = True
+            session.flush()
             if created:
-                return f"Saved '{title}' to the To Read list."
-            return f"'{title}' is already on the To Read list — nothing to do."
+                reply = f"Saved '{catalog_title}' to the To Read list."
+            elif reason_added:
+                reply = f"'{catalog_title}' is already on the To Read list. Its card now has the reason you gave."
+            else:
+                reply = f"'{catalog_title}' is already on the To Read list — nothing to do."
+            if supplied:
+                # what the card holds, so the Librarian never claims a dropped reason
+                reply += (
+                    f" Reasons on its card: tropes {list(pitch.because_tropes or [])},"
+                    f" because of {pitch.because_title!r}."
+                )
+            if justification_problem:
+                reply += f" But the {justification_problem}"
+            return reply
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         return f"Error saving to the To Read list: {e}"
 
@@ -1239,7 +1468,7 @@ _SUGGESTION_STATUSES = ("Dismissed", "Removed")
 
 
 @mcp.tool()
-def update_suggestion_status(work_id: str, status: str) -> str:
+def update_suggestion_status(work_id: str, status: str, title: str) -> str:
     """Act on the reader's feedback about one book.
 
     'Dismissed' = the reader said the book is not for them. It is remembered: the book is
@@ -1247,9 +1476,14 @@ def update_suggestion_status(work_id: str, status: str) -> str:
     there. 'Removed' = take it off the To Read list for now. That is neutral, not negative
     feedback: nothing is remembered and the book may be recommended again later.
 
+    The title is checked against the catalog title of work_id. If it names a different book
+    (another volume of the series, for example) NOTHING is changed and the reply says which
+    book that work_id is. The reply names the catalog title of the book that was changed.
+
     Args:
         work_id: Catalog id (UUID) of the book.
         status: 'Dismissed' or 'Removed'.
+        title: The title of the book the reader was talking about.
     """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:
@@ -1257,22 +1491,35 @@ def update_suggestion_status(work_id: str, status: str) -> str:
     canonical = _normalize_status(status, _SUGGESTION_STATUSES)
     if canonical is None:
         return f"Error: status must be one of {', '.join(_SUGGESTION_STATUSES)}; got {status!r}."
+    if not isinstance(title, str) or not title.strip():
+        return (
+            "Error: nothing changed (missing_title). Pass the title of the book the reader was talking about,"
+            " together with its work_id."
+        )
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     try:
         with db_manager.get_session() as session:
+            catalog_title = session.execute(select(Work.title).where(Work.id == uuid_obj)).scalar_one_or_none()
+            if catalog_title is None:
+                return f"Error: no work exists with id {work_id}."
+            # A dismissal has no expiry: it must land on the book the reader meant.
+            mismatch = title_problem(uuid_obj, title, catalog_title, session)
+            if mismatch is not None:
+                reason, what = mismatch
+                return f"Error: nothing changed ({reason}): {what}. {_STATUS_MISMATCH_HELP}"
             # Entry before pitch: the same lock order as every other writer (toread.service).
             off_list = toread.remove_for_work(session, user_id=user_id, work_id=uuid_obj)
             if canonical == "Removed":
                 if off_list:
-                    return f"Took work {work_id} off the To Read list."
-                return f"Work {work_id} is not on the To Read list — nothing to do."
+                    return f"Took '{catalog_title}' off the To Read list."
+                return f"'{catalog_title}' is not on the To Read list — nothing to do."
             pitch = pitches.latest_pitch(session, user_id=user_id, work_id=uuid_obj)
             if pitch is None:
                 if off_list:
-                    return f"Took work {work_id} off the To Read list."
-                return f"No pitch or To Read entry found for work {work_id} — nothing to do."
+                    return f"Took '{catalog_title}' off the To Read list."
+                return f"No pitch or To Read entry found for '{catalog_title}' — nothing to do."
             pitches.dismiss(session, user_id=user_id, pitch_id=pitch.id)
-            reply = f"Marked work {work_id} as Not for me."
+            reply = f"Marked '{catalog_title}' as Not for me."
             return f"{reply} It was also taken off the To Read list." if off_list else reply
     except Exception as e:
         return f"Error updating suggestion status: {str(e)}"

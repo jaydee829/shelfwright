@@ -98,8 +98,8 @@ def _pitch_statuses(manager) -> dict:
 
 def test_update_suggestion_status_cannot_touch_other_users(scoped_db):
     with as_user(FRIEND_ID):
-        result = mcp_server.update_suggestion_status(scoped_db, "Dismissed")
-    assert result.startswith("Marked work"), result  # positive: found THEIR OWN row
+        result = mcp_server.update_suggestion_status(scoped_db, "Dismissed", "Dune")
+    assert result.startswith("Marked 'Dune'"), result  # positive: found THEIR OWN row
     # the DEFAULT user's (newer) pitch must be untouched — an unscoped "latest pitch"
     # lookup would have dismissed it instead (mutation-proven test design)
     assert _pitch_statuses(mcp_server.db_manager) == {"for me": "Suggested", "for friend": "Dismissed"}
@@ -107,7 +107,7 @@ def test_update_suggestion_status_cannot_touch_other_users(scoped_db):
 
 def test_recall_and_exclusion_are_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        mcp_server.update_suggestion_status(scoped_db, "Dismissed")
+        mcp_server.update_suggestion_status(scoped_db, "Dismissed", "Dune")
         theirs = mcp_server.recall_pitches("")
         assert mcp_server.get_excluded_work_ids() == {scoped_db}  # dismissed: no expiry
     with as_user(DEFAULT_USER_ID):
@@ -119,7 +119,7 @@ def test_recall_and_exclusion_are_isolated(scoped_db):
 
 def test_save_to_read_and_get_to_read_list_are_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        assert mcp_server.save_to_read(scoped_db).startswith("Saved")
+        assert mcp_server.save_to_read(scoped_db, "Dune").startswith("Saved")
         theirs = mcp_server.get_to_read_list([], [])
     with as_user(DEFAULT_USER_ID):
         mine = mcp_server.get_to_read_list([], [])
@@ -129,7 +129,9 @@ def test_save_to_read_and_get_to_read_list_are_isolated(scoped_db):
 
 def test_present_recommendations_is_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        out = mcp_server.present_recommendations([{"work_id": scoped_db, "justification": "again, for friend"}])
+        out = mcp_server.present_recommendations(
+            [{"work_id": scoped_db, "title": "Dune", "justification": "again, for friend"}]
+        )
     assert [p["work_id"] for p in out["presented"]] == [scoped_db]
     with mcp_server.db_manager.get_session() as session:
         rows = {r.user_id: r.justification for r in session.query(Suggestions).all()}
@@ -163,15 +165,15 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.recall_pitches("anything")
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.save_to_read(str(uuid4()))
+            mcp_server.save_to_read(str(uuid4()), "Dune")
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.present_recommendations([{"work_id": str(uuid4()), "justification": "j"}])
+            mcp_server.present_recommendations([{"work_id": str(uuid4()), "title": "Dune", "justification": "j"}])
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_excluded_work_ids()
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_user_trope_preferences()
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.update_suggestion_status(str(uuid4()), "Dismissed")
+            mcp_server.update_suggestion_status(str(uuid4()), "Dismissed", "Dune")
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.log_suggestion(str(uuid4()), "c", "j")
         with pytest.raises(RuntimeError, match="No user identity"):

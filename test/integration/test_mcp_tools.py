@@ -208,7 +208,7 @@ def test_log_suggestion_stores_a_one_book_justification_verbatim(db_url, seeded_
 @pytest.mark.db_integration
 def test_update_suggestion_status_enforces_enum(db_url, seeded_work_id):
     log_suggestion(work_id=seeded_work_id, context="rec", justification="x")
-    out = update_suggestion_status(work_id=seeded_work_id, status="Banana")
+    out = update_suggestion_status(work_id=seeded_work_id, status="Banana", title="Security Test Work")
     assert out == "Error: status must be one of Dismissed, Removed; got 'Banana'."  # names the allowed values
     with mcp_server.db_manager.get_session() as session:
         row = (
@@ -219,11 +219,11 @@ def test_update_suggestion_status_enforces_enum(db_url, seeded_work_id):
         )
         assert row.status == "Suggested"  # rejection did not mutate
     # GH #163: the statuses older releases wrote are refused too, and mutate nothing.
-    out = update_suggestion_status(work_id=seeded_work_id, status="already read")
+    out = update_suggestion_status(work_id=seeded_work_id, status="already read", title="Security Test Work")
     assert out.startswith("Error: status must be one of Dismissed, Removed")
     # Case-insensitive normalization to the canonical value:
-    out = update_suggestion_status(work_id=seeded_work_id, status="dismissed")
-    assert out == f"Marked work {seeded_work_id} as Not for me."
+    out = update_suggestion_status(work_id=seeded_work_id, status="dismissed", title="Security Test Work")
+    assert out == "Marked 'Security Test Work' as Not for me."
     with mcp_server.db_manager.get_session() as session:
         (row,) = session.query(Suggestions).filter_by(work_id=seeded_work_id).all()
         assert row.status == "Dismissed"

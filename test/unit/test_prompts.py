@@ -44,6 +44,28 @@ CHARTER_PARITY_PHRASES = [
     "If its 'tropes' list is empty, send none",
     "only a book from the reader's history",
     "never give the reader a reason that was dropped",
+    # ADR-073: the book presented or saved is the book named.
+    "The book you present must be the book you name",
+    "as the pick's 'title'",
+    '"title_mismatch"',
+    "get THAT volume's work id with 'enrich_and_persist_work' first and present it",
+    "Never present one volume's id while naming another",
+    "A different volume is a different work with its own id",
+    "whenever your reply is substantially about one specific book the reader could save",
+    "that book has no row in this conversation yet",
+    "when the reader asks for more detail about a book by name",
+    "Set 'reader_asked' to true only if the reader named or described that book",
+    "'update_suggestion_status' takes the book's 'title' with its work id",
+    "Act only on the book the reader was talking about",
+    "Save exactly the book or books the reader asked for, and nothing else",
+    "is the book under discussion in your last reply",
+    "do not substitute a different title's work id",
+    "After saving, name every title you saved",
+    "match on title, not position",
+    # a chat-directed save carries the reason the card shows
+    "When you save a book, pass a 'justification' with it",
+    "'because_tropes' copied from the tools' 'tropes' list",
+    "Never leave it blank when you have just described the book",
 ]
 
 CHARTER_TEXTS = {
@@ -245,3 +267,10 @@ def test_librarian_guarantees_one_new_and_falls_back_to_explorer():
     assert "has_unread" in text
     assert "at least one" in text.lower() and "new" in text.lower()
     assert "[New]" in text and "[Re-read" in text
+
+
+@pytest.mark.parametrize("backend", ["claude", "adk"])
+def test_librarian_prompts_no_longer_excuse_talking_about_a_book_without_presenting_it(backend):
+    """ADR-073: the old rule ("talking about a book the reader brought up ... needs no
+    call") is why a whole reply about Cinder left no row for it."""
+    assert "without recommending it, needs no call" not in _normalize(CHARTER_TEXTS[backend])

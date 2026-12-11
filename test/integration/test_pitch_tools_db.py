@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
-from agentic_librarian.db.models import Suggestions, ToRead, Trope, WorkTrope
+from agentic_librarian.db.models import Author, Suggestions, ToRead, Trope, Work, WorkContributor, WorkTrope
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
@@ -43,8 +43,19 @@ def manager(db_url, monkeypatch):
 
 
 def _work(manager, title="Pitched Book", author=None) -> str:
+    """A catalog work. A second book by an author already in the catalog shares the author
+    row (author names are unique), as two volumes of one series do."""
+    name = author or f"{title} Author"
     with manager.get_session() as s:
-        return str(make_work(s, title, author or f"{title} Author"))
+        known = s.execute(select(Author).where(Author.name == name)).scalar_one_or_none()
+        if known is None:
+            return str(make_work(s, title, name))
+        work = Work(title=title)
+        s.add(work)
+        s.flush()
+        s.add(WorkContributor(work_id=work.id, author_id=known.id, role="Author"))
+        s.flush()
+        return str(work.id)
 
 
 def _pitches(manager, user_id=ME) -> list[dict]:
@@ -69,7 +80,7 @@ def _seed_pitch(manager, work_id, *, status="Suggested", days_ago=0.0, user_id=M
             work_id=work_id,
             status=status,
             context="chat",
-            justification="An older reason.",
+            justification=columns.pop("justification", "An older reason."),
             suggested_at=datetime.now(UTC) - timedelta(days=days_ago),
             **columns,
         )
@@ -78,8 +89,30 @@ def _seed_pitch(manager, work_id, *, status="Suggested", days_ago=0.0, user_id=M
         return dict(s.execute(select(Suggestions.__table__).where(Suggestions.id == row.id)).mappings().one())
 
 
+def _title(work_id) -> str:
+    """The catalog title of a work, as the Librarian would have it from a tool result."""
+    uuid_obj = mcp_server._parse_uuid(work_id)
+    if uuid_obj is None:
+        return "No Such Title"
+    with mcp_server.db_manager.get_session() as s:
+        return s.execute(select(Work.title).where(Work.id == uuid_obj)).scalar_one_or_none() or "No Such Title"
+
+
 def _pick(work_id, justification=_WHY, **extra) -> dict:
+    """A pick as the Librarian must send it (ADR-073): the id and, unless the test says
+    otherwise, that work's own title."""
+    extra.setdefault("title", _title(work_id))
     return {"work_id": work_id, "justification": justification, **extra}
+
+
+def _set_status(work_id, status, **extra) -> str:
+    extra.setdefault("title", _title(work_id))
+    return mcp_server.update_suggestion_status(work_id, status, **extra)
+
+
+def _save(work_id, **extra) -> str:
+    extra.setdefault("title", _title(work_id))
+    return mcp_server.save_to_read(work_id, **extra)
 
 
 def _no_side_effects(manager):
@@ -100,8 +133,22 @@ def test_present_records_pitches_in_order_and_never_creates_to_read_entry(manage
 
     assert out == {
         "presented": [
-            {"work_id": first, "title": "First", "state": "none", "because_tropes": [], "because_title": None},
-            {"work_id": second, "title": "Second", "state": "none", "because_tropes": [], "because_title": None},
+            {
+                "work_id": first,
+                "title": "First",
+                "authors": ["First Author"],
+                "state": "none",
+                "because_tropes": [],
+                "because_title": None,
+            },
+            {
+                "work_id": second,
+                "title": "Second",
+                "authors": ["Second Author"],
+                "state": "none",
+                "because_tropes": [],
+                "because_title": None,
+            },
         ],
         "refused": [],
     }
@@ -171,7 +218,14 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
 
     assert out == {
         "presented": [
-            {"work_id": work_id, "title": "Pitched Book", "state": "none", "because_tropes": [], "because_title": None}
+            {
+                "work_id": work_id,
+                "title": "Pitched Book",
+                "authors": ["Pitched Book Author"],
+                "state": "none",
+                "because_tropes": [],
+                "because_title": None,
+            }
         ],
         "refused": [],
     }
@@ -229,7 +283,7 @@ def test_present_accepts_dicts_and_models(manager):
 
     with as_turn(uuid4(), uuid4()):
         out = mcp_server.present_recommendations(
-            [_pick(as_dict), RecommendationPick(work_id=as_model, justification="Typed.")]
+            [_pick(as_dict), RecommendationPick(work_id=as_model, title="From ADK", justification="Typed.")]
         )
 
     assert [p["title"] for p in out["presented"]] == ["From Claude", "From ADK"]
@@ -250,14 +304,14 @@ def test_present_says_so_when_picks_is_not_a_list(manager, picks):
     no idea why."""
     out = mcp_server.present_recommendations(picks)
     assert out["presented"] == [] and out["refused"] == []
-    assert out["error"] == "Nothing was presented: picks must be a list of {work_id, justification} objects."
+    assert out["error"] == "Nothing was presented: picks must be a list of {work_id, title, justification} objects."
     assert _pitches(manager) == []
 
 
 @pytest.mark.parametrize("as_model", [False, True])
 def test_present_accepts_one_book_sent_bare(manager, as_model):
     work_id = _work(manager)
-    pick = RecommendationPick(work_id=work_id, justification=_WHY) if as_model else _pick(work_id)
+    pick = RecommendationPick(work_id=work_id, title="Pitched Book", justification=_WHY) if as_model else _pick(work_id)
     with as_turn(uuid4(), uuid4()):
         out = mcp_server.present_recommendations(pick)
     assert [p["work_id"] for p in out["presented"]] == [work_id]
@@ -470,6 +524,7 @@ def test_present_stores_validated_because_fields(manager):
             {
                 "work_id": work_id,
                 "title": "Pitched Book",
+                "authors": ["Pitched Book Author"],
                 "state": "none",
                 "because_tropes": ["Found Family", "Heist"],
                 "because_title": "The Martian",
@@ -756,11 +811,15 @@ def test_recall_pitches_falls_back_to_newest_first_when_embedding_fails(manager,
 # --- save_to_read ------------------------------------------------------------------------------
 
 
+def _changed(before: dict, after: dict) -> set[str]:
+    return {k for k in before if before[k] != after[k]}
+
+
 def test_save_to_read_links_pitch_and_clears_dismissal(manager):
     work_id = _work(manager)
     pitch = _seed_pitch(manager, work_id, status="Dismissed", days_ago=5)
 
-    reply = mcp_server.save_to_read(work_id)
+    reply = _save(work_id)
 
     assert reply == "Saved 'Pitched Book' to the To Read list."
     (entry,) = _entries(manager)
@@ -772,32 +831,213 @@ def test_save_to_read_links_pitch_and_clears_dismissal(manager):
     )
     (row,) = _pitches(manager)
     assert row["status"] == "Suggested" and row["verdict_at"] is not None
+    assert _changed(pitch, row) == {"status", "verdict_at"}
     with manager.get_session() as s:
         assert history_count(s) == 0
 
 
-def test_save_to_read_twice_is_one_entry(manager):
-    work_id = _work(manager)
-    mcp_server.save_to_read(work_id)
-    (before,) = _entries(manager)
+def test_save_to_read_with_no_pitch_records_one_and_links_it(manager):
+    """The owner's report: a book saved by request, never presented, had no reason on its
+    card. The save is now the pitch: one pitch row, one entry, linked, carrying the reason
+    and the turn, so the book also gets its row under the reply."""
+    work_id = _troped_work(manager)
+    _history(manager, "The Martian", rating=5)
+    conversation, turn = uuid4(), uuid4()
 
-    reply = mcp_server.save_to_read(work_id)
+    with as_turn(conversation, turn):
+        reply = _save(
+            work_id,
+            justification=_WHY,
+            because_tropes=["heist", "Not A Trope"],
+            because_title="the martian",
+        )
+
+    assert reply == (
+        "Saved 'Pitched Book' to the To Read list. Reasons on its card: tropes ['Heist'], because of 'The Martian'."
+    )
+    (row,) = _pitches(manager)
+    (entry,) = _entries(manager)
+    assert (str(entry["work_id"]), entry["source"], entry["state"], entry["suggestion_id"]) == (
+        work_id,
+        "chat",
+        "saved",
+        row["id"],
+    )
+    assert (row["status"], row["context"], row["justification"]) == ("Suggested", "chat", _WHY)
+    assert (row["because_tropes"], row["because_title"]) == (["Heist"], "The Martian")
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (turn, conversation, 0)
+    assert row["verdict_at"] is None
+    with manager.get_session() as s:
+        assert history_count(s) == 1  # the seeded read; a save writes none
+
+
+def test_save_to_read_without_a_reason_still_records_the_pitch(manager):
+    """No justification and no turn (the Claude backend): the pitch row exists, empty, so a
+    later call can fill it."""
+    work_id = _work(manager)
+
+    assert _save(work_id) == "Saved 'Pitched Book' to the To Read list."
+
+    (row,) = _pitches(manager)
+    assert (row["justification"], row["because_tropes"], row["because_title"]) == (None, None, None)
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (None, None, None)
+    assert _entries(manager)[0]["suggestion_id"] == row["id"]
+
+
+def test_save_created_pitch_takes_the_turns_next_position(manager):
+    presented, saved = _work(manager, "Presented"), _work(manager, "Saved By Request")
+    turn = uuid4()
+
+    with as_turn(uuid4(), turn):
+        mcp_server.present_recommendations([_pick(presented)])
+        _save(saved, justification="You asked for it.")
+
+    assert [(str(r["work_id"]), r["turn_position"], r["turn_id"]) for r in _pitches(manager)] == [
+        (presented, 0, turn),
+        (saved, 1, turn),
+    ]
+    assert [str(e["work_id"]) for e in _entries(manager)] == [saved]  # presenting saved nothing
+
+
+def test_save_to_read_keeps_an_existing_pitchs_words(manager):
+    """A book that was presented keeps the reason it was presented with, its place under
+    its own reply and its cooldown clock; the save only links to it."""
+    work_id = _troped_work(manager)
+    pitch = _seed_pitch(manager, work_id, days_ago=3, turn_id=uuid4(), turn_position=2, because_tropes=["Found Family"])
+
+    with as_turn(uuid4(), uuid4()):
+        reply = _save(work_id, justification="A different reason.", because_tropes=["Heist"])
+
+    assert reply == (
+        "Saved 'Pitched Book' to the To Read list. Reasons on its card: tropes ['Found Family'], because of None."
+    )
+    assert _pitches(manager) == [pitch]
+    assert _entries(manager)[0]["suggestion_id"] == pitch["id"]
+
+
+def test_save_to_read_fills_what_an_existing_pitch_lacks(manager):
+    work_id = _troped_work(manager)
+    pitch = _seed_pitch(manager, work_id, days_ago=3, justification=None, turn_id=uuid4(), turn_position=0)
+
+    with as_turn(uuid4(), uuid4()):
+        _save(work_id, justification=_WHY, because_tropes=["Heist"])
+
+    (row,) = _pitches(manager)
+    assert _changed(pitch, row) == {"justification", "because_tropes"}
+    assert (row["justification"], row["because_tropes"]) == (_WHY, ["Heist"])
+    assert _entries(manager)[0]["suggestion_id"] == pitch["id"]
+
+
+def test_save_to_read_overlong_justification_still_saves_and_says_so(manager):
+    work_id = _work(manager)
+
+    reply = _save(work_id, justification="x" * 501)
+
+    assert reply.startswith("Saved 'Pitched Book' to the To Read list. But the justification was NOT stored")
+    assert "Call save_to_read again" in reply
+    (row,) = _pitches(manager)
+    assert row["justification"] is None  # nothing stored, not a truncated prefix
+    (entry,) = _entries(manager)
+    assert entry["suggestion_id"] == row["id"]
+
+    retry = _save(work_id, justification="A short one.")
+
+    assert retry == "'Pitched Book' is already on the To Read list. Its card now has the reason you gave."
+    (after,) = _pitches(manager)
+    assert _changed(row, after) == {"justification"} and after["justification"] == "A short one."
+    assert _entries(manager) == [entry]
+
+
+@pytest.mark.parametrize(
+    "because",
+    [
+        {"because_tropes": "Found Family"},
+        {"because_tropes": ["Not A Trope", None, 7]},
+        {"because_tropes": [f"Trope {n}" for n in range(50)]},
+        {"because_title": "Never Read It"},
+        {"because_title": "x" * 2000},
+        {"because_title": "Dune\x00"},
+        {"because_title": ["The Martian"]},
+        {"because_tropes": None, "because_title": None},
+    ],
+)
+def test_save_to_read_bad_because_does_not_block_the_save(manager, because):
+    work_id = _troped_work(manager)
+
+    reply = _save(work_id, justification=_WHY, **because)
+
+    assert reply.startswith("Saved 'Pitched Book' to the To Read list.")
+    assert "Error" not in reply
+    (row,) = _pitches(manager)
+    assert (row["justification"], row["because_tropes"], row["because_title"]) == (_WHY, None, None)
+    assert _entries(manager)[0]["suggestion_id"] == row["id"]
+
+
+def test_save_to_read_twice_is_one_entry_and_one_pitch(manager):
+    work_id = _work(manager)
+    with as_turn(uuid4(), uuid4()):
+        _save(work_id, justification=_WHY)
+    (before,) = _entries(manager)
+    (pitch,) = _pitches(manager)
+
+    with as_turn(uuid4(), uuid4()):  # a later turn
+        reply = _save(work_id, justification="Said again, differently.")
 
     assert reply == "'Pitched Book' is already on the To Read list — nothing to do."
     assert _entries(manager) == [before]
+    assert _pitches(manager) == [pitch]
 
 
-def test_save_to_read_without_a_pitch_saves_with_no_link(manager):
+def test_save_to_read_gives_a_reader_added_book_its_reason(manager):
+    """A book already on the list with no pitch (added by hand, or saved before this
+    change): the entry is not duplicated and keeps its source, and gains the reason."""
     work_id = _work(manager)
-    mcp_server.save_to_read(work_id)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=work_id, source="reader")
+    (before,) = _entries(manager)
+
+    reply = _save(work_id, justification=_WHY)
+
+    assert reply == "'Pitched Book' is already on the To Read list. Its card now has the reason you gave."
+    (row,) = _pitches(manager)
     (entry,) = _entries(manager)
-    assert (entry["source"], entry["suggestion_id"]) == ("chat", None)
-    assert _pitches(manager) == []  # saving never invents a pitch
+    assert row["justification"] == _WHY
+    # updated_at moves with the link: it is what marks the row "changed" in the app note
+    assert _changed(before, entry) == {"suggestion_id", "updated_at"}
+    assert entry["updated_at"] > before["updated_at"]
+    assert (entry["suggestion_id"], entry["source"]) == (row["id"], "reader")
+
+
+@pytest.mark.parametrize("justification", [["a reason"], 7])
+def test_save_to_read_with_a_justification_that_is_not_text_still_saves(manager, justification):
+    work_id = _work(manager)
+    assert _save(work_id, justification=justification) == "Saved 'Pitched Book' to the To Read list."
+    (row,) = _pitches(manager)
+    assert row["justification"] is None
+    assert _entries(manager)[0]["suggestion_id"] == row["id"]
+
+
+@pytest.mark.parametrize("status", ["Cleared", "Read", "Removed"])
+def test_save_to_read_links_a_latest_pitch_of_any_status(manager, status):
+    """A pitch the reader already resolved is still the book's pitch: the entry links to
+    it, an empty justification is filled, and no second row is written (so the book gets
+    no new row under this reply; ADR-073 residual)."""
+    work_id = _work(manager)
+    pitch = _seed_pitch(manager, work_id, status=status, days_ago=200, justification=None)
+
+    with as_turn(uuid4(), uuid4()):
+        reply = _save(work_id, justification=_WHY)
+
+    assert reply == "Saved 'Pitched Book' to the To Read list."
+    (row,) = _pitches(manager)
+    assert _changed(pitch, row) == {"justification"} and row["justification"] == _WHY
+    assert _entries(manager)[0]["suggestion_id"] == pitch["id"]
 
 
 def test_save_to_read_for_an_unknown_work_writes_nothing(manager):
     missing = str(uuid4())
-    assert mcp_server.save_to_read(missing) == f"Error: no work exists with id {missing}."
+    assert _save(missing) == f"Error: no work exists with id {missing}."
+    assert _pitches(manager) == []
     _no_side_effects(manager)
 
 
@@ -807,10 +1047,284 @@ def test_save_to_read_never_links_another_users_pitch(manager):
         other = make_user(s)
     theirs = _seed_pitch(manager, work_id, user_id=other, status="Dismissed")
 
-    mcp_server.save_to_read(work_id)
+    _save(work_id)
 
-    assert _entries(manager)[0]["suggestion_id"] is None
+    (mine,) = _pitches(manager)
+    assert mine["id"] != theirs["id"] and mine["user_id"] == ME
+    assert _entries(manager)[0]["suggestion_id"] == mine["id"]
     assert _pitches(manager, other) == [theirs]
+    assert _entries(manager, other) == []
+
+
+# --- the title check (ADR-073) -------------------------------------------------------------------
+
+CRESS = "Cress (The Lunar Chronicles, #3)"
+MEYER = "Marissa Meyer"
+
+
+@pytest.mark.parametrize(
+    "status,days_ago,reader_asked",
+    [("Suggested", 90, False), ("Suggested", 90, True), ("Dismissed", 5, True), ("Suggested", 1, True)],
+)
+def test_present_refuses_a_pick_whose_title_is_another_book(manager, status, days_ago, reader_asked):
+    """Nothing is written for a mismatched pick: no new row, no refreshed `suggested_at` or
+    `turn_id`, and reader_asked does not clear a dismissal on the way to the refusal."""
+    cress = _work(manager, CRESS, MEYER)
+    before = _seed_pitch(manager, cress, status=status, days_ago=days_ago, turn_id=uuid4(), turn_position=1)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(cress, title="Cinder", reader_asked=reader_asked)])
+
+    assert out["presented"] == []
+    (refusal,) = out["refused"]
+    assert (refusal["work_id"], refusal["reason"]) == (cress, "title_mismatch")
+    assert refusal["message"].startswith(f"work_id {cress} is '{CRESS}', but you called it 'Cinder'.")
+    assert "enrich_and_persist_work" in refusal["message"]
+    assert _pitches(manager) == [before]
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize("title", [None, "", "   ", 7, ["Valid"]])
+def test_present_refuses_a_pick_with_no_title(manager, title):
+    work_id = _work(manager, "Valid")
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([{"work_id": work_id, "title": title, "justification": _WHY}])
+        no_key = mcp_server.present_recommendations([{"work_id": work_id, "justification": _WHY}])
+
+    for result in (out, no_key):
+        assert result["presented"] == []
+        assert [(r["work_id"], r["reason"]) for r in result["refused"]] == [(work_id, "missing_title")]
+        assert "'title'" in result["refused"][0]["message"]
+    assert _pitches(manager) == []
+    _no_side_effects(manager)
+
+
+def test_present_title_refusals_do_not_block_the_other_picks(manager):
+    cress, valid, untitled = _work(manager, CRESS, MEYER), _work(manager, "Valid"), _work(manager, "Untitled")
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations(
+            [_pick(cress, title="Cinder"), _pick(untitled, title=""), _pick(valid, title="valid")]
+        )
+
+    assert [(p["work_id"], p["title"]) for p in out["presented"]] == [(valid, "Valid")]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [
+        (cress, "title_mismatch"),
+        (untitled, "missing_title"),
+    ]
+    (row,) = _pitches(manager)
+    assert (str(row["work_id"]), row["turn_position"]) == (valid, 0)  # refusals take no position
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize("given", ["Cress", "cress (the lunar chronicles, #3)", "CRESS  (The Lunar Chronicles #3)"])
+def test_present_echoes_the_catalog_title_and_authors(manager, given):
+    """The short form passes, and what comes back is the catalog's title and author: the
+    model sees which book it actually put a row under."""
+    cress = _work(manager, CRESS, MEYER)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(cress, title=given)])
+
+    assert out["refused"] == []
+    (item,) = out["presented"]
+    assert (item["work_id"], item["title"], item["authors"]) == (cress, CRESS, [MEYER])
+    assert len(_pitches(manager)) == 1
+
+
+def test_present_same_id_with_a_wrong_then_a_right_title_is_one_row(manager):
+    cress = _work(manager, CRESS, MEYER)
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(cress, title="Cinder"), _pick(cress, title="Cress")])
+    assert [r["reason"] for r in out["refused"]] == ["title_mismatch"]
+    assert [p["title"] for p in out["presented"]] == [CRESS]
+    assert len(_pitches(manager)) == 1
+
+
+def test_present_same_id_with_a_right_then_a_wrong_title_refuses_the_second(manager):
+    """Found by the adversarial pass: the duplicate skip ran before the title check, so
+    Cress's id sent twice, as "Cress" and as "Cinder", dropped the Cinder pick without a
+    word and the prose kept recommending a book with no row."""
+    cress = _work(manager, CRESS, MEYER)
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(cress, title="Cress"), _pick(cress, title="Cinder")])
+    assert [p["title"] for p in out["presented"]] == [CRESS]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(cress, "title_mismatch")]
+    assert len(_pitches(manager)) == 1
+
+
+HOUSE = "Dune: House Atreides"
+
+
+@pytest.mark.parametrize(
+    "catalog_title,given,rival_title",
+    [
+        # book 1's title is the series name in front of another volume's colon
+        (HOUSE, "Dune", "Dune"),
+        (HOUSE, "Dune", "Dune (Dune, #1)"),
+        # and the other way round: the id of book 1, named as a later volume
+        ("Red Rising", "Red Rising: Golden Son", "Red Rising: Golden Son (Red Rising Saga, #2)"),
+    ],
+)
+def test_a_colon_match_is_refused_when_the_title_is_another_catalog_book(manager, catalog_title, given, rival_title):
+    """Found by the adversarial pass: by title alone "Dune" for "Dune: House Atreides" looks
+    like "Babel" for "Babel: An Arcane History". The catalog decides: when the given title
+    is another work's own title, the id is the wrong volume. Refused by all three tools,
+    with the other work's id in the message, and nothing written."""
+    sent, rival = _work(manager, catalog_title, "Shared Author"), _work(manager, rival_title, "Shared Author")
+    _work(manager, "Dune Messiah", "Shared Author")  # shares the prefix, is not the given title
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=sent, source="reader")
+    entries = _entries(manager)
+    expected = (
+        f"work_id {sent} is '{catalog_title}', but you called it '{given}', and '{rival_title}' is a different"
+        f" book in the catalog (work_id {rival})"
+    )
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(sent, title=given)])
+        saved = _save(sent, title=given, justification=_WHY)
+        dismissed = _set_status(sent, "Dismissed", title=given)
+
+    assert out["presented"] == []
+    assert out["refused"][0]["reason"] == "title_mismatch" and out["refused"][0]["message"].startswith(expected)
+    assert saved.startswith(f"Error: not saved (title_mismatch): {expected}")
+    assert dismissed.startswith(f"Error: nothing changed (title_mismatch): {expected}")
+    assert _pitches(manager) == []
+    assert _entries(manager) == entries
+
+
+@pytest.mark.parametrize(
+    "catalog_title,given,others",
+    [
+        ("Babel: Or the Necessity of Violence", "Babel", ["Babel-17", "Babel Tower"]),
+        ("Babel", "Babel: An Arcane History", ["Babel-17"]),
+        # RESIDUAL (ADR-073): the other volume is not in the catalog, so nothing says it exists
+        (HOUSE, "Dune", ["Dune Messiah"]),
+    ],
+)
+def test_a_colon_match_with_no_such_other_book_is_accepted(manager, catalog_title, given, others):
+    work_id = _work(manager, catalog_title, "Shared Author")
+    for other in others:
+        _work(manager, other, "Shared Author")
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, title=given)])
+
+    assert out["refused"] == []
+    assert [(p["work_id"], p["title"]) for p in out["presented"]] == [(work_id, catalog_title)]
+
+
+@pytest.mark.parametrize("title", ["100% Wolf", "Under_score", "Back\\slash"])
+def test_a_title_with_like_wildcards_is_only_itself(manager, title):
+    """The rival lookup is a LIKE prefix: % and _ in a title are text, not patterns."""
+    work_id = _work(manager, f"{title}: A Subtitle", "Shared Author")
+    _work(manager, "100 Wolves", "Shared Author")
+    _work(manager, "UnderXscore", "Shared Author")
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, title=title)])
+    assert out["refused"] == [] and len(out["presented"]) == 1
+
+
+@pytest.mark.parametrize("status", ["Dismissed", "Removed"])
+def test_update_suggestion_status_refuses_a_title_that_is_another_book(manager, status):
+    """A dismissal has no expiry. "Cinder's not for me" with Cress's id changes nothing:
+    Cress stays on the list and its pitch stays as it was."""
+    cress = _work(manager, CRESS, MEYER)
+    pitch = _seed_pitch(manager, cress, days_ago=1)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=cress, source="chat", suggestion_id=pitch["id"])
+    entries = _entries(manager)
+
+    reply = _set_status(cress, status, title="Cinder")
+
+    assert reply.startswith(
+        f"Error: nothing changed (title_mismatch): work_id {cress} is '{CRESS}', but you called it 'Cinder'."
+    )
+    assert _pitches(manager) == [pitch]
+    assert _entries(manager) == entries
+    assert _set_status(cress, status, title="Cress").startswith(
+        f"Marked '{CRESS}' as Not for me." if status == "Dismissed" else f"Took '{CRESS}' off the To Read list."
+    )
+
+
+def test_update_suggestion_status_for_an_unknown_work_changes_nothing(manager):
+    missing = str(uuid4())
+    assert _set_status(missing, "Dismissed") == f"Error: no work exists with id {missing}."
+    assert _pitches(manager) == []
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize("status", ["Suggested", "Dismissed"])
+def test_save_to_read_refuses_a_title_that_is_another_book(manager, status):
+    """Nothing at all is written: no entry, no pitch, and the dismissal is not cleared."""
+    cress = _work(manager, CRESS, MEYER)
+    before = _seed_pitch(manager, cress, status=status, days_ago=1)
+
+    with as_turn(uuid4(), uuid4()):
+        reply = _save(cress, title="Cinder", justification=_WHY, because_tropes=["Heist"])
+
+    assert reply.startswith(
+        f"Error: not saved (title_mismatch): work_id {cress} is '{CRESS}', but you called it 'Cinder'. Nothing was saved."
+    )
+    assert _pitches(manager) == [before]
+    _no_side_effects(manager)
+
+
+def test_save_to_read_mismatch_with_no_pitch_writes_no_pitch(manager):
+    cress = _work(manager, CRESS, MEYER)
+    assert _save(cress, title="Cinder", justification=_WHY).startswith("Error: not saved (title_mismatch)")
+    assert _pitches(manager) == []
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize("given", ["Cress", CRESS, "cress"])
+def test_save_to_read_names_the_catalog_title_it_saved(manager, given):
+    cress = _work(manager, CRESS, MEYER)
+    assert _save(cress, title=given) == f"Saved '{CRESS}' to the To Read list."
+    assert [str(e["work_id"]) for e in _entries(manager)] == [cress]
+
+
+def test_the_cinder_and_cress_incident_cannot_be_replayed(manager):
+    """2026-12-11, replayed through the tools. The catalog has Cress; the Librarian decides
+    to recommend the first book of the series and names Cinder, with Cress's id.
+
+    Then: no row for Cress under a reply about Cinder; once Cinder is in the catalog its
+    own id and title present; and "add it to my To Read" cannot save Cress under Cinder's
+    name. Only Cinder ends up on the list, with its reason."""
+    neon, cress = _work(manager, "Neon Gods", "Katee Robert"), _work(manager, CRESS, MEYER)
+    cinder_why = "A cyborg mechanic in New Beijing: Cinderella rebuilt from spare parts."
+    first_turn, second_turn, third_turn = uuid4(), uuid4(), uuid4()
+    conversation = uuid4()
+
+    with as_turn(conversation, first_turn):
+        out = mcp_server.present_recommendations([_pick(neon), _pick(cress, cinder_why, title="Cinder")])
+    assert [p["title"] for p in out["presented"]] == ["Neon Gods"]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(cress, "title_mismatch")]
+    assert [str(r["work_id"]) for r in _pitches(manager)] == [neon]  # no Cress row describing Cinder
+
+    cinder = _work(manager, "Cinder", MEYER)  # what enrich_and_persist_work returns an id for
+    with as_turn(conversation, second_turn):
+        out = mcp_server.present_recommendations([_pick(cinder, cinder_why, title="Cinder", reader_asked=True)])
+    assert out["refused"] == []
+    assert [(p["work_id"], p["title"], p["authors"]) for p in out["presented"]] == [(cinder, "Cinder", [MEYER])]
+    pitched = _pitches(manager)
+    assert {str(r["work_id"]): r["turn_id"] for r in pitched} == {neon: first_turn, cinder: second_turn}
+    assert _entries(manager) == []
+
+    with as_turn(conversation, third_turn):
+        wrong = _save(cress, title="Cinder")
+        right = _save(cinder, title="Cinder")
+    assert wrong.startswith("Error: not saved (title_mismatch)")
+    assert right == "Saved 'Cinder' to the To Read list."
+    (entry,) = _entries(manager)  # Cinder only; Cress was never asked for
+    (cinder_pitch,) = [r for r in _pitches(manager) if str(r["work_id"]) == cinder]
+    assert (str(entry["work_id"]), entry["suggestion_id"]) == (cinder, cinder_pitch["id"])
+    assert cinder_pitch["justification"] == cinder_why
+    assert _pitches(manager) == pitched  # the saves wrote no pitch and moved none
+    with manager.get_session() as s:
+        assert history_count(s) == 0
 
 
 # --- get_to_read_list --------------------------------------------------------------------------
@@ -978,6 +1492,30 @@ def test_update_reading_status_reading_reuses_the_entrys_format(manager):
     assert _entries(manager)[0]["state"] == "reading"
 
 
+def test_update_reading_status_reading_never_attaches_to_another_volume(manager):
+    """ADR-073: 'reading' resolves the work from the title and author it is given. With only
+    Cress in the catalog, "I've started Cinder" finds nothing and writes nothing; with both,
+    it starts Cinder and leaves Cress and its pitch alone."""
+    cress = _work(manager, CRESS, MEYER)
+    cress_pitch = _seed_pitch(manager, cress, days_ago=1)
+
+    missing = mcp_server.update_reading_status("Cinder", MEYER, "reading", format="ebook")
+
+    assert missing == f"Work 'Cinder' by {MEYER} not found in database."
+    assert _pitches(manager) == [cress_pitch]
+    _no_side_effects(manager)
+
+    cinder = _work(manager, "Cinder", MEYER)
+    started = mcp_server.update_reading_status("  cinder ", "marissa meyer", "reading", format="ebook")
+
+    assert started == "Marked 'Cinder' as reading (ebook). It is under Reading now on the To Read list."
+    (entry,) = _entries(manager)
+    assert (str(entry["work_id"]), entry["state"], entry["suggestion_id"]) == (cinder, "reading", None)
+    assert _pitches(manager) == [cress_pitch]
+    with manager.get_session() as s:
+        assert history_count(s) == 0
+
+
 def test_update_reading_status_reading_for_an_unknown_book_writes_nothing(manager):
     reply = mcp_server.update_reading_status("No Such Book", "Nobody", "reading", format="ebook")
     assert reply == "Work 'No Such Book' by Nobody not found in database."
@@ -1011,18 +1549,16 @@ def test_removed_touches_no_suggestion_row(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch["id"])
 
-    reply = mcp_server.update_suggestion_status(work_id, "Removed")
+    reply = _set_status(work_id, "Removed")
 
-    assert reply == f"Took work {work_id} off the To Read list."
+    assert reply == "Took 'Pitched Book' off the To Read list."
     (entry,) = _entries(manager)
     assert entry["state"] == "removed" and entry["resolved_at"] is not None
     assert _pitches(manager) == [pitch]  # neutral: the pitch is exactly as it was
     with manager.get_session() as s:
         assert history_count(s) == 0
 
-    assert mcp_server.update_suggestion_status(work_id, "removed") == (
-        f"Work {work_id} is not on the To Read list — nothing to do."
-    )
+    assert _set_status(work_id, "removed") == ("'Pitched Book' is not on the To Read list — nothing to do.")
     assert _pitches(manager) == [pitch]
 
 
@@ -1034,9 +1570,9 @@ def test_dismissed_marks_the_pitch_and_takes_the_book_off_the_list(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch["id"])
 
-    reply = mcp_server.update_suggestion_status(work_id, "Dismissed")
+    reply = _set_status(work_id, "Dismissed")
 
-    assert reply == f"Marked work {work_id} as Not for me. It was also taken off the To Read list."
+    assert reply == "Marked 'Pitched Book' as Not for me. It was also taken off the To Read list."
     assert _entries(manager)[0]["state"] == "removed"
     (row,) = _pitches(manager)
     assert row["status"] == "Dismissed" and row["verdict_at"] is not None
@@ -1051,7 +1587,7 @@ def test_dismissed_without_an_entry_marks_only_the_pitch(manager):
     work_id = _work(manager)
     _seed_pitch(manager, work_id, days_ago=1)
 
-    assert mcp_server.update_suggestion_status(work_id, "dismissed") == f"Marked work {work_id} as Not for me."
+    assert _set_status(work_id, "dismissed") == "Marked 'Pitched Book' as Not for me."
     assert _pitches(manager)[0]["status"] == "Dismissed"
     assert _entries(manager) == []
 
@@ -1061,7 +1597,7 @@ def test_dismissed_with_an_entry_but_no_pitch_only_removes(manager):
     with manager.get_session() as s:
         toread.save(s, user_id=ME, work_id=work_id, source="reader")
 
-    assert mcp_server.update_suggestion_status(work_id, "Dismissed") == f"Took work {work_id} off the To Read list."
+    assert _set_status(work_id, "Dismissed") == "Took 'Pitched Book' off the To Read list."
     assert _entries(manager)[0]["state"] == "removed"
     assert _pitches(manager) == []
 
@@ -1069,7 +1605,7 @@ def test_dismissed_with_an_entry_but_no_pitch_only_removes(manager):
 @pytest.mark.parametrize("status", ["Dismissed", "Removed"])
 def test_update_suggestion_status_with_nothing_to_do_writes_nothing(manager, status):
     work_id = _work(manager)
-    reply = mcp_server.update_suggestion_status(work_id, status)
+    reply = _set_status(work_id, status)
     assert "nothing to do" in reply
     assert _pitches(manager) == []
     _no_side_effects(manager)
@@ -1084,7 +1620,7 @@ def test_update_suggestion_status_never_touches_another_user(manager, status):
     theirs = _seed_pitch(manager, work_id, user_id=other, days_ago=1)
     their_entries = _entries(manager, other)
 
-    mcp_server.update_suggestion_status(work_id, status)
+    _set_status(work_id, status)
 
     assert _pitches(manager, other) == [theirs]
     assert _entries(manager, other) == their_entries

@@ -153,7 +153,7 @@ import asyncio  # noqa: E402
 import json  # noqa: E402
 from uuid import UUID, uuid4  # noqa: E402
 
-from agentic_librarian.db.models import Suggestions, ToRead  # noqa: E402
+from agentic_librarian.db.models import Suggestions, ToRead, Work  # noqa: E402
 from agentic_librarian.mcp import server as mcp_server  # noqa: E402
 from agentic_librarian.toread import service as toread  # noqa: E402
 from test.integration.toread_helpers import make_user, make_work  # noqa: E402
@@ -177,7 +177,7 @@ def pitching(client, db_url, monkeypatch):
                 fail = step[-1]
                 step = step[:-1]
             if step:
-                picks = [p if isinstance(p, dict) else {"work_id": str(p), "justification": "Fits you."} for p in step]
+                picks = [p if isinstance(p, dict) else _pick(manager, p) for p in step]
                 state["tool_results"].append(await asyncio.to_thread(mcp_server.present_recommendations, picks))
             if fail is not None:
                 raise fail
@@ -193,6 +193,13 @@ def pitching(client, db_url, monkeypatch):
     state["client"] = client
     state["monkeypatch"] = monkeypatch
     return state
+
+
+def _pick(manager, work_id, justification="Fits you.") -> dict:
+    """A pick as the Librarian must send it: the work id AND that work's title (ADR-073)."""
+    with manager.get_session() as s:
+        title = s.get(Work, work_id).title
+    return {"work_id": str(work_id), "title": title, "justification": justification}
 
 
 def _works(manager, *titles):
@@ -336,6 +343,8 @@ def test_note_reaches_agent_but_is_not_stored(pitching):
     sent = pitching["received"][-1]
     assert sent == (
         "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]\n"
+        "The titles are the catalog titles of the books that were presented. When the reader names a book,"
+        " match it by title, not by position; a book that is not listed here has no work_id here.\n"
         "Books you pitched in this conversation and what the reader did, newest first:\n"
         f'- "First Pick" by First Pick Author | work_id={first} | no response yet\n'
         f'- "Second Pick" by Second Pick Author | work_id={second} | saved to To Read,'
@@ -425,7 +434,7 @@ def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):
     without reader_asked is refused, and its row stays under the first reply."""
     client, manager = pitching["client"], pitching["manager"]
     (work_id,) = _works(manager, "Once Only")
-    pitching["script"] = [[work_id], [work_id], [{"work_id": str(work_id), "justification": "j", "reader_asked": True}]]
+    pitching["script"] = [[work_id], [work_id], [{**_pick(manager, work_id), "reader_asked": True}]]
 
     (item,) = _send(client)[1][1]["items"]
     second = _send(client, "more please")
@@ -449,15 +458,15 @@ def test_two_turns_in_flight_keep_their_own_rows(pitching):
     gate = asyncio.Event()
 
     def _conversation(work_id, wait):
+        pick = _pick(manager, work_id)
+
         class _Conv:
             def __init__(self, on_event): ...
 
             async def asend(self, message):
                 if wait:
                     await gate.wait()
-                await asyncio.to_thread(
-                    mcp_server.present_recommendations, [{"work_id": str(work_id), "justification": "j"}]
-                )
+                await asyncio.to_thread(mcp_server.present_recommendations, [pick])
                 if not wait:
                     gate.set()
                 return f"reply about {work_id}"
@@ -508,7 +517,7 @@ def test_the_note_lists_a_turns_books_in_the_order_the_rows_show_them(pitching):
             pitching["received"].append(message)
             if "recommend" in message:
                 for batch in ([first, second], [third]):
-                    picks = [{"work_id": str(w), "justification": "Fits you."} for w in batch]
+                    picks = [_pick(manager, w) for w in batch]
                     await asyncio.to_thread(mcp_server.present_recommendations, picks)
                     await asyncio.sleep(0.05)
             return "Here are some books."
@@ -526,3 +535,82 @@ def test_the_note_lists_a_turns_books_in_the_order_the_rows_show_them(pitching):
     note_lines = [line for line in pitching["received"][-1].splitlines() if line.startswith("- ")]
     assert rows == ["Alpha", "Beta", "Gamma"]
     assert [line.split('"')[1] for line in note_lines] == rows
+
+
+def test_a_turn_that_only_saves_a_book_gives_it_a_row_and_a_reason(pitching):
+    """ADR-073, through the real endpoint. The reader asks the Librarian to add a book it
+    never presented; the turn's only tool call is save_to_read. The book gets a row under
+    the reply in state "saved" (live and on reload), the To Read card carries the reason
+    and the kept because-fields, and the next turn's note lists the book as saved."""
+    from datetime import date
+
+    from agentic_librarian.api import to_read as to_read_api
+    from test.integration.toread_helpers import make_read
+
+    client, manager = pitching["client"], pitching["manager"]
+    pitching["monkeypatch"].setattr(to_read_api, "db_manager", manager)
+    with manager.get_session() as s:
+        work_id = make_work(s, "Cinder", "Marissa Meyer", tropes=[("Fairy Tale Retelling", 0.9, None)])
+        make_read(s, make_work(s, "Spinning Silver", "Naomi Novik"), date(2025, 3, 1), rating=5)
+    why = "Cinderella as a cyborg mechanic in New Beijing."
+    replies = []
+
+    class _SavesOnRequest:
+        async def asend(self, message):
+            pitching["received"].append(message)
+            if "add it" in message:
+                replies.append(
+                    await asyncio.to_thread(
+                        mcp_server.save_to_read,
+                        str(work_id),
+                        "Cinder",
+                        why,
+                        ["Fairy Tale Retelling", "Not On This Book"],
+                        "Spinning Silver",
+                    )
+                )
+            return "Done."
+
+        def close(self): ...
+
+    async def _open(**kwargs):
+        return _SavesOnRequest()
+
+    pitching["monkeypatch"].setattr(api_main, "_open_conversation", _open)
+
+    events = _send(client, "add it to my To Read please")
+
+    assert replies == [
+        "Saved 'Cinder' to the To Read list. Reasons on its card: tropes ['Fairy Tale Retelling'],"
+        " because of 'Spinning Silver'."
+    ]
+    assert [name for name, _ in events] == ["text", "recommendations", "done"]
+    (item,) = events[1][1]["items"]
+    with manager.get_session() as s:
+        (pitch,) = s.query(Suggestions).all()
+        (entry,) = s.query(ToRead).all()
+        assert (pitch.work_id, pitch.justification, pitch.turn_position) == (work_id, why, 0)
+        assert (entry.work_id, entry.state, entry.source, entry.suggestion_id) == (work_id, "saved", "chat", pitch.id)
+        assert item == {
+            "pitch_id": str(pitch.id),
+            "work_id": str(work_id),
+            "title": "Cinder",
+            "authors": ["Marissa Meyer"],
+            "state": "saved",
+            "entry_id": str(entry.id),
+        }
+    (_, assistant) = client.get("/api/conversations/current").json()["messages"]
+    assert assistant["recommendations"] == [item]
+
+    listed = client.get("/api/to-read").json()
+    assert listed["reading"] == []
+    (card,) = listed["saved"]
+    assert (card["title"], card["justification"]) == ("Cinder", why)
+    assert (card["because_tropes"], card["because_title"], card["because_kind"]) == (
+        ["Fairy Tale Retelling"],
+        "Spinning Silver",
+        "loved",
+    )
+
+    _send(client, "thanks")
+    assert f'- "Cinder" by Marissa Meyer | work_id={work_id} | saved to To Read' in pitching["received"][-1]

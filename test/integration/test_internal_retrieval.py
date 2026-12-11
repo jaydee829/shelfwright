@@ -183,7 +183,12 @@ def test_candidates_carry_each_books_top_catalog_tropes(db_url, monkeypatch, pat
     assert by_title["Bare"]["tropes"] == ["enemies to lovers"]
     assert set(by_title["A Courtship"]) >= {"id", "title", "authors", "genres", "description", "tropes"}
 
-    pick = {"work_id": by_title["A Courtship"]["id"], "justification": "Fits.", "because_tropes": expected[:3]}
+    pick = {
+        "work_id": by_title["A Courtship"]["id"],
+        "title": "A Courtship",
+        "justification": "Fits.",
+        "because_tropes": expected[:3],
+    }
     with as_turn(uuid4(), uuid4()):
         out = present_recommendations([pick])
     assert out["presented"][0]["because_tropes"] == expected[:3]
