@@ -7,7 +7,7 @@ that reports the right thing and writes the wrong one."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -23,7 +23,7 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.mcp.server import RecommendationPick
 from agentic_librarian.toread import service as toread
-from test.integration.toread_helpers import count, history_count, make_user, make_work
+from test.integration.toread_helpers import count, history_count, make_read, make_user, make_work
 
 pytestmark = pytest.mark.db_integration
 
@@ -100,8 +100,8 @@ def test_present_records_pitches_in_order_and_never_creates_to_read_entry(manage
 
     assert out == {
         "presented": [
-            {"work_id": first, "title": "First", "state": "none"},
-            {"work_id": second, "title": "Second", "state": "none"},
+            {"work_id": first, "title": "First", "state": "none", "because_tropes": [], "because_title": None},
+            {"work_id": second, "title": "Second", "state": "none", "because_tropes": [], "because_title": None},
         ],
         "refused": [],
     }
@@ -169,7 +169,12 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
     with as_turn(conversation, turn):
         out = mcp_server.present_recommendations([_pick(work_id, "You asked for it.", reader_asked=True)])
 
-    assert out == {"presented": [{"work_id": work_id, "title": "Pitched Book", "state": "none"}], "refused": []}
+    assert out == {
+        "presented": [
+            {"work_id": work_id, "title": "Pitched Book", "state": "none", "because_tropes": [], "because_title": None}
+        ],
+        "refused": [],
+    }
     (row,) = _pitches(manager)  # the same row, refreshed: never a second one
     assert row["id"] == before["id"]
     assert row["status"] == "Suggested"
@@ -425,6 +430,189 @@ def test_present_is_user_scoped(manager):
     assert out["refused"] == []
     assert len(_pitches(manager)) == 1
     assert _pitches(manager, other) == [theirs]
+
+
+# --- present_recommendations: "why this rec" (GH #68) ---------------------------------------------
+
+
+def _troped_work(manager, title="Pitched Book") -> str:
+    with manager.get_session() as s:
+        tropes = [("Found Family", 0.9, "j"), ("Heist", 0.8, "j"), ("Slow Burn", 0.7, None)]
+        return str(make_work(s, title, tropes=tropes))
+
+
+def _history(manager, title, *, rating=None, user_id=ME) -> None:
+    with manager.get_session() as s:
+        make_read(s, make_work(s, title), date(2024, 5, 1), user_id=user_id, rating=rating)
+
+
+def test_present_stores_validated_because_fields(manager):
+    """Review Focus 1 and 2: the catalog's names are stored, a trope of another book and a
+    paraphrase are dropped, and the title is this reader's. Everything else the tool
+    promises about the row is unchanged by the new fields."""
+    work_id = _troped_work(manager)
+    _history(manager, "The Martian", rating=5)
+    conversation, turn = uuid4(), uuid4()
+
+    with as_turn(conversation, turn):
+        out = mcp_server.present_recommendations(
+            [
+                _pick(
+                    work_id,
+                    because_tropes=["found  family", "Chosen Family", "HEIST", "Space Opera"],
+                    because_title="the martian",
+                )
+            ]
+        )
+
+    assert out == {
+        "presented": [
+            {
+                "work_id": work_id,
+                "title": "Pitched Book",
+                "state": "none",
+                "because_tropes": ["Found Family", "Heist"],
+                "because_title": "The Martian",
+            }
+        ],
+        "refused": [],
+    }
+    (row,) = _pitches(manager)
+    assert (row["because_tropes"], row["because_title"]) == (["Found Family", "Heist"], "The Martian")
+    assert (row["justification"], row["status"], row["context"]) == (_WHY, "Suggested", "chat")
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (turn, conversation, 0)
+    assert row["verdict_at"] is None
+    assert _entries(manager) == []
+    with manager.get_session() as s:
+        assert history_count(s) == 1  # the seeded read; presenting wrote none
+
+
+@pytest.mark.parametrize("as_model", [False, True])
+def test_present_reports_kept_because_fields(manager, as_model):
+    """What comes back is what was kept, per book, for both argument shapes."""
+    kept, dropped = _troped_work(manager, "Kept"), _troped_work(manager, "Dropped")
+    _history(manager, "Loved One", rating=4)
+    picks = [
+        _pick(kept, because_tropes=["Slow Burn"], because_title="Loved One"),
+        _pick(dropped, because_tropes=["Not A Trope"], because_title="Never Read It"),
+    ]
+    if as_model:
+        picks = [RecommendationPick(**p) for p in picks]
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations(picks)
+
+    assert [(p["title"], p["because_tropes"], p["because_title"]) for p in out["presented"]] == [
+        ("Kept", ["Slow Burn"], "Loved One"),
+        ("Dropped", [], None),
+    ]
+    rows = _pitches(manager)
+    assert [(r["because_tropes"], r["because_title"]) for r in rows] == [(["Slow Burn"], "Loved One"), (None, None)]
+
+
+@pytest.mark.parametrize(
+    "because",
+    [
+        {"because_tropes": "Found Family"},
+        {"because_tropes": {"name": "Found Family"}},
+        {"because_tropes": [None, 7, ["Heist"]]},
+        {"because_tropes": [f"Trope {n}" for n in range(50)]},
+        {"because_title": "x" * 2000},
+        {"because_title": ["The Martian"]},
+        {"because_title": 7},
+        {"because_tropes": None, "because_title": None},
+    ],
+)
+def test_present_bad_because_does_not_refuse_pick(manager, because):
+    """Review Focus 5: a malformed or unverifiable reason drops that field, stores NULL
+    (never an empty list) and still presents the book with its justification."""
+    work_id = _troped_work(manager)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, **because)])
+
+    assert out["refused"] == [] and "error" not in out
+    (item,) = out["presented"]
+    assert (item["work_id"], item["because_tropes"], item["because_title"]) == (work_id, [], None)
+    (row,) = _pitches(manager)
+    assert (row["because_tropes"], row["because_title"], row["justification"]) == (None, None, _WHY)
+
+
+def test_present_keeps_at_most_three_because_tropes(manager):
+    with manager.get_session() as s:
+        names = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+        work_id = str(make_work(s, "Many Tropes", tropes=[(n, 0.5, "j") for n in names]))
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, because_tropes=list(reversed(names)))])
+
+    assert out["presented"][0]["because_tropes"] == ["Echo", "Delta", "Charlie"]
+    assert _pitches(manager)[0]["because_tropes"] == ["Echo", "Delta", "Charlie"]
+
+
+@pytest.mark.parametrize(("rating", "kept"), [(5, True), (3, True), (None, True), (2, False), (1, False)])
+def test_present_because_title_follows_the_readers_rating(manager, rating, kept):
+    work_id = _troped_work(manager)
+    _history(manager, "Rated Book", rating=rating)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, because_title="Rated Book")])
+
+    expected = "Rated Book" if kept else None
+    assert out["presented"][0]["because_title"] == expected
+    assert _pitches(manager)[0]["because_title"] == expected
+
+
+def test_present_because_title_from_another_readers_history_is_dropped(manager):
+    work_id = _troped_work(manager)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _history(manager, "Their Favourite", rating=5, user_id=other)
+
+    with as_turn(uuid4(), uuid4()):
+        mine = mcp_server.present_recommendations([_pick(work_id, because_title="Their Favourite")])
+    with as_user(other), as_turn(uuid4(), uuid4()):
+        theirs = mcp_server.present_recommendations([_pick(work_id, because_title="Their Favourite")])
+
+    assert mine["presented"][0]["because_title"] is None
+    assert theirs["presented"][0]["because_title"] == "Their Favourite"
+    assert _pitches(manager)[0]["because_title"] is None
+    assert _pitches(manager, other)[0]["because_title"] == "Their Favourite"
+
+
+def test_a_later_repitch_without_reasons_clears_the_old_ones(manager):
+    """Review Focus 5, through the tool: stale reasons must not outlive their pitch."""
+    work_id = _troped_work(manager)
+    _seed_pitch(manager, work_id, days_ago=90, because_tropes=["Heist"], because_title="An Old Favourite")
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id, "A new reason.")])
+
+    assert (out["presented"][0]["because_tropes"], out["presented"][0]["because_title"]) == ([], None)
+    (row,) = _pitches(manager)
+    assert (row["because_tropes"], row["because_title"], row["justification"]) == (None, None, "A new reason.")
+
+
+def test_the_shorter_justification_retry_keeps_the_reasons_it_does_not_resend(manager):
+    work_id = _troped_work(manager)
+    _history(manager, "The Martian", rating=5)
+
+    with as_turn(uuid4(), uuid4()):
+        first = mcp_server.present_recommendations(
+            [_pick(work_id, "x" * 501, because_tropes=["Heist"], because_title="The Martian")]
+        )
+        retry = mcp_server.present_recommendations([_pick(work_id, "A short one.")])
+
+    assert "note" in first["presented"][0]
+    (item,) = retry["presented"]
+    assert "note" not in item
+    assert (item["because_tropes"], item["because_title"]) == (["Heist"], "The Martian")
+    (row,) = _pitches(manager)
+    assert (row["because_tropes"], row["because_title"], row["justification"]) == (
+        ["Heist"],
+        "The Martian",
+        "A short one.",
+    )
 
 
 def test_one_shot_log_suggestion_does_not_create_to_read_entry(manager):

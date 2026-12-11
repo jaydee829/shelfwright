@@ -998,21 +998,42 @@ class RecommendationPick(BaseModel):
             " It overrides the hold on recently pitched and Not for me books."
         ),
     )
+    # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
+    # then carries a plain array and a plain string instead of an anyOf with null.
+    because_tropes: list[str] = Field(
+        default_factory=list,
+        description=(
+            f"Optional. Up to {pitches.MAX_BECAUSE_TROPES} tropes of THIS book that drove the match, spelled"
+            " exactly as a tool returned them for this book. Shown highlighted on the book's card. Names that"
+            " are not tropes of this book are dropped. Leave empty rather than guess."
+        ),
+    )
+    because_title: str = Field(
+        default="",
+        description=(
+            "Optional. The exact title of ONE book from the reader's history that this pick echoes. Shown on"
+            " the book's card. A title that is not in their history is dropped. Leave empty rather than guess."
+        ),
+    )
 
 
-def _coerce_pick(raw) -> tuple[str, str, bool]:
-    """(work_id, justification, reader_asked) from a model instance (ADK converts the tool
-    arguments) or a plain dict (the Claude backend passes JSON through). Anything else is an
-    empty pick, refused as an invalid id."""
+def _coerce_pick(raw) -> tuple[str, str, bool, object, object]:
+    """(work_id, justification, reader_asked, because_tropes, because_title) from a model
+    instance (ADK converts the tool arguments) or a plain dict (the Claude backend passes
+    JSON through). Anything else is an empty pick, refused as an invalid id. The two
+    because-values are passed on as sent, whatever their type: pitches.validate_because
+    drops what is malformed, and a pick is never refused over them."""
     if isinstance(raw, BaseModel):
         raw = raw.model_dump()
     if not isinstance(raw, dict):
-        return "", "", False
+        return "", "", False, None, None
     justification = raw.get("justification")
     return (
         str(raw.get("work_id") or ""),
         justification if isinstance(justification, str) else "",
         raw.get("reader_asked") is True,
+        raw.get("because_tropes"),
+        raw.get("because_title"),
     )
 
 
@@ -1023,10 +1044,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     puts a Save / Not for me row for each book under your reply. A book you did not present
     gets no row. It does NOT put anything on the reader's To Read list.
 
-    Returns {"presented": [{work_id, title, state, note?}], "refused": [{work_id, reason,
-    message}]}. state is what the reader has done with the book: "none", "saved", "reading",
-    "finished" or "dismissed". A "note" means that book's justification was not stored: call
-    again for that work_id with a shorter one.
+    Returns {"presented": [{work_id, title, state, because_tropes, because_title, note?}],
+    "refused": [{work_id, reason, message}]}. state is what the reader has done with the
+    book: "none", "saved", "reading", "finished" or "dismissed". A "note" means that book's
+    justification was not stored: call again for that work_id with a shorter one.
+
+    because_tropes and because_title in the result are what was KEPT of the ones you sent:
+    a trope that is not on the book, or a title that is not in the reader's history, is
+    dropped (the book is still presented). Do not tell the reader a reason that was dropped.
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
@@ -1034,8 +1059,10 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     the same call are still presented.
 
     Args:
-        picks: The books, at most 10. Each has work_id, justification, and reader_asked
-            (true only when the reader named or described that book in this conversation).
+        picks: The books, at most 10. Each has work_id, justification, reader_asked
+            (true only when the reader named or described that book in this conversation),
+            and optionally because_tropes (up to 3 tropes of that book that drove the match)
+            and because_title (one book from the reader's history that it echoes).
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -1072,7 +1099,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 ).scalar()
                 position = 0 if last is None else last + 1
             seen: set[UUID] = set()
-            for index, (raw_id, justification, reader_asked) in enumerate(coerced):
+            for index, (raw_id, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
                     _refuse(raw_id, "too_many")
                     continue
@@ -1096,6 +1123,13 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                         continue
                 seen.add(work_id)
                 rationale, problem = check_justification(justification, tool="present_recommendations")
+                because_tropes, because_title = pitches.validate_because(
+                    session,
+                    user_id=user_id,
+                    work_id=work_id,
+                    because_tropes=raw_tropes,
+                    because_title=raw_title,
+                )
                 pitch, _created = pitches.record_pitch(
                     session,
                     user_id=user_id,
@@ -1105,6 +1139,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     turn_id=turn_id,
                     turn_position=position,
                     now=now,
+                    because_tropes=because_tropes,
+                    because_title=because_title,
+                    because_supplied=bool(raw_tropes) or bool(raw_title),
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1
@@ -1112,6 +1149,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     "work_id": str(work_id),
                     "title": title,
                     "state": pitches.rec_item(session, pitch)["state"],
+                    # what the row holds, so the Librarian never claims a dropped reason
+                    "because_tropes": list(pitch.because_tropes or []),
+                    "because_title": pitch.because_title,
                 }
                 if problem:
                     item["note"] = problem
