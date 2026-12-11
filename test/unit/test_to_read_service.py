@@ -121,10 +121,12 @@ def test_get_entry_is_user_scoped():
     assert "to_read.user_id = " in where
 
 
-def test_transitional_helpers_exist_by_name():
-    """PR 2 (#163) deletes exactly these two; keep them findable."""
-    for name in ("_transitional_mark_removed", "_transitional_unmark_removed"):
-        assert "TRANSITIONAL" in inspect.getdoc(getattr(service, name))
+def test_no_transitional_pick_writes_remain():
+    """GH #163 deleted the two transitional writes; Remove and Undo no longer touch the
+    reader's pitch except to take back a dismissal on Undo."""
+    source = inspect.getsource(service)
+    assert "transitional" not in source.lower()
+    assert '"Removed"' not in source and "'Removed'" not in source
 
 
 def test_only_the_service_and_the_merge_tool_construct_to_read_rows():
@@ -202,6 +204,8 @@ def test_save_retries_the_insert_once_when_the_winning_row_is_already_resolved(m
 
     monkeypatch.setattr(service, "insert_or_requery", _insert_or_requery)
     monkeypatch.setattr(service, "active_entry", lambda *a, **k: None)
+    cleared = []
+    monkeypatch.setattr(service, "_clear_dismissal", lambda session, **k: cleared.append(k))
     args = {"user_id": uuid4(), "work_id": uuid4(), "source": "reader"}
 
     if raises:
@@ -209,5 +213,7 @@ def test_save_retries_the_insert_once_when_the_winning_row_is_already_resolved(m
             service.save(object(), **args)
     else:
         assert service.save(object(), **args) == (made, True)
+        # the dismissal is taken back once, after the entry exists, for this user and work
+        assert cleared == [{"user_id": args["user_id"], "work_id": args["work_id"]}]
     assert len(calls) == 2
     assert calls[0] is not calls[1]  # a fresh row each attempt; the first was expunged

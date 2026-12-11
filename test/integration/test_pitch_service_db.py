@@ -1,0 +1,850 @@
+"""pitches.service against real Postgres (GH #163): the exclusion rule, the pitch writes,
+dismissal and its reversal, and the reads behind chat rows and the app note. Each write
+test asserts every column the function promises to touch and that the rest of the row,
+`to_read` and `reading_history` did not move."""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.db.models import Conversation, Message, Suggestions, ToRead
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.pitches import service
+from agentic_librarian.toread import service as toread
+from test.integration.toread_helpers import count, history_count, make_user, make_work
+
+pytestmark = pytest.mark.db_integration
+
+ME = DEFAULT_USER_ID
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+_BLOCK_TIMEOUT_S = 15
+
+
+@pytest.fixture
+def manager(db_url):
+    m = DatabaseManager(db_url)
+    yield m
+    m.engine.dispose()
+
+
+@pytest.fixture
+def session(manager):
+    s = Session(manager.engine)
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def work_id(session):
+    wid = make_work(session, "The Pitched Book", "Ada Writer")
+    session.commit()
+    return wid
+
+
+def _pitch(session, work_id, *, status="Suggested", days_ago=0.0, user_id=ME, **columns):
+    row = Suggestions(
+        user_id=user_id,
+        work_id=work_id,
+        status=status,
+        context="chat",
+        justification="Because it fits.",
+        suggested_at=NOW - timedelta(days=days_ago),
+        **columns,
+    )
+    session.add(row)
+    session.commit()
+    return row.id
+
+
+def _row(session, pitch_id) -> dict:
+    session.expire_all()
+    return dict(session.execute(select(Suggestions.__table__).where(Suggestions.id == pitch_id)).mappings().one())
+
+
+def _changed(before: dict, after: dict) -> set[str]:
+    return {k for k in before if before[k] != after[k]}
+
+
+def _excluded(session, user_id=ME):
+    return service.excluded_work_ids(session, user_id=user_id, now=NOW)
+
+
+# --- the exclusion rule (Review Focus 3) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rows,expected",
+    [
+        pytest.param([("Dismissed", 400)], True, id="dismissed_alone_never_expires"),
+        pytest.param([("Suggested", 300), ("Dismissed", 200)], True, id="suggested_then_newer_dismissed"),
+        pytest.param(
+            [("Dismissed", 300), ("Suggested", 200)], False, id="dismissed_then_newer_suggested_past_cooldown"
+        ),
+        pytest.param([("Dismissed", 300), ("Cleared", 200)], False, id="latest_cleared"),
+        pytest.param([("Dismissed", 300), ("Read", 200)], False, id="latest_read"),
+        pytest.param([("Cleared", 400)], False, id="cleared_alone"),
+        pytest.param([("Removed", 5)], False, id="legacy_removed_alone"),
+        pytest.param([("Read", 5)], False, id="legacy_read_alone"),
+    ],
+)
+def test_excluded_work_ids_latest_verdict_wins(session, work_id, rows, expected):
+    for status, days_ago in rows:
+        _pitch(session, work_id, status=status, days_ago=days_ago)
+    assert (work_id in _excluded(session)) is expected
+    assert (service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) == "dismissed") is expected
+
+
+def test_latest_verdict_ties_on_suggested_at_break_by_id(session, work_id):
+    """Two rows with the same suggested_at: the higher id is the latest, deterministically."""
+    first = _pitch(session, work_id, status="Dismissed", days_ago=200)
+    second = _pitch(session, work_id, status="Cleared", days_ago=200)
+    dismissed_is_latest = first > second
+    assert (work_id in _excluded(session)) is dismissed_is_latest
+
+
+@pytest.mark.parametrize("days_ago,expected", [(59, True), (60, True), (61, False)])
+def test_cooldown_boundary(session, work_id, monkeypatch, days_ago, expected):
+    monkeypatch.delenv("PITCH_COOLDOWN_DAYS", raising=False)
+    _pitch(session, work_id, days_ago=days_ago)
+    assert (work_id in _excluded(session)) is expected
+    reason = service.block_reason(session, user_id=ME, work_id=work_id, now=NOW)
+    assert reason == ("cooldown" if expected else None)
+
+
+def test_cooldown_env_override_changes_the_window(session, work_id, monkeypatch):
+    _pitch(session, work_id, days_ago=10)
+    monkeypatch.setenv("PITCH_COOLDOWN_DAYS", "7")
+    assert work_id not in _excluded(session)
+    monkeypatch.setenv("PITCH_COOLDOWN_DAYS", "14")
+    assert work_id in _excluded(session)
+
+
+def test_active_entry_is_excluded_and_a_removed_entry_is_neutral(session, work_id):
+    entry, _ = toread.save(session, user_id=ME, work_id=work_id, source="reader")
+    session.commit()
+    assert work_id in _excluded(session)
+
+    toread.remove(session, user_id=ME, entry_id=entry.id)
+    session.commit()
+    assert work_id not in _excluded(session)
+    assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) is None
+
+
+def test_removed_entry_leaves_the_cooldown_in_force(session, work_id):
+    pitch_id = _pitch(session, work_id, days_ago=5)
+    entry, _ = toread.save(session, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch_id)
+    session.commit()
+    toread.remove(session, user_id=ME, entry_id=entry.id)
+    session.commit()
+    assert work_id in _excluded(session)  # still inside the pitch cooldown
+    assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) == "cooldown"
+
+
+def test_active_entry_beats_a_dismissal_for_presenting(session, work_id):
+    _pitch(session, work_id, status="Dismissed", days_ago=3)
+    # A raw row, not toread.save: the point is a dismissal and an active entry side by side.
+    session.add(ToRead(user_id=ME, work_id=work_id, source="reader", state="saved"))
+    session.commit()
+    assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) is None
+    assert work_id in _excluded(session)  # on the list, so not a fresh candidate either way
+
+
+def test_other_users_rows_do_not_exclude(session, work_id):
+    other = make_user(session)
+    session.commit()
+    _pitch(session, work_id, user_id=other, status="Dismissed", days_ago=1)
+    cooled = make_work(session, "Their Fresh Pitch")
+    listed = make_work(session, "Their Listed Book")
+    session.commit()
+    _pitch(session, cooled, user_id=other, days_ago=1)
+    toread.save(session, user_id=other, work_id=listed, source="reader")
+    session.commit()
+
+    assert _excluded(session) == set()
+    assert _excluded(session, other) == {work_id, cooled, listed}
+    assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) is None
+
+
+def test_block_reason_same_turn_is_none(session, work_id):
+    turn = uuid4()
+    _pitch(session, work_id, days_ago=0, turn_id=turn)
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, now=NOW) is None
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=uuid4(), now=NOW) == "cooldown"
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=None, now=NOW) == "cooldown"
+
+
+def test_block_reason_a_pitch_with_no_turn_is_never_the_same_turn(session, work_id):
+    _pitch(session, work_id, days_ago=0, turn_id=None)
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=None, now=NOW) == "cooldown"
+
+
+def test_block_reason_active_entry_is_none(session, work_id):
+    _pitch(session, work_id, days_ago=1)
+    toread.save(session, user_id=ME, work_id=work_id, source="reader")
+    session.commit()
+    assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) is None
+
+
+# --- record_pitch ----------------------------------------------------------------------------
+
+
+def test_record_pitch_inserts_a_suggested_row(session, work_id):
+    conv, turn = uuid4(), uuid4()
+    row, created = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification="A slow-burn mystery.",
+        conversation_id=conv,
+        turn_id=turn,
+        turn_position=2,
+        now=NOW,
+    )
+    session.commit()
+    assert created is True
+    stored = _row(session, row.id)
+    assert stored["status"] == "Suggested"
+    assert stored["context"] == "chat"
+    assert stored["justification"] == "A slow-burn mystery."
+    assert stored["conversation_id"] == conv
+    assert stored["turn_id"] == turn
+    assert stored["turn_position"] == 2
+    assert stored["suggested_at"] == NOW
+    assert stored["verdict_at"] is None
+    assert stored["because_tropes"] is None and stored["because_title"] is None
+    assert count(session, ToRead) == 0  # recording a pitch never files the book
+    assert history_count(session) == 0
+
+
+def test_record_pitch_refreshes_instead_of_inserting(session, work_id):
+    old_conv, old_turn = uuid4(), uuid4()
+    pitch_id = _pitch(session, work_id, days_ago=90, turn_id=old_turn, conversation_id=old_conv, turn_position=0)
+    before = _row(session, pitch_id)
+    conv, turn = uuid4(), uuid4()
+
+    row, created = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification="A new reason.",
+        conversation_id=conv,
+        turn_id=turn,
+        turn_position=3,
+        now=NOW,
+    )
+    session.commit()
+
+    assert created is False
+    assert row.id == pitch_id
+    assert count(session, Suggestions) == 1
+    after = _row(session, pitch_id)
+    assert _changed(before, after) == {
+        "suggested_at",
+        "turn_id",
+        "conversation_id",
+        "turn_position",
+        "justification",
+    }
+    assert after["suggested_at"] == NOW
+    assert after["turn_id"] == turn
+    assert after["conversation_id"] == conv
+    assert after["turn_position"] == 3
+    assert after["justification"] == "A new reason."
+    assert after["status"] == "Suggested" and after["context"] == "chat" and after["id"] == pitch_id
+
+
+def test_record_pitch_keeps_the_justification_when_none_is_given(session, work_id):
+    pitch_id = _pitch(session, work_id, days_ago=90)
+    service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification=None,
+        conversation_id=None,
+        turn_id=uuid4(),
+        turn_position=0,
+        now=NOW,
+    )
+    session.commit()
+    assert _row(session, pitch_id)["justification"] == "Because it fits."
+
+
+def test_record_pitch_same_turn_refresh_keeps_its_position(session, work_id):
+    turn = uuid4()
+    first, _ = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification="First.",
+        conversation_id=None,
+        turn_id=turn,
+        turn_position=1,
+        now=NOW,
+    )
+    session.commit()
+    again, created = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification="Shorter.",
+        conversation_id=None,
+        turn_id=turn,
+        turn_position=4,
+        now=NOW + timedelta(seconds=5),
+    )
+    session.commit()
+    assert created is False and again.id == first.id
+    stored = _row(session, first.id)
+    assert stored["turn_position"] == 1
+    assert stored["turn_id"] == turn
+    assert stored["justification"] == "Shorter."
+
+
+def test_record_pitch_adds_a_new_row_beside_resolved_ones(session, work_id):
+    old = _pitch(session, work_id, status="Read", days_ago=900)
+    row, created = service.record_pitch(
+        session,
+        user_id=ME,
+        work_id=work_id,
+        justification="Time for a re-read.",
+        conversation_id=None,
+        turn_id=None,
+        turn_position=None,
+        now=NOW,
+    )
+    session.commit()
+    assert created is True and row.id != old
+    assert _row(session, old)["status"] == "Read"  # resolved rows are never rewritten
+
+
+# --- clear_dismissal, dismiss, undismiss ---------------------------------------------------------
+
+
+def test_clear_dismissal_puts_a_lone_dismissal_back_to_suggested(session, work_id):
+    pitch_id = _pitch(session, work_id, status="Dismissed", days_ago=100)
+    before = _row(session, pitch_id)
+    assert service.clear_dismissal(session, user_id=ME, work_id=work_id, now=NOW) is True
+    session.commit()
+    after = _row(session, pitch_id)
+    assert _changed(before, after) == {"status", "verdict_at"}
+    assert after["status"] == "Suggested" and after["verdict_at"] == NOW
+    assert work_id not in _excluded(session)  # pitched 100 days ago: past the cooldown too
+
+
+def test_clear_dismissal_sets_cleared_when_suggested_exists(session, work_id):
+    """Prod can hold a Dismissed row NEWER than a Suggested one only through legacy
+    writes; the unique index allows one Suggested row, so the dismissal goes inert."""
+    suggested = _pitch(session, work_id, days_ago=300)
+    dismissed = _pitch(session, work_id, status="Dismissed", days_ago=100)
+    assert service.clear_dismissal(session, user_id=ME, work_id=work_id, now=NOW) is True
+    session.commit()
+    assert _row(session, dismissed)["status"] == "Cleared"
+    assert _row(session, dismissed)["verdict_at"] == NOW
+    assert _row(session, suggested)["status"] == "Suggested"
+    assert work_id not in _excluded(session)
+
+
+@pytest.mark.parametrize("latest", ["Suggested", "Cleared", "Read", "Removed"])
+def test_clear_dismissal_is_a_noop_when_the_latest_verdict_is_not_a_dismissal(session, work_id, latest):
+    older = _pitch(session, work_id, status="Dismissed", days_ago=300)
+    newer = _pitch(session, work_id, status=latest, days_ago=100)
+    before = (_row(session, older), _row(session, newer))
+    assert service.clear_dismissal(session, user_id=ME, work_id=work_id, now=NOW) is False
+    session.commit()
+    assert (_row(session, older), _row(session, newer)) == before
+
+
+def test_clear_dismissal_without_any_pitch_is_a_noop(session, work_id):
+    assert service.clear_dismissal(session, user_id=ME, work_id=work_id, now=NOW) is False
+
+
+def test_clear_dismissal_leaves_another_users_dismissal(session, work_id):
+    other = make_user(session)
+    session.commit()
+    theirs = _pitch(session, work_id, user_id=other, status="Dismissed", days_ago=1)
+    assert service.clear_dismissal(session, user_id=ME, work_id=work_id, now=NOW) is False
+    session.commit()
+    assert _row(session, theirs)["status"] == "Dismissed"
+
+
+@pytest.mark.parametrize("source", ["chat", "reader", "import"])
+def test_save_clears_dismissal(session, work_id, source):
+    pitch_id = _pitch(session, work_id, status="Dismissed", days_ago=100)
+    entry, created = toread.save(session, user_id=ME, work_id=work_id, source=source)
+    session.commit()
+    assert created is True
+    assert _row(session, pitch_id)["status"] == "Suggested"
+    assert _row(session, pitch_id)["verdict_at"] is not None
+
+    # saved and later removed: not excluded forever
+    toread.remove(session, user_id=ME, entry_id=entry.id)
+    session.commit()
+    assert work_id not in _excluded(session)
+
+
+def test_save_of_a_book_already_on_the_list_still_clears_the_dismissal(session, work_id):
+    session.add(ToRead(user_id=ME, work_id=work_id, source="reader", state="saved"))
+    pitch_id = _pitch(session, work_id, status="Dismissed", days_ago=10)
+    _entry, created = toread.save(session, user_id=ME, work_id=work_id, source="chat")
+    session.commit()
+    assert created is False
+    assert _row(session, pitch_id)["status"] == "Suggested"
+
+
+def test_save_leaves_a_non_dismissed_pitch_untouched(session, work_id):
+    pitch_id = _pitch(session, work_id, days_ago=10)
+    before = _row(session, pitch_id)
+    toread.save(session, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch_id)
+    session.commit()
+    assert _row(session, pitch_id) == before
+
+
+@pytest.mark.parametrize("status", ["Suggested", "Cleared", "Removed", "Read"])
+def test_dismiss_marks_the_row_and_nothing_else(session, work_id, status):
+    pitch_id = _pitch(session, work_id, status=status, days_ago=2)
+    before = _row(session, pitch_id)
+    row = service.dismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW)
+    session.commit()
+    after = _row(session, pitch_id)
+    assert row.id == pitch_id
+    assert _changed(before, after) == {"status", "verdict_at"}
+    assert after["status"] == "Dismissed" and after["verdict_at"] == NOW
+    assert count(session, ToRead) == 0
+    assert history_count(session) == 0
+    assert work_id in _excluded(session)
+
+
+def test_dismiss_is_idempotent(session, work_id):
+    pitch_id = _pitch(session, work_id, days_ago=2)
+    service.dismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW)
+    session.commit()
+    once = _row(session, pitch_id)
+    service.dismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW + timedelta(hours=1))
+    session.commit()
+    assert _row(session, pitch_id) == once  # verdict_at keeps the first dismissal's time
+
+
+@pytest.mark.parametrize("entry_state", ["saved", "reading"])
+def test_dismiss_on_list_raises_and_changes_nothing(session, work_id, entry_state):
+    pitch_id = _pitch(session, work_id, days_ago=2)
+    entry, _ = toread.save(session, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch_id)
+    if entry_state == "reading":
+        toread.start(session, user_id=ME, entry_id=entry.id, fmt="ebook")
+    session.commit()
+    before = _row(session, pitch_id)
+    entry_before = dict(session.execute(select(ToRead.__table__)).mappings().one())
+
+    with pytest.raises(service.PitchOnList):
+        service.dismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW)
+    session.rollback()
+
+    assert _row(session, pitch_id) == before
+    assert dict(session.execute(select(ToRead.__table__)).mappings().one()) == entry_before
+
+
+@pytest.mark.parametrize("call", ["dismiss", "undismiss"])
+def test_another_users_pitch_is_not_found(session, work_id, call):
+    other = make_user(session)
+    session.commit()
+    theirs = _pitch(session, work_id, user_id=other, status="Dismissed" if call == "undismiss" else "Suggested")
+    before = _row(session, theirs)
+    with pytest.raises(service.PitchNotFound):
+        getattr(service, call)(session, user_id=ME, pitch_id=theirs, now=NOW)
+    with pytest.raises(service.PitchNotFound):
+        getattr(service, call)(session, user_id=ME, pitch_id=uuid4(), now=NOW)
+    session.rollback()
+    assert _row(session, theirs) == before
+
+
+def test_undismiss_puts_the_row_back(session, work_id):
+    pitch_id = _pitch(session, work_id, days_ago=2)
+    service.dismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW)
+    session.commit()
+    before = _row(session, pitch_id)
+    service.undismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW + timedelta(minutes=1))
+    session.commit()
+    after = _row(session, pitch_id)
+    assert _changed(before, after) == {"status", "verdict_at"}
+    assert after["status"] == "Suggested"
+    assert after["verdict_at"] == NOW + timedelta(minutes=1)
+
+
+def test_undismiss_with_another_suggested_row_sets_cleared(session, work_id):
+    dismissed = _pitch(session, work_id, status="Dismissed", days_ago=30)
+    suggested = _pitch(session, work_id, days_ago=1)
+    row = service.undismiss(session, user_id=ME, pitch_id=dismissed, now=NOW)
+    session.commit()
+    assert row.status == "Cleared"
+    assert _row(session, dismissed)["status"] == "Cleared"
+    assert _row(session, suggested)["status"] == "Suggested"
+
+
+@pytest.mark.parametrize("status", ["Suggested", "Cleared", "Read", "Removed"])
+def test_undismiss_of_a_row_that_is_not_dismissed_is_a_noop(session, work_id, status):
+    pitch_id = _pitch(session, work_id, status=status, days_ago=2)
+    before = _row(session, pitch_id)
+    service.undismiss(session, user_id=ME, pitch_id=pitch_id, now=NOW)
+    session.commit()
+    assert _row(session, pitch_id) == before
+
+
+def _wait_until_blocked(manager: DatabaseManager, thread: threading.Thread, holder: Session) -> None:
+    """Barrier (the test_concurrent_trope_links pattern): return once a backend is
+    lock-waiting on the holder's backend. Fails rather than degrade into a non-race."""
+    holder_pid = holder.connection().exec_driver_sql("SELECT pg_backend_pid()").scalar()
+    deadline = time.monotonic() + _BLOCK_TIMEOUT_S
+    with manager.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as probe:
+        while time.monotonic() < deadline:
+            waiting = probe.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE wait_event_type = 'Lock' AND :holder = ANY(pg_blocking_pids(pid))"
+                ),
+                {"holder": holder_pid},
+            ).scalar()
+            if waiting:
+                return
+            if not thread.is_alive():
+                pytest.fail("the second session finished without ever blocking: not a race")
+            time.sleep(0.02)
+    pytest.fail("the second session never blocked on the first")
+
+
+@pytest.mark.parametrize("call", ["undismiss", "clear_dismissal"])
+def test_undismiss_race_never_raises(manager, session, work_id, call):
+    """Review Focus 2. One session has inserted a fresh 'Suggested' row for the work and
+    not committed; another takes back a dismissal of the same work. The second cannot see
+    the first's row, tries 'Suggested', blocks on uq_suggestions_active, and when the
+    first commits must settle on 'Cleared' instead of raising."""
+    dismissed = _pitch(session, work_id, status="Dismissed", days_ago=1)
+
+    holder = Session(manager.engine)
+    holder.add(Suggestions(user_id=ME, work_id=work_id, status="Suggested", suggested_at=NOW - timedelta(days=2)))
+    holder.flush()  # uncommitted: holds the unique-index entry
+
+    outcome: dict = {}
+
+    def _take_back():
+        s = Session(manager.engine)
+        try:
+            if call == "undismiss":
+                service.undismiss(s, user_id=ME, pitch_id=dismissed, now=NOW)
+            else:
+                outcome["cleared"] = service.clear_dismissal(s, user_id=ME, work_id=work_id, now=NOW)
+            s.commit()
+        except Exception as e:  # noqa: BLE001 - the assertion below reports it
+            outcome["error"] = e
+            s.rollback()
+        finally:
+            s.close()
+
+    thread = threading.Thread(target=_take_back)
+    thread.start()
+    try:
+        _wait_until_blocked(manager, thread, holder)
+        holder.commit()
+    finally:
+        holder.close()
+        thread.join(timeout=_BLOCK_TIMEOUT_S)
+
+    assert not thread.is_alive()
+    assert "error" not in outcome, outcome.get("error")
+    after = _row(session, dismissed)
+    assert after["status"] == "Cleared"
+    assert after["verdict_at"] == NOW
+    statuses = sorted(session.execute(select(Suggestions.status)).scalars())
+    assert statuses == ["Cleared", "Suggested"]
+
+
+def test_save_racing_a_dismiss_ends_with_the_book_kept(manager, session, work_id):
+    """A Save and a Not for me on the same book at the same moment. The dismiss holds the
+    pitch row; the save has inserted its entry and waits on that row in clear_dismissal.
+    When the dismiss commits, the save must see it and take it back: the reader's list
+    entry never sits beside a live dismissal."""
+    pitch_id = _pitch(session, work_id, days_ago=1)
+
+    dismisser = Session(manager.engine)
+    service.dismiss(dismisser, user_id=ME, pitch_id=pitch_id, now=NOW)  # row locked, uncommitted
+
+    outcome: dict = {}
+
+    def _save():
+        s = Session(manager.engine)
+        try:
+            toread.save(s, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch_id)
+            s.commit()
+        except Exception as e:  # noqa: BLE001
+            outcome["error"] = e
+            s.rollback()
+        finally:
+            s.close()
+
+    thread = threading.Thread(target=_save)
+    thread.start()
+    try:
+        _wait_until_blocked(manager, thread, dismisser)
+        dismisser.commit()
+    finally:
+        dismisser.close()
+        thread.join(timeout=_BLOCK_TIMEOUT_S)
+
+    assert "error" not in outcome, outcome.get("error")
+    assert _row(session, pitch_id)["status"] == "Suggested"
+    assert session.execute(select(ToRead.state)).scalars().all() == ["saved"]
+
+
+def test_dismiss_racing_a_save_is_refused(manager, session, work_id):
+    """The other order: the save holds the pitch rows (entry inserted, uncommitted); the
+    dismiss waits on the row, then finds the committed entry and refuses."""
+    pitch_id = _pitch(session, work_id, days_ago=1)
+
+    saver = Session(manager.engine)
+    toread.save(saver, user_id=ME, work_id=work_id, source="chat", suggestion_id=pitch_id)
+
+    outcome: dict = {}
+
+    def _dismiss():
+        s = Session(manager.engine)
+        try:
+            service.dismiss(s, user_id=ME, pitch_id=pitch_id, now=NOW)
+            s.commit()
+            outcome["dismissed"] = True
+        except service.PitchOnList:
+            outcome["refused"] = True
+            s.rollback()
+        except Exception as e:  # noqa: BLE001
+            outcome["error"] = e
+            s.rollback()
+        finally:
+            s.close()
+
+    thread = threading.Thread(target=_dismiss)
+    thread.start()
+    try:
+        _wait_until_blocked(manager, thread, saver)
+        saver.commit()
+    finally:
+        saver.close()
+        thread.join(timeout=_BLOCK_TIMEOUT_S)
+
+    assert outcome == {"refused": True}
+    assert _row(session, pitch_id)["status"] == "Suggested"
+
+
+# --- reads: chat rows ---------------------------------------------------------------------------
+
+
+def test_recommendations_for_turns_order_and_scope(session):
+    turn_a, turn_b, orphan = uuid4(), uuid4(), uuid4()
+    first = make_work(session, "First Presented", "Zed Author")
+    second = make_work(session, "Second Presented", "Amy Author")
+    elsewhere = make_work(session, "Other Turn")
+    unturned = make_work(session, "No Turn")
+    session.commit()
+    # inserted out of presentation order: turn_position decides, not insertion or time
+    p_second = _pitch(session, second, turn_id=turn_a, turn_position=1, days_ago=0)
+    p_first = _pitch(session, first, turn_id=turn_a, turn_position=0, days_ago=0)
+    p_else = _pitch(session, elsewhere, turn_id=turn_b, turn_position=0)
+    _pitch(session, unturned, turn_id=None)
+    other = make_user(session)
+    session.commit()
+    _pitch(session, first, user_id=other, turn_id=turn_a, turn_position=0)
+
+    result = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn_a, turn_b, orphan])
+
+    assert set(result) == {turn_a, turn_b}
+    assert result[turn_a] == [
+        {
+            "pitch_id": str(p_first),
+            "work_id": str(first),
+            "title": "First Presented",
+            "authors": ["Zed Author"],
+            "state": "none",
+            "entry_id": None,
+        },
+        {
+            "pitch_id": str(p_second),
+            "work_id": str(second),
+            "title": "Second Presented",
+            "authors": ["Amy Author"],
+            "state": "none",
+            "entry_id": None,
+        },
+    ]
+    assert [i["pitch_id"] for i in result[turn_b]] == [str(p_else)]
+    assert service.recommendations_for_turns(session, user_id=ME, turn_ids=[]) == {}
+    assert service.recommendations_for_turns(session, user_id=ME, turn_ids=[None]) == {}
+
+
+def test_recommendations_carry_the_live_state(session):
+    turn = uuid4()
+    works = {name: make_work(session, name) for name in ("undecided", "saved", "reading", "finished", "dismissed")}
+    session.commit()
+    pitches = {name: _pitch(session, wid, turn_id=turn, turn_position=i) for i, (name, wid) in enumerate(works.items())}
+    saved, _ = toread.save(session, user_id=ME, work_id=works["saved"], source="chat", suggestion_id=pitches["saved"])
+    reading, _ = toread.save(session, user_id=ME, work_id=works["reading"], source="chat")
+    toread.start(session, user_id=ME, entry_id=reading.id, fmt="audiobook")
+    done, _ = toread.save(session, user_id=ME, work_id=works["finished"], source="chat")
+    toread.mark_finished(session, user_id=ME, work_id=works["finished"])
+    service.dismiss(session, user_id=ME, pitch_id=pitches["dismissed"], now=NOW)
+    session.commit()
+
+    items = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+
+    assert [(i["title"], i["state"], i["entry_id"]) for i in items] == [
+        ("undecided", "none", None),
+        ("saved", "saved", str(saved.id)),
+        ("reading", "reading", str(reading.id)),
+        ("finished", "finished", None),
+        ("dismissed", "dismissed", None),
+    ]
+    assert service.rec_item(session, session.get(Suggestions, pitches["saved"])) == items[1]
+
+
+def test_a_book_saved_again_after_finishing_shows_the_active_entry(session, work_id):
+    turn = uuid4()
+    _pitch(session, work_id, turn_id=turn, turn_position=0)
+    toread.save(session, user_id=ME, work_id=work_id, source="chat")
+    toread.mark_finished(session, user_id=ME, work_id=work_id)
+    again, _ = toread.save(session, user_id=ME, work_id=work_id, source="reader")
+    session.commit()
+    (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    assert (item["state"], item["entry_id"]) == ("saved", str(again.id))
+
+
+def test_another_users_entry_does_not_colour_my_row(session, work_id):
+    turn = uuid4()
+    _pitch(session, work_id, turn_id=turn, turn_position=0)
+    other = make_user(session)
+    toread.save(session, user_id=other, work_id=work_id, source="reader")
+    session.commit()
+    (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    assert (item["state"], item["entry_id"]) == ("none", None)
+
+
+# --- reads: the app note --------------------------------------------------------------------------
+
+
+def _conversation(session, user_id=ME):
+    conv = Conversation(user_id=user_id)
+    session.add(conv)
+    session.commit()
+    return conv.id
+
+
+def _assistant_message(session, conversation_id, turn_id, at):
+    session.add(
+        Message(conversation_id=conversation_id, role="assistant", content="reply", turn_id=turn_id, created_at=at)
+    )
+    session.commit()
+
+
+def test_thread_state_skips_orphan_turns_and_marks_changed(session):
+    conv = _conversation(session)
+    turn, failed_turn = uuid4(), uuid4()
+    quiet = make_work(session, "Quiet", "A One")
+    tapped = make_work(session, "Tapped", "B Two")
+    kept = make_work(session, "Kept", "C Three")
+    orphan = make_work(session, "Orphan")
+    session.commit()
+    replied_at = NOW - timedelta(minutes=30)
+    pitched_at = replied_at - timedelta(seconds=20)
+    for position, wid in enumerate((quiet, tapped, kept)):
+        session.add(
+            Suggestions(
+                user_id=ME,
+                work_id=wid,
+                status="Suggested",
+                turn_id=turn,
+                turn_position=position,
+                suggested_at=pitched_at,
+            )
+        )
+    # a turn that failed after pitching: no message carries its id
+    session.add(
+        Suggestions(user_id=ME, work_id=orphan, status="Suggested", turn_id=failed_turn, suggested_at=pitched_at)
+    )
+    session.commit()
+    _assistant_message(session, conv, turn, replied_at)
+
+    tapped_pitch = session.execute(select(Suggestions.id).where(Suggestions.work_id == tapped)).scalar_one()
+    service.dismiss(session, user_id=ME, pitch_id=tapped_pitch, now=NOW - timedelta(minutes=5))
+    toread.save(session, user_id=ME, work_id=kept, source="chat")  # updated_at = wall clock, after replied_at
+    session.commit()
+
+    items = service.thread_state(session, user_id=ME, conversation_id=conv, since=replied_at)
+
+    assert items == [
+        {"work_id": str(quiet), "title": "Quiet", "authors": ["A One"], "outcome": "no response yet", "changed": False},
+        {
+            "work_id": str(tapped),
+            "title": "Tapped",
+            "authors": ["B Two"],
+            "outcome": "marked Not for me",
+            "changed": True,
+        },
+        {"work_id": str(kept), "title": "Kept", "authors": ["C Three"], "outcome": "saved to To Read", "changed": True},
+    ]
+    # with no earlier reply to compare against, nothing is "changed"
+    fresh = service.thread_state(session, user_id=ME, conversation_id=conv, since=None)
+    assert [i["changed"] for i in fresh] == [False, False, False]
+
+
+def test_thread_state_is_newest_first_and_capped(session):
+    conv = _conversation(session)
+    for n in range(25):
+        turn = uuid4()
+        wid = make_work(session, f"Book {n:02d}")
+        session.add(
+            Suggestions(
+                user_id=ME,
+                work_id=wid,
+                status="Suggested",
+                turn_id=turn,
+                turn_position=0,
+                suggested_at=NOW - timedelta(hours=25 - n),
+            )
+        )
+        session.commit()
+        _assistant_message(session, conv, turn, NOW - timedelta(hours=25 - n))
+
+    items = service.thread_state(session, user_id=ME, conversation_id=conv, since=None)
+    assert [i["title"] for i in items] == [f"Book {n:02d}" for n in range(24, 4, -1)]
+    assert len(service.thread_state(session, user_id=ME, conversation_id=conv, since=None, limit=3)) == 3
+
+
+def test_thread_state_is_scoped_to_the_conversation_and_the_user(session, work_id):
+    mine, other_conv = _conversation(session), _conversation(session)
+    turn = uuid4()
+    _pitch(session, work_id, turn_id=turn, turn_position=0)
+    _assistant_message(session, other_conv, turn, NOW)
+    assert service.thread_state(session, user_id=ME, conversation_id=mine, since=None) == []
+    assert len(service.thread_state(session, user_id=ME, conversation_id=other_conv, since=None)) == 1
+
+    # another reader asking about my conversation, or pitched in a turn id that collides, sees nothing
+    stranger = make_user(session)
+    session.commit()
+    assert service.thread_state(session, user_id=stranger, conversation_id=other_conv, since=None) == []
+    _pitch(session, work_id, user_id=stranger, turn_id=turn, turn_position=0)
+    assert len(service.thread_state(session, user_id=ME, conversation_id=other_conv, since=None)) == 1
+    assert service.thread_state(session, user_id=stranger, conversation_id=other_conv, since=None) == []
+
+
+def test_latest_pitch_and_get_pitch(session, work_id):
+    old = _pitch(session, work_id, status="Read", days_ago=400)
+    new = _pitch(session, work_id, days_ago=1)
+    assert service.latest_pitch(session, user_id=ME, work_id=work_id).id == new
+    assert service.get_pitch(session, user_id=ME, pitch_id=old).id == old
+    other = make_user(session)
+    session.commit()
+    assert service.latest_pitch(session, user_id=other, work_id=work_id) is None
+    with pytest.raises(service.PitchNotFound):
+        service.get_pitch(session, user_id=other, pitch_id=old)

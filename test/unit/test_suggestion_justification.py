@@ -131,14 +131,30 @@ def test_adk_tool_description_states_the_contract(phrase):
     assert phrase in _normalize(declaration.description)
 
 
-@pytest.mark.parametrize("phrase", CONTRACT_PHRASES)
-def test_claude_tool_description_states_the_contract(phrase):
+# GH #163: in chat the contract now reaches the model through present_recommendations, on
+# the pick's `justification` field, on both backends.
+PICK_CONTRACT_PHRASES = ["one or two sentences", "this book only", "never your reply", "500 characters"]
+
+
+@pytest.mark.parametrize("phrase", PICK_CONTRACT_PHRASES)
+def test_adk_pick_field_states_the_contract(phrase):
+    from google.adk.tools import FunctionTool
+
+    from agentic_librarian.agents.services import make_async_tool
+
+    tool = FunctionTool(make_async_tool(mcp_server.present_recommendations))
+    schema = tool._get_declaration().parameters_json_schema
+    field = schema["$defs"]["RecommendationPick"]["properties"]["justification"]
+    assert phrase in _normalize(field["description"])
+
+
+@pytest.mark.parametrize("phrase", PICK_CONTRACT_PHRASES)
+def test_claude_pick_field_states_the_contract(phrase):
     pytest.importorskip("claude_agent_sdk")
     from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
 
-    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "log_suggestion"]
-    _name, description, schema, fn = entry
-    assert phrase in _normalize(description)
-    assert fn is mcp_server.log_suggestion
-    assert set(schema["properties"]) == set(inspect.signature(log_suggestion).parameters)
-    assert str(MAX_JUSTIFICATION_CHARS) in schema["properties"]["justification"]["description"]
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "present_recommendations"]
+    _name, _description, schema, fn = entry
+    assert fn is mcp_server.present_recommendations
+    field = schema["properties"]["picks"]["items"]["properties"]["justification"]
+    assert phrase in _normalize(field["description"])

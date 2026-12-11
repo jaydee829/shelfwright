@@ -193,7 +193,7 @@ class _FakeToolEvent(_FakeEvent):
 def test_asend_fires_on_event_for_tools_and_agents():
     class _EventfulRunner(_FakeRunner):
         async def run_async(self, user_id, session_id, new_message):
-            yield _FakeToolEvent("Librarian", ["get_unacted_suggestions"])
+            yield _FakeToolEvent("Librarian", ["get_to_read_list"])
             yield _FakeToolEvent("Explorer", ["google_search"])
             final = _FakeEvent("Try Hyperion")
             final.author = "Librarian"
@@ -204,7 +204,7 @@ def test_asend_fires_on_event_for_tools_and_agents():
         _EventfulRunner(), "u", "s", on_event=lambda kind, detail: seen.append((kind, detail))
     )
     assert conv.send("recommend sci-fi") == "Try Hyperion"
-    assert ("tool", "get_unacted_suggestions") in seen
+    assert ("tool", "get_to_read_list") in seen
     assert ("tool", "google_search") in seen
     assert ("agent", "Explorer") in seen
 

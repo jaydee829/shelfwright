@@ -5,7 +5,8 @@ tool, this fails loudly."""
 import pytest
 
 WRITE_TOOLS = {
-    "log_suggestion",
+    "present_recommendations",
+    "save_to_read",
     "update_reading_status",
     "update_suggestion_status",
     "enrich_and_persist_work",

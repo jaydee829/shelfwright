@@ -275,144 +275,10 @@ def test_import_is_scoped_to_the_rows_user(manager):
     assert [e["source"] for e in _entries(manager, other)] == ["import"]
 
 
-# --- log_suggestion (transitional) and update_suggestion_status -----------------------------
+# The Librarian's suggestion tools (log_suggestion, update_suggestion_status and the #163
+# tools) are pinned in test_pitch_tools_db.py.
 
 _WHY = "A tight heist with a crew you will root for."
-
-
-def test_transitional_log_suggestion_also_saves_to_the_list(manager):
-    work_id = _work(manager)
-
-    reply = mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-
-    assert reply == f"Logged suggestion for work {work_id}."
-    with manager.get_session() as s:
-        pick = s.query(Suggestions).one()
-        assert (pick.user_id, pick.work_id, pick.status, pick.justification) == (ME, work_id, "Suggested", _WHY)
-        pick_id = pick.id
-    (entry,) = _entries(manager)
-    assert (entry["work_id"], entry["source"], entry["state"], entry["suggestion_id"]) == (
-        work_id,
-        "chat",
-        "saved",
-        pick_id,
-    )
-    with manager.get_session() as s:
-        assert history_count(s) == 0
-
-
-def test_transitional_log_suggestion_twice_keeps_one_pick_and_one_entry(manager):
-    work_id = _work(manager)
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-    (before,) = _entries(manager)
-
-    reply = mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-
-    assert reply.startswith("Already an active suggestion")
-    assert _entries(manager) == [before]
-    with manager.get_session() as s:
-        assert count(s, Suggestions) == 1
-
-
-def test_transitional_log_suggestion_links_a_reader_added_entry_and_keeps_its_source(manager):
-    work_id = _work(manager)
-    entry_id = _save(manager, work_id, source="reader")
-
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-
-    (entry,) = _entries(manager)
-    with manager.get_session() as s:
-        pick_id = s.query(Suggestions.id).scalar()
-    assert (entry["id"], entry["source"], entry["suggestion_id"]) == (entry_id, "reader", pick_id)
-
-
-def test_transitional_log_suggestion_backfills_an_entry_for_an_existing_pick(manager):
-    """A 'Suggested' pick with no entry (its entry was taken off by other means) gets one
-    on the "already active" path too, so pick and list cannot drift apart."""
-    work_id = _work(manager)
-    with manager.get_session() as s:
-        pick_id = make_suggestion(s, work_id)
-
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-
-    (entry,) = _entries(manager)
-    assert (entry["state"], entry["suggestion_id"]) == ("saved", pick_id)
-
-
-def test_log_suggestion_for_an_unknown_work_writes_nothing(manager):
-    from uuid import uuid4
-
-    reply = mcp_server.log_suggestion(str(uuid4()), "recommendation", _WHY)
-
-    assert reply.startswith("Error: no work exists")
-    assert _entries(manager) == []
-    with manager.get_session() as s:
-        assert count(s, Suggestions) == 0
-
-
-@pytest.mark.parametrize("status", ["Removed", "Dismissed"])
-def test_update_suggestion_status_takes_the_book_off_the_list(manager, status):
-    work_id = _work(manager)
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-    (before,) = _entries(manager)
-
-    reply = mcp_server.update_suggestion_status(str(work_id), status)
-
-    assert reply == f"Updated suggestion for work {work_id} to status: {status}."
-    (after,) = _entries(manager)
-    assert after["state"] == "removed"
-    assert after["resolved_at"] is not None
-    assert after["updated_at"] > before["updated_at"]
-    with manager.get_session() as s:
-        assert suggestion_status(s, before["suggestion_id"]) == status  # written as before
-        assert history_count(s) == 0
-
-
-@pytest.mark.parametrize("status", ["Accepted", "Already Read"])
-def test_update_suggestion_status_other_statuses_leave_the_list_alone(manager, status):
-    work_id = _work(manager)
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-    (before,) = _entries(manager)
-
-    mcp_server.update_suggestion_status(str(work_id), status)
-
-    assert _entries(manager) == [before]
-    with manager.get_session() as s:
-        assert suggestion_status(s, before["suggestion_id"]) == status
-
-
-@pytest.mark.parametrize("status", ["Removed", "Dismissed"])
-def test_update_suggestion_status_removes_a_reader_added_entry_with_no_pick(manager, status):
-    work_id = _work(manager)
-    entry_id = _save(manager, work_id, source="reader")
-
-    reply = mcp_server.update_suggestion_status(str(work_id), status)
-
-    assert reply == f"Took work {work_id} off the To Read list."
-    assert _snap(manager, entry_id)["state"] == "removed"
-    with manager.get_session() as s:
-        assert count(s, Suggestions) == 0
-
-
-def test_update_suggestion_status_with_nothing_to_do_keeps_its_old_reply(manager):
-    work_id = _work(manager)
-
-    assert mcp_server.update_suggestion_status(str(work_id), "Removed") == (
-        f"No active suggestion found for work {work_id}."
-    )
-
-
-def test_update_suggestion_status_never_touches_another_users_entry(manager):
-    work_id = _work(manager)
-    with manager.get_session() as s:
-        other = make_user(s)
-    theirs = _save(manager, work_id, user_id=other)
-    before = _snap(manager, theirs)
-
-    with as_user(ME):
-        mcp_server.update_suggestion_status(str(work_id), "Removed")
-
-    assert _snap(manager, theirs) == before
 
 
 # --- exclusion: Suggested picks UNION the To Read list ---------------------------------------
@@ -445,8 +311,10 @@ def _put(manager, work_id, how):
             sid = make_suggestion(s, work_id)
 
         def free():
+            # GH #163: a pitch frees the book when its cooldown has passed (dismissing it
+            # no longer does: a dismissal holds the book back for good).
             with manager.get_session() as s:
-                s.get(Suggestions, sid).status = "Dismissed"
+                s.get(Suggestions, sid).suggested_at = _OLD
 
         return free
     entry_id = _save(manager, work_id, source="reader", start=(how == "reading_entry_only"), reading_fmt="ebook")
@@ -460,19 +328,19 @@ def _put(manager, work_id, how):
 
 @pytest.mark.parametrize("how", ["suggested_pick_only", "saved_entry_only", "reading_entry_only"])
 def test_both_search_paths_exclude_picks_and_list_entries(manager, monkeypatch, how):
-    """A pick with no entry and an entry with no pick (reader-added, imported) are both
-    excluded, by BOTH paths, and both are candidates again once resolved."""
+    """A pitch with no entry and an entry with no pitch (reader-added, imported) are both
+    excluded, by BOTH paths, and both are candidates again once freed."""
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     excluded = _trope_work(manager, "On The List")
     _trope_work(manager, "Fresh")
     free = _put(manager, excluded, how)
 
-    assert mcp_server.get_active_suggestion_work_ids() == {str(excluded)}
+    assert mcp_server.get_excluded_work_ids() == {str(excluded)}
     assert _search_titles() == {"Fresh"}
 
     free()
 
-    assert mcp_server.get_active_suggestion_work_ids() == set()
+    assert mcp_server.get_excluded_work_ids() == set()
     assert _search_titles() == {"Fresh", "On The List"}
 
 
@@ -483,23 +351,30 @@ def test_exclusion_is_per_user(manager, monkeypatch):
         other = make_user(s)
     _save(manager, work_id, user_id=other)
 
-    assert mcp_server.get_active_suggestion_work_ids() == set()
+    assert mcp_server.get_excluded_work_ids() == set()
     assert _search_titles() == {"Someone Else's"}
     with as_user(other):
-        assert mcp_server.get_active_suggestion_work_ids() == {str(work_id)}
+        assert mcp_server.get_excluded_work_ids() == {str(work_id)}
         assert _search_titles() == set()
 
 
-def test_transitional_remove_from_the_list_frees_a_pitched_book_for_search(manager, monkeypatch):
-    """Today's "Not right now": removing a pitched book makes it a candidate again."""
+def test_remove_from_the_list_leaves_a_recent_pitch_cooling_down(manager, monkeypatch):
+    """GH #163: Remove is neutral. A book pitched recently, saved and then removed is still
+    held back by the pitch's cooldown, and is a candidate again once that has passed."""
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     work_id = _trope_work(manager, "Pitched")
-    mcp_server.log_suggestion(str(work_id), "recommendation", _WHY)
-    (entry,) = _entries(manager)
-    assert _search_titles() == set()
+    with manager.get_session() as s:
+        sid = make_suggestion(s, work_id)
+    entry_id = _save(manager, work_id, source="chat", suggestion_id=sid)
 
     with manager.get_session() as s:
-        service.remove(s, user_id=ME, entry_id=entry["id"])
+        service.remove(s, user_id=ME, entry_id=entry_id)
+
+    assert _search_titles() == set()
+    assert mcp_server.get_excluded_work_ids() == {str(work_id)}
+    with manager.get_session() as s:
+        assert suggestion_status(s, sid) == "Suggested"
+        s.get(Suggestions, sid).suggested_at = _OLD
 
     assert _search_titles() == {"Pitched"}
-    assert mcp_server.get_active_suggestion_work_ids() == set()
+    assert mcp_server.get_excluded_work_ids() == set()

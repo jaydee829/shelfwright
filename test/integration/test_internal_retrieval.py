@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +11,7 @@ from agentic_librarian.db.models import (
     Edition,
     ReadingHistory,
     Suggestions,
+    ToRead,
     Trope,
     Work,
     WorkContributor,
@@ -18,7 +19,7 @@ from agentic_librarian.db.models import (
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.mcp.server import (
-    get_unacted_suggestions,
+    get_to_read_list,
     get_user_trope_preferences,
     search_internal_database,
     set_db_manager,
@@ -122,69 +123,97 @@ def test_search_drops_candidates_matching_negative_targets(db_url, monkeypatch):
     assert "The Long War" not in titles
 
 
-@pytest.mark.db_integration
-def test_recommendation_candidates_exclude_actively_suggested_work(db_url, monkeypatch):
-    """#125: a work with an active 'Suggested' row must not re-enter fresh candidate sets
-    (Starsight was re-pitched after the user deflected it); once the suggestion is
-    resolved (Dismissed), the work becomes a candidate again."""
-    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
-    test_db_manager = DatabaseManager(db_url)
-    set_db_manager(test_db_manager)
+def _set_pitch(manager, work_id, **columns):
+    with manager.get_session() as session:
+        session.execute(Suggestions.__table__.update().where(Suggestions.work_id == work_id).values(**columns))
 
-    with test_db_manager.get_session() as session:
-        work = _seed_work(session, "A Courtship", "Romance Author", ROMANCE)
-        session.add(Suggestions(work=work, user_id=DEFAULT_USER_ID, status="Suggested", justification="prior"))
-        session.commit()
-        work_id = work.id
 
+def _candidate_titles(path: str) -> set[str]:
     from agentic_librarian.mcp.server import get_recommendation_candidates
 
     def fake_embedding(self, text):
         return FIXTURE[text]
 
     with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", fake_embedding):
-        out = get_recommendation_candidates(target_tropes=["enemies to lovers"])
-    assert all(c["title"] != "A Courtship" for c in out["candidates"]), out
-
-    with test_db_manager.get_session() as session:
-        row = session.query(Suggestions).filter(Suggestions.work_id == work_id).one()
-        row.status = "Dismissed"
-
-    with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", fake_embedding):
-        out = get_recommendation_candidates(target_tropes=["enemies to lovers"])
-    assert any(c["title"] == "A Courtship" for c in out["candidates"]), out
+        if path == "candidates":
+            return {
+                c["title"] for c in get_recommendation_candidates(target_tropes=["enemies to lovers"])["candidates"]
+            }
+        return {r["title"] for r in search_internal_database(target_tropes=["enemies to lovers"])}
 
 
 @pytest.mark.db_integration
-def test_search_internal_database_excludes_actively_suggested_work(db_url, monkeypatch):
-    """#125 follow-up: search_internal_database itself must exclude works with an active
-    'Suggested' suggestion for the current user — Critic-direct search can't retrieve a
-    deflected title, and a suggested work stops consuming a result slot ahead of the limit.
-    Once the suggestion is resolved (Dismissed), the work becomes a candidate again."""
+@pytest.mark.parametrize("path", ["candidates", "search"])
+def test_search_excludes_dismissed_cooled_and_listed(db_url, monkeypatch, path):
+    """GH #163, both search paths (the Librarian's curated candidates and the Critic's
+    direct search): a book pitched within the cooldown, a book whose latest verdict is Not
+    for me, and a book on the To Read list are all held back; an untouched one is not."""
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
-    test_db_manager = DatabaseManager(db_url)
-    set_db_manager(test_db_manager)
+    monkeypatch.delenv("PITCH_COOLDOWN_DAYS", raising=False)
+    manager = DatabaseManager(db_url)
+    set_db_manager(manager)
+    long_ago = datetime.now(UTC) - timedelta(days=400)
 
-    with test_db_manager.get_session() as session:
+    with manager.get_session() as session:
+        tropes = {}
+        for name in ROMANCE:
+            tropes[name] = Trope(name=name, embedding=FIXTURE[name])
+            session.add(tropes[name])
+        author = Author(name="Romance Author")
+        session.add(author)
+        session.flush()
+        works = {}
+        for title in ("Fresh", "Pitched Recently", "Dismissed Long Ago", "On The List", "Pitched Long Ago"):
+            work = Work(title=title)
+            session.add(work)
+            session.flush()
+            session.add(WorkContributor(work=work, author=author, role="Author"))
+            for trope in tropes.values():
+                session.add(WorkTrope(work=work, trope=trope))
+            works[title] = work.id
+        session.add(Suggestions(work_id=works["Pitched Recently"], user_id=DEFAULT_USER_ID, status="Suggested"))
+        session.add(
+            Suggestions(
+                work_id=works["Dismissed Long Ago"], user_id=DEFAULT_USER_ID, status="Dismissed", suggested_at=long_ago
+            )
+        )
+        session.add(
+            Suggestions(
+                work_id=works["Pitched Long Ago"], user_id=DEFAULT_USER_ID, status="Suggested", suggested_at=long_ago
+            )
+        )
+        session.add(ToRead(work_id=works["On The List"], user_id=DEFAULT_USER_ID, source="reader", state="saved"))
+
+    assert _candidate_titles(path) == {"Fresh", "Pitched Long Ago"}
+
+
+@pytest.mark.db_integration
+@pytest.mark.parametrize("path", ["candidates", "search"])
+def test_search_readmits_after_cooldown(db_url, monkeypatch, path):
+    """A pitched book is held back for the cooldown and is a candidate again after it; a
+    dismissal then holds it back with no expiry (before #163, dismissing FREED the book)."""
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    monkeypatch.delenv("PITCH_COOLDOWN_DAYS", raising=False)
+    manager = DatabaseManager(db_url)
+    set_db_manager(manager)
+
+    with manager.get_session() as session:
         work = _seed_work(session, "A Courtship", "Romance Author", ROMANCE)
         session.add(Suggestions(work=work, user_id=DEFAULT_USER_ID, status="Suggested", justification="prior"))
         session.commit()
         work_id = work.id
 
-    def fake_embedding(self, text):
-        return FIXTURE[text]
+    assert _candidate_titles(path) == set()
 
-    with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", fake_embedding):
-        results = search_internal_database(target_tropes=["enemies to lovers"])
-    assert all(r["title"] != "A Courtship" for r in results), results
+    _set_pitch(manager, work_id, suggested_at=datetime.now(UTC) - timedelta(days=61))
+    assert _candidate_titles(path) == {"A Courtship"}
 
-    with test_db_manager.get_session() as session:
-        row = session.query(Suggestions).filter(Suggestions.work_id == work_id).one()
-        row.status = "Dismissed"
+    monkeypatch.setenv("PITCH_COOLDOWN_DAYS", "90")  # tunable without a deploy
+    assert _candidate_titles(path) == set()
+    monkeypatch.delenv("PITCH_COOLDOWN_DAYS")
 
-    with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", fake_embedding):
-        results = search_internal_database(target_tropes=["enemies to lovers"])
-    assert any(r["title"] == "A Courtship" for r in results), results
+    _set_pitch(manager, work_id, status="Dismissed")
+    assert _candidate_titles(path) == set()
 
 
 @pytest.mark.db_integration
@@ -271,8 +300,8 @@ def test_user_trope_preferences_excludes_null_justification_pollution(db_url):
 
 
 @pytest.mark.db_integration
-def test_get_unacted_suggestions_scores_embedded_suggestion(db_url, monkeypatch):
-    # Regression: a Suggested work whose trope carries a real (array-valued) embedding must be
+def test_get_to_read_list_scores_an_embedded_work(db_url, monkeypatch):
+    # Regression: a listed work whose trope carries a real (array-valued) embedding must be
     # scorable. `if wt.trope.embedding` raised "truth value of an array is ambiguous" — surfaced by
     # the live recommendation e2e. The fix is an `is not None` check.
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
@@ -290,13 +319,13 @@ def test_get_unacted_suggestions_scores_embedded_suggestion(db_url, monkeypatch)
         session.add(trope)
         session.flush()
         session.add(WorkTrope(work=work, trope=trope))
-        session.add(Suggestions(work=work, user_id=DEFAULT_USER_ID, status="Suggested", justification="prior"))
+        session.add(ToRead(work_id=work.id, user_id=DEFAULT_USER_ID, source="reader", state="saved"))
         session.commit()
 
     def fake_embedding(self, text):
         return FIXTURE[text]
 
     with patch("agentic_librarian.mcp.server.TropeManager._get_embedding", fake_embedding):
-        results = get_unacted_suggestions(target_tropes=["enemies to lovers"])
+        results = get_to_read_list(target_tropes=["enemies to lovers"])
 
-    assert any(r["title"] == "A Courtship" for r in results)
+    assert [r["title"] for r in results] == ["A Courtship"]

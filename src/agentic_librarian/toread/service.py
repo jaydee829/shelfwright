@@ -1,11 +1,12 @@
 """Every state transition of a To Read entry (GH #160, #129).
 
 INVARIANT: this module is the only writer of `to_read`. Every path that puts a book on
-the list — the API (by work id, by title and author), the import worker, and the
-Librarian's `log_suggestion` — calls `save`; nothing else constructs a `ToRead` row. The
-Save-from-chat PR (#163) hooks dismissal-clearing into `save`, which only works if no
-caller goes around it. (The one other writer is the operator's works-merge tool,
-etl/dedup_backfill.py, which repoints or drops rows when two catalog works are merged.)
+the list — the API (by work id, by pitch id, by title and author), the import worker, and
+the Librarian's `save_to_read` and `update_reading_status` — calls `save`; nothing else
+constructs a `ToRead` row. `save` takes back the reader's dismissal of the book
+(GH #163), which only works if no caller goes around it. (The one other writer is the
+operator's works-merge tool, etl/dedup_backfill.py, which repoints or drops rows when two
+catalog works are merged.)
 
 Functions take an open Session and never commit: the caller owns the transaction, so a
 transition and whatever accompanies it (a history write, a suggestion write) land
@@ -18,10 +19,8 @@ Every lookup is scoped to the user: another reader's entry id is EntryNotFound.
 
 Every transition that changes a row bumps `updated_at`.
 
-TRANSITIONAL (removed by the Save-from-chat PR, #163): until the Librarian stops filing
-every book it recommends, `suggestions.status = 'Suggested'` still excludes a work from
-candidate search. `_transitional_mark_removed` / `_transitional_unmark_removed` keep
-Remove freeing the book for search, as "Not right now" did on the Picks tab.
+Removing a book is neutral (GH #163): it writes nothing to the reader's pitch for the
+work, so only that pitch's cooldown, if any, still holds the book back from search.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ from agentic_librarian.db.get_or_create import insert_or_requery
 from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
     TO_READ_SOURCES,
-    Suggestions,
     ToRead,
     Work,
     WorkContributor,
@@ -111,6 +109,9 @@ def save(
     An existing entry keeps its `source` (the first origin wins) and its state; it gains
     `suggestion_id` only if it had none.
 
+    Saving is the reader choosing to keep the book, so on every path it also takes back
+    their dismissal of it, if the dismissal is their latest verdict (pitches.clear_dismissal).
+
     Args:
         session: Open session; not committed here.
         user_id: The reader.
@@ -161,7 +162,17 @@ def save(
         existing.suggestion_id = suggestion_id
         existing.updated_at = _now()
         session.flush()
+    _clear_dismissal(session, user_id=user_id, work_id=work_id)
     return existing, created
+
+
+def _clear_dismissal(session: Session, *, user_id: UUID, work_id: UUID) -> None:
+    """Keeping a book takes back an earlier "Not for me" on it (GH #163), so a book saved
+    and later removed is not held out of recommendations forever. Imported here, not at
+    module level: pitches.service imports this module."""
+    from agentic_librarian.pitches import service as pitches
+
+    pitches.clear_dismissal(session, user_id=user_id, work_id=work_id)
 
 
 def start(session: Session, *, user_id: UUID, entry_id: UUID, fmt: str | None) -> ToRead:
@@ -204,58 +215,6 @@ def put_back(session: Session, *, user_id: UUID, entry_id: UUID) -> ToRead:
     return entry
 
 
-def _transitional_mark_removed(session: Session, entry: ToRead) -> None:
-    """TRANSITIONAL (#163 removes it): free the removed book for candidate search by
-    resolving the reader's active pick for the work to 'Removed' — what "Not right now"
-    did on the Picks tab.
-
-    The pick is found by (user, work), not only through `entry.suggestion_id`: entries the
-    migration copied from an import carry no link, yet their original 'Suggested' row is
-    still there and would otherwise keep the book excluded. The link is recorded when
-    absent so `_transitional_unmark_removed` can reverse exactly this write."""
-    pick = session.execute(
-        select(Suggestions).where(
-            Suggestions.user_id == entry.user_id,
-            Suggestions.work_id == entry.work_id,
-            Suggestions.status == "Suggested",
-        )
-    ).scalar_one_or_none()
-    if pick is None:
-        return
-    pick.status = "Removed"
-    if entry.suggestion_id is None:
-        entry.suggestion_id = pick.id
-
-
-def _transitional_unmark_removed(session: Session, entry: ToRead) -> None:
-    """TRANSITIONAL (#163 removes it): reverse `_transitional_mark_removed` on Undo.
-
-    Only a 'Removed' linked pick is put back, and only when the reader has no other
-    'Suggested' row for the work (uq_suggestions_active allows one). The savepoint keeps a
-    concurrent insert of such a row from failing the restore itself: the list entry is
-    what the reader asked for; the pick status is bookkeeping."""
-    if entry.suggestion_id is None:
-        return
-    pick = session.get(Suggestions, entry.suggestion_id)
-    if pick is None or pick.status != "Removed" or pick.user_id != entry.user_id:
-        return
-    other = session.execute(
-        select(Suggestions.id).where(
-            Suggestions.user_id == entry.user_id,
-            Suggestions.work_id == pick.work_id,
-            Suggestions.status == "Suggested",
-        )
-    ).first()
-    if other is not None:
-        return
-    try:
-        with session.begin_nested():
-            pick.status = "Suggested"
-            session.flush()
-    except IntegrityError:
-        session.refresh(pick)
-
-
 def _resolve_removed(entry: ToRead) -> None:
     now = _now()
     entry.state = "removed"
@@ -274,15 +233,13 @@ def remove(session: Session, *, user_id: UUID, entry_id: UUID) -> ToRead:
     entry = _get(session, user_id=user_id, entry_id=entry_id)
     _require(entry, *ACTIVE_STATES, action="remove")
     _resolve_removed(entry)
-    _transitional_mark_removed(session, entry)
     session.flush()
     return entry
 
 
 def remove_for_work(session: Session, *, user_id: UUID, work_id: UUID) -> bool:
-    """Remove the user's active entry for a work, if there is one. For callers that write
-    the pick's status themselves (the Librarian's `update_suggestion_status`), so this
-    does NOT apply the transitional pick write.
+    """Remove the user's active entry for a work, if there is one (the Librarian's
+    `update_suggestion_status`).
 
     Returns:
         Whether an entry was removed.
@@ -296,7 +253,8 @@ def remove_for_work(session: Session, *, user_id: UUID, work_id: UUID) -> bool:
 
 
 def restore(session: Session, *, user_id: UUID, entry_id: UUID) -> ToRead:
-    """Undo a remove: 'removed' -> 'reading' if it had been started, else 'saved'.
+    """Undo a remove: 'removed' -> 'reading' if it had been started, else 'saved'. Putting
+    a book back is keeping it, so this also takes back a dismissal made in between.
 
     Raises:
         EntryNotFound: Not this user's entry.
@@ -318,8 +276,7 @@ def restore(session: Session, *, user_id: UUID, entry_id: UUID) -> ToRead:
     except IntegrityError as e:
         session.refresh(entry)
         raise InvalidTransition("this book is already on the list again") from e
-    _transitional_unmark_removed(session, entry)
-    session.flush()
+    _clear_dismissal(session, user_id=user_id, work_id=entry.work_id)
     return entry
 
 
@@ -328,9 +285,9 @@ def mark_finished(session: Session, *, user_id: UUID, work_id: UUID) -> bool:
     `two_phase.add_read_event` in the same transaction as the history row.
 
     LOCK ORDER: the entry row is locked here, and callers that also write the reader's
-    pick must call this BEFORE touching the pick. `remove` locks the entry and then writes
-    the pick (the transitional write); the opposite order in a history write would let the
-    two deadlock on each other.
+    pick must call this BEFORE touching the pick. `save` and `restore` take the entry and
+    then lock the pick rows (clearing a dismissal); the opposite order in a history write
+    would let the two deadlock on each other.
 
     Returns:
         Whether an entry was resolved (False when the work was not on the list).

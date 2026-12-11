@@ -91,21 +91,49 @@ def test_check_reading_history_sees_only_my_rows(scoped_db):
     assert theirs["date_completed"] == "2024-06-01"
 
 
-def test_get_unacted_suggestions_isolated(scoped_db):
-    with as_user(FRIEND_ID):
-        result = mcp_server.get_unacted_suggestions([], [])
-    assert [s["justification"] for s in result] == ["for friend"]
+def _pitch_statuses(manager) -> dict:
+    with manager.get_session() as session:
+        return {row.justification: row.status for row in session.query(Suggestions).all()}
 
 
 def test_update_suggestion_status_cannot_touch_other_users(scoped_db):
     with as_user(FRIEND_ID):
         result = mcp_server.update_suggestion_status(scoped_db, "Dismissed")
-    assert result.startswith("Updated suggestion"), result  # positive: found THEIR OWN row
-    # the DEFAULT user's (newer) suggestion must still be active — an unscoped query
-    # would have dismissed it instead (mutation-proven test design)
+    assert result.startswith("Marked work"), result  # positive: found THEIR OWN row
+    # the DEFAULT user's (newer) pitch must be untouched — an unscoped "latest pitch"
+    # lookup would have dismissed it instead (mutation-proven test design)
+    assert _pitch_statuses(mcp_server.db_manager) == {"for me": "Suggested", "for friend": "Dismissed"}
+
+
+def test_recall_and_exclusion_are_isolated(scoped_db):
+    with as_user(FRIEND_ID):
+        mcp_server.update_suggestion_status(scoped_db, "Dismissed")
+        theirs = mcp_server.recall_pitches("")
+        assert mcp_server.get_excluded_work_ids() == {scoped_db}  # dismissed: no expiry
     with as_user(DEFAULT_USER_ID):
-        result = mcp_server.get_unacted_suggestions([], [])
-    assert [s["justification"] for s in result] == ["for me"]
+        mine = mcp_server.recall_pitches("")
+        assert mcp_server.get_excluded_work_ids() == set()  # my pitch is from June: past the cooldown
+    assert [(p["justification"], p["status"]) for p in theirs] == [("for friend", "dismissed")]
+    assert [(p["justification"], p["status"]) for p in mine] == [("for me", "pitched")]
+
+
+def test_save_to_read_and_get_to_read_list_are_isolated(scoped_db):
+    with as_user(FRIEND_ID):
+        assert mcp_server.save_to_read(scoped_db).startswith("Saved")
+        theirs = mcp_server.get_to_read_list([], [])
+    with as_user(DEFAULT_USER_ID):
+        mine = mcp_server.get_to_read_list([], [])
+    assert [(e["title"], e["justification"]) for e in theirs] == [("Dune", "for friend")]  # linked to THEIR pitch
+    assert mine == []
+
+
+def test_present_recommendations_is_isolated(scoped_db):
+    with as_user(FRIEND_ID):
+        out = mcp_server.present_recommendations([{"work_id": scoped_db, "justification": "again, for friend"}])
+    assert [p["work_id"] for p in out["presented"]] == [scoped_db]
+    with mcp_server.db_manager.get_session() as session:
+        rows = {r.user_id: r.justification for r in session.query(Suggestions).all()}
+    assert rows == {DEFAULT_USER_ID: "for me", FRIEND_ID: "again, for friend"}
 
 
 def test_get_user_trope_preferences_scoped(scoped_db):
@@ -131,7 +159,15 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.check_reading_history("Dune", "Frank Herbert")
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.get_unacted_suggestions([], [])
+            mcp_server.get_to_read_list([], [])
+        with pytest.raises(RuntimeError, match="No user identity"):
+            mcp_server.recall_pitches("anything")
+        with pytest.raises(RuntimeError, match="No user identity"):
+            mcp_server.save_to_read(str(uuid4()))
+        with pytest.raises(RuntimeError, match="No user identity"):
+            mcp_server.present_recommendations([{"work_id": str(uuid4()), "justification": "j"}])
+        with pytest.raises(RuntimeError, match="No user identity"):
+            mcp_server.get_excluded_work_ids()
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_user_trope_preferences()
         with pytest.raises(RuntimeError, match="No user identity"):
