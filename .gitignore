@@ -76,3 +76,4 @@ data/raw/*.csv
 
 # scripts/style_trial.py reports (operator output)
 style_trial_out/
+style_trial_input*.json

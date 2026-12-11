@@ -494,8 +494,10 @@ Seeded tags are removed the same way. A removed tag disappears from the next sco
 - **Discriminator unavailable** (quota, network, malformed output): the tag stays
   `proposed` and invisible. Enrichment of the work is not blocked and not retried for this
   reason. A sweep retries `proposed` rows later. Nothing is accepted by default.
-- **Runaway proposals**: the scout may propose at most one new tag per field per call, and
-  field maximums still apply. The trial's proposal rate is the check on this.
+- **Runaway proposals**: the prompt allows one new tag per field per call. The validator
+  does not enforce that number; it enforces the field maximum, which bounds proposals at
+  two or three per field. The trial's proposal rate will show whether a hard limit of one
+  is needed.
 
 ### Follow-up, outside this work: the same discriminator for tropes
 
@@ -640,7 +642,8 @@ each. The trial's token counts replace the earlier $10–25 guess.
 ## The sample trial
 
 `scripts/style_trial.py` (logic in `style_vocab/trial.py`). It reads a JSON file, calls the
-new prompts, validates, and writes `style_trial_<mode>.md` and `.json`. It opens no
+new prompts, validates, and writes `style_trial_<mode>_<UTC timestamp>.md` and `.json`, so a later run never
+overwrites an earlier report. It opens no
 database session. The usage-metering hook, which would write a `usage` row, is redirected
 into the report for the length of the run.
 

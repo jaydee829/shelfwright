@@ -933,8 +933,11 @@ def main(
             seconds=round(time.monotonic() - started, 1),
         )
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"style_trial_{mode}"
-    (args.out_dir / f"{stem}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    (args.out_dir / f"{stem}.md").write_text(render_markdown(report), encoding="utf-8")
+    # A paid run must never overwrite an earlier one: stamp the name, and open with "x" so
+    # two runs landing in the same second fail loudly instead of replacing a report.
+    stem = f"style_trial_{mode}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    for suffix, body in ((".json", json.dumps(report, indent=2, ensure_ascii=False)), (".md", render_markdown(report))):
+        with (args.out_dir / f"{stem}{suffix}").open("x", encoding="utf-8") as handle:
+            handle.write(body)
     print(f"Wrote {args.out_dir / (stem + '.md')} and {args.out_dir / (stem + '.json')}")
     return 0

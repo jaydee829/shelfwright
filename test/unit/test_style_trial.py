@@ -1,6 +1,8 @@
 """Report maths for the style vocabulary trial, driven by a scripted fake scout. No API calls."""
 
 import json
+import re
+from datetime import UTC, datetime
 
 import pytest
 
@@ -533,17 +535,38 @@ def test_main_writes_both_reports_and_honours_limit_and_mode(tmp_path):
         embedder_factory=_exploding_factory,
     )
     assert code == 0
-    assert sorted(p.name for p in out_dir.iterdir()) == ["style_trial_ungrounded.json", "style_trial_ungrounded.md"]
+    written = sorted(p.name for p in out_dir.iterdir())
+    assert [re.sub(r"\d{8}T\d{6}Z", "STAMP", name) for name in written] == [
+        "style_trial_ungrounded_STAMP.json",
+        "style_trial_ungrounded_STAMP.md",
+    ]
     assert sorted(set(scout.calls)) == [
         ("author", "ann author", False),
         ("edition", "Alpha (audiobook)", False),
         ("narrator", "Nia Narrator", False),
         ("work", "Alpha", False),
     ]
-    report = json.loads((out_dir / "style_trial_ungrounded.json").read_text(encoding="utf-8"))
+    report = json.loads((out_dir / written[0]).read_text(encoding="utf-8"))
     assert report["meta"]["grounded"] is False
     assert report["rates"]["all"]["calls"] == 8
     assert report["meta"]["radar_c_included"] is False
+
+
+def test_a_second_run_in_the_same_second_refuses_to_overwrite(tmp_path, monkeypatch):
+    class _FrozenClock:
+        @staticmethod
+        def now(tz=None):
+            return datetime(2026, 12, 11, 9, 30, 0, tzinfo=UTC)
+
+    monkeypatch.setattr(trial, "datetime", _FrozenClock)
+    source = tmp_path / "sample.json"
+    source.write_text(json.dumps(SAMPLE), encoding="utf-8")
+    argv = [str(source), "--limit", "1", "--workers", "1", "--no-radar-c", "--out-dir", str(tmp_path / "out")]
+    assert trial.main(argv, scout_factory=FakeScout, embedder_factory=_exploding_factory) == 0
+    first = (tmp_path / "out" / "style_trial_grounded_20261211T093000Z.json").read_text(encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        trial.main(argv, scout_factory=FakeScout, embedder_factory=_exploding_factory)
+    assert (tmp_path / "out" / "style_trial_grounded_20261211T093000Z.json").read_text(encoding="utf-8") == first
 
 
 class _MeteredLLM:
@@ -565,7 +588,8 @@ def test_usage_is_captured_into_the_report_and_the_metering_hook_is_restored(tmp
     )
     assert code == 0
     assert (grounded_llm.record_llm_call, scout_utils.record_llm_call) == hooks_before
-    report = json.loads((tmp_path / "out" / "style_trial_grounded.json").read_text(encoding="utf-8"))
+    (report_path,) = (tmp_path / "out").glob("style_trial_grounded_*.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["usage"] == [
         {"vendor": "gemini", "model": "fake-model", "calls": 8, "input_tokens": 800, "output_tokens": 160}
     ]
