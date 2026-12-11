@@ -95,6 +95,7 @@ function BookRow({ item }: { item: ChatRec }) {
     run('undo', "Couldn't undo. Try again.", async () => ({ state: (await undismissPitch(item.pitch_id)).state }))
 
   const busy = pending !== null
+  const authors = item.authors.join(', ')
   let actions
   if (view.state === 'none') {
     actions = (
@@ -140,8 +141,9 @@ function BookRow({ item }: { item: ChatRec }) {
   return (
     <div ref={rowRef} className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}`}>
       <div className="book-row__main">
-        <span className="book-row__title">{item.title}</span>
-        {item.authors.length > 0 && <span className="book-row__author">{item.authors.join(', ')}</span>}
+        {/* One line each, clipped by CSS only; `title` keeps the whole text reachable. */}
+        <span className="book-row__title book-row__clip" title={item.title}>{item.title}</span>
+        {authors && <span className="book-row__author book-row__clip" title={authors}>{authors}</span>}
       </div>
       {actions}
       {error && <p className="book-row__error" role="alert">{error}</p>}
