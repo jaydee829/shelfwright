@@ -82,6 +82,17 @@ that every single-pass review missed.
 - Full unit suite before each commit; focused tests while iterating.
 - No `[skip ci]` anywhere in commit messages (see bugs.md 2026-06-17 / GH #90).
 
+## Prod access
+
+- **Read-only queries against prod are pre-approved** for this project (owner, 2026-12-11):
+  `SELECT`-only, inside a read-only transaction, through the Cloud SQL proxy. No per-query
+  approval is needed.
+- Everything that changes prod still needs the owner's explicit go-ahead for that specific
+  action: migrations, data repairs, backups, secrets, IAM, queue tasks, monitoring.
+- The database URL is only ever piped inline from Secret Manager; never write it to disk or
+  print it. Do not copy reader data (names, emails, chat text, reading history) into chat,
+  commits or issues — report counts and catalog data.
+
 ## Local test suite is green by default — no stash-verify dance (ADR-063)
 
 `pytest`'s `addopts` now carries CI's exact filter — `-m "not api_dependent and not slow and
