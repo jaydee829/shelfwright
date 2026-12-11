@@ -15,8 +15,12 @@
 
 /* "why" block: because-line + chips */
 .why-block { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
-/* a title can be one very long word; it wraps inside the card rather than widening it */
-.because { font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+/* Two lines at most, then an ellipsis, at every width (the full line is in the title
+   attribute). A title can also be one very long word: it breaks rather than widen the card. */
+.because {
+  font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
 .because em { font-family: var(--font-display); font-style: italic; font-size: .78rem; color: var(--text); }
 .chip-row { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 2px 0; }
 /* phones: three chips per card at most */

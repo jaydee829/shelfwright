@@ -238,9 +238,29 @@ describe('ToReadCard — why this rec (#68)', () => {
     )
   })
 
-  it('lets a long because-title wrap instead of widening the card', () => {
+  it('clamps the line to two lines at every width, and never lets it widen the card', () => {
     const css = readFileSync('src/components/ToReadCard.css', 'utf8')
-    expect(css).toMatch(/\.because\s*\{[^}]*overflow-wrap:\s*anywhere/)
+    const rule = css.match(/\.because\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/)
+    expect(rule).toMatch(/-webkit-line-clamp:\s*2/)
+    expect(rule).toMatch(/[^-]line-clamp:\s*2/)
+    expect(rule).toMatch(/display:\s*-webkit-box/)
+    expect(rule).toMatch(/-webkit-box-orient:\s*vertical/)
+    expect(rule).toMatch(/overflow:\s*hidden/)
+    // at all widths: the clamp is not inside a media query
+    expect(css).not.toMatch(/@media[^{]*\{[^}]*\.because\s*\{[^}]*line-clamp/)
+  })
+
+  it.each([
+    ['loved', 'Because you loved A Very Long Title: With a Subtitle, and Another'],
+    ['read', 'Because you read A Very Long Title: With a Subtitle, and Another'],
+  ] as const)('carries the whole %s line in a title attribute, so a clamped one can still be read', (kind, full) => {
+    renderCard(
+      toReadEntry({ because_title: 'A Very Long Title: With a Subtitle, and Another', because_kind: kind }),
+    )
+    const line = document.querySelector('.because')!
+    expect(line).toHaveAttribute('title', full)
+    expect(line).toHaveTextContent(full) // the text itself is not cut in the markup
   })
 })
 

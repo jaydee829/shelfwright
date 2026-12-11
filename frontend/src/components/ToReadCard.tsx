@@ -117,7 +117,8 @@ export default function ToReadCard({
       {entry.justification && <p className="rec-why">{entry.justification}</p>}
       <div className="why-block">
         {because && (
-          <span className="because">
+          // clamped to two lines in CSS; the title attribute keeps the whole line readable
+          <span className="because" title={`${because} ${entry.because_title}`}>
             {because} <em>{entry.because_title}</em>
           </span>
         )}

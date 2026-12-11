@@ -64,7 +64,8 @@ no tropes ("Enriching…"). Adding a book whose title contains `nowhere` returns
 The fixtures also cover every "why this rec" state (#68): *Project Hail Mary* ("Because you
 loved" + two highlighted chips), *The Left Hand of Darkness* ("Because you read" + one),
 *Jonathan Strange & Mr Norrell* (three highlighted chips, no line), *A Memory Called Empire*
-(a very long because-title: capture it at 360px wide and check it wraps inside the card),
+(a very long because-title: capture it at 360px wide and check it stops at two lines with an
+ellipsis, inside the card),
 *The Fifth Season* (a line, no highlight), and *The Remains of the Day* / *Aurora* with no
 because-data, which must look as they did before. Highlighted chips come first in `tropes`,
 as the server sends them. Check the highlight in **both** themes (violet on light, teal on
