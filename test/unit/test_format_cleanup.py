@@ -49,7 +49,7 @@ def _id(n: int) -> str:
 # --- what is selected ------------------------------------------------------------------------
 
 
-def test_canonical_null_and_unrecognised_formats_plan_nothing():
+def test_canonical_null_and_unmappable_formats_plan_nothing_and_unmappable_rows_are_listed():
     editions = [
         _edition(1, "ebook"),
         _edition(2, "audiobook"),
@@ -70,7 +70,12 @@ def test_canonical_null_and_unrecognised_formats_plan_nothing():
             {"table": "editions", "column": "format", "value": "Unknown", "rows": 1},
             {"table": "editions", "column": "format", "value": "graphic novel", "rows": 1},
         ],
+        "unmappable_rows": [
+            {"table": "editions", "column": "format", "id": _id(6), "value": "Unknown"},
+            {"table": "editions", "column": "format", "id": _id(7), "value": "graphic novel"},
+        ],
     }
+    assert plan.unmappable == plan.context["unmappable_rows"]
 
 
 @pytest.mark.parametrize(
@@ -304,6 +309,10 @@ def test_format_cells_are_renamed_when_recognised_and_counted_when_not():
     assert plan.context["unrecognised_formats"] == [
         {"table": "to_read", "column": "format", "value": "Unknown", "rows": 2}
     ]
+    assert plan.unmappable == [
+        {"table": "to_read", "column": "format", "id": _id(4), "value": "Unknown"},
+        {"table": "to_read", "column": "format", "id": _id(5), "value": "Unknown"},
+    ]
 
 
 # --- determinism, summary, report ------------------------------------------------------------
@@ -367,6 +376,7 @@ def test_summary_counts_every_kind_of_change():
         "editions_total": 7,
         "editions_with_null_format": 1,
         "unrecognised_formats": [],
+        "unmappable_rows": [],
     }
 
 
@@ -584,3 +594,37 @@ def test_apply_locks_everything_but_plain_reads_out_of_every_table_it_touches():
 def test_the_tool_only_runs_on_postgres():
     with pytest.raises(fc.CleanupRefusedError, match="only runs against PostgreSQL"):
         fc._require_postgres("sqlite")
+
+
+def test_printed_summary_says_apply_is_blocked_while_a_format_cannot_be_mapped():
+    plan = _plan([_edition(1, "e-book"), _edition(2, "Unknown", work=OTHER_WORK)])
+
+    printed = fc.format_summary(fc.summarize(plan))
+
+    assert "BLOCKED: 1 row(s) hold a format that cannot be mapped." in printed
+    assert "--apply will refuse" in printed
+    assert "editions.format = 'Unknown': 1 row(s)" in printed
+
+
+def test_printed_summary_is_not_blocked_when_every_format_maps():
+    printed = fc.format_summary(fc.summarize(_plan([_edition(1, "e-book"), _edition(2, None, work=OTHER_WORK)])))
+
+    assert "BLOCKED" not in printed
+    assert "Formats the vocabulary does not recognise: none" in printed
+
+
+def test_unmappable_error_names_every_row_and_what_to_do():
+    error = fc.UnmappableFormatsError(
+        [
+            {"table": "editions", "column": "format", "id": _id(6), "value": "Unknown"},
+            {"table": "to_read", "column": "format", "id": _id(4), "value": "vinyl"},
+        ]
+    )
+
+    message = str(error)
+    assert message.startswith("2 stored format(s) cannot be mapped to ebook, audiobook, paperback, hardcover")
+    assert "nothing was changed" in message
+    assert f"editions.format = 'Unknown' on row {_id(6)}" in message
+    assert f"to_read.format = 'vinyl' on row {_id(4)}" in message
+    assert "run a new dry run" in message
+    assert isinstance(error, fc.CleanupRefusedError)

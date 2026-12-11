@@ -143,14 +143,13 @@ def _seed(db_url) -> dict[str, str]:
         edition("mixed_trade", 60, mixed, "Trade Paperback")
         edition("mixed_ebook", 61, mixed, "ebook")
 
-        # Already clean, and rows the vocabulary does not cover: never touched.
+        # Already clean, or with no format at all: never touched.
         clean = work("clean")
         clean_hard = edition("clean_hard", 70, clean, "hardcover", page_count=250)
         clean_audio = edition("clean_audio", 71, clean, "audiobook", audio_minutes=480)
         clean_audio.narrators = [narrator_one]
         read("read_clean", clean_hard, DEFAULT_USER_ID, date(2024, 4, 4), user_notes="Untouched.")
         odd = work("odd")
-        edition("odd_unknown", 80, odd, "Unknown")
         edition("odd_null", 81, odd, None)
         session.flush()
 
@@ -163,7 +162,6 @@ def _seed(db_url) -> dict[str, str]:
         entry("to_read_variant", DEFAULT_USER_ID, clean, "e-book", "reading")
         entry("to_read_canonical", other.id, clean, "ebook", "reading")
         entry("to_read_null", DEFAULT_USER_ID, odd, None, "saved")
-        entry("to_read_unknown", other.id, odd, "Unknown", "reading")
 
         job = ImportJob(user_id=DEFAULT_USER_ID, source="generic", total_rows=3)
         session.add(job)
@@ -254,12 +252,10 @@ EXPECTED_SUMMARY = {
     "history_rows_deleted_with_discarded_values": 1,
     "narrator_links_added_to_survivors": 1,
     "format_renames": {"import_rows": 1, "to_read": 1},
-    "editions_total": 13,
+    "editions_total": 12,
     "editions_with_null_format": 1,
-    "unrecognised_formats": [
-        {"table": "editions", "column": "format", "value": "Unknown", "rows": 1},
-        {"table": "to_read", "column": "format", "value": "Unknown", "rows": 1},
-    ],
+    "unrecognised_formats": [],
+    "unmappable_rows": [],
 }
 
 
@@ -385,7 +381,8 @@ def test_dry_run_reports_every_planned_operation_and_changes_nothing(db_url, eng
     assert "Editions to rename in place: 2" in printed
     assert "Edition merges (one survivor each): 3" in printed
     assert "Reading-history rows deleted as the same read recorded twice: 1" in printed
-    assert "editions.format = 'Unknown': 1 row(s)" in printed
+    assert "Formats the vocabulary does not recognise: none" in printed
+    assert "BLOCKED" not in printed
     assert str(report_path) in printed
     # The terminal gets counts only; titles and readers' notes stay in the report file.
     assert "Invented Title" not in printed
@@ -408,7 +405,7 @@ def test_apply_writes_exactly_the_reported_plan_and_nothing_else(db_url, engine,
     assert "REFUSED" not in printed
 
 
-def test_only_the_four_formats_and_untouched_oddities_remain(db_url, engine, tmp_path):
+def test_only_the_four_formats_remain(db_url, engine, tmp_path):
     _seed(db_url)
     report_path = tmp_path / "report.json"
     assert _dry_run(report_path) == 0
@@ -425,7 +422,7 @@ def test_only_the_four_formats_and_untouched_oddities_remain(db_url, engine, tmp
             )
         ).scalar_one()
 
-    assert dict(formats) == {"ebook": 3, "audiobook": 2, "paperback": 2, "hardcover": 1, "Unknown": 1, None: 1}
+    assert dict(formats) == {"ebook": 3, "audiobook": 2, "paperback": 2, "hardcover": 1, None: 1}
     assert per_work == 0
     assert orphans == 0
 
@@ -458,7 +455,7 @@ def test_a_dry_run_after_apply_plans_nothing_and_its_report_applies_as_a_no_op(d
     assert _dry_run(second) == 0
     payload = json.loads(second.read_text(encoding="utf-8"))
     assert payload["operations"] == {"edition_renames": [], "edition_merges": [], "format_renames": []}
-    assert payload["summary"]["editions_total"] == 10
+    assert payload["summary"]["editions_total"] == 9
     capsys.readouterr()
 
     assert _apply(second) == 0
@@ -904,4 +901,131 @@ def test_apply_gives_up_cleanly_when_another_session_is_mid_transaction(
     assert "REFUSED" in printed and "could not lock" in printed
 
     assert _apply(report_path) == 0
+    assert _state(engine) == _expected_after_apply(before, ids)
+
+
+# --- formats that cannot be mapped: reported by id, and the apply will not run past them -----
+
+
+def _plant_unmappable(engine, ids) -> dict[str, str]:
+    """An edition, a To Read entry and a staged import row in formats outside the vocabulary."""
+    planted = {"edition": str(_uuid(90)), "to_read": ids["to_read_null"], "import_row": ids["import_null"]}
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO editions (id, work_id, format) VALUES (:id, :work, 'Unknown')"),
+            {"id": planted["edition"], "work": ids["work_odd"]},
+        )
+        connection.execute(
+            text("UPDATE to_read SET format = 'graphic novel' WHERE id = :id"), {"id": planted["to_read"]}
+        )
+        connection.execute(
+            text("UPDATE import_rows SET raw_format = 'vinyl' WHERE id = :id"), {"id": planted["import_row"]}
+        )
+    return planted
+
+
+def _expected_unmappable(planted: dict[str, str]) -> list[dict[str, str]]:
+    return [
+        {"table": "editions", "column": "format", "id": planted["edition"], "value": "Unknown"},
+        {"table": "import_rows", "column": "raw_format", "id": planted["import_row"], "value": "vinyl"},
+        {"table": "to_read", "column": "format", "id": planted["to_read"], "value": "graphic novel"},
+    ]
+
+
+def test_dry_run_reports_every_unmappable_row_by_id_and_says_apply_is_blocked(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    planted = _plant_unmappable(engine, ids)
+    before = _state(engine)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 0
+
+    assert _state(engine) == before
+    summary = json.loads(report_path.read_text(encoding="utf-8"))["summary"]
+    assert summary["unmappable_rows"] == _expected_unmappable(planted)
+    assert summary["unrecognised_formats"] == [
+        {"table": "editions", "column": "format", "value": "Unknown", "rows": 1},
+        {"table": "import_rows", "column": "raw_format", "value": "vinyl", "rows": 1},
+        {"table": "to_read", "column": "format", "value": "graphic novel", "rows": 1},
+    ]
+    # Everything that can be mapped is still planned, so the reviewer sees the whole job.
+    assert summary["edition_merges"] == 3 and summary["edition_renames"] == 2
+    printed = capsys.readouterr().out
+    assert "BLOCKED: 3 row(s) hold a format that cannot be mapped." in printed
+    assert "editions.format = 'Unknown': 1 row(s)" in printed
+    assert "to_read.format = 'graphic novel': 1 row(s)" in printed
+    assert "import_rows.raw_format = 'vinyl': 1 row(s)" in printed
+
+
+def test_apply_refuses_while_a_format_cannot_be_mapped_and_changes_nothing(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    planted = _plant_unmappable(engine, ids)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    before = _state(engine)
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert _state(engine) == before
+    printed = capsys.readouterr().out
+    assert "REFUSED: 3 stored format(s) cannot be mapped to ebook, audiobook, paperback, hardcover" in printed
+    assert "nothing was changed" in printed
+    assert f"editions.format = 'Unknown' on row {planted['edition']}" in printed
+    assert f"to_read.format = 'graphic novel' on row {planted['to_read']}" in printed
+    assert f"import_rows.raw_format = 'vinyl' on row {planted['import_row']}" in printed
+    assert "APPLIED" not in printed
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "INSERT INTO editions (id, work_id, format) VALUES ('00000000-0000-4000-8000-0000000000aa', :work, 'Unknown')",
+        "UPDATE to_read SET format = 'graphic novel' WHERE id = :to_read",
+        "UPDATE import_rows SET raw_format = 'vinyl' WHERE id = :import_row",
+    ],
+    ids=["edition", "to_read", "import_row"],
+)
+def test_apply_refuses_when_an_unmappable_format_appears_after_the_review(db_url, engine, tmp_path, capsys, plant):
+    """The report was clean. One unmappable value in any of the three columns, written
+    between the two commands, stops the apply even though no planned operation changed."""
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    assert "BLOCKED" not in capsys.readouterr().out
+    with engine.begin() as connection:
+        connection.execute(
+            text(plant), {"work": ids["work_odd"], "to_read": ids["to_read_null"], "import_row": ids["import_null"]}
+        )
+    drifted = _state(engine)
+
+    assert _apply(report_path) == 1
+
+    assert _state(engine) == drifted
+    printed = capsys.readouterr().out
+    assert "REFUSED: 1 stored format(s) cannot be mapped" in printed
+
+
+def test_after_the_unmappable_rows_are_corrected_a_new_dry_run_applies(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    planted = _plant_unmappable(engine, ids)
+    blocked = tmp_path / "blocked.json"
+    assert _dry_run(blocked) == 0
+    assert _apply(blocked) == 1
+
+    # The operator decides what each one is.
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM editions WHERE id = :id"), {"id": planted["edition"]})
+        connection.execute(text("UPDATE to_read SET format = NULL WHERE id = :id"), {"id": planted["to_read"]})
+        connection.execute(
+            text("UPDATE import_rows SET raw_format = NULL WHERE id = :id"), {"id": planted["import_row"]}
+        )
+    before = _state(engine)
+    clean = tmp_path / "clean.json"
+    capsys.readouterr()
+
+    assert _dry_run(clean) == 0
+    assert "BLOCKED" not in capsys.readouterr().out
+    assert _apply(clean) == 0
+
     assert _state(engine) == _expected_after_apply(before, ids)

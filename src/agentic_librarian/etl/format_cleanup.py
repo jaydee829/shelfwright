@@ -27,8 +27,15 @@ What it plans, from the database alone:
 - **Format rename outside editions.** `to_read.format` and `import_rows.raw_format` store a
   format string directly; a variant there is set to its canonical value.
 
-A value the vocabulary does not recognise at all, and a NULL format, are counted in the
-report and left alone.
+A stored format the vocabulary cannot map ("Unknown", "graphic novel") is not guessed at.
+The dry run lists every such row by table and id (`summary.unmappable_rows`) and says the
+apply is blocked; `--apply` refuses, changing nothing, while one exists. Whoever runs the
+tool decides what each is (correct the row, or teach `core/formats.py` the spelling) and
+starts again from a dry run. Nothing outside the four may be left behind, because the
+writers no longer store anything else and a CHECK constraint follows this cleanup.
+
+A NULL format is counted and left alone: `to_read.format` is NULL until the reader picks
+one, and a NULL is not a fifth value.
 
 Structural distinguisher: a row is selected by what `canonical_format` makes of its own
 stored format string, and by nothing else.
@@ -221,6 +228,24 @@ class Plan:
     operations: dict[str, list[dict[str, Any]]]
     context: dict[str, Any]
 
+    @property
+    def unmappable(self) -> list[dict[str, Any]]:
+        """Rows whose stored format the vocabulary cannot map. Any of these blocks the apply."""
+        return self.context["unmappable_rows"]
+
+
+class UnmappableFormatsError(CleanupRefusedError):
+    """A stored format cannot be mapped to one of the four; the apply will not run past it."""
+
+    def __init__(self, rows: Sequence[dict[str, Any]]):
+        self.rows = tuple(rows)
+        super().__init__(
+            f"{len(self.rows)} stored format(s) cannot be mapped to {', '.join(CANONICAL_FORMATS)}; "
+            "nothing was changed.\n"
+            + "\n".join(f"  {row['table']}.{row['column']} = {row['value']!r} on row {row['id']}" for row in self.rows)
+            + "\nCorrect each row, or add the spelling to core/formats.py, then run a new dry run."
+        )
+
 
 # --- pure planning --------------------------------------------------------------------------
 
@@ -378,10 +403,12 @@ def build_plan(
 
     cell_renames: list[dict[str, Any]] = []
     unrecognised: Counter[tuple[str, str, str]] = Counter()
+    unmappable: list[dict[str, Any]] = []
     for cell in format_cells:
         canonical = canonical_format(cell.value)
         if canonical is None:
             unrecognised[(cell.table, cell.column, cell.value)] += 1
+            unmappable.append({"table": cell.table, "column": cell.column, "id": str(cell.id), "value": cell.value})
         elif canonical != cell.value:
             cell_renames.append(
                 {"table": cell.table, "column": cell.column, "id": str(cell.id), "from": cell.value, "to": canonical}
@@ -392,6 +419,7 @@ def build_plan(
             null_formats += 1
         elif canonical_format(edition.format) is None:
             unrecognised[("editions", "format", edition.format)] += 1
+            unmappable.append({"table": "editions", "column": "format", "id": str(edition.id), "value": edition.format})
 
     operations = {
         "edition_renames": sorted(renames, key=lambda r: r["edition_id"]),
@@ -405,6 +433,7 @@ def build_plan(
             {"table": table_name, "column": column_name, "value": value, "rows": rows}
             for (table_name, column_name, value), rows in sorted(unrecognised.items())
         ],
+        "unmappable_rows": sorted(unmappable, key=lambda row: (row["table"], row["id"])),
     }
     return Plan(operations=operations, context=context)
 
@@ -591,7 +620,10 @@ def format_summary(summary: dict[str, Any]) -> str:
         lines.append(f"{table_object.name}.{column_name} values to rename: {renamed}")
     lines.append(f"Editions with no format (untouched): {summary['editions_with_null_format']}")
     if summary["unrecognised_formats"]:
-        lines.append("Formats the vocabulary does not recognise (untouched):")
+        lines.append(
+            f"BLOCKED: {len(summary['unmappable_rows'])} row(s) hold a format that cannot be mapped. "
+            "--apply will refuse until each is corrected (ids are in the report under summary.unmappable_rows):"
+        )
         lines.extend(
             f"  {item['table']}.{item['column']} = {item['value']!r}: {item['rows']} row(s)"
             for item in summary["unrecognised_formats"]
@@ -882,6 +914,8 @@ def apply_report(connection: Connection, report: Report) -> dict[str, Any]:
         The summary of what was written.
 
     Raises:
+        UnmappableFormatsError: A stored format cannot be mapped to one of the four. Nothing
+            was written.
         DriftError: The plan for the database now differs from the report. Nothing was written.
         CleanupRefusedError: The database is not PostgreSQL, the tables could not be locked
             in time, its foreign keys are not the ones this tool handles, a statement did not
@@ -901,6 +935,8 @@ def apply_report(connection: Connection, report: Report) -> dict[str, Any]:
     check_references(connection)
 
     plan = load_plan(connection)
+    if plan.unmappable:
+        raise UnmappableFormatsError(plan.unmappable)
     differences = describe_differences(report.operations, plan.operations)
     if differences:
         raise DriftError(differences)
