@@ -216,7 +216,9 @@ This file tracks important project configuration, constants, and environment det
   restore | finish`. Unknown `/api/*` paths now answer a JSON 404 instead of the SPA shell.
 - **Formats** are exactly `ebook`, `audiobook`, `paperback`, `hardcover`. New code never
   writes "Unknown".
-- **Migration**: `e5f6a7b8c9d0` (also carries the unused columns for #163 and #68).
+- **Migration**: `e5f6a7b8c9d0`, applied to prod 2026-12-11 (prod's current head). It also
+  carries the columns #163 and #68 use, so PRs #186, #188 and #194 needed no migration.
+- **Status**: LIVE on prod since 2026-12-11 (#185, #186, #188, #194).
 - **Removing a book is neutral** (#163 deleted the transitional writes): it never touches
   `suggestions`.
 - **Frontend**: `views/ToReadView`, `components/ToReadCard | FinishStep | FormatStep |
