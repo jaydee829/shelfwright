@@ -31,6 +31,7 @@ from agentic_librarian.db.models import (
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import format_cleanup as fc
+from test.integration.constraint_helpers import drop_format_checks, restore_format_checks
 
 pytestmark = pytest.mark.db_integration
 
@@ -48,6 +49,19 @@ def engine(db_url):
     eng = create_engine(db_url)
     yield eng
     eng.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _schema_before_the_format_checks(engine):
+    """The cleanup is for a database that has not run migration f6a7b8c9d0e1: the variants
+    these tests seed are the rows its CHECK constraints refuse (CLAUDE.md rule 11). The tool
+    against
+    the constrained schema is covered in test_format_check_constraint_db.py."""
+    with engine.begin() as connection:
+        drop_format_checks(connection)
+    yield
+    with engine.begin() as connection:
+        restore_format_checks(connection)
 
 
 @pytest.fixture(autouse=True)

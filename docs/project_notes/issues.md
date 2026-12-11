@@ -673,8 +673,8 @@ This file tracks work history and ticket references.
   titles survive validation, is unknown until a real chat turn. Residuals in ADR-072.
 
 ### 2026-12-11 - GH #81: four canonical book formats and a cleanup tool for the stored ones (ADR-074)
-- **Status**: PR open. The production cleanup is an operator step after merge and deploy
-  (`docs/runbooks/format-cleanup-81.md`); #81 stays open until it has run.
+- **Status**: Merged (PR #198) and deployed; the production cleanup ran 2026-12-11
+  (`docs/runbooks/format-cleanup-81.md`). #81 closes with the CHECK constraint entry below.
 - **Description**: `core/formats.py` holds the four formats and the one function that
   collapses variants; every path that writes a format uses it. `scripts/cleanup_formats.py`
   renames variant editions, merges a work's editions that collapse to the same format
@@ -686,6 +686,19 @@ This file tracks work history and ticket references.
   keeps its `ebook` default), and the cleanup will not apply while a stored format cannot be
   mapped. Follow-up after the production cleanup: a CHECK constraint on `editions.format` and
   `to_read.format`.
+
+### 2026-12-11 - GH #81: CHECK constraints on `editions.format` and `to_read.format` (ADR-074)
+- **Status**: PR open. Production must be migrated to `f6a7b8c9d0e1` BEFORE the merge
+  (ADR-058); steps in `docs/runbooks/format-cleanup-81.md`, "Follow-up: the CHECK
+  constraint". The merge closes #81.
+- **Description**: The production cleanup ran 2026-12-11 (editions: 888 ebook, 129
+  audiobook, 114 hardcover, 87 paperback, no NULL; no variant in `to_read.format`). Migration
+  `f6a7b8c9d0e1` adds `ck_editions_format_canonical` and `ck_to_read_format_canonical`, and
+  the models declare them. The migration refuses, naming values and counts, if a row is
+  outside the four.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/81
+- **Notes**: No row is changed. `import_rows.raw_format` has no constraint. A new format
+  needs a migration as well as a `core/formats.py` change.
 
 ### 2026-12-11 - Wrong ISBNs: writer guard and repair tool (GH #145; ADR-075)
 - **Status**: Code in review (PR refs #145). The prod repair is an operator step after merge

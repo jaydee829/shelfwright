@@ -1,0 +1,65 @@
+"""The format CHECK constraints (GH #81, ADR-074) are written in three places: the migration,
+the ORM models and `core/formats.py`. Alembic's autogenerate does not compare CHECK
+constraints, so the migration drift test cannot see them disagree. These tests can. The
+constraints themselves are executed in test/integration/test_format_check_constraint_db.py."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
+
+from agentic_librarian.core.formats import CANONICAL_FORMATS
+from agentic_librarian.db import models
+
+REPO = Path(__file__).resolve().parents[2]
+REVISION = "f6a7b8c9d0e1"
+EXPECTED_SQL = "format IS NULL OR format IN ('ebook', 'audiobook', 'paperback', 'hardcover')"
+
+
+@pytest.fixture(scope="module")
+def migration():
+    path = REPO / "alembic" / "versions" / f"{REVISION}_format_check_constraints.py"
+    spec = importlib.util.spec_from_file_location("format_check_migration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_migration_allows_exactly_the_canonical_formats(migration):
+    """Fails when `CANONICAL_FORMATS` changes: the database still enforces the old list
+    until a new migration replaces the constraints."""
+    assert migration.FORMATS == CANONICAL_FORMATS
+    assert migration.FORMAT_CHECK == EXPECTED_SQL
+
+
+def test_models_and_migration_declare_the_same_check(migration):
+    assert models.FORMAT_CHECK_SQL == migration.FORMAT_CHECK
+
+
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [
+        (models.Edition, "ck_editions_format_canonical"),
+        (models.ToRead, "ck_to_read_format_canonical"),
+    ],
+)
+def test_model_ddl_carries_the_check(migration, model, name):
+    sql = str(CreateTable(model.__table__).compile(dialect=postgresql.dialect()))
+
+    assert f"CONSTRAINT {name} CHECK ({EXPECTED_SQL})" in sql
+    assert (model.__tablename__, name) in migration.CONSTRAINTS
+
+
+def test_migration_is_the_single_head_on_top_of_to_read(migration):
+    config = Config(str(REPO / "alembic.ini"))
+    config.set_main_option("script_location", str(REPO / "alembic"))
+
+    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    assert migration.revision == REVISION
+    assert migration.down_revision == "e5f6a7b8c9d0"

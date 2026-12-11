@@ -193,16 +193,50 @@ def _editions(session, work_id) -> dict[str | None, str | None]:
         # The canonical edition exists: a variant updates it instead of adding a sibling.
         (["ebook"], "e-book", {"ebook": "9780000000001"}),
         (["ebook"], "Kindle Edition", {"ebook": "9780000000001"}),
-        # A pass that read a pre-cleanup spelling off an existing edition still updates that row.
-        (["e-book"], "e-book", {"e-book": "9780000000001"}),
-        (["ebook", "e-book"], "e-book", {"ebook": None, "e-book": "9780000000001"}),
-        # The same holds for an existing edition the vocabulary cannot map, or with no format:
-        # it is found by its exact value and updated, never recreated.
-        (["Unknown"], "Unknown", {"Unknown": "9780000000001"}),
+        # An existing edition with no format is found by its exact value and updated, never
+        # recreated.
         ([None], None, {None: "9780000000001"}),
     ],
 )
 def test_merge_edition_creates_only_canonical_formats(db_url, monkeypatch, existing, given, expected):
+    _assert_merge_edition(db_url, monkeypatch, existing, given, expected)
+
+
+@pytest.fixture
+def schema_before_the_format_checks(db_url):
+    """The schema before migration f6a7b8c9d0e1, where an edition can still hold a spelling
+    the CHECK constraint now refuses (a database between the #81 deploy and its cleanup)."""
+    from sqlalchemy import create_engine
+
+    from test.integration.constraint_helpers import drop_format_checks, restore_format_checks
+
+    engine = create_engine(db_url)
+    with engine.begin() as connection:
+        drop_format_checks(connection)
+    yield
+    with engine.begin() as connection:
+        restore_format_checks(connection)
+    engine.dispose()
+
+
+@pytest.mark.db_integration
+@pytest.mark.parametrize(
+    ("existing", "given", "expected"),
+    [
+        # A pass that read a pre-cleanup spelling off an existing edition still updates that row.
+        (["e-book"], "e-book", {"e-book": "9780000000001"}),
+        (["ebook", "e-book"], "e-book", {"ebook": None, "e-book": "9780000000001"}),
+        # The same holds for an existing edition the vocabulary cannot map.
+        (["Unknown"], "Unknown", {"Unknown": "9780000000001"}),
+    ],
+)
+def test_merge_edition_updates_an_existing_pre_cleanup_edition_in_place(
+    db_url, monkeypatch, schema_before_the_format_checks, existing, given, expected
+):
+    _assert_merge_edition(db_url, monkeypatch, existing, given, expected)
+
+
+def _assert_merge_edition(db_url, monkeypatch, existing, given, expected):
     from agentic_librarian.db.models import Edition, Work
 
     dbm = DatabaseManager(db_url)

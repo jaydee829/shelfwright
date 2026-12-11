@@ -2250,15 +2250,41 @@ This file documents key architectural decisions, their context, and trade-offs.
     and does not block.
   - The tool reads the foreign keys to `editions` and `reading_history` from the database
     and refuses if they are not the ones it handles.
-- **No migration in this PR. Follow-up after the production cleanup:** a CHECK constraint
-  on `editions.format` and on `to_read.format` (`format IS NULL OR format IN (the four)`).
-  It cannot be added first: it would fail on the rows the cleanup exists to fix.
+- **No migration in the PR that added the normaliser and the cleanup tool (#198).** The
+  CHECK constraint could not be added first: it would fail on the rows the cleanup exists
+  to fix.
+- **The database enforces it once the cleanup has run** (follow-up PR, 2026-12-11, after the
+  production cleanup left only the four values). Migration `f6a7b8c9d0e1` adds
+  `ck_editions_format_canonical` and `ck_to_read_format_canonical`:
+  `format IS NULL OR format IN ('ebook', 'audiobook', 'paperback', 'hardcover')`. Both are
+  declared on the ORM models too.
+  - The migration locks both tables, counts non-conforming rows, and refuses with the values
+    and counts per table if there are any, before adding anything.
+  - Plain `ADD CONSTRAINT`, not `NOT VALID` then `VALIDATE`: inside one migration
+    transaction the two-step form holds the same lock for the same time, and the scan is
+    about 1,200 and a few hundred rows.
+  - The migration writes the four values out and does not import `core/formats.py`. A unit
+    test fails when `CANONICAL_FORMATS` stops matching them.
 
 **Residuals:**
-- **Enforcement is in code until the CHECK constraint lands.** Raw SQL, an operator
-  script, or new code that constructs an `Edition` or sets `to_read.format` without going
-  through the paths above is not stopped by the database. The works-merge tool moves
-  existing editions between works and does not set formats.
+- **The constraint is exact-match and knows no variants.** Raw SQL, an operator script or
+  new code that writes `e-book` or `Paperback` without going through the normaliser now gets
+  an IntegrityError from the database, not a stored fifth value. Through the API that would
+  be a 500, so the boundaries above still have to do the refusing. The works-merge tool
+  moves existing editions between works and does not set formats.
+- **Changing the vocabulary takes a migration.** Adding a fifth format to
+  `CANONICAL_FORMATS` without replacing both constraints makes every write of the new value
+  fail. The unit test that pins the migration's list to `CANONICAL_FORMATS` is the reminder;
+  Alembic's autogenerate does not compare CHECK constraints, so the schema drift test
+  (`test_migrations.py`) cannot be. A separate integration test compares CHECK constraint
+  names between the models and the migrated database, for every table.
+- **The exact-string lookup of an existing edition is now only reachable for the four
+  values and NULL.** `merge_edition_and_narrators` still finds an existing `e-book` edition
+  by that string; with the constraint in place no such row can exist. The code is left as it
+  is, and its tests for that case drop the constraints first.
+- **The cleanup tool stays in the repository** and still runs against the constrained
+  schema (it plans nothing). Its integration tests drop the two constraints to seed the
+  variants it was written for.
 - **`import_rows.raw_format` gets no constraint.** It is a staging value; the worker maps it
   on the way out and the cleanup renames or reports what is stored.
 - **NULL formats stay.** No new edition is created with one, existing ones are untouched,

@@ -24,6 +24,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from agentic_librarian.core.formats import CANONICAL_FORMATS
+
+# GH #81 / ADR-074: the CHECK that migration f6a7b8c9d0e1 puts on editions.format and
+# to_read.format. Alembic's autogenerate does not compare CHECK constraints, so the drift
+# test cannot see a mismatch here: test_format_check_constraint.py pins this text to the
+# migration's, and test_format_check_constraint_db.py compares constraint names per table.
+FORMAT_CHECK_SQL = "format IS NULL OR format IN ({})".format(", ".join(f"'{value}'" for value in CANONICAL_FORMATS))
+
 
 class Base(DeclarativeBase):
     pass
@@ -200,6 +208,7 @@ class Edition(Base):
             unique=True,
             postgresql_nulls_not_distinct=True,
         ),
+        CheckConstraint(FORMAT_CHECK_SQL, name="ck_editions_format_canonical"),
     )
 
 
@@ -309,6 +318,7 @@ class ToRead(Base):
     __table_args__ = (
         CheckConstraint("source IN ('chat', 'reader', 'import')", name="ck_to_read_source"),
         CheckConstraint("state IN ('saved', 'reading', 'finished', 'removed')", name="ck_to_read_state"),
+        CheckConstraint(FORMAT_CHECK_SQL, name="ck_to_read_format_canonical"),
         Index(
             "uq_to_read_active",
             user_id,
