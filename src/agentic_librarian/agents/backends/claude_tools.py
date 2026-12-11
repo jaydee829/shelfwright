@@ -10,12 +10,15 @@ from typing import Any
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from agentic_librarian.core.formats import CANONICAL_FORMATS
 from agentic_librarian.mcp import server as mcp_server
 
 _SERVER_NAME = "librarian"
 
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
+# The four formats the catalog stores (GH #81); the tools refuse anything else.
+_FORMAT = {"type": "string", "enum": list(CANONICAL_FORMATS)}
 _STR_ARRAY = {"type": "array", "items": {"type": "string"}}
 
 
@@ -155,7 +158,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
                 "notes": _STR,
                 "date_completed": _STR,
                 "year": _INT,
-                "format": {**_STR, "enum": list(mcp_server.toread.VALID_FORMATS)},
+                "format": _FORMAT,
             },
             required=["title", "author", "status"],
         ),
@@ -172,20 +175,20 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "enrich_and_persist_work",
-        "Verify + enrich a discovered book via the scouts and persist it to the catalog; returns the work id, or null if the title does not resolve.",
-        _schema({"title": _STR, "author": _STR, "format": _STR}, required=["title", "author"]),
+        "Verify + enrich a discovered book via the scouts and persist it to the catalog; returns the work id, or null if the title does not resolve. format is ebook, audiobook, paperback or hardcover (default ebook).",
+        _schema({"title": _STR, "author": _STR, "format": _FORMAT}, required=["title", "author"]),
         mcp_server.enrich_and_persist_work,
     ),
     (
         "add_book_to_history",
-        "Add ONE book to the reading history (enrich first if needed); a re-read with a new date adds a new read event.",
+        "Add ONE book to the reading history (enrich first if needed); a re-read with a new date adds a new read event. format is ebook, audiobook, paperback or hardcover (default ebook).",
         _schema(
             {
                 "title": _STR,
                 "author": _STR,
                 "date_completed": _STR,
                 "rating": _INT,
-                "format": _STR,
+                "format": _FORMAT,
                 "notes": _STR,
             },
             required=["title", "author"],

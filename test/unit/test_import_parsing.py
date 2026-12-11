@@ -255,3 +255,35 @@ def test_parse_rows_normalizes_malformed_author_cell():
     rows = [{"t": "Beware of Chicken", "a": "Casualfarmer, CasualFarmer"}]
     parsed = parsing.parse_rows(rows, mapping)
     assert parsed[0].raw_author == "Casualfarmer"
+
+
+# --- formats (GH #81): the import uses the shared vocabulary; an unknown binding is "ebook". ---
+
+
+@pytest.mark.parametrize(
+    ("binding", "expected"),
+    [
+        ("Trade Paperback", "paperback"),
+        ("Mass Market Paperback", "paperback"),
+        ("e-book", "ebook"),
+        ("Audio Drama", "audiobook"),
+        ("Leatherbound", "hardcover"),
+        ("Hardcover", "hardcover"),
+        # Not a binding the vocabulary knows: the import's own default.
+        ("Board Book", "ebook"),
+        ("Unknown Binding", "ebook"),
+        ("", "ebook"),
+    ],
+)
+def test_parse_rows_collapses_bindings_to_the_four_formats(binding, expected):
+    mapping = {
+        "title": "t",
+        "author": "a",
+        "format": "b",
+        "date_completed": None,
+        "rating": None,
+        "notes": None,
+        "shelf": None,
+    }
+    parsed = parsing.parse_rows([{"t": "A Book", "a": "An Author", "b": binding}], mapping)
+    assert parsed[0].raw_format == expected

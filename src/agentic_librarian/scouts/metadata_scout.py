@@ -13,6 +13,7 @@ from googleapiclient.discovery import build
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
 from agentic_librarian.scouts.record_guard import (
     EBOOK,
@@ -396,6 +397,13 @@ class HardcoverScout(APIScout):
         """
         want = medium(format_val)
 
+        def same_format(edition_format: object, asked_format: object) -> bool:
+            # "Trade Paperback" is the paperback asked for (core.formats, ADR-074).
+            known = canonical_format(edition_format)
+            if known is not None:
+                return known == canonical_format(asked_format)
+            return str(edition_format or "").casefold() == str(asked_format or "").casefold()
+
         def fits(e: dict) -> bool:
             language = e.get("language")
             if isinstance(language, dict) and language.get("code2") not in (None, "en"):
@@ -409,7 +417,7 @@ class HardcoverScout(APIScout):
         def rank(e: dict) -> tuple:
             return (
                 bool(e.get("isbn_13")),
-                (e.get("edition_format") or "").casefold() == (format_val or "").casefold(),
+                same_format(e.get("edition_format"), format_val),
                 ((e.get("country") or {}).get("name")) == "United States of America",
                 e.get("users_count") or 0,
             )

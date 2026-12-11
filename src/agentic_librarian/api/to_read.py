@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.tropes import ranked_tropes
+from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.models import Edition, ReadingHistory, ToRead, Work
 from agentic_librarian.db.session import DatabaseManager
@@ -205,8 +206,8 @@ def _format(value: Any) -> str | None:
     """A request's format, normalized; None when absent. 422 when it is not one of the four."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    normalized = value.strip().lower() if isinstance(value, str) else None
-    if normalized not in service.VALID_FORMATS:
+    normalized = canonical_format(value)
+    if normalized is None:
         raise HTTPException(status_code=422, detail=FORMAT_DETAIL)
     return normalized
 

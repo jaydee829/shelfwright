@@ -26,6 +26,7 @@ class HistoryIngestor:
 
         # Apply cleaning utilities
         df = cleaning.split_formats(df)
+        df = cleaning.drop_unknown_formats(df)
         df = cleaning.split_authors(df)
 
         # Parse dates with context (infer year from previous/next rows)

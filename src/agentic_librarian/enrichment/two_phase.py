@@ -26,6 +26,7 @@ from sqlalchemy import func
 from sqlalchemy import text as sa_text  # aliased: a loop variable in _warm_embeddings shadows 'text' (F402)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.models import (
@@ -117,7 +118,8 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     import may have inserted the work while the scouts ran — the #95 TOCTOU window is
     back to milliseconds). Returns (work_id, created), or None if the scouts found
     nothing. Logs NO reading_history (see add_read_event)."""
-    fmt = (fmt or "ebook")[:50]
+    # GH #81: raises before any session or scout call; nothing is looked up or written.
+    fmt = require_format(fmt or "ebook")
 
     def _find_existing(session):
         return (
@@ -191,7 +193,16 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
 
     GH #160/#129: the same holds for the To Read list — the reader's active entry for
     work_id (saved or reading) becomes 'finished' in this transaction, on both branches,
-    and the result reports it as `to_read_resolved`. `pick_resolved` keeps its meaning."""
+    and the result reports it as `to_read_resolved`. `pick_resolved` keeps its meaning.
+
+    GH #81: a known variant of a format ("e-book") is logged against the canonical
+    (work_id, format) edition.
+
+    Raises:
+        UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.
+            Raised before any session is opened: no entry or pick is resolved, nothing is
+            written."""
+    fmt = require_format(fmt)
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         # Entry before pick: mark_finished locks the To Read row, and every other writer of

@@ -59,6 +59,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from agentic_librarian.core.formats import canonical_format
+
 NO_MATCH, SUBTITLE, DIRECT = 0, 1, 2
 
 _NUMBER_WORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
@@ -415,6 +417,7 @@ _AUDIO_WORDS = ("audio", "audible", "cassette", "mp3", "cd")
 _EBOOK_WORDS = ("ebook", "e-book", "kindle", "epub", "digital", "nook", "kobo")
 _PRINT_WORDS = ("paperback", "hardcover", "hardback", "mass market", "library binding", "board book", "print")
 _READING_FORMATS = {"listened": AUDIO, "ebook": EBOOK, "read": PRINT}
+_CANONICAL_MEDIUM = {"audiobook": AUDIO, "ebook": EBOOK, "paperback": PRINT, "hardcover": PRINT}
 
 
 def medium(format_text: object, reading_format: object = None) -> str | None:
@@ -430,6 +433,11 @@ def medium(format_text: object, reading_format: object = None) -> str | None:
         None when neither says: such an edition matches no requested format. "Web Novel"
         is one on purpose (1500 "pages" and no ISBN).
     """
+    # The catalog's own four formats and their known spellings first (core.formats, ADR-074);
+    # the word check below covers what sources write beyond those ("OverDrive Listen audiobook").
+    known = _CANONICAL_MEDIUM.get(canonical_format(format_text))
+    if known:
+        return known
     text = format_text.casefold() if isinstance(format_text, str) else ""
     words = set(re.findall(r"[a-z0-9-]+", text))
     for kind, markers in ((AUDIO, _AUDIO_WORDS), (EBOOK, _EBOOK_WORDS), (PRINT, _PRINT_WORDS)):

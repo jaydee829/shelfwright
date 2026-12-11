@@ -131,9 +131,9 @@ EXPECTED = {
         ("9798232923594", 446),
     ),
     "the_shadow_of_the_gods": (
-        ("The Shadow of the Gods", "9780356514192", ACCEPT),
         ("The Shadow of the Gods", "9780316539876", ACCEPT),
-        ("9780356514192", 496),
+        ("The Shadow of the Gods", "9780316539876", ACCEPT),
+        ("9780316539876", 529),
     ),
 }
 
@@ -204,7 +204,7 @@ def test_the_search_query_is_the_title_without_its_series_parenthetical(name, qu
         pytest.param("Kindle", "9781466800113", "ebook", id="kindle_is_an_ebook"),
         pytest.param("Paperback", "9781250007209", "Paperback", id="paperback"),
         pytest.param("Hardcover", "9780312641894", "Hardcover", id="hardcover"),
-        pytest.param("audiobook", "9781427237088", "Audiobook", id="audiobook"),
+        pytest.param("audiobook", "9781427215000", "Audio CD", id="audiobook"),
         pytest.param("Web Novel", None, None, id="a_format_that_is_no_medium"),
     ],
 )

@@ -35,6 +35,7 @@ from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
 from agentic_librarian.chat import stream, transcript
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import budgets, tiers, usage
+from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.migration_guard import check_migrations
@@ -211,9 +212,6 @@ def get_history(
         return [_history_item(h) for h in history_entries]
 
 
-HISTORY_FORMATS = {"ebook", "audiobook", "paperback", "hardcover"}
-
-
 class HistoryUpdate(BaseModel):
     date_completed: date | None = None
     rating: int | None = None
@@ -246,9 +244,9 @@ class HistoryUpdate(BaseModel):
     def _format_vocab(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        normalized = v.strip().lower()
-        if normalized not in HISTORY_FORMATS:
-            raise ValueError("format must be one of: ebook, audiobook, paperback, hardcover")
+        normalized = canonical_format(v)
+        if normalized is None:
+            raise ValueError(f"format must be one of: {', '.join(CANONICAL_FORMATS)}")
         return normalized
 
 

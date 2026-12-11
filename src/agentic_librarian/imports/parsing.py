@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from agentic_librarian.core.formats import canonical_format
+
 # Goodreads exports carry this stable header signature.
 _GOODREADS_SIGNATURE = {"Book Id", "Title", "Author", "Exclusive Shelf"}
 
@@ -30,21 +32,6 @@ _SYNONYMS = {
     "notes": ["my review", "review", "notes", "comment"],
     "shelf": ["exclusive shelf", "shelf", "status"],
 }
-
-_BINDING_TO_FORMAT = {
-    "kindle edition": "ebook",
-    "ebook": "ebook",
-    "kindle": "ebook",
-    "paperback": "paperback",
-    "mass market paperback": "paperback",
-    "hardcover": "hardcover",
-    "hardback": "hardcover",
-    "audiobook": "audiobook",
-    "audio cd": "audiobook",
-    "audible audio": "audiobook",
-    "audio": "audiobook",
-}
-
 
 # Completion-date formats, tried in order. A deterministic explicit list, NOT dateutil:
 # users can map any column here, and dateutil fills missing components from today's date
@@ -249,7 +236,8 @@ def _parse_rating(text: str) -> int | None:
 
 
 def _normalize_format(text: str) -> str:
-    return _BINDING_TO_FORMAT.get(_norm(text), "ebook")
+    # A binding the shared vocabulary does not know (or an empty cell) imports as "ebook".
+    return canonical_format(text) or "ebook"
 
 
 def parse_rows(rows: list[dict], mapping: dict[str, str | None]) -> list[ParsedRow]:

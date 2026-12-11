@@ -160,3 +160,96 @@ def test_persist_defaults_blank_or_invalid_role_to_author(db_url, monkeypatch):
             "Padded Role Editor": "Editor",
             "Numeric Role Author": "Author",
         }
+
+
+# --- GH #81: an edition is only ever created with a canonical format. ---
+
+
+def _persist_edition(session, monkeypatch, *, work_id, fmt, isbn_13):
+    from agentic_librarian.etl.persist import merge_edition_and_narrators
+
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    edition = merge_edition_and_narrators(
+        session, work_id=work_id, fmt=fmt, isbn_13=isbn_13, style_manager=StyleManager(session=session)
+    )
+    session.flush()
+    return edition
+
+
+def _editions(session, work_id) -> dict[str | None, str | None]:
+    from agentic_librarian.db.models import Edition
+
+    return {e.format: e.isbn_13 for e in session.query(Edition).filter_by(work_id=work_id).all()}
+
+
+@pytest.mark.db_integration
+@pytest.mark.parametrize(
+    ("existing", "given", "expected"),
+    [
+        # Nothing there: the edition is created under the collapsed format.
+        ([], "e-book", {"ebook": "9780000000001"}),
+        ([], "Trade Paperback", {"paperback": "9780000000001"}),
+        ([], "hardcover", {"hardcover": "9780000000001"}),
+        # The canonical edition exists: a variant updates it instead of adding a sibling.
+        (["ebook"], "e-book", {"ebook": "9780000000001"}),
+        (["ebook"], "Kindle Edition", {"ebook": "9780000000001"}),
+        # A pass that read a pre-cleanup spelling off an existing edition still updates that row.
+        (["e-book"], "e-book", {"e-book": "9780000000001"}),
+        (["ebook", "e-book"], "e-book", {"ebook": None, "e-book": "9780000000001"}),
+        # The same holds for an existing edition the vocabulary cannot map, or with no format:
+        # it is found by its exact value and updated, never recreated.
+        (["Unknown"], "Unknown", {"Unknown": "9780000000001"}),
+        ([None], None, {None: "9780000000001"}),
+    ],
+)
+def test_merge_edition_creates_only_canonical_formats(db_url, monkeypatch, existing, given, expected):
+    from agentic_librarian.db.models import Edition, Work
+
+    dbm = DatabaseManager(db_url)
+    with dbm.get_session() as session:
+        work = Work(title="Format Variants")
+        session.add(work)
+        session.flush()
+        session.add_all([Edition(work_id=work.id, format=fmt) for fmt in existing])
+        session.flush()
+
+        edition = _persist_edition(session, monkeypatch, work_id=work.id, fmt=given, isbn_13="9780000000001")
+
+        assert _editions(session, work.id) == expected
+        assert edition.isbn_13 == "9780000000001"
+    dbm.engine.dispose()
+
+
+@pytest.mark.db_integration
+@pytest.mark.parametrize("given", ["Unknown", "graphic novel", "", None])
+@pytest.mark.parametrize("existing", [[], ["ebook"]], ids=["no_editions", "another_edition"])
+def test_merge_edition_refuses_to_create_an_edition_outside_the_four(db_url, monkeypatch, existing, given):
+    """The last line of defence: whatever a caller let through, no edition is created under
+    a format the catalog does not store, and no narrator is created on the way."""
+    from agentic_librarian.core.formats import UnknownFormatError
+    from agentic_librarian.db.models import Edition, Narrator, Work
+    from agentic_librarian.etl.persist import merge_edition_and_narrators
+
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    dbm = DatabaseManager(db_url)
+    with dbm.get_session() as session:
+        work = Work(title="Format Refused")
+        session.add(work)
+        session.flush()
+        session.add_all([Edition(work_id=work.id, format=fmt) for fmt in existing])
+        session.flush()
+
+        with pytest.raises(UnknownFormatError, match="format must be one of ebook, audiobook, paperback, hardcover"):
+            merge_edition_and_narrators(
+                session,
+                work_id=work.id,
+                fmt=given,
+                isbn_13="9780000000001",
+                narrator_names=["An Invented Narrator"],
+                style_manager=StyleManager(session=session),
+            )
+        session.flush()
+
+        assert _editions(session, work.id) == dict.fromkeys(existing)
+        assert session.query(Narrator).count() == 0
+    dbm.engine.dispose()

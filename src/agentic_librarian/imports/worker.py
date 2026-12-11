@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from uuid import UUID
 
+from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.models import ImportRow
 from agentic_librarian.db.session import DatabaseManager
@@ -77,7 +78,9 @@ def process_import_row(row_id: UUID) -> str:
         data = {
             "title": row.raw_title or "",
             "author": row.raw_author or "",
-            "fmt": row.raw_format or "ebook",
+            # The import's own default (parsing._normalize_format), applied again here for a
+            # row staged before GH #81 with a spelling the write path would now refuse.
+            "fmt": canonical_format(row.raw_format) or "ebook",
             "completed": row.date_completed,
             "rating": row.rating,
             "notes": row.notes,

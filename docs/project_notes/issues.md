@@ -672,6 +672,21 @@ This file tracks work history and ticket references.
   live model: how often the Librarian fills the fields, and how often its trope names and
   titles survive validation, is unknown until a real chat turn. Residuals in ADR-072.
 
+### 2026-12-11 - GH #81: four canonical book formats and a cleanup tool for the stored ones (ADR-074)
+- **Status**: PR open. The production cleanup is an operator step after merge and deploy
+  (`docs/runbooks/format-cleanup-81.md`); #81 stays open until it has run.
+- **Description**: `core/formats.py` holds the four formats and the one function that
+  collapses variants; every path that writes a format uses it. `scripts/cleanup_formats.py`
+  renames variant editions, merges a work's editions that collapse to the same format
+  (history and narrators repointed, duplicate reads resolved), and renames variants in
+  `to_read.format` and `import_rows.raw_format`. Dry run writes a report; apply refuses unless
+  a fresh plan equals it.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/81
+- **Notes**: No migration. Every writer refuses a format outside the four (the CSV import
+  keeps its `ebook` default), and the cleanup will not apply while a stored format cannot be
+  mapped. Follow-up after the production cleanup: a CHECK constraint on `editions.format` and
+  `to_read.format`.
+
 ### 2026-12-11 - Wrong ISBNs: writer guard and repair tool (GH #145; ADR-075)
 - **Status**: Code in review (PR refs #145). The prod repair is an operator step after merge
   and deploy; the issue stays open until it has run.
