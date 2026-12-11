@@ -139,10 +139,15 @@ function BookRow({ item }: { item: ChatRec }) {
   }
 
   return (
-    <div ref={rowRef} className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}`}>
+    <div
+      ref={rowRef}
+      className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}${view.state === 'none' ? ' is-undecided' : ''}`}
+    >
       <div className="book-row__main">
-        {/* Title and author share one line, clipped by CSS only (the author gives way first);
-            `title` keeps the whole text of each reachable. The separator is CSS. */}
+        {/* Clipped by CSS only; `title` keeps the whole text of each reachable. On desktop the
+            two share one line ("Title · Author", the separator is CSS). On phones this wrapper
+            dissolves and they are two lines, with the actions beside one or the other
+            depending on `is-undecided` (ChatBookRows.css). */}
         <span className="book-row__title book-row__clip" title={item.title}>{item.title}</span>
         {authors && <span className="book-row__author book-row__clip" title={authors}>{authors}</span>}
       </div>
