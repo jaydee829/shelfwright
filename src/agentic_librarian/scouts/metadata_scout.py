@@ -13,6 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.style_vocab import prompts as style_prompts
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -538,6 +539,37 @@ class StyleScout(LLMScout):
         """
         text = self._llm.generate(prompt, grounded=True)
         return _flatten_style_map(self._safe_extract_json(text, "Narrator Style", name))
+
+    # --- Style vocabulary trial (GH #72/#82/#178) ---
+    # Not called by production enrichment: search() above still uses the free-text prompts.
+    # These return the model's parsed JSON untouched (no flattening, no hoisting) so that
+    # style_vocab.validation sees, and can count, exactly what the model wrote.
+
+    def scout_work_vocab(
+        self, title: str, authors: list[str], series: str | None = None, grounded: bool = True
+    ) -> dict | None:
+        """Scouts one work against the style vocabulary. Returns raw JSON, or None if unparseable."""
+        prompt = style_prompts.build_work_prompt(title, authors, series)
+        text = self._llm.generate(prompt, grounded=grounded)
+        return self._safe_extract_json(text, "Work Vocab", title)
+
+    def scout_author_vocab(self, name: str, grounded: bool = True) -> dict | None:
+        """Scouts an author against the style vocabulary (trial comparison only)."""
+        text = self._llm.generate(style_prompts.build_author_prompt(name), grounded=grounded)
+        return self._safe_extract_json(text, "Author Vocab", name)
+
+    def scout_narrator_vocab(self, name: str, grounded: bool = True) -> dict | None:
+        """Scouts a narrator against the style vocabulary."""
+        text = self._llm.generate(style_prompts.build_narrator_prompt(name), grounded=grounded)
+        return self._safe_extract_json(text, "Narrator Vocab", name)
+
+    def scout_edition_vocab(
+        self, title: str, authors: list[str], narrators: list[str], grounded: bool = True
+    ) -> dict | None:
+        """Scouts one audiobook recording's casting and production against the style vocabulary."""
+        prompt = style_prompts.build_edition_prompt(title, authors, narrators)
+        text = self._llm.generate(prompt, grounded=grounded)
+        return self._safe_extract_json(text, "Edition Vocab", title)
 
 
 class LLMTropeScout(LLMScout):
