@@ -328,6 +328,57 @@ describe('ChatBookRows', () => {
     expect(line.children[1]).toHaveTextContent(/^Terry Pratchett, Neil Gaiman$/)
   })
 
+  it('keeps title, author, actions in that DOM order, and marks an undecided row', async () => {
+    // The phone layout is CSS on this one structure: the title·author wrapper dissolves
+    // (display: contents) and the three reflow into two lines. It needs to know whether the
+    // row is undecided, because that decides which line the actions sit on.
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
+    vi.mocked(removeToRead).mockResolvedValueOnce(entry({ state: 'removed' }))
+    const user = userEvent.setup()
+    render(<ChatBookRows items={[rec(), rec({ pitch_id: 'p2', title: 'Babel', state: 'reading', entry_id: 'e2' })]} />)
+
+    expect(Array.from(row().children).map((c) => c.classList[0])).toEqual(['book-row__main', 'book-row__actions'])
+    expect(Array.from(row().querySelector('.book-row__main')!.children).map((c) => c.classList[0])).toEqual([
+      'book-row__title',
+      'book-row__author',
+    ])
+    expect(row()).toHaveClass('is-undecided')
+    expect(row('Babel')).not.toHaveClass('is-undecided')
+
+    await user.click(saveButton())
+    await within(row()).findByText('Saved')
+    expect(row()).not.toHaveClass('is-undecided')
+
+    await user.click(screen.getByRole('button', { name: 'Undo saving Piranesi' }))
+    await waitFor(() => expect(row()).toHaveClass('is-undecided'))
+  })
+
+  it('the phone stylesheet reflows the same markup into two lines', () => {
+    // rules only: the comments describe the phone layout from above the media query
+    const css = readFileSync(resolve(import.meta.dirname, 'ChatBookRows.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s+/g, ' ')
+    const phone = css.slice(css.indexOf('@media (max-width: 767px)'))
+    const rule = (selector: string) => phone.slice(phone.indexOf(`${selector} {`)).split('}')[0]
+    // the desktop one-line wrapper dissolves, so title and author lay out as row children
+    expect(rule('.book-row__main')).toContain('display: contents')
+    // no "·" before the author when it is on its own line
+    expect(rule('.book-row__author::before')).toContain('content: none')
+    // decided: title (and state) on line 1, author alone on line 2
+    expect(rule('.book-row__title')).toContain('order: 1')
+    expect(rule('.book-row__actions')).toContain('order: 2')
+    expect(rule('.book-row__author')).toContain('order: 3')
+    expect(rule('.book-row__author')).toContain('flex: 1 1 100%')
+    // undecided: title alone on line 1; author then the two actions on line 2
+    expect(rule('.book-row.is-undecided .book-row__title')).toContain('flex-basis: 100%')
+    expect(rule('.book-row.is-undecided .book-row__author')).toContain('order: 2')
+    expect(rule('.book-row.is-undecided .book-row__actions')).toContain('order: 3')
+    // the desktop rules above the media query are untouched: still one line with a separator
+    const desktop = css.slice(0, css.indexOf('@media (max-width: 767px)'))
+    expect(desktop).toContain('.book-row__author::before { content: "·"')
+    expect(desktop).not.toContain('display: contents')
+  })
+
   it('a book with no author has a title line and nothing else', () => {
     render(<ChatBookRows items={[rec({ authors: [] })]} />)
     const line = document.querySelector('.book-row__main') as HTMLElement
