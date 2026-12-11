@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 export type LineIconName =
-  | 'chat' | 'history' | 'picks' | 'analysis' | 'add' | 'import' | 'shelf' | 'heart' | 'retry'
+  | 'chat' | 'history' | 'bookmark' | 'analysis' | 'add' | 'import' | 'shelf' | 'heart' | 'retry'
 
 const PATHS: Record<LineIconName, ReactNode> = {
   chat: <path d="M5 6 h14 a2 2 0 0 1 2 2 v6 a2 2 0 0 1 -2 2 h-9 l-4 3 v-3 H5 a2 2 0 0 1 -2 -2 V8 a2 2 0 0 1 2 -2 z" />,
@@ -11,7 +11,7 @@ const PATHS: Record<LineIconName, ReactNode> = {
       <path d="M12 7 V18" />
     </>
   ),
-  picks: <path d="M12 6 c.55 4.2 1.85 5.5 6 6 c-4.15 .5 -5.45 1.8 -6 6 c-.55 -4.2 -1.85 -5.5 -6 -6 c4.15 -.5 5.45 -1.8 6 -6 z" />,
+  bookmark: <path d="M7.5 4.5 h9 a1 1 0 0 1 1 1 V19.5 l-5.5 -3.8 l-5.5 3.8 V5.5 a1 1 0 0 1 1 -1 z" />,
   analysis: (
     <>
       <line x1="5" y1="18" x2="19" y2="18" />

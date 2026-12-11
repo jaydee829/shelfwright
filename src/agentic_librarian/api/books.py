@@ -85,5 +85,6 @@ def add_book(req: AddBookRequest, user: AuthenticatedUser = Depends(get_current_
         "read_number": event["read_number"],
         "already_logged": event["already_logged"],
         "pick_resolved": event["pick_resolved"],
+        "to_read_resolved": event.get("to_read_resolved", False),
         "enrichment_enqueued": enqueued,
     }

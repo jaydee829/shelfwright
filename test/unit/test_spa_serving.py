@@ -91,7 +91,7 @@ _NAV_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
 @pytest.mark.parametrize(
     "path",
-    ["/history", "/recommendations", "/analysis", "/add", "/import", "/settings", "/history/abc/edit"],
+    ["/history", "/to-read", "/recommendations", "/analysis", "/add", "/import", "/settings", "/history/abc/edit"],
 )
 def test_browser_navigation_to_spa_route_serves_shell(tmp_path, monkeypatch, path):
     dist = _build_dist(tmp_path)
@@ -102,7 +102,7 @@ def test_browser_navigation_to_spa_route_serves_shell(tmp_path, monkeypatch, pat
     assert r.headers["cache-control"] == "no-cache"
 
 
-@pytest.mark.parametrize("path", ["/history", "/recommendations", "/analysis"])
+@pytest.mark.parametrize("path", ["/history", "/to-read", "/analysis"])
 def test_bare_api_path_now_serves_the_shell(tmp_path, monkeypatch, path):
     # Post-#151: user-facing routes live under /api/*, so an un-prefixed path can never
     # be an API route — it falls through to the SPA catch-all shell regardless of Accept.
@@ -114,7 +114,7 @@ def test_bare_api_path_now_serves_the_shell(tmp_path, monkeypatch, path):
     assert 'id="root"' in r.text
 
 
-@pytest.mark.parametrize("path", ["/api/history", "/api/recommendations", "/api/analysis"])
+@pytest.mark.parametrize("path", ["/api/history", "/api/to-read", "/api/analysis"])
 def test_prefixed_api_path_is_gated(tmp_path, monkeypatch, path):
     # The API moved under /api and is still auth-gated (401 without a token, not the shell).
     dist = _build_dist(tmp_path)
@@ -122,6 +122,26 @@ def test_prefixed_api_path_is_gated(tmp_path, monkeypatch, path):
     r = TestClient(app).get(path, headers={"Accept": "*/*"})
     assert r.status_code == 401
     assert r.json() == {"detail": "Missing bearer token."}
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/recommendations"),  # retired with the Picks tab (GH #160)
+        ("post", "/api/recommendations/00000000-0000-0000-0000-000000000001/status"),
+        ("get", "/api/no-such-route"),
+        ("get", "/api"),
+    ],
+)
+def test_unknown_api_path_is_a_json_404_not_the_shell(tmp_path, monkeypatch, method, path):
+    # A tab still running an older bundle calls a route that no longer exists. It must get
+    # an API answer (which its error handling understands), never 200 + index.html.
+    dist = _build_dist(tmp_path)
+    monkeypatch.setenv("SPA_DIST_DIR", str(dist))
+    r = getattr(TestClient(app), method)(path, headers={"Accept": "*/*"})
+    assert r.status_code in (404, 405)
+    assert r.headers["content-type"].startswith("application/json")
+    assert 'id="root"' not in r.text
 
 
 def test_navigation_to_a_real_static_file_is_not_hijacked(tmp_path, monkeypatch):

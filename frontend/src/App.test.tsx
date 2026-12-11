@@ -22,7 +22,7 @@ vi.mock('./components/NotInvited', () => ({ default: () => <div>not-invited-scre
 // Views render nothing meaningful here; we only assert the gate + shell.
 vi.mock('./views/ChatView', () => ({ default: () => <div>chat-view</div> }))
 vi.mock('./views/HistoryView', () => ({ default: () => <div>history-view</div> }))
-vi.mock('./views/RecommendationsView', () => ({ default: () => <div>recs-view</div> }))
+vi.mock('./views/ToReadView', () => ({ default: () => <div>to-read-view</div> }))
 vi.mock('./views/AnalysisView', () => ({ default: () => <div>analysis-view</div> }))
 vi.mock('./views/AddBookView', () => ({ default: () => <div>add-view</div> }))
 vi.mock('./views/HistoryEditView', () => ({ default: () => <div>history-edit-view</div> }))
@@ -63,6 +63,15 @@ describe('App gate', () => {
     render(<App />)
     expect(screen.getByText('chat-view')).toBeInTheDocument()
     expect(screen.getByRole('navigation')).toBeInTheDocument()
+  })
+
+  it.each(['/to-read', '/recommendations'])('renders the To Read view at %s', (path) => {
+    // /recommendations was the Picks tab: old bookmarks and home-screen shortcuts must land.
+    state.status = 'ready'
+    window.history.pushState({}, '', path)
+    render(<App />)
+    expect(screen.getByText('to-read-view')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/to-read')
   })
 
   it('renders the import route', () => {

@@ -12,6 +12,18 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-10 - GH #160, #129: To Read list and Reading now (PR 1 of 3)
+- **Status**: PR open (awaiting prod migration, screenshots review and merge)
+- **Description**: New `to_read` table and `toread.service`; `/api/to-read` routes; To Read tab
+  replaces Picks (Reading now / On the list, Start reading, Finished, I read this, Put back,
+  Remove with Undo, Add a book); History lists in-progress books first; imports of to-read and
+  currently-reading shelves land on the list; works-merge handles `to_read`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/160 ,
+  https://github.com/jaydee829/shelfwright/issues/129
+- **Notes**: ADR-070, runbook `docs/runbooks/to-read-rollout.md` (migrate prod BEFORE merge).
+  `/api/recommendations` and the Picks view are gone; `/recommendations` redirects to
+  `/to-read`. Two transitional writes are removed by PR 2 (#163). PR 3 is #68.
+
 ### 2026-12-10 - GH #128: per-book recommendation justifications
 - **Status**: PR open (awaiting merge)
 - **Description**: `log_suggestion` contract (one call per book, one-or-two-sentence rationale

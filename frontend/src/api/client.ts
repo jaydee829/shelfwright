@@ -33,19 +33,49 @@ export interface HistoryItem {
   enrichment_enqueued?: boolean
 }
 
-export interface Recommendation {
+export type BookFormat = 'ebook' | 'audiobook' | 'paperback' | 'hardcover'
+
+/** One book on the To Read list (GH #160, #129). */
+export interface ToReadEntry {
   id: string
   work_id: string
   title: string
   authors: string[]
+  genres: string[]
+  source: 'chat' | 'reader' | 'import'
+  state: 'saved' | 'reading' | 'finished' | 'removed'
+  format: BookFormat | null
+  started_at: string | null
+  created_at: string
+  /** The Librarian's reason, when the entry came from a pitch. */
   justification: string | null
-  context: string | null
-  suggested_at: string | null
-  status: string
-  read_status?: 'new' | 'reread'
-  last_read?: string | null
+  because_tropes: string[] | null
+  because_title: string | null
+  /** Display order is the server's: render as given, never re-sort. */
+  tropes: string[]
+  read_status: 'new' | 'reread'
+  last_read: string | null
+  rating: number | null
+}
+
+export interface ToReadList {
+  reading: ToReadEntry[]
+  saved: ToReadEntry[]
+}
+
+/** Send `date_completed` (YYYY-MM-DD) or `year`; an exact date wins when both are sent. */
+export interface FinishInput {
+  date_completed?: string
+  year?: number
   rating?: number | null
-  genres?: string[]
+  format?: BookFormat
+}
+
+export interface FinishResult {
+  entry: ToReadEntry
+  history_id: string | null
+  read_number: number
+  already_logged: boolean
 }
 
 export interface Ranked {
@@ -225,17 +255,49 @@ export async function updateHistory(id: string, body: HistoryUpdate): Promise<Hi
   return res.json()
 }
 
-export function getRecommendations(): Promise<Recommendation[]> {
-  return getJson<Recommendation[]>('/recommendations')
+// ---- To Read list (GH #160, #129) ----
+
+export function getToRead(): Promise<ToReadList> {
+  return getJson<ToReadList>('/to-read')
 }
 
-export async function setRecommendationStatus(id: string, status: 'Dismissed' | 'Read' | 'Removed'): Promise<void> {
-  const res = await authedFetchRaw(`/recommendations/${id}/status`, {
+/** POST to a To Read route. A failure is an ApiError whose detail is the server's own
+ *  sentence when it sent one (a 422 "We couldn't find that book…", a 409 "…has moved…"). */
+async function postToRead<T>(path: string, what: string, body?: unknown): Promise<T> {
+  const res = await authedFetchRaw(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status }),
+    body: JSON.stringify(body ?? {}),
   })
-  if (!res.ok) throw httpError('dismiss', res)
+  if (!res.ok) throw await importError(res, what)
+  return res.json() as Promise<T>
+}
+
+/** Add a book the reader chose. Saving one that is already on the list returns that entry. */
+export function addToRead(book: { work_id: string } | { title: string; author: string }): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>('/to-read', 'add to read', book)
+}
+
+export function startReading(id: string, format: BookFormat): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>(`/to-read/${encodeURIComponent(id)}/start`, 'start reading', { format })
+}
+
+export function putBackToRead(id: string): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>(`/to-read/${encodeURIComponent(id)}/put-back`, 'put back')
+}
+
+export function removeToRead(id: string): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>(`/to-read/${encodeURIComponent(id)}/remove`, 'remove')
+}
+
+/** Undo a remove. */
+export function restoreToRead(id: string): Promise<ToReadEntry> {
+  return postToRead<ToReadEntry>(`/to-read/${encodeURIComponent(id)}/restore`, 'restore')
+}
+
+/** Log the read to History and take the book off the list. */
+export function finishToRead(id: string, input: FinishInput): Promise<FinishResult> {
+  return postToRead<FinishResult>(`/to-read/${encodeURIComponent(id)}/finish`, 'finish', input)
 }
 
 export function getAnalysis(): Promise<Analysis> {
@@ -268,6 +330,8 @@ export interface AddBookResult {
   already_logged: boolean
   enrichment_enqueued: boolean
   pick_resolved: boolean
+  /** The book was on the To Read list and logging the read took it off. */
+  to_read_resolved?: boolean
 }
 
 export async function addBook(input: AddBookInput): Promise<AddBookResult> {
@@ -402,12 +466,15 @@ async function importError(res: Response, what: string): Promise<ApiError> {
 
 const NO_SERVER_MESSAGE = ' → '
 
-/** What to show the user for a failed import call: the server's own message when it sent
- *  one (row limits, an import already running, quota), otherwise `fallback` — never the
- *  internal "what → status" placeholder, and never a non-ApiError's raw text. */
-export function importErrorMessage(e: unknown, fallback: string): string {
+/** What to show the user for a failed call: the server's own message when it sent one,
+ *  otherwise `fallback` — never the internal "what → status" placeholder, and never a
+ *  non-ApiError's raw text. */
+export function serverMessage(e: unknown, fallback: string): string {
   return e instanceof ApiError && e.detail && !e.detail.includes(NO_SERVER_MESSAGE) ? e.detail : fallback
 }
+
+/** `serverMessage` under its original name (row limits, an import already running, quota). */
+export const importErrorMessage = serverMessage
 
 export async function previewImport(file: File, mapping?: ColumnMapping): Promise<ImportPreview> {
   const form = new FormData()

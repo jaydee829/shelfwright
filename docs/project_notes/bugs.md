@@ -232,3 +232,27 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Root Cause**: No shared load/error/retry pattern, so each view re-implemented the happy path only. Errors were also untyped (`path → status` strings), so nothing could tell a 4xx from a cold-start 5xx.
 - **Solution**: `frontend/src/lib/useLoad.ts` (loading / data / failed, one automatic retry on network or 5xx, manual `retry()`, `update()` that is a no-op until a load succeeded, stale results dropped) + `frontend/src/components/LoadError.tsx` + `frontend/src/lib/retry.ts`. `getJson` and the non-import mutations throw `ApiError` with the status. The auth gate retries twice, then shows `components/AccessRetry.tsx` (shared with the request-access status check). Settings gates Save and search on a successful load.
 - **Prevention**: A new view that fetches on mount uses `useLoad(fetcher)` and renders `<LoadError what="…" onRetry={retry} />` for `failed` — never a bare `.then(setData)`. The fetcher must be referentially stable (module-level function), or it refetches every render. A view that saves a whole collection must gate the save on `data !== null`. In tests the automatic retry means a load only fails after **two** rejections (`mockRejectedValueOnce` twice); the backoff is zeroed in `src/test/setup.ts`. Test gotcha found here: `beforeEach(() => mock.mockResolvedValue(x))` with an expression body RETURNS the mock, and vitest runs a function returned from `beforeEach` as teardown — one phantom call per test that breaks exact call-count assertions; use a block body.
+
+### 2026-12-10 - Deleting a Work entity-loads its suggestions (works-merge on a pre-migration schema)
+- **Issue**: `apply_works_merge` runs `session.delete(work)`. SQLAlchemy loads `Work.suggestions`
+  to detach the children — a full `Suggestions` SELECT naming the five columns migration
+  `e5f6a7b8c9d0` adds. On a database that has not had that migration: `UndefinedColumn`, and
+  the apply's transaction is gone.
+- **Root Cause**: CLAUDE.md rule 11. The merge tool's own queries were made column-explicit,
+  but a relationship load triggered by a delete is not a query anyone wrote.
+- **Solution**: `set_committed_value(work, "suggestions", [])` before the delete (the plan
+  already repointed or dropped every loser suggestion; a new one fails the foreign key, loudly).
+  Every `Suggestions` load in `etl/dedup_backfill.py` carries `load_only` of the pre-existing
+  columns; `to_read` is touched through the Core table behind a table-existence check.
+- **Prevention**: `test_works_merge_to_read.py` runs plan and apply on the test database
+  DOWNGRADED to the pre-state revision — the real pre-state, not a hand-dropped table. That
+  fixture found this; reading the code had not. When a branch alters a model, grep the gate
+  tools for `session.delete(` on any model with a relationship to it.
+
+### 2026-12-10 - "localhost" makes every local db_integration connection take ~2s on Windows
+- **Issue**: the whole integration suite took 40+ minutes against a local Postgres container
+  with `POSTGRES_HOST=localhost`; with `127.0.0.1` it takes about 7.
+- **Root Cause**: the container publishes on `127.0.0.1` only. `localhost` resolves to `::1`
+  first; each new connection waits for that to time out. The suites create many engines.
+- **Solution**: `POSTGRES_HOST=127.0.0.1` for local runs.
+- **Prevention**: recorded in key_facts.md under Local Development.

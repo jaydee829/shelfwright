@@ -1,4 +1,4 @@
-"""Per-row import worker: de-dup, shallow miss, not_found, redelivery, suggestion routing,
+"""Per-row import worker: de-dup, shallow miss, not_found, redelivery, To Read routing,
 re-import idempotency (Spec 2026-06-18)."""
 
 from datetime import date
@@ -13,6 +13,7 @@ from agentic_librarian.db.models import (
     ImportRow,
     ReadingHistory,
     Suggestions,
+    ToRead,
     Work,
     WorkContributor,
 )
@@ -122,7 +123,10 @@ def test_redelivery_of_done_row_is_a_noop(wired):
         assert s.query(ReadingHistory).filter_by(user_id=DEFAULT_USER_ID).count() == 1
 
 
-def test_suggestion_routing_writes_suggestion_with_context(wired):
+def test_to_read_shelf_routes_to_the_to_read_list_not_suggestions(wired):
+    """GH #160: 'suggestion'-destination rows (the to-read / currently-reading shelves) land
+    on the To Read list. They used to become 'Suggested' suggestions with an imported:*
+    context; the shelves' full behavior is pinned in test_to_read_wiring_db.py."""
     work_id = _seed_work(wired, "Wishlist Book", "W Author")  # de-dup hit resolves the work_id
     row_id = _make_row(
         wired,
@@ -135,10 +139,12 @@ def test_suggestion_routing_writes_suggestion_with_context(wired):
     )
     assert worker.process_import_row(row_id) == "done"
     with wired.get_session() as s:
-        sug = s.query(Suggestions).filter_by(user_id=DEFAULT_USER_ID).one()
-        assert sug.work_id == work_id
-        assert sug.status == "Suggested"
-        assert sug.context == "imported:to-read"
+        entry = s.query(ToRead).filter_by(user_id=DEFAULT_USER_ID).one()
+        assert (entry.work_id, entry.source, entry.state) == (work_id, "import", "saved")
+        assert s.query(Suggestions).count() == 0
+        assert s.query(ReadingHistory).count() == 0
+        row = s.get(ImportRow, row_id)
+        assert (row.status, row.outcome, row.work_id) == ("done", "linked", work_id)
 
 
 def test_reimport_does_not_duplicate(wired):

@@ -1,0 +1,32 @@
+.view-head__summary { font-size: var(--fs-sm); color: var(--text-muted); }
+.view-head h2 { margin: 0; }
+.view-head__spacer { flex: 1; }
+.head-btn { display: inline-flex; align-items: center; gap: 6px; align-self: center; white-space: nowrap; }
+.head-btn svg { color: var(--gilt); }
+
+.rec-list { display: flex; flex-direction: column; gap: var(--space-3); }
+
+/* section heading: "Reading now" / "On the list" */
+.section-head {
+  display: flex; align-items: baseline; gap: var(--space-2);
+  font: 600 var(--fs-xs)/1 var(--font-body); letter-spacing: .12em; text-transform: uppercase; color: var(--text-muted);
+  margin: var(--space-4) 0 var(--space-2);
+}
+.section-head::after { content: ""; flex: 1; height: 1px; background: var(--border); align-self: center; }
+.section-head:first-of-type { margin-top: var(--space-2); }
+
+/* one-line trace left where a card was: "Removed … Undo" */
+.ghost-line {
+  display: flex; align-items: center; gap: var(--space-2) var(--space-3); flex-wrap: wrap;
+  padding: var(--space-2) var(--space-4); font-size: var(--fs-sm); color: var(--text-muted);
+  border: 1px dashed var(--border); border-radius: var(--radius);
+}
+.ghost-line em { font-family: var(--font-display); color: var(--text); }
+.ghost-line__error { color: var(--danger); font-weight: 600; flex-basis: 100%; }
+@media (max-width: 767px) { .ghost-line .link-btn { padding: 11px 4px; } }
+
+/* empty state reuses .history-empty (HistoryView.css, imported by the view) */
+.toread-empty-actions { display: flex; gap: var(--space-2); justify-content: center; flex-wrap: wrap; }
+.toread-empty-link { text-decoration: none; }
+
+.placeholder-note { margin: var(--space-3) 0 0; font-size: var(--fs-sm); color: var(--text-muted); font-style: italic; }
