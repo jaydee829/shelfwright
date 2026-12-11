@@ -145,3 +145,350 @@ def test_chat_quota_enforced_at_daily_limit(client, db_url, monkeypatch, seeded_
         assert resp.json()["detail"]["code"] == "chat_quota"
     else:
         assert resp.status_code != 429
+
+
+# --- GH #163: book rows under a reply, and the app note ------------------------------------
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+from uuid import UUID, uuid4  # noqa: E402
+
+from agentic_librarian.db.models import Suggestions, ToRead  # noqa: E402
+from agentic_librarian.mcp import server as mcp_server  # noqa: E402
+from agentic_librarian.toread import service as toread  # noqa: E402
+from test.integration.toread_helpers import make_user, make_work  # noqa: E402
+
+
+@pytest.fixture
+def pitching(client, db_url, monkeypatch):
+    """A chat whose Librarian can pitch. `script` is a list of per-turn steps; each step is
+    a list of work ids to present (through the real tool, off-thread, as ADK runs it), or
+    an Exception to raise AFTER presenting. `received` records what the agent was sent."""
+    manager = DatabaseManager(db_url)
+    monkeypatch.setattr(mcp_server, "db_manager", manager)
+    state = {"script": [], "received": [], "tool_results": []}
+
+    class _PitchingConv:
+        async def asend(self, message):
+            state["received"].append(message)
+            step = state["script"].pop(0) if state["script"] else []
+            fail = None
+            if step and isinstance(step[-1], Exception):
+                fail = step[-1]
+                step = step[:-1]
+            if step:
+                picks = [p if isinstance(p, dict) else {"work_id": str(p), "justification": "Fits you."} for p in step]
+                state["tool_results"].append(await asyncio.to_thread(mcp_server.present_recommendations, picks))
+            if fail is not None:
+                raise fail
+            return "Here are some books."
+
+        def close(self): ...
+
+    async def _open(**kwargs):
+        return _PitchingConv()
+
+    monkeypatch.setattr(api_main, "_open_conversation", _open)
+    state["manager"] = manager
+    state["client"] = client
+    return state
+
+
+def _works(manager, *titles):
+    with manager.get_session() as s:
+        return [make_work(s, title, f"{title} Author") for title in titles]
+
+
+def _send(client, message="recommend something") -> list[tuple[str, dict]]:
+    with client.stream("POST", "/api/chat", json={"message": message}) as r:
+        assert r.status_code == 200
+        body = "".join(r.iter_text())
+    events = []
+    for frame in body.strip().split("\n\n"):
+        name, data = frame.split("\n", 1)
+        events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    return events
+
+
+def _messages(manager) -> list[dict]:
+    with manager.get_session() as s:
+        rows = s.query(Message).order_by(Message.created_at, Message.role.desc()).all()
+        return [{"role": m.role, "content": m.content, "turn_id": m.turn_id} for m in rows]
+
+
+def test_turn_pitches_become_rows_live_and_on_reload(pitching):
+    """The whole thread: the turn id made in the endpoint reaches the tool through the SSE
+    driver's context, lands on the pitch rows and on the stored assistant message, and the
+    same query serves the live event and the reload."""
+    client, manager = pitching["client"], pitching["manager"]
+    first, second = _works(manager, "First Pick", "Second Pick")
+    pitching["script"] = [[second, first]]  # presented in this order
+
+    events = _send(client)
+
+    assert [name for name, _ in events] == ["text", "recommendations", "done"]
+    items = events[1][1]["items"]
+    assert [(i["title"], i["authors"], i["state"], i["entry_id"]) for i in items] == [
+        ("Second Pick", ["Second Pick Author"], "none", None),
+        ("First Pick", ["First Pick Author"], "none", None),
+    ]
+    assert [i["work_id"] for i in items] == [str(second), str(first)]
+
+    user_row, assistant_row = _messages(manager)
+    assert (user_row["role"], user_row["turn_id"]) == ("user", None)
+    assert assistant_row["role"] == "assistant" and isinstance(assistant_row["turn_id"], UUID)
+    with manager.get_session() as s:
+        pitches = s.query(Suggestions).order_by(Suggestions.turn_position).all()
+        assert [(p.work_id, p.turn_position) for p in pitches] == [(second, 0), (first, 1)]
+        assert {p.turn_id for p in pitches} == {assistant_row["turn_id"]}
+        assert {p.conversation_id for p in pitches} == {UUID(client.get("/api/conversations/current").json()["id"])}
+        assert {i["pitch_id"] for i in items} == {str(p.id) for p in pitches}
+        assert s.query(ToRead).count() == 0  # presenting files nothing
+
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert reloaded == [
+        {"role": "user", "content": "recommend something"},
+        {"role": "assistant", "content": "Here are some books.", "recommendations": items},
+    ]
+
+
+def test_current_conversation_returns_live_recommendations(pitching):
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Kept")
+    pitching["script"] = [[work_id]]
+    (item,) = _send(client)[1][1]["items"]
+
+    with manager.get_session() as s:
+        entry, _ = toread.save(s, user_id=DEFAULT_USER_ID, work_id=work_id, source="chat")
+        entry_id = str(entry.id)
+
+    (_, assistant) = client.get("/api/conversations/current").json()["messages"]
+    assert assistant["recommendations"] == [{**item, "state": "saved", "entry_id": entry_id}]
+
+
+def test_a_turn_with_no_pitches_has_no_event_and_no_key(pitching):
+    client = pitching["client"]
+    events = _send(client, "just chatting")
+    assert [name for name, _ in events] == ["text", "done"]
+    messages = client.get("/api/conversations/current").json()["messages"]
+    assert all("recommendations" not in m for m in messages)
+    assert messages[1] == {"role": "assistant", "content": "Here are some books."}
+
+
+def test_message_without_turn_id_has_no_recommendations_key(pitching):
+    """A reply stored before #163 has no turn id; a pitch with no turn id must not attach
+    itself to it (NULL never matches NULL)."""
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Old Pitch")
+    cid = UUID(client.get("/api/conversations/current").json()["id"])
+    with manager.get_session() as s:
+        s.add(Message(conversation_id=cid, role="user", content="old question"))
+        s.add(Message(conversation_id=cid, role="assistant", content="old answer", turn_id=None))
+        s.add(Suggestions(user_id=DEFAULT_USER_ID, work_id=work_id, status="Suggested", turn_id=None))
+
+    messages = client.get("/api/conversations/current").json()["messages"]
+    assert sorted(messages, key=lambda m: m["role"]) == [
+        {"role": "assistant", "content": "old answer"},
+        {"role": "user", "content": "old question"},
+    ]
+
+
+def test_a_failed_turns_pitches_give_no_rows_and_no_note_lines(pitching):
+    """Review Focus 4. The Librarian presented, then the turn failed: nothing is stored,
+    so the pitches belong to no reply. They show no rows, are not in the next note, and
+    (the accepted residual) still cool down."""
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Orphaned")
+    pitching["script"] = [[work_id, RuntimeError("model fell over")], []]
+
+    failed = _send(client)
+    assert [name for name, _ in failed] == ["error"]
+    assert _messages(manager) == []
+    with manager.get_session() as s:
+        assert s.query(Suggestions).count() == 1  # the pitch was written before the failure
+
+    assert client.get("/api/conversations/current").json()["messages"] == []
+    events = _send(client, "try again")
+    assert [name for name, _ in events] == ["text", "done"]
+    assert pitching["received"][-1] == "try again"  # no note: the orphan is not in it
+    assert mcp_server.get_excluded_work_ids() == {str(work_id)}
+
+
+def test_note_reaches_agent_but_is_not_stored(pitching):
+    """Review Focus 5: nothing costs a turn. The agent is handed the note; the stored user
+    message is exactly what was typed; the note is in no row and no response; the turn
+    count rises by one per message sent."""
+    client, manager = pitching["client"], pitching["manager"]
+    first, second = _works(manager, "First Pick", "Second Pick")
+    pitching["script"] = [[first, second], []]
+    _send(client, "recommend something")
+    assert pitching["received"] == ["recommend something"]  # a new conversation: no note
+
+    with manager.get_session() as s:
+        toread.save(s, user_id=DEFAULT_USER_ID, work_id=second, source="chat")
+        before = budgets.chat_turns_today(s, DEFAULT_USER_ID)
+        rows_before = s.query(Message).count()
+
+    typed = "  save the second one\n(please)  "
+    events = _send(client, typed)
+
+    sent = pitching["received"][-1]
+    assert sent == (
+        "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]\n"
+        "Books you pitched in this conversation and what the reader did, newest first:\n"
+        f'- "First Pick" by First Pick Author | work_id={first} | no response yet\n'
+        f'- "Second Pick" by Second Pick Author | work_id={second} | saved to To Read,'
+        " changed since your last reply\n"
+        "[END APP NOTE]\n\n" + typed
+    )
+    assert [name for name, _ in events] == ["text", "done"]
+    assert "APP NOTE" not in json.dumps(events)
+
+    stored = _messages(manager)
+    assert len(stored) == rows_before + 2 == 4
+    assert [m["content"] for m in stored if m["role"] == "user"] == ["recommend something", typed]
+    assert all("APP NOTE" not in m["content"] for m in stored)
+    assert "APP NOTE" not in client.get("/api/conversations/current").text
+    with manager.get_session() as s:
+        assert budgets.chat_turns_today(s, DEFAULT_USER_ID) == before + 1
+
+
+def test_the_note_marks_only_what_changed_since_the_last_reply(pitching):
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Tapped Once")
+    pitching["script"] = [[work_id], [], []]
+    (item,) = _send(client)[1][1]["items"]
+    with manager.get_session() as s:
+        from agentic_librarian.pitches import service as pitches
+
+        pitches.dismiss(s, user_id=DEFAULT_USER_ID, pitch_id=UUID(item["pitch_id"]))
+
+    _send(client, "second message")
+    assert "| marked Not for me, changed since your last reply\n" in pitching["received"][-1]
+
+    _send(client, "third message")
+    assert "| marked Not for me\n" in pitching["received"][-1]  # still listed, no longer news
+
+
+def test_new_conversation_note_is_empty(pitching):
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Earlier Thread")
+    pitching["script"] = [[work_id], []]
+    _send(client)
+
+    client.post("/api/conversations")
+    _send(client, "fresh start")
+
+    assert pitching["received"][-1] == "fresh start"
+
+
+def test_the_note_never_carries_another_readers_pitches(pitching, monkeypatch):
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Mine")
+    pitching["script"] = [[work_id], []]
+    _send(client)
+    with manager.get_session() as s:
+        other = make_user(s)
+        other_email = "other-reader@example.test"
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides,
+        auth.get_current_user,
+        lambda: auth.AuthenticatedUser(id=other, email=other_email),
+    )
+
+    _send(client, "hello from someone else")
+
+    assert pitching["received"][-1] == "hello from someone else"
+    assert client.get("/api/conversations/current").json()["messages"] == [
+        {"role": "user", "content": "hello from someone else"},
+        {"role": "assistant", "content": "Here are some books."},
+    ]
+
+
+def test_note_failure_does_not_block_the_turn(pitching, monkeypatch):
+    client = pitching["client"]
+
+    def _boom(conversation_id):
+        raise RuntimeError("note query failed")
+
+    monkeypatch.setattr(transcript, "thread_note", _boom)
+
+    events = _send(client, "still works")
+
+    assert [name for name, _ in events] == ["text", "done"]
+    assert pitching["received"] == ["still works"]
+
+
+def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):
+    """Review Focus 1 through the real endpoint: the same book presented in the NEXT turn
+    without reader_asked is refused, and its row stays under the first reply."""
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Once Only")
+    pitching["script"] = [[work_id], [work_id], [{"work_id": str(work_id), "justification": "j", "reader_asked": True}]]
+
+    (item,) = _send(client)[1][1]["items"]
+    second = _send(client, "more please")
+    assert [name for name, _ in second] == ["text", "done"]
+    assert pitching["tool_results"][-1]["refused"][0]["reason"] == "cooldown"
+
+    third = _send(client, "tell me about Once Only again")
+    assert [name for name, _ in third] == ["text", "recommendations", "done"]
+    assert third[1][1]["items"] == [item]  # the same pitch row, now under the newest reply
+    messages = client.get("/api/conversations/current").json()["messages"]
+    assert ["recommendations" in m for m in messages] == [False, False, False, False, False, True]
+
+
+def test_two_turns_in_flight_keep_their_own_rows(pitching):
+    """Two tabs sending at once share the conversation but not the turn: each reply gets
+    exactly the books presented in its own turn."""
+    manager = pitching["manager"]
+    first, second = _works(manager, "Tab One Book", "Tab Two Book")
+    turn_one, turn_two = uuid4(), uuid4()
+    ctx = transcript.get_or_create_active_conversation()
+    gate = asyncio.Event()
+
+    def _conversation(work_id, wait):
+        class _Conv:
+            def __init__(self, on_event): ...
+
+            async def asend(self, message):
+                if wait:
+                    await gate.wait()
+                await asyncio.to_thread(
+                    mcp_server.present_recommendations, [{"work_id": str(work_id), "justification": "j"}]
+                )
+                if not wait:
+                    gate.set()
+                return f"reply about {work_id}"
+
+            def close(self): ...
+
+        return _Conv
+
+    async def _turn(work_id, turn_id, wait):
+        from agentic_librarian.chat import stream
+
+        lines = []
+        async for line in stream.sse_turn(
+            message="go",
+            conversation=_conversation(work_id, wait),
+            on_persist=lambda role, content: transcript.append_message(
+                ctx.conversation_id, role, content, turn_id=turn_id if role == "assistant" else None
+            ),
+            user_id=DEFAULT_USER_ID,
+            conversation_id=ctx.conversation_id,
+            turn_id=turn_id,
+            collect_recommendations=lambda: transcript.turn_recommendations(turn_id),
+        ):
+            lines.append(line)
+        return "".join(lines)
+
+    async def _both():
+        return await asyncio.gather(_turn(first, turn_one, True), _turn(second, turn_two, False))
+
+    body_one, body_two = asyncio.run(_both())
+
+    assert "Tab One Book" in body_one and "Tab Two Book" not in body_one
+    assert "Tab Two Book" in body_two and "Tab One Book" not in body_two
+    with manager.get_session() as s:
+        assert {(p.work_id, p.turn_id) for p in s.query(Suggestions).all()} == {(first, turn_one), (second, turn_two)}

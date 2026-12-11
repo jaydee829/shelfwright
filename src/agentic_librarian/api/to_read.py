@@ -27,6 +27,7 @@ from agentic_librarian.db.models import Edition, ReadingHistory, ToRead, Work
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
+from agentic_librarian.pitches import service as pitches
 from agentic_librarian.toread import service
 
 logger = logging.getLogger(__name__)
@@ -122,24 +123,29 @@ def _transition(user_id: UUID, entry_id: UUID, move) -> dict:
 
 class AddToReadRequest(BaseModel):
     """ONE model with optional fields for every way of naming the book — by catalog work,
-    or by title and author. `_book_reference` is the single place that decides which shape
-    a request is; the Save-from-chat PR (#163) adds a third (`pitch_id`) there."""
+    by the pitch it was recommended in (Save on a chat row, GH #163), or by title and
+    author. `_book_reference` is the single place that decides which shape a request is."""
 
     work_id: UUID | None = None
+    pitch_id: UUID | None = None
     title: str | None = Field(None, max_length=500)
     author: str | None = Field(None, max_length=500)
 
 
 def _book_reference(req: AddToReadRequest) -> tuple[str, Any]:
-    """Exactly one shape, or 422. Returns ("work", work_id) or ("title", (title, author))."""
+    """Exactly one shape, or 422. Returns ("work", work_id), ("pitch", pitch_id) or
+    ("title", (title, author))."""
     title = (req.title or "").strip()
     author = (req.author or "").strip()
     by_work = req.work_id is not None
+    by_pitch = req.pitch_id is not None
     by_title = bool(title or author)
-    if by_work == by_title:
-        raise HTTPException(status_code=422, detail="Send either a work_id, or a title and an author.")
+    if by_work + by_pitch + by_title != 1:
+        raise HTTPException(status_code=422, detail="Send one of: a work_id, a pitch_id, or a title and an author.")
     if by_work:
         return "work", req.work_id
+    if by_pitch:
+        return "pitch", req.pitch_id
     if not (title and author):
         raise HTTPException(status_code=422, detail="Enter both the title and the author.")
     return "title", (title, author)
@@ -235,11 +241,22 @@ def get_to_read(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B
 
 @router.post("/to-read")
 def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
-    """Add a book the reader chose themselves (source 'reader'). Saving a book that is
-    already on the list returns that entry — a double tap is a 200, not an error."""
+    """Put a book on the reader's list: one they chose themselves (source 'reader'), or
+    one the Librarian pitched, saved from its chat row (source 'chat', linked to the pitch).
+    Saving a book that is already on the list returns that entry — a double tap is a 200,
+    not an error. Never calls a model or adds a message."""
     shape, ref = _book_reference(req)
     work_created = False
-    if shape == "work":
+    source = "reader"
+    suggestion_id = None
+    if shape == "pitch":
+        with db_manager.get_session() as session:
+            try:
+                pitch = pitches.get_pitch(session, user_id=user.id, pitch_id=ref)
+            except pitches.PitchNotFound as e:
+                raise HTTPException(status_code=404, detail="That recommendation could not be found.") from e
+            work_id, suggestion_id, source = pitch.work_id, pitch.id, "chat"
+    elif shape == "work":
         work_id = ref
         with db_manager.get_session() as session:
             if session.query(Work.id).filter(Work.id == work_id).first() is None:
@@ -256,7 +273,9 @@ def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_cur
 
     try:
         with db_manager.get_session() as session:
-            entry, _created = service.save(session, user_id=user.id, work_id=work_id, source="reader")
+            entry, _created = service.save(
+                session, user_id=user.id, work_id=work_id, source=source, suggestion_id=suggestion_id
+            )
             session.flush()
             payload = _load_payload(session, user.id, entry.id)
     except IntegrityError as e:

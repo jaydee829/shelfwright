@@ -194,9 +194,9 @@ def test_book_reference_refuses_anything_but_exactly_one_shape(body):
 
 
 def test_add_request_ignores_unknown_fields():
-    """Not extra='forbid': the Save-from-chat PR adds `pitch_id` to this same model, and an
-    older server must not reject a newer client's extra field outright."""
-    req = api.AddToReadRequest(work_id=uuid4(), pitch_id=str(uuid4()))
+    """Not extra='forbid': a later release may add a field to this same model (as #163
+    added `pitch_id`), and an older server must not reject a newer client outright."""
+    req = api.AddToReadRequest(work_id=uuid4(), some_future_field="x")
     assert api._book_reference(req)[0] == "work"
 
 

@@ -103,3 +103,55 @@ def test_history_is_capped_to_last_n_oldest_first(store_db, monkeypatch, seeded,
     _seed_numbered_messages(store_db, ctx.conversation_id, seeded)
     reloaded = transcript.get_or_create_active_conversation()
     assert [m["content"] for m in reloaded.history] == expected_contents
+
+
+# --- GH #163: turn ids on stored messages -------------------------------------------------
+
+
+def test_turn_ids_round_trip_aligned_with_history(store_db, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("CHAT_HISTORY_SEED_LIMIT", "3")
+    ctx = transcript.get_or_create_active_conversation()
+    assert ctx.message_turn_ids == ()
+    first_turn, second_turn = uuid4(), uuid4()
+    transcript.append_message(ctx.conversation_id, "user", "q1")
+    transcript.append_message(ctx.conversation_id, "assistant", "a1", turn_id=first_turn)
+    transcript.append_message(ctx.conversation_id, "user", "q2")
+    transcript.append_message(ctx.conversation_id, "assistant", "a2", second_turn)
+
+    reloaded = transcript.get_or_create_active_conversation()
+
+    # the capped window (last 3), each turn id beside ITS message
+    assert reloaded.history == [
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "q2"},
+        {"role": "assistant", "content": "a2"},
+    ]
+    assert reloaded.message_turn_ids == (first_turn, None, second_turn)
+    assert transcript.start_new_conversation().message_turn_ids == ()
+
+
+def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
+    """The read helpers are scoped by the context user, not by the ids handed to them."""
+    from uuid import uuid4
+
+    from agentic_librarian.core.user_context import DEFAULT_USER_ID
+    from agentic_librarian.db.models import Suggestions, Work
+
+    turn = uuid4()
+    ctx = transcript.get_or_create_active_conversation()
+    transcript.append_message(ctx.conversation_id, "assistant", "reply", turn_id=turn)
+    with store_db.get_session() as session:
+        session.add(User(id=OTHER_USER, email="other@example.test"))
+        work = Work(title="Mine Alone")
+        session.add(work)
+        session.flush()
+        session.add(Suggestions(user_id=DEFAULT_USER_ID, work_id=work.id, status="Suggested", turn_id=turn))
+
+    assert "Mine Alone" in transcript.thread_note(ctx.conversation_id)
+    assert [i["title"] for i in transcript.turn_recommendations(turn)] == ["Mine Alone"]
+    with as_user(OTHER_USER):
+        assert transcript.thread_note(ctx.conversation_id) == ""
+        assert transcript.turn_recommendations(turn) == []
+        assert transcript.messages_with_recommendations(ctx) == [{"role": "assistant", "content": "reply"}]
