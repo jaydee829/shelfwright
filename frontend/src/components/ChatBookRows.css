@@ -1,0 +1,36 @@
+/* Compact book rows under a Librarian reply (GH #163). Existing tokens only. */
+.chat-books {
+  align-self: flex-start; width: min(100%, 560px); margin: 2px 0 var(--space-2);
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden;
+}
+.book-row {
+  display: flex; align-items: center; gap: var(--space-2) var(--space-3); flex-wrap: wrap;
+  padding: 10px var(--space-3) 10px var(--space-4); position: relative;
+}
+.book-row + .book-row { border-top: 1px solid var(--border); }
+.book-row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--spine); opacity: .85; }
+.book-row__main { display: flex; flex-direction: column; gap: 1px; flex: 1 1 180px; min-width: 0; }
+/* a long title wraps inside its own column instead of pushing the actions off the row */
+.book-row__title { font-family: var(--font-display); font-weight: 500; font-size: 1.02rem; color: var(--text); overflow-wrap: anywhere; }
+.book-row__author { font-size: var(--fs-sm); font-style: italic; color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* Save at one end, Not for me a quiet link at the other */
+.book-row__actions { display: flex; align-items: center; gap: var(--space-5); margin-left: auto; }
+.book-row .btn { padding: 7px 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.book-row .link-btn { padding: 8px 2px; white-space: nowrap; }
+.book-row__state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
+.book-row__state svg { color: var(--done-mark); flex-shrink: 0; }
+.book-row.is-dismissed .book-row__title, .book-row.is-dismissed .book-row__author { opacity: .55; }
+
+.book-row__error { flex-basis: 100%; margin: 0; font-size: var(--fs-sm); color: var(--danger); }
+
+@media (max-width: 767px) {
+  /* Actions sit on their own line under the title, so a long title has the full width to wrap
+     in instead of a narrow column beside a state label. The two choices go one at each end,
+     each a 44px tap target; a state label and its Undo sit at the right. */
+  .book-row__actions { flex-basis: 100%; justify-content: flex-end; margin-left: 0; }
+  .book-row__actions.is-choice { justify-content: space-between; }
+  .book-row .btn { min-height: 44px; padding: 0 22px; }
+  .book-row .link-btn { min-height: 44px; min-width: 44px; padding: 0 2px; display: inline-flex; align-items: center; }
+}
