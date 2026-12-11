@@ -108,8 +108,8 @@ def test_update_sets_only_justification_and_repeats_the_selection_predicate():
     ids=["selection", "selected_ids", "untouched_count", "current_state", "update"],
 )
 def test_no_statement_expands_to_every_column(statement):
-    """A branch in flight adds columns to `suggestions`; a statement naming one of them, or
-    `*`, would fail against the schema this tool has to run on first."""
+    """The to_read migration adds columns to `suggestions`; a statement naming one of them,
+    or `*`, would fail on a database that has not run it."""
     sql = _sql(statement)
     assert "*" not in sql.replace("count(*)", "")
     named = set(re.findall(r"suggestions\.(\w+)", sql))

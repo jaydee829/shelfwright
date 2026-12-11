@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -33,8 +34,9 @@ MULTI_BOOK_REPLY = (
     + "Each of these leans on atmosphere over plot. " * 20
     + "\n  "
 )
-# The columns the upcoming picks migration adds to `suggestions` (not on this branch's model).
-FUTURE_COLUMNS = {
+# The columns migration e5f6a7b8c9d0 (to_read) added to `suggestions`, with its DDL types. A
+# database is on one side of that migration or the other when the operator runs this tool.
+MIGRATION_COLUMNS = {
     "turn_id": "uuid",
     "because_tropes": "jsonb",
     "because_title": "text",
@@ -470,56 +472,74 @@ def test_a_report_cannot_be_pointed_at_a_row_the_dry_run_did_not_select(db_url, 
     assert "the stored justification differs" in capsys.readouterr().out
 
 
-# --- schema with the upcoming columns (CLAUDE.md rule 11) -----------------------------------
+# --- both sides of the to_read migration (CLAUDE.md rule 11) --------------------------------
 
 
-@pytest.fixture
-def _future_suggestions_columns(engine):
-    """Add the columns the upcoming picks migration puts on `suggestions`. The tool must run
-    on the schema both before that migration (every other test here) and after it (this)."""
-    with engine.begin() as connection:
-        for name, sql_type in FUTURE_COLUMNS.items():
-            connection.execute(text(f"ALTER TABLE suggestions ADD COLUMN {name} {sql_type}"))
-    try:
-        yield
-    finally:
-        with engine.begin() as connection:
-            for name in FUTURE_COLUMNS:
-                connection.execute(text(f"ALTER TABLE suggestions DROP COLUMN IF EXISTS {name}"))
+@contextmanager
+def _seeded_on_schema(db_url, engine, side: str):
+    """Seed, then put `suggestions` on one side of migration e5f6a7b8c9d0.
 
-
-def test_round_trip_leaves_columns_the_tool_does_not_know_about_alone(
-    db_url, engine, tmp_path, _future_suggestions_columns
-):
+    `after_migration`: the five columns exist (the test schema) and are filled on every row,
+    so a write to one of them shows. `before_migration`: they are dropped, mirroring a
+    database that has not run the migration; a statement naming one, or an entity load of
+    the model, fails there with UndefinedColumn. The seed runs first because it inserts
+    through the ORM model, which names those columns.
+    """
     ids = _seed(db_url)
     with engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE suggestions SET turn_id = gen_random_uuid(), "
-                'because_tropes = \'["found family", "slow burn"]\'::jsonb, '
-                "because_title = 'Invented Earlier Read', verdict_at = now(), turn_position = 2"
+        if side == "before_migration":
+            for name in MIGRATION_COLUMNS:
+                connection.execute(text(f"ALTER TABLE suggestions DROP COLUMN {name}"))
+        else:
+            connection.execute(
+                text(
+                    "UPDATE suggestions SET turn_id = gen_random_uuid(), "
+                    'because_tropes = \'["found family", "slow burn"]\'::jsonb, '
+                    "because_title = 'Invented Earlier Read', verdict_at = now(), turn_position = 2"
+                )
             )
-        )
-    before = _table(engine)
-    assert set(FUTURE_COLUMNS) <= set(next(iter(before.values())))
-    assert all(row[name] is not None for row in before.values() for name in FUTURE_COLUMNS)
-    report_path = tmp_path / "report.json"
+    try:
+        yield ids
+    finally:
+        with engine.begin() as connection:
+            for name, sql_type in MIGRATION_COLUMNS.items():
+                connection.execute(text(f"ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS {name} {sql_type}"))
 
-    assert _dry_run(report_path) == 0
-    assert _table(engine) == before
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
-    assert {row["suggestion_id"] for row in payload["rows"]} == _long_ids(ids)
-    assert not set(FUTURE_COLUMNS) & set(payload["rows"][0])
 
-    assert _apply(report_path) == 0
-    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+def _assert_on_side(before: dict[str, dict], side: str) -> None:
+    present = set(MIGRATION_COLUMNS) & set(next(iter(before.values())))
+    if side == "before_migration":
+        assert present == set()
+    else:
+        assert present == set(MIGRATION_COLUMNS)
+        assert all(row[name] is not None for row in before.values() for name in MIGRATION_COLUMNS)
 
-    assert _apply(report_path) == 1
-    assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+SCHEMA_SIDES = pytest.mark.parametrize("side", ["before_migration", "after_migration"])
+
+
+@SCHEMA_SIDES
+def test_round_trip_on_either_side_of_the_migration(db_url, engine, tmp_path, side):
+    with _seeded_on_schema(db_url, engine, side) as ids:
+        before = _table(engine)
+        _assert_on_side(before, side)
+        report_path = tmp_path / "report.json"
+
+        assert _dry_run(report_path) == 0
+        assert _table(engine) == before
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+        assert {row["suggestion_id"] for row in payload["rows"]} == _long_ids(ids)
+        assert not set(MIGRATION_COLUMNS) & set(payload["rows"][0])
+
+        assert _apply(report_path) == 0
+        assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
+
+        assert _apply(report_path) == 1
+        assert _table(engine) == _expected_after_apply(before, _long_ids(ids))
 
 
 def test_schema_is_back_to_the_models_after_the_fixture(db_url, engine):
-    """Guards the fixture above: a column left behind would leak into every later test."""
+    """Guards the helper above: a column left dropped would break every later ORM insert."""
     with engine.connect() as connection:
         columns = set(
             connection.execute(
@@ -806,33 +826,38 @@ def test_ids_report_cannot_be_pointed_at_a_row_that_was_not_reviewed(db_url, eng
     assert "the stored justification differs" in capsys.readouterr().out
 
 
-def test_ids_round_trip_leaves_columns_the_tool_does_not_know_about_alone(
-    db_url, engine, tmp_path, _future_suggestions_columns
-):
-    ids = _seed(db_url)
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "UPDATE suggestions SET turn_id = gen_random_uuid(), "
-                "because_tropes = '[\"found family\"]'::jsonb, "
-                "because_title = 'Invented Earlier Read', verdict_at = now(), turn_position = 1"
-            )
-        )
-    before = _table(engine)
-    assert all(row[name] is not None for row in before.values() for name in FUTURE_COLUMNS)
-    report_path = tmp_path / "report.json"
+@SCHEMA_SIDES
+def test_ids_round_trip_on_either_side_of_the_migration(db_url, engine, tmp_path, side):
+    with _seeded_on_schema(db_url, engine, side) as ids:
+        before = _table(engine)
+        _assert_on_side(before, side)
+        report_path = tmp_path / "report.json"
 
-    assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
-    assert _table(engine) == before
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
-    assert {row["suggestion_id"] for row in payload["rows"]} == _listed(ids)
-    assert not set(FUTURE_COLUMNS) & set(payload["rows"][0])
+        assert _dry_run_ids(_write_ids(tmp_path / "ids.txt", ids), report_path) == 0
+        assert _table(engine) == before
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+        assert {row["suggestion_id"] for row in payload["rows"]} == _listed(ids)
+        assert not set(MIGRATION_COLUMNS) & set(payload["rows"][0])
 
-    assert _apply(report_path) == 0
-    assert _table(engine) == _expected_after_apply(before, _listed(ids))
+        assert _apply(report_path) == 0
+        assert _table(engine) == _expected_after_apply(before, _listed(ids))
 
-    assert _apply(report_path) == 1
-    assert _table(engine) == _expected_after_apply(before, _listed(ids))
+        assert _apply(report_path) == 1
+        assert _table(engine) == _expected_after_apply(before, _listed(ids))
+
+
+@SCHEMA_SIDES
+def test_ids_dry_run_refusal_names_ids_on_either_side_of_the_migration(db_url, engine, tmp_path, capsys, side):
+    with _seeded_on_schema(db_url, engine, side) as ids:
+        before = _table(engine)
+        report_path = tmp_path / "report.json"
+        ids_file = _write_ids(tmp_path / "ids.txt", ids, keys=(*LISTED_KEYS, "long_but_read"))
+
+        assert _dry_run_ids(ids_file, report_path) == 1
+
+        assert f"  {ids['long_but_read']}" in capsys.readouterr().out
+        assert not report_path.exists()
+        assert _table(engine) == before
 
 
 def test_schema_is_back_to_the_models_after_the_ids_mode_fixture(engine):

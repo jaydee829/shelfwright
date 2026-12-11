@@ -33,16 +33,17 @@ itself, so no other row can "match" it and that last check has nothing to compar
 
 Invariant: every statement names its columns. `suggestions` is reached through a lightweight
 `table()` construct listing only the six columns used here, and `works` through one listing
-two; nothing loads the `Suggestions` ORM model or selects `*`. Another branch adds columns to
-`suggestions`, and this tool has to run both before and after that migration (CLAUDE.md rule
-11): an entity load would select columns the database does not have yet, and the UPDATE must
-leave columns it has never heard of alone.
+two; nothing loads the `Suggestions` ORM model or selects `*`. Migration e5f6a7b8c9d0
+(to_read) adds five columns to `suggestions`, and the ORM model already names them. This tool
+has to run on a database on either side of that migration (CLAUDE.md rule 11): before it, an
+entity load would select columns the database does not have; after it, the UPDATE must leave
+those columns alone.
 
 What the gate does not cover: the reported rows are locked (`FOR UPDATE`) before they are
-compared, so they cannot change between the check and the UPDATE. Length mode's "matches now
-but not in the report" check takes no table lock, so a row that starts matching after that check and
-before the commit is not noticed by this run. Such a row is not written either (the UPDATE is
-limited to the reported ids) and shows up in the next dry run.
+compared, so they cannot change between the check and the UPDATE. Length mode's "matches
+now but not in the report" check takes no table lock, so a row that starts matching after
+that check and before the commit is not noticed by this run. Such a row is not written either
+(the UPDATE is limited to the reported ids) and shows up in the next dry run.
 """
 
 from __future__ import annotations

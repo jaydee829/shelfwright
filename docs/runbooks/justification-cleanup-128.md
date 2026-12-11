@@ -9,8 +9,8 @@ justification simply shows none.
   `src/agentic_librarian/etl/justification_cleanup.py`).
 - The only write is `justification = NULL` on the selected rows. No row is deleted and no
   other column is touched.
-- It needs no migration and runs on the schema as it is today and on the schema after the
-  picks migration adds columns to `suggestions`.
+- It needs no migration of its own and runs on a database on either side of the `to_read`
+  migration (`e5f6a7b8c9d0`), which adds columns to `suggestions`.
 
 ## Which mode
 
