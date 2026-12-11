@@ -1,6 +1,7 @@
 """Grab additional metadata to flesh out reading list"""
 
 import json
+import logging
 import os
 import re
 from abc import ABC, abstractmethod
@@ -12,7 +13,21 @@ from googleapiclient.discovery import build
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.record_guard import (
+    EBOOK,
+    PRINT,
+    candidate_rank,
+    contributor_names,
+    english_isbn,
+    is_derivative,
+    is_direct_candidate,
+    judge_record,
+    medium,
+    record_title,
+    search_title,
+)
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -48,9 +63,18 @@ _page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
 
 _gbooks_nokey_warned = False
 
+logger = logging.getLogger(__name__)
+
 
 class BaseScout(ABC):
     """Abstract base class for all metadata scouts."""
+
+    # True for a source that answers with ONE catalog record of a book (title, contributors,
+    # ISBN, pages). ScoutManager discards such a record whole when it is not the book asked
+    # for (GH #145). The LLM scouts stay False: the style and trope scouts return no title to
+    # judge, and the audiobook scouts' titles come from a page or a model and often carry
+    # "Book 1" or "Unabridged", which the title rule would refuse.
+    catalog_record = False
 
     def __init__(self, api_key: str = None):
         self.api_key = api_key
@@ -77,6 +101,8 @@ class BaseScout(ABC):
 
 class APIScout(BaseScout):
     """Abstract base class for scouts interacting with structured REST/GraphQL APIs."""
+
+    catalog_record = True
 
     def __init__(self, api_key: str = None, timeout: int = 10):
         super().__init__(api_key)
@@ -169,10 +195,12 @@ class GoogleBooksScout(APIScout):
             )
             _gbooks_nokey_warned = True
         base_url = "https://www.googleapis.com/books/v1/volumes"
-        query = f"intitle:{title} inauthor:{author}"
+        # search_title: a Goodreads-style "(Series, #1)" in the query finds boxed sets (GH #145).
+        query = f"intitle:{search_title(title)} inauthor:{author}"
         params = {
             "q": query,
-            "maxResults": 1,
+            # Several, not one: the first hit for a sequel is often its series opener (GH #145).
+            "maxResults": 5,
             "langRestrict": "en",
             "printType": "books",
         }
@@ -180,23 +208,28 @@ class GoogleBooksScout(APIScout):
             params["key"] = self.api_key
 
         data = self._make_request("GET", base_url, params=params)
-        if not data or "items" not in data:
+        if not data or not data.get("items"):
             return {}
 
-        book = data["items"][0]["volumeInfo"]
+        ranks = [self._rank(candidate, title, author) for candidate in data["items"]]
+        # max() keeps the first of equals, so with no better match this is still the first hit.
+        best = max(range(len(ranks)), key=lambda index: ranks[index])
+        item = data["items"][best]
+        book = item.get("volumeInfo") or {}
         isbn_13 = ""
-        identifiers = book.get("industryIdentifiers", [])
-        for id_obj in identifiers:
-            if id_obj.get("type") == "ISBN_13":
-                isbn_13 = id_obj.get("identifier")
-                break
+        if self._edition_fits(item, kwargs.get("format", "Paperback")):
+            for id_obj in book.get("industryIdentifiers", []):
+                if id_obj.get("type") == "ISBN_13":
+                    isbn_13 = english_isbn(id_obj.get("identifier")) or ""
+                    break
 
         contributors = [{"name": a, "role": "Author"} for a in book.get("authors", [])]
 
         return {
-            "google_id": data["items"][0]["id"],
+            "google_id": item.get("id"),
             "isbn_13": isbn_13,
             "title": book.get("title"),
+            "subtitle": book.get("subtitle"),
             "contributors": contributors,
             "published_date": book.get("publishedDate"),
             "description": book.get("description", ""),
@@ -204,7 +237,28 @@ class GoogleBooksScout(APIScout):
             "genres": book.get("categories", []),
             "average_rating": book.get("averageRating"),
             "thumbnail": book.get("imageLinks", {}).get("thumbnail"),
+            # What the record guard needs from selection (scouts/record_guard.py): a weaker,
+            # subtitle-only title match is usable only if no result matched directly.
+            "direct_candidate": any(is_direct_candidate(rank) for rank in ranks),
         }
+
+    @staticmethod
+    def _rank(item: dict, title: str, author: str) -> tuple:
+        info = item.get("volumeInfo") or {}
+        return candidate_rank(
+            info.get("title"), info.get("subtitle"), info.get("authors") or [], asked=title, author=author
+        )
+
+    @staticmethod
+    def _edition_fits(item: dict, format_val: str) -> bool:
+        """Whether this volume is an English edition in the medium asked for. A volume is one
+        edition; its ISBN belongs on an edition row of the same medium only. Google Books has
+        no audiobook volumes, so an audiobook never takes an ISBN from here."""
+        language = (item.get("volumeInfo") or {}).get("language")
+        if language not in (None, "en"):
+            return False
+        is_ebook = (item.get("saleInfo") or {}).get("isEbook") is True
+        return medium(format_val) == (EBOOK if is_ebook else PRINT)
 
 
 class HardcoverScout(APIScout):
@@ -218,13 +272,28 @@ class HardcoverScout(APIScout):
         format_val = kwargs.get("format", "Paperback")
         if not self.api_key:
             return {}
-        book_id = self._find_book_id(title, author)
+        hit, direct_candidate = self._find_hit(title, author)
+        try:
+            book_id = int(hit.get("id")) if hit else None
+        except (TypeError, ValueError):
+            book_id = None
         if book_id is None:
             return {}
         book = self._fetch_book(book_id)
         if not book:
             return {}
-        return self._book_to_metadata(book, format_val)
+        # What the record guard needs from selection (scouts/record_guard.py), all from the
+        # search hit. Its `subtitle` is left out on purpose: live it holds edition text
+        # ("Chapters 1-5" on Cinder, "The Illustrated Edition" on Harry Potter).
+        return {
+            **self._book_to_metadata(book, format_val, asked=title),
+            # Not defaulted: a hit that carries no series data must not read as "in no series".
+            "series_names": hit.get("series_names"),
+            "series_position": hit.get("featured_series_position"),
+            "alternative_titles": hit.get("alternative_titles"),
+            "compilation": hit.get("compilation"),
+            "direct_candidate": direct_candidate,
+        }
 
     def _graphql(self, query: str, variables: dict) -> dict:
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
@@ -232,46 +301,61 @@ class HardcoverScout(APIScout):
         data = self._make_request("POST", url, headers=headers, json={"query": query, "variables": variables})
         return data.get("data") or {}
 
-    def _find_book_id(self, title: str, author: str) -> int | None:
-        # Search by TITLE only (adding the author can rank companion "workbook" entries first).
-        query = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 5) { results } }'
-        data = self._graphql(query, {"q": title})
+    def _find_hit(self, title: str, author: str) -> tuple[dict | None, bool]:
+        # Search by TITLE only (adding the author can rank companion "workbook" entries first),
+        # and without a Goodreads-style "(Series, #1)": with it the boxed sets rank first.
+        query = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 10) { results } }'
+        data = self._graphql(query, {"q": search_title(title)})
         hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
-        return self._select_hit(hits, author)
+        return self._select(hits, author, title)
 
-    @staticmethod
-    def _select_hit(hits: list, author: str) -> int | None:
-        def norm(s: str) -> str:
-            return " ".join((s or "").lower().split())
-
-        companions = ("workbook", "summary", "analysis", "study guide", "conversation starters")
-        a = norm(author)
-        docs = [h.get("document", {}) for h in hits]
-
-        def is_companion(d: dict) -> bool:
-            return any(c in (d.get("title") or "").lower() for c in companions)
-
-        def author_matches(d: dict) -> bool:
-            # Bidirectional substring match on purpose: tolerate abbreviated/extended author names
-            # between the caller and Hardcover (e.g. "S. King" vs "Stephen King"). Author names are
-            # never single chars in practice, so this stays specific enough.
-            return any(a and norm(n) and (a in norm(n) or norm(n) in a) for n in (d.get("author_names") or []))
-
-        def reads(d: dict) -> int:
-            return d.get("users_read_count") or 0
-
-        candidates = [d for d in docs if not is_companion(d) and author_matches(d)]
-        if not candidates:
-            candidates = [d for d in docs if not is_companion(d)] or docs
-        if not candidates:
-            return None
-        best = max(candidates, key=reads)
+    @classmethod
+    def _select_hit(cls, hits: list, author: str, title: str | None = None) -> int | None:
+        """The id of the hit `_select` picks."""
+        best, _direct_candidate = cls._select(hits, author, title)
         try:
-            return int(best.get("id"))
+            return int(best.get("id")) if best else None
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _select(hits: list, author: str, title: str | None = None) -> tuple[dict | None, bool]:
+        """Pick the hit for the book asked for (GH #145).
+
+        Hits are ordered by `record_guard.candidate_rank` — a real book before a study guide
+        or boxed set, the author's before another author's, a direct title match before a
+        subtitle match — and by readers only between equals. By readers alone a sequel lost
+        to its more-read series opener.
+
+        Returns:
+            The hit's document (None when there is none), and whether ANY hit was a direct
+            match for the title and author asked for.
+        """
+        docs = [h.get("document") or {} for h in hits]
+        if not docs:
+            return None, False
+        asked = title or ""
+        ranks = [
+            candidate_rank(
+                d.get("title"),
+                None,
+                d.get("author_names") or [],
+                asked=asked,
+                author=author,
+                alternative_titles=d.get("alternative_titles"),
+                compilation=d.get("compilation"),
+                series_names=d.get("series_names"),
+                series_position=d.get("featured_series_position"),
+            )
+            for d in docs
+        ]
+        best = max(range(len(docs)), key=lambda index: (ranks[index], docs[index].get("users_read_count") or 0))
+        return docs[best], any(is_direct_candidate(rank) for rank in ranks)
+
     def _fetch_book(self, book_id: int) -> dict | None:
+        # Editions: English only, most-used first, bounded. Unfiltered, a popular book returns
+        # hundreds of editions in no useful order (582 for Harry Potter, the first one
+        # Portuguese), and the old "first edition" fallback stored a translation's ISBN.
         query = """
             query GetBook($id: Int!) {
                 books(where: {id: {_eq: $id}}) {
@@ -282,13 +366,21 @@ class HardcoverScout(APIScout):
                     contributions { author { name } contribution }
                     moods: cached_tags(path: "Mood")
                     genres: cached_tags(path: "Genre")
-                    editions {
+                    editions(
+                        where: {language: {code2: {_eq: "en"}}}
+                        order_by: {users_count: desc}
+                        limit: 40
+                    ) {
+                        title
                         isbn_13
                         edition_format
                         pages
                         audio_seconds
                         release_date
+                        users_count
                         country { name }
+                        language { code2 }
+                        reading_format { format }
                     }
                 }
             }
@@ -296,20 +388,46 @@ class HardcoverScout(APIScout):
         books = (self._graphql(query, {"id": book_id}).get("books")) or []
         return books[0] if books else None
 
-    def _book_to_metadata(self, book: dict, format_val: str) -> dict:
-        editions = book.get("editions") or []
+    @staticmethod
+    def _pick_edition(book: dict, format_val: str, asked: str) -> dict:
+        """The English edition in the medium asked for (audio, ebook or print), or {}.
 
-        def fmt_match(e: dict) -> bool:
-            return (e.get("edition_format") or "").lower() == format_val.lower()
+        Among those: one that has an ISBN first, then the exact format ("Paperback" over
+        "Hardcover"), then a US edition, then the most used. No fallback to another medium or
+        language: its ISBN, pages-as-printed and date would describe a different edition.
+        """
+        want = medium(format_val)
 
-        def is_us(e: dict) -> bool:
-            return ((e.get("country") or {}).get("name")) == "United States of America"
+        def same_format(edition_format: object, asked_format: object) -> bool:
+            # "Trade Paperback" is the paperback asked for (core.formats, ADR-074).
+            known = canonical_format(edition_format)
+            if known is not None:
+                return known == canonical_format(asked_format)
+            return str(edition_format or "").casefold() == str(asked_format or "").casefold()
 
-        selected = (
-            next((e for e in editions if fmt_match(e) and is_us(e)), None)
-            or next((e for e in editions if fmt_match(e)), None)
-            or (editions[0] if editions else {})
-        )
+        def fits(e: dict) -> bool:
+            language = e.get("language")
+            if isinstance(language, dict) and language.get("code2") not in (None, "en"):
+                return False
+            if medium(e.get("edition_format"), (e.get("reading_format") or {}).get("format")) != want:
+                return False
+            # An edition row of a book can be a boxed set that contains it (seen live under
+            # Harry Potter: "Harry Potter Books 1-7 Special Edition Boxed Set").
+            return not is_derivative(e.get("title"), asked)
+
+        def rank(e: dict) -> tuple:
+            return (
+                bool(english_isbn(e.get("isbn_13"))),
+                same_format(e.get("edition_format"), format_val),
+                ((e.get("country") or {}).get("name")) == "United States of America",
+                e.get("users_count") or 0,
+            )
+
+        candidates = [e for e in (book.get("editions") or []) if want and fits(e)]
+        return max(candidates, key=rank) if candidates else {}
+
+    def _book_to_metadata(self, book: dict, format_val: str, *, asked: str | None = None) -> dict:
+        selected = self._pick_edition(book, format_val, asked if asked is not None else (book.get("title") or ""))
 
         audio_seconds = selected.get("audio_seconds")
         contributors = []
@@ -327,7 +445,7 @@ class HardcoverScout(APIScout):
             "page_count": selected.get("pages") or book.get("pages"),
             "publication_date": edition_release,
             "original_publication_date": book.get("release_date") or edition_release,
-            "isbn_13": selected.get("isbn_13"),
+            "isbn_13": english_isbn(selected.get("isbn_13")),
             "moods": {m.get("tagSlug") for m in (book.get("moods") or []) if m.get("tagSlug")},
             "genres": {g.get("tagSlug") for g in (book.get("genres") or []) if g.get("tagSlug")},
             "description": book.get("description", ""),
@@ -609,13 +727,32 @@ class ScoutManager:
             if not res:
                 continue
 
+            refusal = judge_record(res, title=title, author=author)
+            agrees = refusal is None
+            if scout.catalog_record and not agrees:
+                # Nothing of another book's record may reach the work: not its ISBN, and not
+                # its pages, description, genres or contributors either.
+                logger.warning(
+                    "%s record discarded (%s): it is %r by %r, the book asked for is %r by %r (GH #145)",
+                    scout.source_name,
+                    refusal,
+                    record_title(res.get("title"), res.get("subtitle")),
+                    contributor_names(res),
+                    title,
+                    author,
+                )
+                continue
+
             merged_data["source_priority"].append(scout.source_name)
 
             # Prioritized Merge Logic:
             # Only update fields if they are currently empty (None, "", 0, or default title)
             # Since we iterate in priority order, the first valid value found stays.
 
-            if isbn := res.get("isbn_13"):
+            # An ISBN identifies one book, so even a record that is not judged as a whole
+            # (catalog_record False) supplies one only when it is the book asked for.
+            # english_isbn: the backstop for every source and medium (record_guard).
+            if agrees and (isbn := english_isbn(res.get("isbn_13"))):
                 merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
 
             if merged_data["title"] == title and (t := res.get("title")):

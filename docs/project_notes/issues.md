@@ -699,3 +699,19 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/81
 - **Notes**: No row is changed. `import_rows.raw_format` has no constraint. A new format
   needs a migration as well as a `core/formats.py` change.
+
+### 2026-12-11 - Wrong ISBNs: writer guard and repair tool (GH #145; ADR-075)
+- **Status**: Code in review (PR refs #145). The prod repair is an operator step after merge
+  and deploy; the issue stays open until it has run.
+- **Description**: A Hardcover or Google Books record is merged only when it is the book
+  asked for (direct title match, or a guarded subtitle match; author where listed);
+  otherwise the whole record is discarded.
+  Result selection in both prefers the asked-for title. `scripts/repair_shared_isbns.py` blanks every ISBN that is on
+  more than one work (dry run, reviewed report, apply). No migration.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/145
+- **Notes**: Runbook `docs/runbooks/isbn-repair-145.md`. Checked against the live APIs with
+  `scripts/scout_smoke.py` on 2026-12-11 (35 titles: 35 found, 29 with an ISBN; before the
+  change 31 found, with translations' ISBNs and a study guide). Responses recorded in
+  `test/data/scout_live`. Residuals in ADR-075: a title the sources spell differently is
+  "not found", the ISBN is blank when no English edition of the format has one, blanked
+  editions refill only through the completion pass.

@@ -257,7 +257,7 @@ def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):
                     "genres": [{"tagSlug": "romance"}],
                     "editions": [
                         {
-                            "isbn_13": "9781",
+                            "isbn_13": "9781250000001",
                             "edition_format": "Hardcover",
                             "pages": 500,
                             "audio_seconds": None,
@@ -265,7 +265,7 @@ def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):
                             "country": {"name": "United Kingdom"},
                         },
                         {
-                            "isbn_13": "9782",
+                            "isbn_13": "9781250000002",
                             "edition_format": "Paperback",
                             "pages": 488,
                             "audio_seconds": None,
@@ -290,7 +290,7 @@ def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):
     assert md["title"] == "The Spanish Love Deception"
     assert md["description"] == "A rom-com."
     assert md["page_count"] == 488  # the US Paperback edition, not the UK Hardcover
-    assert md["isbn_13"] == "9782"
+    assert md["isbn_13"] == "9781250000002"
     assert [c["name"] for c in md["contributors"]] == ["Elena Armas"]
     assert md["genres"] == {"romance"} and md["moods"] == {"funny"}
     assert captured["ids"][1] == {"id": 1}  # second call queried the canonical book id (1), not the workbook (999)

@@ -1,0 +1,609 @@
+{
+ "recorded": "2026-12-11",
+ "asked": {
+  "title": "The Shadow of the Gods",
+  "author": "John Gwynne",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "1105569",
+         "title": "The Shadow of Gods",
+         "author_names": [
+          "Brian D Anderson"
+         ],
+         "users_read_count": 16,
+         "series_names": [
+          "The Godling Chronicles"
+         ],
+         "featured_series_position": 3.0,
+         "compilation": false,
+         "alternative_titles": [
+          "The Godling Chronicles: The Shadow of Gods, Book 3",
+          "The Shadow of Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "1105682",
+         "title": "The Shadow of Gods",
+         "author_names": [
+          "Brian D. Anderson, Jonathan Anderson"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "The Shadow of Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2918074",
+         "title": "Shadow of the Gods",
+         "author_names": [
+          "Alain Van Der Steen"
+         ],
+         "users_read_count": 0,
+         "series_names": [
+          "The Chronicles of Biron"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Shadow of the Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2008873",
+         "title": "The Bloodsworn Saga Boxed Set: The Shadow of the Gods, The Hunger of the Gods, The Fury of the Gods",
+         "subtitle": "The Shadow of the Gods, The Hunger of the Gods, The Fury of the Gods",
+         "author_names": [
+          "John Gwynne"
+         ],
+         "users_read_count": 7,
+         "series_names": [
+          "The Bloodsworn Saga"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": true,
+         "alternative_titles": [
+          "The Bloodsworn Saga Boxed Set: The Shadow of the Gods, The Hunger of the Gods, The Fury of the Gods",
+          "Тінь Богів",
+          "The Bloodsworn Saga"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2474879",
+         "title": "In the Shadow of the Gods",
+         "author_names": [
+          "Rachel Dunne"
+         ],
+         "users_read_count": 2,
+         "series_names": [
+          "Bound Gods"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "In the Shadow of the Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "923131",
+         "title": "The Shadow Of Fallen Gods",
+         "author_names": [
+          "V R Cardoso"
+         ],
+         "users_read_count": 0,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "The Shadow Of Fallen Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "428979",
+         "title": "The Shadow of the Gods",
+         "subtitle": "Bloodsworn Saga Bk 1",
+         "author_names": [
+          "John Gwynne"
+         ],
+         "users_read_count": 1019,
+         "series_names": [
+          "Bloodsworn Saga"
+         ],
+         "featured_series_position": 1.0,
+         "compilation": false,
+         "alternative_titles": [
+          "Tanrıların Gölgesi",
+          "The Shadow of the Gods",
+          "Sjena bogova",
+          "Cień bogów",
+          "L'Ombre des Dieux",
+          "Сянката на боговете",
+          "A Sombra dos Deuses",
+          "L'Ombre des dieux",
+          "La sombra de los dioses",
+          "L'ombre des dieux",
+          "Stín bohů",
+          "Тень богов",
+          "L'ombra degli dèi",
+          "Senka bogova",
+          "Nordnacht",
+          "Az istenek árnyéka"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2612426",
+         "title": "The Shadow of the Gods - John Gwynne",
+         "author_names": [
+          "Unknown"
+         ],
+         "users_read_count": 3,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "The Shadow of the Gods - John Gwynne"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "638472",
+         "title": "In the Shadow of the Gods",
+         "author_names": [
+          "Dominic Lieven"
+         ],
+         "users_read_count": 0,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "In the Shadow of the Gods"
+         ]
+        }
+       },
+       {
+        "document": {
+         "id": "2782655",
+         "title": "In the Shadow of the Gods: The Emperor in World History",
+         "subtitle": "The Emperor in World History",
+         "author_names": [
+          "Dominic Lieven"
+         ],
+         "users_read_count": 0,
+         "series_names": [],
+         "compilation": false,
+         "alternative_titles": [
+          "In the Shadow of the Gods: The Emperor in World History"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "The Shadow of the Gods",
+      "description": "(trimmed)",
+      "pages": 496,
+      "release_date": "2021-01-01",
+      "contributions": [
+       {
+        "author": {
+         "name": "John Gwynne"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [
+       {
+        "tagSlug": "adventurous"
+       },
+       {
+        "tagSlug": "dark"
+       },
+       {
+        "tagSlug": "tense"
+       }
+      ],
+      "genres": [
+       {
+        "tagSlug": "fantasy"
+       },
+       {
+        "tagSlug": "science-fiction"
+       },
+       {
+        "tagSlug": "science-fiction-fantasy-4c14c349-8d52-4893-aaf0-34f7e33bf275"
+       }
+      ],
+      "editions": [
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780356514185",
+        "edition_format": "Hardcover",
+        "pages": 496,
+        "audio_seconds": null,
+        "release_date": "2021-05-06",
+        "users_count": 1180,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780316539876",
+        "edition_format": "Kindle",
+        "pages": 529,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 354,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780316539883",
+        "edition_format": "Paperback",
+        "pages": 528,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 163,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9781549134036",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": 65700,
+        "release_date": "2021-05-04",
+        "users_count": 38,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780356514192",
+        "edition_format": "eBook",
+        "pages": 496,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 31,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780356514208",
+        "edition_format": "Paperback",
+        "pages": 505,
+        "audio_seconds": null,
+        "release_date": "2021-01-01",
+        "users_count": 9,
+        "country": {
+         "name": "New Zealand"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780316596855",
+        "edition_format": "Hardcover",
+        "pages": 491,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 9,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780356514215",
+        "edition_format": "Paperback",
+        "pages": 524,
+        "audio_seconds": null,
+        "release_date": "2022-01-27",
+        "users_count": 5,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": "9780356528571",
+        "edition_format": null,
+        "pages": 496,
+        "audio_seconds": null,
+        "release_date": "2025-11-25",
+        "users_count": 3,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": null,
+        "edition_format": "Digital Audiobook",
+        "pages": null,
+        "audio_seconds": 65692,
+        "release_date": "2021-05-04",
+        "users_count": 2,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": null,
+        "edition_format": "Kindle",
+        "pages": 479,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 1,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Shadow of the Gods",
+        "isbn_13": null,
+        "edition_format": "Kindle",
+        "pages": 529,
+        "audio_seconds": null,
+        "release_date": "2021-05-04",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "google_responses": [
+  {
+   "items": [
+    {
+     "id": "tbP7DwAAQBAJ",
+     "volumeInfo": {
+      "title": "The Shadow of the Gods",
+      "authors": [
+       "John Gwynne"
+      ],
+      "publishedDate": "2021-05-04",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780316539876"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0316539872"
+       }
+      ],
+      "pageCount": 514,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "ujdB0QEACAAJ",
+     "volumeInfo": {
+      "title": "The Shadow of the Gods",
+      "subtitle": "Book One of the Bloodsworn Saga",
+      "authors": [
+       "John Gwynne"
+      ],
+      "publishedDate": "2025-11-25",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "035652857X"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9780356528571"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "EVzyEAAAQBAJ",
+     "volumeInfo": {
+      "title": "The Fury of the Gods",
+      "authors": [
+       "John Gwynne"
+      ],
+      "publishedDate": "2024-10-22",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780316539975"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "031653997X"
+       }
+      ],
+      "pageCount": 382,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    },
+    {
+     "id": "mr0Z0QEACAAJ",
+     "volumeInfo": {
+      "title": "The Bloodsworn Saga",
+      "authors": [
+       "John Gwynne"
+      ],
+      "publishedDate": "2025-07",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_10",
+        "identifier": "0316596620"
+       },
+       {
+        "type": "ISBN_13",
+        "identifier": "9780316596626"
+       }
+      ],
+      "pageCount": 0,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": false
+     }
+    },
+    {
+     "id": "tbP7DwAAQBAJ",
+     "volumeInfo": {
+      "title": "The Shadow of the Gods",
+      "authors": [
+       "John Gwynne"
+      ],
+      "publishedDate": "2021-05-04",
+      "industryIdentifiers": [
+       {
+        "type": "ISBN_13",
+        "identifier": "9780316539876"
+       },
+       {
+        "type": "ISBN_10",
+        "identifier": "0316539872"
+       }
+      ],
+      "pageCount": 514,
+      "language": "en",
+      "categories": [
+       "Fiction"
+      ]
+     },
+     "saleInfo": {
+      "isEbook": true
+     }
+    }
+   ]
+  }
+ ]
+}
