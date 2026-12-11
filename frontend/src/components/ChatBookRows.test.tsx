@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -33,6 +36,8 @@ const rec = (over: Partial<ChatRec> = {}): ChatRec => ({
   pitch_id: 'p1', work_id: 'w1', title: 'Piranesi', authors: ['Susanna Clarke'], state: 'none', entry_id: null, ...over,
 })
 const entry = (over: Partial<ToReadEntry> = {}) => ({ id: 'e1', work_id: 'w1', state: 'saved', ...over }) as ToReadEntry
+
+const LONG = 'The Long Way to a Small, Angry Planet: A Wayfarers Novel, Tenth Anniversary Illustrated Edition'
 
 const row = (title = 'Piranesi') => screen.getByText(title).closest('.book-row') as HTMLElement
 const saveButton = (title = 'Piranesi') => screen.getByRole('button', { name: `Save ${title} to To Read` })
@@ -287,6 +292,43 @@ describe('ChatBookRows', () => {
     await user.keyboard('{Enter}') // Not for me → 409 → the row has no control left
     const label = await within(row()).findByText('On your To Read list')
     await waitFor(() => expect(label.closest('.book-row__state')).toHaveFocus())
+  })
+
+  it.each([
+    ['undecided', rec({ title: LONG })],
+    ['saved', rec({ title: LONG, state: 'saved', entry_id: 'e1' })],
+    ['reading', rec({ title: LONG, state: 'reading', entry_id: 'e1' })],
+    ['finished', rec({ title: LONG, state: 'finished' })],
+    ['dismissed', rec({ title: LONG, state: 'dismissed' })],
+  ] as const)('keeps a long title whole but on one line (%s)', (_state, item) => {
+    render(<ChatBookRows items={[{ ...item, authors: ['Becky Chambers', 'A Second Author With A Long Name'] }]} />)
+    const title = document.querySelector('.book-row__title') as HTMLElement
+    // the data is never cut: the element holds the whole title, and so does its tooltip
+    expect(title).toHaveTextContent(LONG)
+    expect(title).toHaveAttribute('title', LONG)
+    expect(title).toHaveClass('book-row__clip') // the one-line ellipsis rule (ChatBookRows.css)
+    const author = document.querySelector('.book-row__author') as HTMLElement
+    expect(author).toHaveClass('book-row__clip')
+    expect(author).toHaveAttribute('title', 'Becky Chambers, A Second Author With A Long Name')
+  })
+
+  it('names the whole title in the action labels, however it is displayed', async () => {
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
+    const user = userEvent.setup()
+    render(<ChatBookRows items={[rec({ title: LONG })]} />)
+    expect(screen.getByRole('button', { name: `Not for me: ${LONG}` })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: `Save ${LONG} to To Read` }))
+    expect(await screen.findByRole('button', { name: `Undo saving ${LONG}` })).toBeInTheDocument()
+  })
+
+  it('the stylesheet clips to one line with an ellipsis and lets the title column shrink', () => {
+    // jsdom applies no layout, so the one-line rule is checked as written (the index.theme.test pattern)
+    const css = readFileSync(resolve(import.meta.dirname, 'ChatBookRows.css'), 'utf8').replace(/\s+/g, ' ')
+    const rule = (selector: string) => css.slice(css.indexOf(`${selector} {`)).split('}')[0]
+    expect(rule('.book-row__clip')).toContain('white-space: nowrap')
+    expect(rule('.book-row__clip')).toContain('overflow: hidden')
+    expect(rule('.book-row__clip')).toContain('text-overflow: ellipsis')
+    expect(rule('.book-row__main')).toContain('min-width: 0')
   })
 
   it('does not take focus when a row first renders', () => {
