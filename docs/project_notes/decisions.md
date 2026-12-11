@@ -2038,3 +2038,115 @@ This file documents key architectural decisions, their context, and trade-offs.
   `because_title` until it reloads.
 - ADK logs a conversion warning when the model sends `null` for either field (they are
   plain types); the pick is still presented with that field dropped.
+
+### ADR-073: A work id the reader will see travels with its title; a requested save is its own pitch (2026-12-11)
+
+**Context:**
+- Bug 2026-12-11 (bugs.md): the Librarian recommended "Cinder" in prose while calling
+  `present_recommendations` with the id of "Cress (The Lunar Chronicles, #3)", then saved
+  Cress when asked to add "it". ADR-071 already listed "presenting is a prompt rule" as a
+  residual; the same was true of WHICH book is presented or saved.
+- The mesh is rebuilt each turn from text, so the model's only work ids for earlier books
+  are the app note's. A book the reply discussed without presenting has no id there.
+- A save of a book that was never presented had no pitch row, and a To Read card takes its
+  reason only from a linked pitch (ADR-070, ADR-072).
+
+**Decision:**
+- **The title check.** `RecommendationPick.title` and `save_to_read(title)` are required.
+  Before writing anything, both tools compare it with the catalog title of the work id
+  (`mcp.server.title_problem` -> `pitches/title_match.titles_match`) and refuse:
+  `missing_title` (blank or not text) or `title_mismatch`. In `present_recommendations` the
+  refusal is per pick, comes before `reader_asked` clears a dismissal, takes no turn
+  position, and does not block the other picks. In `save_to_read` nothing is written: no
+  entry, no pitch, no cleared dismissal. The message names both titles (one line each, cut
+  to 120 characters: both are untrusted text) and says to get the right id.
+- **The matching rule** (one pure function, parametrized tests). Both titles are folded:
+  the repo's `_normalize` (lowercase, collapsed whitespace) after dropping accents,
+  apostrophes and punctuation, reading `&` as `and`, and dropping one leading `the/a/an`.
+  A title's short forms are the title without a trailing parenthetical or bracket group,
+  the title cut before any of its colons, and both. Two titles match when one of them
+  folded IN FULL equals the other in full or one of the other's short forms. One side
+  always counts in full, so "Mistborn: The Final Empire" and "Mistborn: The Well of
+  Ascension" do not match through their shared "Mistborn". Accepted: "Cress" for "Cress
+  (The Lunar Chronicles, #3)"; "Babel" for "Babel: Or the Necessity of Violence"; "Legends
+  and Lattes" for "Legends & Lattes". Refused: "Cinder" or "The Lunar Chronicles" for the
+  Cress title; "Dune" for "Dune Messiah"; "Saga, Vol. 1" for "Saga, Vol. 2".
+- **The result says what was recorded.** Each presented item carries the catalog `title`
+  and `authors`; the save reply names the catalog title. `update_reading_status` replies
+  to `reading` with the catalog title too. It already resolves the work from title AND
+  author (exact, normalized), never from an id, so it cannot attach to another volume; the
+  lookup is now ordered so duplicates resolve the same way every time.
+- **A requested save carries its reason.** `save_to_read` takes optional `justification`
+  (the #128 contract: over 500 characters is not stored, the book is still saved, the reply
+  says so) and `because_tropes` / `because_title` (through `validate_because`; what does
+  not survive is dropped and the reply lists what the card holds).
+  - The work has a pitch row for this reader (latest, any status): the entry links to it.
+    Its justification is filled only if empty; its because-fields only if it has neither.
+    `suggested_at`, `turn_id` and position are untouched, so its row stays under its reply.
+  - It has none: `record_pitch` writes one (`Suggested`, context `chat`, the turn's
+    conversation and turn ids, the turn's next position) and the entry links to it. No
+    cooldown or dismissal gate: the reader asked. This also holds for a book already on the
+    list with no pitch (added by hand, or saved before this change): the entry is kept as
+    it is and gains the link.
+  - The save takes the reader's presenting lock (namespace 163) before reading the turn's
+    next position, then writes entry before pitch: the lock order of ADR-071.
+- **A save-created pitch puts the book's row under the reply**, in state "saved". That is
+  intended: a book discussed and saved by request gets its row.
+- **Prompts (both backends, parity-tested).** Present the book you name; to recommend a
+  different volume, get that volume's id with `enrich_and_persist_work` first. Present
+  whenever the reply is substantially about one book the reader could save that has no row
+  in the conversation yet (with `reader_asked`); the old line that a book the reader
+  brought up "needs no call" is gone. Save exactly what was asked; "it" is the book under
+  discussion; never substitute another title's id; name every title saved; pass a
+  justification with a save. The app note gains one line: its titles are catalog titles,
+  match by title and not by position.
+
+**Alternatives Considered:**
+- Prompt rules only -> rejected: the rule "never recommend in prose without presenting"
+  already existed and did not stop a swapped id; the model cannot see the mismatch.
+- Have the tool resolve the work from the title instead of taking an id -> rejected: titles
+  are not unique and resolving means enrichment, which belongs to
+  `enrich_and_persist_work`. The check keeps the id as the identity and uses the title
+  only to refuse.
+- Fuzzy matching (edit distance, token overlap) -> rejected: "Cinder" and "Cress", or two
+  volume numbers, are closer by any such measure than a title and its own subtitle form.
+- Compare author as well -> not done: the model does not always have the author spelled as
+  the catalog does, and a wrong refusal costs a turn. The authors are echoed instead.
+- Refuse a save of a never-presented book, forcing a present first -> rejected: two calls
+  for one request, and the reader asked for the save.
+
+**Consequences / residuals:**
+- **Never run against a live model.** `title` is required on both tools: a model that omits
+  it gets `missing_title` (picks) or the backend's missing-argument error (`save_to_read`),
+  and has to call again. The first chat turns after deploy are the smoke test: one
+  recommendation turn (rows appear, titles match the prose) and one "add it to my list".
+- **The check is about titles only.** Two works with the same title (two authors, or a
+  duplicate catalog row) pass for each other. The echoed authors are the only signal.
+- **A series name used as the part before a colon passes for any volume titled that way**:
+  "The Lord of the Rings" matches "The Lord of the Rings: The Two Towers".
+- **A model can pass the check and still mislead.** The refusal names the catalog title, so
+  the model can call again with it while its prose keeps the other name. The check forces
+  the model to state which book the id is, and the result repeats it; it cannot make the
+  reply agree. The row the reader sees always shows the catalog title.
+- **Strict in the other direction.** Spelled-out numbers ("1984" / "Nineteen Eighty-Four"),
+  translated titles and subtitles set off by a dash are refused. The refusal names the
+  catalog title, so the cost is one more call. A catalog title with no letters or digits
+  matches only itself.
+- **Presenting a book the reply is about is still a prompt rule**, as is "save exactly what
+  was asked": the tools cannot know what the reader asked for. `save_to_read` with a
+  matching id and title saves any catalog book.
+- **Enriching to present costs a fast-pass enrichment** each time the Librarian swaps in a
+  volume that is not in the catalog (ADR-071's enrichment path; deep analysis runs later).
+- **A save-created pitch starts its cooldown at save time.** Harmless while the book is on
+  the list (the list already holds it back). If the reader removes it within the window,
+  the remainder of the cooldown still applies, as for a presented book.
+- **`recall_pitches` now also returns books that were saved by request** and never
+  presented; their pitch row is the same kind of row.
+- **An existing pitch keeps its justification even when the save sends a better one**, and
+  its because-fields are filled only as a pair. A legacy latest row (`Read`, `Removed`)
+  is linked as before and gets no new row under the reply.
+- **Rows written on 2026-12-11 are not repaired** (bugs.md).
+- **Amends ADR-071**: there `save_to_read` only linked an entry to an existing pitch and
+  never wrote to `suggestions`; it now records the pitch when there is none.
+- **The Claude backend** has the same schemas, descriptions and prompt, and no turn
+  context: a save-created pitch there has no `turn_id` and no position.

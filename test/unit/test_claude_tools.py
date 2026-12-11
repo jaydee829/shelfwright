@@ -64,7 +64,27 @@ def test_claude_schema_properties_match_the_function_signature(short):
     assert set(schema["required"]) == {n for n, p in params.items() if p.default is inspect.Parameter.empty}
 
 
-def test_claude_present_schema_requires_work_id_and_justification():
+def test_claude_save_to_read_schema_requires_the_title():
+    """ADR-073 parity with ADK: Claude must send the title with the id, may send the
+    reasons, and is told the rule by the same docstring."""
+    from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
+    from agentic_librarian.mcp import server as mcp_server
+
+    (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "save_to_read"]
+    _name, description, schema, fn = entry
+    assert fn is mcp_server.save_to_read
+    assert schema["required"] == ["work_id", "title"]
+    assert schema["properties"] == {
+        "work_id": {"type": "string"},
+        "title": {"type": "string"},
+        "justification": {"type": "string"},
+        "because_tropes": {"type": "array", "items": {"type": "string"}},
+        "because_title": {"type": "string"},
+    }
+    assert "NOTHING is saved" in description
+
+
+def test_claude_present_schema_requires_work_id_title_and_justification():
     from agentic_librarian.agents.backends.claude_tools import _TOOL_SCHEMAS
 
     (entry,) = [t for t in _TOOL_SCHEMAS if t[0] == "present_recommendations"]
@@ -72,8 +92,10 @@ def test_claude_present_schema_requires_work_id_and_justification():
     assert picks["type"] == "array"
     item = picks["items"]
     assert item["type"] == "object"
-    assert item["required"] == ["work_id", "justification"]
+    assert item["required"] == ["work_id", "title", "justification"]
     assert item["properties"]["work_id"]["type"] == "string"
+    assert item["properties"]["title"]["type"] == "string"
+    assert "names a different book" in item["properties"]["title"]["description"]
     assert item["properties"]["justification"]["type"] == "string"
     assert item["properties"]["reader_asked"]["type"] == "boolean"
     assert "500" in item["properties"]["justification"]["description"]
@@ -97,7 +119,7 @@ def test_claude_present_schema_has_optional_because_fields():
         "description": fields["because_title"].description,
     }
     assert set(item["properties"]) == set(fields)
-    assert item["required"] == ["work_id", "justification"]
+    assert item["required"] == ["work_id", "title", "justification"]
     assert "because_tropes" in entry[1] and "because_title" in entry[1]  # the tool description
 
 

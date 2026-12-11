@@ -132,7 +132,16 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     (
         "save_to_read",
         _doc(mcp_server.save_to_read),
-        _schema({"work_id": _STR}, required=["work_id"]),
+        _schema(
+            {
+                "work_id": _STR,
+                "title": _STR,
+                "justification": _STR,
+                "because_tropes": _STR_ARRAY,
+                "because_title": _STR,
+            },
+            required=["work_id", "title"],
+        ),
         mcp_server.save_to_read,
     ),
     (

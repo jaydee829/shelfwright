@@ -18,6 +18,11 @@ from __future__ import annotations
 
 NOTE_HEADER = "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]"
 NOTE_INTRO = "Books you pitched in this conversation and what the reader did, newest first:"
+# ADR-073: the Librarian once took a work id from this list for a book that was not on it.
+NOTE_TITLES = (
+    "The titles are the catalog titles of the books that were presented. When the reader names a book,"
+    " match it by title, not by position; a book that is not listed here has no work_id here."
+)
 NOTE_FOOTER = "[END APP NOTE]"
 CHANGED_MARKER = ", changed since your last reply"
 
@@ -45,7 +50,7 @@ def build_note(items: list[dict]) -> str:
     """
     if not items:
         return ""
-    lines = [NOTE_HEADER, NOTE_INTRO]
+    lines = [NOTE_HEADER, NOTE_TITLES, NOTE_INTRO]
     for item in items[:MAX_NOTE_ITEMS]:
         authors = _clean(", ".join(str(a) for a in item.get("authors") or [])) or "unknown author"
         changed = CHANGED_MARKER if item.get("changed") else ""

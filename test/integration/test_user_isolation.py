@@ -119,7 +119,7 @@ def test_recall_and_exclusion_are_isolated(scoped_db):
 
 def test_save_to_read_and_get_to_read_list_are_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        assert mcp_server.save_to_read(scoped_db).startswith("Saved")
+        assert mcp_server.save_to_read(scoped_db, "Dune").startswith("Saved")
         theirs = mcp_server.get_to_read_list([], [])
     with as_user(DEFAULT_USER_ID):
         mine = mcp_server.get_to_read_list([], [])
@@ -129,7 +129,9 @@ def test_save_to_read_and_get_to_read_list_are_isolated(scoped_db):
 
 def test_present_recommendations_is_isolated(scoped_db):
     with as_user(FRIEND_ID):
-        out = mcp_server.present_recommendations([{"work_id": scoped_db, "justification": "again, for friend"}])
+        out = mcp_server.present_recommendations(
+            [{"work_id": scoped_db, "title": "Dune", "justification": "again, for friend"}]
+        )
     assert [p["work_id"] for p in out["presented"]] == [scoped_db]
     with mcp_server.db_manager.get_session() as session:
         rows = {r.user_id: r.justification for r in session.query(Suggestions).all()}
@@ -163,9 +165,9 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.recall_pitches("anything")
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.save_to_read(str(uuid4()))
+            mcp_server.save_to_read(str(uuid4()), "Dune")
         with pytest.raises(RuntimeError, match="No user identity"):
-            mcp_server.present_recommendations([{"work_id": str(uuid4()), "justification": "j"}])
+            mcp_server.present_recommendations([{"work_id": str(uuid4()), "title": "Dune", "justification": "j"}])
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_excluded_work_ids()
         with pytest.raises(RuntimeError, match="No user identity"):

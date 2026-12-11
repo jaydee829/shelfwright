@@ -12,6 +12,20 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-11 - Pitch identity: the Librarian can only present or save the book it names
+- **Status**: PR open (awaiting merge). Not deployed. No live model run.
+- **Description**: Title check on `present_recommendations` and `save_to_read` (the title
+  the Librarian uses must name the work id it sends), catalog title echoed back, prompts
+  tightened on both backends, and a chat-directed save now carries its reason and records
+  the pitch when the book was never presented.
+- **URL**: branch `fix/pitch-identity`; bug entry 2026-12-11 in bugs.md; ADR-073.
+- **Notes**: Found in the first live conversation after PR #186. Existing wrong rows from
+  that conversation are untouched: the reader can remove the unrequested Cress entry in the
+  app, and asking the Librarian to add Cinder again with this fix deployed fills in its
+  reason (`save_to_read` on a listed book with no pitch records one). `title` is a required
+  argument, so a model call without it is refused; the first chat turns after deploy are
+  the smoke test (rollout note in ADR-073).
+
 ### 2026-12-10 - GH #128: cleanup tool for the pre-fix group justifications
 - **Status**: PR open (awaiting merge). Length-mode dry run done on prod (0 rows); nothing
   applied yet.
