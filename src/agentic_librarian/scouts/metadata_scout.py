@@ -1,8 +1,10 @@
 """Grab additional metadata to flesh out reading list"""
 
 import json
+import logging
 import os
 import re
+import unicodedata
 from abc import ABC, abstractmethod
 from contextlib import suppress
 
@@ -47,6 +49,79 @@ _page_session.mount("https://", HTTPAdapter(max_retries=_API_RETRY))
 _page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
 
 _gbooks_nokey_warned = False
+
+logger = logging.getLogger(__name__)
+
+
+# --- ISBN GUARD (GH #145) ---
+#
+# An ISBN identifies one book, so it is kept only when the record it came from IS the book that
+# was asked for. Both API scouts search by words and can hand back a different book (a more-read
+# series opener for a sequel, a first hit that only shares a word); before this guard that
+# book's ISBN landed on the work asked for, and prod ended up with one ISBN on several works.
+# ScoutManager.enrich is the only place an ISBN enters a persisted row, so the check lives
+# there. Residuals: it cannot tell two books with the same title AND a matching author name
+# apart, and it does not check the edition's format (Google Books results carry none).
+
+
+def _title_strength(source_titles: list[str], title: str) -> int:
+    """How well any of a record's titles names `title` (pitches.title_match.match_strength)."""
+    # Imported here: title_match imports enrichment.two_phase, which imports this module.
+    from agentic_librarian.pitches.title_match import match_strength
+
+    return max((match_strength(source, title) for source in source_titles if source), default=0)
+
+
+def _source_titles(title: object, subtitle: object = None) -> list[str]:
+    """A record's title as its source gives it, and with its subtitle when that is separate."""
+    if not isinstance(title, str) or not title.strip():
+        return []
+    if isinstance(subtitle, str) and subtitle.strip():
+        return [title, f"{title}: {subtitle}"]
+    return [title]
+
+
+def _name_tokens(name: object) -> frozenset[str]:
+    """A person's name as a set of lowercase words, without accents or punctuation."""
+    if not isinstance(name, str):
+        return frozenset()
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch))
+    return frozenset(re.sub(r"[^\w]+", " ", plain.casefold()).split())
+
+
+def _author_agrees(author: str, source_names: list) -> bool:
+    """Whether a record's contributors include `author`: one name's words contain the other's
+    ("Dennis Taylor" / "Dennis E. Taylor"). A record that lists nobody cannot disagree."""
+    wanted = _name_tokens(author)
+    listed = [tokens for tokens in (_name_tokens(name) for name in source_names) if tokens]
+    if not wanted or not listed:
+        return True
+    return any(tokens <= wanted or wanted <= tokens for tokens in listed)
+
+
+def isbn_source_agrees(record: dict, *, title: str, author: str) -> bool:
+    """Whether a scout record is the book asked for, so that its ISBN may be kept (GH #145).
+
+    The record's title (alone, or with its subtitle) must name `title` directly: equal once
+    folded, or equal once a trailing series parenthetical is removed. A match that needs a cut
+    at a colon is refused, because a series name in front of a colon looks the same ("Dune" /
+    "Dune: House Atreides"). When the record lists contributors, one of them must be `author`.
+
+    Args:
+        record: One scout's result.
+        title: The title the scouts were asked for (the work's title).
+        author: The author the scouts were asked for.
+
+    Returns:
+        False for a record with no title: an ISBN whose book is unknown is not kept.
+    """
+    from agentic_librarian.pitches.title_match import DIRECT
+
+    if _title_strength(_source_titles(record.get("title"), record.get("subtitle")), title) != DIRECT:
+        return False
+    contributors = record.get("contributors")
+    names = [c.get("name") for c in contributors if isinstance(c, dict)] if isinstance(contributors, list) else []
+    return _author_agrees(author, names)
 
 
 class BaseScout(ABC):
@@ -172,7 +247,8 @@ class GoogleBooksScout(APIScout):
         query = f"intitle:{title} inauthor:{author}"
         params = {
             "q": query,
-            "maxResults": 1,
+            # Several, not one: the first hit for a sequel is often its series opener (GH #145).
+            "maxResults": 5,
             "langRestrict": "en",
             "printType": "books",
         }
@@ -183,7 +259,9 @@ class GoogleBooksScout(APIScout):
         if not data or "items" not in data:
             return {}
 
-        book = data["items"][0]["volumeInfo"]
+        # max() keeps the first of equals, so with no better match this is still the first hit.
+        item = max(data["items"], key=lambda candidate: self._match_rank(candidate, title, author))
+        book = item.get("volumeInfo") or {}
         isbn_13 = ""
         identifiers = book.get("industryIdentifiers", [])
         for id_obj in identifiers:
@@ -194,9 +272,10 @@ class GoogleBooksScout(APIScout):
         contributors = [{"name": a, "role": "Author"} for a in book.get("authors", [])]
 
         return {
-            "google_id": data["items"][0]["id"],
+            "google_id": item.get("id"),
             "isbn_13": isbn_13,
             "title": book.get("title"),
+            "subtitle": book.get("subtitle"),
             "contributors": contributors,
             "published_date": book.get("publishedDate"),
             "description": book.get("description", ""),
@@ -205,6 +284,16 @@ class GoogleBooksScout(APIScout):
             "average_rating": book.get("averageRating"),
             "thumbnail": book.get("imageLinks", {}).get("thumbnail"),
         }
+
+    @staticmethod
+    def _match_rank(item: dict, title: str, author: str) -> tuple[int, bool]:
+        """Title agreement first, then whether the volume lists the author."""
+        info = item.get("volumeInfo") or {}
+        authors = info.get("authors") or []
+        return (
+            _title_strength(_source_titles(info.get("title"), info.get("subtitle")), title),
+            bool(authors) and _author_agrees(author, authors),
+        )
 
 
 class HardcoverScout(APIScout):
@@ -237,10 +326,10 @@ class HardcoverScout(APIScout):
         query = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 5) { results } }'
         data = self._graphql(query, {"q": title})
         hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
-        return self._select_hit(hits, author)
+        return self._select_hit(hits, author, title)
 
     @staticmethod
-    def _select_hit(hits: list, author: str) -> int | None:
+    def _select_hit(hits: list, author: str, title: str | None = None) -> int | None:
         def norm(s: str) -> str:
             return " ".join((s or "").lower().split())
 
@@ -265,7 +354,9 @@ class HardcoverScout(APIScout):
             candidates = [d for d in docs if not is_companion(d)] or docs
         if not candidates:
             return None
-        best = max(candidates, key=reads)
+        # GH #145: the asked-for title first, reads only between equals. By reads alone a
+        # sequel lost to its more-read series opener and took that book's ISBN.
+        best = max(candidates, key=lambda d: (_title_strength(_source_titles(d.get("title")), title or ""), reads(d)))
         try:
             return int(best.get("id"))
         except (TypeError, ValueError):
@@ -616,7 +707,19 @@ class ScoutManager:
             # Since we iterate in priority order, the first valid value found stays.
 
             if isbn := res.get("isbn_13"):
-                merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
+                if isbn_source_agrees(res, title=title, author=author):
+                    merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
+                else:
+                    # Only the ISBN is refused; the rest of the record merges as before.
+                    logger.warning(
+                        "ISBN %s from %s not kept: its record is %r by %r, the book asked for is %r by %r (GH #145)",
+                        isbn,
+                        scout.source_name,
+                        res.get("title"),
+                        [c.get("name") for c in res.get("contributors") or [] if isinstance(c, dict)],
+                        title,
+                        author,
+                    )
 
             if merged_data["title"] == title and (t := res.get("title")):
                 merged_data["title"] = t
