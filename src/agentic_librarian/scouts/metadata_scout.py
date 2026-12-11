@@ -20,6 +20,7 @@ from agentic_librarian.scouts.record_guard import (
     PRINT,
     candidate_rank,
     contributor_names,
+    english_isbn,
     is_derivative,
     is_direct_candidate,
     judge_record,
@@ -219,7 +220,7 @@ class GoogleBooksScout(APIScout):
         if self._edition_fits(item, kwargs.get("format", "Paperback")):
             for id_obj in book.get("industryIdentifiers", []):
                 if id_obj.get("type") == "ISBN_13":
-                    isbn_13 = id_obj.get("identifier")
+                    isbn_13 = english_isbn(id_obj.get("identifier")) or ""
                     break
 
         contributors = [{"name": a, "role": "Author"} for a in book.get("authors", [])]
@@ -416,7 +417,7 @@ class HardcoverScout(APIScout):
 
         def rank(e: dict) -> tuple:
             return (
-                bool(e.get("isbn_13")),
+                bool(english_isbn(e.get("isbn_13"))),
                 same_format(e.get("edition_format"), format_val),
                 ((e.get("country") or {}).get("name")) == "United States of America",
                 e.get("users_count") or 0,
@@ -444,7 +445,7 @@ class HardcoverScout(APIScout):
             "page_count": selected.get("pages") or book.get("pages"),
             "publication_date": edition_release,
             "original_publication_date": book.get("release_date") or edition_release,
-            "isbn_13": selected.get("isbn_13"),
+            "isbn_13": english_isbn(selected.get("isbn_13")),
             "moods": {m.get("tagSlug") for m in (book.get("moods") or []) if m.get("tagSlug")},
             "genres": {g.get("tagSlug") for g in (book.get("genres") or []) if g.get("tagSlug")},
             "description": book.get("description", ""),
@@ -750,7 +751,8 @@ class ScoutManager:
 
             # An ISBN identifies one book, so even a record that is not judged as a whole
             # (catalog_record False) supplies one only when it is the book asked for.
-            if agrees and (isbn := res.get("isbn_13")):
+            # english_isbn: the backstop for every source and medium (record_guard).
+            if agrees and (isbn := english_isbn(res.get("isbn_13"))):
                 merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
 
             if merged_data["title"] == title and (t := res.get("title")):

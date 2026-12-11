@@ -40,7 +40,9 @@ docker run --rm -v "$PWD":/app -w /app \
 
 It runs 35 titles (about a hundred requests, a few minutes) and prints, per title, what each
 source returned, `accepted` or `discarded (<which check failed>)`, and the ISBN and page count
-that would be stored. On 2026-12-11 it ended `35 of 35 found; 29 with an ISBN.` A title that
+that would be stored, and ends with a count line. On 2026-12-11 that line was `35 of 35
+found; 29 with an ISBN, 6 found without one; 0 ISBN(s) outside the English-language groups.`
+(`--format audiobook`: 26 with an ISBN; `--format paperback`: 35.) A title that
 is `NOT FOUND`, a study guide or boxed set shown as `accepted`, or an ISBN that is not an
 English edition's is a reason to stop and look before more books are enriched. To try other
 titles: `--titles file` with one `Title | Author | format` per line.

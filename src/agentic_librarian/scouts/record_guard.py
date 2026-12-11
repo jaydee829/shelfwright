@@ -446,3 +446,27 @@ def medium(format_text: object, reading_format: object = None) -> str | None:
     if "web" in words:
         return None
     return _READING_FORMATS.get(reading_format.casefold()) if isinstance(reading_format, str) else None
+
+
+# ISBN-13 prefixes of the English-language registration groups: 978-0 and 978-1, and 979-8
+# (United States).
+_ENGLISH_ISBN_PREFIXES = ("9780", "9781", "9798")
+
+
+def english_isbn(isbn: object) -> str | None:
+    """`isbn` if it is a 13-digit ISBN of an English-language registration group, else None.
+
+    The last check on an ISBN, after edition language and medium: a source's language label
+    can be wrong. Seen live: Hardcover files 9783748087328 (978-3, the German-language group)
+    under an edition it labels English, US and Audible, and holds the value 2928377129521,
+    which is no ISBN. The group says where the publisher registered, not what language the
+    text is in, so this also drops the ISBN of an English book from a publisher registered
+    elsewhere (Germany, the Netherlands, India). Blank is the safe side: nothing reads the
+    ISBN but the completion pass and the works-merge report.
+    """
+    if not isinstance(isbn, str):
+        return None
+    digits = isbn.replace("-", "").strip()
+    if len(digits) != 13 or not digits.isdigit() or not digits.startswith(_ENGLISH_ISBN_PREFIXES):
+        return None
+    return digits

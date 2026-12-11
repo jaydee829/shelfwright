@@ -236,6 +236,72 @@ def test_google_books_isbn_only_for_the_volumes_own_medium(fmt, isbn):
     assert record["page_count"] == 400  # the rest of the record does not depend on the format
 
 
+def test_an_isbn_of_another_language_group_is_not_stored_even_from_an_edition_labelled_english():
+    """Recorded live: Hardcover files 9783748087328 (978-3, the German-language group) under
+    an edition of Dungeon Crawler Carl it labels English, US and Audible, with 181 users.
+    Asked for the audiobook, the scout stored it."""
+    fixture = _fixture("dungeon_crawler_carl")
+    editions = fixture["hardcover_responses"][1]["data"]["books"][0]["editions"]
+    mislabelled = next(e for e in editions if e["isbn_13"] == "9783748087328")
+    assert (mislabelled["language"], mislabelled["edition_format"]) == ({"code2": "en"}, "Audible")
+    hardcover, google = _scouts(fixture)
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(google, priority=2)
+
+    merged = manager.enrich("Dungeon Crawler Carl", "Matt Dinniman", format="audiobook")
+
+    assert merged["isbn_13"] == "9798228815889"  # the English-group audio edition's
+    assert merged["source_priority"] == ["HardcoverScout", "GoogleBooksScout"]
+
+
+@pytest.mark.parametrize(
+    ("isbn", "expected"),
+    [
+        pytest.param("9780593135211", "9780593135211", id="978_0"),
+        pytest.param("9781466800113", "9781466800113", id="978_1"),
+        pytest.param("9798228815889", "9798228815889", id="979_8"),
+        pytest.param("978-1-4668-0011-3", "9781466800113", id="hyphenated"),
+        pytest.param("9783748087328", None, id="german_group"),
+        pytest.param("9788379617746", None, id="polish_group"),
+        pytest.param("9789635984381", None, id="hungarian_group"),
+        pytest.param("2928377129521", None, id="not_an_isbn"),
+        pytest.param("0593135210", None, id="isbn_10"),
+        pytest.param("", None, id="blank"),
+        pytest.param(None, None, id="none"),
+        pytest.param(9780593135211, None, id="not_text"),
+    ],
+)
+def test_english_isbn(isbn, expected):
+    assert record_guard.english_isbn(isbn) == expected
+
+
+@pytest.mark.parametrize(
+    "catalog_record",
+    [pytest.param(True, id="catalog_source"), pytest.param(False, id="llm_source")],
+)
+def test_the_merge_never_takes_an_isbn_of_another_language_group(catalog_record):
+    """The backstop in ScoutManager.enrich, for any source and any medium."""
+
+    class Source(md_scout.BaseScout):
+        def search(self, title, author, **kwargs):
+            return {
+                "title": "Dungeon Crawler Carl",
+                "contributors": [{"name": "Matt Dinniman", "role": "Author"}],
+                "isbn_13": "9783748087328",
+                "page_count": 450,
+            }
+
+    Source.catalog_record = catalog_record
+    manager = md_scout.ScoutManager()
+    manager.register_scout(Source(), priority=1)
+
+    merged = manager.enrich("Dungeon Crawler Carl", "Matt Dinniman", format="audiobook")
+
+    assert "isbn_13" not in merged
+    assert merged["page_count"] == 450
+
+
 def _edition(isbn, fmt, *, language="en", reading="Read", users=10, title="Cinder", country="United States of America"):
     return {
         "title": title,

@@ -2401,6 +2401,11 @@ This file documents key architectural decisions, their context, and trade-offs.
     edition date and audio minutes stay blank and the page count is the book's own.
   - Google Books: a volume is one edition. Its ISBN is kept only when the volume is English
     and `saleInfo.isEbook` matches the medium asked for; never for an audiobook.
+  - Last check, for every source and medium (`record_guard.english_isbn`, applied in both
+    scouts and again at the merge): an ISBN is stored only if it is 13 digits in an
+    English-language registration group (978-0, 978-1, 979-8). A source's language label
+    can be wrong: Hardcover files 9783748087328 (978-3) under a Dungeon Crawler Carl
+    edition it labels English, US and Audible, and the audiobook request stored it.
 - **The repair blanks every member of a shared group**
   (`etl/isbn_repair.py`, `scripts/repair_shared_isbns.py`, runbook `isbn-repair-145.md`).
   Selection: `isbn_13` also present on an edition of a different work. Dry run writes a JSON
@@ -2442,16 +2447,19 @@ This file documents key architectural decisions, their context, and trade-offs.
   and live "Cinder" returns five books of that title by five authors.
 
 **Consequences / residuals:**
-- **Live result, 2026-12-11** (`scripts/scout_smoke.py`, format ebook, 35 titles: the titles
-  of #145 and its review plus ten popular books): 35 found, 29 with an ISBN, no
-  translation's ISBN or page count, no study guide. Before this change, on the same list:
+- **Live result, 2026-12-11** (`scripts/scout_smoke.py`, 35 titles: the titles of #145 and
+  its review plus ten popular books; run once each for ebook, audiobook and paperback on
+  the final code): 35 found in every format; with an ISBN 29 (ebook), 26 (audiobook), 35
+  (paperback); no ISBN outside the English-language groups, no study guide. Before this change, on the same list:
   31 found, 4 not found, 1 study guide accepted, 10 ISBNs with a non-English registration
   group (Polish, German, Hungarian, ...) and one stored value that is not an ISBN.
   The stored ISBNs were not checked one by one against a third source: they are the ones
   Hardcover files under an English edition of that medium.
-- **Fewer ISBNs, by design.** Six of the 35 have none: the sources hold no English ebook
-  edition with an ISBN for them (four Will Wight titles, This Vicious Cure, Dungeon Crawler
-  Carl Book 4). Before, such a row took a print or foreign ISBN.
+- **Fewer ISBNs, by design.** Six of the 35 ebooks and nine of the audiobooks have none:
+  the sources hold no English edition of that medium with an English-group ISBN. Before,
+  such a row took a print or foreign ISBN. The registration group says where a publisher
+  registered, not the language, so an English book from a publisher registered in
+  Germany, the Netherlands or India also ends blank.
 - **A title the sources spell differently can still be "not found"**: a translated or
   abbreviated title, a subtitle set off by a dash, spelled-out numbers, an author under
   another name, a subtitle match from a record that lists no author. If both sources are

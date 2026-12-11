@@ -6,6 +6,7 @@ returned, whether the record guard accepted or discarded it and why, and what th
 store. Nothing is written anywhere: no database, no files unless --json is given.
 
   python scripts/scout_smoke.py                      # the built-in list (GH #145 titles and more)
+  python scripts/scout_smoke.py --format audiobook   # the built-in list in another format
   python scripts/scout_smoke.py --titles my.txt      # one "Title | Author | format" per line
   python scripts/scout_smoke.py --json out.json      # also write the rows as JSON
 
@@ -148,10 +149,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Live smoke test of the fast scouts and the record guard (GH #145).")
     parser.add_argument("--titles", type=Path, help='File of "Title | Author | format" lines (# comments).')
     parser.add_argument("--json", type=Path, help="Also write the rows to this JSON file.")
+    parser.add_argument(
+        "--format",
+        default=DEFAULT_FORMAT,
+        help="Format for the built-in list: ebook, audiobook, paperback or hardcover (default ebook).",
+    )
     parser.add_argument("--pause", type=float, default=2.5, help="Seconds between titles (default 2.5).")
     args = parser.parse_args(argv)
 
-    titles = _read_titles(args.titles) if args.titles else [(title, author, DEFAULT_FORMAT) for title, author in TITLES]
+    titles = _read_titles(args.titles) if args.titles else [(title, author, args.format) for title, author in TITLES]
     rows = []
     for index, (title, author, fmt) in enumerate(titles):
         if index:
@@ -173,7 +179,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"description={'yes' if row['has_description'] else 'no'} genres={row['genres']}"
             )
     found = sum(row["found"] for row in rows)
-    print(f"\n{found} of {len(rows)} found; {sum(bool(row['isbn_13']) for row in rows)} with an ISBN.")
+    with_isbn = [row["isbn_13"] for row in rows if row["isbn_13"]]
+    other_group = [isbn for isbn in with_isbn if not isbn.startswith(("9780", "9781", "9798"))]
+    print(
+        f"\n{found} of {len(rows)} found; {len(with_isbn)} with an ISBN, {found - len(with_isbn)} found without one; "
+        f"{len(other_group)} ISBN(s) outside the English-language groups{': ' + ', '.join(other_group) if other_group else ''}."
+    )
     if args.json:
         args.json.write_text(json.dumps(rows, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return 0
