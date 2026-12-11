@@ -1,0 +1,435 @@
+"""To Read API without a database: auth on every route, the pure request validation
+(Review Focus 3 and 4), the error mapping, and the payload shape. Routes executing against
+Postgres are in test/integration/test_api_to_read_db.py (db_integration)."""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from agentic_librarian.api import auth
+from agentic_librarian.api import main as api_main
+from agentic_librarian.api import to_read as api
+from agentic_librarian.toread import service
+
+TODAY = date(2026, 12, 10)
+USER_ID = uuid4()
+
+
+# --- auth -------------------------------------------------------------------------------------
+
+_ENTRY = "00000000-0000-0000-0000-000000000001"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/to-read"),
+        ("post", "/api/to-read"),
+        ("post", f"/api/to-read/{_ENTRY}/start"),
+        ("post", f"/api/to-read/{_ENTRY}/put-back"),
+        ("post", f"/api/to-read/{_ENTRY}/remove"),
+        ("post", f"/api/to-read/{_ENTRY}/restore"),
+        ("post", f"/api/to-read/{_ENTRY}/finish"),
+    ],
+)
+def test_every_route_requires_auth(method, path):
+    client = TestClient(api_main.app)
+    kwargs = {"json": {}} if method == "post" else {}
+    assert getattr(client, method)(path, **kwargs).status_code == 401
+
+
+# --- _resolve_finish: Review Focus 4 ------------------------------------------------------------
+
+
+def _finish(entry_format="ebook", **body):
+    return api._resolve_finish(api.FinishRequest(**body), entry_format, TODAY)
+
+
+def _detail(excinfo) -> str:
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, str)  # a sentence, not Pydantic's list
+    return excinfo.value.detail
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"date_completed": "2026-12-10"}, date(2026, 12, 10)),
+        ({"date_completed": "1900-01-01"}, date(1900, 1, 1)),
+        ({"year": 2019}, date(2019, 1, 1)),
+        ({"year": 1900}, date(1900, 1, 1)),
+        ({"year": 2026}, date(2026, 1, 1)),
+        ({"year": "2019"}, date(2019, 1, 1)),
+        # exact date wins over year — including over a year that would be refused alone
+        ({"date_completed": "2021-03-04", "year": 2019}, date(2021, 3, 4)),
+        ({"date_completed": "2021-03-04", "year": 1492}, date(2021, 3, 4)),
+        # an empty date is "not given", so the year decides
+        ({"date_completed": "", "year": 2020}, date(2020, 1, 1)),
+    ],
+)
+def test_finish_date_resolution(body, expected):
+    completed, rating, fmt = _finish(**body)
+    assert (completed, rating, fmt) == (expected, None, "ebook")
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        ({}, "A year is enough"),
+        ({"date_completed": None, "year": None}, "A year is enough"),
+        ({"date_completed": "", "year": ""}, "A year is enough"),
+        ({"year": 1899}, "between 1900 and 2026"),
+        ({"year": 2027}, "between 1900 and 2026"),
+        ({"year": 0}, "between 1900 and 2026"),
+        ({"year": -2020}, "between 1900 and 2026"),
+        ({"year": 2020.5}, "between 1900 and 2026"),
+        ({"year": True}, "between 1900 and 2026"),
+        ({"year": "twenty"}, "between 1900 and 2026"),
+        # str.isdigit() accepts these, int() does not: must be a 422, not a 500
+        ({"year": "²"}, "between 1900 and 2026"),
+        ({"year": "①②③④"}, "between 1900 and 2026"),
+        ({"date_completed": "2026-12-11"}, "in the future"),
+        ({"date_completed": "2030-01-01"}, "in the future"),
+        ({"date_completed": "1899-12-31"}, "1900 or later"),
+        ({"date_completed": "12/10/2026"}, "YYYY-MM-DD"),
+        ({"date_completed": "2026-02-30"}, "YYYY-MM-DD"),
+        ({"date_completed": "yesterday"}, "YYYY-MM-DD"),
+    ],
+)
+def test_finish_date_refusals_are_readable(body, fragment):
+    with pytest.raises(HTTPException) as excinfo:
+        _finish(**body)
+    assert fragment in _detail(excinfo)
+
+
+@pytest.mark.parametrize("rating", [1, 3, 5, None])
+def test_finish_accepts_a_rating_from_1_to_5_or_none(rating):
+    assert _finish(year=2020, rating=rating)[1] == rating
+
+
+@pytest.mark.parametrize("rating", [0, 6, -1, 4.5, "4", True])
+def test_finish_refuses_other_ratings(rating):
+    with pytest.raises(HTTPException) as excinfo:
+        _finish(year=2020, rating=rating)
+    assert "1 to 5" in _detail(excinfo)
+
+
+@pytest.mark.parametrize(
+    ("entry_format", "requested", "expected"),
+    [
+        ("audiobook", None, "audiobook"),  # Finished: the format chosen at Start reading
+        (None, "paperback", "paperback"),  # imported currently-reading / I read this
+        ("audiobook", "hardcover", "hardcover"),  # an explicit choice wins
+        (None, " Ebook ", "ebook"),
+        ("audiobook", "", "audiobook"),
+    ],
+)
+def test_finish_format_resolution(entry_format, requested, expected):
+    assert _finish(entry_format, year=2020, format=requested)[2] == expected
+
+
+@pytest.mark.parametrize(
+    ("entry_format", "requested"),
+    [(None, None), (None, ""), (None, "Unknown"), ("ebook", "Unknown"), (None, "kindle"), (None, 3), ("Unknown", None)],
+)
+def test_finish_never_resolves_to_an_unknown_format(entry_format, requested):
+    with pytest.raises(HTTPException) as excinfo:
+        _finish(entry_format, year=2020, format=requested)
+    assert "Choose a format" in _detail(excinfo)
+
+
+def test_latest_today_is_one_day_ahead_of_utc(monkeypatch):
+    """A reader east of UTC is on tomorrow's date for part of every day; their "finished
+    today" must not be refused as the future."""
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 31, 23, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(api, "datetime", _Clock)
+
+    assert api._latest_today() == date(2027, 1, 1)
+    completed, _, _ = api._resolve_finish(api.FinishRequest(year=2027), "ebook", api._latest_today())
+    assert completed == date(2027, 1, 1)
+
+
+# --- _book_reference ----------------------------------------------------------------------------
+
+
+def test_book_reference_by_work_id():
+    work_id = uuid4()
+    assert api._book_reference(api.AddToReadRequest(work_id=work_id)) == ("work", work_id)
+
+
+def test_book_reference_by_title_and_author_is_trimmed():
+    req = api.AddToReadRequest(title="  Piranesi ", author=" Susanna Clarke  ")
+    assert api._book_reference(req) == ("title", ("Piranesi", "Susanna Clarke"))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"title": "", "author": ""},
+        {"title": "   ", "author": None},
+        {"title": "Piranesi"},
+        {"author": "Susanna Clarke"},
+        {"title": "Piranesi", "author": "  "},
+        {"work_id": str(uuid4()), "title": "Piranesi", "author": "Susanna Clarke"},
+        {"work_id": str(uuid4()), "title": "Piranesi"},
+    ],
+)
+def test_book_reference_refuses_anything_but_exactly_one_shape(body):
+    with pytest.raises(HTTPException) as excinfo:
+        api._book_reference(api.AddToReadRequest(**body))
+    assert _detail(excinfo)
+
+
+def test_add_request_ignores_unknown_fields():
+    """Not extra='forbid': the Save-from-chat PR adds `pitch_id` to this same model, and an
+    older server must not reject a newer client's extra field outright."""
+    req = api.AddToReadRequest(work_id=uuid4(), pitch_id=str(uuid4()))
+    assert api._book_reference(req)[0] == "work"
+
+
+# --- routes with the service stubbed ------------------------------------------------------------
+
+
+class _FakeManager:
+    def __init__(self):
+        self.session = object()
+
+    @contextlib.contextmanager
+    def get_session(self):
+        yield SimpleNamespace(flush=lambda: None)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(api, "db_manager", _FakeManager())
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides,
+        auth.get_current_user,
+        lambda: auth.AuthenticatedUser(id=USER_ID, email="reader@example.test"),
+    )
+    return TestClient(api_main.app)
+
+
+def _raises(exc):
+    def _move(*args, **kwargs):
+        raise exc
+
+    return _move
+
+
+@pytest.mark.parametrize(
+    ("route", "function", "body"),
+    [
+        ("start", "start", {"format": "ebook"}),
+        ("put-back", "put_back", None),
+        ("remove", "remove", None),
+        ("restore", "restore", None),
+    ],
+)
+@pytest.mark.parametrize(
+    ("exc", "status"),
+    [(service.EntryNotFound("x"), 404), (service.InvalidTransition("x"), 409)],
+)
+def test_service_refusals_map_to_404_and_409(client, monkeypatch, route, function, body, exc, status):
+    monkeypatch.setattr(service, function, _raises(exc))
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/{route}", json=body)
+
+    assert resp.status_code == status
+    assert isinstance(resp.json()["detail"], str)
+
+
+@pytest.mark.parametrize("body", [{}, {"format": None}, {"format": ""}, {"format": "Unknown"}, {"format": "kindle"}])
+def test_start_requires_one_of_the_four_formats_before_touching_the_service(client, monkeypatch, body):
+    monkeypatch.setattr(service, "start", _raises(AssertionError("service reached with a bad format")))
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/start", json=body)
+
+    assert resp.status_code == 422
+    assert "Choose a format" in resp.json()["detail"]
+
+
+def test_start_passes_the_normalized_format_and_the_callers_identity(client, monkeypatch):
+    seen = {}
+
+    def _start(session, *, user_id, entry_id, fmt):
+        seen.update(user_id=user_id, entry_id=str(entry_id), fmt=fmt)
+
+    monkeypatch.setattr(service, "start", _start)
+    monkeypatch.setattr(api, "_load_payload", lambda session, user_id, entry_id: {"id": str(entry_id)})
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/start", json={"format": " Audiobook "})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"id": _ENTRY}
+    assert seen == {"user_id": USER_ID, "entry_id": _ENTRY, "fmt": "audiobook"}
+
+
+def test_finish_on_someone_elses_entry_is_404_and_writes_no_history(client, monkeypatch):
+    monkeypatch.setattr(service, "get_entry", _raises(service.EntryNotFound("x")))
+    monkeypatch.setattr(api.two_phase, "add_read_event", _raises(AssertionError("history written")))
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/finish", json={"year": 2020, "format": "ebook"})
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.parametrize("state", ["finished", "removed"])
+def test_finish_on_a_resolved_entry_is_409_and_writes_no_history(client, monkeypatch, state):
+    entry = SimpleNamespace(state=state, work_id=uuid4(), format="ebook")
+    monkeypatch.setattr(service, "get_entry", lambda *a, **k: entry)
+    monkeypatch.setattr(api.two_phase, "add_read_event", _raises(AssertionError("history written")))
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/finish", json={"year": 2020})
+
+    assert resp.status_code == 409
+
+
+@pytest.mark.parametrize("body", [{}, {"year": 1850}, {"date_completed": "2999-01-01"}, {"year": 2020, "rating": 9}])
+def test_finish_with_bad_input_is_422_and_writes_no_history(client, monkeypatch, body):
+    entry = SimpleNamespace(state="reading", work_id=uuid4(), format="ebook")
+    monkeypatch.setattr(service, "get_entry", lambda *a, **k: entry)
+    monkeypatch.setattr(api.two_phase, "add_read_event", _raises(AssertionError("history written")))
+
+    resp = client.post(f"/api/to-read/{_ENTRY}/finish", json=body)
+
+    assert resp.status_code == 422
+    assert isinstance(resp.json()["detail"], str)
+
+
+def test_add_by_title_that_does_not_resolve_is_422_and_saves_nothing(client, monkeypatch):
+    """Review Focus 3."""
+    monkeypatch.setattr(api.two_phase, "enrich_fast", lambda title, author, fmt: None)
+    monkeypatch.setattr(service, "save", _raises(AssertionError("an entry was saved for an unresolved book")))
+
+    resp = client.post("/api/to-read", json={"title": "No Such Book", "author": "Nobody"})
+
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "We couldn't find that book. Check the title and author."}
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"title": "Only A Title"}, {"work_id": str(uuid4()), "title": "x", "author": "y"}]
+)
+def test_add_with_a_malformed_reference_is_422_before_any_lookup(client, monkeypatch, body):
+    monkeypatch.setattr(api.two_phase, "enrich_fast", _raises(AssertionError("scouts ran")))
+    monkeypatch.setattr(service, "save", _raises(AssertionError("saved")))
+
+    resp = client.post("/api/to-read", json=body)
+
+    assert resp.status_code == 422
+    assert isinstance(resp.json()["detail"], str)
+
+
+# --- payload ------------------------------------------------------------------------------------
+
+
+def _trope(name, relevance, justification):
+    return SimpleNamespace(trope=SimpleNamespace(name=name), relevance_score=relevance, justification=justification)
+
+
+def _fake_entry(**overrides):
+    work = SimpleNamespace(
+        title="Piranesi",
+        genres=["Fantasy"],
+        contributors=[
+            SimpleNamespace(role="Author", author=SimpleNamespace(name="Susanna Clarke")),
+            SimpleNamespace(role="Narrator", author=SimpleNamespace(name="Someone Else")),
+        ],
+        tropes=[
+            _trope("fantasy", 1.0, None),  # a genre-slug fallback: ranked after real tropes
+            _trope("unreliable narrator", 0.7, "j"),
+            _trope("labyrinth", 0.95, "j"),
+            _trope("found manuscript", 0.6, "j"),
+            _trope("solitude", 0.9, "j"),
+            _trope("memory loss", 0.8, "j"),
+            _trope("academia", 0.5, "j"),
+        ],
+    )
+    base = {
+        "id": uuid4(),
+        "work_id": uuid4(),
+        "work": work,
+        "source": "chat",
+        "state": "reading",
+        "format": "audiobook",
+        "started_at": datetime(2026, 12, 1, 9, 0, tzinfo=UTC),
+        "created_at": datetime(2026, 11, 1, 9, 0, tzinfo=UTC),
+        "suggestion": SimpleNamespace(
+            justification="A house of endless halls.", because_tropes=None, because_title=None
+        ),
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_entry_payload_shape():
+    entry = _fake_entry()
+
+    payload = api._entry_payload(entry, None)
+
+    assert payload == {
+        "id": str(entry.id),
+        "work_id": str(entry.work_id),
+        "title": "Piranesi",
+        "authors": ["Susanna Clarke"],
+        "genres": ["Fantasy"],
+        "source": "chat",
+        "state": "reading",
+        "format": "audiobook",
+        "started_at": "2026-12-01T09:00:00+00:00",
+        "created_at": "2026-11-01T09:00:00+00:00",
+        "justification": "A house of endless halls.",
+        "because_tropes": None,
+        "because_title": None,
+        # top five in display order: justified tropes by relevance; the slug fallback last
+        "tropes": ["labyrinth", "solitude", "memory loss", "unreliable narrator", "found manuscript"],
+        "read_status": "new",
+        "last_read": None,
+        "rating": None,
+    }
+
+
+def test_entry_payload_without_a_pitch_and_with_a_prior_read():
+    entry = _fake_entry(suggestion=None, source="reader", state="saved", format=None, started_at=None)
+    last_read = SimpleNamespace(date_completed=date(2019, 5, 1), user_rating=4)
+
+    payload = api._entry_payload(entry, last_read)
+
+    assert (payload["justification"], payload["because_tropes"], payload["because_title"]) == (None, None, None)
+    assert (payload["format"], payload["started_at"]) == (None, None)
+    assert (payload["read_status"], payload["last_read"], payload["rating"]) == ("reread", "2019-05-01", 4)
+
+
+def test_entry_payload_passes_because_fields_through_for_pr3():
+    pitch = SimpleNamespace(justification="j", because_tropes=["labyrinth"], because_title="Jonathan Strange")
+    payload = api._entry_payload(_fake_entry(suggestion=pitch), None)
+
+    assert (payload["because_tropes"], payload["because_title"]) == (["labyrinth"], "Jonathan Strange")
+
+
+def test_add_a_work_that_vanishes_before_the_save_is_404_not_500(client, monkeypatch):
+    """A works-merge deletes the work between the lookup and the save: the foreign key
+    refuses the row. That is "not in the catalog", not a server fault."""
+    from sqlalchemy.exc import IntegrityError
+
+    monkeypatch.setattr(api.two_phase, "enrich_fast", lambda title, author, fmt: (uuid4(), False))
+    monkeypatch.setattr(service, "save", _raises(IntegrityError("insert", {}, Exception("fk"))))
+
+    resp = client.post("/api/to-read", json={"title": "Merged Away", "author": "Someone"})
+
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "That book is not in the catalog."}

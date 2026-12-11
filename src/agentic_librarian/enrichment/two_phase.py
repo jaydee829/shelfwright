@@ -48,6 +48,7 @@ from agentic_librarian.scouts.metadata_scout import StyleScout
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+from agentic_librarian.toread import service as toread
 
 logger = logging.getLogger(__name__)
 
@@ -186,9 +187,16 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     'Suggested' row for (user, work_id) is resolved to 'Read' in
     the same transaction, on BOTH branches (a duplicate add still clears a stale
     pick). All four history-writing paths (POST /books, both chat MCP tools, the
-    CSV import worker) flow through here and inherit it."""
+    CSV import worker) flow through here and inherit it.
+
+    GH #160/#129: the same holds for the To Read list — the reader's active entry for
+    work_id (saved or reading) becomes 'finished' in this transaction, on both branches,
+    and the result reports it as `to_read_resolved`. `pick_resolved` keeps its meaning."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
+        # Entry before pick: mark_finished locks the To Read row, and Remove takes the same
+        # two rows in that order. Reversed, the two could deadlock (see mark_finished).
+        to_read_resolved = toread.mark_finished(session, user_id=user_id, work_id=work_id)
         pick_resolved = _resolve_active_pick(session, work_id=work_id, user_id=user_id)
         prior_reads = (
             session.query(ReadingHistory)
@@ -197,7 +205,12 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             .all()
         )
         if any(r.date_completed == completed for r in prior_reads):
-            return {"read_number": len(prior_reads), "already_logged": True, "pick_resolved": pick_resolved}
+            return {
+                "read_number": len(prior_reads),
+                "already_logged": True,
+                "pick_resolved": pick_resolved,
+                "to_read_resolved": to_read_resolved,
+            }
         # GH #95: uq_editions_work_format backstops this get-then-create against a
         # concurrent add_read_event/persist race for the same (work_id, format).
         edition, _created = get_or_create(session, Edition, work_id=work_id, format=fmt)
@@ -211,7 +224,12 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             )
         )
         session.flush()
-        return {"read_number": len(prior_reads) + 1, "already_logged": False, "pick_resolved": pick_resolved}
+        return {
+            "read_number": len(prior_reads) + 1,
+            "already_logged": False,
+            "pick_resolved": pick_resolved,
+            "to_read_resolved": to_read_resolved,
+        }
 
 
 def complete_edition(work_id: UUID, fmt: str) -> str:

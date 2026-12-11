@@ -14,10 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
 from agentic_librarian.agents.runtime import LibrarianConversation, astart_conversation
-from agentic_librarian.api import analysis, auth, recommendations
+from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
+from agentic_librarian.api import to_read as to_read_api
 from agentic_librarian.api.access_requests import router as access_requests_router
 from agentic_librarian.api.analysis import router as analysis_router
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
@@ -27,7 +28,8 @@ from agentic_librarian.api.firebase_auth_proxy import router as firebase_auth_pr
 from agentic_librarian.api.imports import router as imports_router
 from agentic_librarian.api.internal import router as internal_router
 from agentic_librarian.api.libraries import router as libraries_router
-from agentic_librarian.api.recommendations import router as recommendations_router
+from agentic_librarian.api.to_read import router as to_read_router
+from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
 from agentic_librarian.chat import stream, transcript
 from agentic_librarian.core import budgets, tiers, usage
 from agentic_librarian.core.user_context import as_user
@@ -71,7 +73,7 @@ def _pin_default_executor() -> None:
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     """Build ONE DatabaseManager at startup and inject it into the API-request-path
-    modules that each owned a lazy pool (main, auth, transcript, usage, recommendations,
+    modules that each owned a lazy pool (main, auth, transcript, usage, to_read,
     analysis) — Lift 2 Stage 4 consolidation. mcp/server, enrichment/two_phase, and
     imports/worker join the fan-out (GH #102); their module-level managers remain as
     fallbacks for non-API processes (Dagster, CLI). Lazy construction means no DB
@@ -88,11 +90,11 @@ async def lifespan(app: FastAPI):
     auth.set_db_manager(shared)
     transcript.set_db_manager(shared)
     usage.set_db_manager(shared)
-    recommendations.set_db_manager(shared)
     analysis.set_db_manager(shared)
     imports_api.set_db_manager(shared)
     availability_api.set_db_manager(shared)
     libraries_api.set_db_manager(shared)
+    to_read_api.set_db_manager(shared)
     # GH #102: the in-process chat tools (mcp/server), the enrichment paths
     # (two_phase), and the import worker previously each held their own lazy pool —
     # up to ~9 engines/process. One pool per process keeps the connection math sane.
@@ -112,12 +114,12 @@ app = FastAPI(title="Agentic Librarian API", lifespan=lifespan, docs_url=None, r
 # User-facing data routes live under /api/* so they can never collide with an SPA client
 # route (#151, follow-up to #150). The prefix lives in exactly one place.
 api_router = APIRouter(prefix="/api")
-api_router.include_router(recommendations_router)
 api_router.include_router(analysis_router)
 api_router.include_router(availability_router)
 api_router.include_router(books_router)
 api_router.include_router(imports_router)
 api_router.include_router(libraries_router)
+api_router.include_router(to_read_router)
 # GH #165: the only /api routes NOT behind get_current_user — a verified-identity pair for
 # strangers asking to join, and the operator's signed-token decision pages.
 api_router.include_router(access_requests_router)
@@ -143,14 +145,6 @@ def db_health_check(user: AuthenticatedUser = Depends(get_current_user)):  # noq
         # 503 so platform health probes and monitors see the failure (HTTP status,
         # not body, is what they key on). Detail is safe: the service is IAM-gated.
         return JSONResponse(status_code=503, content={"status": "error", "detail": str(e)})
-
-
-def _ranked_tropes(work_tropes):
-    """Real scout tropes (justified) outrank genre/mood slug fallbacks (justification is
-    NULL, default relevance 1.0) — otherwise slugs crowd every display list (#70).
-    The sort touches wt.trope.name for EVERY link: callers must eager-load
-    WorkTrope.trope (both current call sites do) or this becomes an N+1."""
-    return sorted(work_tropes, key=lambda wt: (wt.justification is None, -wt.relevance_score, wt.trope.name.lower()))
 
 
 def _history_item(h) -> dict:
@@ -555,6 +549,11 @@ def spa_catch_all(full_path: str):
     bad /assets/* path) therefore also returns the shell (200), not a 404 — standard SPA
     catch-all behavior. The realpath check is a path-traversal guard: a candidate that
     escapes the dist dir falls back to the shell."""
+    if full_path == "api" or full_path.startswith("api/"):
+        # Every real /api route is registered above, so this is an API path that does not
+        # exist (a retired route called by a tab still running an older bundle, say).
+        # Answer it as an API would: JSON clients cannot parse the shell.
+        raise HTTPException(status_code=404, detail="Not found.")
     root = os.path.realpath(_spa_dir())
     candidate = os.path.realpath(os.path.join(root, full_path))
     if (candidate == root or candidate.startswith(root + os.sep)) and os.path.isfile(candidate):

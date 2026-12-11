@@ -1724,3 +1724,91 @@ This file documents key architectural decisions, their context, and trade-offs.
   change any text was accepted. The Analyst step has had the same exposure since ADR-040.
   Schema fields carry defaults so a missing field does not raise.
 - Rows written before this change keep their text; see the PR for the proposed repair.
+
+### ADR-070: The To Read list is its own table; `suggestions` becomes the pitch log (2026-12-10)
+
+**Context:**
+- GH #160 / #129, spec `docs/superpowers/specs/2026-12-10-to-read-list-design.md`. The Picks
+  tab showed every book the Librarian recommended. The owner wants a list that holds only books
+  someone chose to keep, with a "Reading now" state, and wants the Librarian to remember what it
+  pitched without showing it.
+- `suggestions.status = 'Suggested'` meant three things at once: shown on Picks, excluded from
+  candidate search, and the input to `get_unacted_suggestions`.
+- `reading_history.date_completed` is NOT NULL and part of a unique index, so history has no
+  way to hold a book in progress.
+
+**Decision:**
+- **Storage B (chosen by the owner): a new `to_read` table** owns list membership and the
+  reading state (`saved | reading | finished | removed`; source `chat | reader | import`).
+  `suggestions` is left as it is and becomes the pitch log in the next PR. At most one ACTIVE
+  row per (user, work): partial unique `uq_to_read_active`.
+- **"Reading" is a state on the `to_read` row**, not a nullable `date_completed`. History shows
+  in-progress books by reading them from `to_read`.
+- **`toread/service.py` is the only writer.** Every save path (API by work id, API by title
+  and author, the import worker, the Librarian's `log_suggestion`) calls `service.save`; a unit
+  test fails if any other module constructs a `ToRead`. Transitions are user-scoped,
+  row-locked (`SELECT … FOR UPDATE`) and bump `updated_at`. None writes `reading_history`.
+- **Finishing is `add_read_event`**: it moves the reader's active entry to `finished` in the
+  same transaction as the history row, on the already-logged branch too. So every history
+  write (Add a book, both chat tools, the import worker, the new `/finish` route) takes the
+  book off the list.
+- **`/remove` keeps the row** as `removed` (Undo restores it; `started_at` is kept so it
+  returns to the state it left).
+- **One migration for three PRs** (`e5f6a7b8c9d0`): `to_read`, plus nullable
+  `suggestions.turn_id / because_tropes / because_title / verdict_at / turn_position` and
+  `messages.turn_id`, unused until #163 and #68. It copies each 'Suggested' suggestion to
+  `to_read` and updates or deletes nothing.
+- **Candidate exclusion** is one helper used by both search paths: 'Suggested' suggestions
+  UNION the active To Read entries.
+- **Two transitional writes** keep today's behavior until #163 lands, and are deleted by it:
+  1. `log_suggestion` also saves the book to the list (one marked block in `mcp/server.py`).
+  2. Remove also sets the reader's 'Suggested' pick for that work to 'Removed', so the book
+     is free for search again, and Undo reverses it (`_transitional_mark_removed` /
+     `_transitional_unmark_removed` in `toread/service.py`). Tests for both have
+     `transitional` in their names.
+- **Works-merge** (`etl/dedup_backfill.py`) repoints or drops `to_read` rows by the
+  suggestions rule, reports each affected id tagged with its operation, and refuses on drift.
+
+**Alternatives Considered:**
+- Stretch `suggestions` with more statuses and a source column (Storage A) → rejected by the
+  owner: every status filter hardened in #125 would have to be re-derived, and reader-added
+  books would be "suggestions".
+- Nullable `reading_history.date_completed` for in-progress books → rejected: touches the
+  unique index and every reader of history.
+- Delete the row on Remove → rejected: no Undo, and the pitch-to-read chain is lost.
+
+**Consequences / residuals:**
+- Two tables must agree when a book is saved or undone. They are written in one transaction;
+  the transitional writes are the only place one table's status is derived from the other.
+- **Migrated import entries carry no `suggestion_id`** (the spec's rule), but their original
+  'Suggested' row still exists. Remove therefore looks the pick up by (user, work) and
+  records the link, otherwise the book would stay excluded from search with no way to free it.
+  This is wider than the plan's "if `suggestion_id` points at a 'Suggested' suggestion".
+- **Migrate-before-merge window (ADR-058):** between the migration and the deploy the old code
+  serves and does not know `to_read`. A pick filed then is not on the list; a pick resolved
+  then stays on it. `docs/runbooks/to-read-rollout.md` §5 measures it; the repair is manual
+  and was not built.
+- `update_suggestion_status` with 'Accepted' or 'Already Read' leaves the list alone (the
+  prompts only use 'Dismissed' and 'Removed', which take the book off it).
+- New imports of a to-read shelf no longer create suggestions, so `get_unacted_suggestions`
+  (still reading `suggestions` until #163) does not return them.
+- On a works-merge collision the loser's active entry is dropped even when it is the one in
+  `reading`; the survivor's entry wins as it is.
+- A finished book cannot be un-finished from the UI (the mock-up showed an Undo on that line;
+  no route restores a `finished` entry). The trace line links to History instead.
+- "Future" is judged against the UTC date plus one day, so a reader east of UTC can log
+  "finished today". A date one day ahead of the server is therefore accepted.
+- **Lock order is entry, then pick.** Remove locks the `to_read` row and then writes the pick
+  (the transitional write); `add_read_event` therefore calls `mark_finished` (which locks the
+  row) before `_resolve_active_pick`. The opposite order could deadlock the two. This was found
+  by reading, in the adversarial pass; no test drives the interleaving itself, only the order
+  and the lock. It stops mattering when #163 removes the transitional write.
+- `/finish` reads the entry, logs the read and reloads the entry in three transactions. If the
+  entry is removed in between (another tab, the Librarian), the read is still logged and the
+  response shows the entry as `removed`. Nothing is lost.
+- A first visit to the tab marks nothing as New (otherwise every book carried over from Picks
+  would be flagged at once on rollout day).
+- The migration sets `lock_timeout = 5s`: on a busy table it fails whole and is rerun, rather
+  than queueing readers behind its ALTERs.
+- Prod behavior was not exercised: no migration was run against prod and no live model call
+  was made for this change.

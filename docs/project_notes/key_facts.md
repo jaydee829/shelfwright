@@ -14,6 +14,14 @@ This file tracks important project configuration, constants, and environment det
   - **DB host**: inside the container the app reaches Postgres at host `db`; from the Windows/WSL host use `localhost` against the published port.
 - **Legacy (deprecated)**: An earlier machine used a Conda env `agentic_librarian` with `conda run -n agentic_librarian <cmd>`. This does **not** apply in the devcontainer. (Docs paths referencing `Justin.Merrick` are from that machine.)
 
+- **Local db_integration runs (Windows)**: point at Postgres with `POSTGRES_HOST=127.0.0.1`,
+  not `localhost` (the container publishes on IPv4 loopback only; `localhost` tries `::1` first
+  and every new connection waits ~2s, turning a 7-minute suite into 40+). The compose db's
+  `<db>_test` database may be stamped by another branch's migration; set `TEST_POSTGRES_DB`
+  to a fresh name, or use a throwaway container:
+  `docker run -d --rm --name toread_pg -e POSTGRES_USER=librarian -e POSTGRES_PASSWORD=<any> -e POSTGRES_DB=agentic_librarian -p 127.0.0.1:55432:5432 --tmpfs /var/lib/postgresql/data pgvector/pgvector:pg16`
+  with `POSTGRES_PORT=55432 POSTGRES_PASSWORD=<same>` exported.
+
 ## Technology Stack
 - **Database**: PostgreSQL with `pgvector` (1536 dims for tropes)
 - **MLOps**: DVC (Data Versioning), MLFlow (Experiment Tracking), Dagster (Orchestration)
@@ -197,6 +205,23 @@ This file tracks important project configuration, constants, and environment det
   uptime check, 11 policies, all enabled). Email delivery was confirmed with a temporary
   always-true policy, since deleted. Not yet observed: the two log-match policies firing on a
   real event. Rollback and restore are unrehearsed (`rollback.md` section 6).
+
+## To Read list (ADR-070, GH #160/#129, 2026-12-10)
+- **Table**: `to_read` (state `saved | reading | finished | removed`; source
+  `chat | reader | import`). One active row per (user, work): `uq_to_read_active`.
+- **Only writer**: `agentic_librarian/toread/service.py`. Add a save path by calling
+  `service.save`; never construct `ToRead` elsewhere (a unit test enforces it).
+- **Finishing a book** is `two_phase.add_read_event`, which also resolves the list entry.
+- **Routes**: `GET/POST /api/to-read`, `POST /api/to-read/{id}/start | put-back | remove |
+  restore | finish`. Unknown `/api/*` paths now answer a JSON 404 instead of the SPA shell.
+- **Formats** are exactly `ebook`, `audiobook`, `paperback`, `hardcover`. New code never
+  writes "Unknown".
+- **Migration**: `e5f6a7b8c9d0` (also carries the unused columns for #163 and #68).
+- **Transitional until #163**: grep `TRANSITIONAL` (two helpers in `toread/service.py`, one
+  block in `mcp/server.py`).
+- **Frontend**: `views/ToReadView`, `components/ToReadCard | FinishStep | FormatStep |
+  AddToReadForm`; "new since last visit" key is `seen:toread`. The QC harness opens on To Read
+  (`qc.html#/history` for another view, `?empty=1` for the empty state).
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

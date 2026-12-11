@@ -5,7 +5,7 @@ import './Nav.css'
 const ITEMS: { to: string; label: string; icon: LineIconName; end: boolean }[] = [
   { to: '/', label: 'Chat', icon: 'chat', end: true },
   { to: '/history', label: 'History', icon: 'history', end: false },
-  { to: '/recommendations', label: 'Picks', icon: 'picks', end: false },
+  { to: '/to-read', label: 'To Read', icon: 'bookmark', end: false },
   { to: '/analysis', label: 'Analysis', icon: 'analysis', end: false },
   { to: '/add', label: 'Add', icon: 'add', end: false },
   { to: '/settings', label: 'Libraries', icon: 'shelf', end: false },

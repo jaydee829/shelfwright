@@ -16,6 +16,13 @@ describe('LineIcon', () => {
     expect(container.querySelectorAll('line').length).toBe(4)
   })
 
+  it('renders the bookmark glyph as one closed path', () => {
+    const { container } = render(<LineIcon name="bookmark" />)
+    const paths = container.querySelectorAll('path')
+    expect(paths).toHaveLength(1)
+    expect(paths[0].getAttribute('d')).toMatch(/z$/)
+  })
+
   it('honours the size prop', () => {
     const { container } = render(<LineIcon name="add" size={18} />)
     expect(container.querySelector('svg')!.getAttribute('width')).toBe('18')

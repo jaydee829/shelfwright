@@ -17,35 +17,66 @@ import ChatView from './src/views/ChatView'
 import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
-import RecommendationsView from './src/views/RecommendationsView'
+import ToReadView from './src/views/ToReadView'
 
 // ---- fixtures ----
-const recommendations = [
-  {
-    id: 'r1', work_id: 'w1', title: 'The Fifth Season', authors: ['N. K. Jemisin'],
-    justification: 'Because you loved character-driven epics with a melancholic narrator and earned, hard-won hope.',
-    context: null, suggested_at: '2026-06-20T10:00:00Z', status: 'Suggested',
-    read_status: 'new', last_read: null, rating: null, genres: ['science-fiction-fantasy', 'dystopian'],
-  },
-  {
-    id: 'r2', work_id: 'w2', title: 'A Memory Called Empire', authors: ['Arkady Martine'],
-    justification: 'Political intrigue and questions of identity, in the vein of your recent space-opera reads.',
-    context: null, suggested_at: '2026-06-19T10:00:00Z', status: 'Suggested',
-    read_status: 'new', last_read: null, rating: null, genres: ['science-fiction', 'space-opera'],
-  },
-  {
-    id: 'r3', work_id: 'w3', title: 'The Goblin Emperor', authors: ['Katherine Addison'],
-    justification: 'A gentle court-fantasy about kindness as a kind of power.',
-    context: null, suggested_at: '2026-06-18T10:00:00Z', status: 'Suggested',
-    read_status: 'reread', last_read: '2021-04-02', rating: 5, genres: ['fantasy'],
-  },
-  {
-    id: 'r4', work_id: 'w4', title: 'The Name of the Wind', authors: ['Patrick Rothfuss'],
-    justification: 'Lyrical prose and a frame-story structure you tend to rate highly.',
-    context: null, suggested_at: '2026-06-17T10:00:00Z', status: 'Suggested',
-    read_status: 'new', last_read: null, rating: null, genres: ['high-fantasy'],
-  },
+// One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
+const entry = (e: Record<string, unknown>) => ({
+  source: 'chat', state: 'saved', format: null, started_at: null, created_at: '2026-12-01T10:00:00+00:00',
+  justification: null, because_tropes: null, because_title: null, tropes: [],
+  read_status: 'new', last_read: null, rating: null, ...e,
+})
+const seedToRead = [
+  entry({
+    id: 't6', work_id: 'w6', title: 'The Fifth Season', authors: ['N. K. Jemisin'], genres: ['fantasy'],
+    state: 'reading', format: 'audiobook', started_at: '2026-12-02T09:00:00+00:00',
+    justification: 'A world that ends on a schedule, told in three braided voices. Harder-edged than your usual fantasy, but the structure pays off the way you like.',
+    tropes: ['Braided timelines', 'Broken world', 'Second person', 'Found family'],
+  }),
+  entry({
+    // imported currently-reading: no format yet, so Finished asks for one
+    id: 't7', work_id: 'w7', title: 'Aurora', authors: ['Kim Stanley Robinson'], genres: ['science-fiction'],
+    source: 'import', state: 'reading', started_at: '2026-11-20T09:00:00+00:00',
+    tropes: ['Generation ship', 'Ship as narrator', 'Fragile ecosystems'],
+  }),
+  entry({
+    id: 't1', work_id: 'w1', title: 'Project Hail Mary', authors: ['Andy Weir'], genres: ['science-fiction'],
+    justification: 'A lone scientist wakes up light-years from home with a problem only patience and chemistry can solve. The same joyful, step-by-step competence you asked for, with a friendship at its centre.',
+    tropes: ['Lone problem-solver', 'First contact', 'Unlikely friendship', 'Hard science', 'Amnesia'],
+  }),
+  entry({
+    id: 't2', work_id: 'w2', title: 'The Left Hand of Darkness', authors: ['Ursula K. Le Guin'], genres: ['science-fiction'],
+    justification: 'You said you wanted to revisit Le Guin after The Dispossessed. This is the one where the politics stay in the background and two people cross an ice sheet learning to trust each other.',
+    tropes: ['Anthropological SF', 'Slow-built trust', 'Winter journey', 'Envoy among strangers'],
+    read_status: 'reread', last_read: '2020-03-01', rating: 4,
+  }),
+  entry({
+    id: 't3', work_id: 'w3', title: 'Jonathan Strange & Mr Norrell', authors: ['Susanna Clarke'], genres: ['fantasy'],
+    justification: 'Clarke’s earlier novel: much longer and drier in its wit than Piranesi, but with the same conviction that magic is a kind of scholarship.',
+    tropes: ['Scholarly magic', 'Footnotes & false histories', 'Rival magicians', 'Faerie bargains', 'Regency England'],
+  }),
+  entry({
+    id: 't4', work_id: 'w4', title: 'The Remains of the Day', authors: ['Kazuo Ishiguro'], genres: ['literary'],
+    source: 'reader', tropes: ['Unreliable narrator', 'Quiet regret', 'Duty versus feeling'],
+  }),
+  entry({
+    // just added: the deep pass has not run, so no tropes yet
+    id: 't5', work_id: 'w5', title: 'The Name of the Rose', authors: ['Umberto Eco'], genres: ['mystery'],
+    source: 'import',
+  }),
 ]
+const params = new URLSearchParams(location.search)
+let toRead: Record<string, unknown>[] = params.has('empty') ? [] : seedToRead
+
+const availability = {
+  w6: { links: [{ kind: 'libby', label: 'Libby', url: '#' }, { kind: 'bookshop', label: 'Bookshop.org', url: '#' }, { kind: 'amazon', label: 'Amazon', url: '#' }],
+        libby: [{ library: 'Lakeshore Public Library', slug: 'lakeshore', formats: [{ format: 'audiobook', available: true, copies_owned: 3, copies_available: 1, holds_ratio: null, wait_days: null }] }] },
+  w1: { links: [{ kind: 'libby', label: 'Libby', url: '#' }, { kind: 'hoopla', label: 'Hoopla', url: '#' }, { kind: 'bookshop', label: 'Bookshop.org', url: '#' }, { kind: 'amazon', label: 'Amazon', url: '#' }],
+        libby: [{ library: 'Lakeshore Public Library', slug: 'lakeshore', formats: [
+          { format: 'ebook', available: false, copies_owned: 4, copies_available: 0, holds_ratio: 3, wait_days: 21 },
+          { format: 'audiobook', available: true, copies_owned: 2, copies_available: 1, holds_ratio: null, wait_days: null }] }] },
+  w3: { links: [{ kind: 'libby', label: 'Libby', url: '#' }, { kind: 'bookshop', label: 'Bookshop.org', url: '#' }, { kind: 'amazon', label: 'Amazon', url: '#' }], libby: [] },
+}
 
 const history = [
   { id: 'h1', title: 'Piranesi', authors: ['Susanna Clarke'], date_completed: '2026-06-10', rating: 5, format: 'hardcover', notes: 'Luminous.', genre: 'fantasy', tropes: ['unreliable narrator', 'liminal spaces', 'isolation'] },
@@ -98,14 +129,48 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   // the real client prefixes every route with /api (#151); fixtures are keyed by the bare path
   const path = new URL(url, location.origin).pathname.replace(/^\/api(?=\/)/, '')
   // let font/asset/HMR requests pass through to the real dev server
-  if (!path.match(/^\/(recommendations|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
-  if (path === '/recommendations') return Promise.resolve(json(recommendations))
+  if (!path.match(/^\/(to-read|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
+  const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
+  // The To Read stub keeps state, so a GET after an action agrees with what the action returned.
+  if (path === '/to-read' && init?.method !== 'POST')
+    return Promise.resolve(json({
+      reading: toRead.filter((e) => e.state === 'reading'),
+      saved: toRead.filter((e) => e.state === 'saved'),
+    }))
+  if (path === '/to-read') {
+    // a title containing "nowhere" exercises the could-not-find-it message
+    if (String(body.title ?? '').toLowerCase().includes('nowhere'))
+      return Promise.resolve(json({ detail: "We couldn't find that book. Check the title and author." }, 422))
+    const added = entry({
+      id: `t${Date.now()}`, work_id: `w${Date.now()}`, title: body.title, authors: [body.author], genres: [],
+      source: 'reader', created_at: new Date().toISOString(),
+    })
+    toRead = [added, ...toRead]
+    return Promise.resolve(json(added))
+  }
+  const move = path.match(/^\/to-read\/([^/]+)\/(start|put-back|remove|restore|finish)$/)
+  if (move) {
+    const current = toRead.find((e) => e.id === move[1])
+    if (!current) return Promise.resolve(json({ detail: 'That book is not on your list.' }, 404))
+    const next = {
+      start: { state: 'reading', format: body.format, started_at: new Date().toISOString() },
+      'put-back': { state: 'saved', started_at: null },
+      remove: { state: 'removed' },
+      restore: { state: current.started_at ? 'reading' : 'saved' },
+      finish: { state: 'finished' },
+    }[move[2]]
+    const updated = { ...current, ...next }
+    toRead = toRead.map((e) => (e.id === move[1] ? updated : e))
+    return Promise.resolve(json(move[2] === 'finish'
+      ? { entry: updated, history_id: `h${Date.now()}`, read_number: 1, already_logged: false }
+      : updated))
+  }
   if (path === '/history') return Promise.resolve(json(history))
   if (path === '/analysis') return Promise.resolve(json(analysis))
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
-  // empty map = no Libby badges (the real endpoint queries OverDrive, which a no-backend harness cannot)
-  if (path === '/availability') return Promise.resolve(json({}))
-  // POST mutations (dismiss / add / new conversation) — benign OK so the UI doesn't error
+  // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
+  if (path === '/availability') return Promise.resolve(json(availability))
+  // other POST mutations (add / new conversation) — benign OK so the UI doesn't error
   return Promise.resolve(json({ ok: true }))
 }
 
@@ -114,13 +179,14 @@ applyTheme(resolveInitialTheme())
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
-      <MemoryRouter initialEntries={['/recommendations']}>
+      {/* `#/history` (any route) opens the harness there; the default is the To Read tab */}
+      <MemoryRouter initialEntries={[location.hash.slice(1) || '/to-read']}>
         <Routes>
           <Route element={<AppShell />}>
             <Route index element={<ChatView />} />
             <Route path="history" element={<HistoryView />} />
             <Route path="history/:id/edit" element={<HistoryEditView />} />
-            <Route path="recommendations" element={<RecommendationsView />} />
+            <Route path="to-read" element={<ToReadView />} />
             <Route path="analysis" element={<AnalysisView />} />
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />

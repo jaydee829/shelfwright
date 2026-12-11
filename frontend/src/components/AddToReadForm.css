@@ -1,0 +1,17 @@
+/* add-a-book inline form (inputs as in AddBookView.css) */
+.add-form {
+  display: grid; grid-template-columns: 1fr 1fr auto auto; gap: var(--space-2); align-items: end;
+  padding: var(--space-3) var(--space-4); margin-bottom: var(--space-3);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.add-form label { display: grid; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+.add-form input {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 8px 10px; font: var(--fs-body) / 1.4 var(--font-body); width: 100%; min-width: 0;
+}
+.add-form .btn { padding: 12px 16px; }
+.add-form__error { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 600px) {
+  .add-form { grid-template-columns: 1fr 1fr; }
+  .add-form label { grid-column: 1 / -1; }
+}

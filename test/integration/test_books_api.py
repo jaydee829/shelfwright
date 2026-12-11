@@ -276,3 +276,44 @@ def test_add_book_leaves_other_users_pick_untouched(client, db_url, monkeypatch)
     assert resp.json()["pick_resolved"] is False
     with manager.get_session() as s:
         assert s.get(Suggestions, sug_id).status == "Suggested"  # the other user's pick survives
+
+
+def test_add_book_takes_it_off_the_to_read_list_and_says_so(client, db_url, monkeypatch):
+    """GH #160: logging a read through Add finishes the reader's To Read entry in the same
+    step, pick or no pick (this one was added by the reader), and the response reports it."""
+    from agentic_librarian.db.models import ToRead
+    from agentic_librarian.toread import service as toread
+
+    monkeypatch.setattr(books_mod, "enqueue_enrichment", lambda wid, user_id=None: True)
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as s:
+        author = Author(name="Susanna Clarke")
+        work = Work(title="Piranesi")
+        s.add_all([author, work])
+        s.flush()
+        s.add(WorkContributor(work_id=work.id, author_id=author.id, role="Author"))
+        entry, _ = toread.save(s, user_id=DEFAULT_USER_ID, work_id=work.id, source="reader")
+        s.flush()
+        work_id, entry_id = work.id, entry.id
+
+    resp = client.post("/api/books", json={"title": "Piranesi", "author": "Susanna Clarke", "format": "ebook"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["work_id"] == str(work_id)
+    assert (body["to_read_resolved"], body["pick_resolved"], body["already_logged"]) == (True, False, False)
+    with manager.get_session() as s:
+        row = s.get(ToRead, entry_id)
+        assert row.state == "finished"
+        assert row.resolved_at is not None
+        assert s.query(ReadingHistory).filter(ReadingHistory.user_id == DEFAULT_USER_ID).count() == 1
+
+
+def test_add_book_not_on_the_list_reports_to_read_not_resolved(client, monkeypatch):
+    monkeypatch.setattr(books_mod, "enqueue_enrichment", lambda wid, user_id=None: True)
+    _stub_fast(monkeypatch, {"title": "Piranesi", "contributors": [{"name": "Susanna Clarke", "role": "Author"}]})
+
+    resp = client.post("/api/books", json={"title": "Piranesi", "author": "Susanna Clarke"})
+
+    assert resp.status_code == 200
+    assert resp.json()["to_read_resolved"] is False
