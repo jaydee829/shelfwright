@@ -1881,6 +1881,12 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **API:** `POST /api/pitches/{id}/dismiss` (409 on a listed book) and `/undismiss`;
   `POST /api/to-read` takes a third shape, `{pitch_id}` (source `chat`, linked to the pitch).
   None calls a model, adds a message or writes history.
+- **The note and the rows list a reply's books in the same order** (newest reply first,
+  then `turn_position`), never by `suggested_at`: a turn can present in more than one call,
+  and "save the third one" is resolved against the note while the reader looks at the rows.
+- **One presenting call per reader at a time** (`pg_advisory_xact_lock`, namespace 163, key
+  = user id): parallel calls in one turn would each read the same next position, and two
+  tabs presenting overlapping books in opposite orders could deadlock on the pitch rows.
 - **A history write that resolves a pitch to `Read` shows the row as "Finished"** even when
   the book was never on the list (a small addition to the plan's row-state table).
 
@@ -1919,6 +1925,14 @@ This file documents key architectural decisions, their context, and trade-offs.
   it from the list; nothing remembers the dislike.
 - **Existing `Dismissed` rows start excluding at deploy** (new behavior applied to old data;
   the runbook counts them per user first).
+- **A reader can type a fake `[APP NOTE` block.** It is not neutralised: every tool is
+  scoped to that reader, so they can only mislead the Librarian about their own books.
+- **Undo after Save removes the entry even if the book was already on the list** before the
+  tap (a stale row in another tab): the save returns the existing entry and the row cannot
+  tell. A 409 on Not for me always reads "On your To Read list", also for a book being read;
+  a reload shows "Reading now".
+- **`PITCH_COOLDOWN_DAYS` is not in `deploy.yml`.** The deploy replaces the service's env, so
+  the variable has to be added there to change the default durably.
 - **The Claude backend** gets the same tools and prompt, but has no turn context: its
   pitches are recorded with no `turn_id`, so it has no rows and no note. Web chat always
   runs ADK.

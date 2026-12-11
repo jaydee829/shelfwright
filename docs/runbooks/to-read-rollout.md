@@ -218,8 +218,11 @@ A second PR on top of the one above. **No migration**: its columns came with
 
    There is no wrong answer; the numbers are so a reader's "why did it stop suggesting X"
    has an explanation. If a count is large against that reader's catalog, shorten the
-   window with `PITCH_COOLDOWN_DAYS` on the Cloud Run service (no deploy needed to change
-   it later). Dismissals have no window: the reader undoes one by asking for the book.
+   window with `PITCH_COOLDOWN_DAYS`. Set it in the env list in
+   `.github/workflows/deploy.yml`, not by hand on the Cloud Run service: the deploy
+   replaces the service's whole env (`--set-env-vars`), so a hand-set value silently
+   returns to 60 at the next merge (the #89 drift class). Dismissals have no window: the
+   reader undoes one by asking for the book.
 
 2. **One smoke turn against a real model.** Nothing in this PR was run against Gemini. The
    new tool's declaration uses a nested object schema that the tests pin but only the model

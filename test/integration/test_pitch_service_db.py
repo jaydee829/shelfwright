@@ -848,3 +848,55 @@ def test_latest_pitch_and_get_pitch(session, work_id):
     assert service.latest_pitch(session, user_id=other, work_id=work_id) is None
     with pytest.raises(service.PitchNotFound):
         service.get_pitch(session, user_id=other, pitch_id=old)
+
+
+def test_thread_state_lists_a_turns_books_in_row_order_even_when_presented_in_two_calls(session):
+    """Found by the adversarial pass. A turn presents A and C, then (a refused pick replaced)
+    D in a second call a few seconds later. The rows show A, C, D by position; the note must
+    list them the same way, or "save the third one" resolves to the wrong book. Across
+    replies the newest reply comes first."""
+    conv = _conversation(session)
+    old_turn, new_turn = uuid4(), uuid4()
+    works = {name: make_work(session, name) for name in ("Older", "A", "C", "D")}
+    session.commit()
+    first_call = NOW - timedelta(minutes=10)
+    for name, turn, position, at in (
+        ("Older", old_turn, 0, NOW - timedelta(hours=2)),
+        ("D", new_turn, 2, first_call + timedelta(seconds=8)),  # the second call: later suggested_at
+        ("A", new_turn, 0, first_call),
+        ("C", new_turn, 1, first_call),
+    ):
+        session.add(
+            Suggestions(
+                user_id=ME,
+                work_id=works[name],
+                status="Suggested",
+                turn_id=turn,
+                turn_position=position,
+                suggested_at=at,
+            )
+        )
+    session.commit()
+    _assistant_message(session, conv, old_turn, NOW - timedelta(hours=2))
+    _assistant_message(session, conv, new_turn, first_call + timedelta(seconds=30))
+
+    note_order = [i["title"] for i in service.thread_state(session, user_id=ME, conversation_id=conv, since=None)]
+    row_order = [
+        i["title"] for i in service.recommendations_for_turns(session, user_id=ME, turn_ids=[new_turn])[new_turn]
+    ]
+
+    assert row_order == ["A", "C", "D"]
+    assert note_order == ["A", "C", "D", "Older"]
+
+
+def test_thread_state_ignores_a_user_message_that_carries_a_turn_id(session, work_id):
+    """Only assistant messages tie a turn to a reply; a pitch is listed once however many
+    messages carry its turn id."""
+    conv = _conversation(session)
+    turn = uuid4()
+    _pitch(session, work_id, turn_id=turn, turn_position=0)
+    session.add(Message(conversation_id=conv, role="user", content="q", turn_id=turn))
+    session.commit()
+    assert service.thread_state(session, user_id=ME, conversation_id=conv, since=None) == []
+    _assistant_message(session, conv, turn, NOW)
+    assert len(service.thread_state(session, user_id=ME, conversation_id=conv, since=None)) == 1

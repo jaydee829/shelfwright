@@ -231,11 +231,107 @@ def test_present_accepts_dicts_and_models(manager):
     assert [r["justification"] for r in _pitches(manager)] == [_WHY, "Typed."]
 
 
-@pytest.mark.parametrize("picks", [None, [], "a string", [None], [42]])
+@pytest.mark.parametrize("picks", [[], [None], [42]])
 def test_present_with_nothing_usable_writes_nothing(manager, picks):
     out = mcp_server.present_recommendations(picks)
     assert out["presented"] == []
+    assert "error" not in out
     assert _pitches(manager) == []
+
+
+@pytest.mark.parametrize("picks", [None, "a string", 7, '[{"work_id": "x", "justification": "y"}]'])
+def test_present_says_so_when_picks_is_not_a_list(manager, picks):
+    """An empty success here would leave the model recommending in prose with no rows and
+    no idea why."""
+    out = mcp_server.present_recommendations(picks)
+    assert out["presented"] == [] and out["refused"] == []
+    assert out["error"] == "Nothing was presented: picks must be a list of {work_id, justification} objects."
+    assert _pitches(manager) == []
+
+
+@pytest.mark.parametrize("as_model", [False, True])
+def test_present_accepts_one_book_sent_bare(manager, as_model):
+    work_id = _work(manager)
+    pick = RecommendationPick(work_id=work_id, justification=_WHY) if as_model else _pick(work_id)
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations(pick)
+    assert [p["work_id"] for p in out["presented"]] == [work_id]
+    assert len(_pitches(manager)) == 1
+
+
+def test_present_calls_for_one_reader_run_one_at_a_time(manager):
+    """Found by the adversarial pass. The model can issue several present_recommendations
+    calls in one turn in parallel; each would read the same "next position". They are
+    serialized per reader: with the reader's presenting lock held elsewhere, a call waits,
+    and once released it takes the next free position."""
+    import threading
+    import time
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+
+    first, second = _work(manager, "First"), _work(manager, "Second")
+    conversation, turn = uuid4(), uuid4()
+    with as_turn(conversation, turn):
+        mcp_server.present_recommendations([_pick(first)])
+
+    holder = Session(manager.engine)
+    assert advisory_xact_lock(holder, mcp_server.PRESENT_LOCK_NAMESPACE, str(ME)) is True
+    holder_pid = holder.connection().exec_driver_sql("SELECT pg_backend_pid()").scalar()
+    result: dict = {}
+
+    def _present():
+        with as_user(ME), as_turn(conversation, turn):
+            result["out"] = mcp_server.present_recommendations([_pick(second)])
+
+    thread = threading.Thread(target=_present)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 15
+        blocked = False
+        with manager.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as probe:
+            while time.monotonic() < deadline and thread.is_alive():
+                blocked = bool(
+                    probe.execute(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE wait_event_type = 'Lock' AND :holder = ANY(pg_blocking_pids(pid))"
+                        ),
+                        {"holder": holder_pid},
+                    ).scalar()
+                )
+                if blocked:
+                    break
+                time.sleep(0.02)
+        assert blocked, "the second call never waited for the reader's presenting lock"
+        assert "out" not in result
+    finally:
+        holder.rollback()
+        holder.close()
+        thread.join(timeout=15)
+
+    assert [p["title"] for p in result["out"]["presented"]] == ["Second"]
+    assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(first, 0), (second, 1)]
+
+
+def test_another_readers_presenting_lock_does_not_block_mine(manager):
+    from sqlalchemy.orm import Session
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+
+    work_id = _work(manager)
+    with manager.get_session() as s:
+        other = make_user(s)
+    holder = Session(manager.engine)
+    try:
+        advisory_xact_lock(holder, mcp_server.PRESENT_LOCK_NAMESPACE, str(other))
+        out = mcp_server.present_recommendations([_pick(work_id)])
+    finally:
+        holder.rollback()
+        holder.close()
+    assert [p["work_id"] for p in out["presented"]] == [work_id]
 
 
 def test_present_without_turn_context_writes_null_turn(manager):
@@ -554,6 +650,57 @@ def test_get_to_read_list_reads_saved_entries_only(manager, monkeypatch):
         "saved_at": item["saved_at"],
     }
     assert datetime.fromisoformat(item["saved_at"]).tzinfo is not None
+
+
+@pytest.mark.parametrize("limit,expected", [(None, 3), ("2", 2), (2.0, 2), (-4, 0), ("lots", 3), (True, 3)])
+def test_list_tools_tolerate_a_limit_that_is_not_an_integer(manager, limit, expected):
+    """Models send null, strings and floats where an integer belongs. None may raise into
+    the agent loop; an unusable one falls back to the default (5)."""
+    ids = [_work(manager, f"Book {n}", f"Author {n}") for n in range(3)]
+    with manager.get_session() as s:
+        for work_id in ids:
+            toread.save(s, user_id=ME, work_id=work_id, source="reader")
+    for work_id in ids:
+        _seed_pitch(manager, work_id, days_ago=1)
+
+    assert len(mcp_server.get_to_read_list([], [], limit=limit)) == expected
+    assert len(mcp_server.recall_pitches("", limit=limit)) == expected
+
+
+def test_get_to_read_list_without_targets_is_newest_first_and_limited(manager):
+    ids = [_work(manager, f"Book {n}", f"Author {n}") for n in range(4)]
+    with manager.get_session() as s:
+        for n, work_id in enumerate(ids):
+            entry, _ = toread.save(s, user_id=ME, work_id=work_id, source="reader")
+            s.execute(
+                ToRead.__table__.update().where(ToRead.id == entry.id).values(created_at=_LONG_AGO + timedelta(days=n))
+            )
+
+    assert [r["title"] for r in mcp_server.get_to_read_list([], [], limit=2)] == ["Book 3", "Book 2"]
+    # blank targets are no targets: no embedding is attempted
+    with patch("agentic_librarian.mcp.server._warm_embeddings") as warm:
+        assert [r["title"] for r in mcp_server.get_to_read_list(["", "  "], None, limit=1)] == ["Book 3"]
+    warm.assert_called_once_with([])
+
+
+def test_get_to_read_list_falls_back_to_newest_first_when_embedding_fails(manager, monkeypatch):
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    older, newer = _trope_work(manager, "Older", ["enemies to lovers"]), _trope_work(manager, "Newer", [])
+    with manager.get_session() as s:
+        first, _ = toread.save(s, user_id=ME, work_id=older, source="reader")
+        s.execute(ToRead.__table__.update().where(ToRead.id == first.id).values(created_at=_LONG_AGO))
+        toread.save(s, user_id=ME, work_id=newer, source="reader")
+
+    def _boom(self, text):
+        raise RuntimeError("embedding service down")
+
+    with (
+        patch("agentic_librarian.mcp.server.TropeManager._get_embedding", _boom),
+        patch("agentic_librarian.mcp.server._warm_embeddings", lambda texts: None),
+    ):
+        results = mcp_server.get_to_read_list(target_tropes=["enemies to lovers"])
+
+    assert [r["title"] for r in results] == ["Newer", "Older"]
 
 
 def test_get_to_read_list_ranks_by_the_targets(manager, monkeypatch):

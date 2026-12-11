@@ -5,8 +5,9 @@ the context (get_required_user_id) — never a parameter (ADR-048).
 GH #163: an assistant message carries the `turn_id` of the turn that produced it. The
 pitches made in that turn carry the same id, which is how the book rows under a reply are
 found — by one query (pitches.service.recommendations_for_turns) for both the live SSE
-event and a reload, so the two cannot disagree. Messages stored before #163 have no
-`turn_id` and so no rows."""
+event and a reload, so the two are built the same way (state is live, so a reload shows
+what the reader has done since). Messages stored before #163 have no `turn_id` and so no
+rows."""
 
 from __future__ import annotations
 

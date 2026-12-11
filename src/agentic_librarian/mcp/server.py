@@ -13,7 +13,7 @@ from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import get_required_user_id
-from agentic_librarian.db.get_or_create import get_or_create
+from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     Author,
     AuthorStyle,
@@ -341,6 +341,20 @@ def search_internal_database(
         ]
 
 
+def _as_limit(value, default: int) -> int:
+    """A model-supplied `limit` as a non-negative int. Models send null, strings and floats
+    where an integer belongs; none of those may raise into the agent loop."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return max(int(value), 0)
+    except (TypeError, ValueError):
+        return default
+
+
+_LIST_POOL = 200  # most recently saved entries get_to_read_list ranks
+
+
 def _vibe_options() -> list:
     """Eager loads for everything `_vibe_score` reads on a work."""
     return [
@@ -381,25 +395,36 @@ def get_to_read_list(target_tropes: list[str], target_styles: list[str] = None, 
     list or wants help choosing what to read next from it. Pass empty lists to get the most
     recently saved. Each item: {id (the work id), title, justification, saved_at}."""
     user_id = get_required_user_id()
-    limit = max(int(limit), 0)
+    limit = _as_limit(limit, 5)
+    target_tropes = [t for t in (target_tropes or []) if isinstance(t, str) and t.strip()]
+    target_styles = [t for t in (target_styles or []) if isinstance(t, str) and t.strip()]
+    ranking = bool(target_tropes or target_styles)
     # GH #123: warm before the session opens, so in-session embedding calls are cache hits.
-    _warm_embeddings([*(target_tropes or []), *(target_styles or [])])
+    _warm_embeddings([*target_tropes, *target_styles])
 
     with db_manager.get_session() as session:
-        entries = (
+        query = (
             session.query(ToRead)
             .filter(ToRead.user_id == user_id, ToRead.state == "saved")
-            .options(joinedload(ToRead.work).options(*_vibe_options()), joinedload(ToRead.suggestion))
             .order_by(ToRead.created_at.desc(), ToRead.id)
-            .all()
         )
-        if target_tropes or target_styles:
-            tm = TropeManager(session=session)
-            sm = StyleManager(session=session)
-            trope_vec = np.mean([tm._get_embedding(t) for t in target_tropes], axis=0) if target_tropes else None
-            style_vec = np.mean([sm._get_embedding(t) for t in target_styles], axis=0) if target_styles else None
-            # sorted() is stable: equal scores keep the newest-saved-first order.
-            entries = sorted(entries, key=lambda e: _vibe_score(e.work, trope_vec, style_vec), reverse=True)
+        if ranking:
+            # Ranking reads every candidate's trope and style embeddings: bound the pool. An
+            # import can put hundreds of books on the list.
+            work = joinedload(ToRead.work).options(*_vibe_options())
+            entries = query.options(work, joinedload(ToRead.suggestion)).limit(_LIST_POOL).all()
+            try:
+                tm = TropeManager(session=session)
+                sm = StyleManager(session=session)
+                trope_vec = np.mean([tm._get_embedding(t) for t in target_tropes], axis=0) if target_tropes else None
+                style_vec = np.mean([sm._get_embedding(t) for t in target_styles], axis=0) if target_styles else None
+            except Exception:  # noqa: BLE001 - degrade to newest-first, never fail the turn
+                logger.warning("get_to_read_list could not embed the targets; returning newest first")
+            else:
+                # sorted() is stable: equal scores keep the newest-saved-first order.
+                entries = sorted(entries, key=lambda e: _vibe_score(e.work, trope_vec, style_vec), reverse=True)
+        else:
+            entries = query.options(joinedload(ToRead.work), joinedload(ToRead.suggestion)).limit(limit).all()
         return [
             {
                 "id": str(e.work_id),
@@ -431,7 +456,7 @@ def recall_pitches(description: str, limit: int = 5) -> list[dict]:
         limit: How many matches to return.
     """
     user_id = get_required_user_id()
-    limit = max(int(limit), 0)
+    limit = _as_limit(limit, 5)
     description = description.strip()[:500] if isinstance(description, str) else ""
     if description:
         _warm_embeddings([description])
@@ -939,6 +964,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 MAX_PICKS_PER_CALL = 10
+PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is styles (db/get_or_create.py)
 
 _REFUSALS = {
     "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
@@ -1013,7 +1039,16 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
-    coerced = [_coerce_pick(p) for p in (picks if isinstance(picks, list) else [])]
+    if isinstance(picks, (dict, BaseModel)):
+        picks = [picks]  # one book sent bare instead of in a list
+    if not isinstance(picks, list):
+        # Say so: an empty success would leave the model recommending in prose with no rows.
+        return {
+            "presented": [],
+            "refused": [],
+            "error": "Nothing was presented: picks must be a list of {work_id, justification} objects.",
+        }
+    coerced = [_coerce_pick(p) for p in picks]
     presented: list[dict] = []
     refused: list[dict] = []
 
@@ -1022,6 +1057,11 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     try:
         with db_manager.get_session() as session:
+            # One presenting call per reader at a time. The model may issue several calls in
+            # one turn in parallel (each would read the same "next position"), and two tabs
+            # presenting overlapping books in opposite orders could otherwise deadlock on
+            # each other's pitch rows.
+            advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
             position = None
             if turn_id is not None:

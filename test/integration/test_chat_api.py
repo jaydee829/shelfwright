@@ -191,6 +191,7 @@ def pitching(client, db_url, monkeypatch):
     monkeypatch.setattr(api_main, "_open_conversation", _open)
     state["manager"] = manager
     state["client"] = client
+    state["monkeypatch"] = monkeypatch
     return state
 
 
@@ -492,3 +493,36 @@ def test_two_turns_in_flight_keep_their_own_rows(pitching):
     assert "Tab Two Book" in body_two and "Tab One Book" not in body_two
     with manager.get_session() as s:
         assert {(p.work_id, p.turn_id) for p in s.query(Suggestions).all()} == {(first, turn_one), (second, turn_two)}
+
+
+def test_the_note_lists_a_turns_books_in_the_order_the_rows_show_them(pitching):
+    """Found by the adversarial pass, through the real endpoint. One turn presents in two
+    calls (the second a few moments later, as after a refused pick). The reader sees the
+    rows in presented order and says "the third one": the note the Librarian gets next turn
+    must list the books in that same order."""
+    client, manager = pitching["client"], pitching["manager"]
+    first, second, third = _works(manager, "Alpha", "Beta", "Gamma")
+
+    class _TwoCalls:
+        async def asend(self, message):
+            pitching["received"].append(message)
+            if "recommend" in message:
+                for batch in ([first, second], [third]):
+                    picks = [{"work_id": str(w), "justification": "Fits you."} for w in batch]
+                    await asyncio.to_thread(mcp_server.present_recommendations, picks)
+                    await asyncio.sleep(0.05)
+            return "Here are some books."
+
+        def close(self): ...
+
+    async def _open(**kwargs):
+        return _TwoCalls()
+
+    pitching["monkeypatch"].setattr(api_main, "_open_conversation", _open)
+
+    rows = [i["title"] for i in _send(client, "recommend something")[1][1]["items"]]
+    _send(client, "save the third one")
+
+    note_lines = [line for line in pitching["received"][-1].splitlines() if line.startswith("- ")]
+    assert rows == ["Alpha", "Beta", "Gamma"]
+    assert [line.split('"')[1] for line in note_lines] == rows

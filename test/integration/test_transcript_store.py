@@ -140,8 +140,10 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
     from agentic_librarian.db.models import Suggestions, Work
 
     turn = uuid4()
-    ctx = transcript.get_or_create_active_conversation()
-    transcript.append_message(ctx.conversation_id, "assistant", "reply", turn_id=turn)
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "reply", turn_id=turn)
+    ctx = transcript.get_or_create_active_conversation()  # re-read: now holds the message
+    assert ctx.message_turn_ids == (turn,)
     with store_db.get_session() as session:
         session.add(User(id=OTHER_USER, email="other@example.test"))
         work = Work(title="Mine Alone")
@@ -151,6 +153,8 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
 
     assert "Mine Alone" in transcript.thread_note(ctx.conversation_id)
     assert [i["title"] for i in transcript.turn_recommendations(turn)] == ["Mine Alone"]
+    (mine,) = transcript.messages_with_recommendations(ctx)
+    assert [i["title"] for i in mine["recommendations"]] == ["Mine Alone"]
     with as_user(OTHER_USER):
         assert transcript.thread_note(ctx.conversation_id) == ""
         assert transcript.turn_recommendations(turn) == []

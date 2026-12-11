@@ -227,8 +227,9 @@ This file tracks important project configuration, constants, and environment det
 - **Only owner of `suggestions` rules**: `agentic_librarian/pitches/service.py`. Statuses new
   code writes: `Suggested`, `Dismissed`, `Cleared`. Ask "may this book be offered?" through
   `excluded_work_ids` / `block_reason`; never filter `suggestions.status` elsewhere.
-- **Cooldown**: env `PITCH_COOLDOWN_DAYS` (default 60, read per call, no deploy needed). Not
-  set in `deploy.yml`; set it on the Cloud Run service only to change the default.
+- **Cooldown**: env `PITCH_COOLDOWN_DAYS` (default 60, read per call). Not set in
+  `deploy.yml`. To change it, add it there: the deploy replaces the whole env, so a value
+  set by hand on the Cloud Run service is lost at the next deploy.
 - **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/stream.py`
   beside `as_user`. `messages.turn_id` (assistant rows only) = `suggestions.turn_id`.
 - **Chat stream events**: `activity`*, `text`, `recommendations` (only when the turn

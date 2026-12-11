@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   dismissPitch,
@@ -35,6 +35,19 @@ function BookRow({ item }: { item: ChatRec }) {
   const [error, setError] = useState<string | null>(null)
   // A second tap can land before the disabled state has rendered; the ref closes that gap.
   const inFlight = useRef(false)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const refocus = useRef(false)
+
+  // An action replaces the control that was tapped (Save becomes "Saved" and Undo), which
+  // would drop keyboard focus to the page. Move it to the row's new control, or to its
+  // state label when the row has none left.
+  useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    const row = rowRef.current
+    const target = row?.querySelector<HTMLElement>('button') ?? row?.querySelector<HTMLElement>('.book-row__state')
+    target?.focus()
+  }, [view])
 
   async function run(kind: Exclude<Pending, null>, failure: string, action: () => Promise<View>, on409?: View) {
     if (inFlight.current) return
@@ -42,10 +55,14 @@ function BookRow({ item }: { item: ChatRec }) {
     setPending(kind)
     setError(null)
     try {
-      setView(await action())
+      const next = await action()
+      refocus.current = true
+      setView(next)
     } catch (e) {
-      if (on409 && e instanceof ApiError && e.status === 409) setView(on409)
-      else setError(failure)
+      if (on409 && e instanceof ApiError && e.status === 409) {
+        refocus.current = true
+        setView(on409)
+      } else setError(failure)
     } finally {
       inFlight.current = false
       setPending(null)
@@ -94,7 +111,7 @@ function BookRow({ item }: { item: ChatRec }) {
     const entryId = view.entryId
     actions = (
       <div className="book-row__actions">
-        <span className="book-row__state"><LineIcon name="check" size={16} />Saved</span>
+        <span className="book-row__state" role="status" tabIndex={-1}><LineIcon name="check" size={16} />Saved</span>
         <button type="button" className="link-btn" onClick={() => void undoSave(entryId)} disabled={busy} aria-label={`Undo saving ${item.title}`}>
           Undo
         </button>
@@ -103,7 +120,7 @@ function BookRow({ item }: { item: ChatRec }) {
   } else if (view.state === 'dismissed') {
     actions = (
       <div className="book-row__actions">
-        <span className="book-row__state">Not for me</span>
+        <span className="book-row__state" role="status" tabIndex={-1}>Not for me</span>
         <button type="button" className="link-btn" onClick={() => void undoDismiss()} disabled={busy} aria-label={`Undo Not for me: ${item.title}`}>
           Undo
         </button>
@@ -112,7 +129,7 @@ function BookRow({ item }: { item: ChatRec }) {
   } else {
     actions = (
       <div className="book-row__actions">
-        <span className="book-row__state">
+        <span className="book-row__state" role="status" tabIndex={-1}>
           <LineIcon name={view.state === 'finished' ? 'check' : 'bookmark'} size={16} />
           {STATE_LABEL[view.state]}
         </span>
@@ -121,7 +138,7 @@ function BookRow({ item }: { item: ChatRec }) {
   }
 
   return (
-    <div className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}`}>
+    <div ref={rowRef} className={`book-row${view.state === 'dismissed' ? ' is-dismissed' : ''}`}>
       <div className="book-row__main">
         <span className="book-row__title">{item.title}</span>
         {item.authors.length > 0 && <span className="book-row__author">{item.authors.join(', ')}</span>}

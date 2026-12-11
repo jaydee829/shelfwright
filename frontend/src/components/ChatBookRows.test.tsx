@@ -268,4 +268,29 @@ describe('ChatBookRows', () => {
 
     expect(within(row()).getByText('Saved')).toBeInTheDocument()
   })
+
+  it('keeps keyboard focus in the row when an action replaces the control that was used', async () => {
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
+    vi.mocked(removeToRead).mockResolvedValueOnce(entry({ state: 'removed' }))
+    vi.mocked(dismissPitch).mockRejectedValueOnce(new ApiError(409, 'That book is on your To Read list.'))
+    const user = userEvent.setup()
+    render(<ChatBookRows items={[rec()]} />)
+
+    await user.click(saveButton())
+    const undo = await screen.findByRole('button', { name: 'Undo saving Piranesi' })
+    await waitFor(() => expect(undo).toHaveFocus())
+    expect(within(row()).getByRole('status')).toHaveTextContent('Saved') // announced, not only shown
+
+    await user.keyboard('{Enter}') // Undo, from the keyboard
+    await waitFor(() => expect(notForMe()).toHaveFocus())
+
+    await user.keyboard('{Enter}') // Not for me → 409 → the row has no control left
+    const label = await within(row()).findByText('On your To Read list')
+    await waitFor(() => expect(label.closest('.book-row__state')).toHaveFocus())
+  })
+
+  it('does not take focus when a row first renders', () => {
+    render(<ChatBookRows items={[rec(), rec({ pitch_id: 'p2', title: 'Babel', state: 'dismissed' })]} />)
+    expect(document.body).toHaveFocus()
+  })
 })

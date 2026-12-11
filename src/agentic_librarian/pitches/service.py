@@ -89,7 +89,9 @@ def _now() -> datetime:
 
 def pitch_cooldown_days() -> int:
     """Days a pitched book stays out of fresh candidates. `PITCH_COOLDOWN_DAYS`, read per
-    call so it can be tuned without a deploy; invalid or non-positive falls back to 60."""
+    call; invalid or non-positive falls back to 60. To change it in prod, add it to the
+    env list in deploy.yml: the deploy replaces the service's whole env, so a value set
+    by hand on Cloud Run lasts only until the next deploy."""
     raw = os.environ.get("PITCH_COOLDOWN_DAYS", "")
     try:
         value = int(raw)
@@ -197,7 +199,8 @@ def record_pitch(
     """Record that the Librarian pitched a work. One 'Suggested' row per (user, work): a
     re-pitch refreshes it (`suggested_at`, `turn_id`, `conversation_id`, `turn_position`,
     and `justification` when one is given) instead of inserting. A refresh within the
-    same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows.
+    same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows
+    (and `thread_state` orders by reply and position, never by `suggested_at`).
 
     Callers decide whether the pitch is allowed (`block_reason`); this only records it.
 
@@ -475,30 +478,36 @@ def thread_state(
     since: datetime | None,
     limit: int = 20,
 ) -> list[dict]:
-    """What the reader did with the books pitched in this conversation, newest first:
-    `{"work_id", "title", "authors", "outcome", "changed"}`.
+    """What the reader did with the books pitched in this conversation:
+    `{"work_id", "title", "authors", "outcome", "changed"}`, newest reply first and, within
+    a reply, in the order its rows are shown (`recommendations_for_turns`). The order
+    matters: the Librarian resolves "the second one" against this list while the reader is
+    looking at the rows, so the two must agree even when a turn presented its books in
+    more than one call.
 
     Only pitches whose turn is on a stored message of the conversation count: a pitch
     written in a turn that then failed was never shown to the reader. `changed` marks a
     row whose pitch, verdict or list entry moved after `since` (the reader acted on it
     since the Librarian last replied).
     """
-    stored_turns = (
-        select(Message.turn_id)
-        .join(Conversation, Conversation.id == Message.conversation_id)
-        .where(
-            Message.conversation_id == conversation_id,
-            Conversation.user_id == user_id,
-            Message.turn_id.isnot(None),
-        )
-    )
     rows = session.execute(
         select(Suggestions, Work.title)
         .join(Work, Work.id == Suggestions.work_id)
-        .where(and_(Suggestions.user_id == user_id, Suggestions.turn_id.in_(stored_turns)))
+        .join(Message, Message.turn_id == Suggestions.turn_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            and_(
+                Suggestions.user_id == user_id,
+                Message.conversation_id == conversation_id,
+                Message.role == "assistant",
+                Conversation.user_id == user_id,
+            )
+        )
         .order_by(
-            Suggestions.suggested_at.desc(),
+            Message.created_at.desc(),
+            Message.id.desc(),
             Suggestions.turn_position.asc().nulls_last(),
+            Suggestions.suggested_at,
             Suggestions.id,
         )
         .limit(limit)
