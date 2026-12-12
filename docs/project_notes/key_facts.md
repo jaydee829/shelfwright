@@ -281,10 +281,15 @@ This file tracks important project configuration, constants, and environment det
   `edition_style_tags`, `style_scout_records`.
 - **Only writer**: `agentic_librarian/style_vocab/service.py` (`store_scout`,
   `recompute_author_profile`). It makes no model, network or embedding call.
-- **Not used by the app yet.** Enrichment still writes, and every reader still reads, the
-  legacy `styles` / `work_styles` / `author_styles` / `narrator_styles`. Build order:
-  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` (readers, then writers and
-  the re-scout, then the discriminator).
+- **Readers (ADR-077)**: `style_vocab/reads.py`. A work with a `tagged` scout record is
+  read from its tags; any other work from the legacy `styles` tables. Nothing writes tags
+  yet: enrichment still writes legacy rows. Build order:
+  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` (writers and the re-scout
+  next, then the discriminator).
+- **Matching weights**: evidence 1.0, memory 0.6, author profile 0.3 (constants in
+  `reads.py`).
+- **Tag embeddings**: `python scripts/embed_style_vocabulary.py [--apply]` (dry run by
+  default; idempotent). Needed for free-text style requests once works are tagged.
 - **Readers see `approved` tags only**; a `proposed` tag is linked but invisible. Every link
   carries `evidence` or `memory`. There is no "disputed" state.
 - **Changing the seed** (`style_vocab/vocabulary.py`) needs a migration:

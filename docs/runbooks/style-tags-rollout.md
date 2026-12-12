@@ -103,3 +103,33 @@ seed, which the upgrade recreates with the same ids.
   authors and narrators, which the new foreign keys would block once tags exist. None
   exist until the enrichment PR, and teaching those tools about tags is that PR's first
   task.
+
+## PR B (readers): embed the vocabulary after deploy
+
+PR B has no migration. Merge it when CI is green; while no work is tagged every reader is
+on the legacy path, so nothing changes for readers.
+
+After the deploy, embed the tags (about 151 embedding calls, well under a cent; a prod
+write, so it needs the owner's approval). With the proxy up and `PROD_DB_URL` exported as
+in §2, and the real `GOOGLE_SEARCH_API_KEY` in the container's environment:
+
+```bash
+# Dry run: prints the count, embeds nothing.
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" -e GOOGLE_SEARCH_API_KEY agentic_librarian-app:latest \
+  python scripts/embed_style_vocabulary.py
+# expect: approved tags without an embedding: 151 (book: 108, edition: 9, narrator: 34)
+
+# Apply.
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" -e GOOGLE_SEARCH_API_KEY agentic_librarian-app:latest \
+  python scripts/embed_style_vocabulary.py --apply
+# expect: embedded and stored: 151; still without an embedding: 0
+```
+
+It is all or nothing and idempotent: a failed run stores nothing, a second run embeds
+nothing. If it is skipped, the search tools embed the 108 book tags themselves on the first
+style request after a work is tagged (PR C), which makes that one request slow; until they
+succeed, free-text style requests use the legacy arm.
+
+Rollback: revert the PR. The stored embeddings are harmless to the old code.

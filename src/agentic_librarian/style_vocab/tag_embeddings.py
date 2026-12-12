@@ -94,3 +94,53 @@ def ensure_book_tag_embeddings(db_manager: DatabaseManager, embed: Embedder) -> 
         return 0
     finally:
         _fill_lock.release()
+
+
+def main(
+    argv: Sequence[str] | None = None, *, db_manager: DatabaseManager | None = None, embed: Embedder | None = None
+) -> int:
+    """Operator command: embed the approved tags that have no embedding.
+
+    Without ``--apply`` it only reports what it would embed. With it, every pending tag is
+    embedded and the vectors are stored in one transaction; a failure stores nothing and
+    the command can simply be run again. A tag that already has an embedding is never
+    touched, so a second run embeds nothing.
+
+    Args:
+        argv: Command-line arguments; defaults to the process's.
+        db_manager: Database to use; defaults to the configured one (DATABASE_URL).
+        embed: Embedder; defaults to the application's embedding model.
+
+    Returns:
+        Process exit status: 0 when no approved tag is left without an embedding (or on a
+        dry run), 1 otherwise.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Embed the approved style tags that have no embedding.")
+    parser.add_argument("--apply", action="store_true", help="embed and store; without it, only report")
+    parser.add_argument("--scope", choices=["book", "narrator", "edition"], help="one vocabulary scope; default all")
+    args = parser.parse_args(argv)
+
+    db_manager = db_manager or DatabaseManager()
+    tags = pending(db_manager, args.scope)
+    by_scope: dict[str, int] = {}
+    for tag in tags:
+        by_scope[tag.entity] = by_scope.get(tag.entity, 0) + 1
+    summary = ", ".join(f"{scope}: {count}" for scope, count in sorted(by_scope.items())) or "none"
+    print(f"approved tags without an embedding: {len(tags)} ({summary})")
+    for tag in tags[:3]:
+        print(f"  e.g. {embedding_text(tag.field, tag.name, tag.definition)!r}")
+    if not args.apply:
+        print(f"dry run: nothing embedded. --apply makes {len(tags)} embedding call(s).")
+        return 0
+    if embed is None:
+        from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+
+        def embed(text: str) -> Sequence[float]:
+            return get_cached_embedding(EMBED_MODEL, text)
+
+    written = embed_and_store(db_manager, tags, embed)
+    left = len(pending(db_manager, args.scope))
+    print(f"embedded and stored: {written}; still without an embedding: {left}")
+    return 0 if left == 0 else 1

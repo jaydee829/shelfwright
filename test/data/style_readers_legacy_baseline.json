@@ -1,0 +1,486 @@
+{
+  "api_analysis": {
+    "authors": [
+      {
+        "count": 2,
+        "name": "Baseline Swift"
+      },
+      {
+        "count": 1,
+        "name": "Baseline Grim"
+      }
+    ],
+    "genres": [
+      {
+        "count": 2,
+        "name": "Fantasy"
+      },
+      {
+        "count": 1,
+        "name": "Thriller"
+      }
+    ],
+    "moods": [
+      {
+        "count": 3,
+        "name": "tense"
+      }
+    ],
+    "narrators": [
+      {
+        "count": 1,
+        "name": "Baseline Narrator"
+      }
+    ],
+    "snapshot": {
+      "average_rating": 4.0,
+      "distinct_authors": 2,
+      "formats": [
+        {
+          "count": 2,
+          "name": "ebook"
+        },
+        {
+          "count": 1,
+          "name": "audiobook"
+        }
+      ],
+      "total_read": 3
+    },
+    "style_cloud": [
+      {
+        "count": 2,
+        "name": "Wry, Knowing Narration"
+      },
+      {
+        "count": 1,
+        "name": "First Person, Present Tense"
+      },
+      {
+        "count": 1,
+        "name": "Grimdark, Unsparing"
+      },
+      {
+        "count": 1,
+        "name": "Third Person Limited"
+      }
+    ],
+    "style_radar": {
+      "density": 0.5098794518610725,
+      "depth": null,
+      "humor": null,
+      "inner_focus": null,
+      "lexicon": null,
+      "pace": 0.5136164779204149,
+      "warmth": null,
+      "world_building": null
+    },
+    "top_tropes": [
+      {
+        "count": 1,
+        "name": "Court Intrigue"
+      },
+      {
+        "count": 1,
+        "name": "Heist Crew Assembles"
+      },
+      {
+        "count": 1,
+        "name": "Siege Warfare"
+      }
+    ]
+  },
+  "api_works": [
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "genres": [
+        "Thriller"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [
+        {
+          "attribute": "perspective",
+          "name": "first person, present tense"
+        }
+      ],
+      "title": "Alpha Run",
+      "tropes": [
+        "Heist Crew Assembles"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Grim"
+      ],
+      "genres": [
+        "Fantasy"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [
+        {
+          "attribute": "pacing",
+          "name": "slow, deliberate build"
+        }
+      ],
+      "title": "Beta Siege",
+      "tropes": [
+        "Siege Warfare"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Plain"
+      ],
+      "genres": [
+        "Science Fiction"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [],
+      "title": "Delta Drift",
+      "tropes": [
+        "Loose Crew"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Plain"
+      ],
+      "genres": [
+        "Mystery"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [],
+      "title": "Epsilon Unstyled",
+      "tropes": []
+    },
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "genres": [
+        "Fantasy"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [],
+      "title": "Gamma Court",
+      "tropes": [
+        "Court Intrigue"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "genres": [
+        "Thriller"
+      ],
+      "moods": [
+        "tense"
+      ],
+      "publication_year": null,
+      "styles": [
+        {
+          "attribute": "dialogue_style",
+          "name": "quick banter"
+        },
+        {
+          "attribute": "perspective",
+          "name": "first person, present tense"
+        }
+      ],
+      "title": "Zeta Banter",
+      "tropes": [
+        "Found Family"
+      ]
+    }
+  ],
+  "search_excluding_a_style": [
+    {
+      "authors": [
+        "Baseline Grim"
+      ],
+      "description": "About Beta Siege.",
+      "genres": [
+        "Fantasy"
+      ],
+      "title": "Beta Siege",
+      "tropes": [
+        "Siege Warfare"
+      ]
+    }
+  ],
+  "search_limit_one": [
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "description": "About Alpha Run.",
+      "genres": [
+        "Thriller"
+      ],
+      "title": "Alpha Run",
+      "tropes": [
+        "Heist Crew Assembles"
+      ]
+    }
+  ],
+  "search_styles_only_with_exclusions": [
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "description": "About Alpha Run.",
+      "genres": [
+        "Thriller"
+      ],
+      "title": "Alpha Run",
+      "tropes": [
+        "Heist Crew Assembles"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "description": "About Gamma Court.",
+      "genres": [
+        "Fantasy"
+      ],
+      "title": "Gamma Court",
+      "tropes": [
+        "Court Intrigue"
+      ]
+    }
+  ],
+  "search_tropes_and_styles": [
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "description": "About Alpha Run.",
+      "genres": [
+        "Thriller"
+      ],
+      "title": "Alpha Run",
+      "tropes": [
+        "Heist Crew Assembles"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Swift"
+      ],
+      "description": "About Gamma Court.",
+      "genres": [
+        "Fantasy"
+      ],
+      "title": "Gamma Court",
+      "tropes": [
+        "Court Intrigue"
+      ]
+    },
+    {
+      "authors": [
+        "Baseline Grim"
+      ],
+      "description": "About Beta Siege.",
+      "genres": [
+        "Fantasy"
+      ],
+      "title": "Beta Siege",
+      "tropes": [
+        "Siege Warfare"
+      ]
+    }
+  ],
+  "to_read_ranked": [
+    {
+      "justification": null,
+      "title": "Delta Drift",
+      "tropes": [
+        "Loose Crew"
+      ]
+    },
+    {
+      "justification": null,
+      "title": "Zeta Banter",
+      "tropes": [
+        "Found Family"
+      ]
+    },
+    {
+      "justification": null,
+      "title": "Epsilon Unstyled",
+      "tropes": []
+    }
+  ],
+  "to_read_ranked_by_style_only": [
+    {
+      "justification": null,
+      "title": "Zeta Banter",
+      "tropes": [
+        "Found Family"
+      ]
+    },
+    {
+      "justification": null,
+      "title": "Epsilon Unstyled",
+      "tropes": []
+    },
+    {
+      "justification": null,
+      "title": "Delta Drift",
+      "tropes": [
+        "Loose Crew"
+      ]
+    }
+  ],
+  "to_read_unranked": [
+    {
+      "justification": null,
+      "title": "Zeta Banter",
+      "tropes": [
+        "Found Family"
+      ]
+    },
+    {
+      "justification": null,
+      "title": "Epsilon Unstyled",
+      "tropes": []
+    },
+    {
+      "justification": null,
+      "title": "Delta Drift",
+      "tropes": [
+        "Loose Crew"
+      ]
+    }
+  ],
+  "work_details": {
+    "alpha": {
+      "description": "About Alpha Run.",
+      "genres": [
+        "Thriller"
+      ],
+      "styles": {
+        "pacing": "propulsive, cinematic momentum",
+        "perspective": "first person, present tense",
+        "prose_density": "lush, ornate sentences",
+        "tone": "wry, knowing narration"
+      },
+      "title": "Alpha Run",
+      "tropes": [
+        {
+          "description": "Heist Crew Assembles described",
+          "justification": "shown",
+          "name": "Heist Crew Assembles",
+          "relevance": 1.0
+        }
+      ]
+    },
+    "beta": {
+      "description": "About Beta Siege.",
+      "genres": [
+        "Fantasy"
+      ],
+      "styles": {
+        "pacing": "slow, deliberate build",
+        "perspective": "third person limited",
+        "tone": "grimdark, unsparing"
+      },
+      "title": "Beta Siege",
+      "tropes": [
+        {
+          "description": "Siege Warfare described",
+          "justification": "shown",
+          "name": "Siege Warfare",
+          "relevance": 0.8
+        }
+      ]
+    },
+    "delta": {
+      "description": "About Delta Drift.",
+      "genres": [
+        "Science Fiction"
+      ],
+      "styles": {},
+      "title": "Delta Drift",
+      "tropes": [
+        {
+          "description": "Loose Crew described",
+          "justification": "shown",
+          "name": "Loose Crew",
+          "relevance": 0.5
+        }
+      ]
+    },
+    "epsilon": {
+      "description": "About Epsilon Unstyled.",
+      "genres": [
+        "Mystery"
+      ],
+      "styles": {},
+      "title": "Epsilon Unstyled",
+      "tropes": []
+    },
+    "gamma": {
+      "description": "About Gamma Court.",
+      "genres": [
+        "Fantasy"
+      ],
+      "styles": {
+        "pacing": "propulsive, cinematic momentum",
+        "prose_density": "lush, ornate sentences",
+        "tone": "wry, knowing narration"
+      },
+      "title": "Gamma Court",
+      "tropes": [
+        {
+          "description": "Court Intrigue described",
+          "justification": "shown",
+          "name": "Court Intrigue",
+          "relevance": 1.0
+        }
+      ]
+    },
+    "zeta": {
+      "description": "About Zeta Banter.",
+      "genres": [
+        "Thriller"
+      ],
+      "styles": {
+        "dialogue_style": "quick banter",
+        "pacing": "propulsive, cinematic momentum",
+        "perspective": "first person, present tense",
+        "prose_density": "lush, ornate sentences",
+        "tone": "wry, knowing narration"
+      },
+      "title": "Zeta Banter",
+      "tropes": [
+        {
+          "description": "Found Family described",
+          "justification": "shown",
+          "name": "Found Family",
+          "relevance": 1.0
+        }
+      ]
+    }
+  }
+}

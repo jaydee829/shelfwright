@@ -2646,3 +2646,53 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Executed locally** against a throwaway `pgvector/pgvector:pg16`: the migration tests,
   the constraint tests and the service tests, including three two-connection races. Not
   exercised: the migration against production data (it reads none).
+
+### ADR-077: Readers use a work's style tags when it is tagged and its legacy styles when it is not; one candidate pool on the distance scale (2026-12-12)
+
+**Context:**
+- GH #72, #82, #178; second of the four PRs in
+  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`. ADR-076 built the tables.
+  Nothing is tagged on prod until the re-scout, and afterwards the catalog is mixed for as
+  long as the re-scout takes, so every reader has to handle both kinds of work at once.
+
+**Decision:**
+- **One rule, one place.** A work is tagged when it has a scout record with outcome
+  `tagged`. A tagged work is read from the tag tables only; any other work from the legacy
+  tables as before. `style_vocab/reads.py` holds the rule; no reader re-implements it.
+- **Matching weights**: evidence 1.0, memory 0.6, the author's blended profile 0.3 and only
+  in a field where the book has no tag of its own. The profile says what the author
+  usually writes, so it may fill a silence but never outweigh or contradict the book.
+- **Search**: a requested style is an exact tag (by match key) or is mapped to the nearest
+  approved book tag by embedding. A tagged work scores the mean over the requested styles
+  of `1 - similarity x weight`. That is a distance, so tagged works share one pool with the
+  trope arm and the legacy style arm, and the existing exclusion rule applies unchanged.
+- **Exclusions**: a tagged work is checked against its own tags, at full weight whatever
+  the provenance, and never against its author's profile.
+- **Tag embeddings** are cached in `style_vocabulary.embedding` ("field: Tag — definition"),
+  written only by `service.store_tag_embeddings`, which never overwrites. The operator
+  command fills them; the search tools fill missing ones on first use once a work is tagged.
+- **Radar**: scale step / (steps - 1) for a tagged work, the old projection for the rest,
+  one vote per read work. **Cloud**: every tag of the five cloud fields, as spelled.
+- **Agents**: `get_work_details` returns lists per field for a tagged work, with no author
+  overlay; the Analyst prompt carries the approved book tags.
+
+**Alternatives considered:**
+- Merging tagged and untagged works by rank (the plan's first wording). Rejected: it needs
+  an intrinsic score anyway once no untagged work is left, and while few works are tagged
+  it lifts their weakest matches above strong untagged ones.
+- A similarity floor for mapping free text to a tag. Not added: no data to set it from, and
+  a weak mapping already yields a large distance.
+
+**Consequences / residuals:**
+- Tagged and untagged works are scored by different measures on one scale; on a request
+  for several styles a partly matching tagged work can rank below an untagged work whose
+  single paragraph is near the averaged request. Not measured on real data.
+- A tagged work whose tags are all still `proposed` reads as having no style.
+- A new book with not enough evidence will have neither tags nor (after PR C) legacy rows.
+- The Analyst's tag list is the seed; the database's list can differ after PR D.
+- Search scores tagged works in Python over the matched tags' link rows: linear in the
+  catalog per requested style.
+- Equal scores now order by work id (previously arrival order).
+- **Executed locally**: the unit suite; against a throwaway `pgvector/pgvector:pg16`, the
+  mixed-catalog reader tests and a comparison of every reader's output with a recording
+  made from the previous commit. No real embedding call was made.

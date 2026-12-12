@@ -125,6 +125,26 @@ const analysis = {
   ],
 }
 
+// `?reader=tagged`: a reader whose books all carry style tags (GH #72). The radar values are
+// means of evenly spaced scale steps, and the cloud holds vocabulary tags as the server sends
+// them: hyphenated, multi-word, and with an acronym that must not be re-cased.
+const taggedAnalysis = {
+  ...analysis,
+  style_radar: { pace: 0.67, density: 0.5, depth: 0.58, inner_focus: 0.42, humor: 0.25, warmth: 0.69, lexicon: 0.33, world_building: 0.83 },
+  style_cloud: [
+    { name: 'Atmospheric', count: 31 }, { name: 'Third-Person Limited', count: 27 },
+    { name: 'Dark', count: 24 }, { name: 'Rotating POVs', count: 19 },
+    { name: 'Lyrical', count: 17 }, { name: 'First-Person', count: 15 },
+    { name: 'Linear', count: 14 }, { name: 'Detailed Imagery', count: 12 },
+    { name: 'Witty Banter', count: 11 }, { name: 'Single POV', count: 10 },
+    { name: 'Dual Timeline', count: 9 }, { name: 'Hopeful', count: 8 },
+    { name: 'Distinct Character Voices', count: 7 }, { name: 'Unreliable Narrator', count: 6 },
+    { name: 'Cinematic', count: 5 }, { name: 'Stream of Consciousness', count: 4 },
+    { name: 'Emotionally Intense', count: 3 }, { name: 'Epistolary', count: 3 },
+    { name: 'Subtext-Heavy', count: 2 }, { name: 'Present Tense', count: 2 },
+  ],
+}
+
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
 // dismissed), plus two long titles, one beside the two choices and one beside a state label.
 const rec = (r: Record<string, unknown>) => ({ state: 'none', entry_id: null, ...r })
@@ -220,7 +240,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
       : updated))
   }
   if (path === '/history') return Promise.resolve(json(history))
-  if (path === '/analysis') return Promise.resolve(json(analysis))
+  if (path === '/analysis') return Promise.resolve(json(params.get('reader') === 'tagged' ? taggedAnalysis : analysis))
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))

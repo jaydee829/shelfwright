@@ -128,11 +128,27 @@ What the database enforces and what only the service does is listed in the migra
 
 **Tests that matter.** A catalog with tagged and untagged works side by side through every reader; a work whose scout was `not_enough_evidence` (untagged: legacy path); proposed and rejected tags never returned by any reader; the radar with zero tagged works equals today's output exactly.
 
-- [ ] Read module and the fallback rule
-- [ ] Search arm, negative targets, To Read ranking
-- [ ] `get_work_details`, `/api/works`
-- [ ] Analysis radar and cloud; frontend; screenshots
-- [ ] Embedding script; runbook
+**As built (ADR-077).** Where this differs from the table above, this is what the code does.
+
+- **Weights.** Evidence 1.0, memory 0.6, and the author's blended profile 0.3, the last only in fields where the book has no tag of its own (`reads.py`: `EVIDENCE_WEIGHT`, `MEMORY_WEIGHT`, `AUTHOR_PROFILE_WEIGHT`). Exclusions ignore provenance and never use the author's profile.
+- **One pool by distance, not by rank.** A tagged work's score is the mean over the requested styles of `1 − similarity × weight` (1 for a style it does not carry). That is a cosine distance, the scale the trope arm and the legacy style arm already use, so tagged and untagged works merge by score and the exclusion rule still compares distances. Rank interleaving was dropped because it needs a second, intrinsic scale anyway once no untagged work is left, and it puts the weakest tagged match above strong untagged ones while few works are tagged. The residual is in `reads.py`'s docstring: the two kinds of work are not measured the same way.
+- **Request to tag.** An exact tag name in any spelling maps without an embedding; anything else maps to the single nearest approved book tag. No similarity floor (the legacy arm has none).
+- **Tag embeddings.** `scripts/embed_style_vocabulary.py` is the planned way. The search tools also fill missing book-tag embeddings before opening their session, but only once a work is tagged, so nothing is embedded or written before PR C. If they cannot (no key, quota), free-text requests use the legacy arm for every work.
+- **`get_work_details`, untagged work.** The legacy shape is kept as it is (`{field: one name}`), not wrapped in a list, so an untagged work's answer is byte-for-byte what it was.
+- **To Read ranking.** A tagged work's vector is the mean of its tag embeddings weighted as in matching.
+- **Radar.** Evidence and memory tags count alike.
+- **Analyst prompt.** Lists the approved book tags from the seed (a constant); a tag accepted later is not in the prompt until PR D reads the list from the database.
+- **Tie order.** Works with equal scores are returned in id order; before, their order was whatever the rows arrived in.
+- **Word cloud.** A label too long for the box at its frequency's size is shrunk to fit (it used to be dropped; "Third-Person Limited" was). On a phone a 20-word cloud can still drop two or three small words for lack of room.
+
+**Operator tools found that PR C must change before the first tag is written** (not changed here): `etl/dedup_backfill.py` (deletes works, editions, authors, narrators; knows only the legacy style tables), `etl/contributor_dedup.py` (deletes authors and narrators; does not recompute a profile), `etl/format_cleanup.py` (refuses an edition merge that holds tags), `etl/concurrent_create_audit.py` (audits duplicate legacy styles only), and the writers `etl/persist.py`, `enrichment/two_phase.py` and `scouts/style_manager.py`, which keep giving new books legacy rows.
+
+- [x] Read module and the fallback rule
+- [x] Search arm, negative targets, To Read ranking
+- [x] `get_work_details`, `/api/works`
+- [x] Analysis radar and cloud; frontend; screenshots
+- [x] Embedding script; runbook
+- [ ] Owner: run the embedding command on prod after deploy
 
 ---
 
