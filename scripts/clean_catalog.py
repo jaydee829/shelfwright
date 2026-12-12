@@ -318,6 +318,10 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             )
             if comp.malformed_author_candidates:
                 print(f"    malformed_author_candidates={comp.malformed_author_candidates} (report-only)")
+            for op in [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]:
+                print(f"    {op.describe()}")
+            if comp.recompute_author_ids:
+                print(f"    recompute_author_profiles={len(comp.recompute_author_ids)}")
 
         report_path = dedup_backfill.write_works_merge_apply_report(clusters, compositions, db_target=safe)
         print(f"\nfull plan (every cluster + composition token) written to {report_path} — review before applying.")
@@ -677,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{len(changes)} contributor groups would merge.")
             for c in changes[:80]:
                 print(f"  [{c.kind}] keep {c.survivor!r}  merge {c.merged}")
+                for line in c.style_tags:
+                    print(f"      {line}")
             early = _refuse(args, url, safe)
             if early is not None:
                 return early
