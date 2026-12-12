@@ -577,7 +577,9 @@ def _create_proposals(
 ) -> list[NewProposal]:
     """Insert the proposals no other writer has created meanwhile; return the ones this call created."""
     created = []
-    for proposal in proposals:
+    # One order for every writer: two stores proposing the same two new tags must not each
+    # hold one uncommitted row and wait on the other.
+    for proposal in sorted(proposals, key=lambda p: (p.field, p.match_key)):
         if session.execute(proposal_insert(scope, proposal, now)).scalar_one_or_none() is not None:
             created.append(proposal)
     return created

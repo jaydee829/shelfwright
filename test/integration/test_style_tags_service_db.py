@@ -577,9 +577,10 @@ def test_a_proposed_tag_is_created_linked_and_invisible_until_it_is_accepted(man
     with manager.get_session() as session:
         result = store_scout(session, Entity.WORK, first, merged, _evidence(), now=T0)
 
+    # Created in (field, key) order whatever order the scout gave them: one order for all writers.
     assert result.created_proposals == (
-        NewProposal("tone", "Quietly Menacing", "quietly menacing"),
         NewProposal("style", "Clockwork Prose", "clockwork prose"),
+        NewProposal("tone", "Quietly Menacing", "quietly menacing"),
     )
     assert result.coverage == {"fields": 14, EVIDENCE: 1, MEMORY: 0, "empty": 13}
     with manager.get_session() as session:

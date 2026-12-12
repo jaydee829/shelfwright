@@ -2517,3 +2517,124 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The repair's lock makes writers of `editions` wait for the length of the apply
   transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
   writer.
+
+### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
+
+**Context:**
+- GH #72, #82, #178. Style values were free text written by a model: 1,168 distinct
+  "styles" on prod, 59 of them a clean tag, one paragraph about one book linked to 141
+  others, one row serving five fields. The approved design
+  (`docs/superpowers/specs/2026-12-11-style-vocabulary-design.md`, PR #200) replaces them
+  with tags from a vocabulary: closed scales for the eight radar axes, seeded lists that
+  grow through proposals, web evidence first and gated memory for the gaps.
+- PR #200 shipped the vocabulary seed, validator, scout and merge rules with no database.
+  This ADR is the data model and its single writer, the first of four PRs
+  (`docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`). Nothing in the
+  application reads or writes the new tables yet.
+- ADR-068 (get-or-create under concurrency), ADR-070 (one service owns a table's writes)
+  and ADR-074 (a CHECK written out in the migration, pinned to the code by a test) are the
+  patterns followed.
+
+**Decision:**
+- **Eight new tables, migration `a7b8c9d0e1f2`, beside the legacy style tables**, which are
+  not touched: `style_fields`, `style_vocabulary`, `work_style_tags`,
+  `author_scouted_style_tags`, `author_style_tags`, `narrator_style_tags`,
+  `edition_style_tags`, `style_scout_records`. Scopes are `book` (works and authors share
+  one vocabulary), `narrator` and `edition`.
+- **The database enforces the structure.**
+  - A tag name is one to three words of letters, each with at most one hyphen, at most 48
+    characters. A sentence cannot be stored.
+  - `match_key` must equal the name lower-cased with hyphens as spaces, and
+    (entity, field, match_key) is unique: two spellings of one tag cannot coexist.
+  - A vocabulary row's (entity, field, kind) must exist in `style_fields`: no invented
+    field, no field in the wrong scope, no field that is a scale for one tag and a list for
+    another.
+  - A scale tag has a position, unique in its field; a list tag has none; a scale tag is
+    never `proposed`.
+  - An alias sits only on a `rejected` row, points at a row of the same entity and field,
+    and never at itself.
+  - A link row repeats its tag's (entity, field, kind) under a composite foreign key, and
+    each link table pins `entity` with a CHECK. A narrator tag cannot be linked to a work
+    whichever way it is tried. No link table has a text column for a value.
+  - `provenance` is NOT NULL, `evidence` or `memory`.
+  - One scale tag per owner per field (partial unique index).
+  - A narrator's `consistency` and an edition's `production_quality` cannot be `memory`.
+  - A scout record belongs to exactly one work, author, narrator or edition; each has at
+    most one.
+- **`style_vocab/service.py` is the only writer** and makes no model, network or embedding
+  call. `store_scout` replaces an entity's links and scout record as a whole, in the
+  caller's transaction, under a transaction-scoped advisory lock on the entity
+  (`pg_advisory_xact_lock(72, hashtext('<entity>|<id>'))`). It resolves names through the
+  vocabulary: approved links; a rejected tag with an alias links the alias target; a new
+  evidence tag in a list field becomes a `proposed` row (`INSERT ... ON CONFLICT DO
+  NOTHING`, then re-read) and is linked; anything else is dropped and reported.
+- **Readers see `approved` tags only**, of either provenance. A proposed tag is linked from
+  the moment it is proposed, so accepting it needs no re-scout.
+- **No "disputed" state (owner decision, 2026-12-12).** A book can be told in more than one
+  grammatical person. When evidence and memory name different persons both are stored,
+  each with its provenance, and both are read. `perspective` holds up to five tags: two
+  persons, one viewpoint count, two modifiers. This replaces the spec's disputed-person
+  rule.
+- **The blended author profile is stored, not computed at read time.**
+  `author_scouted_style_tags` is the scouted prior; `author_style_tags` is the blend of it
+  (worth two works) with the author's works' tags. The reader PR scores tag overlap in SQL
+  across the catalog, which needs rows to join. The service recomputes an author's profile,
+  under that author's lock, whenever it stores the author's prior or one of their works.
+  Changing the weight is `recompute_all_author_profiles`, with no re-scout.
+- **The research note is kept** on the scout record, for the latest scout only. It is the
+  audit trail for a tag, and it lets a vocabulary change be re-classified without paying
+  for the grounded search again. It is replaced by a re-scout, so it does not accumulate.
+- **A failed re-scout does not wipe tags.** Too little evidence for an entity an earlier
+  scout tagged leaves the tags and the record's coverage, and notes the attempt.
+- **Thin is capped at the entity's field count** (an edition has two fields).
+- **The seed is written out in the migration**, with deterministic ids. A unit test fails
+  when `vocabulary.py` and the migration differ. The test suite's per-test reset re-inserts
+  the seed with the migration's own function.
+- **This supersedes #178.** There is no (category, name) pair to constrain in the new model;
+  the legacy `styles` table gets no constraint and is retired in the third PR.
+
+**Alternatives considered:**
+- **No field on the link, field read from the vocabulary row** (the spec's sketch). Simpler,
+  but then "one scale tag per owner per field" cannot be a database rule. Rejected for the
+  composite key: the repeated columns cannot drift because the foreign key holds them.
+- **A CHECK listing every (entity, field) pair** instead of `style_fields`. Rejected: a
+  table can be joined and extended by an INSERT.
+- **A generated `match_key` column.** Not used: a plain column with a CHECK gives the same
+  guarantee and keeps the schema drift test's comparison simple. Whether Alembic compares
+  generated columns cleanly on Postgres was not tested.
+- **Computing the author profile at read time.** Always fresh and no invalidation, but it
+  cannot be joined in SQL. Kept as `compute_author_profile` and used to test the stored one.
+- **ON DELETE CASCADE from works, authors, narrators and editions.** Rejected: a merge tool
+  would silently discard paid-for tags. A foreign-key error is the better failure.
+- **Four scout-record tables**, one per entity. Rejected for one table with four nullable
+  foreign keys and a CHECK that exactly one is set: one query lists every thin entity.
+
+**Residuals:**
+- **The service, not the database, enforces**: the per-field maximum for list fields, Title
+  Case and qualifier words in a new tag, that an edition with tags is an audiobook, that an
+  alias target is approved, that a link's tag is not `rejected`, and replace-as-a-whole. Raw
+  SQL can break any of these.
+- **The name CHECK knows shape, not meaning.** "darker than baseline" is three words of
+  letters and passes it; the service's validator refuses it. A character name passes both
+  and is then an invisible `proposed` row until the discriminator (fourth PR) refuses it.
+- **A stored author profile can be stale.** It is not recomputed when a vocabulary row
+  changes status or when a work's authors change; whoever does those must call the service.
+  Reads filter on `approved`, so a removed tag never shows; a tag that should have been
+  promoted can be missing until the recompute.
+- **A re-scout that succeeds with less evidence replaces a richer one.** Only a failed one
+  is prevented from wiping tags.
+- **The new foreign keys block deleting a work, author, narrator or edition that has tags.**
+  The works-merge and contributor-dedup tools do not handle the new tables. Harmless while
+  the tables are empty; the enrichment PR must teach them first. `format_cleanup` tolerates
+  the two new references to `editions` and refuses a merge that would delete an edition
+  with tags, rather than move them.
+- **The advisory lock covers only writers that go through `store_scout` and
+  `recompute_author_profile`.** Lock order is work, then authors by id; a future writer that
+  takes them in another order can deadlock.
+- **Vocabulary embeddings are NULL** until the reader PR's operator step.
+- **The decisions log table** (`style_vocabulary_decisions` in the spec) is not built here;
+  the audit columns on the row are. The log comes with the discriminator.
+- **Downgrading drops the tables**, and with them any tags stored by then.
+- **Executed locally** against a throwaway `pgvector/pgvector:pg16`: the migration tests,
+  the constraint tests and the service tests, including three two-connection races. Not
+  exercised: the migration against production data (it reads none).

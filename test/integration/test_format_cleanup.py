@@ -1043,3 +1043,102 @@ def test_after_the_unmappable_rows_are_corrected_a_new_dry_run_applies(db_url, e
     assert _apply(clean) == 0
 
     assert _state(engine) == _expected_after_apply(before, ids)
+
+
+# --- the style-tag tables (migration a7b8c9d0e1f2) reference editions -------------------------------
+
+
+def _style_rows(engine) -> dict[str, list[tuple]]:
+    with engine.connect() as connection:
+        return {
+            table: sorted(tuple(str(v) for v in row) for row in connection.execute(text(f"SELECT * FROM {table}")))
+            for table in ("edition_style_tags", "style_scout_records")
+        }
+
+
+def _tag_edition(connection, edition_id: str) -> None:
+    """A style tag and a scout record on an edition, by raw SQL (the service would refuse a
+    non-audiobook; the database does not, and the tool must hold either way)."""
+    connection.execute(
+        text(
+            "INSERT INTO edition_style_tags (edition_id, vocabulary_id, entity, field, kind, provenance, scouted_at) "
+            "SELECT :e, id, entity, field, kind, 'evidence', now() FROM style_vocabulary "
+            "WHERE entity = 'edition' AND name = 'Full Cast'"
+        ),
+        {"e": edition_id},
+    )
+    connection.execute(
+        text(
+            "INSERT INTO style_scout_records (id, edition_id, scouted_at, outcome, research_attempts, source_count, "
+            "verified, memory_gate, evidence_fields, memory_fields, empty_fields, thin, attempts) "
+            "VALUES (:id, :e, now(), 'tagged', 1, 2, true, 'not_asked', 1, 0, 1, true, 1)"
+        ),
+        {"id": uuid4(), "e": edition_id},
+    )
+
+
+def test_the_style_tag_references_are_tolerated_and_reported_as_uncarried(engine):
+    with engine.connect() as connection:
+        uncarried = fc.check_references(connection)
+
+    assert uncarried == frozenset({("edition_style_tags", "edition_id"), ("style_scout_records", "edition_id")})
+    assert uncarried == fc.UNCARRIED_REFERENCES["editions"]
+    assert not fc.UNCARRIED_REFERENCES["editions"] & fc.EXPECTED_REFERENCES["editions"]
+
+
+def test_dry_run_refuses_a_merge_that_would_delete_an_edition_with_style_tags(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    with engine.begin() as connection:
+        _tag_edition(connection, ids["dup_canon"])
+        _tag_edition(connection, ids["dup_variant"])
+    before = (_state(engine), _style_rows(engine))
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 1
+
+    assert not report_path.exists()
+    assert (_state(engine), _style_rows(engine)) == before
+    printed = capsys.readouterr().out
+    assert "REFUSED" in printed
+    assert "has style tags (1 row(s) in edition_style_tags, 1 row(s) in style_scout_records)" in printed
+    assert "does not move style tags" in printed
+
+
+def test_apply_refuses_when_style_tags_appear_on_a_doomed_edition_after_the_review(db_url, engine, tmp_path, capsys):
+    ids = _seed(db_url)
+    report_path = tmp_path / "report.json"
+    assert _dry_run(report_path) == 0
+    with engine.begin() as connection:
+        _tag_edition(connection, ids["dup_canon"])
+        _tag_edition(connection, ids["dup_variant"])
+    before = (_state(engine), _style_rows(engine))
+    capsys.readouterr()
+
+    assert _apply(report_path) == 1
+
+    assert (_state(engine), _style_rows(engine)) == before
+    assert "does not move style tags" in capsys.readouterr().out
+
+
+def test_style_tags_on_the_surviving_edition_do_not_stop_a_merge_and_are_kept(db_url, engine, tmp_path):
+    ids = _seed(db_url)
+    first_report = tmp_path / "first.json"
+    assert _dry_run(first_report) == 0
+    merges = json.loads(first_report.read_text(encoding="utf-8"))["operations"]["edition_merges"]
+    survivor = next(
+        m["survivor"]["edition_id"]
+        for m in merges
+        if {m["survivor"]["edition_id"], *[loser["edition_id"] for loser in m["losers"]]}
+        == {ids["dup_canon"], ids["dup_variant"]}
+    )
+    with engine.begin() as connection:
+        _tag_edition(connection, survivor)
+    tagged = _style_rows(engine)
+    before = _state(engine)
+    report_path = tmp_path / "report.json"
+
+    assert _dry_run(report_path) == 0
+    assert _apply(report_path) == 0
+
+    assert _state(engine) == _expected_after_apply(before, ids)
+    assert _style_rows(engine) == tagged

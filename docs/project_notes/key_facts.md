@@ -216,8 +216,8 @@ This file tracks important project configuration, constants, and environment det
   restore | finish`. Unknown `/api/*` paths now answer a JSON 404 instead of the SPA shell.
 - **Formats** are exactly `ebook`, `audiobook`, `paperback`, `hardcover`. New code never
   writes "Unknown". Migration `f6a7b8c9d0e1` (GH #81) makes the database refuse anything
-  else on `editions.format` and `to_read.format` (NULL allowed); it is the repository's
-  head, and prod's once the operator has run it (before that PR merges).
+  else on `editions.format` and `to_read.format` (NULL allowed). The repository's head is
+  now `a7b8c9d0e1f2` (see "Style tags" below).
 - **Migration**: `e5f6a7b8c9d0`, applied to prod 2026-12-11 (prod's head until
   `f6a7b8c9d0e1` is applied). It also
   carries the columns #163 and #68 use, so PRs #186, #188 and #194 needed no migration.
@@ -269,6 +269,30 @@ This file tracks important project configuration, constants, and environment det
 - **Frontend**: `components/ChatBookRows` under the assistant bubble in `views/ChatView`.
   QC harness: `qc.html#/` opens Chat with a row in every state; `?saveslow=1` and
   `?savefail=1` hold or fail Save.
+
+## Style tags (ADR-076, GH #72/#82/#178, 2026-12-12)
+- **Migration**: `a7b8c9d0e1f2` (down revision `f6a7b8c9d0e1`). It is the repository's head,
+  and prod's once the operator has run it, which must be BEFORE the PR merges (ADR-058;
+  `docs/runbooks/style-tags-rollout.md`). Additive: eight new tables, no existing table
+  altered.
+- **Tables**: `style_fields` (23 rows), `style_vocabulary` (151 seeded tags; scopes `book`,
+  `narrator`, `edition`), `work_style_tags`, `author_scouted_style_tags` (the scouted
+  prior), `author_style_tags` (the blended profile, derived), `narrator_style_tags`,
+  `edition_style_tags`, `style_scout_records`.
+- **Only writer**: `agentic_librarian/style_vocab/service.py` (`store_scout`,
+  `recompute_author_profile`). It makes no model, network or embedding call.
+- **Not used by the app yet.** Enrichment still writes, and every reader still reads, the
+  legacy `styles` / `work_styles` / `author_styles` / `narrator_styles`. Build order:
+  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` (readers, then writers and
+  the re-scout, then the discriminator).
+- **Readers see `approved` tags only**; a `proposed` tag is linked but invisible. Every link
+  carries `evidence` or `memory`. There is no "disputed" state.
+- **Changing the seed** (`style_vocab/vocabulary.py`) needs a migration:
+  `test/unit/test_style_tags_migration.py` fails until the two agree.
+- **Tests**: the per-test database reset truncates the vocabulary and re-inserts the seed
+  with the migration's `insert_seed`.
+- **Deleting a work, author, narrator or edition that has tags fails** on a foreign key by
+  design; the merge and dedup tools learn the new tables in the enrichment PR.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
