@@ -442,13 +442,25 @@ class _FailingRetryLLM(_SequenceLLM):
 
 
 def test_a_failed_review_retry_keeps_the_verified_note_and_counts_the_failed_call():
-    from test.style_fakes import ApiError
-
-    llm = _FailingRetryLLM(_NOTHING, ApiError(503, "overloaded"))
+    # Not an outage (a malformed request, a blocked answer): the paid, verified note stands.
+    llm = _FailingRetryLLM(_NOTHING, ValueError("blocked response"))
     note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
     assert len(llm.research_prompts) == 2
     assert note.enough_evidence and note.style_findings == 0
     assert note.attempts == 2
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_an_outage_on_the_review_retry_propagates_with_both_calls_counted(status):
+    """Codex on #209: research and classification may run on different models, so the next
+    call cannot be trusted to rediscover a research-model outage. It is raised here."""
+    from test.style_fakes import ApiError
+
+    llm = _FailingRetryLLM(_NOTHING, ApiError(status, "unavailable"))
+    with pytest.raises(ApiError) as raised:
+        EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert len(llm.research_prompts) == 2
+    assert raised.value.research_attempts == 2
 
 
 def test_a_deadline_before_the_review_retry_keeps_the_verified_note_with_no_new_call():

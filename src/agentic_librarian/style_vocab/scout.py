@@ -32,6 +32,7 @@ from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM, GroundedLLM
 from agentic_librarian.scouts.metadata_scout import LLMScout
 from agentic_librarian.style_vocab import memory, prompts, research
 from agentic_librarian.style_vocab.memory import MemoryProbe, parse_memory_probe
+from agentic_librarian.style_vocab.outage import is_provider_outage
 from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
 from agentic_librarian.style_vocab.vocabulary import Entity
 
@@ -91,10 +92,12 @@ class EvidenceStyleScout(LLMScout):
         no_findings: ResearchNote | None = None
         instruction = ""
         for attempt in range(RESEARCH_RETRIES + 1):
-            # Once a verified note is held, a failed retry (deadline, timeout, 429, 5xx)
-            # returns it rather than losing a paid answer. Nothing is hidden: the pipeline's
-            # next call goes through `_guarded`, which re-checks the deadline and re-detects
-            # an outage (TimeBudgetExceededError / ProviderOutageError).
+            # Once a verified note is held, a retry stopped by the deadline, or failing for a
+            # reason that is not a provider outage, returns that note rather than losing a
+            # paid answer; the pipeline's next guarded call re-checks the deadline. A provider
+            # outage is still raised: research and classification can run on different
+            # models, so the next call cannot be trusted to rediscover it, and a batch must
+            # stop instead of storing fallbacks and spending on.
             if attempt and before_retry is not None:
                 try:
                     before_retry()
@@ -107,7 +110,7 @@ class EvidenceStyleScout(LLMScout):
             try:
                 answer = generate_with_grounding(self._llm, instruction + prompt)
             except Exception as error:
-                if no_findings is not None:
+                if no_findings is not None and not is_provider_outage(error):
                     # The failed call is counted: it may still be billed.
                     return replace(no_findings, attempts=attempts)
                 # The calls made so far are spent whatever happens next; callers that
