@@ -38,14 +38,18 @@ def create_fast_scout_manager() -> ScoutManager:
     return manager
 
 
-def create_deep_scout_manager() -> ScoutManager:
+def create_deep_scout_manager(legacy_style: bool = True) -> ScoutManager:
     """Deep tier (Lift 2 Stage 3): the slow LLM scouts (audiobook, style, tropes) run later
     via the Cloud Tasks internal endpoint. Audiobook/DirectKnowledge self-skip on non-audiobook
-    formats; StyleScout (5) runs after them so narrator_names is populated; LLMTropeScout (6) last."""
+    formats; StyleScout (5) runs after them so narrator_names is populated; LLMTropeScout (6) last.
+
+    legacy_style=False (GH #72, STYLE_SCOUT_MODE=tags) leaves the free-text StyleScout out:
+    style then comes only from the evidence scout, which runs as its own task after the pass."""
     manager = ScoutManager()
     manager.register_scout(AudiobookScout(), priority=3)
     manager.register_scout(DirectKnowledgeScout(), priority=4)
-    manager.register_scout(StyleScout(), priority=5)
+    if legacy_style:
+        manager.register_scout(StyleScout(), priority=5)
     manager.register_scout(LLMTropeScout(), priority=6)
     return manager
 

@@ -1,12 +1,18 @@
 """The evidence-based style scout: research, classify, and memory for the gaps.
 
-Not called by production enrichment. ``StyleScout`` in ``scouts/metadata_scout.py`` still
-serves it with the free-text prompts; this class sits beside it until the migration.
+Driven by ``style_vocab/pipeline.py``, which sequences the steps for deep enrichment and
+for the re-scout tool. ``StyleScout`` in ``scouts/metadata_scout.py`` (the free-text
+prompts) stays until the legacy tables are retired; ``STYLE_SCOUT_MODE`` picks between them.
+
+Two models, set separately (``style_vocab/settings.py``): the research call is the only
+grounded one and carries the search cost; classification, the probe and memory are
+ungrounded and can run on a cheaper model.
 
 Calls, in the order a caller makes them:
 
 1. ``research_*``: a grounded factual question. Retried, with a firmer instruction, while
-   the provider reports that the search tool did not fire.
+   the provider reports that the search tool did not fire; ``before_retry`` (the caller's
+   deadline check) runs before each retry, so no new paid call starts after the deadline.
 2. ``classify_style_evidence``: ungrounded; maps ONLY the research note onto the vocabulary.
 3. ``probe_style_memory``: ungrounded; asks for checkable identity facts, with "I do not
    know this" a valid answer. ``memory.memory_gate`` compares them with the research.
@@ -16,9 +22,10 @@ Calls, in the order a caller makes them:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Sequence
 
-from agentic_librarian.scouts.grounded_llm import generate_with_grounding
+from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM, GroundedLLM, generate_with_grounding
 from agentic_librarian.scouts.metadata_scout import LLMScout
 from agentic_librarian.style_vocab import memory, prompts, research
 from agentic_librarian.style_vocab.memory import MemoryProbe, parse_memory_probe
@@ -32,17 +39,64 @@ RESEARCH_RETRIES = 2
 class EvidenceStyleScout(LLMScout):
     """Scouts style tags from web evidence first and gated memory second."""
 
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model_name: str | None = None,
+        llm: GroundedLLM | None = None,
+        classify_llm: GroundedLLM | None = None,
+    ):
+        """Build the scout.
+
+        Args:
+            api_key: Google API key; defaults to GOOGLE_SEARCH_API_KEY.
+            model_name: Model of the research call.
+            llm: The research (grounded) provider; injectable for tests.
+            classify_llm: Provider of the ungrounded calls; defaults to ``llm``.
+        """
+        super().__init__(api_key, model_name, llm)
+        self._classify_llm = classify_llm or self._llm
+
+    @classmethod
+    def from_settings(cls) -> EvidenceStyleScout:
+        """The production scout: Gemini for both steps, on the configured models.
+
+        Gemini whatever AGENT_BACKEND says: the evidence gate needs the provider's own
+        record of the searches it ran, and the Claude provider has none.
+        """
+        from agentic_librarian.style_vocab import settings
+
+        api_key = os.environ.get("GOOGLE_SEARCH_API_KEY")
+        if not api_key:
+            raise ValueError("EvidenceStyleScout requires a Google API key.")
+        research_model, classify_model = settings.research_model(), settings.classify_model()
+        research = GeminiGroundedLLM(api_key, research_model)
+        classify = research if classify_model == research_model else GeminiGroundedLLM(api_key, classify_model)
+        return cls(api_key, research_model, llm=research, classify_llm=classify)
+
     def search(self, title: str, author: str, **kwargs) -> dict:
         """Not a ScoutManager scout: the steps are driven separately so each can be gated."""
         raise NotImplementedError("EvidenceStyleScout is driven step by step; see the module docstring.")
 
-    def _research(self, prompt: str) -> ResearchNote:
+    def _research(self, prompt: str, before_retry: Callable[[], None] | None) -> ResearchNote:
         attempts = 0
         note = ResearchNote("")
         for attempt in range(RESEARCH_RETRIES + 1):
+            if attempt and before_retry is not None:
+                try:
+                    before_retry()
+                except Exception as error:
+                    error.research_attempts = attempts
+                    raise
             attempts = attempt + 1
             text = prompt if attempt == 0 else research.FIRMER_INSTRUCTION + prompt
-            answer = generate_with_grounding(self._llm, text)
+            try:
+                answer = generate_with_grounding(self._llm, text)
+            except Exception as error:
+                # The calls made so far are spent whatever happens next; callers that
+                # enforce a budget read this (style_vocab/pipeline.py).
+                error.research_attempts = attempts
+                raise
             note = parse_research_note(answer.text, answer.search_queries, answer.source_uris, attempts)
             # Only a demonstrable "did not fire" is retried. Unknown (a provider with no
             # grounding record) is not: retrying could not tell us anything new.
@@ -50,21 +104,30 @@ class EvidenceStyleScout(LLMScout):
                 break
         return note
 
-    def research_work_style(self, title: str, authors: list[str], series: str | None = None) -> ResearchNote:
+    def research_work_style(
+        self,
+        title: str,
+        authors: list[str],
+        series: str | None = None,
+        *,
+        before_retry: Callable[[], None] | None = None,
+    ) -> ResearchNote:
         """Web-researched evidence note on how one book is written."""
-        return self._research(research.build_work_research_prompt(title, authors, series))
+        return self._research(research.build_work_research_prompt(title, authors, series), before_retry)
 
-    def research_author_style(self, name: str) -> ResearchNote:
+    def research_author_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote:
         """Web-researched evidence note on how an author writes."""
-        return self._research(research.build_author_research_prompt(name))
+        return self._research(research.build_author_research_prompt(name), before_retry)
 
-    def research_narrator_style(self, name: str) -> ResearchNote:
+    def research_narrator_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote:
         """Web-researched evidence note on a narrator's performances across titles."""
-        return self._research(research.build_narrator_research_prompt(name))
+        return self._research(research.build_narrator_research_prompt(name), before_retry)
 
-    def research_edition_style(self, title: str, authors: list[str], narrators: list[str]) -> ResearchNote:
+    def research_edition_style(
+        self, title: str, authors: list[str], narrators: list[str], *, before_retry: Callable[[], None] | None = None
+    ) -> ResearchNote:
         """Web-researched evidence note on one audiobook recording."""
-        return self._research(research.build_edition_research_prompt(title, authors, narrators))
+        return self._research(research.build_edition_research_prompt(title, authors, narrators), before_retry)
 
     def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None:
         """Maps an evidence note onto the vocabulary, without web search.
@@ -75,7 +138,7 @@ class EvidenceStyleScout(LLMScout):
         """
         if not note.enough_evidence:
             return None
-        text = self._llm.generate(prompts.build_classify_prompt(entity, note.text), grounded=False)
+        text = self._classify_llm.generate(prompts.build_classify_prompt(entity, note.text), grounded=False)
         return self._safe_extract_json(text, "Style Classify", entity.value)
 
     def probe_style_memory(
@@ -97,7 +160,7 @@ class EvidenceStyleScout(LLMScout):
             prompt = memory.build_author_probe_prompt(name or "")
         else:
             prompt = memory.build_narrator_probe_prompt(name or "")
-        return parse_memory_probe(self._llm.generate(prompt, grounded=False))
+        return parse_memory_probe(self._classify_llm.generate(prompt, grounded=False))
 
     def classify_style_from_memory(
         self,
@@ -112,5 +175,5 @@ class EvidenceStyleScout(LLMScout):
         """
         if not memory.memory_fields(entity, only):
             return None
-        text = self._llm.generate(memory.build_memory_classify_prompt(entity, subject, only), grounded=False)
+        text = self._classify_llm.generate(memory.build_memory_classify_prompt(entity, subject, only), grounded=False)
         return self._safe_extract_json(text, "Style Memory", entity.value)

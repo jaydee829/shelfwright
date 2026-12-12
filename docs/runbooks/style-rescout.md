@@ -1,0 +1,281 @@
+# Runbook: style tags for new books, and the catalog re-scout (GH #72, #82, #178; ADR-078)
+
+Operator-run. PR C of the style vocabulary (`docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`).
+After it merges nothing changes in production: `STYLE_SCOUT_MODE` is `legacy` until the
+owner sets the repo Variable. Every step below that makes a paid model call or writes to
+prod needs the owner's approval of that step.
+
+**Where each step runs:** as in `style-tags-rollout.md`: gcloud and the Cloud SQL proxy in
+a plain WSL shell at `~/agentic_librarian`, the tools docker-wrapped. With the proxy up and
+`PROD_DB_URL` exported (`lift1-multi-user-rollout.md` §3 steps 1 and 2), every command here
+has this prefix, written `$RUN` below:
+
+```bash
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
+```
+
+`GOOGLE_SEARCH_API_KEY` must be the production key (Secret Manager
+`librarian-google-search-key`): the grounding allowance is per Google Cloud project, and
+the estimates below assume the re-scout shares it with production. A dry run needs no key.
+Reports go under `data/reports/` (git-ignored).
+
+## §0 Order of operations
+
+1. §1 Prerequisites (PR merged and deployed; tag embeddings stored).
+2. §2 Back up.
+3. §3 Choose the models (cost findings below).
+4. §4 Switch new books to `both`.
+5. §5 Pilot: about 50 entities, report reviewed, stored tags read by a person.
+6. §6 Batches under a grounded-call budget until the catalog is covered.
+7. §7 The thin-book sweep (manual; a schedule only with approval).
+8. Later, separate approvals: `tags` mode, the fallback removal, the legacy retirement
+   (build plan, PR C cut-over steps 5 and 6).
+
+## §1 Prerequisites
+
+- This PR merged and deployed (no migration; prod stays at `a7b8c9d0e1f2`).
+- **Tag embeddings stored** (PR B's step, `style-tags-rollout.md` "PR B"): run
+  `scripts/embed_style_vocabulary.py` dry run, then `--apply`, BEFORE the first tag is
+  written. Free-text style requests map onto tags through these embeddings; without them
+  the search tools try to embed on the first request after a work is tagged.
+  Check: the dry run prints `approved tags without an embedding: 0`.
+
+## §2 Back up
+
+```bash
+gcloud sql backups create --instance=librarian-sql --description="pre style re-scout (#72)"
+gcloud sql backups list --instance=librarian-sql --limit=3   # the new one is SUCCESSFUL
+```
+
+## §3 Models and cost
+
+Two settings, both optional: `STYLE_RESEARCH_MODEL` (the one grounded call per entity)
+and `STYLE_CLASSIFY_MODEL` (three classify calls, the memory probe and the memory classify,
+all ungrounded). Unset, both are the grounding model (`GROUNDING_MODEL`, default
+`gemini-2.5-flash`), which is what the 2026-12 trials ran on.
+
+**Pricing, checked 2026-12-12** on the Gemini API pricing page
+(https://aistudio.google.com/docs/pricing, which `ai.google.dev/gemini-api/docs/pricing`
+now redirects to) and the grounding page (https://aistudio.google.com/docs/google-search):
+
+| | Gemini 2.5 Flash / Flash-Lite | Gemini 3 and newer |
+|---|---|---|
+| Billed unit | per grounded **prompt** (a request whose answer cites at least one web source) | per search **query** the model runs; one request can run several, including uncited ones |
+| Free allowance | 1,500 prompts **per day**, shared by 2.5 Flash and Flash-Lite | 5,000 queries **per month**, shared by every Gemini 3+ model |
+| Then | $35 per 1,000 prompts | $14 per 1,000 queries; 1,500 requests per day per project rate limit |
+
+Token prices per 1M tokens (input / output): 2.5 Flash-Lite $0.10 / $0.40; 3 Flash
+Preview $0.50 / $3.00; 3.1 Flash-Lite $0.25 / $1.50; 3.6 and 3.8 Flash $0.75 / $3.75
+through 2026-12-31, then $1.50 / $7.50. These are in `style_vocab/settings.py`
+(`TOKEN_PRICES`, `grounding_billing`), which the dry run's estimate uses.
+
+**Not verified:**
+- 2.5 Flash's own token price ($0.30 / $2.50): its row was not readable on the
+  first-party page; the figure is from a secondary listing of that page.
+- Whether the free allowances are per project or per billing account. The pages say
+  "shared across models"; only the 3+ rate limit is stated per project.
+- How many search queries a 3+ research call runs. The provider's
+  `webSearchQueries` leaves out uncited queries, so the count the tool prints is a lower
+  bound; the estimate assumes 3.
+- Token sizes: the estimate assumes 1,500 in / 1,500 out per research call (output
+  includes thinking) and 4,500 / 400 per ungrounded call. No trial measured them. The
+  pilot prints the real totals ("Tokens <model>: ...") and replaces them.
+- The owner's figure of "$14 per 1,000 on Gemini 3 and 4" matches the page; the 5,000
+  free are per month. On 2.5 the unit and the allowance are different (above).
+
+**Estimate for the whole catalog** (1,184 works, 790 authors, 130 audiobook editions,
+80 narrators = 2,184 entities; typical = one research call per entity):
+
+| Research / classify model | Tokens | Grounding, no allowance | Grounding inside the free allowance | Typical total |
+|---|---|---|---|---|
+| 2.5 Flash / 2.5 Flash | $35 | $76 | $0 if paced under the daily allowance (2 days of 1,500; 3 days at 1,000) | **$35 to $111** |
+| 2.5 Flash / 2.5 Flash-Lite | $16 | $76 | $0 (same pacing) | $16 to $92 |
+| 3 Flash Preview / same | $49 | $92 (6,552 queries) | $22 with one month's 5,000 unused | $71 to $141 |
+| 3.8 Flash / 3.1 Flash-Lite | $34 | $92 | $22 | $55 to $125 |
+
+Worst case (every research call retried twice because the search did not fire) is about
+3 times the grounding figure, but a call whose search did not fire cites no source and on
+2.5 is not billed as a grounded prompt. A 50-entity pilot is about $1 to $3.
+
+**Recommendation.**
+- Research: keep **`gemini-2.5-flash`** (leave `STYLE_RESEARCH_MODEL` unset). Its per-prompt
+  billing and 1,500 free a day make the grounded half of the re-scout close to free when
+  paced at about 1,000 grounded calls a day, and it is what the trials validated.
+- Classify: keep `gemini-2.5-flash` for the pilot. `gemini-2.5-flash-lite` would cut tokens
+  by about $19 and keep the five ungrounded calls per entity off the grounded-call budgets
+  (next point), but nothing has measured its classification quality on this vocabulary;
+  compare it on the pilot's research notes before switching.
+- Budgets: the per-user and global daily grounded budgets (`core/budgets.py`) count usage
+  rows by MODEL NAME. With the defaults every style-scout call of a new book (up to eight
+  per entity, four or more entities for an audiobook) counts as a grounded call against
+  the reader who added it (free tier: 300 a day) and the global governor (1,400). The
+  re-scout tool writes no usage rows (it has no user) and is bounded by its own flags.
+- The $25 monthly cost budget will be exceeded by a full re-scout (about $35 of tokens).
+
+## §4 Switch new books to `both`
+
+`both` keeps the legacy style scout exactly as before and also runs the evidence scout,
+as its own Cloud Tasks request (`POST /internal/style-scout/{work_id}`) after a deep pass
+that returns `done` or `redirected`, and after an audiobook edition completion. It scouts
+only the work's subjects with no scout record (an author once, not per book).
+
+1. GitHub repo Settings → Variables → `STYLE_SCOUT_MODE = both`. A `gcloud run services
+   update` would be undone by the next deploy, which sets every env var. To run enrichment
+   on other style models, add `STYLE_RESEARCH_MODEL=...` / `STYLE_CLASSIFY_MODEL=...` to
+   deploy.yml's `--set-env-vars` in a PR (they are left out so that nothing renders an
+   empty value); the re-scout tool takes them from the operator's shell instead.
+2. Actions → "Deploy to Cloud Run" → Run workflow (`workflow_dispatch`).
+3. Check: `gcloud run services describe librarian-api --region=us-central1 --format=yaml | grep -A1 STYLE_SCOUT_MODE`
+   shows `both`. Add one book; within minutes it has a scout record (§5 query 1).
+
+`tags` (no legacy style rows for new books) is a later decision: once a book with no
+evidence has no legacy rows, readers show it no style at all (build plan, open question 8).
+
+## §5 Pilot (about 50 entities)
+
+```bash
+$RUN python scripts/rescout_styles.py --dry-run --limit 50 \
+  --report data/reports/style-rescout/pilot-$(date -u +%Y%m%dT%H%M%SZ).json
+```
+
+`--limit` takes entities round-robin across works, authors, editions and narrators. Read
+the printed summary and the report: every entity by kind, id, reason and label, the
+worst-case and typical calls by phase, and the estimate with its assumptions. The owner
+approves this file. Then, with the real key in the environment:
+
+```bash
+$RUN python scripts/rescout_styles.py --apply --report data/reports/style-rescout/pilot-<stamp>.json \
+  --max-calls 400 --max-grounded-calls 150 --concurrency 2
+```
+
+(50 × 8 worst-case calls and 50 × 3 grounded.) The run prints each entity as it lands,
+then counts, calls by phase, the search queries the provider reported, the tokens per
+model, recomputed author profiles and catalog coverage. Exit 0 = done or stopped at the
+budget; 2 = stopped by a provider outage; 1 = refused (nothing scouted).
+
+Read the result (queries below), and replace the estimate's token assumptions with the
+printed token totals before approving §6.
+
+**Verification queries** (`$RUN python -c '...'` as in `style-tags-rollout.md` §3, or psql):
+
+```sql
+-- 1. Scout records by kind and outcome
+SELECT CASE WHEN work_id IS NOT NULL THEN 'work' WHEN author_id IS NOT NULL THEN 'author'
+            WHEN edition_id IS NOT NULL THEN 'edition' ELSE 'narrator' END AS kind,
+       outcome, count(*), sum(CASE WHEN thin THEN 1 ELSE 0 END) AS thin,
+       sum(evidence_fields) AS evidence, sum(memory_fields) AS memory
+FROM style_scout_records GROUP BY 1, 2 ORDER BY 1, 2;
+-- 2. The tags of the pilot's works, with provenance (read these against the books)
+SELECT w.title, v.field, v.name, v.status, t.provenance
+FROM work_style_tags t JOIN style_vocabulary v ON v.id = t.vocabulary_id JOIN works w ON w.id = t.work_id
+ORDER BY w.title, v.field, v.name;
+-- 3. Why entities had no evidence
+SELECT outcome_reason, count(*) FROM style_scout_records WHERE outcome <> 'tagged' GROUP BY 1;
+-- 4. Proposed tags (invisible until PR D's discriminator or a person accepts them)
+SELECT field, name, created_at FROM style_vocabulary WHERE status = 'proposed' ORDER BY created_at;
+```
+
+Open three or four tagged books in the app (detail view, Analysis): tagged works now read
+from their tags (ADR-077).
+
+## §6 Batches until the catalog is covered
+
+One report for the rest of the catalog, applied in daily runs; a run stops cleanly at its
+budget and the next run of the same report continues where it stopped (entities scouted
+since the report, by this tool or by enrichment, are skipped).
+
+```bash
+$RUN python scripts/rescout_styles.py --dry-run \
+  --report data/reports/style-rescout/catalog-$(date -u +%Y%m%dT%H%M%SZ).json
+# owner approves the report; then once a day:
+$RUN python scripts/rescout_styles.py --apply --report data/reports/style-rescout/catalog-<stamp>.json \
+  --max-calls 8000 --max-grounded-calls 1000 --concurrency 2
+```
+
+`--max-grounded-calls 1000` a day leaves about 500 of 2.5 Flash's 1,500 free grounded
+prompts for production enrichment. On a Gemini 3+ research model, set it from the monthly
+budget instead (5,000 queries free a month at about 3 queries a call: about 1,600 calls a
+month before paid queries). `--only works authors` etc. narrows a plan.
+
+Each run ends with coverage per kind. The catalog is covered when the plan's
+`never_scouted` count is 0; what remains is entities with no evidence (thin), which §7
+retries on its intervals.
+
+## §7 The thin-book sweep
+
+```bash
+$RUN python scripts/rescout_styles.py --sweep --limit 200 \
+  --report data/reports/style-rescout/sweep-$(date -u +%Y%m%dT%H%M%SZ).json \
+  --max-calls 1600 --max-grounded-calls 300
+```
+
+It plans only `failed_due` and `thin_due` (never `never_scouted`) and applies at once:
+the one mode with no review between plan and apply, so its budgets are its bound.
+Intervals (settings, days): `STYLE_RESCOUT_THIN_RECENT_DAYS` 30 for a thin work first
+published within `STYLE_RESCOUT_RECENT_WORK_YEARS` (1); `STYLE_RESCOUT_THIN_OLDER_DAYS` 180
+otherwise; `STYLE_RESCOUT_SEARCH_FAILED_DAYS` 7 after a search that did not fire or a scout
+that raised. A re-scout that again finds too little evidence waits the thin interval, and a
+tagged, not-thin entity is never due.
+
+**A schedule is NOT created by this PR.** If the owner approves one, the shape would be a
+Cloud Run job running the command above (same image, `DATABASE_URL` and
+`GOOGLE_SEARCH_API_KEY` from Secret Manager), triggered weekly by Cloud Scheduler, for
+example:
+
+```bash
+# Owner approval required; not run by this PR.
+gcloud run jobs create style-thin-sweep --region=us-central1 --image=<api image> \
+  --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest \
+  --command=python --args=scripts/rescout_styles.py,--sweep,--limit,200,--report,/tmp/sweep.json,--max-calls,1600,--max-grounded-calls,300
+gcloud scheduler jobs create http style-thin-sweep-weekly --location=us-central1 --schedule="0 6 * * 1" ...
+```
+
+The job needs the Cloud SQL connection and a service account that may read the two
+secrets; the report lands on the job's ephemeral disk and its summary in the job's logs.
+
+## Rollback
+
+1. **Stop new tags:** set the repo Variable `STYLE_SCOUT_MODE = legacy` and redeploy
+   (§4). Queued style-scout tasks then answer `mode_off` and do nothing.
+2. **Take back a window of scouts** (the readers fall back to legacy rows per work at once):
+
+```bash
+$RUN python scripts/rollback_style_tags.py \
+  --since 2027-01-05T00:00:00+00:00 --until 2027-01-06T00:00:00+00:00 \
+  --report data/reports/style-rescout/rollback-$(date -u +%Y%m%dT%H%M%SZ).json
+# owner approves the report (every entity it clears, by kind and id); then:
+$RUN python scripts/rollback_style_tags.py --apply --report data/reports/style-rescout/rollback-<stamp>.json
+```
+
+It selects by `style_scout_records.scouted_at` in `[since, until)`, deletes those
+entities' tag links and records through the service, and recomputes the blended profile of
+every author they touch, in one transaction. It refuses, changing nothing, when the window
+no longer holds exactly the reviewed entities or while a re-scout apply runs. Proposed
+vocabulary rows created in the window stay (invisible to readers).
+
+In `both` mode the legacy style rows were written as before, so rolled-back works read
+exactly as they did. In `tags` mode new books got no legacy rows; after a rollback they
+show no style until re-enriched. The whole-database fallback is the §2 backup.
+
+## What the maintenance tools now do with tags
+
+The tag tables reference works, authors, narrators and editions with no ON DELETE action,
+so a delete that forgot them fails on a foreign key instead of losing rows silently.
+
+- **Works merge** (`clean_catalog.py --merge-works` / `--merge-works-apply`, `etl/dedup_backfill.py`): for the
+  work and each merged audiobook edition, the survivor keeps its own tags and scout
+  record; if it has none it takes the loser's; otherwise the loser's are deleted. The
+  report lists each operation by id (`style tags of work <id> (...): move to <id>` or
+  `drop; kept on <id>`), and the blended profile of every author of the cluster is
+  recomputed when any of its works holds tags (`recompute_author_profiles=[...]`). They
+  are tokens of the reviewed plan: a move that became a drop refuses the apply.
+- **Contributor dedup** (`clean_catalog.py --contributors`): same rule for authors and
+  narrators; the survivor author's blend is recomputed. The dry run prints each operation.
+- **Constraint dedup gate** (`--dedup-for-constraints`): same rule for duplicate authors,
+  narrators and editions; an orphan author's tags are dropped with it. Planned and
+  tokenised like its other operations.
+- **Format cleanup** (`scripts/cleanup_formats.py`): still refuses an edition merge that
+  would delete an edition holding tags. It cannot plan one in a database that has the tag
+  tables (the format CHECK constraints came first), so teaching it the move would be dead
+  code.
+- **ISBN repair** (`scripts/repair_shared_isbns.py`): only blanks `isbn_13`; deletes nothing.

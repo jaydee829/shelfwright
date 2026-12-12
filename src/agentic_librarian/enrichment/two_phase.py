@@ -27,7 +27,7 @@ from sqlalchemy import text as sa_text  # aliased: a loop variable in _warm_embe
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from agentic_librarian.core.formats import require_format
-from agentic_librarian.core.user_context import get_required_user_id
+from agentic_librarian.core.user_context import current_user_id, get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.models import (
     Author,
@@ -49,6 +49,7 @@ from agentic_librarian.scouts.metadata_scout import StyleScout
 from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+from agentic_librarian.style_vocab import settings as style_settings
 from agentic_librarian.toread import service as toread
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,21 @@ def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tr
 def _persist_row(session, row: dict) -> Work | None:
     """Persist a scouted row via the shared function (the only part needing a session)."""
     return persist_enriched_work(session, row, TropeManager(session=session), StyleManager(session=session))
+
+
+def _request_style_scout(work_id: UUID) -> None:
+    """GH #72: after a completed pass, ask for the evidence style scout of the work's
+    unscouted subjects (its own Cloud Tasks request; see enrichment/style_scout.py). A
+    no-op in the default `legacy` mode. Called with NO session open, and it never raises:
+    the pass has already committed and must not be failed or retried by this."""
+    if not style_settings.writes_tags():
+        return
+    try:
+        from agentic_librarian.enrichment import style_scout
+
+        style_scout.request(work_id, db_manager=db_manager, user_id=current_user_id.get())
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("style scout request failed for work %s", work_id)
 
 
 def _warm_embeddings(row: dict) -> None:
@@ -291,7 +307,9 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
 
     narrator_names = [n for n in (enriched.get("narrator_names") or []) if isinstance(n, str) and n.strip()]
     narrator_styles: dict[str, dict] = {}
-    if "audiobook" in fmt.lower() and narrator_names:
+    # GH #72: `tags` mode writes no legacy narrator style; the evidence scout requested at
+    # the end of this pass tags the narrators and the audiobook edition instead.
+    if "audiobook" in fmt.lower() and narrator_names and style_settings.writes_legacy():
         style_scout = StyleScout()
         for n_name in narrator_names:
             try:
@@ -332,11 +350,31 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
             style_manager=StyleManager(session=session),
         )
         session.flush()
+    if "audiobook" in fmt.lower():
+        # A new audiobook edition and its narrators; a no-op in the default `legacy` mode.
+        _request_style_scout(work_id)
     return "done"
 
 
 def enrich_deep(work_id: UUID) -> str:
-    """Deep pass (Cloud Tasks target): read the Work's identity in a short session, run
+    """Deep pass (Cloud Tasks target). The pass itself is `_enrich_deep_pass`, whose
+    docstring lists the return values. GH #72: when the pass returns "done" or "redirected",
+    and STYLE_SCOUT_MODE is `both` or `tags`, the evidence style scout is requested for the
+    work, after every session of the pass has closed. On a redirect the work scouted is the
+    twin the data landed on, not the duplicate that was invoked. "empty" requests nothing
+    (see `_enrich_deep_pass`)."""
+    completed: list[UUID] = []
+    result = _enrich_deep_pass(work_id, completed)
+    if completed:
+        _request_style_scout(completed[0])
+    return result
+
+
+def _enrich_deep_pass(work_id: UUID, completed: list[UUID]) -> str:
+    """The deep pass. `completed` receives the id of the work to request the style scout for
+    (see `enrich_deep`); it stays empty when the pass returns "missing" or "empty".
+
+    The pass: read the Work's identity in a short session, run
     the slow LLM scouts with NO session held (#94 — previously minutes idle-in-transaction
     at enrich-queue concurrency 4, where a late transient failure also re-paid every LLM
     call), then re-persist in a fresh session.
@@ -397,7 +435,10 @@ def enrich_deep(work_id: UUID) -> str:
         title = work.title  # scalars captured before close (detached-instance rule)
         fmt = work.editions[0].format if work.editions else "ebook"
 
-    row = _run_scouts(create_deep_scout_manager(), title=title, author=author, fmt=fmt)
+    # GH #72: in `tags` mode the legacy free-text StyleScout is left out of the deep tier, so
+    # no legacy style row is written; `legacy` (default) and `both` keep it.
+    manager = create_deep_scout_manager(legacy_style=style_settings.writes_legacy())
+    row = _run_scouts(manager, title=title, author=author, fmt=fmt)
     if row is None:
         # scouts found nothing to add; the pass is done (not retryable on its own), but
         # stamp completion so the requeue sweep doesn't treat this work as never-attempted.
@@ -410,6 +451,10 @@ def enrich_deep(work_id: UUID) -> str:
                 # honesty rule as the other non-retryable cases in this function.
                 return "missing"
             w.deep_enriched_at = datetime.now(UTC)
+        # Not marked completed: an empty pass on a work with no real trope is answered 503
+        # and redelivered up to GIVE_UP_AFTER_RETRIES times (api/internal.py). Requesting
+        # the style scout from each would queue overlapping style tasks for one work; the
+        # re-scout tool's "never scouted" selection picks such a work up instead.
         return "empty"
 
     _warm_embeddings(row)
@@ -426,6 +471,7 @@ def enrich_deep(work_id: UUID) -> str:
         if persisted.id == work_id:
             persisted.deep_enriched_at = datetime.now(UTC)
             session.flush()
+            completed.append(work_id)
             return "done"
 
         # #141: persist's dedup re-check resolved a DIFFERENT existing work (the twin) — same
@@ -453,4 +499,5 @@ def enrich_deep(work_id: UUID) -> str:
         )
         invoked.deep_enriched_at = datetime.now(UTC)
         session.flush()
+        completed.append(persisted.id)
         return "redirected"

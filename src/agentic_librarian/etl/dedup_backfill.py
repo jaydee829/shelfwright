@@ -44,6 +44,14 @@ and creates `to_read`. Run against a database that has not had it yet, a plain
     written through `_TO_READ`, the Core table, with explicit columns, and only after
     `_has_to_read` says the table exists.
 test_works_merge_to_read.py downgrades to the pre-state schema and runs plan + apply to prove it.
+
+SAME INVARIANT, migration a7b8c9d0e1f2 (GH #72): the style-tag tables reference works,
+editions, authors and narrators with no ON DELETE action, so every delete in this module
+first carries or drops the loser's tags (rule and code: etl/style_tag_merge.py; the only
+writer is style_vocab/service.py). None of those tables is touched until
+`style_tag_merge.has_style_tables` says they exist, so the module still runs against a
+database from before that revision. The operations are planned by id, shown in the report
+and tokenised like every other operation; apply refuses if one would differ.
 """
 
 from __future__ import annotations
@@ -78,6 +86,9 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.enrichment.two_phase import _normalize
+from agentic_librarian.etl import style_tag_merge
+from agentic_librarian.etl.style_tag_merge import StyleMergeOp
+from agentic_librarian.style_vocab.vocabulary import Entity
 
 # See the module docstring: the only shape in which this module may load Suggestions.
 _SUGGESTION_PRE_STATE = load_only(
@@ -121,6 +132,8 @@ class ContributorMergeGroup:
     # author_styles / narrator_styles
     repoint_styles: list[tuple[UUID, tuple]] = field(default_factory=list)
     delete_styles: list[tuple[UUID, tuple]] = field(default_factory=list)
+    # GH #72: what happens to each loser's style tags, scout record and blended profile.
+    style_tag_ops: list[StyleMergeOp] = field(default_factory=list)
 
 
 @dataclass
@@ -135,6 +148,8 @@ class EditionMergeGroup:
     # edition_narrators: (loser_edition_id, narrator_id) to repoint / delete
     repoint_narrators: list[tuple[UUID, UUID]] = field(default_factory=list)
     delete_narrators: list[tuple[UUID, UUID]] = field(default_factory=list)
+    # GH #72: what happens to each loser edition's style tags and scout record.
+    style_tag_ops: list[StyleMergeOp] = field(default_factory=list)
 
 
 @dataclass
@@ -164,6 +179,9 @@ class DedupPlan:
     duplicate_reading_history: list[KeepDeleteGroup] = field(default_factory=list)
     duplicate_suggestions: list[KeepDeleteGroup] = field(default_factory=list)
     orphan_authors: list[UUID] = field(default_factory=list)
+    # GH #72: style rows (a scouted profile, a scout record, a blended profile) that go
+    # with an orphan author when it is deleted.
+    orphan_author_style_ops: list[StyleMergeOp] = field(default_factory=list)
     duplicate_works_report_only: list[WorkDupReport] = field(default_factory=list)
     # Final-review Critical (GH #95 follow-up): groups DROPPED from the classes above because
     # they intersect another class's plan in a way that would compose into row loss if both
@@ -478,8 +496,20 @@ def _apply_contributor_group(session: Session, group: ContributorMergeGroup, *, 
         if unplanned:
             stats["skipped_unsafe"] += 1
             continue
+        # GH #72: the loser's style tags go to the survivor or are dropped, as planned, before
+        # the row they hang off is deleted (no ON DELETE action on those foreign keys).
+        style_tag_merge.apply_merges(
+            session,
+            Entity.AUTHOR if kind == "author" else Entity.NARRATOR,
+            group.survivor_id,
+            [loser_id],
+            group.style_tag_ops,
+        )
         session.delete(row)
     session.flush()
+    if kind == "author":
+        # The survivor now holds the losers' works: its blended profile is recomputed.
+        style_tag_merge.recompute_author_profiles(session, [group.survivor_id])
     stats["merged"] = 1
     return stats
 
@@ -615,6 +645,7 @@ def _apply_edition_group(session: Session, group: EditionMergeGroup) -> dict[str
         if unplanned is not None:
             stats["skipped_unsafe"] += 1
             continue
+        style_tag_merge.apply_merges(session, Entity.EDITION, group.survivor_id, [loser_id], group.style_tag_ops)
         session.delete(e)
     session.flush()
     stats["merged"] = 1
@@ -718,6 +749,8 @@ def _apply_orphan_authors(session: Session, ids: list[UUID]) -> dict[str, int]:
         if has_wc or has_as:
             stats["skipped_stale"] += 1
             continue
+        # GH #72: an author with no book has no use for a scouted profile; drop it with the row.
+        style_tag_merge.apply_deletes(session, Entity.AUTHOR, [aid])
         session.delete(a)
         stats["deleted"] += 1
     session.flush()
@@ -1535,7 +1568,7 @@ def plan_dedup(session: Session) -> DedupPlan:
         duplicate_narrators, duplicate_editions, duplicate_reading_history
     )
 
-    return DedupPlan(
+    plan = DedupPlan(
         duplicate_authors=_plan_authors(session),
         duplicate_narrators=duplicate_narrators,
         duplicate_editions=duplicate_editions,
@@ -1545,6 +1578,15 @@ def plan_dedup(session: Session) -> DedupPlan:
         duplicate_works_report_only=_plan_duplicate_works(session),
         deferred_intersections=deferred_intersections,
     )
+    # GH #72: style-tag operations for every row this plan deletes (empty before a7b8c9d0e1f2).
+    for group in plan.duplicate_authors:
+        group.style_tag_ops = style_tag_merge.plan_merges(session, Entity.AUTHOR, group.survivor_id, group.loser_ids)
+    for group in plan.duplicate_narrators:
+        group.style_tag_ops = style_tag_merge.plan_merges(session, Entity.NARRATOR, group.survivor_id, group.loser_ids)
+    for group in plan.duplicate_editions:
+        group.style_tag_ops = style_tag_merge.plan_merges(session, Entity.EDITION, group.survivor_id, group.loser_ids)
+    plan.orphan_author_style_ops = style_tag_merge.plan_deletes(session, Entity.AUTHOR, plan.orphan_authors)
+    return plan
 
 
 def apply_dedup(session: Session, plan: DedupPlan) -> dict[str, int]:
@@ -1654,6 +1696,7 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"delete:{item}" for item in g.delete_links)
         s.update(f"repoint:{item}" for item in g.repoint_styles)
         s.update(f"delete:{item}" for item in g.delete_styles)
+        s.update(op.token for op in g.style_tag_ops)
 
     for g in plan.duplicate_narrators:
         s = out["duplicate_narrators"]
@@ -1663,6 +1706,7 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"delete:{item}" for item in g.delete_links)
         s.update(f"repoint:{item}" for item in g.repoint_styles)
         s.update(f"delete:{item}" for item in g.delete_styles)
+        s.update(op.token for op in g.style_tag_ops)
 
     for g in plan.duplicate_editions:
         s = out["duplicate_editions"]
@@ -1672,6 +1716,7 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"delete:{rh_id}" for rh_id in g.delete_reading_history)
         s.update(f"repoint:{item}" for item in g.repoint_narrators)
         s.update(f"delete:{item}" for item in g.delete_narrators)
+        s.update(op.token for op in g.style_tag_ops)
 
     for g in plan.duplicate_reading_history:
         s = out["duplicate_reading_history"]
@@ -1684,6 +1729,7 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"delete:{lid}" for lid in g.loser_ids)
 
     out["orphan_authors"].update(f"delete:{aid}" for aid in plan.orphan_authors)
+    out["orphan_authors"].update(op.token for op in plan.orphan_author_style_ops)
 
     for w in plan.duplicate_works_report_only:
         out["duplicate_works_report_only"].update(f"report:{wid}" for wid in w.work_ids)
@@ -1816,6 +1862,12 @@ class WorkMergeComposition:
 
     # 5. detected_duplicates rows referencing ANY loser on either side — deleted before the losers.
     delete_detection_pairs: list[tuple[UUID, UUID]] = field(default_factory=list)
+
+    # 5b. Style tags (GH #72): what happens to each loser work's tags and scout record (the
+    # merged editions' are on their EditionMergeGroup), and the authors whose blended
+    # profile is recomputed once the losers are gone. All empty before a7b8c9d0e1f2.
+    style_tag_ops: list[StyleMergeOp] = field(default_factory=list)
+    recompute_author_ids: list[UUID] = field(default_factory=list)
 
     # 6. Loser Work rows, deleted last.
     delete_work_ids: list[UUID] = field(default_factory=list)
@@ -2068,6 +2120,18 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
         if a in loser_id_set or b in loser_id_set:
             comp.delete_detection_pairs.append((a, b))
 
+    # --- 5b. Style tags (GH #72) -------------------------------------------------------------------
+    # The survivor keeps its own tags; with none it takes the first loser's that has some.
+    # Same rule per merged edition. A blend depends on the works' tags and on who their
+    # authors are, so the authors of every work in a cluster that holds a tag are recomputed.
+    comp.style_tag_ops = style_tag_merge.plan_merges(session, Entity.WORK, survivor_id, loser_ids)
+    for merge_group in comp.merge_editions:
+        merge_group.style_tag_ops = style_tag_merge.plan_merges(
+            session, Entity.EDITION, merge_group.survivor_id, merge_group.loser_ids
+        )
+    if style_tag_merge.works_hold_tags(session, [survivor_id, *loser_ids]):
+        comp.recompute_author_ids = style_tag_merge.authors_of_works(session, [survivor_id, *loser_ids])
+
     # --- 6. Loser Work rows, last -----------------------------------------------------------------
     comp.delete_work_ids = list(loser_ids)
 
@@ -2119,6 +2183,9 @@ WORKS_MERGE_OPS = (
     "copy_contributor",
     "drop_contributor",
     "delete_detection",
+    "move_style_tags",
+    "drop_style_tags",
+    "recompute_author_profile",
     "delete_work",
 )
 
@@ -2138,6 +2205,7 @@ def works_merge_tokens(compositions: list[WorkMergeComposition]) -> set[str]:
             tokens.update(f"drop_duplicate_read:{rh_id}" for rh_id in mg.delete_reading_history)
             tokens.update(f"repoint_narrator:{item}" for item in mg.repoint_narrators)
             tokens.update(f"drop_narrator:{item}" for item in mg.delete_narrators)
+            tokens.update(op.token for op in mg.style_tag_ops)
         tokens.update(f"repoint_suggestion:{sid}" for sid in comp.repoint_suggestion_ids)
         tokens.update(f"drop_duplicate_suggestion:{sid}" for sid in comp.drop_duplicate_suggestion_ids)
         tokens.update(f"repoint_to_read:{tid}" for tid in comp.repoint_to_read_ids)
@@ -2150,6 +2218,8 @@ def works_merge_tokens(compositions: list[WorkMergeComposition]) -> set[str]:
         tokens.update(f"copy_contributor:{(comp.survivor_id, item)}" for item in comp.copy_contributors)
         tokens.update(f"drop_contributor:{item}" for item in comp.drop_contributors)
         tokens.update(f"delete_detection:{item}" for item in comp.delete_detection_pairs)
+        tokens.update(op.token for op in comp.style_tag_ops)
+        tokens.update(f"recompute_author_profile:{aid}" for aid in comp.recompute_author_ids)
         tokens.update(f"delete_work:{wid}" for wid in comp.delete_work_ids)
     return tokens
 
@@ -2211,6 +2281,11 @@ def render_works_merge_apply_report(
                 "(report-only — no author mutation)"
             )
         lines.append(f"    delete_detection_pairs={comp.delete_detection_pairs}")
+        style_ops = [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]
+        for op in style_ops:
+            lines.append(f"    {op.describe()}")
+        if comp.recompute_author_ids:
+            lines.append(f"    recompute_author_profiles={comp.recompute_author_ids}")
         lines.append(f"    delete_work_ids={comp.delete_work_ids}")
     lines.append("")
 
@@ -2362,6 +2437,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         "copy_contributor": 0,
         "drop_contributor": 0,
         "delete_detection": 0,
+        "move_style_tags": 0,
+        "drop_style_tags": 0,
+        "recompute_author_profile": 0,
         "delete_work": 0,
         "skipped_stale": shrinkage,
         "orphaned_authors_pointer": 0,
@@ -2450,6 +2528,12 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
                 if unplanned_narrators is not None or unplanned_reading_history is not None:
                     result["skipped_stale"] += 1
                     continue
+                # GH #72: carry or drop the loser edition's style tags first, as planned.
+                moved = style_tag_merge.apply_merges(
+                    session, Entity.EDITION, mg.survivor_id, [loser_edition_id], mg.style_tag_ops
+                )
+                result["move_style_tags"] += moved["move"]
+                result["drop_style_tags"] += moved["drop"]
                 session.delete(le)
             session.flush()
 
@@ -2593,6 +2677,11 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             if w is None:
                 result["skipped_stale"] += 1
                 continue
+            # GH #72: the loser's style tags and scout record go to the survivor or are
+            # dropped, exactly as the plan said; a difference refuses the whole apply.
+            moved = style_tag_merge.apply_merges(session, Entity.WORK, comp.survivor_id, [wid], comp.style_tag_ops)
+            result["move_style_tags"] += moved["move"]
+            result["drop_style_tags"] += moved["drop"]
             # Deleting a Work makes the ORM load Work.suggestions (to detach the children) —
             # a full Suggestions entity load, which selects columns a pre-e5f6a7b8c9d0
             # database does not have (see the module docstring; found by the pre-migration
@@ -2604,6 +2693,12 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             session.delete(w)
             result["delete_work"] += 1
         session.flush()
+
+        # GH #72: with the losers gone and the survivor holding the merged tags and authors,
+        # recompute the blended profile of every author the plan named.
+        result["recompute_author_profile"] += style_tag_merge.recompute_author_profiles(
+            session, comp.recompute_author_ids
+        )
 
     # Re-check the candidates gathered before the loop: an author now orphaned by THIS apply
     # (its only contributor links lived on losers this apply just deleted) — same predicate as

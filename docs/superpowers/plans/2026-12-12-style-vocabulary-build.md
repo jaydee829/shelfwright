@@ -191,11 +191,77 @@ Each gets a `db_integration` test with tags on the rows it deletes.
 
 **Rollback.** Steps 3 and 4 are reversible by flag: `STYLE_TAGS_WRITE=off` returns enrichment to the legacy scout, and readers fall back per work if the `tagged` records are deleted (an operator statement in the runbook). Step 6 is not reversible except from the backup, which is why it waits.
 
-- [ ] Merge and dedup tools carry tags (the gate)
-- [ ] Pipeline; enrichment switch behind a flag
-- [ ] Re-scout tool, with an e2e test of plan → apply → resume and of every refusal
-- [ ] Thin sweep and scheduler
-- [ ] Runbook; smoke run; full run
+**As built (ADR-078).** Where this differs from the text above, this is what the code does.
+
+- **The switch** is `STYLE_SCOUT_MODE` = `legacy` (default) | `both` | `tags`, not
+  `STYLE_TAGS_WRITE`. deploy.yml reads it from a repo Variable defaulting to `legacy`
+  (the model settings are not in deploy.yml; add them there to change them in prod).
+  `both` keeps the legacy `StyleScout` and adds the evidence scout; `tags` drops the legacy
+  scout from the deep tier and from the edition completion. Rollback step 1 is setting it
+  back to `legacy`.
+- **Where the scout runs.** Not inside the deep pass: a deep pass that returns `done` or
+  `redirected` (and an audiobook edition completion) enqueues its own Cloud Tasks request,
+  `POST /internal/style-scout/{work_id}`. It scouts the work, its audiobook editions, its
+  authors and its narrators that have no scout record, so an author is scouted once. It
+  always answers 200; failures are noted on the scout record (`service.record_scout_failure`),
+  an outage stops the request, no subject starts after 150 s (a started one may go on 60 s
+  more), at most 3 rounds and 2 redeliveries. An `empty` deep pass requests nothing: it is
+  redelivered up to 8 times, and the re-scout finds the work as never scouted.
+  `etl/persist.py` and `scouts/style_manager.py` are unchanged: in `tags` mode they simply
+  receive no legacy style data.
+- **Pipeline** `style_vocab/pipeline.py` as planned, with call counts by phase for budgets.
+  A research call that raised is counted as the attempts it made (worst case when unknown).
+- **Models.** `STYLE_RESEARCH_MODEL` and `STYLE_CLASSIFY_MODEL`, both defaulting to the
+  grounding model. Pricing checked 2026-12-12 on https://aistudio.google.com/docs/pricing and
+  https://aistudio.google.com/docs/google-search: Gemini 2.5 grounding is billed per
+  grounded prompt (1,500 a day free, shared by 2.5 Flash and Flash-Lite, then $35 per 1,000);
+  Gemini 3 and newer per search query (5,000 a month free, shared by all 3+ models, then $14
+  per 1,000; one request can run several queries, and `webSearchQueries` omits uncited
+  ones). Not verified: 2.5 Flash's own token row, whether the allowances are per project or
+  per billing account, queries per research call, and token sizes per call. Recommended:
+  research stays on `gemini-2.5-flash`; classify stays there for the pilot, with
+  `gemini-2.5-flash-lite` to be compared on the pilot's notes. Estimate for 2,184 entities:
+  about $35 of tokens plus $0 to $76 of grounding depending on pacing (runbook table).
+- **Re-scout tool** as planned, with: reasons `never_scouted`, `failed_due`, `thin_due`,
+  `explicit` (`--ids`), `--only`, `--limit` (round-robin across kinds), a cost estimate per
+  billing unit, `--max-calls` and `--max-grounded-calls` both required, worst case reserved
+  per entity in flight, bounded concurrency and pacing, one pause then stop on a transient
+  outage, immediate stop on a rejected key. Resume = a scout record attempted at or after the
+  report's time. A vanished entity is skipped and reported. One apply at a time (session
+  advisory lock, namespace 173). A tagged, not-thin entity is never due; a re-scout that
+  again finds too little evidence waits the thin interval, not the 7-day one.
+- **Thin sweep** is `rescout_styles.py --sweep` (plan what is due, apply at once under the
+  budgets), not a separate module. No Cloud Scheduler entry: the runbook describes one for
+  the owner to approve.
+- **Rollback tool** `scripts/rollback_style_tags.py`: plan the entities whose scout record
+  was written in a window, review, apply exactly that list through the service, recompute
+  blends; refuses on drift and while a re-scout runs.
+- **Maintenance tools.** Works merge, contributor dedup and the constraint dedup gate carry
+  or drop tags (`etl/style_tag_merge.py`), list each operation by id, tokenise it (a move
+  that became a drop refuses the apply) and recompute blends. `format_cleanup` keeps
+  refusing (it cannot plan an edition merge once the tag tables exist); `isbn_repair`
+  deletes nothing; `etl/concurrent_create_audit.py` still audits legacy styles only (it
+  deletes nothing). No writer in this PR changes a work's authors except the merges, which
+  recompute.
+
+**Legacy retirement, not in this PR** (cut-over steps 5 and 6 above): once the re-scout
+report shows the catalog covered and the owner has decided what a reader sees for a book
+with no evidence, a small PR removes the legacy fallback from `reads.py`. No sooner than 30
+days later (owner to confirm), after a named backup: a migration that refuses unless a
+persisted id list of `styles` rows matches the table by count and hash, then drops
+`work_styles`, `author_styles`, `narrator_styles` and `styles`; the same PR deletes
+`StyleManager`, the legacy `StyleScout` prompts, `STYLE_SCOUT_MODE`'s `legacy` and `both`,
+and the legacy style paths of the dedup tools. #178 closes there.
+
+**Follow-up, deferred by the owner:** a similarity floor for mapping a free-text style
+request to the nearest tag (`reads.py`), to be set from real requests once works are tagged.
+
+- [x] Merge and dedup tools carry tags (the gate)
+- [x] Pipeline; enrichment switch behind a flag
+- [x] Re-scout tool, with an e2e test of plan → apply → resume and of every refusal
+- [x] Thin sweep (manual); scheduler described, not created
+- [x] Runbook
+- [ ] Owner: mode switch, pilot, batches (runbook)
 - [ ] Fallback removal (small PR)
 - [ ] Retirement migration (separate approval)
 
