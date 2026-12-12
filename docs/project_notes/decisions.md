@@ -2782,6 +2782,8 @@ This file documents key architectural decisions, their context, and trade-offs.
 - Style-scout tasks share the enrich queue's 4 concurrent dispatches with deep passes; one
   holds a slot for up to about 4 minutes, so a bulk import drains more slowly in `both` or
   `tags` mode.
+- A non-outage error while storing a re-scouted entity (a deadlock, say) is noted on its
+  record, so the entity waits the 7-day failed interval although its paid calls were made.
 - Contributor dedup has no reviewed-report gate (as before): its apply re-plans the style
   operations it printed in the dry run rather than comparing against them.
 - **Executed**: locally the whole unit suite, and against a throwaway
