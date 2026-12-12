@@ -91,16 +91,25 @@ class EvidenceStyleScout(LLMScout):
         no_findings: ResearchNote | None = None
         instruction = ""
         for attempt in range(RESEARCH_RETRIES + 1):
+            # Once a verified note is held, a failed retry (deadline, timeout, 429, 5xx)
+            # returns it rather than losing a paid answer. Nothing is hidden: the pipeline's
+            # next call goes through `_guarded`, which re-checks the deadline and re-detects
+            # an outage (TimeBudgetExceededError / ProviderOutageError).
             if attempt and before_retry is not None:
                 try:
                     before_retry()
                 except Exception as error:
+                    if no_findings is not None:
+                        return replace(no_findings, attempts=attempts)
                     error.research_attempts = attempts
                     raise
             attempts = attempt + 1
             try:
                 answer = generate_with_grounding(self._llm, instruction + prompt)
             except Exception as error:
+                if no_findings is not None:
+                    # The failed call is counted: it may still be billed.
+                    return replace(no_findings, attempts=attempts)
                 # The calls made so far are spent whatever happens next; callers that
                 # enforce a budget read this (style_vocab/pipeline.py).
                 error.research_attempts = attempts

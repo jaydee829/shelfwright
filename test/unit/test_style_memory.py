@@ -427,6 +427,54 @@ def test_a_verified_note_with_no_style_findings_is_researched_once_more_for_revi
     assert all(p.endswith(llm.research_prompts[0]) for p in llm.research_prompts[1:])
 
 
+class _FailingRetryLLM(_SequenceLLM):
+    """Answers the first research call, then raises on the next one."""
+
+    def __init__(self, first, error):
+        super().__init__([first])
+        self._error = error
+
+    def generate_with_grounding(self, prompt):
+        self.research_prompts.append(prompt)
+        if len(self.research_prompts) > 1:
+            raise self._error
+        return self._answers[0]
+
+
+def test_a_failed_review_retry_keeps_the_verified_note_and_counts_the_failed_call():
+    from test.style_fakes import ApiError
+
+    llm = _FailingRetryLLM(_NOTHING, ApiError(503, "overloaded"))
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert len(llm.research_prompts) == 2
+    assert note.enough_evidence and note.style_findings == 0
+    assert note.attempts == 2
+
+
+def test_a_deadline_before_the_review_retry_keeps_the_verified_note_with_no_new_call():
+    from agentic_librarian.style_vocab.pipeline import TimeBudgetExceededError
+
+    def deadline_passed():
+        raise TimeBudgetExceededError("spent")
+
+    llm = _SequenceLLM([_NOTHING, _FOUND])
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style(
+        "A Book", ["An Author"], before_retry=deadline_passed
+    )
+    assert len(llm.research_prompts) == 1
+    assert note.enough_evidence and note.style_findings == 0
+    assert note.attempts == 1
+
+
+def test_without_a_verified_note_a_failed_retry_still_raises_with_its_calls_counted():
+    from test.style_fakes import ApiError
+
+    llm = _FailingRetryLLM(_NOT_FIRED, ApiError(503, "overloaded"))
+    with pytest.raises(ApiError) as raised:
+        EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert raised.value.research_attempts == 2
+
+
 def test_the_research_prompts_ask_for_a_separate_review_search():
     prompts = [
         research.build_work_research_prompt("A Book", ["An Author"]),

@@ -261,6 +261,35 @@ def test_no_research_retry_starts_after_the_deadline():
     assert (calls.grounded, calls.total) == (1, 1)
 
 
+def test_a_deadline_after_a_note_with_no_findings_still_stops_the_subject_with_one_call():
+    """The scout keeps its verified note instead of starting the review retry past the
+    deadline; the pipeline's next guarded call then raises the time-budget error."""
+    from agentic_librarian.scouts.grounded_llm import GroundedAnswer
+    from agentic_librarian.style_vocab.scout import EvidenceStyleScout
+
+    now = [0.0]
+    deadline = Deadline(10, clock=lambda: now[0])
+    nothing = "- Tense: not found\n- Pace: not found\nYEAR: 2012\nSERIES: none\nVERIFIED: true\nSOURCES: 2\n"
+
+    class Provider:
+        grounded = 0
+
+        def generate_with_grounding(self, prompt):
+            self.grounded += 1
+            now[0] += 12
+            return GroundedAnswer(nothing, ("q",), ("https://a",))
+
+        def generate(self, prompt, grounded=True):
+            raise AssertionError("no further call may start after the deadline")
+
+    provider = Provider()
+    calls = CallCounts()
+    with pytest.raises(TimeBudgetExceededError):
+        scout_subject(EvidenceStyleScout(api_key="k", llm=provider), _work(), deadline=deadline, calls=calls)
+    assert provider.grounded == 1
+    assert (calls.grounded, calls.total) == (1, 1)
+
+
 def test_worst_case_is_every_retry_every_run_the_probe_and_memory():
     assert (WORST_CASE_GROUNDED_CALLS, WORST_CASE_CALLS) == (3, 8)
 
