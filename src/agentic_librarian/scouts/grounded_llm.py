@@ -73,6 +73,24 @@ def _extract_text(response) -> str | None:
     return "".join(texts) if texts else None
 
 
+def gemini_token_counts(usage_metadata) -> tuple[int, int]:
+    """``(input, output)`` tokens of one Gemini response, the way they are billed.
+
+    Output includes the thinking tokens: 2.5 and later models think by default, and thinking
+    is billed at the output rate, but ``candidates_token_count`` leaves it out (the 2026-12
+    style pilot counted 32k output tokens that way). Input includes the search results a
+    grounded call reads back (``tool_use_prompt_token_count``).
+    """
+
+    def count(name: str) -> int:
+        return int(getattr(usage_metadata, name, 0) or 0)
+
+    return (
+        count("prompt_token_count") + count("tool_use_prompt_token_count"),
+        count("candidates_token_count") + count("thoughts_token_count"),
+    )
+
+
 def _record_gemini_usage(model_name: str, response) -> None:
     """Meter at the RESPONSE object (#100): the SDK's HTTP-level 429/5xx retry must not
     double-count; scout-level retries are genuinely separate billable calls and each
@@ -81,12 +99,8 @@ def _record_gemini_usage(model_name: str, response) -> None:
     um = getattr(response, "usage_metadata", None)
     if um is None:
         return
-    record_llm_call(
-        "gemini",
-        model_name,
-        int(getattr(um, "prompt_token_count", 0) or 0),
-        int(getattr(um, "candidates_token_count", 0) or 0),
-    )
+    input_tokens, output_tokens = gemini_token_counts(um)
+    record_llm_call("gemini", model_name, input_tokens, output_tokens)
 
 
 class GeminiGroundedLLM:

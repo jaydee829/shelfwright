@@ -166,7 +166,12 @@ def main(
         def embed(text: str) -> Sequence[float]:
             return get_cached_embedding(EMBED_MODEL, text)
 
-    written = embed_and_store(db_manager, tags, embed)
+    from agentic_librarian.style_vocab.trial import capture_usage
+
+    # An operator run has no signed-in user, so a `usage` row cannot be written: each call
+    # would log a warning with a traceback (151 of them in the 2026-12 prod run).
+    with capture_usage():
+        written = embed_and_store(db_manager, tags, embed)
     left = len(pending(db_manager, args.scope))
     print(f"embedded and stored: {written}; still without an embedding: {left}")
     return 0 if left == 0 else 1

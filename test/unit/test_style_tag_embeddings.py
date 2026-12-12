@@ -210,3 +210,35 @@ def test_a_fill_within_its_budget_is_not_cut_short(wired):
 
 def test_the_default_budget_is_well_inside_a_request():
     assert 0 < tag_embeddings.FILL_BUDGET_SECONDS <= 30
+
+
+def test_the_operator_command_meters_nothing_and_logs_no_warning_without_a_user(wired, caplog):
+    """The prod run in 2026-12 printed a metering warning with a traceback for every one of its
+    151 embedding calls: an operator run has no signed-in user to write a usage row for."""
+    import logging
+
+    from agentic_librarian.core.user_context import current_user_id
+    from agentic_librarian.scouts import utils as scout_utils
+
+    manager, state = wired
+    real_store = service.store_tag_embeddings
+
+    def store_and_clear(session, vectors):
+        state["pending"] = []
+        return real_store(session, vectors)
+
+    def embed(text):
+        # The real embedder meters through scouts.utils.record_llm_call; resolve it at call time.
+        scout_utils.record_llm_call("gemini", "embed-model", len(text) // 4, 0)
+        return [0.0] * EMBEDDING_DIMENSIONS
+
+    service.store_tag_embeddings = store_and_clear
+    token = current_user_id.set(None)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert tag_embeddings.main(["--apply"], db_manager=manager, embed=embed) == 0
+    finally:
+        current_user_id.reset(token)
+        service.store_tag_embeddings = real_store
+    assert len(state["stored"]) == 1 and len(state["stored"][0]) == len(TAGS)
+    assert "usage metering" not in caplog.text

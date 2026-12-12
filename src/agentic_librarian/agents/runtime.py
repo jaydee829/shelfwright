@@ -14,6 +14,7 @@ from google.genai import types
 from agentic_librarian.agents.backends import get_backend
 from agentic_librarian.agents.services import create_agent_mesh
 from agentic_librarian.core.usage import record_llm_call
+from agentic_librarian.scouts.grounded_llm import gemini_token_counts
 
 try:
     from dotenv import load_dotenv
@@ -58,12 +59,13 @@ async def _record_event_usage(event, conversation_id: uuid.UUID | None) -> None:
         return
     # INF-030: the metering INSERT runs off the event loop. to_thread copies the context,
     # so record_llm_call's get_required_user_id still resolves the turn's user.
+    input_tokens, output_tokens = gemini_token_counts(um)
     await asyncio.to_thread(
         record_llm_call,
         vendor="gemini",
         model=getattr(event, "model_version", None) or os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-        input_tokens=getattr(um, "prompt_token_count", 0) or 0,
-        output_tokens=getattr(um, "candidates_token_count", 0) or 0,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         conversation_id=conversation_id,
     )
 

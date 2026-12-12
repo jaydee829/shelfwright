@@ -39,6 +39,12 @@ MEMORY = "memory"
 
 PERSPECTIVE = "perspective"
 PERSON_TAGS = frozenset({"First-Person", "Second-Person", "Third-Person Limited", "Third-Person Omniscient"})
+GRAMMATICAL_PERSON = {
+    "First-Person": 1,
+    "Second-Person": 2,
+    "Third-Person Limited": 3,
+    "Third-Person Omniscient": 3,
+}
 TENSE_TAGS = frozenset({"Present Tense"})
 
 
@@ -182,7 +188,10 @@ def _fill_perspective(evidence: Sequence[str], memory: Sequence[str], room: int)
     tags = [StoredTag(t, EVIDENCE) for t in evidence]
     ev_person = [t for t in evidence if t in PERSON_TAGS]
     mem_person = [t for t in memory if t in PERSON_TAGS]
-    additions = [t for t in mem_person if t not in ev_person]
+    # By grammatical person: limited and omniscient are both third person, and memory adding
+    # the other mode beside the evidence's contradicts it (Origin, in the 2026-12 pilot).
+    ev_grammatical = {GRAMMATICAL_PERSON[t] for t in ev_person}
+    additions = [t for t in mem_person if GRAMMATICAL_PERSON[t] not in ev_grammatical]
     if not any(t in TENSE_TAGS for t in evidence):
         additions = [*additions, *[t for t in memory if t in TENSE_TAGS]]
     tags.extend(StoredTag(t, MEMORY) for t in additions[: max(0, room)])
