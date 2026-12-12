@@ -232,6 +232,35 @@ def test_no_call_starts_after_the_deadline():
     assert calls.by_phase[CLASSIFY] == 2
 
 
+def test_no_research_retry_starts_after_the_deadline():
+    """Codex on #208: the search did not fire and the first research call ended past the
+    deadline. The scout would have started two more paid research calls; now the deadline
+    stops them, and the one call already made is counted."""
+    from agentic_librarian.scouts.grounded_llm import GroundedAnswer
+    from agentic_librarian.style_vocab.scout import EvidenceStyleScout
+
+    now = [0.0]
+    deadline = Deadline(10, clock=lambda: now[0])
+
+    class Provider:
+        grounded = 0
+
+        def generate_with_grounding(self, prompt):
+            self.grounded += 1
+            now[0] += 12
+            return GroundedAnswer("Note.\nVERIFIED: true\nSOURCES: 2\n", (), ())
+
+        def generate(self, prompt, grounded=True):
+            raise AssertionError("no further call may start after the deadline")
+
+    provider = Provider()
+    calls = CallCounts()
+    with pytest.raises(TimeBudgetExceededError):
+        scout_subject(EvidenceStyleScout(api_key="k", llm=provider), _work(), deadline=deadline, calls=calls)
+    assert provider.grounded == 1
+    assert (calls.grounded, calls.total) == (1, 1)
+
+
 def test_worst_case_is_every_retry_every_run_the_probe_and_memory():
     assert (WORST_CASE_GROUNDED_CALLS, WORST_CASE_CALLS) == (3, 8)
 

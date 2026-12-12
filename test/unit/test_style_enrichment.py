@@ -144,7 +144,7 @@ def test_a_provider_outage_is_noted_and_stops_the_rest_without_raising(wired):
     calls = {"n": 0}
 
     class Down(FakeScout):
-        def research_edition_style(self, title, authors, narrators):
+        def research_edition_style(self, title, authors, narrators, *, before_retry=None):
             calls["n"] += 1
             raise ApiError(429, "quota exceeded")
 

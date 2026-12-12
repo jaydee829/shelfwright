@@ -33,7 +33,7 @@ undercounted. ``WORST_CASE_*`` is what a caller reserves before it starts a subj
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 from uuid import UUID
@@ -128,13 +128,23 @@ def is_provider_outage(error: BaseException) -> bool:
 class VocabScout(Protocol):
     """The scout methods the pipeline calls (``EvidenceStyleScout``, or a fake)."""
 
-    def research_work_style(self, title: str, authors: list[str], series: str | None = None) -> ResearchNote: ...
+    # ``before_retry`` runs before each extra research attempt; raising from it stops them.
+    def research_work_style(
+        self,
+        title: str,
+        authors: list[str],
+        series: str | None = None,
+        *,
+        before_retry: Callable[[], None] | None = None,
+    ) -> ResearchNote: ...
 
-    def research_author_style(self, name: str) -> ResearchNote: ...
+    def research_author_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote: ...
 
-    def research_narrator_style(self, name: str) -> ResearchNote: ...
+    def research_narrator_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote: ...
 
-    def research_edition_style(self, title: str, authors: list[str], narrators: list[str]) -> ResearchNote: ...
+    def research_edition_style(
+        self, title: str, authors: list[str], narrators: list[str], *, before_retry: Callable[[], None] | None = None
+    ) -> ResearchNote: ...
 
     def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None: ...
 
@@ -244,14 +254,17 @@ class Deadline:
 NO_DEADLINE = Deadline(None)
 
 
-def _research(scout: VocabScout, subject: Subject) -> ResearchNote:
+def _research(scout: VocabScout, subject: Subject, deadline: Deadline) -> ResearchNote:
+    retry = deadline.check
     if subject.entity is Entity.WORK:
-        return scout.research_work_style(subject.title or "", list(subject.authors))
+        return scout.research_work_style(subject.title or "", list(subject.authors), before_retry=retry)
     if subject.entity is Entity.EDITION:
-        return scout.research_edition_style(subject.title or "", list(subject.authors), list(subject.narrators))
+        return scout.research_edition_style(
+            subject.title or "", list(subject.authors), list(subject.narrators), before_retry=retry
+        )
     if subject.entity is Entity.AUTHOR:
-        return scout.research_author_style(subject.name or "")
-    return scout.research_narrator_style(subject.name or "")
+        return scout.research_author_style(subject.name or "", before_retry=retry)
+    return scout.research_narrator_style(subject.name or "", before_retry=retry)
 
 
 def _guarded(call, calls: CallCounts, phase: str, deadline: Deadline):
@@ -296,10 +309,12 @@ def scout_subject(
     entity = subject.entity
     deadline.check()
     try:
-        note = _research(scout, subject)
+        note = _research(scout, subject, deadline)
     except Exception as error:
         attempts = getattr(error, "research_attempts", None)
         calls.add(RESEARCH, attempts if isinstance(attempts, int) and attempts > 0 else WORST_CASE_GROUNDED_CALLS)
+        if isinstance(error, TimeBudgetExceededError):
+            raise
         if is_provider_outage(error):
             raise ProviderOutageError(f"research call failed: {type(error).__name__}: {error}") from error
         raise ScoutFailedError(f"research call failed: {type(error).__name__}: {error}") from error

@@ -101,16 +101,16 @@ class FakeScout:
             self._subject_of_note[note.text] = key
         return note
 
-    def research_work_style(self, title, authors, series=None):
+    def research_work_style(self, title, authors, series=None, *, before_retry=None):
         return self._note(Entity.WORK, title)
 
-    def research_author_style(self, name):
+    def research_author_style(self, name, *, before_retry=None):
         return self._note(Entity.AUTHOR, name)
 
-    def research_narrator_style(self, name):
+    def research_narrator_style(self, name, *, before_retry=None):
         return self._note(Entity.NARRATOR, name)
 
-    def research_edition_style(self, title, authors, narrators):
+    def research_edition_style(self, title, authors, narrators, *, before_retry=None):
         return self._note(Entity.EDITION, title)
 
     def classify_style_evidence(self, entity, note):
