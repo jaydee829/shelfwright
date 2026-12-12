@@ -220,6 +220,13 @@ def main(argv: list[str] | None = None) -> int:
                 report = parse(args.report.read_text(encoding="utf-8"))
             except OSError as error:
                 raise RollbackRefusedError(f"cannot read the report at {args.report}: {error}") from error
+            target = database_label(db_manager.engine)
+            if report.database != target:
+                # A destructive apply must run where its plan was reviewed, not only where
+                # the same ids happen to exist.
+                raise RollbackRefusedError(
+                    f"the report was made against {report.database}, not {target}; nothing was deleted"
+                )
             with db_manager.get_session() as session:
                 counts = apply_rollback(session, report)
             print(

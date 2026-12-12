@@ -598,6 +598,21 @@ def test_rollback_clears_exactly_the_reviewed_window_and_refuses_drift(tmp_path,
     assert (_records(manager), _link_counts(manager)) == after
 
 
+def test_rollback_refuses_a_report_made_against_another_database(tmp_path, manager, catalog, capsys):
+    assert _apply(_plan(tmp_path, "--only", "works"), FakeScout()) == 0
+    report = tmp_path / "rollback.json"
+    since, until = _window()
+    assert _rollback("--report", str(report), "--since", since, "--until", until) == 0
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    payload["database"] = "elsewhere:5432/another"
+    report.write_text(json.dumps(payload), encoding="utf-8")
+    before = (_records(manager), _link_counts(manager))
+
+    assert _rollback("--apply", "--report", str(report)) == 1
+    assert "made against elsewhere:5432/another" in capsys.readouterr().out
+    assert (_records(manager), _link_counts(manager)) == before
+
+
 def test_rollback_refuses_while_a_rescout_apply_runs(tmp_path, manager, catalog, db_url, capsys):
     assert _apply(_plan(tmp_path, "--only", "works"), FakeScout()) == 0
     report = tmp_path / "rollback.json"

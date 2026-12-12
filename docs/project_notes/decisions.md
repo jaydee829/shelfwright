@@ -2779,3 +2779,12 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The works-merge recompute list is decided at plan time; a work in the cluster tagged
   between plan and apply can leave a blend stale until that author's next store.
 - Cost figures are assumptions until the pilot's printed token totals replace them.
+- Style-scout tasks share the enrich queue's 4 concurrent dispatches with deep passes; one
+  holds a slot for up to about 4 minutes, so a bulk import drains more slowly in `both` or
+  `tags` mode.
+- Contributor dedup has no reviewed-report gate (as before): its apply re-plans the style
+  operations it printed in the dry run rather than comparing against them.
+- **Executed**: locally the whole unit suite, and against a throwaway
+  `pgvector/pgvector:pg16` the re-scout, rollback, tag-merge, pre-migration works-merge and
+  deep-pass integration suites; the whole suite in CI. No model, search or embedding call
+  was made: the scout is a fake everywhere.
