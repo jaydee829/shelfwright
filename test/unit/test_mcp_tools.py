@@ -99,14 +99,19 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock
         mock_works,  # final Work retrieval
     ]
 
-    # session.execute(<select>).all() calls, in order: trope-rank, work-style-rank,
-    # author-style-rank — each returns (work_id, score) rows.
+    # session.execute(<select>) calls, in order: "is any work style-tagged?" (GH #72, asked
+    # before the session to decide whether tag embeddings are needed: no), trope-rank, the
+    # same question again in the style arm (no, so the arm is the legacy one),
+    # work-style-rank, author-style-rank. The rank selects return (work_id, score) rows
+    # from .all().
     mock_execute_results = [
         [(mock_works[0].id, 0.1)],  # trope-rank
         [(mock_works[1].id, 0.2)],  # work-style-rank
         [],  # author-style-rank
     ]
-    session.execute.side_effect = [MagicMock(all=MagicMock(return_value=rows)) for rows in mock_execute_results]
+    rank_results = [MagicMock(all=MagicMock(return_value=rows)) for rows in mock_execute_results]
+    no_tagged_work = MagicMock(scalar=MagicMock(return_value=False))
+    session.execute.side_effect = [no_tagged_work, rank_results[0], no_tagged_work, *rank_results[1:]]
 
     results = search_internal_database(target_tropes=["fantasy"], target_styles=["grimdark"])
     assert len(results) == 2
@@ -504,3 +509,34 @@ def test_enrich_and_persist_work_refuses_an_unrecognised_format_and_writes_nothi
     enrich_fast.assert_not_called()
     enqueue.assert_not_called()
     db.get_session.assert_not_called()
+
+
+def test_get_work_details_reports_a_tagged_works_own_tags_and_no_author_overlay(mock_db_manager, monkeypatch):
+    """GH #72: a tagged work lists tags per field; nothing comes from its legacy rows or its author."""
+    from agentic_librarian.mcp import server
+    from agentic_librarian.style_vocab.service import TagView
+
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    work_id = uuid4()
+    work = Work(id=work_id, title="Test Work", description="A test book", genres=["Drama"])
+    work.tropes = []
+    legacy = MagicMock(attribute_type="pacing")
+    legacy.style.name = "a long paragraph about some other book"
+    work.styles = [legacy]
+    author_style = MagicMock(attribute_type="lexicon")
+    author_style.style.name = "the author's general vocabulary"
+    work.contributors = [MagicMock(author=MagicMock(styles=[author_style]), role="Author")]
+    session.query.return_value.filter_by.return_value.first.return_value = work
+    tags = {
+        "pacing": [TagView("Brisk", "evidence", 2)],
+        "tone": [TagView("Dark", "evidence"), TagView("Wry", "memory")],
+    }
+    monkeypatch.setattr(server.style_reads, "work_style_tags", lambda _session, ids: {work_id: tags})
+
+    styles = get_work_details(str(work_id))["styles"]
+
+    assert styles["pacing"] == ["Brisk"]
+    assert styles["tone"] == ["Dark", "Wry"]
+    assert styles["lexicon"] == []  # the author's value is not filled in
+    assert len(styles) == 14 and all(isinstance(value, list) for value in styles.values())
+    assert sum(len(value) for value in styles.values()) == 3

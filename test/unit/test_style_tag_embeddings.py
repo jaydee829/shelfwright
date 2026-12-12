@@ -1,0 +1,177 @@
+"""Filling the vocabulary's tag embeddings (GH #72): what a tag is embedded as, that no
+embedding call is made while a session is open (GH #123), that a failure stores nothing and
+never reaches the caller, and that nothing happens until a work is tagged.
+
+The embedder is always a fake: no test here may reach a model."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from uuid import UUID
+
+import pytest
+
+from agentic_librarian.style_vocab import reads, service, tag_embeddings
+from agentic_librarian.style_vocab.service import EMBEDDING_DIMENSIONS, StyleStoreError, UnembeddedTag
+
+TAGS = [
+    UnembeddedTag(UUID(int=1), "book", "pacing", "Fast-Paced", "Constant forward drive and rapid scene turnover."),
+    UnembeddedTag(UUID(int=2), "book", "tone", "Dark", "Dwells on grim or disturbing material."),
+]
+
+
+class _Manager:
+    """Counts open sessions, so a test can measure the rule "no session during an embed"."""
+
+    def __init__(self):
+        self.open_sessions = 0
+        self.sessions_opened = 0
+
+    @contextmanager
+    def get_session(self):
+        self.open_sessions += 1
+        self.sessions_opened += 1
+        try:
+            yield object()
+        finally:
+            self.open_sessions -= 1
+
+
+@pytest.fixture
+def wired(monkeypatch):
+    """A manager plus fakes for the three database calls; `stored` collects what was written."""
+    manager = _Manager()
+    state = {"any_tagged": True, "pending": list(TAGS), "stored": []}
+    monkeypatch.setattr(reads, "any_tagged_work", lambda session: state["any_tagged"])
+    monkeypatch.setattr(service, "tags_without_embedding", lambda session, scope=None: list(state["pending"]))
+
+    def store(session, vectors):
+        state["stored"].append(dict(vectors))
+        return len(vectors)
+
+    monkeypatch.setattr(service, "store_tag_embeddings", store)
+    return manager, state
+
+
+@pytest.mark.parametrize(
+    ("field", "name", "definition", "expected"),
+    [
+        ("pacing", "Fast-Paced", "Constant forward drive.", "pacing: Fast-Paced — Constant forward drive."),
+        ("tone", "Dark", "  Dwells on grim material. ", "tone: Dark — Dwells on grim material."),
+        ("tone", "Wry", None, "tone: Wry"),
+        ("tone", "Wry", "  ", "tone: Wry"),
+    ],
+    ids=["with-definition", "definition-trimmed", "no-definition", "blank-definition"],
+)
+def test_embedding_text(field, name, definition, expected):
+    assert tag_embeddings.embedding_text(field, name, definition) == expected
+
+
+def test_fill_embeds_each_pending_tag_with_no_session_open_and_stores_them_once(wired):
+    manager, state = wired
+    open_sessions_during_embed = []
+    embedded = []
+
+    def embed(text):
+        open_sessions_during_embed.append(manager.open_sessions)
+        embedded.append(text)
+        return [float(len(embedded))] * 3
+
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, embed) == 2
+
+    assert open_sessions_during_embed == [0, 0]
+    assert embedded == [
+        "pacing: Fast-Paced — Constant forward drive and rapid scene turnover.",
+        "tone: Dark — Dwells on grim or disturbing material.",
+    ]
+    assert state["stored"] == [{UUID(int=1): [1.0] * 3, UUID(int=2): [2.0] * 3}]
+    assert manager.sessions_opened == 2 and manager.open_sessions == 0
+
+
+def test_fill_does_nothing_until_a_work_is_tagged(wired):
+    manager, state = wired
+    state["any_tagged"] = False
+
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: pytest.fail("must not embed")) == 0
+    assert state["stored"] == []
+    assert manager.sessions_opened == 1
+
+
+def test_fill_does_nothing_when_every_tag_is_embedded(wired):
+    manager, state = wired
+    state["pending"] = []
+
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: pytest.fail("must not embed")) == 0
+    assert state["stored"] == []
+
+
+def test_fill_reads_book_tags_only(wired, monkeypatch):
+    manager, _state = wired
+    scopes = []
+    monkeypatch.setattr(service, "tags_without_embedding", lambda session, scope=None: scopes.append(scope) or [])
+
+    tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: [0.0])
+    assert scopes == ["book"]
+
+
+def test_a_failed_embed_stores_nothing_and_does_not_raise(wired):
+    manager, state = wired
+    calls = []
+
+    def embed(text):
+        calls.append(text)
+        if len(calls) == 2:
+            raise RuntimeError("API key not valid")
+        return [0.0] * 3
+
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, embed) == 0
+    assert state["stored"] == []
+    assert manager.open_sessions == 0
+
+
+def test_a_database_failure_does_not_raise(wired, monkeypatch):
+    manager, _state = wired
+
+    def boom(session):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(reads, "any_tagged_work", boom)
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: [0.0]) == 0
+
+
+def test_a_fill_already_running_is_not_waited_for(wired):
+    manager, state = wired
+    assert tag_embeddings._fill_lock.acquire(blocking=False)
+    try:
+        assert tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: pytest.fail("must not embed")) == 0
+    finally:
+        tag_embeddings._fill_lock.release()
+    assert manager.sessions_opened == 0 and state["stored"] == []
+    # and the lock is free again afterwards
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, lambda text: [0.0] * 3) == 2
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        return type("R", (), {"rowcount": 1})()
+
+
+def test_store_refuses_a_vector_of_the_wrong_size_before_writing_anything():
+    session = _RecordingSession()
+    vectors = {UUID(int=1): [0.0] * EMBEDDING_DIMENSIONS, UUID(int=2): [0.0] * 3}
+    with pytest.raises(StyleStoreError, match="3 dimensions, not 1536"):
+        service.store_tag_embeddings(session, vectors)
+    assert session.statements == []
+
+
+def test_store_writes_one_guarded_update_per_tag_in_id_order():
+    session = _RecordingSession()
+    vectors = {UUID(int=2): [0.0] * EMBEDDING_DIMENSIONS, UUID(int=1): [1.0] * EMBEDDING_DIMENSIONS}
+    assert service.store_tag_embeddings(session, vectors) == 2
+    ids = [statement.compile().params["id_1"] for statement in session.statements]
+    assert ids == [UUID(int=1), UUID(int=2)]
+    assert all("embedding IS NULL" in str(statement) for statement in session.statements)

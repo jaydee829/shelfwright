@@ -56,7 +56,8 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "search_internal_database",
-        "Vector search the catalog by tropes/styles; exclude_* are negative targets (session constraints).",
+        "Vector search the catalog by tropes/styles; exclude_* are negative targets (session constraints). "
+        "Styles may be exact approved style tags (e.g. Fast-Paced, Dry) or free text; exact tags match best.",
         _schema(
             {
                 "target_tropes": _STR_ARRAY,
@@ -92,7 +93,9 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "get_work_details",
-        "Deep metadata + tropes + styles for a work id.",
+        "Deep metadata + tropes + styles for a work id. styles is per style field: a list of approved "
+        "tags for a style-tagged book (the book's own; an empty list = unknown, nothing is taken from "
+        "the author), or one free-text description for a book not tagged yet.",
         _schema({"work_id": _STR}, required=["work_id"]),
         mcp_server.get_work_details,
     ),

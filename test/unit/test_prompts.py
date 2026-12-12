@@ -274,3 +274,53 @@ def test_librarian_prompts_no_longer_excuse_talking_about_a_book_without_present
     """ADR-073: the old rule ("talking about a book the reader brought up ... needs no
     call") is why a whole reply about Cinder left no row for it."""
     assert "without recommending it, needs no call" not in _normalize(CHARTER_TEXTS[backend])
+
+
+# --- GH #72: the agents know the style tags ------------------------------------------------------
+
+
+def _book_fields():
+    from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
+
+    return SEED_VOCABULARY.fields_for(Entity.WORK)
+
+
+@pytest.mark.parametrize("style_field", _book_fields(), ids=[f.name for f in _book_fields()])
+def test_analyst_is_given_every_approved_book_tag_by_field(style_field):
+    line = f"{style_field.name}: {', '.join(style_field.approved_names)}"
+    assert line in prompts.ANALYST_INSTRUCTION
+    assert line in prompts.style_tag_list()
+
+
+def test_analyst_tag_list_is_the_fourteen_book_fields_and_no_narrator_or_edition_field():
+    lines = prompts.style_tag_list().splitlines()
+    assert [line.split(":")[0] for line in lines] == [f.name for f in _book_fields()]
+    assert len(lines) == 14
+    assert sum(len(line.split(": ", 1)[1].split(", ")) for line in lines) == 108
+    for narrator_or_edition_only in ("voice_differentiation", "production_quality", "Studio Polish", "Full Cast"):
+        assert narrator_or_edition_only not in prompts.ANALYST_INSTRUCTION
+
+
+def test_analyst_may_still_answer_in_free_text():
+    text = " ".join(prompts.ANALYST_INSTRUCTION.split())
+    assert "write it as that exact tag" in text
+    assert "keep a short free-text phrase; it is still accepted" in text
+    assert "Respond with the structured fields tropes, styles, session_constraints." in text
+
+
+def test_critic_is_told_both_shapes_of_a_works_styles():
+    text = " ".join(CRITIC_INSTRUCTION.split())
+    assert "Its 'styles' come in one of two shapes" in text
+    assert "an empty list means nothing is known for that field" in text
+    assert "do not assume the author's usual style" in text
+
+
+def test_tool_descriptions_describe_the_tagged_shape():
+    from agentic_librarian.agents.backends import claude_tools
+    from agentic_librarian.mcp import server
+
+    assert "LIST of tags from the approved vocabulary" in server.get_work_details.__doc__
+    assert "exact style tags" in server.search_internal_database.__doc__
+    described = {name: description for name, description, _schema, _fn in claude_tools._TOOL_SCHEMAS}
+    assert "a list of approved tags for a style-tagged book" in described["get_work_details"]
+    assert "exact approved style tags" in described["search_internal_database"]
