@@ -434,6 +434,21 @@ def test_an_outage_that_outlasts_the_pause_stops_the_run_without_spending_on_oth
     assert result.outcomes == []
 
 
+def test_a_failing_closing_recompute_still_returns_the_paid_runs_tally(loop, monkeypatch):
+    def boom(db_manager, authors):
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(sr, "recompute_profiles", boom)
+    report = _report(2)
+    result, _seen = loop(report, lambda planned, attempt: _ok(planned), sr.Budget(1000, 1000))
+
+    assert result.count(sr.SCOUTED) == 2 and result.calls.total == 12
+    assert result.recompute_error == "RuntimeError: connection lost"
+    summary = sr.format_apply_summary(result, sr.Budget(1000, 1000), {"by_kind": {}, "proposed_tags_in_vocabulary": 0})
+    assert "the closing recompute failed (RuntimeError: connection lost)" in summary
+    assert "Calls: 12 of 1000" in summary
+
+
 def test_failed_and_skipped_entities_do_not_stop_the_run(loop):
     report = _report(3)
     statuses = {report.entities[0].id: sr.FAILED, report.entities[1].id: sr.MISSING, report.entities[2].id: sr.SCOUTED}

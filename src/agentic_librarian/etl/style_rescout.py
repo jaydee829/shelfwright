@@ -755,6 +755,7 @@ class ApplyResult:
     stop_detail: str = ""
     calls: CallCounts = field(default_factory=CallCounts)
     recomputed_authors: int = 0
+    recompute_error: str | None = None
 
     def count(self, status: str) -> int:
         return sum(1 for outcome in self.outcomes if outcome.status == status)
@@ -951,9 +952,13 @@ def apply_report(
         result.remaining = queue
         if queue and result.stopped is None:
             result.stopped = "budget"
-        result.recomputed_authors = recompute_profiles(
-            db_manager, {author for outcome in result.outcomes for author in outcome.authors}
-        )
+        try:
+            result.recomputed_authors = recompute_profiles(
+                db_manager, {author for outcome in result.outcomes for author in outcome.authors}
+            )
+        except Exception as error:  # noqa: BLE001 - the paid run's tally must still be printed
+            # Every store already recomputed its authors; this pass is only the closing one.
+            result.recompute_error = f"{type(error).__name__}: {error}"
     finally:
         try:
             lock_connection.execute(APPLY_UNLOCK, {"namespace": APPLY_LOCK_NAMESPACE})
@@ -1031,6 +1036,11 @@ def format_apply_summary(result: ApplyResult, budget: Budget, coverage: dict[str
         "(billing can be higher: the provider's list leaves out uncited queries)",
         f"Author profiles recomputed: {result.recomputed_authors}",
     ]
+    if result.recompute_error:
+        lines.append(
+            f"  the closing recompute failed ({result.recompute_error}); every store already recomputed its "
+            "own authors, so profiles are current unless a store raced another"
+        )
     for outcome in result.outcomes:
         if outcome.status in (FAILED, MISSING):
             lines.append(f"  {outcome.status}: {outcome.entity.key}  {outcome.detail}")
@@ -1106,7 +1116,10 @@ def _run_apply(
     print(f"Database: {target}")
     print(f"Report generated at {report.generated_at} against {report.database}")
     if target != report.database:
-        print(f"NOTE: the report was generated against {report.database}, not {target}.")
+        # A paid run consumes the report reviewed for THIS database, nothing else.
+        raise RescoutRefusedError(
+            f"the report was generated against {report.database}, not {target}; nothing was scouted"
+        )
 
     def progress(outcome: EntityOutcome) -> None:
         print(f"  {outcome.status:13} {outcome.entity.key}  {outcome.detail}", flush=True)
@@ -1211,6 +1224,9 @@ def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] 
                 raise ReportError(f"cannot read the report at {args.report}: {error}") from error
             result = _run_apply(db_manager, parse_report(report_text), args, scout_factory or _default_scout)
         elif args.sweep:
+            if args.ids or args.reasons != list(STRUCTURAL_REASONS):
+                # The unattended mode is safe because it takes only what is due.
+                raise RescoutRefusedError("--sweep selects only what is due: --ids and --reasons are not allowed")
             _budget(args)
             report = _plan(db_manager, args, SWEEP_REASONS)
             print(format_plan_summary(report))

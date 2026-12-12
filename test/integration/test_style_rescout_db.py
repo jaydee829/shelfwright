@@ -375,6 +375,30 @@ def test_only_and_limit_and_explicit_ids(tmp_path, manager, catalog):
     assert not (tmp_path / "c.json").exists()
 
 
+def test_a_report_made_against_another_database_is_refused(tmp_path, manager, catalog, capsys):
+    path = _plan(tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["database"] = "elsewhere:5432/another"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    scout = FakeScout()
+    assert _apply(path, scout) == 1
+    assert scout.calls == [] and _records(manager) == {}
+    assert "generated against elsewhere:5432/another" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [["--ids", "IDS"], ["--reasons", "never_scouted"]])
+def test_the_sweep_takes_only_what_is_due(tmp_path, manager, catalog, capsys, extra):
+    ids_file = tmp_path / "ids.txt"
+    ids_file.write_text(f"work:{catalog['works:Third Book']}\n", encoding="utf-8")
+    extra = [str(ids_file) if arg == "IDS" else arg for arg in extra]
+    scout = FakeScout()
+    report = tmp_path / "sweep.json"
+    assert sr.main(["--sweep", "--report", str(report), *extra, *BIG], scout_factory=lambda: scout) == 1
+    assert scout.calls == [] and not report.exists() and _records(manager) == {}
+    assert "--sweep selects only what is due" in capsys.readouterr().out
+
+
 def test_a_report_is_never_overwritten(tmp_path, manager, catalog, capsys):
     path = _plan(tmp_path)
     before = path.read_text(encoding="utf-8")
