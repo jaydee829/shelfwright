@@ -419,6 +419,9 @@ def test_fixture_really_is_the_pre_migration_schema(pre_migration_session):
     columns = {c["name"] for c in insp.get_columns("suggestions")}
     assert not columns & {"turn_id", "because_tropes", "because_title", "verdict_at", "turn_position"}
     assert "turn_id" not in {c["name"] for c in insp.get_columns("messages")}
+    # Below a7b8c9d0e1f2 too: the style-tag paths of the merge tools (GH #72) must stay away.
+    assert not insp.has_table("style_scout_records")
+    assert not insp.has_table("work_style_tags")
 
 
 def test_works_merge_plans_and_applies_on_the_pre_migration_schema(pre_migration_session, tmp_path):
@@ -440,10 +443,12 @@ def test_works_merge_plans_and_applies_on_the_pre_migration_schema(pre_migration
     assert not [t for t in db_.parse_works_merge_report(report_path.read_text(encoding="utf-8")) if "to_read" in t]
     assert comp.drop_duplicate_suggestion_ids == [dropped]
     assert set(comp.repoint_suggestion_ids) == {repointed_active, repointed_resolved}
+    assert (comp.style_tag_ops, comp.recompute_author_ids) == ([], [])
 
     applied = db_.apply_works_merge(session, report_path)
     session.flush()
 
+    assert (applied["move_style_tags"], applied["drop_style_tags"], applied["recompute_author_profile"]) == (0, 0, 0)
     assert applied["repoint_suggestion"] == 2
     assert applied["drop_duplicate_suggestion"] == 1
     assert applied["delete_work"] == 1

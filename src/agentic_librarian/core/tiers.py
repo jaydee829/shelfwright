@@ -93,3 +93,14 @@ def grounding_model_name() -> str:
     """Single source of truth for the grounded-scout model id — budgets count usage rows
     by this name, and scouts/grounded_llm.py resolves its model from it."""
     return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or "gemini-2.5-flash"
+
+
+def grounded_model_names() -> tuple[str, ...]:
+    """Every model whose usage rows count against the grounded-call budgets: the grounding
+    model, and the style scout's research model when STYLE_RESEARCH_MODEL names another
+    (GH #72). With that setting unset this is the grounding model alone, as before."""
+    names = [grounding_model_name()]
+    research = os.environ.get("STYLE_RESEARCH_MODEL")
+    if research and research not in names:
+        names.append(research)
+    return tuple(names)

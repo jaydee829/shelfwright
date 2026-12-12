@@ -1,16 +1,24 @@
 """Dedup Author/Narrator rows that differ only by case/whitespace, folding all links onto one
 survivor (Spec 2026-06-23). Session in, summary out; the CLI is scripts/clean_catalog.py. Sibling
-of etl/tag_backfill.py for the contributor tables."""
+of etl/tag_backfill.py for the contributor tables.
+
+Style tags (GH #72): a loser's scouted style tags and scout record go to the survivor when
+the survivor has none of its own, and are deleted otherwise; a loser author's blended
+profile is deleted and the survivor's recomputed once it holds the loser's works. The rule
+and the code are in etl/style_tag_merge.py; the dry run lists each operation by id. Nothing
+style-related is touched in a database that has no style-tag tables yet."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import Author, AuthorStyle, Narrator, NarratorStyle, WorkContributor, edition_narrators
+from agentic_librarian.etl import style_tag_merge
+from agentic_librarian.style_vocab.vocabulary import Entity
 
 
 def norm_name(name: str | None) -> str:
@@ -43,6 +51,9 @@ class ContributorChange:
     kind: str  # "author" | "narrator"
     survivor: str
     merged: list[str]  # loser display names folded into the survivor
+    # GH #72: one line per loser that holds style tags or a scout record, saying whether
+    # they move to the survivor or are dropped, by id.
+    style_tags: list[str] = field(default_factory=list)
 
 
 def _merge_authors(session: Session) -> list[ContributorChange]:
@@ -75,9 +86,16 @@ def _merge_authors(session: Session) -> list[ContributorChange]:
                 else:
                     st.author_id = survivor.id
             session.flush()  # land re-points before deleting the loser row (no dangling FK)
+        planned = style_tag_merge.plan_merges(session, Entity.AUTHOR, survivor.id, [a.id for a in losers])
+        style_tag_merge.apply_merges(session, Entity.AUTHOR, survivor.id, [a.id for a in losers], planned)
+        for loser in losers:
             session.delete(loser)
         session.flush()
-        changes.append(ContributorChange("author", survivor.name, [a.name for a in losers]))
+        # The survivor now holds every loser's works; its blended profile follows.
+        style_tag_merge.recompute_author_profiles(session, [survivor.id])
+        changes.append(
+            ContributorChange("author", survivor.name, [a.name for a in losers], [op.describe() for op in planned])
+        )
     return changes
 
 
@@ -122,9 +140,14 @@ def _merge_narrators(session: Session) -> list[ContributorChange]:
                 else:
                     st.narrator_id = survivor.id
             session.flush()
+        planned = style_tag_merge.plan_merges(session, Entity.NARRATOR, survivor.id, [n.id for n in losers])
+        style_tag_merge.apply_merges(session, Entity.NARRATOR, survivor.id, [n.id for n in losers], planned)
+        for loser in losers:
             session.delete(loser)
         session.flush()
-        changes.append(ContributorChange("narrator", survivor.name, [n.name for n in losers]))
+        changes.append(
+            ContributorChange("narrator", survivor.name, [n.name for n in losers], [op.describe() for op in planned])
+        )
     return changes
 
 
@@ -132,9 +155,14 @@ def plan_contributor_changes(session: Session) -> list[ContributorChange]:
     """Read-only preview of the merges apply would perform (authors + narrators)."""
     out: list[ContributorChange] = []
     for kind, rows in (("author", session.query(Author).all()), ("narrator", session.query(Narrator).all())):
+        entity = Entity.AUTHOR if kind == "author" else Entity.NARRATOR
         for group in _dup_groups(rows):
             survivor = _pick_survivor(group)
-            out.append(ContributorChange(kind, survivor.name, [r.name for r in group if r.id != survivor.id]))
+            losers = [r for r in group if r.id != survivor.id]
+            planned = style_tag_merge.plan_merges(session, entity, survivor.id, [r.id for r in losers])
+            out.append(
+                ContributorChange(kind, survivor.name, [r.name for r in losers], [op.describe() for op in planned])
+            )
     return out
 
 

@@ -743,3 +743,20 @@ This file tracks work history and ticket references.
 - **Notes**: Nothing is tagged on prod, so behaviour is unchanged there;
   `test_style_readers_untagged_baseline.py` compares every reader with a recording from the
   previous commit. Weights: evidence 1.0, memory 0.6, author profile 0.3.
+
+### 2026-12-12 - Style vocabulary, PR C of four: writers, the re-scout and the maintenance tools (GH #72, #82, #178; ADR-078)
+- **Status**: PR open (PRs #205 and #206 merged). No migration. Production is unchanged after
+  the merge: `STYLE_SCOUT_MODE` defaults to `legacy`. Every paid or prod step (the mode
+  switch, the pilot, the batches, a sweep schedule) needs the owner's approval; procedure in
+  `docs/runbooks/style-rescout.md`.
+- **Description**: The evidence scout runs for new books as its own Cloud Tasks request after
+  the deep pass (`enrichment/style_scout.py`, `POST /internal/style-scout/{work_id}`), for
+  the work, its audiobook editions, its unscouted authors and narrators. The re-scout tool
+  (`scripts/rescout_styles.py`) plans, reports and applies under call budgets, resumably,
+  with a `--sweep` mode for thin books; `scripts/rollback_style_tags.py` takes back a window
+  of scouts. The works merge, contributor dedup and constraint dedup gate carry or drop tags
+  and recompute author blends. Research and classify models are set separately.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/72
+- **Notes**: Legacy retirement and the reader fallback removal are later steps (build plan).
+  Deferred: a similarity floor for mapping free-text requests to tags, until real data
+  exists. #178 closes with the retirement.

@@ -1,0 +1,328 @@
+"""The sequenced evidence scout (style_vocab/pipeline.py) and its settings, with a fake scout.
+No model call is made."""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+import pytest
+
+from agentic_librarian.style_vocab import pipeline, settings
+from agentic_librarian.style_vocab.merge import EVIDENCE, MEMORY
+from agentic_librarian.style_vocab.pipeline import (
+    CLASSIFY,
+    PROBE,
+    RESEARCH,
+    WORST_CASE_CALLS,
+    WORST_CASE_GROUNDED_CALLS,
+    CallCounts,
+    Deadline,
+    ProviderOutageError,
+    ScoutFailedError,
+    Subject,
+    TimeBudgetExceededError,
+    is_provider_outage,
+    scout_subject,
+)
+from agentic_librarian.style_vocab.vocabulary import Entity
+from test.style_fakes import ApiError, FakeScout
+
+
+def _work(title: str = "An Invented Book") -> Subject:
+    return Subject(Entity.WORK, uuid4(), title=title, authors=("Ann Author",))
+
+
+def test_a_verified_subject_is_researched_classified_three_times_probed_and_filled_from_memory():
+    scout = FakeScout()
+    result = scout_subject(scout, _work())
+
+    assert result.calls.by_phase == {RESEARCH: 1, CLASSIFY: 3, PROBE: 1, pipeline.MEMORY: 1}
+    assert (result.calls.grounded, result.calls.total) == (1, 6)
+    assert result.calls.search_queries == 2
+    assert result.classify_runs_parsed == 3
+    assert result.evidence.shortfall is None
+    assert result.evidence.memory_gate == "passed"
+    tags = {name: [(t.name, t.provenance) for t in stored] for name, stored in result.merged.tags.items() if stored}
+    assert tags == {
+        "pacing": [("Brisk", EVIDENCE)],
+        "prose_density": [("Lean", EVIDENCE)],
+        "thematic_depth": [("Moderate", EVIDENCE)],
+        "humor": [("Serious", EVIDENCE)],
+        "tone": [("Dark", EVIDENCE)],
+        "perspective": [("First-Person", EVIDENCE)],
+        "lexicon": [("Everyday", MEMORY)],
+    }
+
+
+def test_memory_is_asked_only_about_fields_the_evidence_left_empty_plus_perspective():
+    asked = {}
+
+    class Scout(FakeScout):
+        def classify_style_from_memory(self, entity, subject, only=None):
+            asked["only"] = set(only)
+            return super().classify_style_from_memory(entity, subject, only)
+
+    scout_subject(Scout(), _work())
+    covered = {"pacing", "prose_density", "thematic_depth", "humor", "tone"}
+    assert asked["only"].isdisjoint(covered)
+    assert {"perspective", "lexicon", "style"} <= asked["only"]
+
+
+@pytest.mark.parametrize(("how", "shortfall"), [("not_verified", "not verified"), ("no_search", "search did not fire")])
+def test_without_evidence_nothing_is_classified_and_memory_is_not_asked(how, shortfall):
+    scout = FakeScout({"An Invented Book": how})
+    result = scout_subject(scout, _work())
+
+    assert result.merged is None
+    assert result.evidence.shortfall == shortfall
+    assert result.evidence.memory_gate == "not_asked"
+    assert scout.count("classify") == scout.count("probe") == scout.count("memory") == 0
+    # The fake reports three research calls when the search never fired.
+    assert result.calls.grounded == (3 if how == "no_search" else 1)
+
+
+def test_verified_research_that_yields_no_tag_is_not_enough_evidence():
+    class Empty(FakeScout):
+        def classify_style_evidence(self, entity, note):
+            return {}
+
+        def classify_style_from_memory(self, entity, subject, only=None):
+            return {}
+
+    result = scout_subject(Empty(), _work())
+    assert result.merged is None
+    assert result.evidence.shortfall == "evidence gave no tags"
+
+
+def test_unparseable_classify_runs_do_not_become_tags():
+    class Garbled(FakeScout):
+        def classify_style_evidence(self, entity, note):
+            return None
+
+        def classify_style_from_memory(self, entity, subject, only=None):
+            return {}
+
+    result = scout_subject(Garbled(), _work())
+    assert result.merged is None
+    assert result.evidence.shortfall == "too few classify runs parsed"
+    assert result.calls.by_phase[CLASSIFY] == 3
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ApiError(429), True),
+        (ApiError(500), True),
+        (ApiError(503), True),
+        (ApiError(401), True),
+        (ApiError(403), True),
+        (ApiError(400, "API key not valid"), True),
+        (ApiError(400, "billing account is disabled"), True),
+        (ApiError(400, "the request is malformed"), False),
+        (ApiError(404), False),
+        (TimeoutError("read timed out"), True),
+        (ConnectionError("reset"), True),
+        (ValueError("bad json"), False),
+        (ProviderOutageError("wrapped"), True),
+    ],
+)
+def test_provider_outage_classification(error, expected):
+    assert is_provider_outage(error) is expected
+
+
+def test_a_transport_error_is_recognised_by_its_class_name():
+    class ReadTimeout(Exception):  # noqa: N818 - httpx's name is what is being recognised
+        pass
+
+    assert is_provider_outage(ReadTimeout()) is True
+
+
+def test_a_research_failure_that_cannot_say_how_many_calls_it_made_counts_the_worst_case():
+    """A budget must never be undercounted: a scout whose exception carries no attempt count
+    is charged every research retry it could have made."""
+    calls = CallCounts()
+    with pytest.raises(ProviderOutageError):
+        scout_subject(FakeScout({"An Invented Book": ApiError(429)}), _work(), calls=calls)
+    assert (calls.grounded, calls.total) == (WORST_CASE_GROUNDED_CALLS, WORST_CASE_GROUNDED_CALLS)
+
+
+def test_a_research_failure_counts_the_grounded_calls_the_scout_actually_made():
+    """The search did not fire on the first call; the retry raised. Two grounded calls were
+    made and paid for, and the budget must see both."""
+    from agentic_librarian.scouts.grounded_llm import GroundedAnswer
+    from agentic_librarian.style_vocab.scout import EvidenceStyleScout
+
+    class Provider:
+        grounded = 0
+
+        def generate_with_grounding(self, prompt):
+            self.grounded += 1
+            if self.grounded == 1:
+                return GroundedAnswer("Note.\nVERIFIED: true\nSOURCES: 2\n", (), ())
+            raise ApiError(503, "overloaded")
+
+        def generate(self, prompt, grounded=True):
+            raise AssertionError("no ungrounded call may follow a failed research call")
+
+    provider = Provider()
+    calls = CallCounts()
+    with pytest.raises(ProviderOutageError):
+        scout_subject(EvidenceStyleScout(api_key="k", llm=provider), _work(), calls=calls)
+    assert provider.grounded == 2
+    assert (calls.grounded, calls.total) == (2, 2)
+
+
+def test_a_research_failure_that_is_not_an_outage_is_a_scout_failure():
+    with pytest.raises(ScoutFailedError):
+        scout_subject(FakeScout({"An Invented Book": ValueError("blocked response")}), _work())
+
+
+def test_an_outage_in_a_classify_call_abandons_the_subject_instead_of_storing_a_partial_result():
+    class Down(FakeScout):
+        def classify_style_evidence(self, entity, note):
+            raise ApiError(503)
+
+    calls = CallCounts()
+    with pytest.raises(ProviderOutageError):
+        scout_subject(Down(), _work(), calls=calls)
+    assert calls.by_phase[CLASSIFY] == 1
+
+
+def test_one_failed_classify_run_leaves_the_other_two_to_agree():
+    class Flaky(FakeScout):
+        seen = 0
+
+        def classify_style_evidence(self, entity, note):
+            Flaky.seen += 1
+            if Flaky.seen == 1:
+                raise ValueError("garbled")
+            return super().classify_style_evidence(entity, note)
+
+    result = scout_subject(Flaky(), _work())
+    assert result.classify_runs_parsed == 2
+    assert [t.name for t in result.merged.tags["pacing"]] == ["Brisk"]
+
+
+def test_a_failed_probe_closes_the_memory_gate_and_keeps_the_evidence():
+    class NoProbe(FakeScout):
+        def probe_style_memory(self, entity, title=None, authors=(), name=None):
+            raise ValueError("no answer")
+
+    result = scout_subject(NoProbe(), _work())
+    assert result.evidence.memory_gate == "failed"
+    assert result.merged.tags["lexicon"] == []
+    assert [t.name for t in result.merged.tags["pacing"]] == ["Brisk"]
+
+
+def test_no_call_starts_after_the_deadline():
+    now = [0.0]
+    deadline = Deadline(10, clock=lambda: now[0])
+
+    class Slow(FakeScout):
+        def classify_style_evidence(self, entity, note):
+            now[0] += 6
+            return super().classify_style_evidence(entity, note)
+
+    scout = Slow()
+    calls = CallCounts()
+    with pytest.raises(TimeBudgetExceededError):
+        scout_subject(scout, _work(), deadline=deadline, calls=calls)
+    # Two classify calls ran (0s and 6s); the third would have started at 12s.
+    assert scout.count("classify") == 2
+    assert calls.by_phase[CLASSIFY] == 2
+
+
+def test_worst_case_is_every_retry_every_run_the_probe_and_memory():
+    assert (WORST_CASE_GROUNDED_CALLS, WORST_CASE_CALLS) == (3, 8)
+
+
+@pytest.mark.parametrize(
+    ("entity", "kwargs", "method"),
+    [
+        (Entity.AUTHOR, {"name": "Ann Author"}, "research"),
+        (Entity.NARRATOR, {"name": "Ned Narrator"}, "research"),
+        (Entity.EDITION, {"title": "An Invented Book", "authors": ("Ann Author",), "narrators": ("Ned Narrator",)}, ""),
+    ],
+)
+def test_every_kind_of_subject_is_scouted(entity, kwargs, method):
+    result = scout_subject(FakeScout(), Subject(entity, uuid4(), **kwargs))
+    assert result.merged is not None
+    assert any(result.merged.tags.values())
+
+
+# --- settings -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "mode", "tags", "legacy"),
+    [
+        (None, "legacy", False, True),
+        ("", "legacy", False, True),
+        ("legacy", "legacy", False, True),
+        ("both", "both", True, True),
+        ("TAGS", "tags", True, False),
+        ("tgas", "legacy", False, True),
+    ],
+)
+def test_style_scout_mode_defaults_to_legacy_and_a_typo_does_not_start_a_paid_scout(
+    monkeypatch, value, mode, tags, legacy
+):
+    if value is None:
+        monkeypatch.delenv("STYLE_SCOUT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("STYLE_SCOUT_MODE", value)
+    assert settings.style_scout_mode() == mode
+    assert settings.writes_tags() is tags
+    assert settings.writes_legacy() is legacy
+
+
+def test_models_are_set_separately_and_fall_back_to_the_grounding_model(monkeypatch):
+    for name in ("STYLE_RESEARCH_MODEL", "STYLE_CLASSIFY_MODEL", "GROUNDING_MODEL", "EXPLORER_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    assert (settings.research_model(), settings.classify_model()) == ("gemini-2.5-flash", "gemini-2.5-flash")
+    monkeypatch.setenv("GROUNDING_MODEL", "model-g")
+    assert (settings.research_model(), settings.classify_model()) == ("model-g", "model-g")
+    monkeypatch.setenv("STYLE_RESEARCH_MODEL", "model-r")
+    monkeypatch.setenv("STYLE_CLASSIFY_MODEL", "model-c")
+    assert (settings.research_model(), settings.classify_model()) == ("model-r", "model-c")
+
+
+def test_intervals_are_the_specs_and_each_is_a_named_setting(monkeypatch):
+    for name in (
+        "STYLE_RESCOUT_THIN_RECENT_DAYS",
+        "STYLE_RESCOUT_THIN_OLDER_DAYS",
+        "STYLE_RESCOUT_SEARCH_FAILED_DAYS",
+        "STYLE_RESCOUT_RECENT_WORK_YEARS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    assert settings.intervals() == settings.Intervals(30, 180, 7, 1)
+    monkeypatch.setenv("STYLE_RESCOUT_THIN_RECENT_DAYS", "14")
+    monkeypatch.setenv("STYLE_RESCOUT_SEARCH_FAILED_DAYS", "nonsense")
+    assert settings.intervals() == settings.Intervals(14, 180, 7, 1)
+
+
+def test_the_scout_uses_the_research_provider_for_research_and_the_classify_provider_for_the_rest():
+    from agentic_librarian.scouts.grounded_llm import GroundedAnswer
+    from agentic_librarian.style_vocab.scout import EvidenceStyleScout
+
+    class Provider:
+        def __init__(self):
+            self.grounded, self.plain = 0, 0
+
+        def generate_with_grounding(self, prompt):
+            self.grounded += 1
+            return GroundedAnswer("Note.\nYEAR: 2019\nSERIES: none\nVERIFIED: true\nSOURCES: 2\n", ("q",), ("u",))
+
+        def generate(self, prompt, grounded=True):
+            self.plain += 1
+            return '{"pacing": "Brisk"}'
+
+    research, classify = Provider(), Provider()
+    scout = EvidenceStyleScout(api_key="k", llm=research, classify_llm=classify)
+    note = scout.research_work_style("An Invented Book", ["Ann Author"])
+    scout.classify_style_evidence(Entity.WORK, note)
+    scout.probe_style_memory(Entity.WORK, "An Invented Book", ["Ann Author"])
+    scout.classify_style_from_memory(Entity.WORK, '"An Invented Book" by Ann Author', ["lexicon"])
+
+    assert (research.grounded, research.plain) == (1, 0)
+    assert (classify.grounded, classify.plain) == (0, 3)

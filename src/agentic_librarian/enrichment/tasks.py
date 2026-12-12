@@ -14,7 +14,8 @@ Config (wired in prod in Stage 4; absent in local dev → enqueue is a logged no
                         when unset — so in prod it must be set to match on both sides.
 
 The same config env vars now also drive POST /internal/complete-edition/{work_id} (the
-edition-completion pass enqueued by enqueue_edition_completion after a history format change)."""
+edition-completion pass enqueued by enqueue_edition_completion after a history format change)
+and POST /internal/style-scout/{work_id} (the evidence style scout, enqueue_style_scout)."""
 
 from __future__ import annotations
 
@@ -119,4 +120,40 @@ def enqueue_edition_completion(
         task["schedule_time"] = schedule_time  # proto-plus coerces datetime -> Timestamp
     _client().create_task(parent=queue, task=task)
     logger.info("enqueued edition completion for work %s format %s", work_id, fmt)
+    return True
+
+
+def enqueue_style_scout(
+    work_id: str, user_id: str | None = None, round_number: int = 1, schedule_time: datetime | None = None
+) -> bool:
+    """Enqueue the evidence style scout for a work (GH #72; enrichment/style_scout.py).
+    Returns True if enqueued, False if Cloud Tasks is not configured (local dev).
+
+    Its own task, on the enrichment queue, so that its time and its failures are not the
+    deep pass's. round_number counts the re-enqueues a request makes to finish subjects its
+    time budget cut off; the receiver stops re-enqueueing at a fixed bound."""
+    queue = os.environ.get("CLOUD_TASKS_QUEUE")
+    base = os.environ.get("ENRICH_TARGET_BASE_URL")
+    sa = os.environ.get("ENRICH_INVOKER_SA")
+    if not (queue and base and sa):
+        logger.info("style-scout enqueue skipped — Cloud Tasks not configured (work %s)", work_id)
+        return False
+
+    path_url = f"{base.rstrip('/')}/internal/style-scout/{work_id}"
+    url = f"{path_url}?round={int(round_number)}"
+    if user_id:
+        url += f"&user_id={quote(user_id)}"
+    # Audience excludes the query string, as for the other two tasks.
+    audience = os.environ.get("ENRICH_OIDC_AUDIENCE") or path_url
+    task = {
+        "http_request": {
+            "http_method": "POST",
+            "url": url,
+            "oidc_token": {"service_account_email": sa, "audience": audience},
+        }
+    }
+    if schedule_time is not None:
+        task["schedule_time"] = schedule_time
+    _client().create_task(parent=queue, task=task)
+    logger.info("enqueued style scout for work %s (round %s)", work_id, round_number)
     return True
