@@ -2862,3 +2862,9 @@ This file documents key architectural decisions, their context, and trade-offs.
   column-explicit and are tested at `a7b8c9d0e1f2` (`test_style_prompt_versions_db.py`).
 - Migrate before merge (ADR-058): additive and nullable, so the code still in production
   runs unchanged on the migrated table.
+- **Executed**: locally the whole unit suite (3987 passed), and against a local
+  `pgvector` Postgres the new prompt-versions suite (migration round trip on a scratch
+  database; works merge, plain delete and rollback at `a7b8c9d0e1f2`) and every style and
+  migration integration test; the whole suite in CI. The wheel was built and inspected for
+  the prompt files; the image workflow loads them from the production image. No model call
+  was made.

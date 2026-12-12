@@ -296,7 +296,9 @@ def test_a_rejected_key_stops_the_run_and_leaves_no_record_for_the_subject(tmp_p
 
     healthy = FakeScout()
     assert _apply(path, healthy) == 0
-    assert healthy.researched() == order[1:]
+    # The healthy apply runs two subjects at once (default concurrency), so which one
+    # starts first is a thread race: compare the set, in either order.
+    assert sorted(healthy.researched()) == sorted(order[1:])
     assert {r["outcome"] for r in _records(manager).values()} == {"tagged"}
     assert len(_records(manager)) == 3
 
@@ -484,6 +486,7 @@ def test_the_thin_sweep_rescouts_only_what_is_due(tmp_path, manager, catalog, ca
         "memory": 1,
         "failure": None,
         "scouted_at": None,
+        "prompts": prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"]),
     }
     assert records[f"works:{catalog['works:Third Book']}"]["attempts"] == 1
     assert "Scouted: 2" in capsys.readouterr().out
@@ -518,6 +521,7 @@ def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_ear
         "memory": 1,
         "failure": None,
         "scouted_at": None,
+        "prompts": prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"]),
     }
 
     # A later re-scout that finds nothing keeps the tags and notes the failed attempt.
@@ -527,6 +531,8 @@ def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_ear
     _apply(_plan(tmp_path, "--ids", str(ids_file), name="explicit.json"), FakeScout({"Third Book": "not_verified"}))
     after = _records(manager)[key]
     assert (after["outcome"], after["attempts"], after["failure"]) == ("tagged", 3, "not verified")
+    # The kept tags keep the versions that produced them, not the failed attempt's.
+    assert after["prompts"] == prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"])
     assert _link_counts(manager) == links_before
 
     # Its tags stand and are not thin, so no later plan picks it up on the strength of that
