@@ -604,6 +604,20 @@ def _lock(session: Session, entity: Entity, entity_id: UUID) -> None:
     advisory_xact_lock(session, STYLE_TAGS_LOCK_NAMESPACE, f"{entity.value}|{entity_id}")
 
 
+def lock_entity(session: Session, entity: Entity, entity_id: UUID) -> None:
+    """Take the lock every writer of this entity's style rows takes, until the transaction ends.
+
+    For a tool that must check an entity's rows and then change them with no store landing
+    in between: lock, then read, then write.
+
+    Args:
+        session: An open session; the lock is released when its transaction ends.
+        entity: The kind of entity.
+        entity_id: Its id.
+    """
+    _lock(session, entity, entity_id)
+
+
 def _require_owner(session: Session, entity: Entity, entity_id: UUID) -> None:
     _link, _column, owner = _TARGETS[entity]
     if entity is Entity.EDITION:

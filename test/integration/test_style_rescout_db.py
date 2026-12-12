@@ -8,6 +8,8 @@ that should not have been scouted at all, fails."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -635,6 +637,51 @@ def test_rollback_refuses_a_report_made_against_another_database(tmp_path, manag
     assert _rollback("--apply", "--report", str(report)) == 1
     assert "made against elsewhere:5432/another" in capsys.readouterr().out
     assert (_records(manager), _link_counts(manager)) == before
+
+
+def test_rollback_does_not_delete_a_scout_stored_while_it_waited_for_the_lock(
+    tmp_path, manager, catalog, db_url, capsys
+):
+    """Codex on #208: a live store holding a listed entity's lock commits a newer scout,
+    outside the window, while the apply waits for that lock. Checked before locking, the
+    old record matched the report and the delete then removed the newer scout."""
+    assert _apply(_plan(tmp_path, "--only", "works"), FakeScout()) == 0
+    work_id = catalog["works:First Book"]
+    _age_record(manager, "work_id", work_id, 1)
+    now = datetime.now(UTC)
+    since, until = (now - timedelta(days=3)).isoformat(), (now - timedelta(hours=1)).isoformat()
+    report = tmp_path / "rollback.json"
+    assert _rollback("--report", str(report), "--since", since, "--until", until) == 0
+    assert [e["id"] for e in json.loads(report.read_text(encoding="utf-8"))["entities"]] == [str(work_id)]
+
+    live = pipeline.scout_subject(
+        FakeScout(), Subject(Entity.WORK, work_id, title="First Book", authors=("Ann Author",))
+    )
+    outcome: list[int] = []
+    rollback = threading.Thread(target=lambda: outcome.append(_rollback("--apply", "--report", str(report))))
+    engine = create_engine(db_url)
+    try:
+        with manager.get_session() as session:
+            service.store_scout(session, Entity.WORK, work_id, live.merged, live.evidence)
+            rollback.start()
+            with engine.connect() as probe:
+                deadline = time.monotonic() + 15
+                while not probe.execute(
+                    text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                ).scalar():
+                    assert time.monotonic() < deadline, "the rollback never waited for the entity's lock"
+                    time.sleep(0.05)
+        # The live store has committed; the rollback holds the lock now.
+        rollback.join(timeout=30)
+    finally:
+        engine.dispose()
+
+    assert outcome == [1]
+    assert f"in the report, no longer in the window: works:{work_id}" in capsys.readouterr().out
+    stored = _records(manager)[f"works:{work_id}"]
+    assert stored["scouted_at"] >= datetime.fromisoformat(until)
+    with manager.get_session() as session:
+        assert service.entity_tags(session, Entity.WORK, work_id) != {}
 
 
 def test_rollback_refuses_while_a_rescout_apply_runs(tmp_path, manager, catalog, db_url, capsys):

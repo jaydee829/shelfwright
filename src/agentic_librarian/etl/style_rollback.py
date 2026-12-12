@@ -9,8 +9,9 @@ Destructive, so it follows plan -> report -> apply (CLAUDE.md rules 6 and 7):
 
 * The dry run lists every entity it would clear, by kind and id, in a JSON report with a
   hash. It writes nothing.
-* ``--apply --report <file>`` re-plans the same window inside one transaction and refuses,
-  changing nothing, unless the result is exactly the reviewed list: an entity scouted into
+* ``--apply --report <file>`` locks every listed entity, then re-plans the same window inside
+  the same transaction and refuses, changing nothing, unless the result is exactly the
+  reviewed list: an entity scouted into
   the window since the report, or one re-scouted out of it, is drift. It also refuses
   while a re-scout apply holds its lock.
 * Structural distinguisher: ``style_scout_records.scouted_at``, NOT NULL on every record.
@@ -172,6 +173,12 @@ def apply_rollback(session: Session, report: RollbackReport) -> dict[str, int]:
     """
     if not session.execute(_NO_RESCOUT_RUNNING, {"namespace": APPLY_LOCK_NAMESPACE}).scalar():
         raise RollbackRefusedError("a style re-scout apply is running against this database; nothing was deleted")
+    # Lock, then check, then delete. Under READ COMMITTED a store that commits while this
+    # waits for an entity's lock is visible to the delete: checking first would delete a
+    # newer scout that lies outside the window. The report's order is sorted, so every
+    # rollback takes the locks in one order.
+    for kind, entity_id in report.entities:
+        service.lock_entity(session, KINDS[kind], UUID(entity_id))
     now = plan_rollback(session, report.since, report.until)
     if now != report.entities:
         added = sorted(set(now) - set(report.entities))
