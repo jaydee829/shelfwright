@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Sequence
 from uuid import UUID
 
@@ -34,6 +35,17 @@ Embedder = Callable[[str], Sequence[float]]
 # One fill per process at a time. A request that finds a fill running does not wait for it:
 # it maps its styles on the legacy arm this once.
 _fill_lock = threading.Lock()
+
+# The fill on first use runs inside a reader's request, so it may not take long: when the
+# budget runs out before every tag is embedded, nothing is stored and the request uses the
+# legacy arm. The embedder caches by text, so the next request starts where this one
+# stopped and the fill completes over a few requests. The budget is checked between calls:
+# it cannot cut short one call that hangs, which is bounded by the embedder's own timeout.
+FILL_BUDGET_SECONDS = 15.0
+
+
+class FillBudgetError(TimeoutError):
+    """The first-use fill ran out of time before every tag was embedded."""
 
 
 def embedding_text(field: str, name: str, definition: str | None) -> str:
@@ -68,14 +80,21 @@ def embed_and_store(db_manager: DatabaseManager, tags: Sequence[UnembeddedTag], 
         return service.store_tag_embeddings(session, vectors)
 
 
-def ensure_book_tag_embeddings(db_manager: DatabaseManager, embed: Embedder) -> int:
+def ensure_book_tag_embeddings(
+    db_manager: DatabaseManager,
+    embed: Embedder,
+    *,
+    budget_seconds: float = FILL_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
     """Fill missing book-tag embeddings, if any work is tagged. Never raises.
 
-    A missing key, a quota error or a database error is logged and swallowed: the caller's
-    style request then cannot be mapped to tags and is answered by the legacy arm.
+    A missing key, a quota error, a database error or running out of `budget_seconds` is
+    logged and swallowed: the caller's style request then cannot be mapped to tags and is
+    answered by the legacy arm.
 
     Returns:
-        How many tags were embedded by this call.
+        How many tags were embedded and stored by this call.
     """
     if not _fill_lock.acquire(blocking=False):
         return 0
@@ -86,7 +105,14 @@ def ensure_book_tag_embeddings(db_manager: DatabaseManager, embed: Embedder) -> 
             tags = service.tags_without_embedding(session, reads.BOOK_SCOPE)
         if not tags:
             return 0
-        written = embed_and_store(db_manager, tags, embed)
+        deadline = clock() + budget_seconds
+
+        def embed_within_budget(text: str) -> Sequence[float]:
+            if clock() > deadline:
+                raise FillBudgetError(f"style tag fill exceeded {budget_seconds}s")
+            return embed(text)
+
+        written = embed_and_store(db_manager, tags, embed_within_budget)
         logger.info("embedded %d style tag(s) on first use", written)
         return written
     except Exception:  # noqa: BLE001 - search must degrade to the legacy arm, not fail

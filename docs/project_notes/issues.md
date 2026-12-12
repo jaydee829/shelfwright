@@ -733,7 +733,7 @@ This file tracks work history and ticket references.
   tolerates the two new foreign keys to `editions`.
 
 ### 2026-12-12 - Style vocabulary, PR B of four: readers (GH #72, #82, #178; ADR-077)
-- **Status**: PR open, stacked on PR A (#205). No migration. After deploy the owner runs
+- **Status**: PR #206 open (PR A, #205, is merged). No migration. After deploy the owner runs
   `scripts/embed_style_vocabulary.py --apply` (runbook `style-tags-rollout.md`).
 - **Description**: Search (style arm and exclusions), To Read ranking, `get_work_details`,
   `GET /api/works`, the Analysis radar and the style cloud read a work's tags when it is

@@ -129,7 +129,7 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
 
 It is all or nothing and idempotent: a failed run stores nothing, a second run embeds
 nothing. If it is skipped, the search tools embed the 108 book tags themselves on the first
-style request after a work is tagged (PR C), which makes that one request slow; until they
-succeed, free-text style requests use the legacy arm.
+style requests after a work is tagged (PR C), spending at most about 15 seconds per request
+on it; until the fill completes, free-text style requests use the legacy arm.
 
 Rollback: revert the PR. The stored embeddings are harmless to the old code.

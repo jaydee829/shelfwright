@@ -175,3 +175,38 @@ def test_store_writes_one_guarded_update_per_tag_in_id_order():
     ids = [statement.compile().params["id_1"] for statement in session.statements]
     assert ids == [UUID(int=1), UUID(int=2)]
     assert all("embedding IS NULL" in str(statement) for statement in session.statements)
+
+
+def test_a_fill_that_runs_out_of_time_stores_nothing_and_stops_embedding(wired):
+    """The fill runs inside a reader's request: past its budget it gives up for this request."""
+    manager, state = wired
+    now = [0.0]
+    embedded = []
+
+    def embed(text):
+        embedded.append(text)
+        now[0] += 10.0  # each call takes ten seconds
+        return [0.0] * 3
+
+    written = tag_embeddings.ensure_book_tag_embeddings(manager, embed, budget_seconds=5.0, clock=lambda: now[0])
+
+    assert written == 0
+    assert len(embedded) == 1  # the second tag was never asked for
+    assert state["stored"] == []
+    assert manager.open_sessions == 0
+
+
+def test_a_fill_within_its_budget_is_not_cut_short(wired):
+    manager, state = wired
+    now = [0.0]
+
+    def embed(text):
+        now[0] += 1.0
+        return [0.0] * 3
+
+    assert tag_embeddings.ensure_book_tag_embeddings(manager, embed, budget_seconds=5.0, clock=lambda: now[0]) == 2
+    assert len(state["stored"]) == 1
+
+
+def test_the_default_budget_is_well_inside_a_request():
+    assert 0 < tag_embeddings.FILL_BUDGET_SECONDS <= 30
