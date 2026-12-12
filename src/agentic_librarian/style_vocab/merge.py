@@ -11,11 +11,11 @@ Two merges happen in order.
 
 The one exception is the grammatical person in ``perspective`` (First-, Second-,
 Third-Person). It is a fact about the text, not an impression; reviews often fail to
-mention it or get it wrong, and memory is often right. When evidence and memory name
-different persons, neither is trusted silently: both are recorded with their provenance
-and marked ``disputed``, and consumers skip disputed tags until a re-scout or the owner
-settles it. Where evidence covers ``perspective`` but names no person at all (or no
-tense), memory may add that one missing part.
+mention it, and a book can be written in more than one person. So memory may add a person
+the evidence did not name, even though evidence covers the field: both are stored, each
+with its own provenance, and both are read. Nothing is hidden as "disputed". The same
+goes for tense: where evidence names no tense, memory may add it. ``person_differences``
+records the works where the two sources named different persons, for reports only.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, St
 
 CLASSIFY_RUNS = 3
 MAJORITY_THRESHOLD = 2
-# A work with fewer fields than this backed by web evidence is "thin" and due a re-scout.
+# An entity with fewer fields than this backed by web evidence is "thin" and due a re-scout.
 THIN_EVIDENCE_FIELDS = 5
 
 EVIDENCE = "evidence"
@@ -50,13 +50,20 @@ class StoredTag:
         name: The tag.
         provenance: ``evidence`` (from the web research note) or ``memory``.
         proposed: A new tag awaiting the discriminator; never read by consumers.
-        disputed: Evidence and memory disagree on it; consumers skip it until settled.
     """
 
     name: str
     provenance: str
     proposed: bool = False
-    disputed: bool = False
+
+
+def thin_threshold(field_count: int) -> int:
+    """How many evidence-backed fields an entity with ``field_count`` fields needs to not be thin.
+
+    ``THIN_EVIDENCE_FIELDS``, capped at the number of fields the entity has: an audiobook
+    edition has two fields and could never reach five.
+    """
+    return min(THIN_EVIDENCE_FIELDS, max(1, field_count))
 
 
 @dataclass
@@ -65,15 +72,16 @@ class MergedStyle:
 
     Attributes:
         tags: Field name to stored tags, for every field of the entity.
-        disputes: Fields where evidence and memory named different grammatical persons.
+        person_differences: Where evidence and memory named different grammatical persons.
+            Both sides are stored and read; this list exists so a report can show them.
     """
 
     tags: dict[str, list[StoredTag]] = field(default_factory=dict)
-    disputes: list[dict] = field(default_factory=list)
+    person_differences: list[dict] = field(default_factory=list)
 
     def readable(self) -> dict[str, list[str]]:
-        """What consumers read: approved, undisputed tags per field."""
-        return {name: [t.name for t in tags if not t.proposed and not t.disputed] for name, tags in self.tags.items()}
+        """What consumers read: approved tags per field, of either provenance."""
+        return {name: [t.name for t in tags if not t.proposed] for name, tags in self.tags.items()}
 
     def field_source(self, name: str) -> str | None:
         """``evidence`` if an approved evidence tag backs the field, else ``memory``, else None."""
@@ -95,18 +103,15 @@ class MergedStyle:
     @property
     def thin(self) -> bool:
         """Too little web evidence: due a re-scout once more reviews exist."""
-        return self.coverage()[EVIDENCE] < THIN_EVIDENCE_FIELDS
+        return self.coverage()[EVIDENCE] < thin_threshold(len(self.tags))
 
     def to_dict(self) -> dict:
         return {
             "tags": {
-                name: [
-                    {"name": t.name, "provenance": t.provenance, "proposed": t.proposed, "disputed": t.disputed}
-                    for t in tags
-                ]
+                name: [{"name": t.name, "provenance": t.provenance, "proposed": t.proposed} for t in tags]
                 for name, tags in self.tags.items()
             },
-            "disputes": self.disputes,
+            "person_differences": self.person_differences,
             "coverage": self.coverage(),
             "thin": self.thin,
         }
@@ -167,22 +172,22 @@ def merge_runs(
     return accepted, proposed
 
 
-def _fill_perspective(
-    evidence: Sequence[str], memory: Sequence[str], max_tags: int
-) -> tuple[list[StoredTag], dict | None]:
-    """Perspective when both sources answered: dispute a differing person, fill a missing part."""
+def _fill_perspective(evidence: Sequence[str], memory: Sequence[str], room: int) -> tuple[list[StoredTag], dict | None]:
+    """Perspective when both sources answered: memory adds a person or a tense the evidence lacks.
+
+    A book can be told in more than one person, so a person memory names and the evidence
+    does not is added beside the evidence's, never instead of it. ``room`` is how many tags
+    memory may add.
+    """
     tags = [StoredTag(t, EVIDENCE) for t in evidence]
     ev_person = [t for t in evidence if t in PERSON_TAGS]
     mem_person = [t for t in memory if t in PERSON_TAGS]
-    if ev_person and mem_person and set(ev_person) != set(mem_person):
-        tags = [StoredTag(t.name, EVIDENCE, disputed=t.name in PERSON_TAGS) for t in tags]
-        tags.extend(StoredTag(t, MEMORY, disputed=True) for t in mem_person if t not in ev_person)
-        return tags, {"field": PERSPECTIVE, "evidence": ev_person, "memory": mem_person}
-    additions = [] if ev_person else mem_person
+    additions = [t for t in mem_person if t not in ev_person]
     if not any(t in TENSE_TAGS for t in evidence):
         additions = [*additions, *[t for t in memory if t in TENSE_TAGS]]
-    room = max(0, max_tags - len(tags))
-    tags.extend(StoredTag(t, MEMORY) for t in additions[:room])
+    tags.extend(StoredTag(t, MEMORY) for t in additions[: max(0, room)])
+    if ev_person and mem_person and set(ev_person) != set(mem_person):
+        return tags, {"field": PERSPECTIVE, "evidence": ev_person, "memory": mem_person}
     return tags, None
 
 
@@ -204,7 +209,7 @@ def combine(
         vocabulary: Fields and scales.
 
     Returns:
-        Every field's stored tags with provenance, and any person disputes.
+        Every field's stored tags with provenance, and any person differences.
     """
     merged = MergedStyle()
     excluded = MEMORY_EXCLUDED_FIELDS.get(entity, frozenset())
@@ -221,10 +226,13 @@ def combine(
                 *[StoredTag(t, EVIDENCE, proposed=True) for t in new[: max(0, style_field.max_tags - len(memory))]],
             ]
         elif name == PERSPECTIVE and evidence and memory:
-            tags, dispute = _fill_perspective(evidence, memory, style_field.max_tags)
-            merged.tags[name] = [*tags, *[StoredTag(t, EVIDENCE, proposed=True) for t in new]]
-            if dispute:
-                merged.disputes.append(dispute)
+            # A proposal is invisible, so it must not take the place of a person memory can add:
+            # memory fills the room first and proposals take what is left.
+            tags, difference = _fill_perspective(evidence, memory, style_field.max_tags - len(evidence))
+            room = max(0, style_field.max_tags - len(tags))
+            merged.tags[name] = [*tags, *[StoredTag(t, EVIDENCE, proposed=True) for t in new[:room]]]
+            if difference:
+                merged.person_differences.append(difference)
         else:
             merged.tags[name] = [
                 *[StoredTag(t, EVIDENCE) for t in evidence],

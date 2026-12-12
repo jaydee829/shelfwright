@@ -43,7 +43,9 @@ def test_field_shape(style_field):
         assert style_field.max_tags == 1
         assert len(names) >= 2
     else:
-        assert 1 <= style_field.max_tags <= 3
+        # perspective alone goes to five: two grammatical persons, one viewpoint count and
+        # the two modifiers.
+        assert 1 <= style_field.max_tags <= (5 if style_field.name == "perspective" else 3)
         assert style_field.radar_axis is None
 
 

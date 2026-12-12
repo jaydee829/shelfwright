@@ -832,12 +832,8 @@ def test_report_and_markdown_cover_every_section(results):
     assert alpha["runs"][0]["provenance"] == "evidence"
     assert alpha["stored"]["coverage"] == {"fields": 14, "evidence": 3, "memory": 3, "empty": 8}
     assert alpha["stored"]["thin"] is True
-    assert alpha["stored"]["tags"]["pacing"] == [
-        {"name": "Brisk", "provenance": "evidence", "proposed": False, "disputed": False}
-    ]
-    assert alpha["stored"]["tags"]["lexicon"] == [
-        {"name": "Plain", "provenance": "memory", "proposed": False, "disputed": False}
-    ]
+    assert alpha["stored"]["tags"]["pacing"] == [{"name": "Brisk", "provenance": "evidence", "proposed": False}]
+    assert alpha["stored"]["tags"]["lexicon"] == [{"name": "Plain", "provenance": "memory", "proposed": False}]
     delta = next(i for i in report["items"] if i["key"] == "Delta")
     assert delta["memory_probe"] is None
     assert delta["memory_probe_error"] == "RuntimeError: probe quota"

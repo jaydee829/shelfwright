@@ -5,6 +5,8 @@ releases it had never seen, and placed a third book in the wrong series. Those m
 A well-known book whose facts agree with the research must pass.
 """
 
+import dataclasses
+
 import pytest
 
 from agentic_librarian.scouts.grounded_llm import GroundedAnswer
@@ -477,7 +479,7 @@ def test_memory_fills_only_fields_the_evidence_left_empty_and_evidence_wins_else
     assert merged.tags["lexicon"] == [StoredTag("Plain", MEMORY)]
     assert merged.tags["style"] == [StoredTag("Lyrical", MEMORY)]
     assert merged.tags["humor"] == []
-    assert merged.disputes == []
+    assert merged.person_differences == []
     assert merged.coverage() == {"fields": 14, EVIDENCE: 2, MEMORY: 2, "empty": 10}
     assert merged.field_source("pacing") == EVIDENCE
     assert merged.field_source("lexicon") == MEMORY
@@ -536,68 +538,138 @@ def test_reviews_only_fields_never_take_memory(entity, evidence, from_memory, fi
     assert merge.combine(evidence, {}, from_memory, entity).tags[field_name] == expected
 
 
-def test_a_differing_grammatical_person_is_recorded_from_both_and_disputed():
-    # Round two: the evidence for a second-person novel lost Second-Person.
+def test_a_differing_grammatical_person_is_stored_from_both_and_both_are_read():
+    # Round two: the evidence for a second-person novel lost Second-Person. A book can also
+    # be told in two persons, so neither side is hidden: both are stored with their provenance.
     evidence = {"perspective": ["Third-Person Limited", "Rotating POVs"]}
     from_memory = {"perspective": ["Second-Person", "Rotating POVs"]}
     merged = merge.combine(evidence, {}, from_memory, Entity.WORK)
     assert merged.tags["perspective"] == [
-        StoredTag("Third-Person Limited", EVIDENCE, disputed=True),
+        StoredTag("Third-Person Limited", EVIDENCE),
         StoredTag("Rotating POVs", EVIDENCE),
-        StoredTag("Second-Person", MEMORY, disputed=True),
+        StoredTag("Second-Person", MEMORY),
     ]
-    assert merged.disputes == [
+    assert merged.person_differences == [
         {"field": "perspective", "evidence": ["Third-Person Limited"], "memory": ["Second-Person"]}
     ]
-    # Neither side's person is read until it is settled; the undisputed tag still is.
-    assert merged.readable()["perspective"] == ["Rotating POVs"]
+    assert merged.readable()["perspective"] == ["Third-Person Limited", "Rotating POVs", "Second-Person"]
+    assert merged.field_source("perspective") == EVIDENCE
     assert merged.to_dict()["tags"]["perspective"][2] == {
         "name": "Second-Person",
         "provenance": "memory",
         "proposed": False,
-        "disputed": True,
     }
+    assert merged.to_dict()["person_differences"] == merged.person_differences
+
+
+def test_no_stored_tag_can_be_marked_disputed():
+    assert [f.name for f in dataclasses.fields(StoredTag)] == ["name", "provenance", "proposed"]
+    assert "disputes" not in merge.combine({}, {}, None, Entity.WORK).to_dict()
 
 
 @pytest.mark.parametrize(
-    ("evidence", "from_memory", "expected"),
+    ("evidence", "from_memory", "expected", "differs"),
     [
-        # Same person: no dispute, and memory adds nothing to a covered part.
-        (["First-Person"], ["First-Person", "Single POV"], [StoredTag("First-Person", EVIDENCE)]),
+        # Same person: memory adds nothing to a covered part.
+        (["First-Person"], ["First-Person", "Single POV"], [StoredTag("First-Person", EVIDENCE)], False),
         # Evidence names no person at all: memory supplies that one missing part.
         (
             ["Rotating POVs"],
             ["Third-Person Limited", "Dual POV"],
             [StoredTag("Rotating POVs", EVIDENCE), StoredTag("Third-Person Limited", MEMORY)],
+            False,
+        ),
+        # A book in two persons: memory names both, evidence found one. The other is added.
+        (
+            ["First-Person", "Unreliable Narrator"],
+            ["First-Person", "Second-Person"],
+            [
+                StoredTag("First-Person", EVIDENCE),
+                StoredTag("Unreliable Narrator", EVIDENCE),
+                StoredTag("Second-Person", MEMORY),
+            ],
+            True,
         ),
         # Evidence is silent on tense: memory may add it.
         (
             ["First-Person"],
             ["First-Person", "Present Tense"],
             [StoredTag("First-Person", EVIDENCE), StoredTag("Present Tense", MEMORY)],
+            False,
         ),
-        # Evidence says present tense and memory does not mention it: silence is not a dispute.
+        # Evidence says present tense and memory does not mention it: nothing changes.
         (
             ["First-Person", "Present Tense"],
             ["First-Person"],
             [StoredTag("First-Person", EVIDENCE), StoredTag("Present Tense", EVIDENCE)],
+            False,
+        ),
+        # The widest real case fits the maximum: two persons, a viewpoint count, both modifiers.
+        (
+            ["First-Person", "Rotating POVs", "Unreliable Narrator"],
+            ["Second-Person", "Present Tense", "Dual POV"],
+            [
+                StoredTag("First-Person", EVIDENCE),
+                StoredTag("Rotating POVs", EVIDENCE),
+                StoredTag("Unreliable Narrator", EVIDENCE),
+                StoredTag("Second-Person", MEMORY),
+                StoredTag("Present Tense", MEMORY),
+            ],
+            True,
         ),
         # No room left: nothing is added past the field maximum.
         (
-            ["Single POV", "Unreliable Narrator", "Ensemble Cast"],
+            ["Single POV", "Unreliable Narrator", "Ensemble Cast", "Dual POV", "Rotating POVs"],
             ["First-Person"],
             [
                 StoredTag("Single POV", EVIDENCE),
                 StoredTag("Unreliable Narrator", EVIDENCE),
                 StoredTag("Ensemble Cast", EVIDENCE),
+                StoredTag("Dual POV", EVIDENCE),
+                StoredTag("Rotating POVs", EVIDENCE),
             ],
+            False,
         ),
     ],
 )
-def test_perspective_parts(evidence, from_memory, expected):
+def test_perspective_parts(evidence, from_memory, expected, differs):
     merged = merge.combine({"perspective": evidence}, {}, {"perspective": from_memory}, Entity.WORK)
     assert merged.tags["perspective"] == expected
-    assert merged.disputes == []
+    assert bool(merged.person_differences) is differs
+    assert len(merged.tags["perspective"]) <= SEED_VOCABULARY.get(Entity.WORK, "perspective").max_tags
+
+
+def test_perspective_holds_two_persons_a_viewpoint_count_and_both_modifiers():
+    assert SEED_VOCABULARY.get(Entity.WORK, "perspective").max_tags == 5
+    assert SEED_VOCABULARY.get(Entity.AUTHOR, "perspective").max_tags == 5
+
+
+def test_a_proposal_never_takes_the_room_of_a_person_memory_can_add():
+    evidence = {"perspective": ["First-Person", "Single POV", "Unreliable Narrator", "Present Tense"]}
+    merged = merge.combine(
+        evidence, {"perspective": ["Shifting Narrators"]}, {"perspective": ["Second-Person"]}, Entity.WORK
+    )
+    assert merged.tags["perspective"] == [
+        StoredTag("First-Person", EVIDENCE),
+        StoredTag("Single POV", EVIDENCE),
+        StoredTag("Unreliable Narrator", EVIDENCE),
+        StoredTag("Present Tense", EVIDENCE),
+        StoredTag("Second-Person", MEMORY),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entity", "evidence", "thin"),
+    [
+        # An audiobook edition has two fields: it is thin until both rest on evidence.
+        (Entity.EDITION, {"performance_type": ["Full Cast"]}, True),
+        (Entity.EDITION, {"performance_type": ["Full Cast"], "production_quality": ["Clean Audio"]}, False),
+        (Entity.NARRATOR, {"pacing": ["Brisk"], "consistency": ["Steady"]}, True),
+    ],
+)
+def test_thin_is_capped_at_the_number_of_fields_the_entity_has(entity, evidence, thin):
+    assert merge.combine(evidence, {}, None, entity).thin is thin
+    assert [merge.thin_threshold(n) for n in (0, 2, 7, 14)] == [1, 2, 5, 5]
 
 
 @pytest.mark.parametrize(("evidence_fields", "thin"), [(4, True), (5, False)])

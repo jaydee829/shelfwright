@@ -690,7 +690,7 @@ def research_repeat_agreement(
 
 
 def _final_tags(results: Sequence[ItemResult], entity: Entity) -> dict[str, dict[str, list[str]]]:
-    """Readable stored tags (approved, undisputed, evidence and memory) per item of ``entity``."""
+    """Readable stored tags (approved, evidence and memory) per item of ``entity``."""
     return {r.item.key: r.merged.readable() for r in results if r.item.entity is entity and r.merged is not None}
 
 
@@ -755,11 +755,11 @@ def disagreement_report(results: Sequence[ItemResult], vocabulary: Vocabulary = 
     """Where evidence and memory both answered a field: how often they differ.
 
     A trial-only measurement (production does not ask memory about a covered field). It
-    says how far memory can be trusted on the fields it will fill alone. ``disputes`` lists
-    the perspective-person conflicts that would be stored as disputed.
+    says how far memory can be trusted on the fields it will fill alone. ``person_differences``
+    lists the works where the two named different grammatical persons; both are stored.
     """
     fields: dict[str, Any] = {}
-    disputes: list[dict[str, Any]] = []
+    person_differences: list[dict[str, Any]] = []
     for result in results:
         if result.merged is None or result.memory_run is None or not result.memory_run.parsed:
             continue
@@ -778,11 +778,13 @@ def disagreement_report(results: Sequence[ItemResult], vocabulary: Vocabulary = 
                     entry["examples"].append(
                         {"item": result.item.key, "evidence": row["evidence"], "memory": row["memory"]}
                     )
-        disputes.extend({"item": result.item.key, **dispute} for dispute in result.merged.disputes)
+        person_differences.extend(
+            {"item": result.item.key, **difference} for difference in result.merged.person_differences
+        )
     for entry in fields.values():
         entry["differ_rate"] = _rate(entry["differ"], entry["both_answered"])
         entry["mean_steps"] = _mean(entry.pop("steps"))
-    return {"fields": dict(sorted(fields.items())), "disputes": disputes}
+    return {"fields": dict(sorted(fields.items())), "person_differences": person_differences}
 
 
 def author_comparison(
@@ -795,7 +797,7 @@ def author_comparison(
 
     Lists every author with at least one tagged sampled work or a classified scouted
     profile. Each side uses the stored result (majority-merged evidence plus memory
-    fills, undisputed tags only). ``derived`` is the
+    fills). ``derived`` is the
     works-only blend (no prior); ``blended`` is the rule the design proposes. ``fields``
     compares scouted with works-only and flags divergent fields; it is None when either
     side is missing. ``hard_switch_source`` is what the alternative rule would use.
@@ -1047,7 +1049,6 @@ def _stored_text(tags: Sequence[dict[str, Any]]) -> str:
             for m, on in (
                 ("memory", tag["provenance"] == "memory"),
                 ("proposed", tag["proposed"]),
-                ("disputed", tag["disputed"]),
             )
             if on
         ]
@@ -1425,11 +1426,11 @@ def render_markdown(report: dict[str, Any], vocabulary: Vocabulary = SEED_VOCABU
             lines.extend(["Examples:", "", *examples, ""])
     else:
         lines.extend(["No field was answered by both.", ""])
-    if versus["disputes"]:
-        lines.extend(["Disputed grammatical person (both recorded, neither read until settled):", ""])
+    if versus["person_differences"]:
+        lines.extend(["Evidence and memory named different grammatical persons (both stored, both read):", ""])
         lines.extend(
             f"- {d['item']}: evidence {_tags_text(d['evidence'])} · memory {_tags_text(d['memory'])}"
-            for d in versus["disputes"]
+            for d in versus["person_differences"]
         )
         lines.append("")
 

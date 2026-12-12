@@ -3,6 +3,14 @@
 Date: 2026-12-11, revised after the first and second trials. Issues: #72, #82, #178 (milestone 3,
 Catalog data quality).
 
+**Revised 2026-12-12 (owner decision).** A book can be written in more than one grammatical
+person, so the "disputed person" rule is gone: when evidence and memory name different
+persons, both are stored with their own provenance and both are read. No tag is ever hidden
+as disputed, and `perspective` now holds up to five tags. The data model was built in the
+first implementation PR; where the "Data model" section below and
+`docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` differ, the plan and ADR-076
+describe what exists.
+
 This PR ships the vocabulary seed, the validator, an evidence-first scout (research,
 classify, then gated memory for the gaps) and a trial script. It changes no production
 behaviour and no data. The migration is a later PR, after the owner has read the third
@@ -96,7 +104,7 @@ narrators.
 | Lists are stable once they rest on a note | 86–100% identical across runs, except `tone` 50% and `style` 57% | Two-of-three majority (decision 13) |
 | Linear no longer dominates | Down to 25% of works | Kept |
 | **Coverage is poor** | Work fields left empty: `dialogue_style` 86%, `interiority` 71%, `lexicon` 71%, `prose_density` 70%, `humor_style` 70%, `perspective` 51%, `pacing` 40% | Memory fills gaps for subjects the model demonstrably knows (decision 15) |
-| Evidence is sometimes wrong | A second-person novel lost Second-Person and gained Epistolary | Disputed grammatical person is recorded from both sources and flagged (decision 15) |
+| Evidence is sometimes wrong | A second-person novel lost Second-Person and gained Epistolary | Memory may add a grammatical person the evidence did not name; both are stored and read (decision 15) |
 | Proposals are weak | 15 proposals, mostly words like "Tight", "Layered", "Devastating" | A proposal needs two runs to agree; memory may not propose |
 
 Reviews talk about plot, pace and tone. They rarely mention dialogue or vocabulary. So
@@ -189,7 +197,8 @@ Owner decisions of 2026-12-11, including those made after the first trial.
     model is asked without search for identity facts about the subject; code compares them
     with the research. If the model did not decline and the facts agree, a classification
     from memory fills only the fields evidence left empty. Evidence wins on any field it
-    covers, with one exception for the grammatical person in `perspective`. Every stored
+    covers, with one exception for the grammatical person in `perspective`, where memory
+    may add a person the evidence did not name (a book can be told in more than one). Every stored
     tag carries its provenance. Memory is never used for an audiobook's
     `production_quality`.
 16. **Retry when the search does not fire**: up to two more research calls with a firmer
@@ -233,7 +242,7 @@ Closed scales, one tag each, low → high.
 | Absurdist | Comedy from the illogical. |
 | Whimsical | Gentle, fanciful, playful comedy. |
 
-**`perspective`**: up to 3, 10 seeded tags. Who tells the story and through how many viewpoints. Counted in the style cloud.
+**`perspective`**: up to 5, 10 seeded tags. Who tells the story and through how many viewpoints. A book told in more than one person gets each. Counted in the style cloud. The maximum is five so that two grammatical persons, one viewpoint count and the two modifiers (Unreliable Narrator, Present Tense) all fit.
 
 | Tag | Definition |
 |---|---|
@@ -558,23 +567,26 @@ reasoning and is listed under open questions.)
   does not count as covering a field, since nothing reads it yet.
 - Memory's tags must be approved tags. Memory cannot propose.
 
-**The one exception: grammatical person.** The owner asked that a disagreement on
-`perspective` person or tense be recorded from both sides and flagged, not settled
-silently. What is built:
+**The one exception: grammatical person.** A book can be written in more than one
+grammatical person (one well-known novel alternates first and second person), reviews
+often omit the person or get it wrong, and memory is often right about it. So nothing is
+settled silently and nothing is hidden:
 
-- If evidence and memory both name a person (First-Person, Second-Person, Third-Person
-  Limited, Third-Person Omniscient) and the persons differ, **both are stored** with their
-  provenance and marked `disputed`. Consumers skip disputed tags, so neither is trusted,
-  until a re-scout agrees or the owner settles it. The rest of the field (Rotating POVs
-  and so on) is unaffected.
-- If evidence covers `perspective` but names no person at all, memory may supply the
-  person. The same for Present Tense.
-- Tense is never disputed. It is a single tag, so one source having it and the other not
-  cannot be told apart from silence.
+- If memory names a person (First-Person, Second-Person, Third-Person Limited,
+  Third-Person Omniscient) that the evidence did not, it is **added beside** the evidence's
+  tags, marked `memory`. Both are stored and both are read. This holds whether the
+  evidence named a different person or no person at all.
+- If evidence names no tense, memory may add Present Tense.
+- Memory's additions take only the room the field maximum leaves, and they come before
+  any proposed tag, because a proposal is invisible and must not crowd out a visible fact.
+- The rest of the field (Rotating POVs and so on) is evidence's alone.
 
-Person is treated this way because it is a fact about the text, reviews often omit it or
-get it wrong, and memory is often right about it. Round two's second-person novel is the
-case in point.
+There is no `disputed` state anywhere. Where the two sources named different persons the
+merge records it (`MergedStyle.person_differences`) so the trial report can list those
+works, but that list changes nothing about what is stored or read. Round two's
+second-person novel is the case in point: under this rule it carries Third-Person Limited
+from evidence and Second-Person from memory, and a reader of the provenance can see which
+is which.
 
 ### Structured output
 
@@ -834,7 +846,8 @@ primary key and a foreign key to `style_vocabulary`. Every link row also has:
 
 - `provenance`: `evidence` or `memory`, NOT NULL. Memory tags can then be down-weighted in
   matching, shown differently, or deleted in one statement, with no re-scout.
-- `disputed`: boolean, default false. Set on both sides of a grammatical-person conflict.
+
+There is no `disputed` column (see "The one exception" above).
 
 The tables:
 
@@ -877,8 +890,7 @@ A periodic sweep re-scouts thin entities whose `scouted_at` is older than an int
 | Not thin | Never, unless the vocabulary changes |
 
 A re-scout replaces the entity's evidence tags. Memory tags on a field are replaced the
-moment evidence covers that field. A dispute is cleared when the new evidence agrees with
-memory. The sweep is bounded per run so it cannot exhaust a daily quota, and it is the
+moment evidence covers that field. The sweep is bounded per run so it cannot exhaust a daily quota, and it is the
 same code path as the first scout. The intervals are proposals (open question).
 
 **Edition-level link.** `production_quality` and `performance_type` describe one
@@ -900,7 +912,7 @@ retired by the migration, not altered.
 
 ## Consumer changes
 
-All consumers read `approved` vocabulary rows through links that are not `disputed`.
+All consumers read `approved` vocabulary rows, of either provenance.
 Whether memory tags are weighted below evidence tags in matching is open; the
 `provenance` column makes either choice a query change.
 
@@ -931,7 +943,7 @@ for the sampled works.
 ## Author profiles
 
 Code: `style_vocab/derive.py`. Confirmed by the owner. The blend reads stored tags of
-either provenance; disputed tags are left out.
+either provenance.
 
 **The rule: blend, with the scouted profile as a prior.** Every author gets one directly
 scouted, career-wide profile (research + classify, same vocabulary). The effective profile
@@ -1339,7 +1351,8 @@ Size of the full sample, taking round two's 84 items (32 works, 17 editions, 20 
   evidence, from memory and empty, and how many items are thin; per field, the share
   filled before and after memory.
 - **Where evidence and memory both answered**: per field, how often they differ (and by
-  how many scale steps), with examples; and the disputed grammatical persons.
+  how many scale steps), with examples; and the works where the two named different
+  grammatical persons (both are stored).
 - **Classification calls**: parse rate, schema-valid rate, and the number of values whose
   form was normalised.
 - Rejection counts by rule, and by field.
@@ -1370,7 +1383,8 @@ Size of the full sample, taking round two's 84 items (32 works, 17 editions, 20 
 3. How much does memory raise coverage, field by field?
 4. Where both answered, how often does memory disagree with evidence, and on which
    fields? A field where they often differ is one where memory fills deserve less trust.
-5. Are the disputed grammatical persons real conflicts, and who was right?
+5. Where evidence and memory named different grammatical persons, is the book really
+   told in both, or was one source wrong?
 6. How many works are thin at a threshold of five evidence fields?
 7. What does a full re-scout cost, by phase?
 
@@ -1393,8 +1407,8 @@ discriminator, digest and removal command; consumer switch; retirement of the ol
    `production_quality`. Confirm, or open it.
 3. **Re-scout intervals** (30 days for a thin recent book, 180 for an older one, 7 after
    a search that did not fire) and the thin threshold of five evidence fields.
-4. **Who settles a disputed grammatical person** when a re-scout does not: the owner by
-   hand, or a dedicated check that fetches a sample of the text?
+4. ~~Who settles a disputed grammatical person.~~ Closed 2026-12-12: nothing is disputed;
+   both persons are stored with their provenance.
 5. **One memory classification, not three.** Evidence is merged from three runs; memory
    is asked once. Round three's disagreement table will show whether that is enough.
 6. **`humor_style` in the style cloud?** The seed leaves it out; only `narrative_structure`
