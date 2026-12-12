@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from google import genai
@@ -21,6 +22,42 @@ class GroundedLLM(Protocol):
     def generate(self, prompt: str, grounded: bool = True) -> str:
         """Return the model's text for `prompt`. When `grounded`, perform web-grounded generation."""
         ...
+
+
+@dataclass(frozen=True)
+class GroundedAnswer:
+    """A grounded answer plus what the search tool actually did.
+
+    Attributes:
+        text: The model's text.
+        search_queries: Web searches the model ran. Empty means the tool was offered and
+            NOT used, so the text came from the model's memory. None means the provider
+            does not report it.
+        source_uris: Distinct web sources the answer was grounded on; None when unreported.
+    """
+
+    text: str
+    search_queries: tuple[str, ...] | None = None
+    source_uris: tuple[str, ...] | None = None
+
+
+def _extract_grounding(response) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Search queries and distinct source URIs from a Gemini response's grounding metadata
+    (google-genai ``Candidate.grounding_metadata``: ``web_search_queries`` and
+    ``grounding_chunks[].web.uri``). Both are empty when the search tool did not fire."""
+    try:
+        meta = response.candidates[0].grounding_metadata
+    except (AttributeError, IndexError, TypeError):
+        meta = None
+    if meta is None:
+        return (), ()
+    queries = tuple(q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q)
+    uris: list[str] = []
+    for chunk in getattr(meta, "grounding_chunks", None) or []:
+        uri = getattr(getattr(chunk, "web", None), "uri", None)
+        if isinstance(uri, str) and uri and uri not in uris:
+            uris.append(uri)
+    return queries, tuple(uris)
 
 
 def _extract_text(response) -> str | None:
@@ -69,6 +106,23 @@ class GeminiGroundedLLM:
         )
         _record_gemini_usage(self.model_name, response)
         return _extract_text(response) or ""
+
+    def generate_with_grounding(self, prompt: str) -> GroundedAnswer:
+        """Grounded generation that also reports whether the search tool fired.
+
+        Offering the tool does not make the model use it: a prompt it believes it can answer
+        from memory gets no search at all (found in the 2026-12 style trial). Callers that
+        NEED fresh web evidence must check ``search_queries``. Unlike ``generate``, this
+        ignores USE_SEARCH_GROUNDING: a caller asking for grounding evidence gets the tool.
+        """
+        response = self._client.models.generate_content(
+            model=self.model_name,
+            contents=prompt,
+            config={"tools": [{"google_search": {}}]},
+        )
+        _record_gemini_usage(self.model_name, response)
+        queries, uris = _extract_grounding(response)
+        return GroundedAnswer(_extract_text(response) or "", queries, uris)
 
 
 class ClaudeGroundedLLM:
@@ -134,3 +188,15 @@ def get_grounded_llm(api_key: str | None = None, model_name: str | None = None) 
         # Fail loudly on a typo rather than silently defaulting to Gemini (matches agents.get_backend).
         raise ValueError(f"Unknown AGENT_BACKEND={choice!r} (expected 'adk' or 'claude').")
     return GeminiGroundedLLM(api_key, model_name)
+
+
+def generate_with_grounding(llm: GroundedLLM, prompt: str) -> GroundedAnswer:
+    """Grounded answer with search evidence when the provider reports it.
+
+    A provider without ``generate_with_grounding`` (the Claude backend today) still answers,
+    but ``search_queries`` and ``source_uris`` are None: unknown, not "did not search".
+    """
+    method = getattr(llm, "generate_with_grounding", None)
+    if callable(method):
+        return method(prompt)
+    return GroundedAnswer(llm.generate(prompt, grounded=True))
