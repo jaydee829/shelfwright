@@ -21,6 +21,19 @@ export function sizeFor(count: number, lo: number, hi: number, width: number): n
   return MIN_PX + norm ** EXP * (maxPx(width) - MIN_PX)
 }
 
+// Literata's average glyph is about 0.55em wide; FIT leaves room for the spiral to place it.
+const GLYPH_EM = 0.55
+const FIT = 0.85
+
+/** Shrinks a size until the word fits the box along the direction it is drawn. The layout
+ * drops a word that cannot be placed, and a long frequent label ("Third-Person Limited")
+ * is the one that would not fit at its frequency's size. Never below MIN_PX. */
+export function fitPx(text: string, size: number, width: number, height: number): number {
+  const extent = rotateFor(text) === 90 ? height : width
+  const widest = (extent * FIT) / (Math.max(text.length, 1) * GLYPH_EM)
+  return Math.max(MIN_PX, Math.min(size, widest))
+}
+
 /** Deterministic 32-bit FNV-1a-style string hash. */
 export function hashString(s: string): number {
   let h = 2166136261

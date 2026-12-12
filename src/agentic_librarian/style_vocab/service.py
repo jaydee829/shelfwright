@@ -9,10 +9,11 @@ Nothing here calls a model, the network or an embedder. Functions take an open S
 and never commit: the caller owns the transaction, so an entity's tags, its scout record
 and the author profiles that depend on it land together or not at all.
 
-Not yet called by the application. Enrichment still writes the legacy `styles` tables and
-every reader still reads them; the build plan
-(docs/superpowers/plans/2026-12-12-style-vocabulary-build.md) switches readers and then
-writers in later PRs.
+Readers go through `style_vocab/reads.py`, which reads a work's tags when it has them and
+the legacy `styles` rows when it does not. Enrichment still writes the legacy tables; the
+build plan (docs/superpowers/plans/2026-12-12-style-vocabulary-build.md) switches writers
+in a later PR. The one write the read side needs, a tag's embedding, is
+`store_tag_embeddings` here; the vectors are computed by `style_vocab/tag_embeddings.py`.
 
 What a reader sees. Only tags whose vocabulary row is `approved`, of either provenance. A
 `proposed` tag is linked at once and stays invisible until it is accepted; a `rejected`
@@ -61,7 +62,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -519,6 +520,77 @@ def load_vocabulary(session: Session, seed: Vocabulary = SEED_VOCABULARY) -> Voc
             )
         )
     return Vocabulary(tuple(fields))
+
+
+@dataclass(frozen=True)
+class UnembeddedTag:
+    """An approved tag whose embedding is not stored yet."""
+
+    id: UUID
+    entity: str
+    field: str
+    name: str
+    definition: str | None
+
+
+EMBEDDING_DIMENSIONS = 1536
+
+
+def tags_without_embedding(session: Session, scope: str | None = None) -> list[UnembeddedTag]:
+    """Approved tags that have no embedding, in a fixed order.
+
+    Args:
+        session: An open session.
+        scope: ``book``, ``narrator`` or ``edition``; None for all three.
+    """
+    statement = (
+        select(
+            StyleVocabularyTag.id,
+            StyleVocabularyTag.entity,
+            StyleVocabularyTag.field,
+            StyleVocabularyTag.name,
+            StyleVocabularyTag.definition,
+        )
+        .where(StyleVocabularyTag.status == APPROVED, StyleVocabularyTag.embedding.is_(None))
+        .order_by(StyleVocabularyTag.entity, StyleVocabularyTag.field, StyleVocabularyTag.name)
+    )
+    if scope is not None:
+        statement = statement.where(StyleVocabularyTag.entity == scope)
+    return [UnembeddedTag(*row) for row in session.execute(statement)]
+
+
+def tag_embedding_update(vocabulary_id: UUID, vector: Sequence[float]):
+    """UPDATE one tag's embedding, only while it has none: a second writer changes nothing."""
+    return (
+        update(StyleVocabularyTag)
+        .where(StyleVocabularyTag.id == vocabulary_id, StyleVocabularyTag.embedding.is_(None))
+        .values(embedding=list(vector))
+    )
+
+
+def store_tag_embeddings(session: Session, vectors: Mapping[UUID, Sequence[float]]) -> int:
+    """Store embeddings for tags that have none. Idempotent: a stored embedding is never
+    overwritten, so two processes filling the same tags leave one value each.
+
+    Args:
+        session: An open session; the caller commits.
+        vectors: Vocabulary id to its embedding.
+
+    Returns:
+        How many tags were given an embedding by this call.
+
+    Raises:
+        StyleStoreError: A vector is not `EMBEDDING_DIMENSIONS` long. Nothing was written.
+    """
+    for vocabulary_id, vector in vectors.items():
+        if len(vector) != EMBEDDING_DIMENSIONS:
+            raise StyleStoreError(
+                f"embedding for {vocabulary_id} has {len(vector)} dimensions, not {EMBEDDING_DIMENSIONS}"
+            )
+    written = 0
+    for vocabulary_id, vector in sorted(vectors.items(), key=lambda item: str(item[0])):
+        written += session.execute(tag_embedding_update(vocabulary_id, vector)).rowcount
+    return written
 
 
 # --- storing ----------------------------------------------------------------------------------------

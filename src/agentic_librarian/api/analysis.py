@@ -26,6 +26,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.style_vocab import reads as style_reads
 
 router = APIRouter()
 db_manager = DatabaseManager()
@@ -86,6 +87,10 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
         narrators: Counter = Counter()
         author_names: set[str] = set()
         style_maps: list[dict] = []
+        # GH #72: a tagged work is read from its tags, any other from its legacy styles.
+        tagged = style_reads.work_style_tags(session, {r.edition.work_id for r in rows})
+        tagged_scores: list[dict[str, float]] = []
+        tagged_names: list[list[str]] = []
 
         for r in rows:
             edition = r.edition
@@ -104,6 +109,10 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
                     author_names.add(c.author.name)
             for narrator in edition.narrators:
                 narrators[narrator.name] += 1
+            if work.id in tagged:
+                tagged_scores.append(style_reads.radar_axis_scores(tagged[work.id]))
+                tagged_names.append(style_reads.cloud_tag_names(tagged[work.id]))
+                continue
             # Per-work style map: author baseline overlaid with work-specific overrides.
             # For co-authored works the baseline is last-author-wins per attribute (rare at
             # this scale; merging across co-authors is a deferred product decision).
@@ -116,8 +125,8 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             style_maps.append({**baseline, **overrides})
 
         embed = analysis_style.default_embedder()
-        style_radar = analysis_style.aggregate_radar(style_maps, embed)
-        style_cloud = analysis_style.aggregate_cloud(style_maps)
+        style_radar = analysis_style.aggregate_radar(style_maps, embed, tagged_scores)
+        style_cloud = analysis_style.aggregate_cloud(style_maps, tagged_names=tagged_names)
 
         return {
             "snapshot": {

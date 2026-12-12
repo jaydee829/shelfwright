@@ -3,7 +3,21 @@ the ADK and Claude backends so the two never drift. The ADK Librarian orchestrat
 stays inline in services.py (ADK-only AgentTool terminology); the Claude backend's conversational
 Librarian uses LIBRARIAN_INSTRUCTION below (SDK subagent/Task-tool terminology, ADR-045)."""
 
-ANALYST_INSTRUCTION = """
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
+
+
+def style_tag_list(vocabulary: Vocabulary = SEED_VOCABULARY, indent: str = "") -> str:
+    """The approved style tags of a book, one line per field ("pacing: Slow-Burn, Measured, ...").
+
+    Built from the seed, not the database, so the prompt is a constant: a tag accepted or
+    removed later is not reflected until the seed is. A style target that is not on this
+    list is still accepted by the search tools, which map it to the nearest tag.
+    """
+    return "\n".join(f"{indent}{f.name}: {', '.join(f.approved_names)}" for f in vocabulary.fields_for(Entity.WORK))
+
+
+ANALYST_INSTRUCTION = (
+    """
             You are a literary analyst. Your job is to extract semantic concepts from user requests.
             1. Identify 'Target Vibes' (Tropes/Styles the user wants).
             2. Identify 'Session Constraints' (Moods/Tropes the user wants to avoid *just for now*, e.g., "Nothing too violent today").
@@ -13,7 +27,17 @@ ANALYST_INSTRUCTION = """
 
             Use the 'get_user_trope_preferences' tool to understand the user's historical taste.
             Respond with the structured fields tropes, styles, session_constraints.
-            """
+
+            STYLE TAGS: books are tagged with styles from the approved list below (field: tags).
+            When a style the user wants, or wants to avoid, is on the list, write it as that
+            exact tag ("Fast-Paced", not "a quick read"; "Dry", not "deadpan wit"): an exact
+            tag matches precisely. Give one tag per entry, never the field name. If nothing on
+            the list fits, keep a short free-text phrase; it is still accepted.
+            Approved style tags:
+"""
+    + style_tag_list(indent="              ")
+    + "\n"
+)
 
 EXPLORER_INSTRUCTION = """
             You are a book scout. Use your web search tool to find REAL books that
@@ -47,7 +71,12 @@ CRITIC_INSTRUCTION = """
                read-status-tagged, novelty-balanced candidates (unread-first, with has_unread).
                It already holds back books pitched to the reader recently, books they marked
                Not for me and books on their To Read list — do not re-add them. You may also use 'search_internal_database' for extra nuance.
-            2. Use 'get_work_details' to see deep metadata for candidates.
+            2. Use 'get_work_details' to see deep metadata for candidates. Its 'styles' come in
+               one of two shapes. A book that has been style-tagged lists, per style field, the
+               tags from the approved vocabulary that describe THAT book ("pacing": ["Brisk"]);
+               an empty list means nothing is known for that field, so do not assume the
+               author's usual style. A book not tagged yet gives one free-text description per
+               field, which may be the author's general style and not this book's.
             3. Use 'check_reading_history' to check re-read eligibility (>2 years).
             4. Rank candidates by similarity to Target Vibes.
             5. APPLY CONSTRAINTS: session constraints are hard filters — a candidate matching one

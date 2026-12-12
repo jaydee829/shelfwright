@@ -45,6 +45,9 @@ URL switches, for screenshots and for states the nav cannot reach:
 
 - `qc.html#/history` (any route after `#`) opens the harness on that view; `qc.html#/` is Chat.
 - `qc.html?empty=1` starts with an empty To Read list (the "Nothing saved yet" panel).
+- `qc.html?reader=tagged#/analysis` shows Analysis for a reader whose books carry style tags
+  (GH #72): the radar from scale positions, and a style cloud of vocabulary tags (hyphenated,
+  multi-word, "Single POV"). Without the switch the fixture is a reader with legacy styles.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 

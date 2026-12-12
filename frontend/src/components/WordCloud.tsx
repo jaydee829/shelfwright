@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWordCloud, type Word } from '@isoterik/react-word-cloud'
 import type { Ranked } from '../api/client'
 import { prepareCloudWords } from './wordCloudText'
-import { LARGE_PX, colorClass, rotateFor, sizeFor } from './wordCloudLayout'
+import { LARGE_PX, colorClass, fitPx, rotateFor, sizeFor } from './wordCloudLayout'
 import './WordCloud.css'
 
 // d3-cloud measures glyphs on a canvas using this exact string before render.
@@ -47,7 +47,10 @@ export default function WordCloud({ items }: { items: Ranked[] }) {
   // CSS only. (Spiral placement uses d3-cloud's default RNG — useWordCloud@1.3.0 ignores a
   // `random` option — so the arrangement is fresh per page load, which is fine for a cloud.)
   const cloudWords = useMemo(() => words.map((w) => ({ text: w.name, value: w.count })), [words])
-  const fontSize = useCallback((word: Word) => sizeFor(word.value, lo, hi, width), [lo, hi, width])
+  const fontSize = useCallback(
+    (word: Word) => fitPx(word.text, sizeFor(word.value, lo, hi, width), width, height),
+    [lo, hi, width, height],
+  )
   const rotate = useCallback((word: Word) => rotateFor(word.text), [])
 
   const { computedWords = [] } = useWordCloud({

@@ -52,6 +52,7 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.style_vocab import reads as style_reads
 
 logger = logging.getLogger(__name__)
 
@@ -405,6 +406,10 @@ def get_works(
             .all()
         )
 
+        # GH #72: a tagged work lists its tags (one entry per tag, a field's tags
+        # together); any other work lists its legacy styles.
+        tagged = style_reads.work_style_tags(session, [w.id for w in works])
+
         return [
             {
                 "id": str(w.id),
@@ -416,7 +421,9 @@ def get_works(
                 "genres": w.genres or [],
                 "moods": w.moods or [],
                 "tropes": [wt.trope.name for wt in _ranked_tropes(w.tropes)],
-                "styles": [{"attribute": ws.attribute_type, "name": ws.style.name} for ws in w.styles],
+                "styles": style_reads.style_entries(tagged[w.id])
+                if w.id in tagged
+                else [{"attribute": ws.attribute_type, "name": ws.style.name} for ws in w.styles],
             }
             for w in works
         ]

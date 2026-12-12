@@ -731,3 +731,15 @@ This file tracks work history and ticket references.
   order and the owner's approvals: `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`.
   Supersedes the constraint #178 asked for on legacy `styles`. `format_cleanup` now
   tolerates the two new foreign keys to `editions`.
+
+### 2026-12-12 - Style vocabulary, PR B of four: readers (GH #72, #82, #178; ADR-077)
+- **Status**: PR #206 open (PR A, #205, is merged). No migration. After deploy the owner runs
+  `scripts/embed_style_vocabulary.py --apply` (runbook `style-tags-rollout.md`).
+- **Description**: Search (style arm and exclusions), To Read ranking, `get_work_details`,
+  `GET /api/works`, the Analysis radar and the style cloud read a work's tags when it is
+  tagged and its legacy styles otherwise (`style_vocab/reads.py`). The Analyst prompt lists
+  the approved book tags. Long word-cloud labels are shrunk to fit.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/72
+- **Notes**: Nothing is tagged on prod, so behaviour is unchanged there;
+  `test_style_readers_untagged_baseline.py` compares every reader with a recording from the
+  previous commit. Weights: evidence 1.0, memory 0.6, author profile 0.3.

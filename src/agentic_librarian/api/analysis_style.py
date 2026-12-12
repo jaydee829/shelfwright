@@ -8,6 +8,11 @@ scouts/utils.get_cached_embedding) and cached. Pure vector math otherwise.
 
 Nominal style attributes (tone, prose style, dialogue, perspective) have no
 single axis; they feed the style word cloud instead.
+
+That is the LEGACY method, used for works that have no style tags. A tagged work (GH #72)
+needs no embedding: its radar score is its scale tag's step / (steps - 1) and the cloud
+counts its tags as they are. `aggregate_radar` and `aggregate_cloud` take both kinds, so
+one reader's history can hold either; `style_vocab/reads.py` decides which a work is.
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ import math
 import os
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 
 from agentic_librarian.scouts.utils import get_cached_embedding
@@ -126,14 +131,24 @@ def default_embedder() -> Callable[[str], list[float]] | None:
 def aggregate_radar(
     style_maps: list[dict[str, _StyleLike]],
     embed: Callable[[str], list[float]] | None,
+    tagged_scores: Sequence[Mapping[str, float]] = (),
 ) -> dict[str, float | None]:
     """Mean 0-1 score per axis across the user's read works. None when an axis has
-    no scorable data, no embedder, or the anchor embedding can't be fetched.
+    no scorable data.
 
-    Never raises: an embedding failure (bad/absent key, quota, network) degrades the
-    whole radar to all-null so /analysis stays up — the radar just hides client-side.
+    Each read work counts once per axis, by whichever method it has: ``style_maps`` holds
+    the untagged works (legacy styles, projected onto the axis anchors), ``tagged_scores``
+    the tagged ones (axis -> score from the scale position, no embedding).
+
+    Never raises: an embedding failure (bad/absent key, quota, network) drops the
+    untagged works' share so /analysis stays up. With no tagged work that is an all-null
+    radar, which hides client-side.
     """
     scores: dict[str, list[float]] = {axis: [] for axis in AXES}
+    for work_scores in tagged_scores:
+        for axis, value in work_scores.items():
+            if axis in scores:
+                scores[axis].append(value)
     # Gather scorable (axis, vector) pairs first so we only pay for anchor embeddings
     # when the shelf actually has ordinal styles to place.
     scorable = [
@@ -157,10 +172,18 @@ def aggregate_radar(
     return {axis: (math.fsum(v) / len(v) if v else None) for axis, v in scores.items()}
 
 
-def aggregate_cloud(style_maps: list[dict[str, _StyleLike]], top_n: int = 20) -> list[dict]:
-    """Frequency of nominal style values across read works, title-cased so
-    case/punctuation duplicates merge."""
+def aggregate_cloud(
+    style_maps: list[dict[str, _StyleLike]], top_n: int = 20, tagged_names: Sequence[Sequence[str]] = ()
+) -> list[dict]:
+    """Frequency of nominal style values across read works.
+
+    ``style_maps`` holds the untagged works: one legacy value per cloud attribute,
+    title-cased so case/punctuation duplicates merge. ``tagged_names`` holds, per tagged
+    work, every tag of its cloud fields, counted as spelled (a tag is already canonical;
+    title-casing would turn "Single POV" into "Single Pov")."""
     counter: Counter[str] = Counter()
+    for names in tagged_names:
+        counter.update(names)
     for style_map in style_maps:
         for attr, style in style_map.items():
             if attr in CLOUD_ATTRS and style is not None and style.name:
