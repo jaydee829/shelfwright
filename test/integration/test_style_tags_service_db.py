@@ -1156,3 +1156,86 @@ def test_two_writers_proposing_the_same_new_tag_share_one_vocabulary_row(manager
         assert sorted(linked, key=lambda r: str(r[0])) == sorted(
             [(one, rows[0][0]), (two, rows[0][0])], key=lambda r: str(r[0])
         )
+
+
+_ADVISORY_LOCKS_HELD = text(
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted"
+)
+
+
+@pytest.mark.parametrize(
+    ("entity", "key", "authors", "locks"),
+    [
+        pytest.param(Entity.WORK, "works", 1, 2, id="work_and_its_author"),
+        pytest.param(Entity.WORK, "works", 3, 4, id="work_and_three_co_authors"),
+        pytest.param(Entity.AUTHOR, "authors", 1, 1, id="author"),
+        pytest.param(Entity.NARRATOR, "narrator", 1, 1, id="narrator"),
+    ],
+)
+def test_every_lock_is_held_before_the_first_vocabulary_insert(manager, monkeypatch, entity, key, authors, locks):
+    """The rule that prevents a deadlock between a work's store and its author's when both
+    propose one new tag: a transaction holding an uncommitted vocabulary row must never go
+    on to wait for an advisory lock. Measured at the moment the proposals are inserted."""
+    with manager.get_session() as session:
+        ids = _catalog(session, authors=authors)
+    held: list[int] = []
+    real = service._create_proposals
+
+    def _probe(session, scope, proposals, now):
+        held.append(session.execute(_ADVISORY_LOCKS_HELD).scalar_one())
+        return real(session, scope, proposals, now)
+
+    monkeypatch.setattr(service, "_create_proposals", _probe)
+    field_name = "emotional_range" if entity is Entity.NARRATOR else "tone"
+
+    with manager.get_session() as session:
+        result = store_scout(
+            session,
+            entity,
+            ids[key][0],
+            _merged(entity, proposed={field_name: ["Quietly Menacing"]}),
+            _evidence(),
+            now=T0,
+        )
+        after = session.execute(_ADVISORY_LOCKS_HELD).scalar_one()
+
+    assert held == [locks]
+    # Nothing was locked later: the set at insert time is the whole set.
+    assert after == locks
+    assert len(result.created_proposals) == 1
+
+
+def test_a_record_the_session_loaded_earlier_does_not_hide_what_another_writer_committed(manager):
+    """A re-scout planner lists thin entities and stores in one session. Between the two,
+    another task tags the work. The failed re-scout must see that committed scout and keep
+    its tags, not act on the copy the session cached before the lock."""
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    work_id = ids["works"][0]
+    with manager.get_session() as session:
+        store_scout(session, Entity.WORK, work_id, None, _evidence(verified=False, shortfall="not verified"), now=T0)
+
+    planner = Session(manager.engine)
+    try:
+        assert [t.entity_id for t in service.list_thin(planner, Entity.WORK)] == [work_id]  # record now cached
+        with manager.get_session() as other:
+            store_scout(other, Entity.WORK, work_id, _merged(Entity.WORK, {"tone": ["Dark"]}), _evidence(), now=T1)
+
+        result = store_scout(
+            planner,
+            Entity.WORK,
+            work_id,
+            None,
+            _evidence(verified=False, shortfall="no sources"),
+            now=T1 + timedelta(days=1),
+        )
+        planner.commit()
+    finally:
+        planner.close()
+
+    assert result.outcome == "kept_previous"
+    with manager.get_session() as session:
+        assert [row[1:3] for row in _links(session, WorkStyleTag)] == [("tone", "Dark")]
+        record = _record(session, "work_id", work_id)
+        assert (record["outcome"], record["scouted_at"], record["attempts"]) == ("tagged", T1, 3)
+        assert (record["last_failed_at"], record["last_failure_reason"]) == (T1 + timedelta(days=1), "no sources")

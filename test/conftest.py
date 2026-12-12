@@ -119,8 +119,9 @@ def _clean_db_tables(request):
             {"id": str(DEFAULT_USER_ID), "email": DEFAULT_USER_EMAIL},
         )
         # Reseed the style vocabulary (migration a7b8c9d0e1f2 inserts it; TRUNCATE removed
-        # it). The migration's own insert is reused so a test database holds exactly what a
-        # migrated one does.
+        # it). The migration's own insert is reused so a test database holds what that
+        # migration leaves. A LATER migration that changes style_fields or style_vocabulary
+        # must be added here too, or tests run against a vocabulary that is not head's.
         style_tags_migration().insert_seed(conn)
     engine.dispose()
     yield

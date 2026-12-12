@@ -68,7 +68,9 @@ format cleanup's edition merge) must handle the tag tables before any tag is wri
 is written in this PR; the build plan makes it a gate of the enrichment PR.
 
 Downgrade drops the eight tables. Once the enrichment PR has written tags, that discards
-scouted data that cost money to produce: take a backup first.
+scouted data that cost money to produce: take a backup first. Dropping a table that holds a
+foreign key also locks the table it points at (works, authors, narrators, editions) for a
+moment, bounded by the same five-second lock timeout.
 """
 
 import uuid

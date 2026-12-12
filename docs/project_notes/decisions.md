@@ -2572,9 +2572,9 @@ This file documents key architectural decisions, their context, and trade-offs.
   the moment it is proposed, so accepting it needs no re-scout.
 - **No "disputed" state (owner decision, 2026-12-12).** A book can be told in more than one
   grammatical person. When evidence and memory name different persons both are stored,
-  each with its provenance, and both are read. `perspective` holds up to five tags: two
-  persons, one viewpoint count, two modifiers. This replaces the spec's disputed-person
-  rule.
+  each with its provenance, and both are read. `perspective` holds up to five tags, sized
+  for two persons, one viewpoint count and two modifiers; only the total is enforced, not
+  that mix. This replaces the spec's disputed-person rule.
 - **The blended author profile is stored, not computed at read time.**
   `author_scouted_style_tags` is the scouted prior; `author_style_tags` is the blend of it
   (worth two works) with the author's works' tags. The reader PR scores tag overlap in SQL
@@ -2629,8 +2629,16 @@ This file documents key architectural decisions, their context, and trade-offs.
   the two new references to `editions` and refuses a merge that would delete an edition
   with tags, rather than move them.
 - **The advisory lock covers only writers that go through `store_scout` and
-  `recompute_author_profile`.** Lock order is work, then authors by id; a future writer that
-  takes them in another order can deadlock.
+  `recompute_author_profile`.** Within one `store_scout` call every lock (the entity, then
+  a work's authors by id) is taken before the first vocabulary insert, so two single calls
+  cannot deadlock on them. That holds per call, not per transaction: a caller that makes
+  several `store_scout` calls in one transaction can deadlock with another doing the same,
+  and Postgres then aborts one (nothing half-written). The rule for callers is one
+  `store_scout` per transaction. The ordering was reasoned and its lock set is tested
+  directly; the deadlock it prevents was found by review, not reproduced.
+- **The test suite's vocabulary reseed is this migration's.** A later migration that changes
+  `style_fields` or `style_vocabulary` must update `test/conftest.py`, or database tests
+  run against a vocabulary that is not head's.
 - **Vocabulary embeddings are NULL** until the reader PR's operator step.
 - **The decisions log table** (`style_vocabulary_decisions` in the spec) is not built here;
   the audit columns on the row are. The log comes with the discriminator.

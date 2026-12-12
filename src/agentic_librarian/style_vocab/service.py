@@ -19,12 +19,23 @@ What a reader sees. Only tags whose vocabulary row is `approved`, of either prov
 tag with an alias is stored as its alias target; a `rejected` tag without one is dropped.
 
 Concurrency. Two enrichment tasks can store tags for the same author (or the same work) at
-once. `store_scout` takes a transaction-scoped advisory lock on the entity before it reads
-or deletes anything, so one writer's delete-then-insert can never interleave with
-another's. A work's store then locks each of its authors, in id order, to recompute their
-blended profiles: work locks are always taken before author locks and author locks in one
-order, so two stores cannot deadlock on them. Under READ COMMITTED the writer that waited
-recomputes from everything the first one committed.
+once. `store_scout` takes transaction-scoped advisory locks before it reads, inserts or
+deletes anything: the entity's, and for a work also each of its authors' (in id order),
+because the work's store recomputes their blended profiles. One writer's
+delete-then-insert can therefore never interleave with another's, and under READ COMMITTED
+the writer that waited recomputes from everything the first one committed.
+
+Every advisory lock a call needs is taken BEFORE its first vocabulary insert. A
+transaction that holds an uncommitted `proposed` row makes any other writer proposing the
+same tag wait on it; if it then went on to wait for an advisory lock that the other writer
+held, the two would deadlock (a work and its author, scouted at once, proposing one new
+tag). New rows are also inserted in one (field, key) order by every writer.
+
+ONE `store_scout` PER TRANSACTION. The ordering above holds within a call, not across
+calls: a transaction that stores work W1 and then author B can deadlock with one that
+stores work W2 (by B) and then W1's author. A caller that must store several entities
+together commits between them, or accepts that Postgres may abort one transaction with a
+deadlock error (nothing is half-written; the task retries).
 
 Residuals, named so nobody assumes otherwise:
 
@@ -532,7 +543,11 @@ def _require_owner(session: Session, entity: Entity, entity_id: UUID) -> None:
 
 def _record(session: Session, entity: Entity, entity_id: UUID) -> StyleScoutRecord | None:
     column = getattr(StyleScoutRecord, _TARGETS[entity][1])
-    return session.execute(select(StyleScoutRecord).where(column == entity_id)).scalar_one_or_none()
+    # populate_existing: the caller's session may have loaded this record before the lock
+    # was taken (`list_thin` does). What another writer committed while this call waited
+    # must win over that cached copy, or a failed re-scout could wipe the tags it stored.
+    statement = select(StyleScoutRecord).where(column == entity_id).execution_options(populate_existing=True)
+    return session.execute(statement).scalar_one_or_none()
 
 
 def _write_record(
@@ -645,6 +660,14 @@ def store_scout(
     _check_structure(tags, entity, vocabulary)
 
     _lock(session, entity, entity_id)
+    # Every lock this call will need, before the first vocabulary insert (module docstring).
+    profile_authors: list[UUID] = []
+    if entity is Entity.WORK:
+        profile_authors = _authors_of(session, entity_id)
+    elif entity is Entity.AUTHOR:
+        profile_authors = [entity_id]
+    for author_id in profile_authors:
+        _lock(session, Entity.AUTHOR, author_id)
     _require_owner(session, entity, entity_id)
     existing = _record(session, entity, entity_id)
 
@@ -699,12 +722,7 @@ def store_scout(
     )
 
     # An author's blended profile depends on these links; nothing to redo when none changed.
-    authors: list[UUID] = []
-    if plan.links or removed:
-        if entity is Entity.WORK:
-            authors = _authors_of(session, entity_id)
-        elif entity is Entity.AUTHOR:
-            authors = [entity_id]
+    authors = profile_authors if plan.links or removed else []
     for author_id in authors:
         recompute_author_profile(session, author_id, now=now, seed=vocabulary)
 
