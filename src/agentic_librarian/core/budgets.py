@@ -50,7 +50,7 @@ def grounded_calls_today(session, user_id: UUID | None) -> int:
     from agentic_librarian.db.models import Usage
 
     q = session.query(Usage.id).filter(
-        Usage.model == tiers.grounding_model_name(),
+        Usage.model.in_(tiers.grounded_model_names()),
         Usage.key_source == "app",
         Usage.created_at >= _utc_day_start(),
     )

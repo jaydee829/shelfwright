@@ -9,11 +9,15 @@ Nothing here calls a model, the network or an embedder. Functions take an open S
 and never commit: the caller owns the transaction, so an entity's tags, its scout record
 and the author profiles that depend on it land together or not at all.
 
+Writers: deep enrichment (`enrichment/style_scout.py`, when `STYLE_SCOUT_MODE` is `both` or
+`tags`), the re-scout tool (`etl/style_rescout.py`), and the maintenance tools that merge
+or delete works, editions, authors and narrators (`merge_style_tags`, `delete_style_tags`).
+The build plan is docs/superpowers/plans/2026-12-12-style-vocabulary-build.md.
+
 Readers go through `style_vocab/reads.py`, which reads a work's tags when it has them and
-the legacy `styles` rows when it does not. Enrichment still writes the legacy tables; the
-build plan (docs/superpowers/plans/2026-12-12-style-vocabulary-build.md) switches writers
-in a later PR. The one write the read side needs, a tag's embedding, is
-`store_tag_embeddings` here; the vectors are computed by `style_vocab/tag_embeddings.py`.
+the legacy `styles` rows when it does not. The one write the read side needs, a tag's
+embedding, is `store_tag_embeddings` here; the vectors are computed by
+`style_vocab/tag_embeddings.py`.
 
 What a reader sees. Only tags whose vocabulary row is `approved`, of either provenance. A
 `proposed` tag is linked at once and stays invisible until it is accepted; a `rejected`
@@ -62,7 +66,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -1030,3 +1034,247 @@ def list_thin(session: Session, entity: Entity | None = None, *, limit: int | No
             )
         )
     return out
+
+
+# --- failures ---------------------------------------------------------------------------------------
+
+
+def record_scout_failure(
+    session: Session,
+    entity: Entity,
+    entity_id: UUID,
+    reason: str,
+    *,
+    now: datetime | None = None,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> bool:
+    """Note that a scout of this entity failed before it produced a result to store.
+
+    For a scout that raised (the provider was down, the research call failed, the time
+    budget ran out). Tags an earlier scout stored are untouched. An entity with no record
+    gets one with outcome ``not_enough_evidence`` and the failure as its reason, so the
+    planner sees it as attempted and retries it after the failed-search interval instead
+    of on every pass.
+
+    Args:
+        session: An open session; the caller commits.
+        entity: What was scouted.
+        entity_id: Its id.
+        reason: Why it failed; stored, truncated to 500 characters.
+        now: When; defaults to the current time.
+        vocabulary: Field definitions (for the empty-field count of a first record).
+
+    Returns:
+        False when the entity no longer exists (nothing was written), else True.
+    """
+    now = now or datetime.now(UTC)
+    reason = (reason or "scout failed")[:500]
+    _lock(session, entity, entity_id)
+    try:
+        _require_owner(session, entity, entity_id)
+    except StyleStoreError:
+        return False
+    record = _record(session, entity, entity_id)
+    if record is None:
+        record = StyleScoutRecord(
+            scouted_at=now,
+            outcome=NOT_ENOUGH_EVIDENCE,
+            outcome_reason=reason,
+            search_fired=None,
+            search_queries=None,
+            research_attempts=0,
+            source_count=0,
+            verified=False,
+            memory_gate=GATE_NOT_ASKED,
+            evidence_fields=0,
+            memory_fields=0,
+            empty_fields=len(vocabulary.fields_for(entity)),
+            thin=True,
+            attempts=0,
+            **{_TARGETS[entity][1]: entity_id},
+        )
+        session.add(record)
+    record.attempts += 1
+    record.last_failed_at = now
+    record.last_failure_reason = reason
+    session.flush()
+    return True
+
+
+# --- merging and deleting owners --------------------------------------------------------------------
+
+MOVE = "move"
+DROP = "drop"
+NOTHING = "nothing"
+
+
+@dataclass(frozen=True)
+class StyleHolding:
+    """What style rows one entity holds.
+
+    Attributes:
+        links: Scouted tag links (for an author: the scouted profile, not the blend).
+        record_outcome: The scout record's outcome; None when there is no record.
+        profile_links: Blended-profile rows (authors only).
+    """
+
+    links: int = 0
+    record_outcome: str | None = None
+    profile_links: int = 0
+
+    @property
+    def empty(self) -> bool:
+        return not self.links and self.record_outcome is None and not self.profile_links
+
+
+@dataclass(frozen=True)
+class StyleMergeResult:
+    """What `merge_style_tags` or `delete_style_tags` did."""
+
+    operation: str
+    links_moved: int = 0
+    links_deleted: int = 0
+    records_moved: int = 0
+    records_deleted: int = 0
+    profile_links_deleted: int = 0
+
+
+def style_merge_operation(survivor: StyleHolding, loser: StyleHolding) -> str:
+    """What merging ``loser`` into ``survivor`` does with the loser's style rows.
+
+    The survivor keeps its own tags. If it has none it takes the loser's, with the
+    loser's scout record (tags are only readable with the record that says how they were
+    scouted). With no tags on either side the survivor keeps its own record and takes the
+    loser's only when it has none.
+
+    Returns:
+        ``move`` (the loser's tags and record go to the survivor), ``drop`` (they are
+        deleted) or ``nothing`` (the loser holds no style rows).
+    """
+    if loser.empty:
+        return NOTHING
+    if not loser.links and loser.record_outcome is None:
+        return DROP  # only a derived profile, which is never carried
+    if not survivor.links and (loser.links or survivor.record_outcome is None):
+        return MOVE
+    return DROP
+
+
+def style_holdings(session: Session, entity: Entity, entity_ids: Iterable[UUID]) -> dict[UUID, StyleHolding]:
+    """The style rows held by several entities of one kind. Read-only.
+
+    Returns:
+        A holding for every id asked about (an empty one when it holds nothing).
+    """
+    ids = list(entity_ids)
+    if not ids:
+        return {}
+    link_model, owner_column, _owner = _TARGETS[entity]
+    owner = getattr(link_model, owner_column)
+    links = dict(session.execute(select(owner, func.count()).where(owner.in_(ids)).group_by(owner)).all())
+    record_owner = getattr(StyleScoutRecord, owner_column)
+    records = dict(session.execute(select(record_owner, StyleScoutRecord.outcome).where(record_owner.in_(ids))).all())
+    profiles: dict[UUID, int] = {}
+    if entity is Entity.AUTHOR:
+        profiles = dict(
+            session.execute(
+                select(AuthorStyleTag.author_id, func.count())
+                .where(AuthorStyleTag.author_id.in_(ids))
+                .group_by(AuthorStyleTag.author_id)
+            ).all()
+        )
+    return {i: StyleHolding(links.get(i, 0), records.get(i), profiles.get(i, 0)) for i in ids}
+
+
+def _delete_owner_rows(session: Session, entity: Entity, entity_id: UUID) -> tuple[int, int, int]:
+    link_model, owner_column, _owner = _TARGETS[entity]
+    links = session.execute(delete(link_model).where(getattr(link_model, owner_column) == entity_id)).rowcount
+    records = session.execute(
+        delete(StyleScoutRecord).where(getattr(StyleScoutRecord, owner_column) == entity_id)
+    ).rowcount
+    profile = 0
+    if entity is Entity.AUTHOR:
+        profile = session.execute(delete(AuthorStyleTag).where(AuthorStyleTag.author_id == entity_id)).rowcount
+    return links, records, profile
+
+
+def delete_style_tags(session: Session, entity: Entity, entity_id: UUID) -> StyleMergeResult:
+    """Delete every style row an entity holds, so the entity itself can be deleted.
+
+    Its scouted tags, its scout record and (for an author) its blended profile. The tag
+    tables' foreign keys have no ON DELETE action, so a tool that deletes a work, author,
+    narrator or edition calls this (or `merge_style_tags`) first. Blended profiles of
+    OTHER authors that depended on a deleted work are the caller's to recompute.
+
+    Args:
+        session: An open session; the caller commits.
+        entity: The kind of entity.
+        entity_id: Its id.
+
+    Returns:
+        What was deleted.
+    """
+    _lock(session, entity, entity_id)
+    links, records, profile = _delete_owner_rows(session, entity, entity_id)
+    operation = DROP if links or records or profile else NOTHING
+    return StyleMergeResult(operation, links_deleted=links, records_deleted=records, profile_links_deleted=profile)
+
+
+def merge_style_tags(session: Session, entity: Entity, survivor_id: UUID, loser_id: UUID) -> StyleMergeResult:
+    """Fold the loser's style rows into the survivor's, ahead of deleting the loser.
+
+    The rule is `style_merge_operation`. After this the loser holds no style row of any
+    kind. An author's blended profile is derived: the loser's is deleted, never moved, and
+    the caller recomputes the survivor's (`recompute_author_profile`) once the works have
+    been re-pointed. The same goes for the authors of merged works.
+
+    Locks both entities, lower id first. A maintenance tool holds many of these locks in
+    one transaction, so it can deadlock with a live enrichment store; Postgres then aborts
+    one of the two and nothing is half-written.
+
+    Args:
+        session: An open session; the caller commits.
+        entity: The kind of both entities.
+        survivor_id: The row that stays.
+        loser_id: The row about to be deleted.
+
+    Returns:
+        What was done.
+
+    Raises:
+        StyleStoreError: The two ids are the same, or tags would move onto an edition that
+            is not an audiobook. Nothing was written.
+    """
+    if survivor_id == loser_id:
+        raise StyleStoreError(f"cannot merge {entity.value} {survivor_id} into itself")
+    for entity_id in sorted((survivor_id, loser_id), key=str):
+        _lock(session, entity, entity_id)
+    holdings = style_holdings(session, entity, [survivor_id, loser_id])
+    operation = style_merge_operation(holdings[survivor_id], holdings[loser_id])
+    if operation == NOTHING:
+        return StyleMergeResult(NOTHING)
+    if operation == DROP:
+        links, records, profile = _delete_owner_rows(session, entity, loser_id)
+        return StyleMergeResult(DROP, links_deleted=links, records_deleted=records, profile_links_deleted=profile)
+
+    if holdings[loser_id].links:
+        _require_owner(session, entity, survivor_id)  # an edition taking tags must be an audiobook
+    link_model, owner_column, _owner = _TARGETS[entity]
+    record_owner = getattr(StyleScoutRecord, owner_column)
+    records_deleted = session.execute(delete(StyleScoutRecord).where(record_owner == survivor_id)).rowcount
+    links_moved = session.execute(
+        update(link_model).where(getattr(link_model, owner_column) == loser_id).values({owner_column: survivor_id})
+    ).rowcount
+    records_moved = session.execute(
+        update(StyleScoutRecord).where(record_owner == loser_id).values({owner_column: survivor_id})
+    ).rowcount
+    profile = 0
+    if entity is Entity.AUTHOR:
+        profile = session.execute(delete(AuthorStyleTag).where(AuthorStyleTag.author_id == loser_id)).rowcount
+    return StyleMergeResult(
+        MOVE,
+        links_moved=links_moved,
+        records_moved=records_moved,
+        records_deleted=records_deleted,
+        profile_links_deleted=profile,
+    )

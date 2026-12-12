@@ -31,6 +31,13 @@ _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _NO_SERIES = ("none", "standalone", "stand-alone", "n/a", "no series", "not part of")
 _NOT_STATED = ("unknown", "not found", "unsure", "unclear", "?")
 
+# Why a note may not be classified (`ResearchNote.shortfall`). Stored on the scout record,
+# where the re-scout tool reads them to pick a re-scout interval.
+SEARCH_DID_NOT_FIRE = "search did not fire"
+NO_VERDICT_LINE = "no verdict line"
+NOT_VERIFIED = "not verified"
+NO_SOURCES = "no sources"
+
 # Prepended on a retry after the search tool did not fire.
 FIRMER_INSTRUCTION = (
     "IMPORTANT: your previous answer did not use web search. You MUST run web searches for this "
@@ -164,13 +171,13 @@ class ResearchNote:
     def shortfall(self) -> str | None:
         """Why the note may not be classified, or None when it may."""
         if self.search_fired is False:
-            return "search did not fire"
+            return SEARCH_DID_NOT_FIRE
         if self.verified is None:
-            return "no verdict line"
+            return NO_VERDICT_LINE
         if self.verified is False:
-            return "not verified"
+            return NOT_VERIFIED
         if self.source_count <= 0:
-            return "no sources"
+            return NO_SOURCES
         return None
 
 
