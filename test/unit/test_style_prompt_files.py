@@ -1,0 +1,235 @@
+"""The style scout's prompts as versioned files (GH #14, ADR-079).
+
+Three guarantees are tested here:
+
+* The move changed no byte the model sees: every builder, on representative inputs,
+  renders exactly what the Python-string builders rendered (`style_prompt_golden.json`).
+* A prompt text cannot change without a version bump: the committed manifest pins a
+  sha256 for every (file, version).
+* Every file is loadable through importlib.resources, which is how the installed package
+  (the production image is a non-editable wheel) reads them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+from agentic_librarian.style_vocab import memory, prompt_store, prompts, research
+from agentic_librarian.style_vocab.prompt_store import PromptFile, PromptFileError
+from agentic_librarian.style_vocab.vocabulary import Entity
+from test.unit.style_prompt_cases import CASES
+
+REPO = Path(__file__).resolve().parents[2]
+GOLDEN = json.loads((REPO / "test" / "data" / "style_prompt_golden.json").read_text(encoding="utf-8"))
+PROMPT_DIR = REPO / "src" / "agentic_librarian" / "style_vocab" / "prompt_files"
+
+
+# --- byte-identical to the Python-string builders ------------------------------------------------------
+
+
+def test_every_case_has_a_golden_text_and_every_golden_text_a_case():
+    assert set(CASES) == set(GOLDEN["cases"])
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_rendered_prompt_is_byte_identical_to_the_python_builders(case):
+    build, names = CASES[case]
+    golden = GOLDEN["cases"][case]
+    assert sorted(golden["prompts"]) == sorted(names)
+    current = prompt_store.versions(names)
+    if current != golden["prompts"]:
+        pytest.skip(f"{case}: prompt versions moved from {golden['prompts']} to {current}; the golden is for the old")
+    assert build() == golden["text"]
+
+
+def test_every_prompt_file_is_rendered_by_some_golden_case():
+    """A prompt file no case renders is a prompt the byte-identity proof does not cover."""
+    covered = {name for _build, names in CASES.values() for name in names}
+    assert covered == set(prompt_store.names())
+
+
+# --- the files and their loader -----------------------------------------------------------------------
+
+
+def test_every_prompt_file_loads_through_importlib_resources():
+    folder = resources.files("agentic_librarian.style_vocab").joinpath("prompt_files")
+    on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
+    assert on_disk == sorted(prompt_store.names())
+    assert len(on_disk) == 12
+    for name in on_disk:
+        prompt = prompt_store.load(name)
+        assert prompt.name == name
+        assert isinstance(prompt.version, int) and prompt.version >= 1
+        assert prompt.body.strip()
+        assert prompt.sha256 == prompt_store.sha256_of(folder.joinpath(f"{name}.md").read_text(encoding="utf-8"))
+
+
+def test_the_names_the_code_records_are_the_files_it_renders():
+    expected = {
+        *research.RESEARCH_PROMPTS.values(),
+        research.RETRY_SEARCH_PROMPT,
+        research.RETRY_REVIEWS_PROMPT,
+        prompts.CLASSIFY_PROMPT,
+        *memory.PROBE_PROMPTS.values(),
+        memory.MEMORY_CLASSIFY_PROMPT,
+    }
+    assert expected == set(prompt_store.names())
+    assert set(research.RESEARCH_PROMPTS) == set(Entity) == set(memory.PROBE_PROMPTS)
+
+
+def _identity_lines(text: str) -> list[str]:
+    return re.findall(r"^(?:YEAR|SERIES|SERIES_POSITION|KNOWN_WORKS|KNOWN_RECORDINGS):.*$", text, re.MULTILINE)
+
+
+@pytest.mark.parametrize("entity", [Entity.WORK, Entity.AUTHOR, Entity.NARRATOR])
+def test_research_and_probe_ask_for_the_same_identity_lines(entity):
+    """The memory gate compares the facts of the two answers by code, so both prompts must
+    ask for exactly the same lines (they used to share one constant)."""
+    research_lines = _identity_lines(prompt_store.load(research.RESEARCH_PROMPTS[entity]).body)
+    probe_lines = _identity_lines(prompt_store.load(memory.PROBE_PROMPTS[entity]).body)
+    assert research_lines and research_lines == probe_lines
+
+
+def _prompt(text: str, name: str = "example") -> PromptFile:
+    return prompt_store.parse(name, text)
+
+
+def test_front_matter_gives_the_version_and_named_values_and_the_body_is_kept_verbatim():
+    prompt = _prompt('---\nversion: 3\nthing.work: one book\'s "writing"\n---\nLine {x}\n\n')
+    assert prompt.version == 3
+    assert prompt.values == {"thing.work": 'one book\'s "writing"'}
+    assert prompt.body == "Line {x}\n\n"
+    assert prompt.value("thing.work") == 'one book\'s "writing"'
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("version: 1\n---\nbody", "front matter"),
+        ("---\nversion: 1\nbody with no closing line", "front matter"),
+        ("---\nthing: x\n---\nbody", "version"),
+        ("---\nversion: one\n---\nbody", "version"),
+        ("---\nversion: 0\n---\nbody", "version"),
+        ("---\nversion: 1\nversion: 2\n---\nbody", "twice"),
+        ("---\nversion: 1\nnot a key line\n---\nbody", "key: value"),
+        ("---\nversion: 1\n---\n", "empty"),
+    ],
+)
+def test_a_malformed_file_is_refused_with_a_reason(text, message):
+    with pytest.raises(PromptFileError, match=message):
+        _prompt(text)
+
+
+def test_render_substitutes_once_and_leaves_other_braces_alone():
+    prompt = _prompt('---\nversion: 1\n---\n"{title}" by {authors}: {"json": [1]} {} { spaced } {Upper}\n')
+    rendered = prompt.render(title="{authors}", authors="A {title}")
+    # A value that looks like a placeholder is not substituted again.
+    assert rendered == '"{authors}" by A {title}: {"json": [1]} {} { spaced } {Upper}\n'
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [({"title": "x"}, "authors"), ({"title": "x", "authors": "y", "extra": "z"}, "extra")],
+)
+def test_render_refuses_a_missing_or_an_unused_value(values, message):
+    prompt = _prompt("---\nversion: 1\n---\n{title} by {authors}")
+    with pytest.raises(PromptFileError, match=message):
+        prompt.render(**values)
+
+
+def test_a_missing_named_value_is_an_error():
+    with pytest.raises(PromptFileError, match="subject.poem"):
+        _prompt("---\nversion: 1\n---\nbody").value("subject.poem")
+
+
+# --- the version guard --------------------------------------------------------------------------------
+
+
+def test_the_committed_manifest_matches_every_prompt_file():
+    """FAILS when a prompt file's text changed but its version did not. The message says
+    what to do: bump `version:` in the file's front matter, then run
+    `python -m agentic_librarian.style_vocab.prompt_store --update-manifest`."""
+    problems = prompt_store.manifest_problems(prompt_store.load_all(), prompt_store.read_manifest())
+    assert problems == [], "\n".join(problems)
+
+
+def _file(name: str, version: int, body: str) -> PromptFile:
+    return prompt_store.parse(name, f"---\nversion: {version}\n---\n{body}")
+
+
+def test_a_text_change_without_a_version_bump_is_reported_with_what_to_do():
+    old = _file("classify", 2, "old text")
+    manifest = {"classify": {"1": "aa", "2": old.sha256}}
+
+    (problem,) = prompt_store.manifest_problems([_file("classify", 2, "new text")], manifest)
+
+    assert "classify.md changed but its version is still 2" in problem
+    assert "version: 3" in problem
+    assert "--update-manifest" in problem
+
+
+@pytest.mark.parametrize(
+    ("version", "manifest", "message"),
+    [
+        (3, {"classify": {"1": "aa", "2": "bb"}}, "--update-manifest"),  # bumped, manifest not updated
+        (1, {}, "--update-manifest"),  # a new file
+        (1, {"classify": {"1": "aa", "2": "bb"}}, "only go up"),  # went back to an old version
+    ],
+)
+def test_the_guard_reports_a_version_the_manifest_does_not_pin(version, manifest, message):
+    (problem,) = prompt_store.manifest_problems([_file("classify", version, "text")], manifest)
+    assert message in problem
+
+
+def test_an_unchanged_file_at_its_pinned_version_has_no_problem():
+    current = _file("classify", 2, "text")
+    assert prompt_store.manifest_problems([current], {"classify": {"1": "aa", "2": current.sha256}}) == []
+
+
+def test_update_manifest_adds_a_new_version_and_keeps_the_history(tmp_path):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"classify": {"1": "aa"}}), encoding="utf-8")
+    current = _file("classify", 2, "text")
+
+    added = prompt_store.update_manifest([current], path)
+
+    assert added == ["classify v2"]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"classify": {"1": "aa", "2": current.sha256}}
+
+
+@pytest.mark.parametrize(
+    ("pinned", "message"),
+    [({"classify": {"2": "something else"}}, "bump"), ({"classify": {"3": "cc"}}, "only go up")],
+)
+def test_update_manifest_never_repins_a_version(tmp_path, pinned, message):
+    """The tool only adds (file, version) pairs: it cannot be used to make the guard pass
+    for a changed text that kept its version."""
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(pinned), encoding="utf-8")
+
+    with pytest.raises(PromptFileError, match=message):
+        prompt_store.update_manifest([_file("classify", 2, "text")], path)
+    assert json.loads(path.read_text(encoding="utf-8")) == pinned
+
+
+# --- packaging ----------------------------------------------------------------------------------------
+
+
+def test_the_prompt_files_live_inside_the_package_the_wheel_ships():
+    """The production image installs the wheel (Dockerfile.api, non-editable), which ships
+    every file under `packages` that git tracks. A prompt file outside the package, or a
+    wheel `exclude`/`only-include` that drops `.md` files, would leave production without
+    its prompts; the image workflow also loads them from the built image."""
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    wheel = pyproject.split("[tool.hatch.build.targets.wheel]", 1)[1].split("\n[", 1)[0]
+    assert 'packages = ["src/agentic_librarian"]' in wheel
+    assert "exclude" not in wheel and "only-include" not in wheel
+    assert PROMPT_DIR.is_dir()
+    assert sorted(p.stem for p in PROMPT_DIR.glob("*.md")) == sorted(prompt_store.names())
+    gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
+    assert not re.search(r"^\*\.md$|^\*\.json$|prompt_files", gitignore, re.MULTILINE)

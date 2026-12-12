@@ -10,6 +10,11 @@ factual question (this module) and then classifies ONLY the resulting note
 The note is trusted only when the search demonstrably happened: ``ResearchNote`` carries
 the provider's own record of queries and sources, and ``enough_evidence`` is False when the
 tool did not fire, whatever the text claims.
+
+The prompt texts are files (``prompt_files/research_*.md``, ADR-079); this module fills in
+the names. Each research prompt ends with the same fixed answer lines (VERIFIED, SOURCES,
+and for a book, author or narrator the identity lines the memory probe asks for too),
+because the parsers below read them.
 """
 
 from __future__ import annotations
@@ -17,6 +22,9 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+from agentic_librarian.style_vocab import prompt_store
+from agentic_librarian.style_vocab.vocabulary import Entity
 
 _VERIFIED = re.compile(r"^\W*VERIFIED\W*:\W*(true|false|yes|no)\b", re.IGNORECASE | re.MULTILINE)
 _SOURCES = re.compile(r"^\W*SOURCES\W*:\W*(\d+)", re.IGNORECASE | re.MULTILINE)
@@ -38,44 +46,28 @@ NO_VERDICT_LINE = "no verdict line"
 NOT_VERIFIED = "not verified"
 NO_SOURCES = "no sources"
 
+# The prompt file of each entity's research question. Every research prompt asks for at
+# least two searches, one of them for reviews: a model that has confirmed the subject tends
+# to stop searching, and naming the review search keeps it going.
+RESEARCH_PROMPTS: dict[Entity, str] = {
+    Entity.WORK: "research_work",
+    Entity.AUTHOR: "research_author",
+    Entity.NARRATOR: "research_narrator",
+    Entity.EDITION: "research_edition",
+}
 # Prepended on a retry after the search tool did not fire.
-FIRMER_INSTRUCTION = (
-    "IMPORTANT: your previous answer did not use web search. You MUST run web searches for this "
-    "request before answering, and answer only from what those searches return.\n\n"
-)
-
+RETRY_SEARCH_PROMPT = "research_retry_search"
 # Prepended on a retry after a verified note answered "not found" for every style point. In
 # the 2026-12 pilot every such note came from a single identity search ("<title> <author>
 # publication date series"); notes whose searches also asked for reviews found evidence.
-REVIEWS_INSTRUCTION = (
-    "IMPORTANT: your previous answer searched only for publication facts and found nothing about the "
-    "writing. This time, search specifically for reviews and reader discussion of it, for example "
-    '"<title> <author> review writing style", "<title> review prose pacing" or "<title> point of view", '
-    "and report what they say.\n\n"
-)
+RETRY_REVIEWS_PROMPT = "research_retry_reviews"
 
-# A model that has confirmed the subject tends to stop searching; naming the review search
-# keeps it going.
-_SEARCH_PLAN = (
-    "Run at least two separate web searches: one to confirm the details below, and at least one for "
-    "reviews or reader discussion of {topic} (for example: {example})."
-)
+FIRMER_INSTRUCTION = prompt_store.load(RETRY_SEARCH_PROMPT).render()
+REVIEWS_INSTRUCTION = prompt_store.load(RETRY_REVIEWS_PROMPT).render()
 
 # A note's style points are bullet lines "- Point: finding". A point the sources did not cover
 # reads "not found" (the prompt's own wording); anything else counts as a finding.
 _POINT_LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+[^:\n]{2,120}:(.*)$", re.MULTILINE)
-
-WORK_FACT_LINES = """YEAR: the year of first publication, or unknown
-SERIES: the series name, or none
-SERIES_POSITION: this book's number in the series, or none"""
-AUTHOR_FACT_LINES = "KNOWN_WORKS: up to five of their best-known books, as Title (year); Title (year)"
-NARRATOR_FACT_LINES = "KNOWN_RECORDINGS: up to five audiobooks they narrated, as Title; Title"
-
-_FOOTER = """End your answer with exactly these lines:
-{facts}VERIFIED: true or false
-SOURCES: the number of distinct web pages you actually drew on
-
-Write VERIFIED: false if your search did not find this exact {thing}, or found it but found nothing about {aspect}. Do not fill gaps from memory or from what is typical of the genre: where the sources say nothing about a point, write "not found" for that point."""
 
 
 @dataclass(frozen=True)
@@ -160,6 +152,8 @@ class ResearchNote:
         facts: Identity facts read from the note's footer lines.
         attempts: How many research calls it took (more than 1 means the search had to be
             demanded again because it did not fire).
+        retry_prompts: The retry instructions (prompt file names) prepended on any of
+            those calls, in the order first used; empty when there was no retry.
     """
 
     text: str
@@ -169,6 +163,7 @@ class ResearchNote:
     grounding_sources: int | None = None
     facts: IdentityFacts = IdentityFacts()
     attempts: int = 1
+    retry_prompts: tuple[str, ...] = ()
 
     @property
     def search_fired(self) -> bool | None:
@@ -251,90 +246,23 @@ def _people(names: Sequence[str]) -> str:
 def build_work_research_prompt(title: str, authors: Sequence[str], series: str | None = None) -> str:
     """Factual research question about how one book is written."""
     series_line = f' (series: "{series}")' if series else ""
-    return f"""Search the web and report what reviews, publisher copy and reader discussion say about how this book is written.
-
-Book: "{title}" by {_people(authors)}{series_line}
-
-{_SEARCH_PLAN.format(topic="its writing", example=f'"{title} {_people(authors)} review writing style"')}
-
-First confirm the book exists: give its publication date and its series (or "standalone").
-
-Then report, with a short line for each, only what the sources say about:
-- Point of view and number of viewpoint characters
-- Tense
-- Structure (timeline, framing, chapter style, documents or letters)
-- Prose (plain or ornate, sentence style, imagery)
-- Pace
-- Vocabulary
-- Tone
-- Humor (how much, and what kind)
-- Dialogue
-- How much of the book is the characters' inner thoughts
-- Emotional closeness to the characters
-- Weight of the themes
-- How much setting and world detail is on the page
-
-{_FOOTER.format(facts=WORK_FACT_LINES + chr(10), thing="book", aspect="how it is written")}
-"""
+    return prompt_store.load(RESEARCH_PROMPTS[Entity.WORK]).render(
+        title=title, authors=_people(authors), series_line=series_line
+    )
 
 
 def build_author_research_prompt(name: str) -> str:
     """Factual research question about how an author writes, across their books."""
-    return f"""Search the web and report what reviews, interviews and reader discussion say about how this author writes, across several of their books.
-
-Author: {name}
-
-{_SEARCH_PLAN.format(topic="how they write", example=f'"{name} writing style review"')}
-
-First confirm who this is: name three of their books with publication years.
-
-Then report, with a short line for each, only what the sources say about their usual: point of view and tense; structure; prose; pace; vocabulary; tone; humor (how much, and what kind); dialogue; interior thought; emotional closeness to characters; weight of themes; setting and world detail.
-
-{_FOOTER.format(facts=AUTHOR_FACT_LINES + chr(10), thing="author", aspect="how they write")}
-"""
+    return prompt_store.load(RESEARCH_PROMPTS[Entity.AUTHOR]).render(name=name)
 
 
 def build_narrator_research_prompt(name: str) -> str:
     """Factual research question about an audiobook narrator, across several recordings."""
-    return f"""Search the web and report what listeners and critics say about this audiobook narrator's performances, across several titles.
-
-Narrator: {name}
-
-{_SEARCH_PLAN.format(topic="their narration", example=f'"{name} narrator review"')}
-
-Look at Audible listings and listener reviews, AudioFile Magazine reviews, Libro.fm, r/audiobooks and similar listener discussion.
-
-First confirm who this is: name three audiobooks they narrated.
-
-Then report, with a short line for each, only what the sources say about:
-- Speed of delivery
-- How distinctly they voice different characters
-- How they voice characters of another gender
-- Accents and dialects (describe the skill, do not just list places)
-- Pitch and texture of the voice
-- Manner of delivery (understated, theatrical, conversational and so on)
-- Whether voices and tone stay consistent across a long book or series. Report this only if reviews say something about it.
-
-{_FOOTER.format(facts=NARRATOR_FACT_LINES + chr(10), thing="narrator", aspect="how they perform")}
-"""
+    return prompt_store.load(RESEARCH_PROMPTS[Entity.NARRATOR]).render(name=name)
 
 
 def build_edition_research_prompt(title: str, authors: Sequence[str], narrators: Sequence[str]) -> str:
     """Factual research question about one specific audiobook recording."""
-    return f"""Search the web and report what listeners and critics say about this specific audiobook recording.
-
-Audiobook: "{title}" by {_people(authors)}, narrated by {_people(narrators)}
-
-{_SEARCH_PLAN.format(topic="this recording", example=f'"{title} audiobook {_people(narrators)} review"')}
-
-Look at the Audible listing and its listener reviews, AudioFile Magazine, Libro.fm, r/audiobooks and similar listener discussion of this recording.
-
-First confirm the recording exists: give its publisher or release year and its narrators.
-
-Then report only what the sources say about:
-- Casting: one narrator, narrators splitting sections, narrators each voicing a character throughout, a full cast, or read by the author
-- Music or sound effects
-- Technical audio quality (noise, edits, levels, mastering). Report this only if reviews say something about it; "not found" otherwise.
-
-{_FOOTER.format(facts="", thing="recording", aspect="how it was cast and produced")}
-"""
+    return prompt_store.load(RESEARCH_PROMPTS[Entity.EDITION]).render(
+        title=title, authors=_people(authors), narrators=_people(narrators)
+    )

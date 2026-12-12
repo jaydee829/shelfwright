@@ -1,0 +1,38 @@
+{
+  "classify": {
+    "1": "d81cfb4f441b7b5d6b0d4215ac38c6465814e961c4a680ecb2d50ceedc2eec98"
+  },
+  "memory_classify": {
+    "1": "44e74edbc1a9e982d7d73f3eb5bad4e6ccb95f272f6f7bb36a0ffb7a6ca9b559"
+  },
+  "probe_author": {
+    "1": "4615d18b447f0f081ec2b4094a8cf9698362d4471d63c01f0c4b9c88613101ab"
+  },
+  "probe_edition": {
+    "1": "640086d3b4b2a505808e3bcb31836d77d7d1e3c30890c98c5337b39d52ce9029"
+  },
+  "probe_narrator": {
+    "1": "e747bc00b80e536062211c7b4f3332d77ae9d1856356626430bf704a1ee0bbdd"
+  },
+  "probe_work": {
+    "1": "143677c01209f3b79257f3d1a72397b4f5aeab21856e4a5caa2eb89d07b3c004"
+  },
+  "research_author": {
+    "1": "799bb4d100ec2385d4df4ca6e7c379cc9c51bacf7e80cb97700037819cbe2b3f"
+  },
+  "research_edition": {
+    "1": "016ee9972a6b63c869270185f6b14a525d339ea814f274713a382dde4ef6a76a"
+  },
+  "research_narrator": {
+    "1": "275340c5aff9514eab4b6894d14b02deae792e25d26bebfb9c8191180a0f2d74"
+  },
+  "research_retry_reviews": {
+    "1": "ff1ceb19f7f98cf5072ac6e81af8ade14768d5be4c633f3f28006fb284118343"
+  },
+  "research_retry_search": {
+    "1": "6f3e5124dbd0775c9b28d33cf1495bf4c81e08f70655ffc985894ec3dfeb3e91"
+  },
+  "research_work": {
+    "1": "73e3dd0c8882e69568f05920357327cf9dfd970437e3ff3536ecf81065988ae8"
+  }
+}
