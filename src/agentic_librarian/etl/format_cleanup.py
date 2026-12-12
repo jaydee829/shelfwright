@@ -51,7 +51,8 @@ commits. One transaction.
 Tables that reference `editions.id`: `reading_history.edition_id` and
 `edition_narrators.edition_id`. Nothing references `reading_history.id`. The tool reads the
 foreign keys from the database on every run and refuses if that list has changed, so a table
-added later cannot be orphaned by a merge.
+added later cannot be orphaned by a merge. The style-tag tables (migration a7b8c9d0e1f2) are
+tolerated but not carried: see `UNCARRIED_REFERENCES`.
 
 Invariant: every statement names its columns. Tables are reached through `table()` constructs
 listing only the columns used here; no ORM model is loaded and nothing selects `*`, so the
@@ -80,7 +81,21 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, Integer, String, Text, bindparam, column, delete, insert, select, table, text, update
+from sqlalchemy import (
+    Date,
+    Integer,
+    String,
+    Text,
+    bindparam,
+    column,
+    delete,
+    func,
+    insert,
+    select,
+    table,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
@@ -128,6 +143,18 @@ HISTORY_FIELDS = ("date_started", "user_rating", "user_notes")
 # Every foreign key to these tables' ids that this tool knows how to carry through a merge.
 EXPECTED_REFERENCES: dict[str, frozenset[tuple[str, str]]] = {
     "editions": frozenset({("reading_history", "edition_id"), ("edition_narrators", "edition_id")}),
+    "reading_history": frozenset(),
+}
+
+# Foreign keys this tool tolerates but does NOT carry through a merge: the style-tag tables
+# of migration a7b8c9d0e1f2 (GH #72). That migration sits on top of the format CHECK
+# constraints (f6a7b8c9d0e1), so in any database that has these tables no edition can hold a
+# variant spelling and no edition merge can be planned. The tool therefore still runs there
+# (it plans nothing). Should a merge be planned anyway, it is refused when an edition it
+# would delete has rows in one of these tables: moving style tags is not something this
+# tool does.
+UNCARRIED_REFERENCES: dict[str, frozenset[tuple[str, str]]] = {
+    "editions": frozenset({("edition_style_tags", "edition_id"), ("style_scout_records", "edition_id")}),
     "reading_history": frozenset(),
 }
 
@@ -696,17 +723,24 @@ def database_label(engine: Engine) -> str:
     return f"{url.host}:{url.port}/{url.database}"
 
 
-def check_references(connection: Connection) -> None:
+def check_references(connection: Connection) -> frozenset[tuple[str, str]]:
     """Refuse unless the foreign keys to `editions` and `reading_history` are the known ones.
+
+    Returns:
+        The tolerated-but-uncarried references (`UNCARRIED_REFERENCES`) that are present, as
+        (table, column). Pass them to `refuse_uncarried_merges` once the plan is known.
 
     Raises:
         CleanupRefusedError: A table references one of them that this tool does not repoint,
             or an expected reference is gone.
     """
+    uncarried: set[tuple[str, str]] = set()
     for referenced, expected in EXPECTED_REFERENCES.items():
         found = {
             (row.table_name, row.column_name) for row in connection.execute(REFERENCES_SQL, {"referenced": referenced})
         }
+        uncarried |= found & UNCARRIED_REFERENCES[referenced]
+        found -= UNCARRIED_REFERENCES[referenced]
         if found != expected:
             unknown = ", ".join(f"{t}.{c}" for t, c in sorted(found - expected)) or "none"
             missing = ", ".join(f"{t}.{c}" for t, c in sorted(expected - found)) or "none"
@@ -715,6 +749,39 @@ def check_references(connection: Connection) -> None:
                 f"(not handled: {unknown}; expected but absent: {missing}). Merging or deleting rows "
                 "could orphan or block on them; the tool needs updating first."
             )
+    return frozenset(uncarried)
+
+
+def refuse_uncarried_merges(connection: Connection, plan: Plan, uncarried: frozenset[tuple[str, str]]) -> None:
+    """Refuse a merge that would delete an edition holding rows this tool does not carry.
+
+    Args:
+        connection: An open connection; this function only reads.
+        plan: The plan about to be reported or applied.
+        uncarried: What `check_references` returned.
+
+    Raises:
+        CleanupRefusedError: An edition the plan deletes has rows in one of the `uncarried`
+            tables (style tags or a style scout record).
+    """
+    loser_ids = [UUID(loser["edition_id"]) for merge in plan.operations["edition_merges"] for loser in merge["losers"]]
+    if not loser_ids:
+        return
+    held: list[str] = []
+    for table_name, column_name in sorted(uncarried):
+        reference = table(table_name, column(column_name, _UUID))
+        rows = connection.execute(
+            select(func.count()).select_from(reference).where(reference.c[column_name].in_(loser_ids))
+        ).scalar_one()
+        if rows:
+            held.append(f"{rows} row(s) in {table_name}")
+    if held:
+        raise CleanupRefusedError(
+            "an edition this plan would delete in a merge has style tags ("
+            + ", ".join(held)
+            + "): this tool does not move style tags to the surviving edition, so it will not merge. "
+            "Nothing was changed."
+        )
 
 
 def load_plan(connection: Connection) -> Plan:
@@ -796,8 +863,10 @@ def build_report_plan(connection: Connection) -> Plan:
     connection.execute(READ_ONLY_SNAPSHOT)
     if connection.execute(TRANSACTION_READ_ONLY).scalar() != "on":
         raise RuntimeError("the dry-run transaction is not READ ONLY; refusing to continue")
-    check_references(connection)
-    return load_plan(connection)
+    uncarried = check_references(connection)
+    plan = load_plan(connection)
+    refuse_uncarried_merges(connection, plan, uncarried)
+    return plan
 
 
 def _expect(what: str, result_rowcount: int, expected: int) -> None:
@@ -932,9 +1001,10 @@ def apply_report(connection: Connection, report: Report) -> dict[str, Any]:
             "could not lock the tables: another session held a conflicting lock for longer than the lock "
             "timeout, or the two deadlocked. Nothing was changed; run the apply again."
         ) from error
-    check_references(connection)
+    uncarried = check_references(connection)
 
     plan = load_plan(connection)
+    refuse_uncarried_merges(connection, plan, uncarried)
     if plan.unmappable:
         raise UnmappableFormatsError(plan.unmappable)
     differences = describe_differences(report.operations, plan.operations)

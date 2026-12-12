@@ -308,8 +308,10 @@ SEED_FIELDS: tuple[StyleField, ...] = (
     _multi(
         "perspective",
         _BOOK,
-        3,
-        "Who tells the story and through how many viewpoints.",
+        # Two grammatical persons (a book can be told in more than one), one viewpoint
+        # count, and the two modifiers (Unreliable Narrator, Present Tense).
+        5,
+        "Who tells the story and through how many viewpoints. A book told in more than one person gets each.",
         [
             ("First-Person", "Told as I."),
             ("Second-Person", "Told as you."),

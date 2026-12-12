@@ -4,12 +4,14 @@ from uuid import UUID, uuid4
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
+    Boolean,
     CheckConstraint,
     Column,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -17,6 +19,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -569,4 +572,280 @@ class ImportRow(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
         nullable=False,
+    )
+
+
+# --- Style tags (GH #72, #82, #178; ADR-076; migration a7b8c9d0e1f2) -------------------------
+#
+# The style vocabulary as rows, and tagged links. `style_vocab/service.py` is the only
+# writer of every table below. Nothing in the application reads them until the reader
+# switch; the legacy `styles` tables above stay in use until then.
+#
+# No relationship is declared from Work, Author, Narrator or Edition to these tables on
+# purpose: loading or deleting one of those must behave exactly as it did before.
+#
+# The CHECK text is written out here and in the migration. Alembic's autogenerate does not
+# compare CHECK constraints: test_style_tags_migration.py pins the two together.
+
+STYLE_SCOPES = ("book", "narrator", "edition")
+STYLE_KINDS = ("scale", "tags")
+STYLE_STATUSES = ("approved", "proposed", "rejected")
+STYLE_PROVENANCES = ("evidence", "memory")
+STYLE_DECIDERS = ("seed", "discriminator", "owner")
+STYLE_OUTCOMES = ("tagged", "not_enough_evidence")
+STYLE_MEMORY_GATES = ("passed", "failed", "not_asked")
+
+
+def _sql_in(column: str, values: tuple[str, ...]) -> str:
+    return "{} IN ({})".format(column, ", ".join(f"'{value}'" for value in values))
+
+
+_VOCABULARY_KEY = ("style_vocabulary.id", "style_vocabulary.entity", "style_vocabulary.field", "style_vocabulary.kind")
+
+
+class StyleFieldRow(Base):
+    """A style field that exists for an entity scope, and whether it is a closed scale or a
+    pick-several list. `book` is shared by works and authors. Reference data: rows are added
+    by a migration, never at runtime."""
+
+    __tablename__ = "style_fields"
+
+    entity: Mapped[str] = mapped_column(String, primary_key=True)
+    field: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("entity", "field", "kind", name="uq_style_fields_entity_field_kind"),
+        CheckConstraint(_sql_in("entity", STYLE_SCOPES), name="ck_style_fields_entity"),
+        CheckConstraint(_sql_in("kind", STYLE_KINDS), name="ck_style_fields_kind"),
+        CheckConstraint("field ~ '^[a-z]+(_[a-z]+)*$'", name="ck_style_fields_field_shape"),
+    )
+
+
+class StyleVocabularyTag(Base):
+    """One tag of the style vocabulary. Consumers read `approved` rows only; a `proposed`
+    row may be linked but is invisible until accepted; a `rejected` row may carry
+    `alias_to`, the approved tag the same suggestion resolves to."""
+
+    __tablename__ = "style_vocabulary"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    entity: Mapped[str] = mapped_column(String, nullable=False)
+    field: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    # Lower case with hyphens as spaces; the database checks it against `name`.
+    match_key: Mapped[str] = mapped_column(String, nullable=False)
+    definition: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Zero-based step of a scale, low to high; NULL for a list tag.
+    scale_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    alias_to: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    embedding: Mapped[Vector | None] = mapped_column(Vector(1536), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("entity", "field", "match_key", name="uq_style_vocabulary_entity_field_match_key"),
+        # Target of the composite foreign keys that make a link (and an alias) carry the
+        # tag's own entity, field and kind.
+        UniqueConstraint("id", "entity", "field", "kind", name="uq_style_vocabulary_id_entity_field_kind"),
+        ForeignKeyConstraint(
+            ["entity", "field", "kind"],
+            ["style_fields.entity", "style_fields.field", "style_fields.kind"],
+            name="fk_style_vocabulary_field",
+        ),
+        ForeignKeyConstraint(
+            ["alias_to", "entity", "field", "kind"], list(_VOCABULARY_KEY), name="fk_style_vocabulary_alias"
+        ),
+        Index(
+            "uq_style_vocabulary_scale_position",
+            "entity",
+            "field",
+            "scale_position",
+            unique=True,
+            postgresql_where=text("scale_position IS NOT NULL"),
+        ),
+        CheckConstraint(_sql_in("status", STYLE_STATUSES), name="ck_style_vocabulary_status"),
+        CheckConstraint(
+            "name ~ '^[A-Za-z]+(-[A-Za-z]+)?( [A-Za-z]+(-[A-Za-z]+)?){0,2}$' AND char_length(name) <= 48",
+            name="ck_style_vocabulary_name_shape",
+        ),
+        CheckConstraint("match_key = lower(replace(name, '-', ' '))", name="ck_style_vocabulary_match_key"),
+        CheckConstraint(
+            "(kind = 'scale') = (scale_position IS NOT NULL) AND (scale_position IS NULL OR scale_position >= 0)",
+            name="ck_style_vocabulary_scale_position",
+        ),
+        CheckConstraint("NOT (kind = 'scale' AND status = 'proposed')", name="ck_style_vocabulary_scale_not_proposed"),
+        CheckConstraint(
+            "alias_to IS NULL OR (status = 'rejected' AND alias_to <> id)", name="ck_style_vocabulary_alias"
+        ),
+        CheckConstraint(
+            "decided_by IS NULL OR " + _sql_in("decided_by", STYLE_DECIDERS), name="ck_style_vocabulary_decided_by"
+        ),
+    )
+
+
+def _style_link_args(table: str, owner: str, scope: str, *, provenance: bool, evidence_only: str | None = None):
+    """Constraints every tag link table shares. The link carries its tag's entity, field and
+    kind under a composite foreign key, so they cannot differ from the tag's; `entity` is
+    pinned per table; and one owner has at most one scale tag per field."""
+    args: list = [
+        ForeignKeyConstraint(
+            ["vocabulary_id", "entity", "field", "kind"], list(_VOCABULARY_KEY), name=f"fk_{table}_vocabulary"
+        ),
+        Index(f"ix_{table}_vocabulary_id", "vocabulary_id"),
+        Index(f"uq_{table}_scale", owner, "field", unique=True, postgresql_where=text("kind = 'scale'")),
+        CheckConstraint(f"entity = '{scope}'", name=f"ck_{table}_entity"),
+    ]
+    if provenance:
+        args.append(CheckConstraint(_sql_in("provenance", STYLE_PROVENANCES), name=f"ck_{table}_provenance"))
+    if evidence_only:
+        args.append(
+            CheckConstraint(
+                f"NOT (field = '{evidence_only}' AND provenance = 'memory')", name=f"ck_{table}_evidence_only"
+            )
+        )
+    return tuple(args)
+
+
+class _StyleTagLink:
+    """Columns of a tag link. `entity`, `field` and `kind` repeat the vocabulary row's (the
+    composite foreign key keeps them equal), which is what lets the database pin the entity
+    and index scale tags per field."""
+
+    vocabulary_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    entity: Mapped[str] = mapped_column(String, nullable=False)
+    field: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class _ScoutedStyleTagLink(_StyleTagLink):
+    # `evidence` (from the web research note) or `memory` (the model's own, gated).
+    provenance: Mapped[str] = mapped_column(String, nullable=False)
+    scouted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkStyleTag(_ScoutedStyleTagLink, Base):
+    """One style tag on a work."""
+
+    __tablename__ = "work_style_tags"
+
+    work_id: Mapped[UUID] = mapped_column(ForeignKey("works.id"), primary_key=True)
+
+    __table_args__ = _style_link_args("work_style_tags", "work_id", "book", provenance=True)
+
+
+class AuthorScoutedStyleTag(_ScoutedStyleTagLink, Base):
+    """One tag of an author's directly scouted, career-wide profile: the prior that
+    `author_style_tags` blends with the author's tagged works."""
+
+    __tablename__ = "author_scouted_style_tags"
+
+    author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id"), primary_key=True)
+
+    __table_args__ = _style_link_args("author_scouted_style_tags", "author_id", "book", provenance=True)
+
+
+class AuthorStyleTag(_StyleTagLink, Base):
+    """One tag of an author's blended profile. DERIVED: recomputed by the service from the
+    scouted profile and the author's works' tags, never scouted and never edited, so it has
+    no provenance. Changing the prior's weight is a recompute, not a re-scout."""
+
+    __tablename__ = "author_style_tags"
+
+    author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id"), primary_key=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = _style_link_args("author_style_tags", "author_id", "book", provenance=False)
+
+
+class NarratorStyleTag(_ScoutedStyleTagLink, Base):
+    """One style tag on a narrator. `consistency` is evidence-only (database CHECK)."""
+
+    __tablename__ = "narrator_style_tags"
+
+    narrator_id: Mapped[UUID] = mapped_column(ForeignKey("narrators.id"), primary_key=True)
+
+    __table_args__ = _style_link_args(
+        "narrator_style_tags", "narrator_id", "narrator", provenance=True, evidence_only="consistency"
+    )
+
+
+class EditionStyleTag(_ScoutedStyleTagLink, Base):
+    """One tag on an audiobook edition: how that recording was cast and produced.
+    `production_quality` is evidence-only (database CHECK). That the edition is an
+    audiobook is the service's rule, not the database's."""
+
+    __tablename__ = "edition_style_tags"
+
+    edition_id: Mapped[UUID] = mapped_column(ForeignKey("editions.id"), primary_key=True)
+
+    __table_args__ = _style_link_args(
+        "edition_style_tags", "edition_id", "edition", provenance=True, evidence_only="production_quality"
+    )
+
+
+class StyleScoutRecord(Base):
+    """The evidence behind one entity's stored tags: exactly one of the four owner columns
+    is set, and each work, author, narrator or edition has at most one record. A re-scout
+    overwrites it. A re-scout that finds too little evidence for an entity that already
+    has tags leaves the tags and this record's coverage alone and only notes the failure
+    (`attempts`, `last_failed_at`, `last_failure_reason`)."""
+
+    __tablename__ = "style_scout_records"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("works.id"), nullable=True)
+    author_id: Mapped[UUID | None] = mapped_column(ForeignKey("authors.id"), nullable=True)
+    narrator_id: Mapped[UUID | None] = mapped_column(ForeignKey("narrators.id"), nullable=True)
+    edition_id: Mapped[UUID | None] = mapped_column(ForeignKey("editions.id"), nullable=True)
+    # When the scout that produced the stored tags (or the stored "not enough evidence") ran.
+    scouted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+    outcome_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL when the provider cannot report whether a web search ran.
+    search_fired: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    search_queries: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # Research calls the stored scout took (more than 1: the search had to be demanded).
+    research_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    source_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    memory_gate: Mapped[str] = mapped_column(String, nullable=False)
+    memory_gate_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_fields: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    memory_fields: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    empty_fields: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    # Too few fields rest on web evidence: due a re-scout once more reviews exist.
+    thin: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The research note of the stored scout: catalog data from public web pages, kept so a
+    # tag can be audited and a vocabulary change re-classified without paying for the search.
+    research_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How many times this entity has been scouted, successful or not.
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("work_id", name="uq_style_scout_records_work_id"),
+        UniqueConstraint("author_id", name="uq_style_scout_records_author_id"),
+        UniqueConstraint("narrator_id", name="uq_style_scout_records_narrator_id"),
+        UniqueConstraint("edition_id", name="uq_style_scout_records_edition_id"),
+        CheckConstraint(
+            "num_nonnulls(work_id, author_id, narrator_id, edition_id) = 1", name="ck_style_scout_records_one_owner"
+        ),
+        CheckConstraint(_sql_in("outcome", STYLE_OUTCOMES), name="ck_style_scout_records_outcome"),
+        CheckConstraint(
+            "(outcome = 'tagged') = (outcome_reason IS NULL)", name="ck_style_scout_records_outcome_reason"
+        ),
+        CheckConstraint(_sql_in("memory_gate", STYLE_MEMORY_GATES), name="ck_style_scout_records_memory_gate"),
+        CheckConstraint(
+            "research_attempts >= 0 AND source_count >= 0 AND evidence_fields >= 0 "
+            "AND memory_fields >= 0 AND empty_fields >= 0 AND attempts >= 1",
+            name="ck_style_scout_records_counts",
+        ),
     )

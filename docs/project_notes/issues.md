@@ -715,3 +715,19 @@ This file tracks work history and ticket references.
   `test/data/scout_live`. Residuals in ADR-075: a title the sources spell differently is
   "not found", the ISBN is blank when no English edition of the format has one, blanked
   editions refill only through the completion pass.
+
+### 2026-12-12 - Style vocabulary, PR A of four: tag tables and the service (GH #72, #82, #178; ADR-076)
+- **Status**: PR open. Production must be migrated to `a7b8c9d0e1f2` BEFORE the merge
+  (ADR-058); steps in `docs/runbooks/style-tags-rollout.md`. The issues stay open until the
+  later PRs.
+- **Description**: Migration `a7b8c9d0e1f2` creates the vocabulary (23 fields, 151 seeded
+  tags), tag link tables for works, authors, narrators and audiobook editions, the blended
+  author profile and a per-entity scout record. `style_vocab/service.py` is the only writer:
+  it stores a merged scout result as a whole, replacing what was there, under an advisory
+  lock. The disputed-person rule is removed (a book can be told in more than one person;
+  both are stored and read) and `perspective` holds up to five tags.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/72
+- **Notes**: Additive; no reader, enrichment path or prompt uses the new tables yet. Build
+  order and the owner's approvals: `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`.
+  Supersedes the constraint #178 asked for on legacy `styles`. `format_cleanup` now
+  tolerates the two new foreign keys to `editions`.
