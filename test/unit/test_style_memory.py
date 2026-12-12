@@ -405,6 +405,8 @@ def test_style_findings_count_points_answered_with_something_other_than_not_foun
         ([_NOTHING, _NOTHING, _FOUND], 2, 0, 2),
         # A retry that comes back unverified does not replace the verified note.
         ([_NOTHING, _UNVERIFIED], 2, 0, 2),
+        # A verified retry written as prose has no point lines to count; it may hold findings, so it is kept.
+        ([_NOTHING, GroundedAnswer("A brisk first-person thriller.\n" + _FACTS, ("q review",), ("u",))], 2, None, 2),
         # Search did not fire, then a note with nothing: one review retry is still left in the three calls.
         ([_NOT_FIRED, _NOTHING, _FOUND], 3, 3, 3),
         # An unverified note is not re-researched: the book was not found, reviews will not help.

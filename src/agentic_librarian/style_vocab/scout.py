@@ -117,7 +117,8 @@ class EvidenceStyleScout(LLMScout):
                 instruction = research.REVIEWS_INSTRUCTION
                 continue
             break
-        if no_findings is not None and not (note.enough_evidence and note.style_findings):
+        # A prose retry (style_findings None) may hold findings it does not list point by point.
+        if no_findings is not None and not (note.enough_evidence and note.style_findings != 0):
             return replace(no_findings, attempts=attempts)
         return note
 
