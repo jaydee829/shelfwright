@@ -17,7 +17,10 @@ report did not say would be.
 
 Each caller asks `has_style_tables` first. The older tools are written to run against a
 database that has not had every migration; before `a7b8c9d0e1f2` there are no such tables
-and nothing here may touch them.
+and nothing here may touch them. Before `b8c9d0e1f2a3` the tables exist without
+`style_scout_records.prompt_versions`, which the model has: every statement here and in
+the service functions it calls names its columns, and none may load the record entity
+(test_style_prompt_versions_db.py runs the merge, delete and rollback at that revision).
 """
 
 from __future__ import annotations

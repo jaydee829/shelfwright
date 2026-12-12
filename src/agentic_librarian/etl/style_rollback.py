@@ -27,8 +27,9 @@ so live enrichment does not scout into the window while it runs. It takes every 
 lock in one transaction; a concurrent store can make Postgres abort one of the two, which
 for this tool means a refusal with nothing changed.
 
-SCHEMA: runs against the schema after migration `a7b8c9d0e1f2` only; every statement
-names its columns.
+SCHEMA: runs against the schema after migration `a7b8c9d0e1f2`, with or without
+`b8c9d0e1f2a3` (prompt versions): every statement names its columns and none names
+`prompt_versions` (test_style_prompt_versions_db.py runs it at `a7b8c9d0e1f2`).
 """
 
 from __future__ import annotations

@@ -9,6 +9,9 @@
     -> if the gate passed, classify from memory the fields evidence left empty
     -> combine, with provenance
 
+The result's evidence names the version of every prompt file the subject's calls used
+(``prompt_versions``, ADR-079), which the scout record stores.
+
 It touches no database: it takes the subject's names and returns what to store. The two
 callers (``enrichment/style_scout.py`` for new books, ``etl/style_rescout.py`` for the
 catalog) read the names in one short session, call this with NO session open, and store
@@ -38,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from typing import Protocol
 from uuid import UUID
 
-from agentic_librarian.style_vocab import memory, merge
+from agentic_librarian.style_vocab import memory, merge, prompt_store, prompts, research
 from agentic_librarian.style_vocab.memory import GateVerdict, MemoryProbe
 from agentic_librarian.style_vocab.merge import MergedStyle
 from agentic_librarian.style_vocab.outage import ProviderOutageError, is_provider_outage
@@ -268,6 +271,10 @@ def scout_subject(
     calls = calls if calls is not None else CallCounts()
     entity = subject.entity
     deadline.check()
+    # The prompt files this subject's calls used, recorded on its scout record (ADR-079).
+    # A phase is added as it starts: a call that fails was still sent, and a deadline or an
+    # outage raises before anything is stored.
+    used = [research.RESEARCH_PROMPTS[entity]]
     try:
         note = _research(scout, subject, deadline)
     except Exception as error:
@@ -280,11 +287,13 @@ def scout_subject(
         raise ScoutFailedError(f"research call failed: {type(error).__name__}: {error}") from error
     calls.add(RESEARCH, max(1, note.attempts))
     calls.search_queries += len(note.search_queries or ())
+    used.extend(name for name in note.retry_prompts if name not in used)
 
     if not note.enough_evidence:
         # No evidence, no tags, and memory is not asked: there is nothing to check it against.
-        return ScoutResult(subject, None, ScoutEvidence.from_note(note), calls)
+        return ScoutResult(subject, None, ScoutEvidence.from_note(note, None, prompt_store.versions(used)), calls)
 
+    used.append(prompts.CLASSIFY_PROMPT)
     validations = []
     for _run in range(merge.CLASSIFY_RUNS):
         raw, failed = _guarded(lambda: scout.classify_style_evidence(entity, note), calls, CLASSIFY, deadline)
@@ -293,6 +302,7 @@ def scout_subject(
         validations.append(validate_scout_output(raw, entity, subject.known_names, vocabulary, merge.EVIDENCE))
     accepted, proposed = merge.merge_runs(validations, entity, vocabulary)
 
+    used.append(memory.PROBE_PROMPTS[entity])
     probe, _failed = _guarded(
         lambda: scout.probe_style_memory(entity, subject.title, subject.authors, subject.name), calls, PROBE, deadline
     )
@@ -306,6 +316,7 @@ def scout_subject(
         empty = [name for name in allowed if not accepted.get(name) or name == merge.PERSPECTIVE]
         if empty:
             line = memory.subject_line(entity, subject.title, subject.authors, subject.name, subject.narrators)
+            used.append(memory.MEMORY_CLASSIFY_PROMPT)
             raw, failed = _guarded(
                 lambda: scout.classify_style_from_memory(entity, line, empty), calls, MEMORY, deadline
             )
@@ -313,7 +324,7 @@ def scout_subject(
                 from_memory = validate_scout_output(raw, entity, subject.known_names, vocabulary, merge.MEMORY).accepted
 
     merged = merge.combine(accepted, proposed, from_memory, entity, vocabulary)
-    evidence = ScoutEvidence.from_note(note, gate)
+    evidence = ScoutEvidence.from_note(note, gate, prompt_store.versions(used))
     if not any(merged.tags.values()):
         # Verified research that yields no tag at all (the note said nothing usable, or too
         # few classify runs parsed). Stored as "tagged" it would switch readers to an empty

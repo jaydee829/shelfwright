@@ -355,6 +355,31 @@ def test_scout_evidence_is_read_off_the_research_note_and_the_gate(note, gate, e
     assert ScoutEvidence.from_note(note, gate) == expected
 
 
+def test_scout_evidence_carries_a_copy_of_the_prompt_versions():
+    versions = {"research_work": 2, "classify": 1}
+    evidence = ScoutEvidence.from_note(ResearchNote("a note"), None, versions)
+    versions["classify"] = 9
+    assert evidence.prompt_versions == {"research_work": 2, "classify": 1}
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [
+        pytest.param({"classify": 0}, id="zero"),
+        pytest.param({"classify": "1"}, id="text_version"),
+        pytest.param({"classify": True}, id="bool_version"),
+        pytest.param({"": 1}, id="empty_name"),
+        pytest.param({1: 1}, id="number_name"),
+        pytest.param(["classify"], id="not_a_map"),
+    ],
+)
+def test_store_scout_refuses_malformed_prompt_versions_before_touching_the_database(versions):
+    evidence = ScoutEvidence(True, ("q",), 1, 2, True, prompt_versions=versions)
+    merged = merge.combine({"pacing": "Brisk"}, {}, None, Entity.WORK)
+    with pytest.raises(StyleStoreError, match="prompt_versions"):
+        service.store_scout(object(), Entity.WORK, uuid4(), merged, evidence)
+
+
 def test_each_entity_stores_into_its_own_table_and_scope():
     assert {entity: (target[0].__tablename__, target[1]) for entity, target in service._TARGETS.items()} == {
         Entity.WORK: ("work_style_tags", "work_id"),

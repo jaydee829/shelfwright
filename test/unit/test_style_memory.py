@@ -10,7 +10,7 @@ import dataclasses
 import pytest
 
 from agentic_librarian.scouts.grounded_llm import GroundedAnswer
-from agentic_librarian.style_vocab import memory, merge, research
+from agentic_librarian.style_vocab import memory, merge, prompt_store, research
 from agentic_librarian.style_vocab.memory import GateVerdict, memory_gate, parse_memory_probe
 from agentic_librarian.style_vocab.merge import EVIDENCE, MEMORY, StoredTag
 from agentic_librarian.style_vocab.research import (
@@ -448,6 +448,8 @@ def test_a_failed_review_retry_keeps_the_verified_note_and_counts_the_failed_cal
     assert len(llm.research_prompts) == 2
     assert note.enough_evidence and note.style_findings == 0
     assert note.attempts == 2
+    # The failed retry was sent (and may be billed): its prompt is named for the record.
+    assert note.retry_prompts == ("research_retry_reviews",)
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -476,6 +478,7 @@ def test_a_deadline_before_the_review_retry_keeps_the_verified_note_with_no_new_
     assert len(llm.research_prompts) == 1
     assert note.enough_evidence and note.style_findings == 0
     assert note.attempts == 1
+    assert note.retry_prompts == ()  # the deadline stopped the retry before it was sent
 
 
 def test_without_a_verified_note_a_failed_retry_still_raises_with_its_calls_counted():
@@ -485,6 +488,29 @@ def test_without_a_verified_note_a_failed_retry_still_raises_with_its_calls_coun
     with pytest.raises(ApiError) as raised:
         EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
     assert raised.value.research_attempts == 2
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        ([_FIRED], ()),
+        ([_NOT_FIRED, _FIRED], ("research_retry_search",)),
+        ([_NOTHING, _FOUND], ("research_retry_reviews",)),
+        # The retry found nothing and the first note is kept: the retry was still sent.
+        ([_NOTHING, _NOTHING], ("research_retry_reviews",)),
+        # The third call carries both instructions; each is named once, in the order first sent.
+        ([_NOTHING, _NOT_FIRED, _FOUND], ("research_retry_reviews", "research_retry_search")),
+        ([_NOT_FIRED, _NOTHING, _FOUND], ("research_retry_search", "research_retry_reviews")),
+    ],
+)
+def test_the_note_names_every_retry_instruction_that_was_sent(answers, expected):
+    """The scout record stores these prompts' versions (ADR-079); a retry that is not named
+    would leave a prompt change to it unmeasurable."""
+    llm = _SequenceLLM(answers)
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert note.retry_prompts == expected
+    sent = "".join(llm.research_prompts[1:])
+    assert all(prompt_store.load(name).render() in sent for name in expected)
 
 
 def test_the_research_prompts_ask_for_a_separate_review_search():

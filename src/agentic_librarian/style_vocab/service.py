@@ -42,6 +42,12 @@ stores work W2 (by B) and then W1's author. A caller that must store several ent
 together commits between them, or accepts that Postgres may abort one transaction with a
 deadlock error (nothing is half-written; the task retries).
 
+SCHEMA (CLAUDE.md rule 11). `store_scout`, `record_scout_failure` and `list_thin` load the
+scout record entity and so need migration `b8c9d0e1f2a3` (`prompt_versions`). The functions
+the merge and dedup tools call (`style_holdings`, `merge_style_tags`, `delete_style_tags`,
+`recompute_author_profile`) name their columns and never load that entity, because those
+tools can run against a database still at `a7b8c9d0e1f2`; keep it that way.
+
 Residuals, named so nobody assumes otherwise:
 
 * The blended author profile (`author_style_tags`) is derived and stored. It is recomputed
@@ -173,6 +179,8 @@ class ScoutEvidence:
         memory_gate: ``passed``, ``failed`` or ``not_asked``.
         memory_gate_reason: The gate's reason, when it was asked.
         research_note: The note's text.
+        prompt_versions: ``{prompt file: version}`` for every prompt the scout sent
+            (ADR-079); None when the caller did not say.
     """
 
     search_fired: bool | None
@@ -184,10 +192,17 @@ class ScoutEvidence:
     memory_gate: str = GATE_NOT_ASKED
     memory_gate_reason: str | None = None
     research_note: str | None = None
+    prompt_versions: Mapping[str, int] | None = None
 
     @classmethod
-    def from_note(cls, note: ResearchNote, gate: GateVerdict | None = None) -> ScoutEvidence:
-        """Build from a research note and, when memory was probed, the gate's verdict."""
+    def from_note(
+        cls,
+        note: ResearchNote,
+        gate: GateVerdict | None = None,
+        prompt_versions: Mapping[str, int] | None = None,
+    ) -> ScoutEvidence:
+        """Build from a research note, the gate's verdict when memory was probed, and the
+        versions of the prompts sent."""
         return cls(
             search_fired=note.search_fired,
             search_queries=note.search_queries,
@@ -198,6 +213,7 @@ class ScoutEvidence:
             memory_gate=GATE_NOT_ASKED if gate is None else (GATE_PASSED if gate.passed else GATE_FAILED),
             memory_gate_reason=None if gate is None else gate.reason,
             research_note=note.text or None,
+            prompt_versions=None if prompt_versions is None else dict(prompt_versions),
         )
 
 
@@ -640,6 +656,17 @@ def _record(session: Session, entity: Entity, entity_id: UUID) -> StyleScoutReco
     return session.execute(statement).scalar_one_or_none()
 
 
+def _check_prompt_versions(versions: object) -> None:
+    """The JSONB column takes anything; a reader comparing versions needs names and positive integers."""
+    if versions is None:
+        return
+    if not isinstance(versions, Mapping) or not all(
+        isinstance(name, str) and name and isinstance(version, int) and not isinstance(version, bool) and version >= 1
+        for name, version in versions.items()
+    ):
+        raise StyleStoreError(f"prompt_versions must map prompt file names to versions >= 1, got {versions!r}")
+
+
 def _write_record(
     session: Session,
     existing: StyleScoutRecord | None,
@@ -671,6 +698,7 @@ def _write_record(
     record.empty_fields = coverage["empty"]
     record.thin = thin
     record.research_note = evidence.research_note
+    record.prompt_versions = None if evidence.prompt_versions is None else dict(evidence.prompt_versions)
     record.attempts += 1
     record.last_failed_at = None
     record.last_failure_reason = None
@@ -746,6 +774,7 @@ def store_scout(
         raise StyleStoreError(f"not enough evidence ({evidence.shortfall}) but tags were given: refusing to store them")
     if evidence.memory_gate not in (GATE_PASSED, GATE_FAILED, GATE_NOT_ASKED):
         raise StyleStoreError(f"unknown memory gate verdict {evidence.memory_gate!r}")
+    _check_prompt_versions(evidence.prompt_versions)
     tags = merged.tags if merged is not None and evidence.shortfall is None else {}
     _check_structure(tags, entity, vocabulary)
 

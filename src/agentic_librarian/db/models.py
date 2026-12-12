@@ -829,6 +829,11 @@ class StyleScoutRecord(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False)
     last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # {prompt file: version} of every prompt the stored scout sent (ADR-079, migration
+    # b8c9d0e1f2a3). NULL: stored before prompts were versioned, or a scout that raised
+    # before producing a result (`record_scout_failure`). Kept, like the coverage, when a
+    # failed re-scout keeps the previous tags.
+    prompt_versions: Mapped[dict[str, int] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("work_id", name="uq_style_scout_records_work_id"),

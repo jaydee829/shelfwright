@@ -76,6 +76,7 @@ def _evidence(**overrides) -> ScoutEvidence:
         "source_count": 4,
         "verified": True,
         "research_note": "Reviews call it brisk and dark.",
+        "prompt_versions": {"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1},
     }
     values.update(overrides)
     return ScoutEvidence(**values)
@@ -188,6 +189,7 @@ def test_storing_a_works_scout_writes_links_the_record_and_the_authors_profile_a
             "attempts": 1,
             "last_failed_at": None,
             "last_failure_reason": None,
+            "prompt_versions": {"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1},
         }
         # One tagged work and no scouted prior: the author's profile is that work's.
         assert _links(session, AuthorStyleTag) == [
@@ -508,12 +510,20 @@ def test_a_failed_re_scout_keeps_the_tags_an_earlier_scout_stored(manager):
                 verified=False,
                 shortfall="search did not fire",
                 research_note=None,
+                prompt_versions={"research_work": 2, "research_retry_search": 1},
             ),
             now=T1,
         )
 
     with manager.get_session() as session:
         assert (_links(session, WorkStyleTag), _links(session, AuthorStyleTag)) == links_before
+        # The kept tags keep the record that says how they were produced, versions included.
+        assert record_before["prompt_versions"] == {
+            "research_work": 1,
+            "classify": 1,
+            "probe_work": 1,
+            "memory_classify": 1,
+        }
         assert _record(session, "work_id", work_id) == {
             **record_before,
             "attempts": 2,
@@ -530,12 +540,13 @@ def test_a_failed_re_scout_keeps_the_tags_an_earlier_scout_stored(manager):
             Entity.WORK,
             work_id,
             _merged(Entity.WORK, {"tone": ["Hopeful"]}),
-            _evidence(),
+            _evidence(prompt_versions={"research_work": 2, "classify": 1}),
             now=T1 + timedelta(days=7),
         )
     with manager.get_session() as session:
         record = _record(session, "work_id", work_id)
         assert (record["attempts"], record["last_failed_at"], record["last_failure_reason"]) == (3, None, None)
+        assert record["prompt_versions"] == {"research_work": 2, "classify": 1}
         assert [row[1:3] for row in _links(session, WorkStyleTag)] == [("tone", "Hopeful")]
 
 

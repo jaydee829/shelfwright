@@ -74,6 +74,7 @@ def _tag(session, entity: Entity, entity_id: UUID, tags: dict[str, list[str]] | 
         verified=tags is not None,
         shortfall=None if tags is not None else "not verified",
         research_note="An invented note.",
+        prompt_versions={"research_work": 1, "classify": 1} if tags is not None else {"research_work": 1},
     )
     merged = merge.combine(tags, {}, None, entity) if tags is not None else None
     service.store_scout(session, entity, entity_id, merged, evidence)
@@ -228,8 +229,11 @@ def test_record_scout_failure_creates_or_annotates_a_record_and_keeps_tags(manag
             True,
         )
         assert (new.last_failed_at, new.last_failure_reason, new.empty_fields) == (then, "provider outage: 429", 14)
+        # A scout that raised produced nothing to attribute to a prompt version.
+        assert new.prompt_versions is None
         kept = records[tagged.id]
         assert (kept.outcome, kept.attempts, kept.last_failure_reason) == ("tagged", 2, "research failed")
+        assert kept.prompt_versions == {"research_work": 1, "classify": 1}
         assert _snapshot(session)["links"] == before
         assert len(records) == 2
 
@@ -331,6 +335,9 @@ def test_works_merge_moves_the_losers_tags_to_a_survivor_that_has_none(manager, 
             ("work_id", ids["unrelated"], "tagged"),
             ("author_id", ids["ann"], "tagged"),
         }
+        # The moved record keeps the prompt versions that produced the moved tags.
+        moved = select(StyleScoutRecord.prompt_versions).where(StyleScoutRecord.work_id == ids["survivor"])
+        assert session.execute(moved).scalar_one() == {"research_work": 1, "classify": 1}
         assert service.read_author_profiles(session, [ids["ann"]])[ids["ann"]] == {
             field: tags for field, tags in service.compute_author_profile(session, ids["ann"]).items() if tags
         }

@@ -5,10 +5,11 @@ subject, billed per web search, and up to seven ungrounded calls. This tool runs
 existing works, authors, narrators and audiobook editions the way an operator can approve:
 plan, read the report, apply exactly that report, in as many budgeted runs as it takes.
 
-SCHEMA: this tool runs against the schema AFTER migration `a7b8c9d0e1f2` (PR #205). It is
-not a migration gate, so there is no earlier state it has to tolerate (CLAUDE.md rule 11):
-it reads `style_scout_records` and writes through `style_vocab/service.py`, both of which
-exist only from that revision on. Every selection statement names its columns.
+SCHEMA: this tool runs against the schema AFTER migration `b8c9d0e1f2a3` (ADR-079; the
+style tables came with `a7b8c9d0e1f2`, PR #205). It is not a migration gate, so there is no
+earlier state it has to tolerate (CLAUDE.md rule 11): its stores write
+`style_scout_records.prompt_versions` through `style_vocab/service.py` and its coverage
+reads that column. Every selection statement names its columns.
 
 Plan (dry run, read-only, no model call). An entity is selected for one of these reasons,
 each a fact stored in a NOT NULL column or the absence of a row, never a guess:
@@ -62,7 +63,10 @@ Apply consumes exactly a reviewed report:
   live enrichment scouted since the report is skipped at the moment its turn comes.
 
 After a run it recomputes the blended profile of every author it touched and prints
-coverage: fields from evidence, from memory and empty, thin counts and proposed tags.
+coverage: fields from evidence, from memory and empty, thin counts, proposed tags, and for
+each kind how many records each version of its research prompt produced (ADR-079). The
+report records the prompt versions the checkout would send; each stored record names the
+versions its own scout used.
 
 `--sweep` is the thin-book sweep: plan the entities that are due (failed_due, thin_due),
 write the report, and apply it at once under the same budgets. It is the one mode with no
@@ -87,7 +91,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import exists, func, select, text
+from sqlalchemy import Select, exists, func, select, text
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import (
@@ -101,7 +105,7 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.style_vocab import merge, pipeline, service, settings
+from agentic_librarian.style_vocab import merge, pipeline, prompt_store, research, service, settings
 from agentic_librarian.style_vocab.pipeline import (
     CLASSIFY,
     MEMORY,
@@ -461,6 +465,8 @@ def serialize_report(report: Report, cost: settings.CostAssumptions | None = Non
             "research_model": settings.research_model(),
             "classify_model": settings.classify_model(),
             "intervals": {name: getattr(stated, name) for name in stated.__dataclass_fields__},
+            # What this checkout would send; each stored record names what it actually used.
+            "prompt_versions": prompt_store.current_versions(),
         },
         "summary": summarize(report.entities),
         "estimate": estimate(len(report.entities), cost or settings.cost_assumptions()),
@@ -544,6 +550,8 @@ def format_plan_summary(report: Report, cost: settings.CostAssumptions | None = 
         f"Database: {report.database}",
         f"Generated at: {report.generated_at}",
         f"Research model: {settings.research_model()}   Classify model: {settings.classify_model()}",
+        "Prompt versions: "
+        + ", ".join(f"{name} v{version}" for name, version in prompt_store.current_versions().items()),
         f"Entities selected: {summary['entities']}",
     ]
     lines.extend(f"  {kind}: {count}" for kind, count in summary["by_kind"].items())
@@ -987,8 +995,37 @@ def recompute_profiles(db_manager: DatabaseManager, author_ids: Iterable[UUID]) 
     return count
 
 
+UNRECORDED = "unrecorded"
+
+
+def _version_order(version: str | None) -> tuple[bool, int, str]:
+    """Numeric versions in order, then anything else, then the unrecorded."""
+    numeric = version is not None and version.isdigit()
+    return (version is None, int(version) if numeric else 0, version or "")
+
+
+def research_version_counts(entity: Entity) -> Select:
+    """(research prompt version as text or NULL, records) for one kind of entity.
+
+    Grouped in a subquery: `prompt_versions ->> :key` in both the select and the GROUP BY
+    would bind the key twice, and Postgres refuses the GROUP BY as a different expression.
+    """
+    key = research.RESEARCH_PROMPTS[entity]
+    versions = (
+        select(StyleScoutRecord.prompt_versions[key].astext.label("version"))
+        .where(_RECORD_COLUMN[entity].is_not(None))
+        .subquery()
+    )
+    return select(versions.c.version, func.count()).group_by(versions.c.version)
+
+
 def coverage_statistics(session: Session) -> dict[str, Any]:
-    """Catalog-wide coverage from the scout records, by kind. Read-only."""
+    """Catalog-wide coverage from the scout records, by kind. Read-only.
+
+    Each kind also counts its records by the version of its research prompt (ADR-079);
+    ``unrecorded`` is a record stored before prompts were versioned, or by a scout that
+    raised before producing a result.
+    """
     by_kind: dict[str, Any] = {}
     for kind, entity in KINDS.items():
         column = _RECORD_COLUMN[entity]
@@ -1005,6 +1042,12 @@ def coverage_statistics(session: Session) -> dict[str, Any]:
             ).where(column.is_not(None))
         ).one()
         by_kind[kind] = {name: int(value) for name, value in row._mapping.items()}
+        counts = sorted(
+            session.execute(research_version_counts(entity)).all(), key=lambda pair: _version_order(pair[0])
+        )
+        by_kind[kind]["research_prompt_versions"] = {
+            (UNRECORDED if version is None else version): int(records) for version, records in counts
+        }
     proposed = session.execute(
         select(func.count()).select_from(StyleVocabularyTag).where(StyleVocabularyTag.status == service.PROPOSED)
     ).scalar_one()
@@ -1051,6 +1094,12 @@ def format_apply_summary(result: ApplyResult, budget: Budget, coverage: dict[str
             f"evidence), {row['thin']} thin, fields evidence/memory/empty "
             f"{row['fields_from_evidence']}/{row['fields_from_memory']}/{row['fields_empty']}"
         )
+        if row.get("research_prompt_versions"):
+            counts = ", ".join(
+                f"before versioning {n}" if version == UNRECORDED else f"v{version} {n}"
+                for version, n in row["research_prompt_versions"].items()
+            )
+            lines.append(f"    {research.RESEARCH_PROMPTS[KINDS[kind]]}: {counts}")
     lines.append(f"  proposed tags awaiting a decision: {coverage['proposed_tags_in_vocabulary']}")
     if result.stopped == OUTAGE:
         lines.append(f"STOPPED EARLY - provider outage: {result.stop_detail}")

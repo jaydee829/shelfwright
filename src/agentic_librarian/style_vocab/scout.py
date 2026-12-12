@@ -40,6 +40,11 @@ from agentic_librarian.style_vocab.vocabulary import Entity
 # once when a verified note found nothing about the writing.
 RESEARCH_RETRIES = 2
 
+_INSTRUCTIONS = {
+    research.RETRY_SEARCH_PROMPT: research.FIRMER_INSTRUCTION,
+    research.RETRY_REVIEWS_PROMPT: research.REVIEWS_INSTRUCTION,
+}
+
 
 class EvidenceStyleScout(LLMScout):
     """Scouts style tags from web evidence first and gated memory second."""
@@ -90,7 +95,10 @@ class EvidenceStyleScout(LLMScout):
         # identity facts still serve the memory gate, and replaced only by a retry that
         # found something.
         no_findings: ResearchNote | None = None
-        instruction = ""
+        # Retry instructions by prompt file name; `sent` is every one that went out, for
+        # the scout record's prompt versions.
+        instruction: tuple[str, ...] = ()
+        sent: list[str] = []
         for attempt in range(RESEARCH_RETRIES + 1):
             # Once a verified note is held, a retry stopped by the deadline, or failing for a
             # reason that is not a provider outage, returns that note rather than losing a
@@ -103,16 +111,17 @@ class EvidenceStyleScout(LLMScout):
                     before_retry()
                 except Exception as error:
                     if no_findings is not None:
-                        return replace(no_findings, attempts=attempts)
+                        return replace(no_findings, attempts=attempts, retry_prompts=tuple(sent))
                     error.research_attempts = attempts
                     raise
             attempts = attempt + 1
+            sent.extend(name for name in instruction if name not in sent)
             try:
-                answer = generate_with_grounding(self._llm, instruction + prompt)
+                answer = generate_with_grounding(self._llm, "".join(_INSTRUCTIONS[n] for n in instruction) + prompt)
             except Exception as error:
                 if no_findings is not None and not is_provider_outage(error):
-                    # The failed call is counted: it may still be billed.
-                    return replace(no_findings, attempts=attempts)
+                    # The failed call is counted, and its prompt named: it may still be billed.
+                    return replace(no_findings, attempts=attempts, retry_prompts=tuple(sent))
                 # The calls made so far are spent whatever happens next; callers that
                 # enforce a budget read this (style_vocab/pipeline.py).
                 error.research_attempts = attempts
@@ -121,18 +130,18 @@ class EvidenceStyleScout(LLMScout):
             # Only a demonstrable "did not fire" is retried. Unknown (a provider with no
             # grounding record) is not: retrying could not tell us anything new.
             if note.search_fired is False:
-                reviews = research.REVIEWS_INSTRUCTION if no_findings else ""
-                instruction = research.FIRMER_INSTRUCTION + reviews
+                reviews = (research.RETRY_REVIEWS_PROMPT,) if no_findings else ()
+                instruction = (research.RETRY_SEARCH_PROMPT, *reviews)
                 continue
             if no_findings is None and note.enough_evidence and note.style_findings == 0:
                 no_findings = note
-                instruction = research.REVIEWS_INSTRUCTION
+                instruction = (research.RETRY_REVIEWS_PROMPT,)
                 continue
             break
         # A prose retry (style_findings None) may hold findings it does not list point by point.
         if no_findings is not None and not (note.enough_evidence and note.style_findings != 0):
-            return replace(no_findings, attempts=attempts)
-        return note
+            note = replace(no_findings, attempts=attempts)
+        return replace(note, retry_prompts=tuple(sent))
 
     def research_work_style(
         self,

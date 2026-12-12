@@ -3,11 +3,12 @@ No model call is made."""
 
 from __future__ import annotations
 
+import dataclasses
 from uuid import uuid4
 
 import pytest
 
-from agentic_librarian.style_vocab import pipeline, settings
+from agentic_librarian.style_vocab import pipeline, prompt_store, settings
 from agentic_librarian.style_vocab.merge import EVIDENCE, MEMORY
 from agentic_librarian.style_vocab.pipeline import (
     CLASSIFY,
@@ -347,6 +348,70 @@ def test_every_kind_of_subject_is_scouted(entity, kwargs, method):
     result = scout_subject(FakeScout(), Subject(entity, uuid4(), **kwargs))
     assert result.merged is not None
     assert any(result.merged.tags.values())
+
+
+# --- prompt versions (ADR-079) ----------------------------------------------------------------------
+
+
+def _versions(*names: str) -> dict[str, int]:
+    return {name: prompt_store.load(name).version for name in names}
+
+
+@pytest.mark.parametrize(
+    ("entity", "kwargs", "used"),
+    [
+        (Entity.WORK, {"title": "A Book", "authors": ("Ann Author",)}, ("probe_work", "memory_classify")),
+        (Entity.AUTHOR, {"name": "Ann Author"}, ("probe_author", "memory_classify")),
+        (Entity.NARRATOR, {"name": "Ned Narrator"}, ("probe_narrator", "memory_classify")),
+        # The fake's edition probe declines, so the gate fails and memory is never asked.
+        (
+            Entity.EDITION,
+            {"title": "A Book", "authors": ("Ann Author",), "narrators": ("Ned Narrator",)},
+            ("probe_edition",),
+        ),
+    ],
+)
+def test_the_evidence_names_the_version_of_every_prompt_the_scout_sent_and_no_other(entity, kwargs, used):
+    result = scout_subject(FakeScout(), Subject(entity, uuid4(), **kwargs))
+    research_prompt = f"research_{entity.value}"
+    assert result.evidence.prompt_versions == _versions(research_prompt, "classify", *used)
+    assert ("memory_classify" in used) == (result.calls.by_phase[pipeline.MEMORY] == 1)
+
+
+@pytest.mark.parametrize("how", ["not_verified", "no_search"])
+def test_without_evidence_only_the_research_prompt_is_recorded(how):
+    result = scout_subject(FakeScout({"An Invented Book": how}), _work())
+    assert result.evidence.prompt_versions == _versions("research_work")
+
+
+def test_the_research_retries_the_scout_sent_are_recorded_too():
+    class Retried(FakeScout):
+        def research_work_style(self, title, authors, series=None, *, before_retry=None):
+            note = super().research_work_style(title, authors, series, before_retry=before_retry)
+            return dataclasses.replace(note, retry_prompts=("research_retry_reviews", "research_retry_search"))
+
+    result = scout_subject(Retried(), _work())
+    assert result.evidence.prompt_versions == _versions(
+        "research_work",
+        "research_retry_reviews",
+        "research_retry_search",
+        "classify",
+        "probe_work",
+        "memory_classify",
+    )
+
+
+def test_a_scout_whose_evidence_gave_no_tags_still_records_what_it_sent():
+    class Empty(FakeScout):
+        def classify_style_evidence(self, entity, note):
+            return {}
+
+        def classify_style_from_memory(self, entity, subject, only=None):
+            return {}
+
+    result = scout_subject(Empty(), _work())
+    assert result.evidence.shortfall == "evidence gave no tags"
+    assert result.evidence.prompt_versions == _versions("research_work", "classify", "probe_work", "memory_classify")
 
 
 # --- settings -------------------------------------------------------------------------------------
