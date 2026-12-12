@@ -1,0 +1,940 @@
+"""Every write and read of the style-tag tables (GH #72, #82, #178; ADR-076).
+
+INVARIANT: this module is the only writer of `style_vocabulary` (after the migration's
+seed), of the five tag link tables and of `style_scout_records`. A scout result reaches the
+database through `store_scout` and by no other path, which is what makes "a re-scout
+replaces, never appends" and "free text is never a style" true of every caller.
+
+Nothing here calls a model, the network or an embedder. Functions take an open Session
+and never commit: the caller owns the transaction, so an entity's tags, its scout record
+and the author profiles that depend on it land together or not at all.
+
+Not yet called by the application. Enrichment still writes the legacy `styles` tables and
+every reader still reads them; the build plan
+(docs/superpowers/plans/2026-12-12-style-vocabulary-build.md) switches readers and then
+writers in later PRs.
+
+What a reader sees. Only tags whose vocabulary row is `approved`, of either provenance. A
+`proposed` tag is linked at once and stays invisible until it is accepted; a `rejected`
+tag with an alias is stored as its alias target; a `rejected` tag without one is dropped.
+
+Concurrency. Two enrichment tasks can store tags for the same author (or the same work) at
+once. `store_scout` takes a transaction-scoped advisory lock on the entity before it reads
+or deletes anything, so one writer's delete-then-insert can never interleave with
+another's. A work's store then locks each of its authors, in id order, to recompute their
+blended profiles: work locks are always taken before author locks and author locks in one
+order, so two stores cannot deadlock on them. Under READ COMMITTED the writer that waited
+recomputes from everything the first one committed.
+
+Residuals, named so nobody assumes otherwise:
+
+* The blended author profile (`author_style_tags`) is derived and stored. It is recomputed
+  when one of the author's works or the author's scouted profile is stored through this
+  module. It is NOT recomputed when a vocabulary row changes status (accept, alias,
+  reject) or when a work gains or loses an author: the code that does those must call
+  `recompute_author_profile` or `recompute_all_author_profiles`. Reads filter on
+  `approved`, so a rejected tag disappears from a stale profile at once; what a stale
+  profile can miss is a tag that should have been promoted.
+* A re-scout that finds too little evidence does not wipe tags a previous scout stored:
+  it only notes the failed attempt. A re-scout that succeeds with fewer fields than
+  before does replace the richer result.
+* The per-field maximum, Title Case, "an edition with tags is an audiobook" and "an alias
+  target is approved" are enforced here, not by the database.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from uuid import UUID
+
+from sqlalchemy import delete, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from agentic_librarian.db.get_or_create import advisory_xact_lock
+from agentic_librarian.db.models import (
+    Author,
+    AuthorScoutedStyleTag,
+    AuthorStyleTag,
+    Edition,
+    EditionStyleTag,
+    Narrator,
+    NarratorStyleTag,
+    StyleScoutRecord,
+    StyleVocabularyTag,
+    Work,
+    WorkContributor,
+    WorkStyleTag,
+)
+from agentic_librarian.style_vocab.derive import DEFAULT_SHARE, PRIOR_WORKS, blend_author_profile
+from agentic_librarian.style_vocab.memory import MEMORY_EXCLUDED_FIELDS, GateVerdict
+from agentic_librarian.style_vocab.merge import EVIDENCE, MEMORY, MergedStyle, StoredTag, thin_threshold
+from agentic_librarian.style_vocab.research import ResearchNote
+from agentic_librarian.style_vocab.validation import canonical_form, match_key, shape_violations
+from agentic_librarian.style_vocab.vocabulary import (
+    SEED_VOCABULARY,
+    Entity,
+    FieldKind,
+    StyleField,
+    Tag,
+    TagStatus,
+    Vocabulary,
+)
+
+# Works and authors share one vocabulary scope; narrators and audiobook editions have their own.
+SCOPES: dict[Entity, str] = {
+    Entity.WORK: "book",
+    Entity.AUTHOR: "book",
+    Entity.NARRATOR: "narrator",
+    Entity.EDITION: "edition",
+}
+
+# pg_advisory_xact_lock(namespace, hashtext(key)); see db/get_or_create.py for the other classes.
+STYLE_TAGS_LOCK_NAMESPACE = 72
+
+TAGGED = "tagged"
+NOT_ENOUGH_EVIDENCE = "not_enough_evidence"
+# A failed re-scout of an entity that already has tags: the tags were kept.
+KEPT_PREVIOUS = "kept_previous"
+
+GATE_PASSED = "passed"
+GATE_FAILED = "failed"
+GATE_NOT_ASKED = "not_asked"
+
+APPROVED = TagStatus.APPROVED.value
+PROPOSED = TagStatus.PROPOSED.value
+REJECTED = TagStatus.REJECTED.value
+
+AUDIOBOOK = "audiobook"
+AUTHOR_ROLE = "Author"
+
+# The same shape the database checks (ck_style_vocabulary_name_shape).
+_NAME_SHAPE = re.compile(r"^[A-Za-z]+(-[A-Za-z]+)?( [A-Za-z]+(-[A-Za-z]+)?){0,2}$")
+_NAME_MAX = 48
+
+# entity -> (link model, owner column on the link and on the scout record, owner model)
+_TARGETS: dict[Entity, tuple[type, str, type]] = {
+    Entity.WORK: (WorkStyleTag, "work_id", Work),
+    Entity.AUTHOR: (AuthorScoutedStyleTag, "author_id", Author),
+    Entity.NARRATOR: (NarratorStyleTag, "narrator_id", Narrator),
+    Entity.EDITION: (EditionStyleTag, "edition_id", Edition),
+}
+
+
+class StyleStoreError(ValueError):
+    """The scout result may not be stored as given. Nothing was written."""
+
+
+@dataclass(frozen=True)
+class VocabularyRow:
+    """A vocabulary row as the planner needs it; a plain value, so planning needs no database."""
+
+    id: UUID
+    field: str
+    kind: str
+    name: str
+    match_key: str
+    status: str
+    alias_to: UUID | None = None
+    scale_position: int | None = None
+
+
+@dataclass(frozen=True)
+class ScoutEvidence:
+    """What a scout learned besides the tags: the research verdict and the memory gate.
+
+    Attributes:
+        search_fired: Whether a web search demonstrably ran; None when the provider cannot say.
+        search_queries: The searches the provider reports; None when it reports none.
+        research_attempts: Research calls it took.
+        source_count: Distinct web sources behind the note.
+        verified: The research found this exact subject.
+        shortfall: Why the note may not be classified ("search did not fire", "not verified",
+            ...); None when there was enough evidence.
+        memory_gate: ``passed``, ``failed`` or ``not_asked``.
+        memory_gate_reason: The gate's reason, when it was asked.
+        research_note: The note's text.
+    """
+
+    search_fired: bool | None
+    search_queries: tuple[str, ...] | None
+    research_attempts: int
+    source_count: int
+    verified: bool
+    shortfall: str | None = None
+    memory_gate: str = GATE_NOT_ASKED
+    memory_gate_reason: str | None = None
+    research_note: str | None = None
+
+    @classmethod
+    def from_note(cls, note: ResearchNote, gate: GateVerdict | None = None) -> ScoutEvidence:
+        """Build from a research note and, when memory was probed, the gate's verdict."""
+        return cls(
+            search_fired=note.search_fired,
+            search_queries=note.search_queries,
+            research_attempts=note.attempts,
+            source_count=note.source_count,
+            verified=note.verified is True,
+            shortfall=note.shortfall,
+            memory_gate=GATE_NOT_ASKED if gate is None else (GATE_PASSED if gate.passed else GATE_FAILED),
+            memory_gate_reason=None if gate is None else gate.reason,
+            research_note=note.text or None,
+        )
+
+
+@dataclass(frozen=True)
+class PlannedLink:
+    """One link row to write."""
+
+    vocabulary_id: UUID
+    field: str
+    kind: str
+    provenance: str
+    status: str
+
+
+@dataclass(frozen=True)
+class Dropped:
+    """A tag that was not stored, and why."""
+
+    field: str
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class NewProposal:
+    """A tag no vocabulary row exists for yet: to be created as ``proposed``."""
+
+    field: str
+    name: str
+    match_key: str
+
+
+@dataclass
+class LinkPlan:
+    """What storing a merged scout result will write."""
+
+    links: list[PlannedLink] = field(default_factory=list)
+    dropped: list[Dropped] = field(default_factory=list)
+
+    def coverage(self, fields: Sequence[StyleField]) -> dict[str, int]:
+        """Fields backed by an approved evidence tag, by approved memory tags only, or empty."""
+        sources: dict[str, set[str]] = {}
+        for link in self.links:
+            if link.status == APPROVED:
+                sources.setdefault(link.field, set()).add(link.provenance)
+        evidence = sum(1 for f in fields if EVIDENCE in sources.get(f.name, ()))
+        memory = sum(1 for f in fields if sources.get(f.name) == {MEMORY})
+        return {"fields": len(fields), EVIDENCE: evidence, MEMORY: memory, "empty": len(fields) - evidence - memory}
+
+
+@dataclass(frozen=True)
+class StoreResult:
+    """What `store_scout` did.
+
+    Attributes:
+        outcome: ``tagged``, ``not_enough_evidence``, or ``kept_previous`` (a failed re-scout
+            that left an earlier scout's tags in place).
+        links: The link rows now stored for the entity (empty unless ``tagged``).
+        created_proposals: Vocabulary rows this call created as ``proposed``.
+        dropped: Tags that were not stored, with the reason.
+        coverage: Field counts by source, as recorded on the scout record.
+        thin: Whether the entity is thin after this call.
+        recomputed_authors: Authors whose blended profile was recomputed.
+    """
+
+    outcome: str
+    links: tuple[PlannedLink, ...] = ()
+    created_proposals: tuple[NewProposal, ...] = ()
+    dropped: tuple[Dropped, ...] = ()
+    coverage: Mapping[str, int] = field(default_factory=dict)
+    thin: bool = True
+    recomputed_authors: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True)
+class TagView:
+    """One visible tag on an entity."""
+
+    name: str
+    provenance: str
+    scale_position: int | None = None
+
+
+@dataclass(frozen=True)
+class ThinEntity:
+    """An entity whose tags rest on too little web evidence."""
+
+    entity: Entity
+    entity_id: UUID
+    scouted_at: datetime
+    outcome: str
+    outcome_reason: str | None
+    evidence_fields: int
+    attempts: int
+    last_failed_at: datetime | None
+
+
+# --- planning (pure) ------------------------------------------------------------------------------
+
+
+def _fields(entity: Entity, vocabulary: Vocabulary) -> dict[str, StyleField]:
+    return {f.name: f for f in vocabulary.fields_for(entity)}
+
+
+def _check_structure(tags: Mapping[str, Sequence[StoredTag]], entity: Entity, vocabulary: Vocabulary) -> None:
+    """Refuse a result no correct caller produces. Raised before anything is written."""
+    fields = _fields(entity, vocabulary)
+    excluded = MEMORY_EXCLUDED_FIELDS.get(entity, frozenset())
+    for name, stored in tags.items():
+        style_field = fields.get(name)
+        if style_field is None:
+            raise StyleStoreError(f"{name!r} is not a style field of a {entity.value}")
+        distinct = {match_key(tag.name) for tag in stored}
+        if len(distinct) > style_field.max_tags:
+            raise StyleStoreError(
+                f"{name!r} holds at most {style_field.max_tags} tag(s) on a {entity.value}; got {len(distinct)}"
+            )
+        for tag in stored:
+            if tag.provenance not in (EVIDENCE, MEMORY):
+                raise StyleStoreError(f"{name!r}: provenance must be evidence or memory, not {tag.provenance!r}")
+            if tag.provenance == MEMORY and name in excluded:
+                raise StyleStoreError(f"{name!r} on a {entity.value} is evidence-only; memory may not fill it")
+
+
+def find_new_proposals(
+    tags: Mapping[str, Sequence[StoredTag]],
+    entity: Entity,
+    rows: Sequence[VocabularyRow],
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> list[NewProposal]:
+    """Tags that need a new ``proposed`` vocabulary row before they can be linked.
+
+    Only an evidence tag in a pick-several field, of a storable shape, that no vocabulary
+    row (in any status) already answers. Memory cannot propose and a scale is closed.
+
+    Args:
+        tags: The merged result's tags per field.
+        entity: What was scouted.
+        rows: Every vocabulary row of the entity's scope.
+        vocabulary: Field definitions.
+
+    Returns:
+        One entry per distinct (field, match key), in canonical form.
+    """
+    fields = _fields(entity, vocabulary)
+    known = {(row.field, row.match_key) for row in rows}
+    found: dict[tuple[str, str], NewProposal] = {}
+    for name, stored in tags.items():
+        style_field = fields.get(name)
+        if style_field is None or style_field.is_scale:
+            continue
+        for tag in stored:
+            canonical = canonical_form(tag.name)
+            key = match_key(canonical)
+            if tag.provenance != EVIDENCE or (name, key) in known or not storable_name(canonical):
+                continue
+            found.setdefault((name, key), NewProposal(name, canonical, key))
+    return list(found.values())
+
+
+def storable_name(name: str) -> bool:
+    """Whether ``name`` may be a vocabulary row: the validator's shape rules and the database's."""
+    return not shape_violations(name) and bool(_NAME_SHAPE.fullmatch(name)) and len(name) <= _NAME_MAX
+
+
+def plan_links(
+    tags: Mapping[str, Sequence[StoredTag]],
+    entity: Entity,
+    rows: Sequence[VocabularyRow],
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> LinkPlan:
+    """Resolve a merged result's tag names to vocabulary rows.
+
+    A name is matched form-insensitively. ``approved`` links; ``proposed`` links (invisibly)
+    when the tag rests on evidence; ``rejected`` with an alias links the alias target when
+    that is approved; anything else is dropped with a reason. Two tags that resolve to one
+    row become one link, evidence winning over memory.
+
+    Args:
+        tags: The merged result's tags per field.
+        entity: What was scouted.
+        rows: Every vocabulary row of the entity's scope, including rows just created for
+            this result's proposals.
+        vocabulary: Field definitions.
+
+    Returns:
+        The links to write and the tags dropped.
+
+    Raises:
+        StyleStoreError: Unknown field, too many tags for a field, a provenance that is not
+            ``evidence`` or ``memory``, or memory on an evidence-only field.
+    """
+    _check_structure(tags, entity, vocabulary)
+    fields = _fields(entity, vocabulary)
+    by_key = {(row.field, row.match_key): row for row in rows}
+    by_id = {row.id: row for row in rows}
+    plan = LinkPlan()
+    chosen: dict[UUID, PlannedLink] = {}
+    for name, stored in tags.items():
+        for tag in stored:
+            row = by_key.get((name, match_key(canonical_form(tag.name))))
+            reason = None
+            if row is None:
+                reason = "not_in_scale" if fields[name].is_scale else "not_in_vocabulary"
+                if reason == "not_in_vocabulary" and tag.provenance == MEMORY:
+                    reason = "memory_cannot_propose"
+            elif row.status == REJECTED:
+                target = by_id.get(row.alias_to) if row.alias_to else None
+                if target is None:
+                    reason = "rejected_tag"
+                elif target.status != APPROVED:
+                    reason = "alias_target_not_approved"
+                else:
+                    row = target
+            elif row.status == PROPOSED and tag.provenance == MEMORY:
+                reason = "memory_cannot_propose"
+            if reason is not None:
+                plan.dropped.append(Dropped(name, tag.name, reason))
+                continue
+            link = PlannedLink(row.id, row.field, row.kind, tag.provenance, row.status)
+            previous = chosen.get(row.id)
+            if previous is None or (previous.provenance == MEMORY and tag.provenance == EVIDENCE):
+                chosen[row.id] = link
+    plan.links = list(chosen.values())
+    return plan
+
+
+# --- vocabulary -------------------------------------------------------------------------------------
+
+
+def _vocabulary_rows(session: Session, scope: str) -> list[VocabularyRow]:
+    statement = (
+        select(
+            StyleVocabularyTag.id,
+            StyleVocabularyTag.field,
+            StyleVocabularyTag.kind,
+            StyleVocabularyTag.name,
+            StyleVocabularyTag.match_key,
+            StyleVocabularyTag.status,
+            StyleVocabularyTag.alias_to,
+            StyleVocabularyTag.scale_position,
+        )
+        .where(StyleVocabularyTag.entity == scope)
+        .order_by(StyleVocabularyTag.field, StyleVocabularyTag.scale_position, StyleVocabularyTag.name)
+    )
+    return [VocabularyRow(*row) for row in session.execute(statement)]
+
+
+def proposal_insert(scope: str, proposal: NewProposal, now: datetime):
+    """INSERT one ``proposed`` row, doing nothing when another writer already created it."""
+    return (
+        pg_insert(StyleVocabularyTag)
+        .values(
+            entity=scope,
+            field=proposal.field,
+            kind=FieldKind.TAGS.value,
+            name=proposal.name,
+            match_key=proposal.match_key,
+            status=PROPOSED,
+            created_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["entity", "field", "match_key"])
+        .returning(StyleVocabularyTag.id)
+    )
+
+
+def load_vocabulary(session: Session, seed: Vocabulary = SEED_VOCABULARY) -> Vocabulary:
+    """The vocabulary as the database holds it: the seed's fields with the stored tags.
+
+    Field definitions (maximum, description, radar axis, cloud) come from ``seed``; the tags
+    of each field, their status and their aliases come from `style_vocabulary`, so a tag the
+    discriminator accepted is approved here and a removed one is not. A scale's tags are in
+    position order; a list's are in seed order with later additions after them.
+
+    Args:
+        session: An open session.
+        seed: The field definitions to fill.
+
+    Returns:
+        A vocabulary the validator, the prompts and the blend can use in place of the seed.
+    """
+    statement = select(
+        StyleVocabularyTag.id,
+        StyleVocabularyTag.entity,
+        StyleVocabularyTag.field,
+        StyleVocabularyTag.name,
+        StyleVocabularyTag.definition,
+        StyleVocabularyTag.status,
+        StyleVocabularyTag.alias_to,
+        StyleVocabularyTag.scale_position,
+        StyleVocabularyTag.created_at,
+    )
+    stored = session.execute(statement).all()
+    names = {row.id: row.name for row in stored}
+    fields = []
+    for style_field in seed.fields:
+        scope = SCOPES[style_field.entities[0]]
+        seed_order = {tag.name: index for index, tag in enumerate(style_field.tags)}
+        rows = [row for row in stored if row.entity == scope and row.field == style_field.name]
+        rows.sort(
+            key=lambda row, seed_order=seed_order: (
+                row.scale_position if row.scale_position is not None else 0,
+                seed_order.get(row.name, len(seed_order)),
+                row.created_at,
+                row.name,
+            )
+        )
+        tags = tuple(
+            Tag(
+                row.name, row.definition or "", TagStatus(row.status), names.get(row.alias_to) if row.alias_to else None
+            )
+            for row in rows
+        )
+        fields.append(
+            StyleField(
+                style_field.name,
+                style_field.entities,
+                style_field.kind,
+                style_field.max_tags,
+                tags,
+                style_field.description,
+                radar_axis=style_field.radar_axis,
+                cloud=style_field.cloud,
+            )
+        )
+    return Vocabulary(tuple(fields))
+
+
+# --- storing ----------------------------------------------------------------------------------------
+
+
+def _lock(session: Session, entity: Entity, entity_id: UUID) -> None:
+    advisory_xact_lock(session, STYLE_TAGS_LOCK_NAMESPACE, f"{entity.value}|{entity_id}")
+
+
+def _require_owner(session: Session, entity: Entity, entity_id: UUID) -> None:
+    _link, _column, owner = _TARGETS[entity]
+    if entity is Entity.EDITION:
+        row = session.execute(select(Edition.format).where(Edition.id == entity_id)).first()
+        if row is None:
+            raise StyleStoreError(f"no edition {entity_id}")
+        if row.format != AUDIOBOOK:
+            raise StyleStoreError(f"edition {entity_id} is {row.format!r}, not an audiobook: it has no style tags")
+        return
+    if session.execute(select(owner.id).where(owner.id == entity_id)).first() is None:
+        raise StyleStoreError(f"no {entity.value} {entity_id}")
+
+
+def _record(session: Session, entity: Entity, entity_id: UUID) -> StyleScoutRecord | None:
+    column = getattr(StyleScoutRecord, _TARGETS[entity][1])
+    return session.execute(select(StyleScoutRecord).where(column == entity_id)).scalar_one_or_none()
+
+
+def _write_record(
+    session: Session,
+    existing: StyleScoutRecord | None,
+    entity: Entity,
+    entity_id: UUID,
+    evidence: ScoutEvidence,
+    *,
+    outcome: str,
+    coverage: Mapping[str, int],
+    thin: bool,
+    now: datetime,
+) -> None:
+    record = existing
+    if record is None:
+        record = StyleScoutRecord(attempts=0, **{_TARGETS[entity][1]: entity_id})
+        session.add(record)
+    record.scouted_at = now
+    record.outcome = outcome
+    record.outcome_reason = evidence.shortfall if outcome == NOT_ENOUGH_EVIDENCE else None
+    record.search_fired = evidence.search_fired
+    record.search_queries = None if evidence.search_queries is None else list(evidence.search_queries)
+    record.research_attempts = evidence.research_attempts
+    record.source_count = evidence.source_count
+    record.verified = evidence.verified
+    record.memory_gate = evidence.memory_gate
+    record.memory_gate_reason = evidence.memory_gate_reason
+    record.evidence_fields = coverage[EVIDENCE]
+    record.memory_fields = coverage[MEMORY]
+    record.empty_fields = coverage["empty"]
+    record.thin = thin
+    record.research_note = evidence.research_note
+    record.attempts += 1
+    record.last_failed_at = None
+    record.last_failure_reason = None
+    session.flush()
+
+
+def _create_proposals(
+    session: Session, scope: str, proposals: Sequence[NewProposal], now: datetime
+) -> list[NewProposal]:
+    """Insert the proposals no other writer has created meanwhile; return the ones this call created."""
+    created = []
+    for proposal in proposals:
+        if session.execute(proposal_insert(scope, proposal, now)).scalar_one_or_none() is not None:
+            created.append(proposal)
+    return created
+
+
+def _authors_of(session: Session, work_id: UUID) -> list[UUID]:
+    statement = (
+        select(WorkContributor.author_id)
+        .where(WorkContributor.work_id == work_id, WorkContributor.role == AUTHOR_ROLE)
+        .distinct()
+    )
+    return sorted(session.execute(statement).scalars(), key=str)
+
+
+def store_scout(
+    session: Session,
+    entity: Entity,
+    entity_id: UUID,
+    merged: MergedStyle | None,
+    evidence: ScoutEvidence,
+    *,
+    now: datetime | None = None,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> StoreResult:
+    """Store one entity's scout result, replacing whatever a previous scout stored.
+
+    For a work, author (the scouted prior), narrator or audiobook edition. In one
+    transaction, under a lock on the entity: new tags are created as ``proposed``
+    vocabulary rows, the entity's links are deleted and rewritten, its scout record is
+    overwritten, and the blended profile of every author affected is recomputed.
+
+    Not enough evidence (``evidence.shortfall`` set): nothing is tagged. If an earlier
+    scout stored tags they are kept and only the failed attempt is noted; otherwise a
+    ``not_enough_evidence`` record is stored.
+
+    Args:
+        session: An open session; the caller commits.
+        entity: What was scouted.
+        entity_id: Its id.
+        merged: The merged result (`merge.combine`); None when there was not enough evidence.
+        evidence: The research verdict and the memory gate.
+        now: The scout's time; defaults to the current time.
+        vocabulary: Field definitions (maximum per field, which fields are scales).
+
+    Returns:
+        What was stored.
+
+    Raises:
+        StyleStoreError: The entity does not exist, an edition is not an audiobook, or the
+            result is not one a correct scout produces. Nothing was written.
+    """
+    now = now or datetime.now(UTC)
+    link_model, owner_column, _owner = _TARGETS[entity]
+    scope = SCOPES[entity]
+    fields = vocabulary.fields_for(entity)
+    if evidence.shortfall is None and merged is None:
+        raise StyleStoreError("a scout with enough evidence must come with its merged tags")
+    if evidence.shortfall is not None and merged is not None and any(merged.tags.values()):
+        raise StyleStoreError(f"not enough evidence ({evidence.shortfall}) but tags were given: refusing to store them")
+    if evidence.memory_gate not in (GATE_PASSED, GATE_FAILED, GATE_NOT_ASKED):
+        raise StyleStoreError(f"unknown memory gate verdict {evidence.memory_gate!r}")
+    tags = merged.tags if merged is not None and evidence.shortfall is None else {}
+    _check_structure(tags, entity, vocabulary)
+
+    _lock(session, entity, entity_id)
+    _require_owner(session, entity, entity_id)
+    existing = _record(session, entity, entity_id)
+
+    if evidence.shortfall is not None and existing is not None and existing.outcome == TAGGED:
+        existing.attempts += 1
+        existing.last_failed_at = now
+        existing.last_failure_reason = evidence.shortfall
+        session.flush()
+        return StoreResult(
+            KEPT_PREVIOUS,
+            coverage={
+                "fields": len(fields),
+                EVIDENCE: existing.evidence_fields,
+                MEMORY: existing.memory_fields,
+                "empty": existing.empty_fields,
+            },
+            thin=existing.thin,
+        )
+
+    rows = _vocabulary_rows(session, scope)
+    wanted = find_new_proposals(tags, entity, rows, vocabulary)
+    created = _create_proposals(session, scope, wanted, now)
+    if wanted:
+        # Re-read even when this call created none of them: a concurrent writer may have
+        # created one (or the discriminator decided it) between the first read and the
+        # insert, and that row is the one to link.
+        rows = _vocabulary_rows(session, scope)
+    plan = plan_links(tags, entity, rows, vocabulary)
+
+    removed = session.execute(delete(link_model).where(getattr(link_model, owner_column) == entity_id)).rowcount
+    if plan.links:
+        session.execute(
+            insert(link_model),
+            [
+                {
+                    owner_column: entity_id,
+                    "vocabulary_id": link.vocabulary_id,
+                    "entity": scope,
+                    "field": link.field,
+                    "kind": link.kind,
+                    "provenance": link.provenance,
+                    "scouted_at": now,
+                }
+                for link in plan.links
+            ],
+        )
+    coverage = plan.coverage(fields)
+    thin = coverage[EVIDENCE] < thin_threshold(len(fields))
+    outcome = TAGGED if evidence.shortfall is None else NOT_ENOUGH_EVIDENCE
+    _write_record(
+        session, existing, entity, entity_id, evidence, outcome=outcome, coverage=coverage, thin=thin, now=now
+    )
+
+    # An author's blended profile depends on these links; nothing to redo when none changed.
+    authors: list[UUID] = []
+    if plan.links or removed:
+        if entity is Entity.WORK:
+            authors = _authors_of(session, entity_id)
+        elif entity is Entity.AUTHOR:
+            authors = [entity_id]
+    for author_id in authors:
+        recompute_author_profile(session, author_id, now=now, seed=vocabulary)
+
+    return StoreResult(
+        outcome,
+        links=tuple(plan.links),
+        created_proposals=tuple(created),
+        dropped=tuple(plan.dropped),
+        coverage=coverage,
+        thin=thin,
+        recomputed_authors=tuple(authors),
+    )
+
+
+# --- reading ----------------------------------------------------------------------------------------
+
+
+def read_tags(session: Session, entity: Entity, entity_ids: Iterable[UUID]) -> dict[UUID, dict[str, list[TagView]]]:
+    """Visible tags of several entities, grouped by field, with provenance.
+
+    Only tags whose vocabulary row is ``approved``. For an author this is the scouted
+    prior; the blended profile is `read_author_profiles`.
+
+    Args:
+        session: An open session.
+        entity: The kind of entity.
+        entity_ids: Their ids.
+
+    Returns:
+        ``{entity id: {field: [tags]}}``. An entity with no visible tag is absent; a field
+        with none is absent. Evidence tags come before memory tags, then by name.
+    """
+    ids = list(entity_ids)
+    if not ids:
+        return {}
+    link_model, owner_column, _owner = _TARGETS[entity]
+    owner = getattr(link_model, owner_column)
+    statement = (
+        select(
+            owner,
+            StyleVocabularyTag.field,
+            StyleVocabularyTag.name,
+            link_model.provenance,
+            StyleVocabularyTag.scale_position,
+        )
+        .join(StyleVocabularyTag, StyleVocabularyTag.id == link_model.vocabulary_id)
+        .where(owner.in_(ids), StyleVocabularyTag.status == APPROVED)
+        .order_by(owner, StyleVocabularyTag.field, link_model.provenance, StyleVocabularyTag.name)
+    )
+    out: dict[UUID, dict[str, list[TagView]]] = {}
+    for owner_id, field_name, name, provenance, position in session.execute(statement):
+        out.setdefault(owner_id, {}).setdefault(field_name, []).append(TagView(name, provenance, position))
+    return out
+
+
+def entity_tags(session: Session, entity: Entity, entity_id: UUID) -> dict[str, list[TagView]]:
+    """Visible tags of one entity by field; empty when it has none. See `read_tags`."""
+    return read_tags(session, entity, [entity_id]).get(entity_id, {})
+
+
+def read_author_profiles(session: Session, author_ids: Iterable[UUID]) -> dict[UUID, dict[str, list[str]]]:
+    """The stored blended profiles of several authors: ``{author id: {field: [tag names]}}``.
+
+    Filtered to ``approved`` tags at read time, so a tag rejected since the last recompute
+    is not returned. A list field's tags are in name order.
+    """
+    ids = list(author_ids)
+    if not ids:
+        return {}
+    statement = (
+        select(AuthorStyleTag.author_id, StyleVocabularyTag.field, StyleVocabularyTag.name)
+        .join(StyleVocabularyTag, StyleVocabularyTag.id == AuthorStyleTag.vocabulary_id)
+        .where(AuthorStyleTag.author_id.in_(ids), StyleVocabularyTag.status == APPROVED)
+        .order_by(AuthorStyleTag.author_id, StyleVocabularyTag.field, StyleVocabularyTag.name)
+    )
+    out: dict[UUID, dict[str, list[str]]] = {}
+    for author_id, field_name, name in session.execute(statement):
+        out.setdefault(author_id, {}).setdefault(field_name, []).append(name)
+    return out
+
+
+def _names(tags: Mapping[str, Sequence[TagView]]) -> dict[str, list[str]]:
+    return {name: [tag.name for tag in views] for name, views in tags.items()}
+
+
+def compute_author_profile(
+    session: Session,
+    author_id: UUID,
+    *,
+    vocabulary: Vocabulary | None = None,
+    prior_works: int = PRIOR_WORKS,
+    share: float = DEFAULT_SHARE,
+) -> dict[str, list[str]]:
+    """Blend an author's scouted profile with the visible tags of their works. Writes nothing.
+
+    The scouted profile counts as ``prior_works`` works (`derive.blend_author_profile`).
+    The works are those the author is credited on with role "Author"; a work with no
+    visible tag is ignored.
+
+    Args:
+        session: An open session.
+        author_id: The author.
+        vocabulary: The vocabulary to blend in; defaults to the database's.
+        prior_works: The weight of the scouted profile, in works.
+        share: Minimum blended share for a list tag.
+
+    Returns:
+        Field name to tag names, for every author field.
+    """
+    vocabulary = vocabulary or load_vocabulary(session)
+    scouted = _names(entity_tags(session, Entity.AUTHOR, author_id))
+    work_ids = session.execute(
+        select(WorkContributor.work_id)
+        .where(WorkContributor.author_id == author_id, WorkContributor.role == AUTHOR_ROLE)
+        .distinct()
+    ).scalars()
+    work_tags = [_names(tags) for tags in read_tags(session, Entity.WORK, work_ids).values()]
+    return blend_author_profile(work_tags, scouted or None, vocabulary, prior_works, share)
+
+
+def recompute_author_profile(
+    session: Session,
+    author_id: UUID,
+    *,
+    now: datetime | None = None,
+    seed: Vocabulary = SEED_VOCABULARY,
+    prior_works: int = PRIOR_WORKS,
+    share: float = DEFAULT_SHARE,
+) -> dict[str, list[str]]:
+    """Recompute and store an author's blended profile, replacing the stored one.
+
+    Takes the author's lock first, so a concurrent store for the same author (their scouted
+    profile, or another of their works) waits and then recomputes from what this one
+    committed.
+
+    Args:
+        session: An open session; the caller commits.
+        author_id: The author.
+        now: Recorded as ``computed_at``; defaults to the current time.
+        seed: Field definitions; the tags come from the database.
+        prior_works: The weight of the scouted profile, in works.
+        share: Minimum blended share for a list tag.
+
+    Returns:
+        The profile stored.
+    """
+    now = now or datetime.now(UTC)
+    _lock(session, Entity.AUTHOR, author_id)
+    profile = compute_author_profile(
+        session, author_id, vocabulary=load_vocabulary(session, seed), prior_works=prior_works, share=share
+    )
+    rows = {(row.field, row.name): row for row in _vocabulary_rows(session, SCOPES[Entity.AUTHOR])}
+    session.execute(delete(AuthorStyleTag).where(AuthorStyleTag.author_id == author_id))
+    values = [
+        {
+            "author_id": author_id,
+            "vocabulary_id": rows[(field_name, name)].id,
+            "entity": SCOPES[Entity.AUTHOR],
+            "field": field_name,
+            "kind": rows[(field_name, name)].kind,
+            "computed_at": now,
+        }
+        for field_name, names in profile.items()
+        for name in names
+    ]
+    if values:
+        session.execute(insert(AuthorStyleTag), values)
+    return profile
+
+
+def recompute_all_author_profiles(session: Session, *, now: datetime | None = None, **blend) -> int:
+    """Recompute every author that has a scouted profile, a stored profile or a tagged work.
+
+    For a change that touches many authors at once: the prior's weight, or a vocabulary
+    row accepted, aliased or rejected.
+
+    Returns:
+        How many authors were recomputed.
+    """
+    authors = set(session.execute(select(AuthorScoutedStyleTag.author_id).distinct()).scalars())
+    authors |= set(session.execute(select(AuthorStyleTag.author_id).distinct()).scalars())
+    authors |= set(
+        session.execute(
+            select(WorkContributor.author_id)
+            .join(WorkStyleTag, WorkStyleTag.work_id == WorkContributor.work_id)
+            .where(WorkContributor.role == AUTHOR_ROLE)
+            .distinct()
+        ).scalars()
+    )
+    for author_id in sorted(authors, key=str):
+        recompute_author_profile(session, author_id, now=now, **blend)
+    return len(authors)
+
+
+def list_thin(session: Session, entity: Entity | None = None, *, limit: int | None = None) -> list[ThinEntity]:
+    """Scouted entities whose tags rest on too little web evidence, least recently scouted first.
+
+    Includes entities scouted with not enough evidence at all. An entity never scouted has
+    no record and is not listed: finding those is the re-scout planner's job.
+
+    Args:
+        session: An open session.
+        entity: Restrict to one kind of entity; None lists all four.
+        limit: At most this many.
+
+    Returns:
+        The thin entities.
+    """
+    statement = (
+        select(StyleScoutRecord)
+        .where(StyleScoutRecord.thin.is_(True))
+        .order_by(StyleScoutRecord.scouted_at, StyleScoutRecord.id)
+    )
+    if entity is not None:
+        statement = statement.where(getattr(StyleScoutRecord, _TARGETS[entity][1]).is_not(None))
+    if limit is not None:
+        statement = statement.limit(limit)
+    out = []
+    for record in session.execute(statement).scalars():
+        kind, owner_id = next(
+            (kind, getattr(record, target[1])) for kind, target in _TARGETS.items() if getattr(record, target[1])
+        )
+        out.append(
+            ThinEntity(
+                kind,
+                owner_id,
+                record.scouted_at,
+                record.outcome,
+                record.outcome_reason,
+                record.evidence_fields,
+                record.attempts,
+                record.last_failed_at,
+            )
+        )
+    return out

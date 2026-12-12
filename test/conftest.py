@@ -118,8 +118,30 @@ def _clean_db_tables(request):
             ),
             {"id": str(DEFAULT_USER_ID), "email": DEFAULT_USER_EMAIL},
         )
+        # Reseed the style vocabulary (migration a7b8c9d0e1f2 inserts it; TRUNCATE removed
+        # it). The migration's own insert is reused so a test database holds exactly what a
+        # migrated one does.
+        style_tags_migration().insert_seed(conn)
     engine.dispose()
     yield
+
+
+_STYLE_TAGS_MIGRATION = None
+
+
+def style_tags_migration():
+    """The style-tags migration module (alembic/versions is not a package, so by path)."""
+    global _STYLE_TAGS_MIGRATION
+    if _STYLE_TAGS_MIGRATION is None:
+        import importlib.util
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "a7b8c9d0e1f2_style_tags.py"
+        spec = importlib.util.spec_from_file_location("style_tags_migration", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _STYLE_TAGS_MIGRATION = module
+    return _STYLE_TAGS_MIGRATION
 
 
 def pytest_configure(config):
