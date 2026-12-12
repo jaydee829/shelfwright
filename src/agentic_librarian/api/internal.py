@@ -209,3 +209,63 @@ def import_row(row_id: UUID, authorization: str | None = Header(None)):  # noqa:
         # Non-retryable: the row is gone. 404 stops Cloud Tasks from retrying.
         raise HTTPException(status_code=404, detail="import row not found") from e
     return {"row_id": str(row_id), "result": result}
+
+
+# A style-scout request answers 200 for every outcome it can see, so the queue only
+# redelivers one that crashed or outran the request timeout. Two redeliveries are allowed
+# (each skips what the last one finished); after that it gives up, and the re-scout tool
+# finds whatever is still unscouted. Without the bound a subject whose calls always hang
+# would be paid for on every one of the queue's twelve attempts.
+STYLE_SCOUT_GIVE_UP_AFTER_RETRIES = 2
+
+
+@router.post("/internal/style-scout/{work_id}")
+def style_scout(
+    work_id: UUID,
+    authorization: str | None = Header(None),  # noqa: B008
+    x_cloudtasks_taskretrycount: str | None = Header(None),  # noqa: B008
+    user_id: UUID | None = Query(None),  # noqa: B008
+    round_number: int = Query(1, alias="round", ge=1),  # noqa: B008
+):
+    """Evidence style scout for a work's unscouted subjects (GH #72; enrichment/style_scout.py).
+    Same OIDC gate as /internal/enrich. Always 200 once past the gate: a failed scout is
+    noted on the subject's scout record, never retried by the queue."""
+    _require_queue_caller(authorization)
+    from agentic_librarian.enrichment import style_scout as style_enrichment
+    from agentic_librarian.enrichment.tasks import enqueue_style_scout
+    from agentic_librarian.style_vocab import settings as style_settings
+
+    base = {"work_id": str(work_id), "round": round_number}
+    if not style_settings.writes_tags():
+        # The mode was switched back to legacy while this task was queued.
+        return {**base, "status": "mode_off"}
+    try:
+        retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0
+    except ValueError:
+        retry_count = 0
+    if retry_count > STYLE_SCOUT_GIVE_UP_AFTER_RETRIES:
+        logger.warning("style scout gave up after %d redeliveries: work_id=%s", retry_count, work_id)
+        return {**base, "status": "gave_up"}
+
+    user = str(user_id) if user_id is not None else None
+    allowed, why = budgets.enrichment_allowed(user_id)
+    if not allowed:
+        when = budgets.next_utc_day_start_with_jitter()
+        try:
+            deferred = enqueue_style_scout(str(work_id), user_id=user, round_number=round_number, schedule_time=when)
+        except Exception:  # noqa: BLE001 - deferral is best-effort; the re-scout tool is the backstop
+            logger.exception("style scout deferral failed for work %s", work_id)
+            deferred = False
+        logger.info("style scout for work %s over budget (%s); deferred=%s", work_id, why, deferred)
+        return {**base, "status": "deferred" if deferred else "skipped_over_budget"}
+
+    ctx = as_user(user_id) if user_id is not None else contextlib.nullcontext()
+    with ctx:
+        summary = style_enrichment.run_for_work(work_id, db_manager=two_phase.db_manager)
+    requeued = False
+    if summary.remaining and not summary.outage and round_number < style_enrichment.MAX_ROUNDS:
+        try:
+            requeued = enqueue_style_scout(str(work_id), user_id=user, round_number=round_number + 1)
+        except Exception:  # noqa: BLE001 - what is left stays unscouted for the re-scout tool
+            logger.exception("style scout re-enqueue failed for work %s", work_id)
+    return {**base, "status": "done", "requeued": requeued, **summary.to_dict()}

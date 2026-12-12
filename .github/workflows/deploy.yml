@@ -186,6 +186,12 @@ jobs:
       # value (ACCESS_REQUEST_MAIL_FROM). --set-env-vars splits on commas: no value here
       # may contain one (test_access_deploy_wiring.py pins both).
       #
+      # GH #72 (ADR-078): STYLE_SCOUT_MODE comes from a repo Variable so the owner can switch
+      # it with a redeploy; a one-off `gcloud run services update --update-env-vars` would be
+      # wiped by the next deploy, because --set-env-vars replaces the whole set. Unset, it is
+      # `legacy` (no tag is written). STYLE_RESEARCH_MODEL / STYLE_CLASSIFY_MODEL are not set
+      # here (they default to the grounding model); to change one, add it to this list.
+      #
       # --min-instances=0 is a decision, not a default (ADR-067): one always-on instance at
       # 1 vCPU / 2Gi is $19.71/month at published idle rates against a $25 budget, and the
       # uptime probes keep an instance warm most of the time anyway. Pinned so it cannot drift.
@@ -202,7 +208,7 @@ jobs:
             --service-account=librarian-api-runtime@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ vars.GCP_CLOUDSQL_CONNECTION }}
             --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
-            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com
+            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com,STYLE_SCOUT_MODE=${{ vars.STYLE_SCOUT_MODE || 'legacy' }}
             --max-instances=2
             --min-instances=0
             --memory=2Gi
