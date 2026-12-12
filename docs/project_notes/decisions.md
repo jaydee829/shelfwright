@@ -2696,3 +2696,86 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Executed locally**: the unit suite; against a throwaway `pgvector/pgvector:pg16`, the
   mixed-catalog reader tests and a comparison of every reader's output with a recording
   made from the previous commit. No real embedding call was made.
+
+### ADR-078: The evidence scout writes tags for new books in its own task behind a mode switch; the catalog is re-scouted by a budgeted, resumable plan → report → apply tool (2026-12-12)
+
+**Context:**
+- GH #72, #82, #178; third of the four PRs in
+  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`. ADR-076 built the tables,
+  ADR-077 the readers. Nothing wrote tags. The scout is up to eight model calls per
+  entity, one of them grounded and billed; a book with an audiobook is four or more
+  entities. The deep-enrichment task already has a retry economy (`empty_deep_pass` 503s,
+  give-up at 8 redeliveries) that a paid side effect must not join.
+
+**Decision:**
+- **A mode, default unchanged.** `STYLE_SCOUT_MODE` = `legacy` (default; no tag is written),
+  `both` (legacy style scout as before plus the evidence scout) or `tags` (evidence scout
+  only). An unknown value is `legacy`. deploy.yml sets it from a repo Variable, defaulting
+  to `legacy`, because `--set-env-vars` would wipe an out-of-band setting. The model
+  settings are not in deploy.yml (an unset Variable would render an empty value).
+- **Its own Cloud Tasks request.** After a deep pass that returns `done` or `redirected`, or
+  an audiobook edition completion, the work's style scout is enqueued as
+  `POST /internal/style-scout/{work_id}`. It scouts the work, its audiobook editions, its
+  authors and its narrators that have no scout record (so an author is scouted once). It
+  answers 200 for every outcome it can see; a failed subject is noted on its scout record
+  (`service.record_scout_failure`); a provider outage stops the request; no model call
+  starts after a 150 s budget; at most 3 rounds and 2 redeliveries. An `empty` deep pass
+  requests nothing, because it is redelivered up to 8 times.
+- **One pipeline** (`style_vocab/pipeline.py`) sequences research → evidence gate →
+  classify ×3 → memory probe and gate → memory fill → combine, with no database. Callers
+  read names in one short session, scout with none open, and store in one short
+  transaction per entity (one `store_scout` per transaction).
+- **Two models**: `STYLE_RESEARCH_MODEL` (grounded) and `STYLE_CLASSIFY_MODEL` (ungrounded),
+  both defaulting to the grounding model. Research stays on `gemini-2.5-flash`: grounding is
+  billed per grounded prompt there with 1,500 free a day, against per search query and
+  5,000 free a month on Gemini 3+ (pricing checked 2026-12-12; runbook).
+- **The re-scout tool** (`etl/style_rescout.py`) plans by structural facts only: no record
+  (`never_scouted`); a search that did not fire or a scout that raised, past 7 days
+  (`failed_due`); thin past 30 days (a work published within a year) or 180
+  (`thin_due`); or an ids file. A tagged, not-thin entity is never due; a re-scout that
+  again finds too little evidence waits the thin interval. The report lists every entity
+  with a hash; apply refuses an edited report, needs `--max-calls` and
+  `--max-grounded-calls`, reserves each entity's worst case before starting it, stops
+  cleanly at the budget or on a provider outage (one pause for a transient one), skips
+  what was scouted since the report, and is resumed by running it again. One apply at a
+  time (a session advisory lock in its own namespace, 173). `--sweep` plans only what is
+  due and applies at once: the manual thin-book sweep; no schedule is created.
+- **An entity that vanished between plan and apply is skipped and reported**, not refused:
+  a run spans hours of live traffic and merges, a vanished entity costs nothing and cannot
+  be written wrongly, and refusing would force a new review of an unchanged remainder.
+- **Rollback is a tool, not a hand-written DELETE** (`etl/style_rollback.py`): plan the
+  entities whose record was written in a window, review, apply exactly that list through
+  `service.delete_style_tags`, recompute the affected authors' blends; refuse on drift or
+  while a re-scout runs.
+- **Maintenance tools**: on a merge the survivor keeps its own tags and record; with none it
+  takes the loser's; otherwise the loser's are deleted. Blends are derived: deleted with an
+  author and recomputed for the authors of a merged cluster and for a surviving author.
+  Each operation is in the plan by id and is a token of the reviewed report (a move that
+  became a drop refuses the apply). The format cleanup keeps refusing (it cannot plan an
+  edition merge once the tag tables exist); the ISBN repair deletes nothing.
+- **Metering**: enrichment's calls write usage rows for the reader who added the book, like
+  every scout. The operator tool has no user; it tallies tokens in memory and prints them.
+
+**Alternatives considered:**
+- Running the scout inside the deep-pass request: rejected. Four or more entities of up to
+  eight calls each would outrun the request, and a timeout would redeliver the whole paid
+  deep pass.
+- Refusing an apply when an entity has vanished: rejected (above).
+- Teaching the format cleanup to move edition tags: dead code (it plans nothing once the
+  tag tables exist).
+
+**Consequences / residuals:**
+- Two tasks for two new books by the same new author can both find the author unscouted and
+  both pay for it; the second store replaces the first. The same holds for enrichment and
+  the re-scout touching one entity at the same moment.
+- A call already in flight when the 150 s budget passes can run for the client timeout
+  (120 s) and longer inside the SDK's own 429/5xx retries, past Cloud Run's request
+  timeout; the queue then redelivers, and the subject in flight is paid for again (at most
+  twice more).
+- A re-scout killed mid-entity loses that entity's calls; it has no record and is taken
+  again by the next run.
+- The per-user and global grounded budgets count usage rows by model name, so with the
+  classify model equal to the grounding model every style-scout call counts as grounded.
+- The works-merge recompute list is decided at plan time; a work in the cluster tagged
+  between plan and apply can leave a blend stale until that author's next store.
+- Cost figures are assumptions until the pilot's printed token totals replace them.

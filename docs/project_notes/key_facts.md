@@ -282,10 +282,24 @@ This file tracks important project configuration, constants, and environment det
 - **Only writer**: `agentic_librarian/style_vocab/service.py` (`store_scout`,
   `recompute_author_profile`). It makes no model, network or embedding call.
 - **Readers (ADR-077)**: `style_vocab/reads.py`. A work with a `tagged` scout record is
-  read from its tags; any other work from the legacy `styles` tables. Nothing writes tags
-  yet: enrichment still writes legacy rows. Build order:
-  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` (writers and the re-scout
-  next, then the discriminator).
+  read from its tags; any other work from the legacy `styles` tables. Build order:
+  `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` (the discriminator next).
+- **Writers (ADR-078, PR C)**: `STYLE_SCOUT_MODE` = `legacy` (default: no tag written) |
+  `both` | `tags`, set in prod ONLY through the repo Variable of the same name plus a
+  redeploy (deploy.yml `--set-env-vars` wipes anything set out of band). In `both`/`tags`
+  a deep pass that returns `done`/`redirected` (and an audiobook edition completion)
+  enqueues `POST /internal/style-scout/{work_id}` on the enrich queue: scouts the work, its
+  audiobook editions, authors and narrators that have no scout record. Models:
+  `STYLE_RESEARCH_MODEL` (grounded), `STYLE_CLASSIFY_MODEL` (ungrounded); both default to
+  `GROUNDING_MODEL` (`gemini-2.5-flash`); not set by deploy.yml. Time budget `STYLE_SCOUT_TIME_BUDGET_SECONDS` (150).
+- **Re-scout / sweep / rollback**: `scripts/rescout_styles.py` (`--dry-run` | `--apply
+  --report` with `--max-calls` and `--max-grounded-calls` | `--sweep`) and
+  `scripts/rollback_style_tags.py`; procedure, pricing (checked 2026-12-12) and estimates in
+  `docs/runbooks/style-rescout.md`. Intervals: `STYLE_RESCOUT_THIN_RECENT_DAYS` 30,
+  `STYLE_RESCOUT_THIN_OLDER_DAYS` 180, `STYLE_RESCOUT_SEARCH_FAILED_DAYS` 7,
+  `STYLE_RESCOUT_RECENT_WORK_YEARS` 1. Apply lock: advisory namespace 173.
+- **Grounding billing**: Gemini 2.5 per grounded prompt (1,500/day free, then $35/1,000);
+  Gemini 3+ per search query (5,000/month free, then $14/1,000).
 - **Matching weights**: evidence 1.0, memory 0.6, author profile 0.3 (constants in
   `reads.py`).
 - **Tag embeddings**: `python scripts/embed_style_vocabulary.py [--apply]` (dry run by
@@ -297,7 +311,9 @@ This file tracks important project configuration, constants, and environment det
 - **Tests**: the per-test database reset truncates the vocabulary and re-inserts the seed
   with the migration's `insert_seed`.
 - **Deleting a work, author, narrator or edition that has tags fails** on a foreign key by
-  design; the merge and dedup tools learn the new tables in the enrichment PR.
+  design. The works merge, contributor dedup and constraint dedup gate carry or drop tags
+  first (`etl/style_tag_merge.py`: the survivor keeps its own; with none it takes the
+  loser's) and recompute author blends; the format cleanup still refuses such a merge.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
