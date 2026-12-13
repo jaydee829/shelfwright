@@ -71,9 +71,12 @@ jobs:
           docker run --rm librarian-api:pr python -c "
           from agentic_librarian.style_vocab import prompt_store, research
           files = prompt_store.load_all()
-          assert len(files) == 12, [f.name for f in files]
-          assert not prompt_store.manifest_problems(files, prompt_store.read_manifest())
+          assert len(files) == 16, [f.name for f in files]
+          manifest = prompt_store.read_manifest()
+          assert not prompt_store.manifest_problems(files, manifest)
+          assert not prompt_store.history_problems(prompt_store.load_history(), files, manifest)
           print(research.build_work_research_prompt('Title', ['Author'])[:60])
+          print(research.build_work_research_prompt('Title', ['Author'], as_json=True)[:60])
           "
 
   dev-image:

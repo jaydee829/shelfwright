@@ -352,6 +352,11 @@ def test_the_prompt_files_live_inside_the_package_the_wheel_ships():
     assert "exclude" not in wheel and "only-include" not in wheel
     assert PROMPT_DIR.is_dir()
     assert sorted(p.stem for p in PROMPT_DIR.glob("*.md")) == sorted(prompt_store.names())
+    # The image workflow checks the built image holds every prompt file; its count must move
+    # with the folder (it went stale once when the preserved JSON prompts were added).
+    workflow = (REPO / ".github" / "workflows" / "images.yml").read_text(encoding="utf-8")
+    (count,) = re.findall(r"assert len\(files\) == (\d+)", workflow)
+    assert int(count) == len(prompt_store.names())
     retired = sorted(p.name for p in (PROMPT_DIR / "history").glob("*.md"))
     assert retired == sorted(f"{p.name}.v{p.version}.md" for p in prompt_store.load_history())
     gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
