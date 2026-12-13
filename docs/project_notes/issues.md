@@ -818,3 +818,19 @@ This file tracks work history and ticket references.
 - **Notes**: Motivated by the 2026-12-13 gate-pilot run killed on the owner's PC by low
   memory (21 of 50 entities stored). Still needs owner approval: merge, running the setup
   script, the gate pilot and each catalog batch, resuming a trigger.
+
+### 2026-12-13 - Author credits from the wrong record or stored joined: audit and repair tool (GH #203; ADR-082)
+- **Status**: PR open. The prod audit is read-only; the apply needs the owner's approval of
+  the reviewed report and waits until the running catalog style re-scout has finished.
+- **Description**: `scripts/repair_author_credits.py` (dry run = audit, then `--apply
+  --report`): splits combined author rows whose every part names an existing author ("James
+  Patterson & Candice Fox"), merges near-duplicate authors linked to the same work ("Edward
+  Robertson" / "Edward W. Robertson"), and removes contributor links the operator names in a
+  `--remove-links` file (no stored evidence says where a contributor came from; the dry run
+  lists one-work contributors as report-only candidates). Every dependent table is handled by
+  name; a combined credit's style data is deleted, never moved. No migration.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/203
+- **Notes**: Runbook `docs/runbooks/author-credit-repair-203.md` (audit SQL included).
+  Residuals in ADR-082: a merge moves all of the loser's works; a split can reveal a new
+  near-duplicate pair (re-run the audit until clean); deleted style rows are only in the
+  backup.
