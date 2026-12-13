@@ -2791,6 +2791,12 @@ This file documents key architectural decisions, their context, and trade-offs.
   deep-pass integration suites; the whole suite in CI. No model, search or embedding call
   was made: the scout is a fake everywhere.
 
+**Addendum 2026-12-12 — scout models (owner):** research and classification both stay on
+`gemini-2.5-flash` through the catalog re-scout, which becomes the baseline; the planned
+Flash-Lite classification comparison is dropped (the direction is an upgrade). A move to
+Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-rescout.md`
+§3.
+
 ### ADR-079: The style scout's prompts are versioned files; every scout record names the versions that produced it (2026-12-12)
 
 **Context:**

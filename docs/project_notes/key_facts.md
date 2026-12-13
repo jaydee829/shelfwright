@@ -306,6 +306,11 @@ This file tracks important project configuration, constants, and environment det
   `STYLE_RESCOUT_RECENT_WORK_YEARS` 1. Apply lock: advisory namespace 173.
 - **Grounding billing**: Gemini 2.5 per grounded prompt (1,500/day free, then $35/1,000);
   Gemini 3+ per search query (5,000/month free, then $14/1,000).
+- **Enforced schema + search is Gemini 3/4 only**: `response_json_schema` combined with the
+  `google_search` tool is supported only on Gemini 3 and 4 series models (Gemini API
+  structured-output docs, checked 2026-12-12). On 2.5 Flash the research note's format can
+  only be requested in the prompt. Scout models stay on 2.5 Flash through the catalog
+  re-scout; the upgrade is evaluated under GH #193 (`docs/runbooks/style-rescout.md` §3).
 - **Matching weights**: evidence 1.0, memory 0.6, author profile 0.3 (constants in
   `reads.py`).
 - **Tag embeddings**: `python scripts/embed_style_vocabulary.py [--apply]` (dry run by
