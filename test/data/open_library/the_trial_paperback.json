@@ -1,0 +1,204 @@
+{
+ "recorded": "2026-12-13",
+ "asked": {
+  "title": "The Trial",
+  "author": "Franz Kafka",
+  "format": "paperback"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "The Trial",
+    "fields": "key,title,subtitle,author_name,first_publish_year",
+    "limit": 10,
+    "author": "Franz Kafka"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 24,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 24,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": [
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1925,
+      "key": "/works/OL43043884W",
+      "title": "The Trial"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1983,
+      "key": "/works/OL498691W",
+      "title": "The Trial / Metamorphosis"
+     },
+     {
+      "author_name": [
+       "Franz Kafka",
+       "David Wyllie"
+      ],
+      "first_publish_year": 2021,
+      "key": "/works/OL25996222W",
+      "title": "Franz Kafka : The Metamorphosis and the Trial"
+     },
+     {
+      "author_name": [
+       "Chantal Montellier",
+       "Franz Kafka",
+       "David Zane Mairowitz"
+      ],
+      "first_publish_year": 2008,
+      "key": "/works/OL6233414W",
+      "subtitle": "A Graphic Novel",
+      "title": "The Trial"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1948,
+      "key": "/works/OL43052457W",
+      "title": "the trial"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 2009,
+      "key": "/works/OL39965436W",
+      "title": "Trial by Franz Kafka and the Metamorphosis by Franz Kafka"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1976,
+      "key": "/works/OL498686W",
+      "title": "The trial ; America ; The castle ; Metamorphosis ; In the penal settlement ; The Great Wall of China ; Investigations of a dog ; Letter to his father ; The diaries, 1910-23"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1935,
+      "key": "/works/OL43038945W",
+      "title": "The Trial"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 1982,
+      "key": "/works/OL45689496W",
+      "title": "The trial"
+     },
+     {
+      "author_name": [
+       "Franz Kafka"
+      ],
+      "first_publish_year": 2015,
+      "key": "/works/OL29387403W",
+      "title": "Metamorphosis and the Trial"
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL43043884W/editions.json",
+   "params": {
+    "limit": 50
+   },
+   "status": 200,
+   "body": {
+    "entries": [
+     {
+      "key": "/books/OL59084267M",
+      "title": "The trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 318,
+      "publish_date": "1937"
+     },
+     {
+      "key": "/books/OL59084260M",
+      "title": "The Trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 358,
+      "publish_date": "1964"
+     },
+     {
+      "key": "/books/OL59084257M",
+      "title": "The Trial ",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 358,
+      "publish_date": "1964"
+     },
+     {
+      "key": "/books/OL58726213M",
+      "title": "the trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 358,
+      "publish_date": "1956"
+     },
+     {
+      "key": "/books/OL58676051M",
+      "title": "The Trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 318,
+      "publish_date": "1937"
+     },
+     {
+      "key": "/books/OL58636915M",
+      "title": "The Trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 340,
+      "publish_date": "1968"
+     },
+     {
+      "key": "/books/OL58635939M",
+      "title": "The Trial",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 258,
+      "publish_date": "1925"
+     }
+    ],
+    "size": 7
+   }
+  }
+ ]
+}

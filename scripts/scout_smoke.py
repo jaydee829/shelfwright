@@ -1,7 +1,7 @@
 """Operator smoke test for the fast scouts: LIVE, never CI.
 
-Runs a short list of titles through the fast scout tier (Hardcover, then Google Books) exactly
-as `enrich_fast` does, against the real APIs, and prints for each title what every source
+Runs a short list of titles through the fast scout tier (Hardcover, Google Books, then Open
+Library; GH #201) exactly as `enrich_fast` does, ISBN cross-check included, against the real APIs, and prints for each title what every source
 returned, whether the record guard accepted or discarded it and why, and what the merge would
 store. Nothing is written anywhere: no database, no files unless --json is given.
 
@@ -12,8 +12,9 @@ store. Nothing is written anywhere: no database, no files unless --json is given
 
 Needs HARDCOVER_API_KEY and GOOGLE_BOOKS_API_KEY in the environment, and GOOGLE_SEARCH_API_KEY
 set as it is for the app (the guard's title matcher imports the enrichment module, which builds
-the LLM scouts; the smoke test never calls them). It makes about three
-requests per title and pauses between titles; keep the list short (Hardcover rate-limits: a
+the LLM scouts; the smoke test never calls them). It makes about five
+requests per title (two of them to Open Library, which paces itself at one a second, plus up to
+two ISBN lookups) and pauses between titles; keep the list short (Hardcover rate-limits: a
 burst of quick requests gets a 429). Use it after any change to scouts/metadata_scout.py or scouts/record_guard.py: the
 unit tests replay recorded responses, and only this shows what the sources answer today.
 """
@@ -22,11 +23,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import time
 from pathlib import Path
 
 from agentic_librarian.scouts.metadata_scout import BaseScout, GoogleBooksScout, HardcoverScout, ScoutManager
+from agentic_librarian.scouts.open_library import OpenLibraryScout
 from agentic_librarian.scouts.record_guard import judge_record
 
 DEFAULT_FORMAT = "ebook"
@@ -75,20 +78,26 @@ TITLES: list[tuple[str, str]] = [
 def fast_scouts() -> list[tuple[BaseScout, int]]:
     """The fast tier, as orchestration.definitions.create_fast_scout_manager registers it.
     Built here because importing that module also builds the LLM scouts, which need more keys."""
-    return [(HardcoverScout(), 1), (GoogleBooksScout(), 2)]
+    return [(HardcoverScout(), 1), (GoogleBooksScout(), 2), (OpenLibraryScout(), 3)]
 
 
 class _Replay(BaseScout):
-    """Hands the merge a result that was already fetched, so each source is asked once."""
+    """Hands the merge a result that was already fetched, so each source is asked once. ISBN
+    lookups for the cross-check go to the real source."""
 
     def __init__(self, source: BaseScout, result: dict):
         super().__init__()
         self.source_name = source.source_name
         self.catalog_record = source.catalog_record
+        self.isbn_lookup_order = source.isbn_lookup_order
+        self._source = source
         self._result = result
 
     def search(self, title: str, author: str, **kwargs) -> dict:
         return self._result
+
+    def lookup_isbn(self, isbn: str) -> dict | None:
+        return self._source.lookup_isbn(isbn)
 
 
 def _full_title(record: dict) -> str | None:
@@ -156,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--pause", type=float, default=2.5, help="Seconds between titles (default 2.5).")
     args = parser.parse_args(argv)
+    # The record guard's discards and the ISBN cross-check's decisions are log lines.
+    logging.basicConfig(level=logging.WARNING, format="  log: %(message)s")
+    logging.getLogger("agentic_librarian.scouts.isbn_check").setLevel(logging.INFO)
 
     titles = _read_titles(args.titles) if args.titles else [(title, author, args.format) for title, author in TITLES]
     rows = []

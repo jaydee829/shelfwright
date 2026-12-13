@@ -1,0 +1,468 @@
+"""GH #201: before an ISBN is stored, a second source says what book it is.
+
+The rule is in scouts/isbn_check.py: two sources agreeing is trusted with no call; otherwise a
+source that did not supply the ISBN looks it up, and its answer is judged with the record
+guard. Confirmed is stored, refuted is dropped, and an ISBN nobody else can speak to is kept as
+it was before this check. These tests cover the decision, the merge it feeds (compared as whole
+dicts: the check must change the ISBN and nothing else), Google Books' lookup, and the real
+Open Library scout confirming and refuting through a real ScoutManager."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from agentic_librarian.scouts import isbn_check
+from agentic_librarian.scouts import metadata_scout as md_scout
+from agentic_librarian.scouts.metadata_scout import SourceUnavailableError
+from agentic_librarian.scouts.open_library import OpenLibraryScout, _Gate
+
+TITLE, AUTHOR = "Cinder (The Lunar Chronicles, #1)", "Marissa Meyer"
+ISBN_A, ISBN_B = "9780000000011", "9780000000022"
+THE_BOOK = {"title": "Cinder", "contributors": [{"name": AUTHOR, "role": "Author"}]}
+ANOTHER_BOOK = {"title": "Scarlet", "contributors": [{"name": AUTHOR, "role": "Author"}]}
+OL_FIXTURES = Path(__file__).resolve().parents[1] / "data" / "open_library"
+
+
+class Verifier(md_scout.BaseScout):
+    """A source that answers ISBN lookups from a table; counts what it was asked."""
+
+    def __init__(self, name: str, order: int, answers: dict | None = None, error: Exception | None = None):
+        super().__init__()
+        self.source_name = name
+        self.isbn_lookup_order = order
+        self.answers = answers or {}
+        self.error = error
+        self.asked: list[str] = []
+
+    def search(self, title, author, **kwargs):
+        return {}
+
+    def lookup_isbn(self, isbn):
+        self.asked.append(isbn)
+        if self.error:
+            raise self.error
+        return self.answers.get(isbn)
+
+
+def _check(candidates, *verifiers, **kwargs) -> isbn_check.Decision:
+    return isbn_check.cross_check(candidates, list(verifiers), title=TITLE, author=AUTHOR, **kwargs)
+
+
+# --- the decision -------------------------------------------------------------------------------
+
+
+def test_two_sources_agreeing_is_trusted_without_a_lookup():
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_B: THE_BOOK})
+
+    decision = _check([(ISBN_A, "HardcoverScout"), (ISBN_B, "GoogleBooksScout"), (ISBN_B, "OpenLibraryScout")], ol)
+
+    assert decision == isbn_check.Decision(ISBN_B, isbn_check.AGREED, 0)
+    assert ol.asked == []
+
+
+def test_confirmed_by_a_source_that_did_not_supply_it():
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: THE_BOOK})
+    google = Verifier("GoogleBooksScout", 1, {ISBN_A: THE_BOOK})
+
+    decision = _check([(ISBN_A, "HardcoverScout")], google, ol)
+
+    assert decision == isbn_check.Decision(ISBN_A, isbn_check.CONFIRMED, 1)
+    assert (ol.asked, google.asked) == ([ISBN_A], [])  # Open Library first, whatever the list order
+
+
+def test_the_supplier_is_never_asked_about_its_own_isbn():
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: THE_BOOK})
+    google = Verifier("GoogleBooksScout", 1, {ISBN_A: THE_BOOK})
+
+    decision = _check([(ISBN_A, "OpenLibraryScout")], ol, google)
+
+    assert (decision.status, ol.asked, google.asked) == (isbn_check.CONFIRMED, [], [ISBN_A])
+
+
+def test_refuted_is_dropped_and_the_next_sources_isbn_is_checked(caplog):
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: ANOTHER_BOOK, ISBN_B: THE_BOOK})
+
+    with caplog.at_level(logging.WARNING):
+        decision = _check([(ISBN_A, "HardcoverScout"), (ISBN_B, "GoogleBooksScout")], ol)
+
+    assert decision == isbn_check.Decision(ISBN_B, isbn_check.CONFIRMED, 2, (ISBN_A,))
+    assert f"ISBN {ISBN_A} from ['HardcoverScout'] dropped (title:" in caplog.text
+    assert "'Scarlet'" in caplog.text
+
+
+def test_every_candidate_refuted_stores_none():
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: ANOTHER_BOOK})
+
+    assert _check([(ISBN_A, "HardcoverScout")], ol) == isbn_check.Decision(None, isbn_check.NONE, 1, (ISBN_A,))
+
+
+@pytest.mark.parametrize(
+    ("ol", "google", "lookups"),
+    [
+        pytest.param({}, {}, 2, id="no_source_has_a_record"),
+        pytest.param(SourceUnavailableError("timeout"), {}, 2, id="open_library_down"),
+        pytest.param(RuntimeError("unexpected"), SourceUnavailableError("429"), 2, id="both_fail"),
+    ],
+)
+def test_an_isbn_nobody_else_can_speak_to_is_kept_unconfirmed(ol, google, lookups, caplog):
+    def verifier(name, order, spec):
+        return Verifier(name, order, error=spec) if isinstance(spec, Exception) else Verifier(name, order, spec)
+
+    with caplog.at_level(logging.INFO):
+        decision = _check(
+            [(ISBN_A, "HardcoverScout")], verifier("OpenLibraryScout", 0, ol), verifier("GoogleBooksScout", 1, google)
+        )
+
+    assert decision == isbn_check.Decision(ISBN_A, isbn_check.UNCONFIRMED, lookups)
+    assert f"ISBN {ISBN_A} from ['HardcoverScout'] kept unconfirmed" in caplog.text
+
+
+def test_no_verifier_at_all_keeps_the_isbn():
+    assert _check([(ISBN_A, "HardcoverScout")]) == isbn_check.Decision(ISBN_A, isbn_check.UNCONFIRMED, 0)
+
+
+def test_a_weak_subtitle_answer_is_not_a_refutation():
+    """The ISBN resolves to "Cinder: Book One" with no author listed: the guard would refuse
+    such a subtitle match for want of evidence, which is not evidence of another book."""
+    weak = {"title": "Cinder: Something Else Entirely"}
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: weak})
+    google = Verifier("GoogleBooksScout", 1, {})
+
+    decision = _check([(ISBN_A, "HardcoverScout")], ol, google)
+
+    assert decision == isbn_check.Decision(ISBN_A, isbn_check.UNCONFIRMED, 2)
+    assert google.asked == [ISBN_A]  # asked on, in case it can confirm
+
+
+def test_lookups_stop_at_the_budget():
+    ol = Verifier("OpenLibraryScout", 0, {ISBN_A: ANOTHER_BOOK})
+    google = Verifier("GoogleBooksScout", 1, {})
+    third = Verifier("ThirdScout", 2, {ISBN_B: ANOTHER_BOOK})
+
+    decision = _check([(ISBN_A, "HardcoverScout"), (ISBN_B, "HardcoverScout2")], ol, google, third)
+
+    # ISBN_A refuted by the first lookup; ISBN_B gets one (Open Library has nothing), then
+    # the budget of two is spent and ISBN_B is kept unconfirmed. The third is never asked.
+    assert decision == isbn_check.Decision(ISBN_B, isbn_check.UNCONFIRMED, 2, (ISBN_A,))
+    assert third.asked == []
+
+
+def test_nothing_to_check():
+    assert _check([]) == isbn_check.Decision(None, isbn_check.NONE, 0)
+
+
+@pytest.mark.parametrize(
+    ("record", "outcome", "reason"),
+    [
+        pytest.param(THE_BOOK, isbn_check.CONFIRMED, None, id="same_title"),
+        pytest.param(
+            {**THE_BOOK, "title": "Cinder", "subtitle": "Book One of the Lunar Chronicles"},
+            isbn_check.CONFIRMED,
+            None,
+            id="series_label",
+        ),
+        pytest.param(
+            {
+                "title": "Cinder (Turtleback School & Library Binding Edition) (Lunar Chronicles)",
+                "alternative_titles": ["Cinder"],
+            },
+            isbn_check.CONFIRMED,
+            None,
+            id="odd_edition_title_answered_by_the_work_title",
+        ),
+        pytest.param({**THE_BOOK, "subtitle": "Chapters 1-5"}, isbn_check.REFUTED, "derivative:", id="excerpt"),
+        pytest.param(ANOTHER_BOOK, isbn_check.REFUTED, "title:", id="another_title"),
+        pytest.param(
+            {"title": "Cinder", "contributors": [{"name": "Someone Else"}]},
+            isbn_check.REFUTED,
+            "author:",
+            id="another_author",
+        ),
+        pytest.param(
+            {"title": "Cinder: A Different Subtitle"}, isbn_check.UNKNOWN, "subtitle match:", id="weak_subtitle"
+        ),
+        pytest.param({"title": None}, isbn_check.REFUTED, "title:", id="no_title"),
+    ],
+)
+def test_judge_lookup(record, outcome, reason):
+    got, why = isbn_check.judge_lookup(record, title=TITLE, author=AUTHOR)
+
+    assert got == outcome
+    assert (why is None) if reason is None else why.startswith(reason)
+
+
+@pytest.mark.parametrize(
+    ("title", "record"),
+    [
+        pytest.param(
+            "Mistborn (Mistborn, #1)",
+            {"title": "Mistborn", "subtitle": "The Final Empire", "contributors": [{"name": "Brandon Sanderson"}]},
+            id="subtitle_behind_a_goodreads_parenthetical",
+        ),
+        pytest.param(
+            "The Hobbit (Middle-earth Universe)",
+            {"title": "The Hobbit, or There and Back Again", "contributors": [{"name": "J.R.R. Tolkien"}]},
+            id="or_subtitle_behind_a_parenthetical",
+        ),
+    ],
+)
+def test_a_goodreads_parenthetical_does_not_refute_the_book(title, record):
+    author = record["contributors"][0]["name"]
+
+    assert isbn_check.judge_lookup(record, title=title, author=author) == (isbn_check.CONFIRMED, None)
+
+
+# --- the merge ------------------------------------------------------------------------------------
+
+
+class Catalog(md_scout.BaseScout):
+    catalog_record = True
+
+    def __init__(self, name: str, record: dict, order: int | None = None, answers: dict | None = None):
+        super().__init__()
+        self.source_name = name
+        self.record = record
+        self.isbn_lookup_order = order
+        self.answers = answers or {}
+        self.asked: list[str] = []
+
+    def search(self, title, author, **kwargs):
+        return dict(self.record)
+
+    def lookup_isbn(self, isbn):
+        self.asked.append(isbn)
+        return self.answers.get(isbn)
+
+
+HARDCOVER_RECORD = {
+    "title": "Cinder",
+    "contributors": [{"name": AUTHOR, "role": "Author"}],
+    "isbn_13": ISBN_A,
+    "page_count": 400,
+    "description": "A cyborg.",
+    "genres": {"young-adult"},
+    "moods": {"adventurous"},
+    "publication_date": "2012-01-03",
+    "original_publication_date": "2012-01-03",
+}
+
+
+def _merged(isbn: str | None, sources: list[str]) -> dict:
+    merged = {
+        "title": "Cinder",
+        "contributors": [{"name": AUTHOR, "role": "Author"}],
+        "genres": ["young-adult"],
+        "moods": ["adventurous"],
+        "source_priority": sources,
+        "author_style": {},
+        "narrator_styles": {},
+        "work_style": {},
+        "narrator_names": [],
+        "enriched_tropes": [],
+        "page_count": 400,
+        "description": "A cyborg.",
+        "publication_date": "2012-01-03",
+        "original_publication_year": 2012,
+    }
+    if isbn:
+        merged["isbn_13"] = isbn
+    return merged
+
+
+def _enrich(*scouts: md_scout.BaseScout) -> dict:
+    manager = md_scout.ScoutManager()
+    for priority, scout in enumerate(scouts, start=1):
+        manager.register_scout(scout, priority=priority)
+    return manager.enrich(TITLE, AUTHOR, format="paperback")
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected_isbn"),
+    [
+        pytest.param({ISBN_A: THE_BOOK}, ISBN_A, id="confirmed"),
+        pytest.param({}, ISBN_A, id="unconfirmed_kept"),
+        pytest.param({ISBN_A: ANOTHER_BOOK}, None, id="refuted_dropped"),
+    ],
+)
+def test_the_cross_check_changes_the_isbn_and_nothing_else(answers, expected_isbn):
+    hardcover = Catalog("HardcoverScout", HARDCOVER_RECORD)
+    ol = Catalog("OpenLibraryScout", {}, order=0, answers=answers)
+
+    merged = _enrich(hardcover, ol)
+
+    assert merged == _merged(expected_isbn, ["HardcoverScout"])
+    assert ol.asked == [ISBN_A]
+
+
+def test_agreeing_sources_need_no_lookup_and_their_isbn_is_stored():
+    hardcover = Catalog("HardcoverScout", HARDCOVER_RECORD)
+    google = Catalog(
+        "GoogleBooksScout", {**HARDCOVER_RECORD, "page_count": 999}, order=1, answers={ISBN_A: ANOTHER_BOOK}
+    )
+
+    merged = _enrich(hardcover, google)
+
+    assert merged == _merged(ISBN_A, ["HardcoverScout", "GoogleBooksScout"])
+    assert google.asked == []
+
+
+def test_a_refuted_first_isbn_gives_way_to_the_next_sources():
+    hardcover = Catalog("HardcoverScout", HARDCOVER_RECORD)
+    google = Catalog(
+        "GoogleBooksScout", {**HARDCOVER_RECORD, "isbn_13": ISBN_B}, order=1, answers={ISBN_A: ANOTHER_BOOK}
+    )
+    ol = Catalog("OpenLibraryScout", {}, order=0, answers={ISBN_A: ANOTHER_BOOK, ISBN_B: THE_BOOK})
+
+    merged = _enrich(hardcover, google, ol)
+
+    assert merged == _merged(ISBN_B, ["HardcoverScout", "GoogleBooksScout"])
+
+
+def test_a_discarded_records_isbn_is_never_a_candidate():
+    """The record guard runs first: another book's record supplies nothing, so its ISBN is
+    neither stored nor looked up."""
+    other = Catalog("HardcoverScout", {**HARDCOVER_RECORD, "title": "Scarlet", "isbn_13": ISBN_B})
+    google = Catalog("GoogleBooksScout", HARDCOVER_RECORD, order=1)
+    ol = Catalog("OpenLibraryScout", {}, order=0, answers={ISBN_A: THE_BOOK})
+
+    merged = _enrich(other, google, ol)
+
+    assert merged == _merged(ISBN_A, ["GoogleBooksScout"])
+    assert ol.asked == [ISBN_A]
+
+
+def test_nothing_found_sends_no_lookup():
+    ol = Catalog("OpenLibraryScout", {}, order=0, answers={ISBN_A: THE_BOOK})
+
+    assert _enrich(Catalog("HardcoverScout", {}), ol) == {}
+    assert ol.asked == []
+
+
+# --- Google Books' lookup --------------------------------------------------------------------------
+
+
+class FakeResponse:
+    def __init__(self, status_code: int, body: object = None):
+        self.status_code = status_code
+        self._body = body
+        self.headers = {}
+
+    def json(self):
+        return self._body
+
+
+def _google(status: int, body: object = None, key: str | None = "key") -> tuple[md_scout.GoogleBooksScout, list]:
+    scout = md_scout.GoogleBooksScout(api_key=key)
+    sent = []
+
+    def send(method, url, **kwargs):
+        sent.append((method, url, kwargs.get("params")))
+        return FakeResponse(status, body)
+
+    scout._send = send
+    return scout, sent
+
+
+def _volume(title: str, isbn: str, authors: list[str], subtitle: str | None = None) -> dict:
+    info = {"title": title, "authors": authors, "industryIdentifiers": [{"type": "ISBN_13", "identifier": isbn}]}
+    if subtitle:
+        info["subtitle"] = subtitle
+    return {"volumeInfo": info}
+
+
+def test_google_lookup_returns_the_volume_that_lists_the_isbn():
+    body = {
+        "items": [
+            _volume("Cinder: Chapters 1-5", "9781466805880", [AUTHOR]),
+            _volume("Cinder", "9781466800113", [AUTHOR], subtitle="Book One of the Lunar Chronicles"),
+        ]
+    }
+    scout, sent = _google(200, body)
+
+    assert scout.lookup_isbn("9781466800113") == {
+        "title": "Cinder",
+        "subtitle": "Book One of the Lunar Chronicles",
+        "contributors": [{"name": AUTHOR, "role": "Author"}],
+    }
+    assert sent == [
+        (
+            "GET",
+            "https://www.googleapis.com/books/v1/volumes",
+            {"q": "isbn:9781466800113", "maxResults": 3, "key": "key"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(200, {"totalItems": 0}, id="no_items"),
+        pytest.param(200, {"items": [_volume("Cinder", "9780000000099", [AUTHOR])]}, id="only_another_isbn"),
+        pytest.param(404, None, id="not_found"),
+    ],
+)
+def test_google_lookup_without_the_isbn_is_no_record(status, body):
+    scout, _sent = _google(status, body)
+
+    assert scout.lookup_isbn("9781466800113") is None
+
+
+@pytest.mark.parametrize("status", [429, 500, 403])
+def test_google_lookup_failure_is_unavailable(status):
+    scout, _sent = _google(status, {"error": {}})
+
+    with pytest.raises(SourceUnavailableError, match=f"HTTP {status}"):
+        scout.lookup_isbn("9781466800113")
+
+
+def test_google_lookup_without_a_key_sends_none(monkeypatch):
+    monkeypatch.delenv("GOOGLE_BOOKS_API_KEY", raising=False)  # the scout falls back to it
+    scout, sent = _google(200, {}, key=None)
+
+    scout.lookup_isbn("9781466800113")
+
+    assert sorted(sent[0][2]) == ["maxResults", "q"]
+
+
+def test_only_open_library_and_google_books_look_isbns_up():
+    assert OpenLibraryScout.isbn_lookup_order < md_scout.GoogleBooksScout.isbn_lookup_order
+    assert md_scout.HardcoverScout.isbn_lookup_order is None
+    assert md_scout.BaseScout.isbn_lookup_order is None
+
+
+# --- the real Open Library scout through a real ScoutManager ---------------------------------------
+
+
+def _ol_replaying(name: str) -> OpenLibraryScout:
+    fixture = json.loads((OL_FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+    queue = list(fixture["responses"])
+    scout = OpenLibraryScout(gate=_Gate(min_interval=0.0))
+
+    def send(method, url, **kwargs):
+        if url.endswith("/search.json") and "isbn" not in (kwargs.get("params") or {}):
+            return FakeResponse(200, {"docs": []})  # its own search finds nothing here
+        response = queue.pop(0)
+        assert kwargs.get("params") == response["params"]
+        return FakeResponse(response["status"], response["body"])
+
+    scout._send = send
+    return scout
+
+
+@pytest.mark.parametrize(
+    ("fixture", "isbn", "expected"),
+    [
+        pytest.param("isbn_cinder_ebook", "9781466800113", "9781466800113", id="open_library_confirms"),
+        pytest.param("isbn_cinder_excerpt", "9781466805880", None, id="open_library_files_it_under_an_excerpt"),
+    ],
+)
+def test_open_library_cross_checks_another_sources_isbn(fixture, isbn, expected):
+    hardcover = Catalog("HardcoverScout", {**HARDCOVER_RECORD, "isbn_13": isbn})
+
+    merged = _enrich(hardcover, _ol_replaying(fixture))
+
+    assert merged == _merged(expected, ["HardcoverScout"])

@@ -1,0 +1,48 @@
+{
+ "recorded": "2026-12-13",
+ "asked": {
+  "isbn": "9798232923594"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "isbn": "9798232923594",
+    "fields": "key,title,subtitle,author_name,editions,editions.key,editions.title,editions.subtitle,editions.isbn"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 1,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 1,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": [
+     {
+      "author_name": [
+       "Matt Dinniman"
+      ],
+      "key": "/works/OL24593432W",
+      "title": "Dungeon Crawler Carl",
+      "editions": {
+       "numFound": 1,
+       "start": 0,
+       "numFoundExact": true,
+       "docs": [
+        {
+         "key": "/books/OL60638007M",
+         "title": "Dungeon Crawler Carl",
+         "isbn": [
+          "9798232923594"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

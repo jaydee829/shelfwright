@@ -1,0 +1,50 @@
+{
+ "recorded": "2026-12-13",
+ "asked": {
+  "isbn": "9781466805880"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "isbn": "9781466805880",
+    "fields": "key,title,subtitle,author_name,editions,editions.key,editions.title,editions.subtitle,editions.isbn"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 1,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 1,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": [
+     {
+      "author_name": [
+       "Marissa Meyer"
+      ],
+      "key": "/works/OL16282945W",
+      "title": "Cinder",
+      "editions": {
+       "numFound": 1,
+       "start": 0,
+       "numFoundExact": true,
+       "docs": [
+        {
+         "key": "/books/OL38354351M",
+         "title": "Cinder",
+         "subtitle": "Chapters 1-5",
+         "isbn": [
+          "9781466805880",
+          "1466805889"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

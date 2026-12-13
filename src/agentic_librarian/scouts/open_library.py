@@ -1,0 +1,306 @@
+"""Open Library as a third catalog source and an ISBN verifier (GH #201, ADR-083).
+
+Open Library is free and needs no key, and it keeps works apart from editions with a language
+per edition. Its records go through the same record guard as Hardcover and Google Books
+(`catalog_record`), and it is the first source asked to look up an ISBN for the cross-check
+(scouts/isbn_check.py).
+
+Requests (checked 2026-12-13 against https://openlibrary.org/developers/api,
+https://openlibrary.org/dev/docs/api/search and live responses, test/data/open_library):
+
+- search: `GET /search.json?title=&author=&fields=&limit=`. One doc per WORK: `key`
+  ("/works/OL..W"), `title`, `subtitle`, `author_name`, `first_publish_year`.
+  The work's title can be any edition's language.
+- editions: `GET /works/{id}/editions.json?limit=`. Each entry: `title`, `subtitle`,
+  `isbn_13` (a list), `languages` ([{"key": "/languages/eng"}], often absent),
+  `physical_format` (free text, often absent, never seen for an ebook), `number_of_pages`,
+  `publish_date` (free text), `description` (a string or {"type", "value"}).
+- ISBN: `GET /search.json?isbn=` gives the work and, under `editions.docs`, the edition that
+  holds the ISBN. Used instead of `/isbn/{isbn}.json`, which redirects to the edition and
+  names authors by key only.
+
+Limits: the docs give 1 request a second to an unidentified client and 3 to one whose
+User-Agent names the application and a contact email or phone number, and say violations
+"may result in aggressive rate limiting or blocking". Shelfwright sends its name and public
+site and no email, so it paces itself at the unidentified rate, process-wide (`_Gate`).
+
+Failure handling, so a slow or refusing Open Library costs one short wait and not one per
+call: a request that would wait more than `MAX_WAIT_SECONDS` for its turn is not sent; a
+timeout, refused connection or 5xx pauses every Open Library call in the process for
+`FAILURE_PAUSE_SECONDS`, and so does an answer that took longer than `SLOW_CALL_SECONDS`; a
+429 pauses for its Retry-After (bounded) or `RATE_LIMIT_PAUSE_SECONDS`.
+A paused or skipped call raises `SourceUnavailableError`: the search then returns nothing (or
+the work without an edition) and the cross-check counts Open Library as silent.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+
+from agentic_librarian.core.formats import canonical_format
+from agentic_librarian.scouts.metadata_scout import APIScout, SourceUnavailableError
+from agentic_librarian.scouts.record_guard import (
+    DIRECT,
+    NO_MATCH,
+    candidate_rank,
+    english_isbn,
+    is_derivative,
+    is_direct_candidate,
+    medium,
+    record_title,
+    search_title,
+    title_tier,
+)
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://openlibrary.org"
+# The application's name and public site. The docs ask for a contact email or phone number
+# as well; none is sent (ADR-083), so requests count as unidentified.
+USER_AGENT = "Shelfwright (https://shelfwright.app)"
+MIN_INTERVAL_SECONDS = 1.0
+MAX_WAIT_SECONDS = 2.0
+FAILURE_PAUSE_SECONDS = 30.0
+# A request that answers, but only after this long, pauses Open Library like a failure: the
+# read timeout bounds each socket read, not the whole response.
+SLOW_CALL_SECONDS = 6.0
+RATE_LIMIT_PAUSE_SECONDS = 60.0
+MAX_RATE_LIMIT_PAUSE_SECONDS = 300.0
+SEARCH_LIMIT = 10
+EDITIONS_LIMIT = 50
+
+_SEARCH_FIELDS = "key,title,subtitle,author_name,first_publish_year"
+_ISBN_FIELDS = "key,title,subtitle,author_name,editions,editions.key,editions.title,editions.subtitle,editions.isbn"
+_ENGLISH = "/languages/eng"
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class _Gate:
+    """Process-wide pacing and pause for Open Library. Thread-safe: the API serves requests
+    from a thread pool, and the import and enrich queues run several passes at once."""
+
+    def __init__(
+        self,
+        *,
+        min_interval: float = MIN_INTERVAL_SECONDS,
+        max_wait: float = MAX_WAIT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.min_interval = min_interval
+        self.max_wait = max_wait
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
+        self._paused_until = 0.0
+
+    def now(self) -> float:
+        return self._clock()
+
+    def acquire(self) -> None:
+        """Wait for this request's turn.
+
+        Raises:
+            SourceUnavailableError: Open Library is paused, or the turn is more than `max_wait`
+                away (nothing is reserved then).
+        """
+        with self._lock:
+            now = self._clock()
+            if now < self._paused_until:
+                raise SourceUnavailableError(f"OpenLibraryScout: paused for {self._paused_until - now:.0f}s more")
+            slot = max(now, self._next_slot)
+            wait = slot - now
+            if wait > self.max_wait:
+                raise SourceUnavailableError(f"OpenLibraryScout: next turn is {wait:.1f}s away")
+            self._next_slot = slot + self.min_interval
+        if wait > 0:
+            self._sleep(wait)
+
+    def pause(self, seconds: float) -> None:
+        """Refuse every request for `seconds` (an earlier, longer pause stands)."""
+        with self._lock:
+            self._paused_until = max(self._paused_until, self._clock() + seconds)
+
+
+_GATE = _Gate()
+
+
+def _retry_after(response: object) -> float:
+    headers = getattr(response, "headers", None) or {}
+    try:
+        seconds = float(headers.get("Retry-After"))
+    except (TypeError, ValueError):
+        return RATE_LIMIT_PAUSE_SECONDS
+    return min(max(seconds, 1.0), MAX_RATE_LIMIT_PAUSE_SECONDS)
+
+
+def _text(value: object) -> str | None:
+    """A description as Open Library gives it: a string, or {"type": "/type/text", "value": ...}."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _languages(edition: dict) -> set[str]:
+    return {lang.get("key") for lang in edition.get("languages") or [] if isinstance(lang, dict)}
+
+
+def _isbn(edition: dict) -> str | None:
+    """The edition's first ISBN-13 in an English-language registration group."""
+    for value in edition.get("isbn_13") or []:
+        if found := english_isbn(value):
+            return found
+    return None
+
+
+class OpenLibraryScout(APIScout):
+    """Scout for the Open Library search and editions APIs (no key)."""
+
+    isbn_lookup_order = 0
+
+    def __init__(self, gate: _Gate | None = None):
+        super().__init__(api_key=None)
+        self._gate = gate or _GATE
+
+    def _request_headers(self) -> dict:
+        return {"User-Agent": USER_AGENT, "Accept": "application/json"}
+
+    def _fetch_json(self, method: str, url: str, **kwargs) -> dict | None:
+        self._gate.acquire()
+        started = self._gate.now()
+        try:
+            body = super()._fetch_json(method, url, **kwargs)
+        except SourceUnavailableError as error:
+            response = getattr(error, "response", None)
+            if getattr(response, "status_code", None) == 429:
+                self._gate.pause(_retry_after(response))
+            elif response is None or getattr(response, "status_code", 0) >= 500:
+                self._gate.pause(FAILURE_PAUSE_SECONDS)
+            raise
+        elapsed = self._gate.now() - started
+        if elapsed > SLOW_CALL_SECONDS:
+            logger.warning("Open Library answered in %.1fs; pausing it for %.0fs", elapsed, FAILURE_PAUSE_SECONDS)
+            self._gate.pause(FAILURE_PAUSE_SECONDS)
+        return body
+
+    def search(self, title: str, author: str, **kwargs) -> dict:
+        format_val = kwargs.get("format", "Paperback")
+        params = {"title": search_title(title), "fields": _SEARCH_FIELDS, "limit": SEARCH_LIMIT}
+        if author:
+            params["author"] = author
+        try:
+            data = self._fetch_json("GET", f"{BASE_URL}/search.json", params=params)
+        except SourceUnavailableError as error:
+            logger.warning("Open Library search skipped for %r: %s", title, error)
+            return {}
+        docs = [doc for doc in (data or {}).get("docs") or [] if isinstance(doc, dict)]
+        if not docs:
+            return {}
+        ranks = [
+            candidate_rank(
+                doc.get("title"), doc.get("subtitle"), doc.get("author_name") or [], asked=title, author=author
+            )
+            for doc in docs
+        ]
+        # max() keeps the first of equals: Open Library's own relevance order between equals.
+        doc = docs[max(range(len(docs)), key=lambda index: ranks[index])]
+        edition = self._pick_edition(self._editions(doc.get("key")), format_val, asked=title, work=doc.get("title"))
+        year = doc.get("first_publish_year")
+        published = edition.get("publish_date")
+        return {
+            "open_library_key": doc.get("key"),
+            "title": doc.get("title"),
+            "subtitle": doc.get("subtitle"),
+            "contributors": [{"name": name, "role": "Author"} for name in doc.get("author_name") or [] if name],
+            "isbn_13": _isbn(edition) or "",
+            # The chosen edition's only. Not the work's median: live, the work "Mistborn" by
+            # Brandon Sanderson has a median of 1712 pages (omnibus editions filed under it).
+            "page_count": edition.get("number_of_pages"),
+            # The column is a date; Open Library's is free text ("Apr 30, 2012", "2012").
+            "publication_date": published if isinstance(published, str) and _ISO_DATE.match(published) else None,
+            "original_publication_date": str(year) if isinstance(year, int) else None,
+            "description": _text(edition.get("description")) or "",
+            # No genres: Open Library's subjects are free text ("nyt:young-adult=2012-01-22").
+            "direct_candidate": any(is_direct_candidate(rank) for rank in ranks),
+        }
+
+    def _editions(self, work_key: object) -> list[dict]:
+        if not isinstance(work_key, str) or not work_key.startswith("/works/"):
+            return []
+        try:
+            data = self._fetch_json("GET", f"{BASE_URL}{work_key}/editions.json", params={"limit": EDITIONS_LIMIT})
+        except SourceUnavailableError as error:
+            # The work is still a record; it just brings no edition (no ISBN, the median pages).
+            logger.warning("Open Library editions skipped for %s: %s", work_key, error)
+            return []
+        return [entry for entry in (data or {}).get("entries") or [] if isinstance(entry, dict)]
+
+    @staticmethod
+    def _pick_edition(editions: list[dict], format_val: str, *, asked: str, work: object) -> dict:
+        """The edition in the medium asked for whose title is this book's, or {}.
+
+        Open Library's edition titles are often not the book's ("Cinder 6-Copy Floor
+        Display" and "Cinder: Chapters 1-5" sit under the novel), so the title must match the
+        title asked for or the work's own, and not be a derivative. Language: an explicit
+        non-English edition is refused; one with no language is allowed (common, and its ISBN
+        must still be in an English-language group), behind an explicitly English one.
+        """
+        want = medium(format_val)
+        if not want:
+            return {}
+        work_title = work if isinstance(work, str) else ""
+
+        def fits(edition: dict) -> bool:
+            languages = _languages(edition)
+            if languages and _ENGLISH not in languages:
+                return False
+            if medium(edition.get("physical_format")) != want:
+                return False
+            full = record_title(edition.get("title"), edition.get("subtitle"))
+            if not full or is_derivative(full, asked):
+                return False
+            return title_tier(full, asked)[0] != NO_MATCH or (
+                bool(work_title) and title_tier(full, work_title)[0] == DIRECT
+            )
+
+        def rank(edition: dict) -> tuple:
+            return (
+                _isbn(edition) is not None,
+                canonical_format(edition.get("physical_format")) == canonical_format(format_val),
+                _ENGLISH in _languages(edition),
+                bool(edition.get("number_of_pages")),
+            )
+
+        candidates = [edition for edition in editions if fits(edition)]
+        return max(candidates, key=rank) if candidates else {}
+
+    def lookup_isbn(self, isbn: str) -> dict | None:
+        """The edition Open Library files under `isbn`, with its work's title as an
+        alternative title and the work's authors (GH #201 cross-check)."""
+        data = self._fetch_json("GET", f"{BASE_URL}/search.json", params={"isbn": isbn, "fields": _ISBN_FIELDS})
+        docs = [doc for doc in (data or {}).get("docs") or [] if isinstance(doc, dict)]
+        if not docs:
+            return None
+        doc = docs[0]
+        work_title = record_title(doc.get("title"), doc.get("subtitle"))
+        editions = [e for e in ((doc.get("editions") or {}).get("docs") or []) if isinstance(e, dict)]
+        edition = next((e for e in editions if isbn in (e.get("isbn") or [])), None)
+        record = {
+            "contributors": [{"name": name, "role": "Author"} for name in doc.get("author_name") or [] if name],
+        }
+        if edition and record_title(edition.get("title"), edition.get("subtitle")):
+            # Judged by the edition's own title (an excerpt filed under the novel is refused as
+            # a derivative); the work's title answers for an edition titled oddly.
+            record.update(
+                title=edition.get("title"),
+                subtitle=edition.get("subtitle"),
+                alternative_titles=[work_title] if work_title else [],
+            )
+        else:
+            record.update(title=doc.get("title"), subtitle=doc.get("subtitle"))
+        return record

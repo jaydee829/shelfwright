@@ -1,6 +1,7 @@
 import os
 
 import pytest
+import requests
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
@@ -176,6 +177,25 @@ def _no_real_email(monkeypatch):
     mailer.reset_breaker()
     yield
     mailer.reset_breaker()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_catalog_lookups(request, monkeypatch):
+    """GH #201: the Open Library scout and the ISBN cross-check reach the network through one
+    seam, `APIScout._send`. Outside `live` / `api_dependent` tests it fails like a refused
+    connection, so a test that builds a real ScoutManager never calls a real source, and every
+    test starts with an un-paced, un-paused Open Library gate (process-global state)."""
+    from agentic_librarian.scouts import open_library
+    from agentic_librarian.scouts.metadata_scout import APIScout
+
+    monkeypatch.setattr(open_library, "_GATE", open_library._Gate(min_interval=0.0))
+    if request.node.get_closest_marker("live") or request.node.get_closest_marker("api_dependent"):
+        return
+
+    def _refuse(self, method, url, **kwargs):
+        raise requests.ConnectionError(f"tests must not reach {url}")
+
+    monkeypatch.setattr(APIScout, "_send", _refuse)
 
 
 def pytest_collection_modifyitems(config, items):

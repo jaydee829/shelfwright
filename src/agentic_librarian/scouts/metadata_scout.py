@@ -16,6 +16,7 @@ from urllib3.util.retry import Retry
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
     EBOOK,
     PRINT,
@@ -64,7 +65,31 @@ _page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
 
 _gbooks_nokey_warned = False
 
+# For calls added on top of a source's own search (the ISBN cross-check, every Open Library
+# request; GH #201): one retry of a refused connection or a 5xx, none of a slow read or a 429,
+# so one such call costs at most about 10 seconds against the enrichment deadline. The search
+# retry above allows four attempts of 10 seconds each.
+_LIGHT_RETRY = Retry(
+    total=1,
+    connect=1,
+    read=0,
+    status=1,
+    backoff_factor=0.5,
+    status_forcelist=(500, 502, 503, 504),
+    allowed_methods=frozenset({"GET"}),
+    respect_retry_after_header=False,
+    raise_on_status=False,
+)
+# (connect, read) in seconds.
+LIGHT_TIMEOUT = (3.05, 5)
+
 logger = logging.getLogger(__name__)
+
+
+class SourceUnavailableError(Exception):
+    """A source did not answer: a timeout, a refused connection, a 429 or 5xx, a body that is
+    not JSON, or a request the caller declined to send (Open Library's pacing). Not the same
+    as "no record": the ISBN cross-check treats an unavailable source as having said nothing."""
 
 
 class BaseScout(ABC):
@@ -77,6 +102,10 @@ class BaseScout(ABC):
     # "Book 1" or "Unabridged", which the title rule would refuse.
     catalog_record = False
 
+    # Where this source stands among those asked to look up an ISBN for the cross-check
+    # (scouts/isbn_check.py, GH #201); lower is asked first. None: it does not look ISBNs up.
+    isbn_lookup_order: int | None = None
+
     def __init__(self, api_key: str = None):
         self.api_key = api_key
         self.source_name = self.__class__.__name__
@@ -88,6 +117,15 @@ class BaseScout(ABC):
         Returns a dictionary of metadata or an empty dict if not found.
         """
         pass
+
+    def lookup_isbn(self, isbn: str) -> dict | None:
+        """The record this source files under `isbn`, shaped for `record_guard.judge_record`
+        (title, subtitle, contributors, alternative_titles), or None when it has none.
+
+        Raises:
+            SourceUnavailableError: the source did not answer.
+        """
+        raise NotImplementedError(f"{self.source_name} does not look up ISBNs")
 
     def _extract_year(self, date_str: str | None) -> int | None:
         """Helper to extract a 4-digit year from a string robustly."""
@@ -124,6 +162,49 @@ class APIScout(BaseScout):
         except requests.RequestException as e:
             print(f"Warning: {self.source_name} request failed: {e}")
             return {}
+
+    def _request_headers(self) -> dict:
+        """Headers sent on every light request (`_send`)."""
+        return {}
+
+    def _send(self, method: str, url: str, **kwargs) -> requests.Response:
+        """One light request (`_LIGHT_RETRY`, `LIGHT_TIMEOUT`). The single seam for network
+        I/O of the ISBN lookups and of Open Library; unit tests replace it (test/conftest.py)."""
+        session = getattr(self, "_light_session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers.update(self._request_headers())
+            adapter = HTTPAdapter(max_retries=_LIGHT_RETRY)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            self._light_session = session
+        return session.request(method, url, timeout=LIGHT_TIMEOUT, **kwargs)
+
+    def _fetch_json(self, method: str, url: str, **kwargs) -> dict | None:
+        """A light request's JSON body; None for a 404.
+
+        Raises:
+            SourceUnavailableError: no answer, any other non-2xx status, or a body that is not a
+                JSON object. The response, when there is one, is on the exception's
+                `response` attribute.
+        """
+        try:
+            response = self._send(method, url, **kwargs)
+        except requests.RequestException as error:
+            raise SourceUnavailableError(f"{self.source_name}: {type(error).__name__}") from error
+        if response.status_code == 404:
+            return None
+        if not 200 <= response.status_code < 300:
+            unavailable = SourceUnavailableError(f"{self.source_name}: HTTP {response.status_code}")
+            unavailable.response = response
+            raise unavailable
+        try:
+            body = response.json()
+        except ValueError as error:
+            raise SourceUnavailableError(f"{self.source_name}: the body is not JSON") from error
+        if not isinstance(body, dict):
+            raise SourceUnavailableError(f"{self.source_name}: the body is not a JSON object")
+        return body
 
 
 class LLMScout(BaseScout):
@@ -171,6 +252,9 @@ class LLMScout(BaseScout):
 
 class GoogleBooksScout(APIScout):
     """Scout for Google Books API."""
+
+    # Asked after Open Library: these lookups count against the Google Books daily quota.
+    isbn_lookup_order = 1
 
     def __init__(self, api_key: str = None):
         key = api_key or os.environ.get("GOOGLE_BOOKS_API_KEY")
@@ -232,6 +316,24 @@ class GoogleBooksScout(APIScout):
             # subtitle-only title match is usable only if no result matched directly.
             "direct_candidate": any(is_direct_candidate(rank) for rank in ranks),
         }
+
+    def lookup_isbn(self, isbn: str) -> dict | None:
+        """The volume Google Books files under `isbn` (GH #201 cross-check). Only a volume that
+        lists this ISBN-13 among its identifiers counts: the `isbn:` query is a search."""
+        params = {"q": f"isbn:{isbn}", "maxResults": 3}
+        if self.api_key:
+            params["key"] = self.api_key
+        data = self._fetch_json("GET", "https://www.googleapis.com/books/v1/volumes", params=params)
+        for item in (data or {}).get("items") or []:
+            info = item.get("volumeInfo") or {}
+            identifiers = info.get("industryIdentifiers") or []
+            if any(i.get("type") == "ISBN_13" and i.get("identifier") == isbn for i in identifiers):
+                return {
+                    "title": info.get("title"),
+                    "subtitle": info.get("subtitle"),
+                    "contributors": [{"name": a, "role": "Author"} for a in info.get("authors") or []],
+                }
+        return None
 
     @staticmethod
     def _rank(item: dict, title: str, author: str) -> tuple:
@@ -704,6 +806,7 @@ class ScoutManager:
             "narrator_names": [],
             "enriched_tropes": [],
         }
+        isbn_candidates: list[tuple[str, str]] = []
 
         for scout, _ in self.scouts:
             # Skip audiobook-only scouts if format is not audiobook
@@ -742,9 +845,10 @@ class ScoutManager:
 
             # An ISBN identifies one book, so even a record that is not judged as a whole
             # (catalog_record False) supplies one only when it is the book asked for.
-            # english_isbn: the backstop for every source and medium (record_guard).
+            # english_isbn: the backstop for every source and medium (record_guard). Which
+            # candidate is stored is the cross-check's decision, after the loop.
             if agrees and (isbn := english_isbn(res.get("isbn_13"))):
-                merged_data["isbn_13"] = merged_data.get("isbn_13") or isbn
+                isbn_candidates.append((isbn, scout.source_name))
 
             if merged_data["title"] == title and (t := res.get("title")):
                 merged_data["title"] = t
@@ -805,5 +909,13 @@ class ScoutManager:
         # callers' not-found paths (books.py 404, import outcome, _run_scouts -> None) work.
         if not merged_data["source_priority"]:
             return {}
+
+        if isbn_candidates:
+            verifiers = [
+                scout for scout, _ in self.scouts if isinstance(getattr(scout, "isbn_lookup_order", None), int)
+            ]
+            decision = cross_check(isbn_candidates, verifiers, title=title, author=author)
+            if decision.isbn:
+                merged_data["isbn_13"] = decision.isbn
 
         return merged_data

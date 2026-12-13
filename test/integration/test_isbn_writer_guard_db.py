@@ -182,3 +182,70 @@ def test_completion_pass_merges_the_agreeing_sources_record(manager, engine, mon
     assert two_phase.complete_edition(work_id, "ebook") == "done"
 
     assert _stored(engine, work_id) == {**_book_2_as_stored(), "isbn_13": NEWER_ISBN, "page_count": 624}
+
+
+# --- GH #201: the ISBN cross-check, end to end ----------------------------------------------------
+
+
+class _Verifier(md_scout.BaseScout):
+    """A source that only answers ISBN lookups (Open Library's place in the order)."""
+
+    isbn_lookup_order = 0
+
+    def __init__(self, answers: dict):
+        super().__init__()
+        self.answers = answers
+
+    def search(self, title, author, **kwargs):
+        return {}
+
+    def lookup_isbn(self, isbn):
+        return self.answers.get(isbn)
+
+
+def _checked_manager(record: dict, answers: dict) -> md_scout.ScoutManager:
+    manager = _manager(record)
+    manager.register_scout(_Verifier(answers), priority=len(manager.scouts) + 1)
+    return manager
+
+
+BOOK_2_AT_ANOTHER_SOURCE = {"title": "Beware of Chicken 2", "contributors": [{"name": "Casualfarmer"}]}
+BOOK_1_AT_ANOTHER_SOURCE = {"title": "Beware of Chicken", "contributors": [{"name": "Casualfarmer"}]}
+
+
+@pytest.mark.parametrize(
+    ("answers", "stored_isbn"),
+    [
+        pytest.param({BOOK_2_ISBN: BOOK_2_AT_ANOTHER_SOURCE}, BOOK_2_ISBN, id="confirmed"),
+        pytest.param({}, BOOK_2_ISBN, id="unconfirmed_kept"),
+        pytest.param({BOOK_2_ISBN: BOOK_1_AT_ANOTHER_SOURCE}, None, id="refuted_left_blank"),
+    ],
+)
+def test_fast_pass_stores_the_cross_checked_isbn_and_the_rest_of_the_record(
+    manager, engine, monkeypatch, answers, stored_isbn
+):
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _checked_manager(BOOK_2, answers))
+
+    work_id, created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
+
+    assert created is True
+    assert _stored(engine, work_id) == {**_book_2_as_stored(), "isbn_13": stored_isbn}
+    after = _catalog(engine)
+    assert len(after["works"]) == 1 and len(after["editions"]) == 1
+
+
+def test_completion_pass_keeps_the_stored_isbn_when_the_new_one_is_refuted(manager, engine, monkeypatch):
+    """A refuted ISBN is not merged; the edition's stored one is not blanked either (the
+    merge only fills or replaces with a value)."""
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _manager(BOOK_2))
+    work_id, _created = two_phase.enrich_fast("Beware of Chicken 2", "Casualfarmer", "ebook")
+    newer = {**BOOK_2, "isbn_13": NEWER_ISBN, "page_count": 624}
+    monkeypatch.setattr(
+        two_phase,
+        "create_completion_scout_manager",
+        lambda: _checked_manager(newer, {NEWER_ISBN: BOOK_1_AT_ANOTHER_SOURCE}),
+    )
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert _stored(engine, work_id) == {**_book_2_as_stored(), "page_count": 624}
