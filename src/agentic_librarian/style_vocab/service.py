@@ -1498,6 +1498,23 @@ def _decision_lock(session: Session) -> None:
     advisory_xact_lock(session, VOCABULARY_DECISION_LOCK_NAMESPACE, _DECISION_LOCK_KEY)
 
 
+def lock_decisions(session: Session) -> datetime:
+    """Take the decision lock until the transaction ends and return the database's clock.
+
+    For the digest: holding the lock while it reads its window means no decision is in
+    flight, and any decision made later takes its time after this one (``decision_clock``),
+    so it falls in the next window. A decision's time read before the lock, or from another
+    machine's clock, could fall behind a window already sent and never be reported.
+    """
+    _decision_lock(session)
+    return decision_clock(session)
+
+
+def decision_clock(session: Session) -> datetime:
+    """The database's clock, read after the decision lock: one clock for every writer."""
+    return session.execute(select(func.clock_timestamp())).scalar_one()
+
+
 def get_tag(session: Session, vocabulary_id: UUID) -> VocabularyTagRow | None:
     """One vocabulary row by id, in any status."""
     row = session.execute(select(*_TAG_COLUMNS).where(StyleVocabularyTag.id == vocabulary_id)).first()
@@ -1808,7 +1825,8 @@ def decide(
         definition: One line, for ``accept`` (optional when re-approving a tag that has one).
         embedding: The accepted tag's embedding of "field: Tag — definition"; optional.
         evidence: For the discriminator: model, neighbours shown, search queries.
-        now: Decision time; defaults to now.
+        now: Decision time; defaults to the database's clock, read after the decision lock
+            (`decision_clock`), so the weekly digest's windows never miss it.
         vocabulary: Field definitions (closed lists, field counts for coverage).
 
     Returns:
@@ -1820,7 +1838,6 @@ def decide(
             approved tag of the same field, or a required line is missing. Nothing was
             written.
     """
-    now = now or datetime.now(UTC)
     if decision not in (ACCEPT, ALIAS, REJECT):
         raise DecisionError(f"unknown decision {decision!r} (a removal is `remove`)")
     if decided_by not in (DISCRIMINATOR, OWNER):
@@ -1832,6 +1849,7 @@ def decide(
         raise DecisionError(f"embedding has {len(embedding)} dimensions, not {EMBEDDING_DIMENSIONS}")
 
     _decision_lock(session)
+    now = now or decision_clock(session)
     row = get_tag(session, vocabulary_id)
     if row is None:
         raise DecisionError(f"no vocabulary row {vocabulary_id}")
@@ -1914,9 +1932,9 @@ def remove(
         DecisionError: The tag does not exist, is a scale step, is not approved, or the
             alias target is not another approved tag of the same field. Nothing was written.
     """
-    now = now or datetime.now(UTC)
     reason = _clean_line(reason, "reason", REASON_MAX)
     _decision_lock(session)
+    now = now or decision_clock(session)
     row = get_tag(session, vocabulary_id)
     if row is None:
         raise DecisionError(f"no vocabulary row {vocabulary_id}")
@@ -1969,9 +1987,9 @@ def record_deferred(
     """Log that the discriminator tried a proposed tag and decided nothing; the tag stays
     ``proposed`` and invisible. Returns False, logging nothing, when the tag is no longer
     proposed (someone decided it meanwhile)."""
-    now = now or datetime.now(UTC)
     reason = _clean_line(reason, "reason", REASON_MAX)
     _decision_lock(session)
+    now = now or decision_clock(session)
     row = get_tag(session, vocabulary_id)
     if row is None or row.status != PROPOSED:
         return False

@@ -854,3 +854,55 @@ def test_a_removed_tag_of_a_closed_list_can_be_reapproved_but_never_gains_a_new_
         assert (restored.status, restored.definition) == ("approved", "A shortened version of the text.")
         vocabulary = service.load_vocabulary(session)
         assert "Abridged" in vocabulary.get(Entity.EDITION, "performance_type").approved_names
+
+
+def test_a_decision_in_flight_when_the_digest_starts_is_in_that_digest(manager):
+    """Review finding (PR #218): a decision timed before it committed could fall behind a
+    window the digest had already read and sent. The digest now waits for the decision lock
+    and both take the database's clock after it."""
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(manager, ids["works"][0], proposed={"tone": ["Cozy"]}, evidence={"pacing": ["Brisk"]})
+    with manager.get_session() as session:
+        cozy = _tag(session, "tone", "Cozy").id
+    sent: list = []
+
+    def send(config, message, *, wait_seconds):
+        sent.append(message.get_content())
+        return mailer.SENT
+
+    holder = Session(manager.engine)
+    thread = None
+    try:
+        service.decide(holder, cozy, service.REJECT, decided_by=service.OWNER, reason="Too vague.")  # not committed
+        thread, outcome = _run_loser(lambda: digest.run_digest(manager, config=FAKE_CONFIG, send=send))
+        _wait_until_blocked(manager, thread, holder)
+        holder.commit()
+        result = _join(thread, outcome)
+    finally:
+        _release(holder, thread)
+    assert result.status == "sent" and result.decisions == 1
+    assert "- book tone: Cozy (owner). Why: Too vague." in sent[0]
+
+
+def test_a_decision_made_while_the_digest_sends_falls_in_the_next_window(manager):
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(manager, ids["works"][0], proposed={"tone": ["Cozy"]}, evidence={"pacing": ["Brisk"]})
+    with manager.get_session() as session:
+        cozy = _tag(session, "tone", "Cozy").id
+    holder = Session(manager.engine)
+    thread = None
+    try:
+        window_end = service.lock_decisions(holder)  # what a digest holds while it sends
+        thread, outcome = _run_loser(lambda: _reject(manager, cozy))
+        _wait_until_blocked(manager, thread, holder)
+        holder.commit()
+        _join(thread, outcome)
+    finally:
+        _release(holder, thread)
+    with manager.get_session() as session:
+        decided_at = session.execute(select(StyleVocabularyDecision.decided_at)).scalar_one()
+        assert decided_at > window_end
+        found = service.decisions_between(session, window_end, decided_at + timedelta(seconds=1))
+        assert [e.name for e in found] == ["Cozy"]

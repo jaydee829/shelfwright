@@ -18,7 +18,10 @@ Windows, so no week is lost and none is sent twice:
   everything since the decisions log began. A send that fails records nothing, so the next
   run covers both weeks.
 * The window is read, the email sent and the digest recorded under one transaction-scoped
-  advisory lock, so two runs at once cannot both send the same window.
+  advisory lock, so two runs at once cannot both send the same window. The digest also holds
+  the decision lock, and both it and every decision take their time from the DATABASE's
+  clock after that lock: a decision cannot commit into a window already sent, whatever
+  machine made it. Decisions wait while a digest sends (at most a minute, once a week).
 * A week with no decision sends nothing and records nothing.
 
 Residual: if the send succeeds and the process dies before the record commits (or the
@@ -150,9 +153,12 @@ def run_digest(
         ``sent``, ``nothing`` (no decision in the window), ``not_sent`` (the send failed: the
         window stays open), ``not_configured`` (mail settings missing) or ``dry_run``.
     """
-    now = now or datetime.now(UTC)
     with db_manager.get_session() as session:
         advisory_xact_lock(session, DIGEST_LOCK_NAMESPACE, DIGEST_LOCK_KEY)
+        # The decision lock too: no decision is half-committed while the window is read, and
+        # one made later takes a later database time (service.lock_decisions).
+        clock = service.lock_decisions(session)
+        now = now or clock
         start = service.latest_digest_end(session)
         if start is None:
             start = session.execute(select(func.min(StyleVocabularyDecision.decided_at))).scalar_one_or_none()

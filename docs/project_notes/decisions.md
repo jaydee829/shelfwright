@@ -3116,7 +3116,9 @@ next quota day.
   `access/mailer.py`: accepted (with definition, reason, entity count), aliased, rejected,
   removed, re-approved, deferred counts by reason, proposals waiting. Window = from the end of
   the last digest that was SENT (`style_vocabulary_digests`) to now; a failed send records
-  nothing; no decisions, no email.
+  nothing; no decisions, no email. The digest holds the decision lock while it reads, sends and records,
+  and every decision takes its time from the DATABASE clock after that lock, so a decision
+  can never commit into a window already sent (found in review of PR #218).
 - **Jobs** (`infra/12-style-vocabulary-jobs.sh`): `style-vocab-discriminator` (daily 03:00
   Pacific, `run --max-grounded-calls 50`) and `style-vocab-digest` (Mondays 08:00 Pacific),
   triggers created paused, no retries, own least-privilege SAs, mail settings copied from the
