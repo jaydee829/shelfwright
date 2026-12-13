@@ -206,7 +206,8 @@ def test_dry_run_then_apply_then_apply_again(tmp_path, manager, catalog, capsys)
     out = capsys.readouterr().out
     assert "Scouted: 7" in out and "Nothing remains in this report." in out
     assert "Author profiles recomputed: 2" in out
-    assert "    research_work: v1 3\n" in out and "    research_edition: v1 1\n" in out
+    work_v, edition_v = (prompt_store.load(name).version for name in ("research_work", "research_edition"))
+    assert f"    research_work: v{work_v} 3\n" in out and f"    research_edition: v{edition_v} 1\n" in out
 
     # --- the same apply again: nothing is scouted twice, nothing changes ---
     before, calls_before = _records(manager), len(scout.calls)
