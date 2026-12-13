@@ -2880,8 +2880,9 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
 **Context:**
 - The research step's note (ADR-075/078) was labelled lines (`VERIFIED:`, `SOURCES:`, identity
   lines) plus `- Point: finding` bullets, parsed by regexes. A finding's status and its
-  sources were implicit. Prod stores 50 such notes, and the Flash vs Flash-Lite comparison
-  re-classifies stored notes, so whatever replaces the format must leave them readable.
+  sources were implicit. Prod stores 50 such notes, kept so a tag can be audited and a
+  vocabulary change re-classified without paying for the search, so whatever replaces the
+  format must leave them readable.
 - Gemini's JSON mode (`response_json_schema`) cannot be combined with the search tool on
   2.5 models (Gemini 3+ only), and research runs on gemini-2.5-flash.
 
@@ -2910,10 +2911,11 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
   any unknown status count as not found.
 - **The classifier reads `note.evidence_text`**: a line note exactly as stored, a JSON answer
   rendered in the line format (findings, "not found", identity and verdict lines; per-point
-  addresses left out). The classify prompt keeps version 1, and a stored note of either
-  research version reaches the classifier in one shape, which is what the Flash vs
-  Flash-Lite comparison needs. The memory gate's title search reads the same text, so JSON
-  key words are not mistaken for source text. `research_note` stores the raw answer.
+  addresses left out). The classify prompt keeps version 1: its input keeps the shape it was
+  written and trialled for, a classify version still means one input format, and a stored
+  note of either research version (a vocabulary re-classification) reaches it the same way.
+  The memory gate's title search reads the same text, so JSON key words are not mistaken
+  for source text. `research_note` stores the raw answer.
 - **Retired prompt versions are kept** in `prompt_files/history/<name>.v<N>.md`, byte copies.
   `prompt_store.load(name, version)` and `prompt_store.pinned({...})` render them; the golden
   test renders each case at its captured version instead of skipping it. The guard fails
@@ -2922,7 +2924,9 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
 
 **Live trial (2026-12-12, gemini-2.5-flash with grounding, 15 grounded calls, the cap):**
 - Version 2 on five subjects (a series entry, a standalone, an 1813 classic, a 2024 title,
-  an author): all five answers parsed as JSON (each in a ```json fence). **The search tool
+  an author): **JSON parse failures 0 of 5** (the final answer of each subject; each came in
+  a ```json fence, which the reader strips; the 9 intermediate retry answers were not kept,
+  so their parse rate is unmeasured). **The search tool
   did not fire on 14 of 14 calls for four subjects, retries included** (the firmer
   instruction twice each); only the classic searched, on its second call (2 queries, one a
   review search, 6 sources). The unsearched answers claimed `verified: true`, a
@@ -2934,7 +2938,9 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
 - The JSON instruction suppresses the search much as the tag-list prompt did in the first
   trial (the reason `test_research_prompt_is_a_factual_search_question...` forbade "JSON").
   **Version 2 must not become the production prompt as written**; a JSON prompt needs a
-  wording that keeps the search firing, proven by a live trial, first.
+  wording that keeps the search firing, proven by a live trial, first. Gemini 3+ can combine
+  an enforced schema with the search tool (GH #193); whether that keeps the search firing is
+  untested.
 
 **Consequences / residuals:**
 - Python-side wording shared by every version (series line, "unknown" for no names) now

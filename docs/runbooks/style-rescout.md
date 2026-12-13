@@ -340,8 +340,8 @@ found/not_found, `finding` and `sources`). `style_scout_records.research_note` s
 model's answer as written, so it holds lines for `research_*` version 1 records and JSON for
 version 2. Both read back with `research.parse_research_note` (JSON first, the line parser
 otherwise), and the classifier always reads `note.evidence_text`: a stored line note as is, a
-JSON answer rendered in the line format. To re-classify stored notes (the Flash vs Flash-Lite
-comparison), parse each with `parse_research_note(record.research_note, record.search_queries,
+JSON answer rendered in the line format. To re-classify stored notes (after a vocabulary
+change), parse each with `parse_research_note(record.research_note, record.search_queries,
 ["stored"] * record.source_count)` (the record keeps the provider's source count, not the
 addresses) and hand the note to `classify_style_evidence`; the classify prompt version is the
 same for both formats.
