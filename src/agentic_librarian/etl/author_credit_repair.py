@@ -30,7 +30,8 @@ comma alone:
   matched and the rest are full names. Anything else is listed and left alone;
 * two rows are near-duplicates only when both are linked to the SAME work and
   `author_credit_names.near_duplicate` says one person. The survivor is the row with more
-  links; a spelling difference with equal links is left for the operator.
+  links. Left for the operator: a spelling difference with equal links, and a group where
+  any two names are not near-duplicates of each other (two different initials).
 
 What happens to every row that references a retired or merged author (the FKs have no ON
 DELETE action, so nothing is left to them):
@@ -99,7 +100,14 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
-from agentic_librarian.db.models import Author, AuthorStyle, Work, WorkContributor
+from agentic_librarian.db.models import (
+    Author,
+    AuthorScoutedStyleTag,
+    AuthorStyle,
+    StyleScoutRecord,
+    Work,
+    WorkContributor,
+)
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import report_store, style_tag_merge
 from agentic_librarian.etl.author_credit_names import (
@@ -211,6 +219,10 @@ class Catalog:
         titles: Work id to title (for the reviewer only; never compared).
         legacy_styles: Author id to its author_styles (style_id, attribute_type) pairs.
         holdings: Author id to its style rows; absent means none.
+        style_fingerprints: Author id to a digest of its scout record (when, how many
+            attempts) and scouted tags (which, with provenance), so a re-scout that leaves
+            the counts unchanged still changes the plan. The blend is left out: it is
+            derived and always deleted or recomputed.
     """
 
     authors: Mapping[str, str]
@@ -218,6 +230,7 @@ class Catalog:
     titles: Mapping[str, str] = field(default_factory=dict)
     legacy_styles: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     holdings: Mapping[str, StyleHolding] = field(default_factory=dict)
+    style_fingerprints: Mapping[str, str] = field(default_factory=dict)
 
     def holding(self, author_id: str) -> StyleHolding:
         return self.holdings.get(author_id, StyleHolding())
@@ -453,7 +466,14 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         tied_spelling = any(
             len(links_of[loser]) == len(links_of[survivor]) and bases[loser] == SPELLING for loser in losers
         )
-        if tied_spelling or any(basis is None for basis in bases.values()):
+        # Every pair must read as one person, not only each loser against the survivor:
+        # "Edward W." and "Edward Q." both match a bare "Edward Robertson" and are two people.
+        conflicting = any(
+            basis_between(first, second) is None
+            for index, first in enumerate(members)
+            for second in members[index + 1 :]
+        )
+        if tied_spelling or conflicting:
             report_only["near_duplicate_needs_decision"].append(
                 {
                     "authors": [
@@ -461,7 +481,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                     ],
                     "reason": "spelling differs and the link counts tie"
                     if tied_spelling
-                    else "not every name is a near-duplicate of the best-linked one",
+                    else "two of these names are not near-duplicates of each other",
                 }
             )
             continue
@@ -546,7 +566,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                     plan.legacy_ops.append((MOVE_LEGACY_STYLE, loser, survivor, style_id, attribute))
                     kept.add((style_id, attribute))
             loser_holding = catalog.holding(loser)
-            _add_style_rows(plan, loser, loser_holding)
+            _add_style_rows(plan, loser, loser_holding, catalog.style_fingerprints.get(loser, ""))
             operation = service.style_merge_operation(holding, loser_holding)
             if operation == MOVE:
                 plan.style_ops.append((MOVE_STYLE_TAGS, loser, survivor))
@@ -561,7 +581,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         for style_id, attribute in sorted(catalog.legacy_styles.get(author_id, ())):
             plan.legacy_ops.append((DELETE_LEGACY_STYLE, author_id, style_id, attribute))
         holding = catalog.holding(author_id)
-        _add_style_rows(plan, author_id, holding)
+        _add_style_rows(plan, author_id, holding, catalog.style_fingerprints.get(author_id, ""))
         if not holding.empty:
             plan.style_ops.append((DROP_STYLE_TAGS, author_id, ""))
         plan.style_merges.append((author_id, ()))
@@ -639,10 +659,17 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     return plan
 
 
-def _add_style_rows(plan: Plan, author_id: str, holding: StyleHolding) -> None:
+def _add_style_rows(plan: Plan, author_id: str, holding: StyleHolding, fingerprint: str) -> None:
     if not holding.empty:
         plan.style_rows.append(
-            (STYLE_ROWS, author_id, str(holding.links), holding.record_outcome or "", str(holding.profile_links))
+            (
+                STYLE_ROWS,
+                author_id,
+                str(holding.links),
+                holding.record_outcome or "",
+                str(holding.profile_links),
+                fingerprint,
+            )
         )
 
 
@@ -833,6 +860,37 @@ def catalog_statements() -> dict[str, Any]:
     }
 
 
+def style_fingerprint_statements() -> dict[str, Any]:
+    """What a scout of an author leaves, for the fingerprint; every one names its columns."""
+    return {
+        "records": select(
+            StyleScoutRecord.author_id,
+            StyleScoutRecord.scouted_at,
+            StyleScoutRecord.attempts,
+            StyleScoutRecord.last_failed_at,
+        ).where(StyleScoutRecord.author_id.is_not(None)),
+        "tags": select(
+            AuthorScoutedStyleTag.author_id,
+            AuthorScoutedStyleTag.vocabulary_id,
+            AuthorScoutedStyleTag.provenance,
+            AuthorScoutedStyleTag.scouted_at,
+        ),
+    }
+
+
+def _style_fingerprints(session: Session) -> dict[str, str]:
+    statements = style_fingerprint_statements()
+    parts: dict[str, list[list[str]]] = defaultdict(list)
+    for row in session.execute(statements["records"]):
+        parts[str(row.author_id)].append(["record", str(row.scouted_at), str(row.attempts), str(row.last_failed_at)])
+    for row in session.execute(statements["tags"]):
+        parts[str(row.author_id)].append(["tag", str(row.vocabulary_id), row.provenance, str(row.scouted_at)])
+    return {
+        author_id: hashlib.sha256(json.dumps(sorted(items)).encode("utf-8")).hexdigest()[:16]
+        for author_id, items in parts.items()
+    }
+
+
 def load_catalog(session: Session) -> Catalog:
     """Read the rows a plan is made from."""
     statements = catalog_statements()
@@ -843,15 +901,18 @@ def load_catalog(session: Session) -> Catalog:
     for row in session.execute(statements["legacy_styles"]):
         legacy[str(row.author_id)].append((str(row.style_id), row.attribute_type))
     holdings: dict[str, StyleHolding] = {}
+    fingerprints: dict[str, str] = {}
     if authors and style_tag_merge.has_style_tables(session):
         found = service.style_holdings(session, Entity.AUTHOR, [UUID(a) for a in authors])
         holdings = {str(author_id): holding for author_id, holding in found.items() if not holding.empty}
+        fingerprints = _style_fingerprints(session)
     return Catalog(
         authors=authors,
         links=links,
         titles=titles,
         legacy_styles={author_id: tuple(sorted(pairs)) for author_id, pairs in legacy.items()},
         holdings=holdings,
+        style_fingerprints=fingerprints,
     )
 
 

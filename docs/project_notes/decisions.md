@@ -3085,8 +3085,12 @@ next quota day.
   words), word order, or one spelling edit (two for words of nine letters or more; both
   words at least five letters, same first letter). Never across a suffix, different
   initials, an initial against a full name, or short given names. Survivor: more links, then
-  a name with no comma, then the fuller name; a spelling difference with equal links is left
-  for the operator.
+  a name with no comma, then the fuller name. Left for the operator: a spelling difference
+  with equal links, and a group in which any two names are not near-duplicates of each other
+  ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
+- **A retired author's style rows are fingerprinted in the plan**: counts, record outcome and
+  a digest of the scout record's time and attempts and of which tags it holds, so a re-scout
+  of the same size between dry run and apply is drift (Codex review, PR #217).
 - **Wrong contributors are the operator's decision.** The dry run lists, report-only, every
   contributor whose only work is this one on a work with other contributors and who is not
   corroborated by a combined credit on that work; the operator writes the wrong links to a
@@ -3140,6 +3144,11 @@ next quota day.
 - While the apply holds its table locks, enrichment that writes authors or contributors waits
   (seconds; style recomputes run inside). A deadlock with a live style store makes Postgres
   abort one transaction; for this tool that is a refusal with nothing changed.
+- A live work style scout (`STYLE_SCOUT_MODE` `both`/`tags`) that read the work's authors
+  before the apply committed, then waited on an author's lock, recomputes the blend of an
+  author the apply just deleted; that insert fails its foreign key and the task records a
+  failed scout (paid calls lost, retried later). Found by adversarial review, not
+  reproduced; the window is the apply's transaction (seconds).
 - Deleted style tags, scout records and blends are not in the report; the backup is their
   only copy.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the

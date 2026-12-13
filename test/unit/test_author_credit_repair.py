@@ -99,7 +99,7 @@ def test_a_combined_credits_style_data_is_deleted_never_moved():
     plan = plan_repair(cat, PlanInputs())
     assert ops(plan, acr.DELETE_LEGACY_STYLE) == [(acr.DELETE_LEGACY_STYLE, COMBINED, uid(500), "pacing")]
     assert ops(plan, acr.DROP_STYLE_TAGS) == [(acr.DROP_STYLE_TAGS, COMBINED, "")]
-    assert ops(plan, acr.STYLE_ROWS) == [(acr.STYLE_ROWS, COMBINED, "5", "tagged", "4")]
+    assert ops(plan, acr.STYLE_ROWS) == [(acr.STYLE_ROWS, COMBINED, "5", "tagged", "4", "")]
     assert ops(plan, acr.MOVE_STYLE_TAGS) == []
     assert ops(plan, acr.MOVE_LEGACY_STYLE) == []
 
@@ -325,7 +325,7 @@ def test_a_removed_link_whose_author_has_no_other_work_retires_the_author():
         [
             (acr.REMOVE_LINK, W_TOMORROW, AZZARELLO, "Author"),
             (acr.DELETE_LEGACY_STYLE, AZZARELLO, uid(500), "tone"),
-            (acr.STYLE_ROWS, AZZARELLO, "0", "not_enough_evidence", "0"),
+            (acr.STYLE_ROWS, AZZARELLO, "0", "not_enough_evidence", "0", ""),
             (acr.DROP_STYLE_TAGS, AZZARELLO, ""),
             (acr.RETIRE_ORPHAN, AZZARELLO),
         ]
@@ -407,6 +407,36 @@ def test_contributor_review_lists_one_work_contributors_unless_corroborated():
     assert review[0]["remove_line"] == f"{W_TOMORROW} {AZZARELLO} Author"
     # The review line round-trips into a removal.
     assert acr.parse_remove_links_file(review[0]["remove_line"] + "\n") == ((W_TOMORROW, AZZARELLO, "Author"),)
+
+
+def test_a_group_holding_two_conflicting_names_is_left_for_the_operator():
+    # Each initialed name is a near-duplicate of the bare one, but W and Q are two people.
+    robertson_q = uid(21)
+    cat = catalog(
+        {ROBERTSON: "Edward Robertson", ROBERTSON_W: "Edward W. Robertson", robertson_q: "Edward Q. Robertson"},
+        {
+            (W_BEYOND, ROBERTSON, "Author"),
+            (W_BEYOND, ROBERTSON_W, "Author"),
+            (W_OTHER, ROBERTSON, "Author"),
+            (W_OTHER, robertson_q, "Author"),
+            (W_SOLO, ROBERTSON, "Author"),
+        },
+    )
+    plan = plan_repair(cat, PlanInputs())
+    assert plan.operations() == []
+    [entry] = plan.report_only["near_duplicate_needs_decision"]
+    assert {a["author_id"] for a in entry["authors"]} == {ROBERTSON, ROBERTSON_W, robertson_q}
+
+
+def test_a_rescout_of_the_same_size_changes_the_style_token():
+    authors = {AZZARELLO: "Brian Azzarello", ZEVIN: "Gabrielle Zevin"}
+    links = {(W_TOMORROW, ZEVIN, "Author"), (W_TOMORROW, AZZARELLO, "Author")}
+    inputs = PlanInputs(remove_links=((W_TOMORROW, AZZARELLO, "Author"),))
+    holding = {AZZARELLO: StyleHolding(2, "tagged", 2)}
+    before = plan_repair(catalog(authors, links, holdings=holding, style_fingerprints={AZZARELLO: "aaaa"}), inputs)
+    after = plan_repair(catalog(authors, links, holdings=holding, style_fingerprints={AZZARELLO: "bbbb"}), inputs)
+    assert ops(before, acr.STYLE_ROWS) == [(acr.STYLE_ROWS, AZZARELLO, "2", "tagged", "2", "aaaa")]
+    assert set(before.operations()) != set(after.operations())
 
 
 def test_two_combined_shaped_rows_are_never_merged_as_near_duplicates():
@@ -621,4 +651,26 @@ def test_lock_statements():
 )
 def test_catalog_reads_name_their_columns(name, sql):
     compiled = acr.catalog_statements()[name].compile(dialect=postgresql.dialect())
+    assert str(compiled) == sql
+
+
+@pytest.mark.parametrize(
+    ("name", "sql"),
+    [
+        (
+            "records",
+            "SELECT style_scout_records.author_id, style_scout_records.scouted_at, style_scout_records.attempts, "
+            "style_scout_records.last_failed_at \nFROM style_scout_records \n"
+            "WHERE style_scout_records.author_id IS NOT NULL",
+        ),
+        (
+            "tags",
+            "SELECT author_scouted_style_tags.author_id, author_scouted_style_tags.vocabulary_id, "
+            "author_scouted_style_tags.provenance, author_scouted_style_tags.scouted_at \n"
+            "FROM author_scouted_style_tags",
+        ),
+    ],
+)
+def test_style_fingerprint_reads_name_their_columns(name, sql):
+    compiled = acr.style_fingerprint_statements()[name].compile(dialect=postgresql.dialect())
     assert str(compiled) == sql
