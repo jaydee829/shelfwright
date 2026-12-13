@@ -571,7 +571,11 @@ class FakeDiscriminator:
 
     def decide(self, proposal):
         self.asked.append(proposal)
-        return Outcome(proposal, self.answers[proposal.name], Calls(grounded=2, ungrounded=1, search_queries=1))
+        return Outcome(
+            proposal,
+            self.answers[proposal.name],
+            Calls(grounded=disc.WORST_CASE_GROUNDED_CALLS, ungrounded=1, search_queries=1),
+        )
 
 
 def _fake_embed(text: str) -> list[float]:
@@ -601,7 +605,12 @@ def test_the_run_decides_defers_and_backs_off_as_the_job_runs_it(manager):
     assert cozy_asked.neighbours and {n.name for n in cozy_asked.neighbours} <= {
         name for name, _d in cozy_asked.approved
     }
-    assert (len(result.decided), len(result.deferred), result.grounded_calls, result.exit_code) == (2, 1, 6, 0)
+    assert (len(result.decided), len(result.deferred), result.grounded_calls, result.exit_code) == (
+        2,
+        1,
+        3 * disc.WORST_CASE_GROUNDED_CALLS,
+        0,
+    )
     with manager.get_session() as session:
         assert _tag(session, "tone", "Cozy").status == "approved"
         assert _tag(session, "tone", "Cozy").embedding is not None
