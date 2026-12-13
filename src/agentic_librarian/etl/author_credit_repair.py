@@ -558,6 +558,9 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     for survivor, losers in merge_groups:
         kept = set(catalog.legacy_styles.get(survivor, ()))
         holding = catalog.holding(survivor)
+        # The survivor's own scout is snapshotted too: a move deletes its record first, so a
+        # scout stored on it since the report must change the plan (Codex review, PR #217).
+        _add_style_rows(plan, survivor, holding, catalog.style_fingerprints.get(survivor, ""))
         for loser, _basis in losers:
             for style_id, attribute in sorted(catalog.legacy_styles.get(loser, ())):
                 if (style_id, attribute) in kept:

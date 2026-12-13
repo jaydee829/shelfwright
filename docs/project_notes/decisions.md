@@ -3088,9 +3088,10 @@ next quota day.
   a name with no comma, then the fuller name. Left for the operator: a spelling difference
   with equal links, and a group in which any two names are not near-duplicates of each other
   ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
-- **A retired author's style rows are fingerprinted in the plan**: counts, record outcome and
-  a digest of the scout record's time and attempts and of which tags it holds, so a re-scout
-  of the same size between dry run and apply is drift (Codex review, PR #217).
+- **The style rows of every retired author and every merge survivor are fingerprinted in the
+  plan**: counts, record outcome and a digest of the scout record's time and attempts and of
+  which tags it holds. A re-scout of the same size between dry run and apply is drift, and so
+  is a scout stored on a survivor that a move would overwrite (Codex review, PR #217).
 - **Wrong contributors are the operator's decision.** The dry run lists, report-only, every
   contributor whose only work is this one on a work with other contributors and who is not
   corroborated by a combined credit on that work; the operator writes the wrong links to a

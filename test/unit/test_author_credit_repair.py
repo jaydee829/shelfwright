@@ -439,6 +439,26 @@ def test_a_rescout_of_the_same_size_changes_the_style_token():
     assert set(before.operations()) != set(after.operations())
 
 
+def test_a_scout_stored_on_a_merge_survivor_changes_the_plan():
+    # The survivor had nothing; a MOVE would delete a record stored on it since the report.
+    authors = {ROBERTSON: "Edward Robertson", ROBERTSON_W: "Edward W. Robertson"}
+    links = {(W_BEYOND, ROBERTSON, "Author"), (W_BEYOND, ROBERTSON_W, "Author"), (W_OTHER, ROBERTSON_W, "Author")}
+    loser = {ROBERTSON: StyleHolding(3, "tagged")}
+    before = plan_repair(catalog(authors, links, holdings=loser), PlanInputs())
+    after = plan_repair(
+        catalog(
+            authors,
+            links,
+            holdings={**loser, ROBERTSON_W: StyleHolding(0, "not_enough_evidence")},
+            style_fingerprints={ROBERTSON_W: "cccc"},
+        ),
+        PlanInputs(),
+    )
+    assert ops(before, acr.MOVE_STYLE_TAGS) == ops(after, acr.MOVE_STYLE_TAGS)  # the rule alone cannot see it
+    assert (acr.STYLE_ROWS, ROBERTSON_W, "0", "not_enough_evidence", "0", "cccc") in after.operations()
+    assert set(after.operations()) != set(before.operations())
+
+
 def test_two_combined_shaped_rows_are_never_merged_as_near_duplicates():
     # Neither can be split (no row for Candice Fox), and their texts differ by one initial.
     first, second = uid(19), uid(20)

@@ -451,6 +451,17 @@ def test_a_same_size_rescout_since_the_report_refuses(manager, tmp_path, capsys)
     assert "in the report, no longer planned: ['style_rows'" in out
 
 
+def test_a_scout_stored_on_a_merge_survivor_since_the_report_refuses(manager, tmp_path, capsys):
+    # The survivor had nothing, so the merge moves the loser's tags and record onto it; a
+    # record stored on it since the report would be deleted by that move unreviewed.
+    def change(manager, ids):
+        with manager.get_session() as session:
+            _tag(session, Entity.AUTHOR, ids["robertson_w"], None)
+
+    out = _drifted(manager, tmp_path, change, capsys)
+    assert "now planned, not in the report: ['style_rows'" in out
+
+
 def test_a_vanished_link_refuses(manager, tmp_path, capsys):
     # Someone removed the combined row's link on Black & Blue by hand after the report.
     def change(manager, ids):
