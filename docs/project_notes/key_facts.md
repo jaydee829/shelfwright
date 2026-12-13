@@ -336,6 +336,11 @@ This file tracks important project configuration, constants, and environment det
   design. The works merge, contributor dedup and constraint dedup gate carry or drop tags
   first (`etl/style_tag_merge.py`: the survivor keeps its own; with none it takes the
   loser's) and recompute author blends; the format cleanup still refuses such a merge.
+- **Author-credit repair (ADR-082, GH #203)**: `scripts/repair_author_credits.py` splits
+  combined author rows, merges near-duplicate authors on one work and removes operator-named
+  contributor links (runbook `docs/runbooks/author-credit-repair-203.md`). A combined row's
+  style data is deleted, never moved; a merge follows the rule above. Apply lock: advisory
+  namespace 203; it refuses while the re-scout's lock (173) is held.
 
 ## Catalog sources and the ISBN cross-check (ADR-075, ADR-083, GH #145/#201)
 - **Order** in the fast, format-completion and Flow-1 managers: Hardcover, Google Books, Open
