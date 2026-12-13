@@ -14,6 +14,8 @@ on:
       - ".dockerignore"
       - "frontend/package.json"
       - "frontend/package-lock.json"
+      - "src/agentic_librarian/style_vocab/prompt_files/**"
+      - "src/agentic_librarian/style_vocab/prompt_store.py"
       - ".github/workflows/images.yml"
 
 permissions:
@@ -60,6 +62,18 @@ jobs:
           import importlib.util as u, sys
           leaked = [m for m in ('ruff', 'pre_commit', 'claude_agent_sdk') if u.find_spec(m)]
           sys.exit(f'unexpected packages in prod image: {leaked}' if leaked else 0)
+          "
+
+      # The image installs the wheel, not the source tree: the style scout's prompt files
+      # (ADR-079) are package data and must be in it, every one parseable and pinned.
+      - name: Prod image carries the style prompt files
+        run: |
+          docker run --rm librarian-api:pr python -c "
+          from agentic_librarian.style_vocab import prompt_store, research
+          files = prompt_store.load_all()
+          assert len(files) == 12, [f.name for f in files]
+          assert not prompt_store.manifest_problems(files, prompt_store.read_manifest())
+          print(research.build_work_research_prompt('Title', ['Author'])[:60])
           "
 
   dev-image:

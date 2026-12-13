@@ -217,7 +217,7 @@ This file tracks important project configuration, constants, and environment det
 - **Formats** are exactly `ebook`, `audiobook`, `paperback`, `hardcover`. New code never
   writes "Unknown". Migration `f6a7b8c9d0e1` (GH #81) makes the database refuse anything
   else on `editions.format` and `to_read.format` (NULL allowed). The repository's head is
-  now `a7b8c9d0e1f2` (see "Style tags" below).
+  now `b8c9d0e1f2a3` (see "Style tags" below).
 - **Migration**: `e5f6a7b8c9d0`, applied to prod 2026-12-11 (prod's head until
   `f6a7b8c9d0e1` is applied). It also
   carries the columns #163 and #68 use, so PRs #186, #188 and #194 needed no migration.
@@ -271,10 +271,16 @@ This file tracks important project configuration, constants, and environment det
   `?savefail=1` hold or fail Save.
 
 ## Style tags (ADR-076, GH #72/#82/#178, 2026-12-12)
-- **Migration**: `a7b8c9d0e1f2` (down revision `f6a7b8c9d0e1`). It is the repository's head,
-  and prod's once the operator has run it, which must be BEFORE the PR merges (ADR-058;
-  `docs/runbooks/style-tags-rollout.md`). Additive: eight new tables, no existing table
-  altered.
+- **Migration**: `a7b8c9d0e1f2` (down revision `f6a7b8c9d0e1`), applied BEFORE its PR merged
+  (ADR-058; `docs/runbooks/style-tags-rollout.md`). Additive: eight new tables, no existing
+  table altered. Then `b8c9d0e1f2a3` (ADR-079): nullable `style_scout_records.prompt_versions`,
+  the repository's head; migrate before merging (`docs/runbooks/style-rescout.md`, "Prompt
+  files and versions").
+- **Prompt files (ADR-079)**: the style scout's 12 prompts are
+  `style_vocab/prompt_files/*.md` with `version:` front matter; `prompt_files/manifest.json`
+  pins a sha256 per (file, version). Change a prompt = edit, bump the version, run
+  `python -m agentic_librarian.style_vocab.prompt_store --update-manifest`. Each scout record's
+  `prompt_versions` names the versions its scout sent; NULL = before versioning.
 - **Tables**: `style_fields` (23 rows), `style_vocabulary` (151 seeded tags; scopes `book`,
   `narrator`, `edition`), `work_style_tags`, `author_scouted_style_tags` (the scouted
   prior), `author_style_tags` (the blended profile, derived), `narrator_style_tags`,

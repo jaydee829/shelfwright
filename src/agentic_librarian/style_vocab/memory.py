@@ -28,15 +28,9 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from agentic_librarian.style_vocab import prompt_store
 from agentic_librarian.style_vocab.prompts import fields_block
-from agentic_librarian.style_vocab.research import (
-    AUTHOR_FACT_LINES,
-    NARRATOR_FACT_LINES,
-    WORK_FACT_LINES,
-    IdentityFacts,
-    ResearchNote,
-    parse_identity_facts,
-)
+from agentic_librarian.style_vocab.research import IdentityFacts, ResearchNote, parse_identity_facts
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
 YEAR_TOLERANCE = 1
@@ -203,13 +197,17 @@ def memory_gate(
 
 
 # --- prompts ---
+#
+# The wording is in prompt_files/ (ADR-079). A probe for a book, author or narrator asks for
+# exactly the identity lines its research prompt asks for, because the gate compares the two.
 
-_PROBE_RULES = """Answer from your own knowledge only. Do not search, and do not guess.
-If you do not know this {thing}, that is a valid and useful answer: write KNOWN: false and stop.
-
-Answer with exactly these lines and nothing else:
-KNOWN: true or false
-{lines}"""
+PROBE_PROMPTS: dict[Entity, str] = {
+    Entity.WORK: "probe_work",
+    Entity.AUTHOR: "probe_author",
+    Entity.NARRATOR: "probe_narrator",
+    Entity.EDITION: "probe_edition",
+}
+MEMORY_CLASSIFY_PROMPT = "memory_classify"
 
 
 def _people(names: Sequence[str]) -> str:
@@ -233,48 +231,22 @@ def subject_line(
 
 def build_work_probe_prompt(title: str, authors: Sequence[str]) -> str:
     """Unsearched identity question about a book. The series is deliberately not given."""
-    lines = f"{WORK_FACT_LINES}\nDETAIL: the protagonist's name, or the main setting, in a few words"
-    return f'What do you know about the book "{title}" by {_people(authors)}?\n\n' + _PROBE_RULES.format(
-        thing="book", lines=lines
-    )
+    return prompt_store.load(PROBE_PROMPTS[Entity.WORK]).render(title=title, authors=_people(authors))
 
 
 def build_author_probe_prompt(name: str) -> str:
     """Unsearched identity question about an author."""
-    return f"What do you know about the author {name}?\n\n" + _PROBE_RULES.format(
-        thing="author", lines=AUTHOR_FACT_LINES
-    )
+    return prompt_store.load(PROBE_PROMPTS[Entity.AUTHOR]).render(name=name)
 
 
 def build_narrator_probe_prompt(name: str) -> str:
     """Unsearched identity question about an audiobook narrator."""
-    return f"What do you know about the audiobook narrator {name}?\n\n" + _PROBE_RULES.format(
-        thing="narrator", lines=NARRATOR_FACT_LINES
-    )
+    return prompt_store.load(PROBE_PROMPTS[Entity.NARRATOR]).render(name=name)
 
 
 def build_edition_probe_prompt(title: str, authors: Sequence[str]) -> str:
     """Unsearched identity question about an audiobook recording. The narrators are not given."""
-    return f'What do you know about the audiobook recording of "{title}" by {_people(authors)}?\n\n' + (
-        _PROBE_RULES.format(thing="recording", lines="NARRATORS: who narrates it, as Name; Name")
-    )
-
-
-_MEMORY_RULES = """Rules:
-- Answer from what you actually remember of this {thing}. If you are not sure about a field, leave it empty: null for a "choose one" field, [] for a "choose up to N" field. An empty field is a correct answer; a guess is not.
-- Do not infer from the genre, the title or what is typical.
-- Answer with ONE raw JSON object and nothing else. No prose, no code fences.
-- Use exactly the keys listed under Fields. Do not add keys. Do not nest objects.
-- A "choose one" field takes one tag as a JSON string, copied exactly from its list.
-- A "choose up to N" field takes a JSON list of tags copied exactly from its list. Do not invent new tags.
-- Never write a name of any kind, parentheses, numbers, explanations, or hedges and comparisons."""
-
-_MEMORY_THING = {
-    Entity.WORK: "book",
-    Entity.AUTHOR: "author's writing",
-    Entity.NARRATOR: "narrator's performances",
-    Entity.EDITION: "audiobook recording",
-}
+    return prompt_store.load(PROBE_PROMPTS[Entity.EDITION]).render(title=title, authors=_people(authors))
 
 
 def memory_fields(
@@ -304,8 +276,7 @@ def build_memory_classify_prompt(
         vocabulary: Fields and approved tags to offer.
     """
     names = memory_fields(entity, only, vocabulary)
-    return (
-        f"Tag this {_MEMORY_THING[entity]} from your own knowledge of it: {subject}\n\n"
-        f"{_MEMORY_RULES.format(thing=_MEMORY_THING[entity])}\n\n"
-        f"Fields:\n\n{fields_block(entity, vocabulary, names)}\n"
+    prompt = prompt_store.load(MEMORY_CLASSIFY_PROMPT)
+    return prompt.render(
+        thing=prompt.value(f"thing.{entity.value}"), subject=subject, fields=fields_block(entity, vocabulary, names)
     )

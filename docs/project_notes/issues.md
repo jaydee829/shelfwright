@@ -760,3 +760,15 @@ This file tracks work history and ticket references.
 - **Notes**: Legacy retirement and the reader fallback removal are later steps (build plan).
   Deferred: a similarity floor for mapping free-text requests to tags, until real data
   exists. #178 closes with the retirement.
+
+### 2026-12-12 - Style scout prompts as versioned files; scout records name their prompt versions (GH #14, style scout only; ADR-079)
+- **Status**: PR open, stacked on #209. Migration `b8c9d0e1f2a3` must be applied to prod
+  before the merge (ADR-058; `docs/runbooks/style-rescout.md`, "Prompt files and versions").
+- **Description**: The twelve style scout prompts moved to `style_vocab/prompt_files/*.md`
+  with a version each, loaded through importlib.resources; the rendered text is
+  byte-identical (golden test). A manifest of sha256 per (file, version) makes a text change
+  without a version bump fail the unit suite. `style_scout_records.prompt_versions` records
+  which versions produced each record; the re-scout tool reports them.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/14
+- **Notes**: The other agents' prompts stay in code (rest of #14, milestone 4). No backfill:
+  existing records stay NULL.

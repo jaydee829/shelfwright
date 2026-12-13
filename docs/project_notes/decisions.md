@@ -2790,3 +2790,81 @@ This file documents key architectural decisions, their context, and trade-offs.
   `pgvector/pgvector:pg16` the re-scout, rollback, tag-merge, pre-migration works-merge and
   deep-pass integration suites; the whole suite in CI. No model, search or embedding call
   was made: the scout is a fake everywhere.
+
+### ADR-079: The style scout's prompts are versioned files; every scout record names the versions that produced it (2026-12-12)
+
+**Context:**
+- GH #14 asks for external, versioned prompt files for every agent. The owner pulled the
+  style vocabulary scout forward (milestone 4 keeps the rest): a ~2,000-entity catalog
+  re-scout (ADR-078) is about to run, and once it has, a prompt change can only be judged,
+  and the affected entities re-scouted, if each stored result says which prompt text
+  produced it. Until now the twelve style prompts were Python strings and nothing recorded
+  which text a record came from.
+
+**Decision:**
+- **One file per prompt the model sees**, `src/agentic_librarian/style_vocab/prompt_files/*.md`:
+  four research questions, the two research retry instructions, the evidence classify
+  prompt, four memory probes and the memory classify prompt. Front matter carries
+  `version: N` and, for classify and memory classify, the few words that name each kind of
+  subject (`subject.work: one book`). The body is the template, used byte for byte.
+  Placeholders are `{lower_case}`; rendering refuses a missing or unused value and
+  substitutes once, so a title or a research note containing `{title}` is never expanded.
+  Values that are computed (joined names, the series line, the vocabulary's field listing,
+  the memory subject line) stay in Python. Loaded with `importlib.resources`
+  (`style_vocab/prompt_store.py`), because production runs the installed wheel.
+- **Whole prompts, not shared fragments.** The research footer and the probe rules repeat
+  across files so each file reads as the full prompt and its version means exactly one
+  text. The identity lines a research prompt and its probe both ask for (the memory gate
+  compares them) are checked equal by a unit test instead of shared.
+- **The move changed no byte.** `test/data/style_prompt_golden.json` holds what the old
+  builders rendered for 28 cases (every builder; series line or none; zero, one or several
+  names; braces in titles and notes), captured at the base commit; each case renders it
+  exactly while its prompts are at the captured version and is skipped, by name, once one
+  moves on.
+- **A text cannot change without a version bump.** `prompt_files/manifest.json` pins a
+  sha256 for every (file, version) ever shipped. A unit test fails when a file no longer
+  matches the pin for its version, when its version went down, or when a new version is not
+  pinned. `python -m agentic_librarian.style_vocab.prompt_store --update-manifest` only ever
+  adds pins and refuses to re-pin a version. The whitespace pre-commit hooks skip the folder.
+- **`style_scout_records.prompt_versions`** (JSONB, nullable; migration `b8c9d0e1f2a3`):
+  `{file: version}` for the prompts that entity's scout actually sent: its research prompt,
+  any retry instruction (the scout reports them on the note), and classify, probe and
+  memory classify only when those calls were made. The pipeline records a phase when it
+  starts, so a failed call counts as sent. Written only by `service.store_scout`, which
+  refuses a malformed map. A failed re-scout that keeps earlier tags keeps their versions;
+  `record_scout_failure` writes none (the scout raised before producing a result).
+- **No backfill.** Existing rows stay NULL: "scouted before versioning". Prod's pilot rows
+  used research prompts older than version 1, so 1 would be false.
+- **The re-scout tool** records the checkout's versions in its report and dry-run output,
+  and its coverage counts each kind's records by research prompt version.
+
+**Alternatives considered:**
+- Shared fragment files (footer, probe rules) with their own versions: rejected. Each
+  record would carry fragment keys, and a reader would have to know how fragments compose
+  to tell which prompt text a record saw.
+- Content hashes on records instead of versions: rejected. Unreadable in a query, and an
+  integer orders the history.
+- YAML front matter: rejected for a dependency the project does not have directly; the
+  front matter is flat `key: value`.
+- Backfilling version 1: rejected (above).
+
+**Consequences / residuals:**
+- The vocabulary listing inside the classify prompts comes from `style_vocab/vocabulary.py`
+  and is not versioned here; a vocabulary change is its own migration.
+- Python-side wording (the series line, the memory subject line, "unknown" for no names) is
+  guarded by the golden cases only while the prompt versions are unchanged. A change there
+  should bump the prompt that renders it.
+- The model names are not on the record (they are in the re-scout report and settings).
+- Records written between PR #209 merging and this migration, and by `record_scout_failure`,
+  have NULL versions.
+- Rule 11: `StyleScoutRecord` has the column, so loading the entity before the migration
+  fails. The writers need the migration; the merge, delete, dedup and rollback paths are
+  column-explicit and are tested at `a7b8c9d0e1f2` (`test_style_prompt_versions_db.py`).
+- Migrate before merge (ADR-058): additive and nullable, so the code still in production
+  runs unchanged on the migrated table.
+- **Executed**: locally the whole unit suite (3987 passed), and against a local
+  `pgvector` Postgres the new prompt-versions suite (migration round trip on a scratch
+  database; works merge, plain delete and rollback at `a7b8c9d0e1f2`) and every style and
+  migration integration test; the whole suite in CI. The wheel was built and inspected for
+  the prompt files; the image workflow loads them from the production image. No model call
+  was made.

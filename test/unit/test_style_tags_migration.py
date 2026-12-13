@@ -286,10 +286,15 @@ def test_existing_style_tables_are_not_in_the_migration(migration):
     assert "agentic_librarian" not in source.split('"""', 2)[2]
 
 
-def test_migration_is_the_single_head_on_top_of_the_format_checks(migration):
+def test_migration_is_on_the_single_line_of_history_on_top_of_the_format_checks(migration):
+    """It was the head until the prompt-versions migration (test_style_prompt_versions_migration.py
+    pins the head now); it must stay an ancestor of whatever the one head is."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
+    script = ScriptDirectory.from_config(config)
 
-    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert REVISION in {rev.revision for rev in script.iterate_revisions(heads[0], "base")}
     assert migration.revision == REVISION
     assert migration.down_revision == DOWN_REVISION

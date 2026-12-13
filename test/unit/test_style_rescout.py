@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.etl import style_rescout as sr
-from agentic_librarian.style_vocab import settings
+from agentic_librarian.style_vocab import prompt_store, settings
 from agentic_librarian.style_vocab.pipeline import WORST_CASE_CALLS, WORST_CASE_GROUNDED_CALLS, CallCounts
 
 NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
@@ -286,6 +286,50 @@ def test_candidate_statements_name_their_columns_and_exclude_what_cannot_be_scou
     assert "editions.format = 'audiobook'" in sql["editions"]
     assert "edition_narrators.narrator_id = narrators.id" in sql["narrators"]
     assert "work_contributors.author_id = authors.id" in sql["authors"]
+
+
+# --- prompt versions (ADR-079) ----------------------------------------------------------------------
+
+
+def test_the_report_and_the_dry_run_state_the_prompt_versions_the_run_will_use():
+    report = _report()
+    payload = json.loads(sr.serialize_report(report))
+    assert payload["settings"]["prompt_versions"] == prompt_store.current_versions()
+    assert sr.parse_report(sr.serialize_report(report)) == report
+    summary = sr.format_plan_summary(report)
+    expected = ", ".join(f"{name} v{version}" for name, version in prompt_store.current_versions().items())
+    assert f"Prompt versions: {expected}" in summary
+
+
+@pytest.mark.parametrize(
+    ("entity", "key"),
+    [("works", "research_work"), ("authors", "research_author"), ("narrators", "research_narrator")],
+)
+def test_the_research_version_count_reads_the_kinds_own_key_and_groups_in_a_subquery(entity, key):
+    """Grouping by `prompt_versions ->> %(param)s` directly would bind the key twice, and
+    Postgres refuses a GROUP BY whose expression differs from the select's by a parameter."""
+    statement = sr.research_version_counts(sr.KINDS[entity])
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert f"style_scout_records.prompt_versions ->> '{key}'" in sql
+    assert f"style_scout_records.{entity[:-1]}_id IS NOT NULL" in sql
+    assert "GROUP BY anon_1.version" in sql
+
+
+def test_the_apply_summary_counts_records_by_research_prompt_version():
+    row = {
+        "records": 5,
+        "tagged": 4,
+        "not_enough_evidence": 1,
+        "thin": 1,
+        "last_attempt_failed": 0,
+        "fields_from_evidence": 20,
+        "fields_from_memory": 3,
+        "fields_empty": 40,
+        "research_prompt_versions": {"1": 2, "2": 1, "unrecorded": 2},
+    }
+    coverage = {"by_kind": {"works": row}, "proposed_tags_in_vocabulary": 0}
+    summary = sr.format_apply_summary(sr.ApplyResult(), sr.Budget(10, 10), coverage)
+    assert "    research_work: v1 2, v2 1, before versioning 2" in summary
 
 
 # --- budget -----------------------------------------------------------------------------------------

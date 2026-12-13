@@ -33,7 +33,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import style_rescout as sr
 from agentic_librarian.etl import style_rollback as rb
-from agentic_librarian.style_vocab import pipeline, service
+from agentic_librarian.style_vocab import pipeline, prompt_store, service
 from agentic_librarian.style_vocab.pipeline import Subject
 from agentic_librarian.style_vocab.vocabulary import Entity
 from test.style_fakes import ApiError, FakeScout
@@ -124,6 +124,7 @@ def _records(manager) -> dict[str, dict]:
                         "memory": record.memory_fields,
                         "failure": record.last_failure_reason,
                         "scouted_at": record.scouted_at,
+                        "prompts": record.prompt_versions,
                     }
     return out
 
@@ -161,6 +162,8 @@ def test_dry_run_then_apply_then_apply_again(tmp_path, manager, catalog, capsys)
     assert set(_link_counts(manager).values()) == {0}
     out = capsys.readouterr().out
     assert "nothing was scouted" in out and "Entities selected: 7" in out
+    assert payload["settings"]["prompt_versions"] == prompt_store.current_versions()
+    assert "Prompt versions: classify v1" in out
 
     # --- apply exactly that report ---
     scout = FakeScout()
@@ -180,6 +183,14 @@ def test_dry_run_then_apply_then_apply_again(tmp_path, manager, catalog, capsys)
     assert (edition["evidence"], edition["memory"], edition["thin"]) == (2, 0, False)
     narrator = records[f"narrators:{catalog['narrators:Ned Narrator']}"]
     assert (narrator["evidence"], narrator["memory"]) == (5, 1)
+    # Each record names the version of every prompt its scout sent (ADR-079); the fake's
+    # edition probe declines, so the edition's memory classify was never sent.
+    versions = prompt_store.versions
+    assert first["prompts"] == versions(["research_work", "classify", "probe_work", "memory_classify"])
+    assert edition["prompts"] == versions(["research_edition", "classify", "probe_edition"])
+    assert narrator["prompts"] == versions(["research_narrator", "classify", "probe_narrator", "memory_classify"])
+    author = records[f"authors:{catalog['authors:Ann Author']}"]
+    assert author["prompts"] == versions(["research_author", "classify", "probe_author", "memory_classify"])
     links = _link_counts(manager)
     assert links["work_style_tags"] == 3 * 7
     assert links["author_scouted_style_tags"] == 2 * 7
@@ -195,6 +206,7 @@ def test_dry_run_then_apply_then_apply_again(tmp_path, manager, catalog, capsys)
     out = capsys.readouterr().out
     assert "Scouted: 7" in out and "Nothing remains in this report." in out
     assert "Author profiles recomputed: 2" in out
+    assert "    research_work: v1 3\n" in out and "    research_edition: v1 1\n" in out
 
     # --- the same apply again: nothing is scouted twice, nothing changes ---
     before, calls_before = _records(manager), len(scout.calls)
@@ -284,7 +296,9 @@ def test_a_rejected_key_stops_the_run_and_leaves_no_record_for_the_subject(tmp_p
 
     healthy = FakeScout()
     assert _apply(path, healthy) == 0
-    assert healthy.researched() == order[1:]
+    # The healthy apply runs two subjects at once (default concurrency), so which one
+    # starts first is a thread race: compare the set, in either order.
+    assert sorted(healthy.researched()) == sorted(order[1:])
     assert {r["outcome"] for r in _records(manager).values()} == {"tagged"}
     assert len(_records(manager)) == 3
 
@@ -472,6 +486,7 @@ def test_the_thin_sweep_rescouts_only_what_is_due(tmp_path, manager, catalog, ca
         "memory": 1,
         "failure": None,
         "scouted_at": None,
+        "prompts": prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"]),
     }
     assert records[f"works:{catalog['works:Third Book']}"]["attempts"] == 1
     assert "Scouted: 2" in capsys.readouterr().out
@@ -506,6 +521,7 @@ def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_ear
         "memory": 1,
         "failure": None,
         "scouted_at": None,
+        "prompts": prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"]),
     }
 
     # A later re-scout that finds nothing keeps the tags and notes the failed attempt.
@@ -515,6 +531,8 @@ def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_ear
     _apply(_plan(tmp_path, "--ids", str(ids_file), name="explicit.json"), FakeScout({"Third Book": "not_verified"}))
     after = _records(manager)[key]
     assert (after["outcome"], after["attempts"], after["failure"]) == ("tagged", 3, "not verified")
+    # The kept tags keep the versions that produced them, not the failed attempt's.
+    assert after["prompts"] == prompt_store.versions(["research_work", "classify", "probe_work", "memory_classify"])
     assert _link_counts(manager) == links_before
 
     # Its tags stand and are not thin, so no later plan picks it up on the strength of that

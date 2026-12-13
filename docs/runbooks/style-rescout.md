@@ -34,6 +34,9 @@ Reports go under `data/reports/` (git-ignored).
 ## §1 Prerequisites
 
 - This PR merged and deployed (no migration; prod stays at `a7b8c9d0e1f2`).
+- **The prompt-versions PR (ADR-079) migrated and merged**, so every record the catalog run
+  writes names its prompt versions: prod at `b8c9d0e1f2a3` ("Prompt files and versions"
+  below). The re-scout tool needs that revision.
 - **Tag embeddings stored** (PR B's step, `style-tags-rollout.md` "PR B"): run
   `scripts/embed_style_vocabulary.py` dry run, then `--apply`, BEFORE the first tag is
   written. Free-text style requests map onto tags through these embeddings; without them
@@ -254,6 +257,61 @@ gcloud scheduler jobs create http style-thin-sweep-weekly --location=us-central1
 
 The job needs the Cloud SQL connection and a service account that may read the two
 secrets; the report lands on the job's ephemeral disk and its summary in the job's logs.
+
+## Prompt files and versions (GH #14, ADR-079)
+
+The style scout's twelve prompts are files in `src/agentic_librarian/style_vocab/prompt_files/`,
+each with `version: N` in its front matter. Every scout record stores the versions its scout
+sent, in `style_scout_records.prompt_versions` (for example
+`{"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1}`). NULL means the
+record was written before versioning, or by a scout that raised before producing a result.
+
+### Migrate before merging the prompt-versions PR (ADR-058)
+
+Migration `b8c9d0e1f2a3` adds that one nullable column; no row is changed and no backfill
+runs. The startup guard refuses a revision whose head is ahead of the database, so the
+order is: back up (§2's command, description "pre prompt versions (#14)"), migrate, check,
+merge.
+
+```bash
+# 1. Where prod is (expect a7b8c9d0e1f2)
+$RUN python -c 'from sqlalchemy import create_engine, text; from agentic_librarian.db.session import resolve_database_url; c = create_engine(resolve_database_url()).connect(); print(c.execute(text("SELECT version_num FROM alembic_version")).scalar()); c.close()'
+# 2. Migrate, from a checkout of the PR branch ($RUN mounts the checkout over /app)
+$RUN alembic upgrade head
+# 3. Check: b8c9d0e1f2a3, and the column exists with every existing row NULL
+$RUN python -c 'from sqlalchemy import create_engine, text; from agentic_librarian.db.session import resolve_database_url; c = create_engine(resolve_database_url()).connect(); print(c.execute(text("SELECT version_num FROM alembic_version")).scalar()); print(c.execute(text("SELECT count(*), count(prompt_versions) FROM style_scout_records")).one()); c.close()'
+```
+
+Then merge; the deploy passes the guard. The code still serving between the migration and
+the deploy ignores the column. Undo before the merge: `$RUN alembic downgrade a7b8c9d0e1f2`
+(drops the column and any versions recorded since). If another migration lands on `main`
+first, re-point `down_revision` before migrating.
+
+### Changing a prompt
+
+1. Edit the file. The body after the closing `---` is sent byte for byte, including
+   whether it ends with a newline. Placeholders are `{lower_case}` names the builder fills
+   in; adding or removing one needs the matching change in the builder
+   (`research.py`, `prompts.py` or `memory.py`), which refuses a mismatch.
+2. Bump `version:` in its front matter (to the manifest's latest for that file plus one).
+3. `uv run python -m agentic_librarian.style_vocab.prompt_store --update-manifest`, and
+   commit the manifest with the file. `test_style_prompt_files.py` fails until both are done;
+   the tool never re-pins a version that is already pinned.
+4. The golden case(s) for that file are skipped from then on (the test names them); the
+   content tests in `test_style_vocab_prompts.py` still apply.
+5. After it deploys, find what the old text produced and re-scout only those:
+
+```sql
+-- records by research prompt version, per kind (the apply summary prints the same counts)
+SELECT prompt_versions->>'research_work' AS version, count(*)
+FROM style_scout_records WHERE work_id IS NOT NULL GROUP BY 1 ORDER BY 1;
+-- works scouted with classify below version 2: write their ids to an --ids file
+SELECT 'works:' || work_id FROM style_scout_records
+WHERE work_id IS NOT NULL AND (prompt_versions->>'classify')::int < 2;
+```
+
+`--ids` takes the `kind:id` lines (§6's tool, `--dry-run --ids <file>`); the report and the
+dry run print the prompt versions the run will use.
 
 ## Rollback
 
