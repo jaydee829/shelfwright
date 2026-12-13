@@ -3139,3 +3139,12 @@ next quota day.
   (bounded by a 60 s wait).
 - The name check at accept is a heuristic over at most five linked entities' names.
 - The cost per proposal is an estimate (runbook §9) until the first run's token counts.
+- The Analyst's prompt (`agents/prompts.py`, PR B) still lists the SEED's book tags: it is a
+  module constant built at agent construction, and making it read the database touches the
+  recommendation mesh. An accepted tag is still reachable from a reader's request through the
+  search tools' nearest-tag mapping. Follow-up, not in this PR.
+- A proposal the model can never settle is retried every three days (about two grounded
+  calls each time) until the owner decides it by hand.
+- Web pages reach the decision call through the research note; a page written to push a term
+  could get it accepted. The checks bound what can be accepted (in use per the search, not a
+  name, a one-line definition); the weekly digest and `remove` are the backstop.
