@@ -2874,3 +2874,72 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
   migration integration test; the whole suite in CI. The wheel was built and inspected for
   the prompt files; the image workflow loads them from the production image. No model call
   was made.
+
+### ADR-080: Style research answers in JSON (research prompts version 2); line-format notes stay readable; retired prompt versions are kept (2026-12-12)
+
+**Context:**
+- The research step's note (ADR-075/078) was labelled lines (`VERIFIED:`, `SOURCES:`, identity
+  lines) plus `- Point: finding` bullets, parsed by regexes. A finding's status and its
+  sources were implicit. Prod stores 50 such notes, and the Flash vs Flash-Lite comparison
+  re-classifies stored notes, so whatever replaces the format must leave them readable.
+- Gemini's JSON mode (`response_json_schema`) cannot be combined with the search tool on
+  2.5 models (Gemini 3+ only), and research runs on gemini-2.5-flash.
+
+**Decision:**
+- **Version 2 of the four research prompts asks for one JSON object**, in the prompt, not
+  enforced: identity facts as typed keys (work: `year`, `series` as a name / "none" /
+  "unknown", `series_position`; author: `known_works` [{title, year}]; narrator:
+  `known_recordings`; edition: `year`, `narrators`), then `style_points` (one per point the
+  version 1 prompt asked about, same points: `point`, `status` found | not_found, `finding`,
+  `sources`), then `verified` and `source_count` last, where the line format's footer was.
+  The search plan sentence (two searches, one for reviews) is unchanged.
+- **Parse order: JSON first, line parser otherwise** (`research.parse_research_note`). An
+  answer is a JSON research answer only when a JSON object can be read (fences and
+  surrounding prose tolerated, `core/llm_json.json_payload`, shared with
+  `LLMScout._safe_extract_json`), it has a `verified` or `style_points` key, and it fits the
+  Pydantic model (`ResearchAnswer`). Values are read with the line parser's own rules, so
+  the same facts give identical `IdentityFacts` and memory-gate verdicts in either format
+  (parametrized tests). Everything else, including truncated or schema-invalid JSON and
+  prose, goes to the unchanged line parser: line notes read exactly as before; prose and
+  unreadable JSON have no point lines, so `style_findings` is None (no reviews retry), and
+  whatever verdict the line regex can read stands, as it would have before JSON prompts.
+- **The gate does not loosen.** `search_fired` and the provider's source count stay
+  authoritative; `source_count` from the JSON plays the role the `SOURCES:` line did (used
+  only when the provider cannot report). Per-point `sources` never count. `style_findings`
+  counts points with status found and a finding that says something; found-but-empty and
+  any unknown status count as not found.
+- **The classifier reads `note.evidence_text`**: a line note exactly as stored, a JSON answer
+  rendered in the line format (findings, "not found", identity and verdict lines; per-point
+  addresses left out). The classify prompt keeps version 1, and a stored note of either
+  research version reaches the classifier in one shape, which is what the Flash vs
+  Flash-Lite comparison needs. The memory gate's title search reads the same text, so JSON
+  key words are not mistaken for source text. `research_note` stores the raw answer.
+- **Retired prompt versions are kept** in `prompt_files/history/<name>.v<N>.md`, byte copies.
+  `prompt_store.load(name, version)` and `prompt_store.pinned({...})` render them; the golden
+  test renders each case at its captured version instead of skipping it. The guard fails
+  when a retired copy differs from its manifest pin or a superseded version has no copy.
+  This supersedes ADR-079's "skipped, by name, once one moves on".
+
+**Live trial (2026-12-12, gemini-2.5-flash with grounding, 15 grounded calls, the cap):**
+- Version 2 on five subjects (a series entry, a standalone, an 1813 classic, a 2024 title,
+  an author): all five answers parsed as JSON (each in a ```json fence). **The search tool
+  did not fire on 14 of 14 calls for four subjects, retries included** (the firmer
+  instruction twice each); only the classic searched, on its second call (2 queries, one a
+  review search, 6 sources). The unsearched answers claimed `verified: true`, a
+  `source_count` of 5 to 8, findings for 7 to 12 of 12-13 points, and page addresses for
+  most of them: memory presented as research. The gate refused all four (`search did not
+  fire`), as designed; model-reported sources would have passed them.
+- Version 1 (line format), one call left in the budget, on the series entry: searched on the
+  first call (2 queries, one a review search), 12 grounding sources, 13 findings.
+- The JSON instruction suppresses the search much as the tag-list prompt did in the first
+  trial (the reason `test_research_prompt_is_a_factual_search_question...` forbade "JSON").
+  **Version 2 must not become the production prompt as written**; a JSON prompt needs a
+  wording that keeps the search firing, proven by a live trial, first.
+
+**Consequences / residuals:**
+- Python-side wording shared by every version (series line, "unknown" for no names) now
+  fails the golden cases of old versions too; a change there must be version-aware.
+- A malformed JSON answer can still yield a verdict from the line regex (it matches
+  `"verified": true`); it is classified from its raw text. Not a loosening (the same answer
+  read the same way before), but the classifier then sees JSON.
+- `pinned` uses a ContextVar, which thread pools do not inherit; tests and trials only.
