@@ -3051,3 +3051,124 @@ next quota day.
   timestamps replace it.
 - deploy.yml lists the jobs before updating them; a setup-script run during a deploy can
   leave a job on the previous image until the next deploy.
+
+### ADR-082: Author credits from the wrong record are repaired by plan → report → apply; combined credits split only onto existing rows, near-duplicates merged only on a shared work, wrong contributors named by the operator (2026-12-13)
+
+**Context:**
+- GH #203. Before #197 (ADR-075) a scout could hand back another book's record, and its
+  contributors were linked to the work asked for (three comics creators on *Tomorrow, and
+  Tomorrow, and Tomorrow*; Harper L. Woods on *What Lies Beyond*). Before #142 an import cell
+  holding several names became one author row ("James Patterson, David Ellis"). A count on
+  2026-12-13 found 54 combined-credit author rows among authors due for style scouting; each
+  was being scouted as one author. Nothing cleaned the existing rows.
+- **No stored evidence says where a contributor came from.** `work_contributors` is (work_id,
+  author_id, role): no source, timestamp or order. The source record was never kept
+  (ADR-075). So "credited on no record that passes the guard" cannot be computed from the
+  database.
+- The house pattern for destructive catalog repairs: structural distinguishers only (the #69
+  lesson), a reviewed report, an apply that consumes exactly it and refuses on drift with
+  operation-tagged tokens (ADR-060, ADR-075, ADR-078, ADR-081).
+
+**Decision:**
+- **One tool, three classes** (`etl/author_credit_repair.py`, `scripts/repair_author_credits.py`,
+  name rules in `etl/author_credit_names.py`, runbook `docs/runbooks/author-credit-repair-203.md`).
+- **Combined credit** = the name splits on ", ", " & " or " and " (whitespace-bounded) after
+  gluing suffixes back ("King, Jr."), it holds no organization word ("Society", "Press",
+  "Audio", ...), it is not a one-comma "Last, First" name, AND every part names an existing
+  author row (case-insensitive, the `uq_authors_name_lower` key). A duplicated credit
+  ("Casualfarmer, CasualFarmer") whose one name has no row gets that row created. Parts with
+  no row are created only with `--create-missing-authors`, only when another part matched and
+  they are full names. Each link of the combined row becomes one link per real author (same
+  role) where missing; the combined row is retired.
+- **Near-duplicate** = two rows linked to the SAME work whose names fold to one person:
+  punctuation, initials (one name's initials a subsequence of the other's, at least two full
+  words), word order, or one spelling edit (two for words of nine letters or more; both
+  words at least five letters, same first letter). Never across a suffix, different
+  initials, an initial against a full name, or short given names. Survivor: more links, then
+  a name with no comma, then the fuller name. Left for the operator: a spelling difference
+  with equal links, and a group in which any two names are not near-duplicates of each other
+  ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
+- **Survivor names (owner review of the prod dry run, 2026-12-13).** The row with more links
+  survives, but never with an ALL-CAPS or oddly spaced name when a well-formed variant is in
+  the group: it takes that variant's name (`rename_author`, run after the deletes, which free
+  the name's `uq_authors_name_lower` key). Accents are not judged ("Hernan Diaz" is right).
+  `--survivor <author_id>` (repeatable, hashed with the inputs) picks the row and name in a
+  detected group and resolves a tied spelling pair; it never creates a merge (no group, two
+  choices in one group, or a conflicting group: refused).
+- **Deleted style data is archived in the report (owner rule: style data is test material).**
+  `style_archive` copies every style row the apply deletes, in full: legacy links (style
+  name, category, attribute type, author name), scouted tags (field, name, status,
+  provenance, scouted_at), scout records (every column, including the research note and
+  search queries; also a survivor's own record that a move replaces) and blends. Read in the
+  dry run's snapshot; not part of the hash.
+- **The style rows of every retired author and every merge survivor are fingerprinted in the
+  plan**: counts, record outcome and a digest of the scout record's time and attempts and of
+  which tags it holds. A re-scout of the same size between dry run and apply is drift, and so
+  is a scout stored on a survivor that a move would overwrite (Codex review, PR #217).
+- **Wrong contributors are the operator's decision.** The dry run lists, report-only, every
+  contributor whose only work is this one on a work with other contributors and who is not
+  corroborated by a combined credit on that work; the operator writes the wrong links to a
+  `--remove-links` file and plans again. An author left with no work is retired.
+  `--exclude-authors` leaves named rows alone.
+- **Every dependent row is handled by name** (the FKs have no ON DELETE action):
+  `work_contributors` repointed, added or deleted as planned; legacy `author_styles` moved to
+  a merge survivor (dropped where it holds that style already) and deleted with a combined or
+  orphaned row; `author_scouted_style_tags` and `style_scout_records` follow the house merge
+  rule on a merge (survivor keeps its own; with none it takes the loser's) and are deleted
+  with a combined or orphaned row; `author_style_tags` (derived) deleted with the author and
+  recomputed for every surviving author whose works changed. **A combined credit's style data
+  is never moved to a real author**: it was scouted for two people at once.
+- **Not touched**: work style tags and legacy work styles (about the book, not the credit),
+  narrators, embeddings (none per author), `availability_cache` (string-keyed, expires),
+  `import_rows.raw_author` (the reader's input), chat text.
+- **The gate.** The report (local or `gs://`, through `report_store`, never overwritten) lists
+  every operation as a tagged token and the operator's inputs, hashed together. Apply: optional
+  `--expect-report-sha256` pin; refuses another database unless `--accept-report-database`
+  names it; in one transaction takes the tool's advisory lock (namespace 203), refuses while
+  the style re-scout apply holds its lock (173), `LOCK TABLE authors, work_contributors,
+  author_styles IN SHARE ROW EXCLUSIVE MODE` (10 s lock timeout), takes every listed author's
+  style lock, re-plans from the recorded inputs and refuses unless the operations equal the
+  reviewed ones in both directions.
+
+**Alternatives considered:**
+- Split on any separator: rejected; "Royston and District Local History Society", "Ware,
+  Ruth" and "Martin Luther King, Jr." are one name each. Requiring every part to exist is the
+  structural test.
+- Catalog-wide fuzzy author matching: rejected; "Jon Smith" and "John Smith" on different
+  books are usually two people. On one work they are almost always one.
+- Re-fetching each work's records to judge contributors with the #197 guard: not built here.
+  It needs API keys and network calls in an audit, and the sources' answers change. #201's
+  cross-check source is the place for it.
+- Allowing a vanished operation at apply (as the re-scout does): rejected for a destructive
+  repair; any difference refuses.
+- Moving a combined credit's tags to its first real author: rejected (owner's instruction,
+  2026-12-13; the profile describes two people).
+
+**Consequences / residuals:**
+- Merging moves all of the loser's works. A loser row that also carries an unrelated
+  person's book of the same name moves it too; the report lists every work of every merged
+  row for that check, and `--exclude-authors` is the escape.
+- A split can create a near-duplicate pair on one work that the same run cannot see (it
+  detects before splitting); the runbook's verify step re-runs the audit until clean.
+- Most `contributor_review` entries are real one-off co-authors; the list is a reading aid,
+  not evidence.
+- The lists are lists: an organization word not listed, or a suffix not listed, is not
+  recognised; a combined credit whose parts are spelled differently from their rows is
+  report-only.
+- While the apply holds its table locks, enrichment that writes authors or contributors waits
+  (seconds; style recomputes run inside). A deadlock with a live style store makes Postgres
+  abort one transaction; for this tool that is a refusal with nothing changed.
+- A live work style scout (`STYLE_SCOUT_MODE` `both`/`tags`) that read the work's authors
+  before the apply committed, then waited on an author's lock, recomputes the blend of an
+  author the apply just deleted; that insert fails its foreign key and the task records a
+  failed scout (paid calls lost, retried later). Found by adversarial review, not
+  reproduced; the window is the apply's transaction (seconds).
+- The style archive is a copy taken at dry-run time. A legacy link, scouted tag or scout
+  record that changes before the apply makes the apply refuse (tokens and fingerprints).
+  Blends are not fingerprinted: a blend recomputed between the two runs (a work of a retired
+  author scouted) is deleted as it then is, and the archive holds the dry run's version.
+- **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the
+  db_integration suite of this tool (CLI dry run → remove-links → dry run → apply; drift,
+  operation flip, re-scout lock, edited report, `gs://`). Not run against prod: the owner's
+  main session runs the audit read-only; apply waits for owner approval and the end of the
+  running catalog re-scout.
