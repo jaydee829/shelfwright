@@ -178,6 +178,28 @@ SELECT field, name, created_at FROM style_vocabulary WHERE status = 'proposed' O
 Open three or four tagged books in the app (detail view, Analysis): tagged works now read
 from their tags (ADR-077).
 
+### Pilot findings (2026-12-12, report `pilot-20261212T194645Z`)
+
+50 entities: 42 tagged, 8 not enough evidence, 0 failed; 258 calls (55 grounded). What it
+found, fixed in the follow-up PR before the catalog run:
+
+- Four of 13 works ran ONE search (`<title> <author> publication date series`), verified the
+  book and answered every style point "not found". Every work whose searches also asked for
+  reviews got evidence. The research prompts now ask for a separate review search, and a
+  verified note with no style findings is researched once more, asking for reviews (inside
+  the same three-call budget). Live on the four: each ran the review search on the first
+  call; findings 0 -> 11, 5, 11, 3.
+- The memory gate failed Death on the Nile on series position (memory 17, research 18):
+  positions now pass within one.
+- Memory added Third-Person Omniscient beside the evidence's Third-Person Limited (Origin):
+  memory now adds only a grammatical person the evidence lacks.
+- Output tokens left out thinking, which is billed as output (the pilot printed 32k out).
+  Gemini usage now counts `thoughts_token_count` as output and
+  `tool_use_prompt_token_count` as input, in the re-scout tally and in the app's `usage` rows.
+
+Thin counts: works 8 of 13 thin or empty, authors 3 of 13, audiobook editions 10 of 12
+(reviews rarely discuss production; most get only a casting tag), narrators 9 of 12.
+
 ## §6 Batches until the catalog is covered
 
 One report for the rest of the catalog, applied in daily runs; a run stops cleanly at its

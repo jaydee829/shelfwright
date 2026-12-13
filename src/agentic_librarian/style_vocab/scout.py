@@ -11,8 +11,10 @@ ungrounded and can run on a cheaper model.
 Calls, in the order a caller makes them:
 
 1. ``research_*``: a grounded factual question. Retried, with a firmer instruction, while
-   the provider reports that the search tool did not fire; ``before_retry`` (the caller's
-   deadline check) runs before each retry, so no new paid call starts after the deadline.
+   the provider reports that the search tool did not fire, and once, asking for review
+   searches, when a verified note answered every style point "not found". ``before_retry``
+   (the caller's deadline check) runs before each retry, so no new paid call starts after
+   the deadline.
 2. ``classify_style_evidence``: ungrounded; maps ONLY the research note onto the vocabulary.
 3. ``probe_style_memory``: ungrounded; asks for checkable identity facts, with "I do not
    know this" a valid answer. ``memory.memory_gate`` compares them with the research.
@@ -24,15 +26,18 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM, GroundedLLM, generate_with_grounding
 from agentic_librarian.scouts.metadata_scout import LLMScout
 from agentic_librarian.style_vocab import memory, prompts, research
 from agentic_librarian.style_vocab.memory import MemoryProbe, parse_memory_probe
+from agentic_librarian.style_vocab.outage import is_provider_outage
 from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
 from agentic_librarian.style_vocab.vocabulary import Entity
 
-# Extra research attempts when the search tool did not fire (so up to 3 calls in all).
+# Extra research attempts (so up to 3 calls in all): while the search tool did not fire, and
+# once when a verified note found nothing about the writing.
 RESEARCH_RETRIES = 2
 
 
@@ -81,18 +86,33 @@ class EvidenceStyleScout(LLMScout):
     def _research(self, prompt: str, before_retry: Callable[[], None] | None) -> ResearchNote:
         attempts = 0
         note = ResearchNote("")
+        # A verified note that answered every style point "not found": kept, because its
+        # identity facts still serve the memory gate, and replaced only by a retry that
+        # found something.
+        no_findings: ResearchNote | None = None
+        instruction = ""
         for attempt in range(RESEARCH_RETRIES + 1):
+            # Once a verified note is held, a retry stopped by the deadline, or failing for a
+            # reason that is not a provider outage, returns that note rather than losing a
+            # paid answer; the pipeline's next guarded call re-checks the deadline. A provider
+            # outage is still raised: research and classification can run on different
+            # models, so the next call cannot be trusted to rediscover it, and a batch must
+            # stop instead of storing fallbacks and spending on.
             if attempt and before_retry is not None:
                 try:
                     before_retry()
                 except Exception as error:
+                    if no_findings is not None:
+                        return replace(no_findings, attempts=attempts)
                     error.research_attempts = attempts
                     raise
             attempts = attempt + 1
-            text = prompt if attempt == 0 else research.FIRMER_INSTRUCTION + prompt
             try:
-                answer = generate_with_grounding(self._llm, text)
+                answer = generate_with_grounding(self._llm, instruction + prompt)
             except Exception as error:
+                if no_findings is not None and not is_provider_outage(error):
+                    # The failed call is counted: it may still be billed.
+                    return replace(no_findings, attempts=attempts)
                 # The calls made so far are spent whatever happens next; callers that
                 # enforce a budget read this (style_vocab/pipeline.py).
                 error.research_attempts = attempts
@@ -100,8 +120,18 @@ class EvidenceStyleScout(LLMScout):
             note = parse_research_note(answer.text, answer.search_queries, answer.source_uris, attempts)
             # Only a demonstrable "did not fire" is retried. Unknown (a provider with no
             # grounding record) is not: retrying could not tell us anything new.
-            if note.search_fired is not False:
-                break
+            if note.search_fired is False:
+                reviews = research.REVIEWS_INSTRUCTION if no_findings else ""
+                instruction = research.FIRMER_INSTRUCTION + reviews
+                continue
+            if no_findings is None and note.enough_evidence and note.style_findings == 0:
+                no_findings = note
+                instruction = research.REVIEWS_INSTRUCTION
+                continue
+            break
+        # A prose retry (style_findings None) may hold findings it does not list point by point.
+        if no_findings is not None and not (note.enough_evidence and note.style_findings != 0):
+            return replace(no_findings, attempts=attempts)
         return note
 
     def research_work_style(

@@ -21,6 +21,16 @@ class _Recorder:
     [
         (SimpleNamespace(prompt_token_count=120, candidates_token_count=45), [("gemini", "gemini-2.5-flash", 120, 45)]),
         (SimpleNamespace(prompt_token_count=None, candidates_token_count=None), [("gemini", "gemini-2.5-flash", 0, 0)]),
+        # Thinking is billed as output and search results read back as input; both are counted.
+        (
+            SimpleNamespace(
+                prompt_token_count=100,
+                tool_use_prompt_token_count=900,
+                candidates_token_count=40,
+                thoughts_token_count=600,
+            ),
+            [("gemini", "gemini-2.5-flash", 1000, 640)],
+        ),
         (None, []),  # no usage_metadata -> no row, no crash
     ],
 )

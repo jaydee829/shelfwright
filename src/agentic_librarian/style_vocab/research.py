@@ -44,6 +44,27 @@ FIRMER_INSTRUCTION = (
     "request before answering, and answer only from what those searches return.\n\n"
 )
 
+# Prepended on a retry after a verified note answered "not found" for every style point. In
+# the 2026-12 pilot every such note came from a single identity search ("<title> <author>
+# publication date series"); notes whose searches also asked for reviews found evidence.
+REVIEWS_INSTRUCTION = (
+    "IMPORTANT: your previous answer searched only for publication facts and found nothing about the "
+    "writing. This time, search specifically for reviews and reader discussion of it, for example "
+    '"<title> <author> review writing style", "<title> review prose pacing" or "<title> point of view", '
+    "and report what they say.\n\n"
+)
+
+# A model that has confirmed the subject tends to stop searching; naming the review search
+# keeps it going.
+_SEARCH_PLAN = (
+    "Run at least two separate web searches: one to confirm the details below, and at least one for "
+    "reviews or reader discussion of {topic} (for example: {example})."
+)
+
+# A note's style points are bullet lines "- Point: finding". A point the sources did not cover
+# reads "not found" (the prompt's own wording); anything else counts as a finding.
+_POINT_LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+[^:\n]{2,120}:(.*)$", re.MULTILINE)
+
 WORK_FACT_LINES = """YEAR: the year of first publication, or unknown
 SERIES: the series name, or none
 SERIES_POSITION: this book's number in the series, or none"""
@@ -168,6 +189,18 @@ class ResearchNote:
         return self.verified is True and self.source_count > 0 and self.search_fired is not False
 
     @property
+    def style_findings(self) -> int | None:
+        """How many style points the note answered with something other than "not found".
+
+        None when the note has no point lines to count (an answer in prose): only a note
+        that demonstrably answered every point "not found" is researched again.
+        """
+        values = [value.strip().strip("*_`").strip().lower() for value in _POINT_LINE.findall(self.text)]
+        if not values:
+            return None
+        return sum(1 for value in values if value and not value.startswith(_NOT_STATED))
+
+    @property
     def shortfall(self) -> str | None:
         """Why the note may not be classified, or None when it may."""
         if self.search_fired is False:
@@ -222,6 +255,8 @@ def build_work_research_prompt(title: str, authors: Sequence[str], series: str |
 
 Book: "{title}" by {_people(authors)}{series_line}
 
+{_SEARCH_PLAN.format(topic="its writing", example=f'"{title} {_people(authors)} review writing style"')}
+
 First confirm the book exists: give its publication date and its series (or "standalone").
 
 Then report, with a short line for each, only what the sources say about:
@@ -249,6 +284,8 @@ def build_author_research_prompt(name: str) -> str:
 
 Author: {name}
 
+{_SEARCH_PLAN.format(topic="how they write", example=f'"{name} writing style review"')}
+
 First confirm who this is: name three of their books with publication years.
 
 Then report, with a short line for each, only what the sources say about their usual: point of view and tense; structure; prose; pace; vocabulary; tone; humor (how much, and what kind); dialogue; interior thought; emotional closeness to characters; weight of themes; setting and world detail.
@@ -262,6 +299,8 @@ def build_narrator_research_prompt(name: str) -> str:
     return f"""Search the web and report what listeners and critics say about this audiobook narrator's performances, across several titles.
 
 Narrator: {name}
+
+{_SEARCH_PLAN.format(topic="their narration", example=f'"{name} narrator review"')}
 
 Look at Audible listings and listener reviews, AudioFile Magazine reviews, Libro.fm, r/audiobooks and similar listener discussion.
 
@@ -285,6 +324,8 @@ def build_edition_research_prompt(title: str, authors: Sequence[str], narrators:
     return f"""Search the web and report what listeners and critics say about this specific audiobook recording.
 
 Audiobook: "{title}" by {_people(authors)}, narrated by {_people(narrators)}
+
+{_SEARCH_PLAN.format(topic="this recording", example=f'"{title} audiobook {_people(narrators)} review"')}
 
 Look at the Audible listing and its listener reviews, AudioFile Magazine, Libro.fm, r/audiobooks and similar listener discussion of this recording.
 

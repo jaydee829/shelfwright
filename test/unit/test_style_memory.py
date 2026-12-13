@@ -10,7 +10,7 @@ import dataclasses
 import pytest
 
 from agentic_librarian.scouts.grounded_llm import GroundedAnswer
-from agentic_librarian.style_vocab import memory, merge
+from agentic_librarian.style_vocab import memory, merge, research
 from agentic_librarian.style_vocab.memory import GateVerdict, memory_gate, parse_memory_probe
 from agentic_librarian.style_vocab.merge import EVIDENCE, MEMORY, StoredTag
 from agentic_librarian.style_vocab.research import (
@@ -137,11 +137,18 @@ HARROW_RESEARCH = "YEAR: 2020\nSERIES: The Locked Tomb\nSERIES_POSITION: 2"
             False,
             "year differs (memory 2017, research 2020)",
         ),
+        # Lists number a long series differently (Death on the Nile: Poirot 17 or 18), so one apart passes.
         (
             HARROW_RESEARCH,
             "KNOWN: true\nYEAR: 2020\nSERIES: The Locked Tomb\nSERIES_POSITION: 3",
+            True,
+            "year and series agree",
+        ),
+        (
+            HARROW_RESEARCH,
+            "KNOWN: true\nYEAR: 2020\nSERIES: The Locked Tomb\nSERIES_POSITION: 4",
             False,
-            "series position differs (memory 3, research 2)",
+            "series position differs (memory 4, research 2)",
         ),
         # Fail closed when either side lacks a fact to compare.
         (HARROW_RESEARCH, "KNOWN: true\nSERIES: The Locked Tomb", False, "memory gave no year"),
@@ -361,6 +368,134 @@ def test_research_is_retried_with_a_firmer_instruction_while_the_search_does_not
     )
     assert all(p.endswith(llm.research_prompts[0]) for p in llm.research_prompts[1:])
     assert calls <= RESEARCH_RETRIES + 1
+
+
+_POINTS = ("Point of view", "Tense", "Prose", "Pace")
+_FACTS = "YEAR: 2012\nSERIES: none\nVERIFIED: true\nSOURCES: 2"
+# The 2026-12 pilot's failure: one identity search, the subject verified, every point "not found".
+_NOTHING = GroundedAnswer("\n".join(f"- {p}: not found" for p in _POINTS) + f"\n\n{_FACTS}", ("q",), ("https://a",))
+_FOUND = GroundedAnswer(
+    "- Point of view: first person\n- Tense: past\n- Prose: not found\n- Pace: brisk\n\n" + _FACTS,
+    ("q review writing style",),
+    ("https://a", "https://b"),
+)
+_UNVERIFIED = GroundedAnswer("- Tense: not found\nVERIFIED: false\nSOURCES: 0", ("q",), ())
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_NOTHING, 0),
+        (_FOUND, 3),
+        (GroundedAnswer("* **Tone:** Not found.\n1. Pace: unknown\n" + _FACTS, ("q",), ("u",)), 0),
+        # Prose with no point lines: nothing to count, so no retry is triggered by it.
+        (GroundedAnswer("A brisk, first-person thriller.\n" + _FACTS, ("q",), ("u",)), None),
+    ],
+)
+def test_style_findings_count_points_answered_with_something_other_than_not_found(answer, expected):
+    assert parse_research_note(answer.text, answer.search_queries, answer.source_uris).style_findings == expected
+
+
+@pytest.mark.parametrize(
+    ("answers", "calls", "findings", "attempts"),
+    [
+        # The retry asks for reviews and finds the writing: its note is kept.
+        ([_NOTHING, _FOUND], 2, 3, 2),
+        # The retry finds nothing either: the first verified note is kept, with both calls counted.
+        ([_NOTHING, _NOTHING, _FOUND], 2, 0, 2),
+        # A retry that comes back unverified does not replace the verified note.
+        ([_NOTHING, _UNVERIFIED], 2, 0, 2),
+        # A verified retry written as prose has no point lines to count; it may hold findings, so it is kept.
+        ([_NOTHING, GroundedAnswer("A brisk first-person thriller.\n" + _FACTS, ("q review",), ("u",))], 2, None, 2),
+        # Search did not fire, then a note with nothing: one review retry is still left in the three calls.
+        ([_NOT_FIRED, _NOTHING, _FOUND], 3, 3, 3),
+        # An unverified note is not re-researched: the book was not found, reviews will not help.
+        ([_UNVERIFIED, _FOUND], 1, 0, 1),
+        ([_FOUND], 1, 3, 1),
+    ],
+)
+def test_a_verified_note_with_no_style_findings_is_researched_once_more_for_reviews(answers, calls, findings, attempts):
+    llm = _SequenceLLM(answers)
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert len(llm.research_prompts) == calls <= RESEARCH_RETRIES + 1
+    assert note.style_findings == findings
+    assert note.attempts == attempts
+    if note.verified:
+        assert note.enough_evidence
+    retries = [p for p in llm.research_prompts[1:] if research.REVIEWS_INSTRUCTION in p]
+    assert len(retries) == (1 if _NOTHING in answers[: calls - 1] else 0)
+    assert all(p.endswith(llm.research_prompts[0]) for p in llm.research_prompts[1:])
+
+
+class _FailingRetryLLM(_SequenceLLM):
+    """Answers the first research call, then raises on the next one."""
+
+    def __init__(self, first, error):
+        super().__init__([first])
+        self._error = error
+
+    def generate_with_grounding(self, prompt):
+        self.research_prompts.append(prompt)
+        if len(self.research_prompts) > 1:
+            raise self._error
+        return self._answers[0]
+
+
+def test_a_failed_review_retry_keeps_the_verified_note_and_counts_the_failed_call():
+    # Not an outage (a malformed request, a blocked answer): the paid, verified note stands.
+    llm = _FailingRetryLLM(_NOTHING, ValueError("blocked response"))
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert len(llm.research_prompts) == 2
+    assert note.enough_evidence and note.style_findings == 0
+    assert note.attempts == 2
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_an_outage_on_the_review_retry_propagates_with_both_calls_counted(status):
+    """Codex on #209: research and classification may run on different models, so the next
+    call cannot be trusted to rediscover a research-model outage. It is raised here."""
+    from test.style_fakes import ApiError
+
+    llm = _FailingRetryLLM(_NOTHING, ApiError(status, "unavailable"))
+    with pytest.raises(ApiError) as raised:
+        EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert len(llm.research_prompts) == 2
+    assert raised.value.research_attempts == 2
+
+
+def test_a_deadline_before_the_review_retry_keeps_the_verified_note_with_no_new_call():
+    from agentic_librarian.style_vocab.pipeline import TimeBudgetExceededError
+
+    def deadline_passed():
+        raise TimeBudgetExceededError("spent")
+
+    llm = _SequenceLLM([_NOTHING, _FOUND])
+    note = EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style(
+        "A Book", ["An Author"], before_retry=deadline_passed
+    )
+    assert len(llm.research_prompts) == 1
+    assert note.enough_evidence and note.style_findings == 0
+    assert note.attempts == 1
+
+
+def test_without_a_verified_note_a_failed_retry_still_raises_with_its_calls_counted():
+    from test.style_fakes import ApiError
+
+    llm = _FailingRetryLLM(_NOT_FIRED, ApiError(503, "overloaded"))
+    with pytest.raises(ApiError) as raised:
+        EvidenceStyleScout(api_key="fake-key", llm=llm).research_work_style("A Book", ["An Author"])
+    assert raised.value.research_attempts == 2
+
+
+def test_the_research_prompts_ask_for_a_separate_review_search():
+    prompts = [
+        research.build_work_research_prompt("A Book", ["An Author"]),
+        research.build_author_research_prompt("An Author"),
+        research.build_narrator_research_prompt("A Narrator"),
+        research.build_edition_research_prompt("A Book", ["An Author"], ["A Narrator"]),
+    ]
+    assert all("Run at least two separate web searches" in p for p in prompts)
+    assert '"A Book An Author review writing style"' in prompts[0]
 
 
 def test_probe_and_memory_classification_are_ungrounded():
@@ -615,6 +750,21 @@ def test_no_stored_tag_can_be_marked_disputed():
                 StoredTag("Second-Person", MEMORY),
                 StoredTag("Present Tense", MEMORY),
             ],
+            True,
+        ),
+        # Origin in the 2026-12 pilot: limited and omniscient are both third person, so memory's
+        # other mode contradicts the evidence instead of adding a person. Nothing is added.
+        (
+            ["Third-Person Limited", "Rotating POVs"],
+            ["Third-Person Omniscient"],
+            [StoredTag("Third-Person Limited", EVIDENCE), StoredTag("Rotating POVs", EVIDENCE)],
+            True,
+        ),
+        # A different grammatical person beside a third-person mode is still added.
+        (
+            ["Third-Person Omniscient"],
+            ["Third-Person Limited", "First-Person"],
+            [StoredTag("Third-Person Omniscient", EVIDENCE), StoredTag("First-Person", MEMORY)],
             True,
         ),
         # No room left: nothing is added past the field maximum.

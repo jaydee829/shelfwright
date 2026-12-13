@@ -17,7 +17,7 @@ def test_adk_conversation_records_usage(monkeypatch):
     monkeypatch.setattr("agentic_librarian.agents.runtime.record_llm_call", lambda **kw: calls.append(kw))
 
     class FakeEvent:
-        usage_metadata = SimpleNamespace(prompt_token_count=10, candidates_token_count=4)
+        usage_metadata = SimpleNamespace(prompt_token_count=10, candidates_token_count=4, thoughts_token_count=7)
         model_version = "gemini-test"
         author = None
         content = None
@@ -38,7 +38,7 @@ def test_adk_conversation_records_usage(monkeypatch):
             "vendor": "gemini",
             "model": "gemini-test",
             "input_tokens": 10,
-            "output_tokens": 4,
+            "output_tokens": 11,  # thinking is billed as output
             "conversation_id": convo.conversation_id,
         }
     ]

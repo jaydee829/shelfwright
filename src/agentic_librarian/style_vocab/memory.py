@@ -40,6 +40,9 @@ from agentic_librarian.style_vocab.research import (
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
 YEAR_TOLERANCE = 1
+# Long series are numbered differently from list to list (Death on the Nile is Poirot 17 in
+# one, 18 in another; the 2026-12 pilot failed the gate on exactly that).
+POSITION_TOLERANCE = 1
 MIN_SHARED_TITLES = 2
 
 # Fields memory may never fill: they describe one recording or a performer's reliability,
@@ -127,7 +130,11 @@ def _work_gate(probe: IdentityFacts, research: IdentityFacts) -> GateVerdict:
         )
     if probe.series and research.series and not _same_series(probe.series, research.series):
         return GateVerdict(False, f"series differs (memory {probe.series}, research {research.series})")
-    if probe.position is not None and research.position is not None and probe.position != research.position:
+    if (
+        probe.position is not None
+        and research.position is not None
+        and abs(probe.position - research.position) > POSITION_TOLERANCE
+    ):
         return GateVerdict(
             False, f"series position differs (memory {probe.position:g}, research {research.position:g})"
         )

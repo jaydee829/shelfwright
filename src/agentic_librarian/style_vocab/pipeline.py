@@ -41,6 +41,7 @@ from uuid import UUID
 from agentic_librarian.style_vocab import memory, merge
 from agentic_librarian.style_vocab.memory import GateVerdict, MemoryProbe
 from agentic_librarian.style_vocab.merge import MergedStyle
+from agentic_librarian.style_vocab.outage import ProviderOutageError, is_provider_outage
 from agentic_librarian.style_vocab.research import (
     NO_SOURCES,
     NO_VERDICT_LINE,
@@ -75,18 +76,6 @@ EVIDENCE_SHORTFALLS = frozenset(
     {SEARCH_DID_NOT_FIRE, NO_VERDICT_LINE, NOT_VERIFIED, NO_SOURCES, TOO_FEW_CLASSIFY_RUNS, NO_TAGS_FROM_EVIDENCE}
 )
 
-# HTTP statuses that mean "the provider, not this subject": rate limit and quota (429),
-# server errors, and a key that is missing, invalid, unpaid or not allowed (401, 403).
-_OUTAGE_STATUS_CODES = frozenset({401, 403, 429, 500, 502, 503, 504})
-# A 400 is normally about the request, except when it is about the key or the account.
-_ACCOUNT_MARKERS = ("api key", "api_key", "billing", "credit", "quota", "permission")
-_TRANSPORT_ERROR_NAMES = ("timeout", "connecterror", "connectionerror", "networkerror", "remoteprotocolerror")
-
-
-class ProviderOutageError(RuntimeError):
-    """The model provider failed in a way that says nothing about the subject. Nothing may
-    be stored for it; a batch should stop rather than spend on the next subject."""
-
 
 class ScoutFailedError(RuntimeError):
     """The research call for one subject failed for a reason that is not a provider outage."""
@@ -94,35 +83,6 @@ class ScoutFailedError(RuntimeError):
 
 class TimeBudgetExceededError(RuntimeError):
     """The caller's deadline passed before the next model call could start."""
-
-
-def is_provider_outage(error: BaseException) -> bool:
-    """Whether an exception from a model call is the provider's failure, not the subject's.
-
-    The SDK already retries 429 and 5xx with backoff (``llm_retry.RETRY_OPTIONS``), so one
-    of those reaching here has outlasted five attempts.
-
-    Args:
-        error: The exception a model call raised.
-
-    Returns:
-        True for a rate limit, quota or credit exhaustion, a server error, a rejected key,
-        or a timeout or connection failure.
-    """
-    if isinstance(error, ProviderOutageError):
-        return True
-    code = getattr(error, "code", None)
-    if isinstance(code, int):
-        if code in _OUTAGE_STATUS_CODES:
-            return True
-        if code == 400:
-            text = f"{getattr(error, 'status', '')} {getattr(error, 'message', '')} {error}".lower()
-            return any(marker in text for marker in _ACCOUNT_MARKERS)
-        return False
-    if isinstance(error, TimeoutError | ConnectionError):
-        return True
-    name = type(error).__name__.lower()
-    return any(marker in name for marker in _TRANSPORT_ERROR_NAMES)
 
 
 class VocabScout(Protocol):
