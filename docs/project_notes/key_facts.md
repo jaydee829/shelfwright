@@ -350,10 +350,11 @@ This file tracks important project configuration, constants, and environment det
     1/s per process. Adding a contact (owner decision) would allow 3/s; change
     `open_library.USER_AGENT` and `MIN_INTERVAL_SECONDS` together.
   - Self-protection: skip a request whose turn is >2 s away; pause all Open Library calls 30 s
-    after a timeout / refused connection / 5xx / 4xx other than 404 / answer >6 s; after a
-    429 for Retry-After (1-300 s, default 60).
+    after a timeout / refused connection / 5xx / 401 / 403 / answer >6 s; after a 429 for
+    Retry-After (1-300 s, default 60). Other 4xx fail one call only. No resend on a 5xx.
 - **Cross-check** (`scouts/isbn_check.py`): agreed by two sources = stored, no call; else
-  looked up at Open Library, then Google Books (never the supplier), at most 2 lookups;
+  looked up at Open Library, then Google Books (never the supplier, never for an audiobook,
+  never after Open Library skipped its own turn), at most 2 lookups;
   confirmed = stored, refuted (another title or a derivative, judged against the asked title
   and the supplying record's titles) = dropped, anything else = stored unconfirmed. Log lines:
   `ISBN ... agreed by`, `confirmed by`, `dropped (`, `kept unconfirmed`.

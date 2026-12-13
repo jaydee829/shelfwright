@@ -26,11 +26,12 @@ site and no email, so it paces itself at the unidentified rate, process-wide (`_
 
 Failure handling, so a slow or refusing Open Library costs one short wait and not one per
 call: a request that would wait more than `MAX_WAIT_SECONDS` for its turn is not sent; a
-timeout, refused connection or 5xx pauses every Open Library call in the process for
+timeout, refused connection, 5xx, 401 or 403 pauses every Open Library call in the process for
 `FAILURE_PAUSE_SECONDS`, and so does an answer that took longer than `SLOW_CALL_SECONDS`; a
-429 pauses for its Retry-After (bounded) or `RATE_LIMIT_PAUSE_SECONDS`.
-A paused or skipped call raises `SourceUnavailableError`: the search then returns nothing (or
-the work without an edition) and the cross-check counts Open Library as silent.
+429 pauses for its Retry-After (bounded) or `RATE_LIMIT_PAUSE_SECONDS`. Another 4xx fails that
+call only. A call never sent raises `SourceSkippedError`, a failed one `SourceUnavailableError`:
+the search then returns nothing (or the work without an edition), and after a skipped lookup
+the cross-check asks no other source about that ISBN.
 """
 
 from __future__ import annotations
@@ -40,9 +41,11 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import date
 
 from agentic_librarian.core.formats import canonical_format
-from agentic_librarian.scouts.metadata_scout import APIScout, SourceUnavailableError
+from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
+from agentic_librarian.scouts.metadata_scout import _LIGHT_RETRY, APIScout
 from agentic_librarian.scouts.record_guard import (
     DIRECT,
     candidate_rank,
@@ -70,6 +73,7 @@ SLOW_CALL_SECONDS = 6.0
 RATE_LIMIT_PAUSE_SECONDS = 60.0
 MAX_RATE_LIMIT_PAUSE_SECONDS = 300.0
 SEARCH_LIMIT = 10
+MAX_PAGES = 100_000
 EDITIONS_LIMIT = 50
 
 _SEARCH_FIELDS = "key,title,subtitle,author_name,first_publish_year"
@@ -111,11 +115,11 @@ class _Gate:
         with self._lock:
             now = self._clock()
             if now < self._paused_until:
-                raise SourceUnavailableError(f"OpenLibraryScout: paused for {self._paused_until - now:.0f}s more")
+                raise SourceSkippedError(f"OpenLibraryScout: paused for {self._paused_until - now:.0f}s more")
             slot = max(now, self._next_slot)
             wait = slot - now
             if wait > self.max_wait:
-                raise SourceUnavailableError(f"OpenLibraryScout: next turn is {wait:.1f}s away")
+                raise SourceSkippedError(f"OpenLibraryScout: next turn is {wait:.1f}s away")
             self._next_slot = slot + self.min_interval
         if wait > 0:
             self._sleep(wait)
@@ -157,10 +161,39 @@ def _isbn(edition: dict) -> str | None:
     return None
 
 
+def _authors(doc: dict) -> list[dict]:
+    names = doc.get("author_name")
+    if not isinstance(names, list):
+        return []
+    return [{"name": name.strip(), "role": "Author"} for name in names if isinstance(name, str) and name.strip()]
+
+
+def _pages(value: object) -> int | None:
+    # A string, float or bool, or a number no book has, would reach an integer column.
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value < MAX_PAGES:
+        return value
+    return None
+
+
+def _iso_date(value: object) -> str | None:
+    """An ISO date that is a real date, else None. The column is a date and Open Library's is
+    free text ("Apr 30, 2012", "2012"); an ISO-shaped non-date ("2012-02-30") would fail the
+    write every time, a repeatable 500."""
+    if not isinstance(value, str) or not _ISO_DATE.match(value):
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
 class OpenLibraryScout(APIScout):
     """Scout for the Open Library search and editions APIs (no key)."""
 
     isbn_lookup_order = 0
+    # No resend on a 5xx: it would go out at once and outside the gate; a 5xx pauses instead.
+    _light_retry = _LIGHT_RETRY.new(total=1, connect=1, read=0, status=0)
     isbn_lookup_skips_audio = False  # it lists "Audio CD" and "Audio book" editions
 
     def __init__(self, gate: _Gate | None = None):
@@ -177,11 +210,14 @@ class OpenLibraryScout(APIScout):
             body = super()._fetch_json(method, url, **kwargs)
         except SourceUnavailableError as error:
             response = getattr(error, "response", None)
-            # 404 is "no record" and never reaches here. Every other refusal would repeat on
-            # the next call (a 403 on a User-Agent policy change, a 400 on a malformed request).
-            if getattr(response, "status_code", None) == 429:
+            # 404 is "no record" and never reaches here. A refusal of the client (401, 403: a
+            # User-Agent policy change) repeats on every call; one of this request (400, 414:
+            # an odd title) does not, and pausing on it would silence Open Library for everyone
+            # each time that import row is retried.
+            status = getattr(response, "status_code", None)
+            if status == 429:
                 self._gate.pause(_retry_after(response))
-            else:
+            elif status is None or status >= 500 or status in (401, 403):
                 self._gate.pause(FAILURE_PAUSE_SECONDS)
             raise
         elapsed = self._gate.now() - started
@@ -197,8 +233,11 @@ class OpenLibraryScout(APIScout):
             params["author"] = author
         try:
             data = self._fetch_json("GET", f"{BASE_URL}/search.json", params=params)
+        except SourceSkippedError as error:
+            logger.info("Open Library search skipped for %r: %s", title, error)
+            return {}
         except SourceUnavailableError as error:
-            logger.warning("Open Library search skipped for %r: %s", title, error)
+            logger.warning("Open Library search failed for %r: %s", title, error)
             return {}
         docs = [doc for doc in (data or {}).get("docs") or [] if isinstance(doc, dict)]
         if not docs:
@@ -218,13 +257,12 @@ class OpenLibraryScout(APIScout):
             "open_library_key": doc.get("key"),
             "title": doc.get("title"),
             "subtitle": doc.get("subtitle"),
-            "contributors": [{"name": name, "role": "Author"} for name in doc.get("author_name") or [] if name],
+            "contributors": _authors(doc),
             "isbn_13": _isbn(edition) or "",
             # The chosen edition's only. Not the work's median: live, the work "Mistborn" by
             # Brandon Sanderson has a median of 1712 pages (omnibus editions filed under it).
-            "page_count": edition.get("number_of_pages"),
-            # The column is a date; Open Library's is free text ("Apr 30, 2012", "2012").
-            "publication_date": published if isinstance(published, str) and _ISO_DATE.match(published) else None,
+            "page_count": _pages(edition.get("number_of_pages")),
+            "publication_date": _iso_date(published),
             "original_publication_date": str(year) if isinstance(year, int) else None,
             "description": _text(edition.get("description")) or "",
             # No genres: Open Library's subjects are free text ("nyt:young-adult=2012-01-22").
@@ -296,9 +334,7 @@ class OpenLibraryScout(APIScout):
         work_title = record_title(doc.get("title"), doc.get("subtitle"))
         editions = [e for e in ((doc.get("editions") or {}).get("docs") or []) if isinstance(e, dict)]
         edition = next((e for e in editions if isbn in (e.get("isbn") or [])), None)
-        record = {
-            "contributors": [{"name": name, "role": "Author"} for name in doc.get("author_name") or [] if name],
-        }
+        record = {"contributors": _authors(doc)}
         if not edition or not record_title(edition.get("title"), edition.get("subtitle")):
             return None
         # Judged by the edition's own title (an excerpt filed under the novel is refused as a

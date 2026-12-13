@@ -344,7 +344,16 @@ def test_the_chosen_editions_description_in_either_shape(description, expected):
 
 @pytest.mark.parametrize(
     ("publish_date", "expected"),
-    [("2012-01-03", "2012-01-03"), ("2012", None), ("Apr 30, 2012", None), (None, None)],
+    [
+        ("2012-01-03", "2012-01-03"),
+        ("2012", None),
+        ("Apr 30, 2012", None),
+        (None, None),
+        # ISO-shaped but not a date: Postgres would refuse the write, a repeatable 500.
+        ("2012-02-30", None),
+        ("0000-01-01", None),
+        ("2012-13-01", None),
+    ],
 )
 def test_only_an_iso_publish_date_reaches_the_date_column(publish_date, expected):
     scout = OpenLibraryScout(gate=_gate())
@@ -448,10 +457,13 @@ def test_a_429_pauses_open_library_for_its_retry_after_within_bounds(headers, pa
         pytest.param(FakeResponse(500, None), True, id="server_error"),
         pytest.param(requests.ConnectionError("refused"), True, id="refused_connection"),
         pytest.param(FakeResponse(200, ValueError("not json")), True, id="not_json"),
-        # Any other refusal (a 403 on a User-Agent policy change, a 400 on a request this
-        # code builds wrongly) would repeat on every call: pause rather than spend each one.
-        pytest.param(FakeResponse(400, None), True, id="bad_request"),
+        # A refusal of the client (a User-Agent policy change) repeats on every call.
         pytest.param(FakeResponse(403, None), True, id="forbidden"),
+        pytest.param(FakeResponse(401, None), True, id="unauthorized"),
+        # A refusal of one request (an odd title: 400, 414) does not repeat for the next title;
+        # pausing would silence Open Library for everyone each time that import row retries.
+        pytest.param(FakeResponse(400, None), False, id="bad_request"),
+        pytest.param(FakeResponse(414, None), False, id="uri_too_long"),
     ],
 )
 def test_which_failures_pause_open_library(answer, pauses):
@@ -558,6 +570,56 @@ def test_light_requests_retry_once_and_never_a_slow_read_or_a_429():
 
     assert (retry.total, retry.connect, retry.read, retry.status) == (1, 1, 0, 1)
     assert 429 not in retry.status_forcelist and retry.respect_retry_after_header is False
+
+
+def test_open_library_never_resends_on_a_5xx():
+    """A status retry would go out at once and outside the gate's pacing; a 5xx pauses Open
+    Library instead."""
+    retry = OpenLibraryScout(gate=_gate())._light_retry
+
+    assert (retry.total, retry.connect, retry.read, retry.status) == (1, 1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [(448, 448), ("448", None), (448.0, None), (True, None), (0, None), (-3, None), (2**31, None), (None, None)],
+)
+def test_only_a_plausible_integer_page_count_is_taken(pages, expected):
+    scout = OpenLibraryScout(gate=_gate())
+    _scripted(
+        scout,
+        FakeResponse(200, _search_body(_doc("Cinder", ["Marissa Meyer"]))),
+        FakeResponse(200, {"entries": [_edition(number_of_pages=pages)]}),
+    )
+
+    assert scout.search("Cinder", "Marissa Meyer", format="paperback")["page_count"] == expected
+
+
+def test_author_names_that_are_not_strings_are_left_out():
+    """A list in `author_name` would reach the merge's set of (name, role) and raise there,
+    outside the per-scout guard: a 500."""
+    scout = OpenLibraryScout(gate=_gate())
+    body = _search_body(_doc("Cinder", ["Marissa Meyer", ["nested"], {"name": "x"}, "  ", None]))
+    _scripted(scout, FakeResponse(200, body), FakeResponse(200, {"entries": []}))
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+
+    merged = manager.enrich("Cinder", "Marissa Meyer", format="paperback")
+
+    assert merged["contributors"] == [{"name": "Marissa Meyer", "role": "Author"}]
+
+
+def test_a_paused_or_paced_out_call_is_a_skip_not_a_failure():
+    clock = Clock()
+    gate = _Gate(clock=clock, sleep=lambda seconds: None, min_interval=1.0, max_wait=0.5)
+    gate.acquire()
+
+    with pytest.raises(md_scout.SourceSkippedError):
+        gate.acquire()
+    gate.pause(10)
+    clock.now += 2
+    with pytest.raises(md_scout.SourceSkippedError):
+        gate.acquire()
 
 
 def test_unit_tests_cannot_reach_open_library():

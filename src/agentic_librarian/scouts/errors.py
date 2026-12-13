@@ -1,0 +1,14 @@
+"""Errors a catalog source's light requests raise (GH #201). Kept apart so the ISBN cross-check
+can tell them apart without importing the scouts module that imports it."""
+
+
+class SourceUnavailableError(Exception):
+    """A source did not answer: a timeout, a refused connection, a 429 or 5xx, a body that is
+    not JSON. Not the same as "no record": the ISBN cross-check treats an unavailable source as
+    having said nothing, and asks the next one."""
+
+
+class SourceSkippedError(SourceUnavailableError):
+    """The request was never sent: the source's own pacing had no turn soon enough, or it is
+    paused after a failure. The cross-check asks no further source about that ISBN, so a busy
+    Open Library does not move every lookup onto the Google Books daily quota."""

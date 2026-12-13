@@ -90,6 +90,7 @@ class _Replay(BaseScout):
         self.source_name = source.source_name
         self.catalog_record = source.catalog_record
         self.isbn_lookup_order = source.isbn_lookup_order
+        self.isbn_lookup_skips_audio = source.isbn_lookup_skips_audio
         self._source = source
         self._result = result
 

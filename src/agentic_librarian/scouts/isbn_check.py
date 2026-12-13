@@ -14,6 +14,10 @@ the record guard's own rule (`record_guard.judge_record`):
   that matches neither the title asked for nor any title of the accepted record that
   supplied the ISBN (asked "... the Sorcerer's Stone", Hardcover's accepted record and every
   other source call the UK edition "... the Philosopher's Stone").
+- A refusal for "another title" is not a refutation when that title still names the book:
+  a part around a colon equals a part of one of its names ("The Lunar Chronicles: Cinder"),
+  or a possessive precedes it ("Frank Herbert's Dune"), with the same numbers. A note about a
+  bonus excerpt or preview is removed before judging.
 - UNCONFIRMED: no source asked has a record for it, the ones asked did not answer, the
   lookup budget ran out, or the answer is not evidence of another book: the same title with
   other listed names (a pen name, "Casual Farmer" for "Casualfarmer", a translator alone), a
@@ -33,10 +37,12 @@ audiobook's ISBN, since it holds no audiobooks), never the source that supplied 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from agentic_librarian.scouts.errors import SourceSkippedError
 from agentic_librarian.scouts.record_guard import (
     AUDIO,
     contributor_names,
@@ -77,6 +83,47 @@ class Decision:
 # Refusals that name another book. Any other refusal ("author:", "subtitle match:", a record
 # with no title) is a lack of evidence, and a refusal here drops an ISBN.
 _REFUTING = ("derivative:", "title: it is another book's")
+_ANOTHER_TITLE = "title: it is another book's"
+# A note about extra content in an edition's title ("With Bonus Excerpt", "(includes a preview
+# of Morning Star)"): the edition is still the book, though the guard's derivative words match.
+_MARKETING = re.compile(
+    r"[(\[]?\s*\b(?:with|includes?|including|plus|featuring)\b[^()\[\]]*?"
+    r"\b(?:excerpts?|previews?|samplers?|sneak\s+peeks?)\b[^()\[\]]*[)\]]?",
+    re.IGNORECASE,
+)
+_PARTS = re.compile(r":|,\s+or[\s,]", re.IGNORECASE)
+# "Frank Herbert's Dune": a possessive in front of the title.
+_POSSESSIVE = re.compile(r"^.*['’]s\s+(?P<rest>.+)$")
+
+
+def _without_marketing(record: dict) -> dict:
+    cleaned = dict(record)
+    for field in ("title", "subtitle"):
+        value = record.get(field)
+        if isinstance(value, str) and _MARKETING.search(value):
+            value = _MARKETING.sub("", value).strip(" :;,-")
+            cleaned[field] = value or None
+    return cleaned
+
+
+def _numbers(text: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\d+", text))
+
+
+def _names_the_book(found: str, names: list[str]) -> bool:
+    """Whether a title the guard calls another book's still names this one: one of its parts
+    (around a colon or ", or") equals a part of a name ("The Lunar Chronicles: Cinder",
+    "The Final Empire: Mistborn Book One" for "Mistborn: The Final Empire"), or it is a
+    possessive followed by a name ("Frank Herbert's Dune"); and it holds the same numbers, so
+    "Beware of Chicken 2" never names "Beware of Chicken"."""
+    from agentic_librarian.pitches.title_match import fold_title
+
+    def parts(text: str) -> set[str]:
+        return {folded for folded in (fold_title(p) for p in _PARTS.split(text)) if len(folded) >= 3}
+
+    possessive = _POSSESSIVE.match(found)
+    found_parts = parts(found) | (parts(possessive.group("rest")) if possessive else set())
+    return any(_numbers(found) == _numbers(name) and found_parts & parts(name) for name in names)
 
 
 def judge_lookup(record: dict, *, title: str, author: str, also: Iterable[str] = ()) -> tuple[str, str | None]:
@@ -96,15 +143,29 @@ def judge_lookup(record: dict, *, title: str, author: str, also: Iterable[str] =
         cuts a subtitle only from a title without one), and the kindest verdict stands.
     """
     # One record, no search around it: there is no direct match elsewhere among results.
-    candidate = {**record, "direct_candidate": False}
+    candidate = {**_without_marketing(record), "direct_candidate": False}
     names = [name for name in (title, *also) if isinstance(name, str) and name.strip()]
+    forms = list(dict.fromkeys(form for name in names for form in (name, search_title(name))))
+    found = [
+        t
+        for t in (
+            record_title(candidate.get("title"), candidate.get("subtitle")),
+            *(candidate.get("alternative_titles") or []),
+        )
+        if isinstance(t, str)
+    ]
     verdicts = []
-    for asked in dict.fromkeys(form for name in names for form in (name, search_title(name))):
+    for asked in forms:
         refusal = judge_record(candidate, title=asked, author=author)
         if refusal is None:
             return CONFIRMED, None
-        verdicts.append((REFUTED if refusal.startswith(_REFUTING) else UNKNOWN, refusal))
-    return next((v for v in verdicts if v[0] == UNKNOWN), verdicts[0])
+        if refusal == _ANOTHER_TITLE and any(_names_the_book(t, forms) for t in found):
+            verdicts.append((UNKNOWN, f"{refusal}, but it names the book in another form"))
+        else:
+            verdicts.append((REFUTED if refusal.startswith(_REFUTING) else UNKNOWN, refusal))
+    # The most telling reason first: the guard's own doubt before the softened title refusal.
+    unknown = sorted((v for v in verdicts if v[0] == UNKNOWN), key=lambda v: v[1].startswith(_ANOTHER_TITLE))
+    return unknown[0] if unknown else verdicts[0]
 
 
 def cross_check(
@@ -163,6 +224,11 @@ def cross_check(
             lookups += 1
             try:
                 record = verifier.lookup_isbn(isbn)
+            except SourceSkippedError as error:
+                # Never sent (its own pacing or pause): asking the next source instead would put
+                # every lookup of a bulk import on the Google Books daily quota.
+                unanswered.append(f"{verifier.source_name} skipped ({error}); no further source asked")
+                break
             except Exception as error:  # noqa: BLE001 - a verifier that fails has said nothing
                 unanswered.append(f"{verifier.source_name} did not answer ({error})")
                 continue

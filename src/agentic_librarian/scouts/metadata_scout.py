@@ -15,6 +15,8 @@ from urllib3.util.retry import Retry
 
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
+from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
@@ -27,6 +29,7 @@ from agentic_librarian.scouts.record_guard import (
     is_direct_candidate,
     judge_record,
     medium,
+    person_key,
     record_title,
     search_title,
 )
@@ -66,9 +69,10 @@ _page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
 _gbooks_nokey_warned = False
 
 # For calls added on top of a source's own search (the ISBN cross-check, every Open Library
-# request; GH #201): one retry of a refused connection or a 5xx, none of a slow read or a 429,
-# so one such call costs at most about 10 seconds against the enrichment deadline. The search
-# retry above allows four attempts of 10 seconds each.
+# request; GH #201): one retry of a refused connection or a 5xx, none of a slow read or a 429.
+# urllib3 sends a first retry at once (no backoff). Worst case per call: a 5 s read, then the
+# retry's 3.05 s connect and 5 s read, about 13 s; the search retry above allows four attempts
+# of 10 seconds each. Open Library overrides this with no status retry (see its scout).
 _LIGHT_RETRY = Retry(
     total=1,
     connect=1,
@@ -84,12 +88,6 @@ _LIGHT_RETRY = Retry(
 LIGHT_TIMEOUT = (3.05, 5)
 
 logger = logging.getLogger(__name__)
-
-
-class SourceUnavailableError(Exception):
-    """A source did not answer: a timeout, a refused connection, a 429 or 5xx, a body that is
-    not JSON, or a request the caller declined to send (Open Library's pacing). Not the same
-    as "no record": the ISBN cross-check treats an unavailable source as having said nothing."""
 
 
 class BaseScout(ABC):
@@ -145,6 +143,7 @@ class APIScout(BaseScout):
     """Abstract base class for scouts interacting with structured REST/GraphQL APIs."""
 
     catalog_record = True
+    _light_retry = _LIGHT_RETRY
 
     def __init__(self, api_key: str = None, timeout: int = 10):
         super().__init__(api_key)
@@ -177,7 +176,7 @@ class APIScout(BaseScout):
         if session is None:
             session = requests.Session()
             session.headers.update(self._request_headers())
-            adapter = HTTPAdapter(max_retries=_LIGHT_RETRY)
+            adapter = HTTPAdapter(max_retries=self._light_retry)
             session.mount("https://", adapter)
             session.mount("http://", adapter)
             self._light_session = session
@@ -869,12 +868,18 @@ class ScoutManager:
             if new_tropes := res.get("tropes"):
                 merged_data["enriched_tropes"].extend(new_tropes)
 
-            # Merge Contributors (Maintain uniqueness by name + role)
-            existing_contributors = {(c["name"], c["role"]) for c in merged_data["contributors"]}
+            # Merge Contributors: one per person and role. A person is their name's words,
+            # ignoring case, accents and punctuation: Open Library writes "R. F. Kuang" where
+            # Hardcover and the reader write "R.F. Kuang", and persist would make two authors.
+            existing_contributors = {(person_key(c["name"]), c["role"]) for c in merged_data["contributors"]}
             for new_c in res.get("contributors", []):
-                if (new_c["name"], new_c["role"]) not in existing_contributors:
+                name = new_c.get("name") if isinstance(new_c, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                key = (person_key(name), new_c.get("role"))
+                if key not in existing_contributors:
                     merged_data["contributors"].append(new_c)
-                    existing_contributors.add((new_c["name"], new_c["role"]))
+                    existing_contributors.add(key)
 
             # Merge Styles (StyleScout specific)
             if style_data := res.get("author_style"):

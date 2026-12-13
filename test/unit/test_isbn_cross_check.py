@@ -252,6 +252,80 @@ def test_a_goodreads_parenthetical_does_not_refute_the_book(title, record):
     assert isbn_check.judge_lookup(record, title=title, author=author) == (isbn_check.CONFIRMED, None)
 
 
+@pytest.mark.parametrize(
+    ("title", "also", "lookup_title", "lookup_subtitle"),
+    [
+        pytest.param("Cinder", [], "The Lunar Chronicles: Cinder", None, id="series_name_in_front"),
+        pytest.param(
+            "The Fellowship of the Ring",
+            [],
+            "The Lord of the Rings: The Fellowship of the Ring",
+            None,
+            id="saga_prefix",
+        ),
+        pytest.param(
+            "Mistborn", ["Mistborn: The Final Empire"], "The Final Empire: Mistborn Book One", None, id="inverted"
+        ),
+        pytest.param("Dune", [], "Frank Herbert's Dune", None, id="possessive_author_prefix"),
+        pytest.param("Red Rising", [], "Red Rising", "With Bonus Excerpt", id="bonus_excerpt"),
+        pytest.param(
+            "Golden Son",
+            [],
+            "Golden Son",
+            "Book II of the Red Rising Saga (includes a preview of Morning Star)",
+            id="includes_a_preview",
+        ),
+    ],
+)
+def test_noisy_edition_titles_of_the_book_are_not_refutations(title, also, lookup_title, lookup_subtitle):
+    """Adversarial review, PR #216: a lookup source's edition titles are noisier than search
+    records, and a refutation drops a correct ISBN. A title that holds the book's title as a
+    run of words, with the same numbers, is at worst unconfirmed; a marketing note about a
+    bonus excerpt or preview does not make the book a derivative."""
+    record = {"title": lookup_title, "subtitle": lookup_subtitle, "contributors": [{"name": AUTHOR}]}
+
+    assert isbn_check.judge_lookup(record, title=title, author=AUTHOR, also=also)[0] != isbn_check.REFUTED
+
+
+@pytest.mark.parametrize(
+    ("title", "lookup_title", "lookup_subtitle", "reason"),
+    [
+        pytest.param("Beware of Chicken", "Beware of Chicken 2", None, "title:", id="the_sequel"),
+        pytest.param("Beware of Chicken 2", "Beware of Chicken", None, "title:", id="the_opener"),
+        pytest.param("Cinder", "Scarlet", None, "title:", id="another_book"),
+        pytest.param("Cinder", "Cinder", "Chapters 1-5", "derivative:", id="an_excerpt_edition"),
+        pytest.param("Cinder", "Cinder: Spark Notes", None, "derivative:", id="a_study_guide"),
+        pytest.param("Cinder", "The Lunar Chronicles Boxed Set", "Cinder, Scarlet, Cress", "derivative:", id="a_set"),
+    ],
+)
+def test_true_refutations_still_drop(title, lookup_title, lookup_subtitle, reason):
+    record = {"title": lookup_title, "subtitle": lookup_subtitle, "contributors": [{"name": AUTHOR}]}
+
+    outcome, why = isbn_check.judge_lookup(record, title=title, author=AUTHOR)
+
+    assert outcome == isbn_check.REFUTED and why.startswith(reason)
+
+
+def test_a_verifier_that_skipped_itself_ends_the_lookups_for_that_isbn():
+    """Adversarial review, PR #216: during a bulk import Open Library's own pacing skips most
+    lookups; falling through to Google Books would spend its daily quota, which the fast
+    pass's searches need, on about one call per book."""
+    ol = Verifier("OpenLibraryScout", 0, error=md_scout.SourceSkippedError("next turn is 3.0s away"))
+    google = Verifier("GoogleBooksScout", 1, {ISBN_A: THE_BOOK})
+
+    decision = _check([(ISBN_A, "HardcoverScout")], ol, google)
+
+    assert decision == isbn_check.Decision(ISBN_A, isbn_check.UNCONFIRMED, 1)
+    assert google.asked == []
+
+
+def test_a_verifier_that_failed_still_hands_over_to_the_next():
+    ol = Verifier("OpenLibraryScout", 0, error=SourceUnavailableError("HTTP 503"))
+    google = Verifier("GoogleBooksScout", 1, {ISBN_A: THE_BOOK})
+
+    assert _check([(ISBN_A, "HardcoverScout")], ol, google).status == isbn_check.CONFIRMED
+
+
 def test_the_suppliers_own_title_for_the_book_answers_too():
     """Live #197 case: asked "Harry Potter and the Sorcerer's Stone", Hardcover's accepted
     record is "... the Philosopher's Stone" (by its alternative title) and supplies the UK
@@ -372,6 +446,28 @@ def test_the_cross_check_changes_the_isbn_and_nothing_else(answers, expected_isb
 
     assert merged == _merged(expected_isbn, ["HardcoverScout"])
     assert ol.asked == [ISBN_A]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        pytest.param("R.F. Kuang", "R. F. Kuang", ["R.F. Kuang"], id="initials_spacing"),
+        pytest.param("J.K. Rowling", "J. K. ROWLING", ["J.K. Rowling"], id="case_and_spacing"),
+        pytest.param("Dennis Taylor", "Dennis E. Taylor", ["Dennis Taylor", "Dennis E. Taylor"], id="another_name"),
+    ],
+)
+def test_one_person_spelled_two_ways_is_one_contributor(first, second, expected):
+    """Adversarial review, PR #216: Open Library spells "R. F. Kuang" where Hardcover and the
+    reader write "R.F. Kuang"; persist would create a second author row and link."""
+    hardcover = Catalog("HardcoverScout", {**HARDCOVER_RECORD, "contributors": [{"name": first, "role": "Author"}]})
+    ol = Catalog("OpenLibraryScout", {**HARDCOVER_RECORD, "contributors": [{"name": second, "role": "Author"}]})
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(ol, priority=2)
+
+    merged = manager.enrich("Cinder", first, format="paperback")
+
+    assert merged["contributors"] == [{"name": name, "role": "Author"} for name in expected]
 
 
 def test_agreeing_sources_need_no_lookup_and_their_isbn_is_stored():
