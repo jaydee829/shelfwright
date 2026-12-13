@@ -806,3 +806,15 @@ This file tracks work history and ticket references.
   line-format controls (ADR-080 has the trial tables and the raw-metadata method). An optional
   2.5 question is still untested: does unfenced JSON ("no code fence") keep the record? About
   2 grounded calls would answer it.
+
+### 2026-12-13 - Style re-scout as Cloud Run jobs, reports in Cloud Storage (GH #72; ADR-081)
+- **Status**: PR open. Nothing changes in GCP until the owner runs
+  `infra/11-style-rescout-jobs.sh`; both triggers are created paused.
+- **Description**: `--report`/`--ids` accept `gs://` URIs (`etl/report_store.py`), the apply
+  can be pinned to the approved report's SHA-256, `{stamp}` names a plan's report, and
+  `--accept-report-database` lets the job apply a report planned through the proxy. Setup
+  script for the bucket, two SAs, two jobs and two paused triggers; deploy.yml keeps the jobs
+  on the deployed image. Runbook `docs/runbooks/style-rescout.md` §8.
+- **Notes**: Motivated by the 2026-12-13 gate-pilot run killed on the owner's PC by low
+  memory (21 of 50 entities stored). Still needs owner approval: merge, running the setup
+  script, the gate pilot and each catalog batch, resuming a trigger.

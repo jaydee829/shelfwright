@@ -51,7 +51,10 @@ dependencies = [
     "firebase-admin>=7",
     # Cloud Tasks enqueue for deep enrichment (Lift 2 Stage 3) — queues a fresh request
     # so the slow LLM pass runs with full Cloud Run CPU + long timeout.
-    "google-cloud-tasks>=2.16"
+    "google-cloud-tasks>=2.16",
+    # Operator-tool reports in Cloud Storage (style re-scout Cloud Run jobs, ADR-081). Already
+    # in the lock through google-cloud-aiplatform; declared because our code imports it.
+    "google-cloud-storage>=3.18"
 ]
 
 [project.scripts]

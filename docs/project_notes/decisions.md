@@ -2971,3 +2971,80 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
 - `pinned` uses a ContextVar, which thread pools do not inherit; it is for tests and trials.
 - The missed-search log line is plain text with a JSON object in it (the app has no
   structured-logging setup); Cloud Logging indexes it as text.
+
+### ADR-081: The style re-scout runs as Cloud Run jobs, with its reports in a Cloud Storage bucket of its own and the apply pinned to the approved report's SHA-256 (2026-12-13)
+
+**Context:**
+- The re-scout tool (ADR-078) ran on the owner's PC through the Cloud SQL proxy. On
+  2026-12-13 a run against prod was killed by low system memory and its console output was
+  lost. The catalog batches take hours a day for about two days, then a weekly sweep.
+- The workflow is plan → owner reviews the report → apply exactly that report (CLAUDE.md
+  rules 6 and 7). A Cloud Run job's disk is gone after each run, and a scheduled job has fixed
+  arguments, so "the reviewed report" needs a home and a way to be named.
+- Progress already lives in the database, not the report: an entity whose scout record shows
+  an attempt at or after the report's `generated_at` is skipped, so re-running the same
+  report continues. Apply never wrote to the report.
+
+**Decision:**
+- **Reports in Cloud Storage.** Every `--report` (and `--ids`) accepts `gs://bucket/object`
+  as well as a local path, through one small module, `etl/report_store.py` (the only Cloud
+  Storage seam; tests fake it). Same semantics both ways: a plan never overwrites (local
+  exclusive create; Cloud Storage `if_generation_match=0`, so of two writers to one name one
+  wins); apply reads the exact bytes. A create whose first attempt landed before a client
+  retry hit the precondition is recognised by reading the object back (same bytes = ours).
+  `google-cloud-storage` is now a direct dependency (it was already locked through
+  google-cloud-aiplatform; the lock diff adds no package).
+- **The approval pin.** The dry run prints the report's SHA-256. `--expect-report-sha256` (or
+  `STYLE_RESCOUT_EXPECT_REPORT_SHA256`) makes an apply refuse any other bytes, and
+  `--require-report-sha256` refuses when no pin is set. The apply job reads a fixed object
+  (`.../style-rescout/approved/catalog.json`) with `--require-report-sha256` in its fixed
+  arguments and the pin in its environment, created as `unapproved` (not a SHA-256: refused).
+  Approving = copy the report to the fixed path + `--update-env-vars` the pin. The pin also
+  covers what the entity hash does not (labels, `generated_at`, a whole new self-consistent
+  report copied over the path).
+- **One database, two addresses.** The proxy labels the database `localhost:5433/...`, Cloud
+  Run's socket `/cloudsql/<instance>/...` (`database_label` now names the socket instead of
+  `None:None`). Apply still refuses a different address unless `--accept-report-database`
+  (or `STYLE_RESCOUT_ACCEPT_REPORT_DATABASE`) names the report's address exactly: needed only
+  for a report planned through the proxy. A plan made by the job itself (a one-off execution
+  with `--dry-run` args) matches.
+- **`{stamp}` in a plan's `--report`** becomes the plan's UTC time, so the sweep job's fixed
+  arguments write a new report each run. Apply refuses it.
+- **Jobs** (`infra/11-style-rescout-jobs.sh`): `style-rescout-apply` (1,200 grounded / 9,600
+  calls a run, 20 h task timeout) and `style-thin-sweep` (§7's command, 4 h), the app image,
+  `python -u -m agentic_librarian.etl.style_rescout` (the image has no `scripts/`), one task,
+  `--max-retries 0`, 1 vCPU, 1 GiB. A dedicated job SA (Cloud SQL client; secretAccessor on
+  `librarian-db-url` and `librarian-google-search-key` only; objectAdmin on the reports bucket
+  only). A dedicated bucket: the backups bucket holds database dumps. Scheduler triggers
+  (daily 00:30 and Mondays 01:30 America/Los_Angeles) are created paused, with a scheduler SA
+  holding `roles/run.jobsExecutor` on the two jobs only. deploy.yml moves both jobs to each
+  verified image as its last step, skipping jobs that do not exist yet; the deployer gets
+  `iam.serviceAccountUser` on the job SA (its `roles/run.admin` already covers job updates).
+
+**Why the 20 h timeout:** about 1,200 entities a day at concurrency 2 and an assumed (not
+measured) 60 s per entity is 10 h, plus up to ~35 min re-checking done entities at one per
+second; 20 h is ~2x margin and still ends by 20:30 Pacific, so a run never spends into the
+next quota day.
+
+**Alternatives considered:**
+- Reuse the backups bucket: rejected, the job SA would reach database dumps.
+- Pin the object generation instead of a SHA-256: storage-specific, and a local report
+  uploaded from the PC would have no generation to review against. The SHA-256 is the same
+  for the local file, the uploaded object and the copy.
+- Drop the database-address check for pinned reports: rejected; the check stays strict and
+  the cross-address case is named explicitly.
+
+**Consequences / residuals:**
+- Two runs at once are refused by the apply's advisory lock (a scheduled run while a hand run
+  is going exits 1 with nothing spent). The sweep and the daily batch should not both be
+  enabled: on a Monday the later one would refuse while the other runs, and together they
+  could reach 1,500 grounded calls, the whole free allowance.
+- A timeout or a killed task loses only the in-flight entities' calls; the next run of the
+  same report continues. A local write killed mid-way can leave a truncated report, which
+  apply refuses; a Cloud Storage upload is atomic.
+- `jobs update --set-env-vars` would wipe the pin; the fixed `--require-report-sha256` turns
+  that into a refusal, not an unreviewed apply.
+- The per-entity duration behind the timeout is an assumption; the first job run's log
+  timestamps replace it.
+- deploy.yml lists the jobs before updating them; a setup-script run during a deploy can
+  leave a job on the previous image until the next deploy.

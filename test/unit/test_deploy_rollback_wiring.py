@@ -37,6 +37,11 @@ def _index(steps: list[dict], *, step_id: str | None = None, name_contains: str 
     return hits[0]
 
 
+def _rollback_step() -> dict:
+    steps = _deploy_steps()
+    return steps[_index(steps, name_contains="Roll back to the previous revision")]
+
+
 def test_deploy_records_the_rollback_target_before_deploying_and_rolls_back_last():
     steps = _deploy_steps()
     previous = _index(steps, step_id="previous")
@@ -44,8 +49,15 @@ def test_deploy_records_the_rollback_target_before_deploying_and_rolls_back_last
     to_latest = _index(steps, name_contains="Route traffic to the new revision")
     smoke = _index(steps, step_id="smoke")
     rollback = _index(steps, name_contains="Roll back to the previous revision")
-    assert previous < deploy < to_latest < smoke < rollback == len(steps) - 1
+    assert previous < deploy < to_latest < smoke < rollback
     assert "--to-latest" in steps[to_latest]["run"]
+    # The rollback must see a failure of every step that says anything about the new
+    # revision. The one step after it only moves the style re-scout jobs to the verified
+    # image (ADR-081): it runs on success alone, so a failed smoke skips it, and its own
+    # failure leaves the job red without anything to roll back.
+    after = steps[rollback + 1 :]
+    assert [s["name"] for s in after] == ["Point the style re-scout jobs at the new image"]
+    assert all("if" not in s for s in after)
 
 
 def test_no_step_can_turn_a_failed_deploy_green():
@@ -57,7 +69,7 @@ def test_no_step_can_turn_a_failed_deploy_green():
 
 
 def test_last_step_runs_for_any_failure_after_a_successful_deploy():
-    rollback = _deploy_steps()[-1]
+    rollback = _rollback_step()
     condition = rollback["if"]
     assert "failure()" in condition and "steps.deploy.outcome == 'success'" in condition
     # Not gated on the smoke outcome: a failed traffic-routing or token step must be reported too.
@@ -100,7 +112,7 @@ def _run_last_step(tmp_path: Path, *, smoke: str, previous: str, gcloud_exit: in
     # Shell functions rather than PATH: Git Bash puts its own bin directory (with a real curl)
     # ahead of anything inherited, and a real network call must be impossible here.
     shims = 'gcloud() { "${STUB_DIR}/gcloud" "$@"; }\ncurl() { "${STUB_DIR}/curl" "$@"; }\n'
-    script.write_bytes((shims + _deploy_steps()[-1]["run"]).encode("utf-8"))
+    script.write_bytes((shims + _rollback_step()["run"]).encode("utf-8"))
     env = dict(os.environ)
     env.update(
         STUB_DIR=stub.as_posix(),
