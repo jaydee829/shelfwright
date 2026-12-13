@@ -208,6 +208,20 @@ def credit_shape(name: str | None) -> CreditShape:
     return CreditShape(COMBINED, tuple(parts), duplicated)
 
 
+def well_formed(name: str) -> bool:
+    """Whether a name is fit to display: not ALL CAPS, and spaced with single plain spaces.
+
+    Used only to pick between variants of one person's name ("H. G. PARRY" / "H.G. Parry",
+    "Scarlett St.  Clair" / "Scarlett St Clair"). Accents and lower case are not judged:
+    "Hernan Diaz" is how his books print it, and "bell hooks" is a choice.
+    """
+    letters = [ch for ch in name if ch.isalpha()]
+    all_caps = len(letters) >= 2 and all(ch.isupper() for ch in letters)
+    # str.split() breaks on every Unicode space (tab, no-break space), so any spacing other
+    # than single plain spaces between words makes the rejoined text differ.
+    return not all_caps and name == " ".join(name.split())
+
+
 def _fold_words(name: str) -> list[str]:
     decomposed = unicodedata.normalize("NFKD", name)
     text = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()

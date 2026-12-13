@@ -19,7 +19,33 @@ from agentic_librarian.etl.author_credit_names import (
     full_name_shaped,
     name_key,
     near_duplicate,
+    well_formed,
 )
+
+# --- name hygiene ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("H.G. Parry", True),
+        ("Hernan Diaz", True),
+        ("Hernán Díaz", True),  # accents say nothing either way
+        ("Abi Dare", True),
+        ("Scarlett St Clair", True),
+        ("bell hooks", True),  # lower case is a choice some authors make
+        ("H. G. PARRY", False),  # all caps
+        ("J. L. VAMPA", False),
+        ("Scarlett St.  Clair", False),  # doubled space
+        (" Andy Weir", False),
+        ("Andy Weir ", False),
+        ("Andy\tWeir", False),
+        ("Andy Weir", False),  # no-break space
+    ],
+)
+def test_well_formed(name, expected):
+    assert well_formed(name) is expected
+
 
 # --- combined credits -----------------------------------------------------------------------------
 

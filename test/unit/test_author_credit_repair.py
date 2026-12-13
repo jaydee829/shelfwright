@@ -459,6 +459,152 @@ def test_a_scout_stored_on_a_merge_survivor_changes_the_plan():
     assert set(after.operations()) != set(before.operations())
 
 
+PARRY_CAPS, PARRY = uid(40), uid(41)
+ST_CLAIR_SPACED, ST_CLAIR = uid(42), uid(43)
+DARE, DARE_ACCENT = uid(44), uid(45)
+DIAZ, DIAZ_ACCENT = uid(46), uid(47)
+ZEVIN_TYPO = uid(48)
+
+
+def _pair(more_linked: tuple[str, str], fewer_linked: tuple[str, str]) -> Catalog:
+    """Two names on W_BEYOND; the first also on W_OTHER and W_SOLO, so it has more links."""
+    (a, a_name), (b, b_name) = more_linked, fewer_linked
+    return catalog(
+        {a: a_name, b: b_name},
+        {(W_BEYOND, a, "Author"), (W_BEYOND, b, "Author"), (W_OTHER, a, "Author"), (W_SOLO, a, "Author")},
+    )
+
+
+@pytest.mark.parametrize(
+    ("more_linked", "fewer_linked", "renamed_to"),
+    [
+        ((PARRY_CAPS, "H. G. PARRY"), (PARRY, "H.G. Parry"), "H.G. Parry"),
+        ((ST_CLAIR_SPACED, "Scarlett St.  Clair"), (ST_CLAIR, "Scarlett St Clair"), "Scarlett St Clair"),
+    ],
+)
+def test_a_badly_formed_survivor_takes_the_well_formed_name(more_linked, fewer_linked, renamed_to):
+    plan = plan_repair(_pair(more_linked, fewer_linked), PlanInputs())
+    # The better-linked row stays; only its name changes.
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, fewer_linked[0], more_linked[0])]
+    assert ops(plan, acr.RENAME_AUTHOR) == [(acr.RENAME_AUTHOR, more_linked[0], more_linked[1], renamed_to)]
+    [group] = plan.sections["near_duplicates"]
+    assert group["survivor"]["name_after"] == renamed_to
+
+
+@pytest.mark.parametrize(
+    ("more_linked", "fewer_linked"),
+    [
+        # Accents are not a hygiene rule: his books print "Hernan Diaz".
+        ((DIAZ, "Hernan Diaz"), (DIAZ_ACCENT, "Hernán Díaz")),
+        ((DARE, "Abi Dare"), (DARE_ACCENT, "Abi Daré")),
+    ],
+)
+def test_a_well_formed_survivor_keeps_its_name(more_linked, fewer_linked):
+    plan = plan_repair(_pair(more_linked, fewer_linked), PlanInputs())
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, fewer_linked[0], more_linked[0])]
+    assert ops(plan, acr.RENAME_AUTHOR) == []
+
+
+def test_the_operator_picks_the_surviving_row_and_name():
+    plan = plan_repair(_pair((DARE, "Abi Dare"), (DARE_ACCENT, "Abi Daré")), PlanInputs(survivors=(DARE_ACCENT,)))
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, DARE, DARE_ACCENT)]
+    assert ops(plan, acr.RENAME_AUTHOR) == []
+    assert ops(plan, acr.REPOINT_LINK) == sorted(
+        [
+            (acr.REPOINT_LINK, W_OTHER, DARE, DARE_ACCENT, "Author"),
+            (acr.REPOINT_LINK, W_SOLO, DARE, DARE_ACCENT, "Author"),
+        ]
+    )
+    [group] = plan.sections["near_duplicates"]
+    assert group["survivor"]["chosen_by"] == "operator"
+
+
+def test_the_operator_resolves_a_tied_spelling_pair():
+    cat = catalog(
+        {ZEVIN: "Gabrielle Zevin", ZEVIN_TYPO: "Grabrielle Zevin"},
+        {(W_TOMORROW, ZEVIN, "Author"), (W_TOMORROW, ZEVIN_TYPO, "Author")},
+    )
+    assert plan_repair(cat, PlanInputs()).operations() == []
+    plan = plan_repair(cat, PlanInputs(survivors=(ZEVIN,)))
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, ZEVIN_TYPO, ZEVIN)]
+    assert plan.report_only["near_duplicate_needs_decision"] == []
+
+
+def test_an_operator_survivor_wins_over_name_hygiene():
+    plan = plan_repair(_pair((PARRY_CAPS, "H. G. PARRY"), (PARRY, "H.G. Parry")), PlanInputs(survivors=(PARRY_CAPS,)))
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, PARRY, PARRY_CAPS)]
+    assert ops(plan, acr.RENAME_AUTHOR) == []
+
+
+@pytest.mark.parametrize(
+    ("survivors", "message"),
+    [
+        ((AZZARELLO,), "no detected near-duplicate group"),  # a real author, but in no group
+        ((uid(99),), "does not exist"),
+        ((DARE, DARE_ACCENT), "more than one survivor"),
+        ((DARE, DARE), "more than once"),
+    ],
+)
+def test_a_survivor_that_matches_no_detected_group_refuses(survivors, message):
+    cat = catalog(
+        {DARE: "Abi Dare", DARE_ACCENT: "Abi Daré", AZZARELLO: "Brian Azzarello"},
+        {(W_BEYOND, DARE, "Author"), (W_BEYOND, DARE_ACCENT, "Author"), (W_TOMORROW, AZZARELLO, "Author")},
+    )
+    with pytest.raises(PlanError, match=message):
+        plan_repair(cat, PlanInputs(survivors=survivors))
+
+
+def test_a_survivor_cannot_resolve_a_group_with_conflicting_names():
+    robertson_q = uid(21)
+    cat = catalog(
+        {ROBERTSON: "Edward Robertson", ROBERTSON_W: "Edward W. Robertson", robertson_q: "Edward Q. Robertson"},
+        {
+            (W_BEYOND, ROBERTSON, "Author"),
+            (W_BEYOND, ROBERTSON_W, "Author"),
+            (W_OTHER, ROBERTSON, "Author"),
+            (W_OTHER, robertson_q, "Author"),
+        },
+    )
+    with pytest.raises(PlanError, match="not near-duplicates of each other"):
+        plan_repair(cat, PlanInputs(survivors=(ROBERTSON,)))
+
+
+def test_the_archive_scope_names_every_style_row_the_apply_deletes():
+    cat = catalog(
+        {
+            ROBERTSON: "Edward Robertson",
+            ROBERTSON_W: "Edward W. Robertson",
+            PATTERSON: "James Patterson",
+            FOX: "Candice Fox",
+            COMBINED: "James Patterson & Candice Fox",
+        },
+        {
+            (W_BEYOND, ROBERTSON, "Author"),
+            (W_BEYOND, ROBERTSON_W, "Author"),
+            (W_OTHER, ROBERTSON_W, "Author"),
+            (W_BLACK, COMBINED, "Author"),
+        },
+        legacy_styles={
+            ROBERTSON: ((uid(500), "pacing"), (uid(501), "tone")),
+            ROBERTSON_W: ((uid(500), "pacing"),),
+            COMBINED: ((uid(502), "humor"),),
+        },
+        holdings={
+            ROBERTSON: StyleHolding(3, "tagged", 2),  # moves to the survivor
+            ROBERTSON_W: StyleHolding(0, "not_enough_evidence"),  # its record is replaced by the move
+            COMBINED: StyleHolding(4, "tagged", 1),  # dropped
+        },
+    )
+    scope = plan_repair(cat, PlanInputs()).archive_scope()
+    assert scope == {
+        # The moved legacy row (uid 501) is kept; the duplicate and the combined row's are deleted.
+        "legacy_author_styles": sorted([(ROBERTSON, uid(500), "pacing"), (COMBINED, uid(502), "humor")]),
+        "scouted_style_tags": [COMBINED],
+        "scout_records": sorted([COMBINED, ROBERTSON_W]),
+        "blended_profiles": sorted([COMBINED, ROBERTSON]),
+    }
+
+
 def test_two_combined_shaped_rows_are_never_merged_as_near_duplicates():
     # Neither can be split (no row for Candice Fox), and their texts differ by one initial.
     first, second = uid(19), uid(20)
@@ -558,11 +704,12 @@ def test_the_report_round_trips_and_states_its_counts():
         lambda p: p["operations"].append(["drop_link", W_OTHER, PATTERSON, "Author"]),
         lambda p: p["operations"].__setitem__(0, ["repoint_link", *p["operations"][0][1:]]),
         lambda p: p.__setitem__("tool", "isbn-repair-145"),
-        lambda p: p.__setitem__("format_version", 2),
+        lambda p: p.__setitem__("format_version", 1),  # a report from before the survivors input
         lambda p: p["inputs"].__setitem__("create_missing_authors", "yes"),
         # Inputs are hashed with the operations: an edited input is an edited report.
         lambda p: p["inputs"]["exclude_authors"].clear(),
         lambda p: p["inputs"]["remove_links"].clear(),
+        lambda p: p["inputs"]["survivors"].append(PATTERSON),
         lambda p: p["inputs"].__setitem__("create_missing_authors", True),
     ],
 )
@@ -694,3 +841,29 @@ def test_catalog_reads_name_their_columns(name, sql):
 def test_style_fingerprint_reads_name_their_columns(name, sql):
     compiled = acr.style_fingerprint_statements()[name].compile(dialect=postgresql.dialect())
     assert str(compiled) == sql
+
+
+@pytest.mark.parametrize(
+    ("name", "columns"),
+    [
+        ("legacy_author_styles", ["author_styles.attribute_type", "styles.name AS style_name", "styles.category"]),
+        ("scouted_style_tags", ["style_vocabulary.status", "author_scouted_style_tags.provenance"]),
+        ("scout_records", ["style_scout_records.research_note", "style_scout_records.search_queries"]),
+        ("blended_profiles", ["author_style_tags.computed_at", "style_vocabulary.name AS tag_name"]),
+    ],
+)
+def test_archive_reads_name_their_columns(name, columns):
+    sql = str(acr.archive_statements([uid(1)])[name].compile(dialect=postgresql.dialect()))
+    assert "*" not in sql
+    for column in columns:
+        assert column in sql
+
+
+def test_the_style_archive_is_in_the_report_but_not_in_the_hash():
+    plan = _sample_plan()
+    plain = json.loads(_report(plan))
+    plan.archive_rows = {"scout_records": [{"author_id": COMBINED, "research_note": "An invented note."}]}
+    archived = json.loads(_report(plan))
+    assert archived["style_archive"]["scout_records"][0]["research_note"] == "An invented note."
+    assert archived["summary"]["style_archive"] == {"scout_records": 1}
+    assert archived["plan_sha256"] == plain["plan_sha256"]

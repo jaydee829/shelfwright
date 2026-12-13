@@ -3088,6 +3088,19 @@ next quota day.
   a name with no comma, then the fuller name. Left for the operator: a spelling difference
   with equal links, and a group in which any two names are not near-duplicates of each other
   ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
+- **Survivor names (owner review of the prod dry run, 2026-12-13).** The row with more links
+  survives, but never with an ALL-CAPS or oddly spaced name when a well-formed variant is in
+  the group: it takes that variant's name (`rename_author`, run after the deletes, which free
+  the name's `uq_authors_name_lower` key). Accents are not judged ("Hernan Diaz" is right).
+  `--survivor <author_id>` (repeatable, hashed with the inputs) picks the row and name in a
+  detected group and resolves a tied spelling pair; it never creates a merge (no group, two
+  choices in one group, or a conflicting group: refused).
+- **Deleted style data is archived in the report (owner rule: style data is test material).**
+  `style_archive` copies every style row the apply deletes, in full: legacy links (style
+  name, category, attribute type, author name), scouted tags (field, name, status,
+  provenance, scouted_at), scout records (every column, including the research note and
+  search queries; also a survivor's own record that a move replaces) and blends. Read in the
+  dry run's snapshot; not part of the hash.
 - **The style rows of every retired author and every merge survivor are fingerprinted in the
   plan**: counts, record outcome and a digest of the scout record's time and attempts and of
   which tags it holds. A re-scout of the same size between dry run and apply is drift, and so
@@ -3150,8 +3163,10 @@ next quota day.
   author the apply just deleted; that insert fails its foreign key and the task records a
   failed scout (paid calls lost, retried later). Found by adversarial review, not
   reproduced; the window is the apply's transaction (seconds).
-- Deleted style tags, scout records and blends are not in the report; the backup is their
-  only copy.
+- The style archive is a copy taken at dry-run time. A legacy link, scouted tag or scout
+  record that changes before the apply makes the apply refuse (tokens and fingerprints).
+  Blends are not fingerprinted: a blend recomputed between the two runs (a work of a retired
+  author scouted) is deleted as it then is, and the archive holds the dry run's version.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the
   db_integration suite of this tool (CLI dry run → remove-links → dry run → apply; drift,
   operation flip, re-scout lock, edited report, `gs://`). Not run against prod: the owner's

@@ -60,7 +60,18 @@ report's sections:
 - `near_duplicates`: each survivor and the rows merged into it, with the `basis`
   (`initials`, `punctuation`, `word_order`, `spelling`) and **every work of every row**.
   A merge moves all of the merged row's works: check that none of them is by a different
-  person who happens to share the name.
+  person who happens to share the name. `survivor.chosen_by` is `links` (the row with more
+  links) or `operator` (`--survivor`); `survivor.name_after` is the name the row keeps. An
+  ALL-CAPS or oddly spaced survivor name ("H. G. PARRY", "Scarlett St.  Clair") is replaced by
+  a well-formed variant from the group ("H.G. Parry") and listed as a `rename_author`
+  operation. Accents are not judged ("Hernan Diaz" is how his books print it): where the
+  better-linked spelling is the wrong one ("Abi Dare" over "Abi Daré"), choose with
+  `--survivor` in step 2.
+- `style_archive`: the full content of every style row the apply deletes. Legacy links (style
+  name, category, attribute type, author name), scouted tags (field, tag name, status,
+  provenance, scouted_at), scout records (every column, including the research note and the
+  search queries) and blended profiles. Style data is test material and is never thrown out:
+  this section and the backup are its copies. It is not part of the hash.
 - `report_only` (never applied):
   - `contributor_review`: contributors whose only work in the catalog is this one, on a work
     with other contributors, and not corroborated by a combined credit on the same work. Most
@@ -69,7 +80,9 @@ report's sections:
   - `combined_credit_partial`: a combined row where some part has no author row yet. Planned
     only with `--create-missing-authors` (step 2).
   - `near_duplicate_needs_decision`: equal link counts and a spelling difference, so the
-    tool cannot tell which spelling is right.
+    tool cannot tell which spelling is right (resolve with `--survivor`), or a group with two
+    names that are not near-duplicates of each other (two different initials; exclude one
+    with `--exclude-authors`).
   - `combined_credit_excluded`, `separator_names_left_alone`: rows with a separator that are
     left alone (organizations, "Last, First" names, parts that match no author).
 
@@ -134,12 +147,17 @@ Write the decisions as files (local or `gs://`):
   `#` starts a comment. Check the book at a source you trust before naming a link.
 - `exclude.txt` (optional): one author UUID per line: rows the plan must not touch (a
   near-duplicate pair that is really two people, a combined row you want to look at later).
+- `--survivor <author_id>` (repeatable): the row, with its name, that survives its detected
+  near-duplicate group. It also turns a `near_duplicate_needs_decision` spelling pair into a
+  planned merge ("Gabrielle Zevin" over "Grabrielle Zevin"). It cannot create a merge: an
+  author in no detected group, two survivors in one group, or a group with conflicting names
+  is refused. The choices are recorded in the report's inputs and hashed with the plan.
 
 ```bash
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
   -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
   python scripts/repair_author_credits.py --report "data/reports/author-credit-203-plan-$STAMP.json" \
-  --remove-links data/reports/remove-links.txt --exclude-authors data/reports/exclude.txt
+  --remove-links data/reports/remove-links.txt --exclude-authors data/reports/exclude.txt   --survivor <author_id> --survivor <author_id>
 ```
 
 Add `--create-missing-authors` to also split the `combined_credit_partial` rows, creating
@@ -173,7 +191,8 @@ must equal the report's `summary.by_operation`.
 It refuses, changing nothing (exit 1, `REFUSED:` with every differing operation listed both
 ways), when anything moved since the dry run: a new link to a combined or merged row (live
 enrichment), a link that vanished, a repoint that became a drop because the survivor gained
-that credit, a style scout stored for a listed author, a different survivor. Plan again to a
+that credit, a style scout stored for a listed author, a different survivor, a survivor or
+merged row renamed. Plan again to a
 new path, review, approve that one. Running an applied report a second time also refuses (its
 plan no longer exists); that is expected.
 
@@ -193,6 +212,6 @@ by the next re-scout plan as `never_scouted` where they have none.
 ## Rollback
 
 There is no undo tool. The report holds every link, legacy style row and author id it
-changed, so links and author rows can be put back by hand from it; deleted style tags,
-scout records and blends are not in the report (a re-scout recreates tags, at a cost).
-Anything larger: restore the backup from step 0 (`rollback.md` section 5).
+changed, and `style_archive` holds the full content of every deleted style row (legacy
+links, scouted tags, scout records, blends), so all of it can be put back by hand from the
+report. Anything larger: restore the backup from step 0 (`rollback.md` section 5).

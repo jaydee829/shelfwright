@@ -269,16 +269,16 @@ def test_dry_run_then_apply_repairs_every_class_and_nothing_else(manager, tmp_pa
     assert _snapshot(engine) == before, "a dry run must change nothing"
 
     # --- the report says what will happen ---
-    assert report["summary"] | {"by_operation": None, "report_only": None, "operations": None} == {
+    unchecked_here = {"by_operation": None, "report_only": None, "operations": None, "style_archive": None}
+    assert report["summary"] | unchecked_here == {
         "combined_credits": 3,
         "near_duplicate_groups": 2,
         "link_removals": 4,
         "orphans_retired": 3,
         "authors_created": 1,
         "authors_deleted": 8,
-        "by_operation": None,
-        "report_only": None,
-        "operations": None,
+        "authors_renamed": 0,
+        **unchecked_here,
     }
     assert {c["name"] for c in report["combined_credits"]} == {AUTHOR_NAMES[k] for k in ("pf", "pe", "farmer_combined")}
     assert {
@@ -298,6 +298,40 @@ def test_dry_run_then_apply_repairs_every_class_and_nothing_else(manager, tmp_pa
         ]
     )
     by_operation = report["summary"]["by_operation"]
+
+    # The style archive holds, in full, every style row the apply is about to delete.
+    archive = report["style_archive"]
+    retired_ids = {
+        ids[k] for k in ("pf", "pe", "farmer_combined", "robertson", "zevin_typo", "azzarello", "lee", "williams")
+    }
+    s_ids = {v: k[len("style:") :] for k, v in ids.items() if k.startswith("style:")}
+    assert {
+        (r["author_name"], r["style_name"], r["category"], r["attribute_type"]) for r in archive["legacy_author_styles"]
+    } == {
+        ("James Patterson & Candice Fox", "Fast-Paced", "Author", "pacing"),
+        ("Edward Robertson", "Wry", "Author", "humor"),  # the survivor already has it
+        ("Jim Lee", "Fast-Paced", "Author", "pacing"),
+    }
+    assert all(s_ids[UUID(r["style_id"])] == r["style_name"] for r in archive["legacy_author_styles"])
+    # Scouted tags of the rows whose tags are dropped (Edward Robertson's move to the survivor).
+    assert {(UUID(r["author_id"]), r["tag_name"]) for r in archive["scouted_style_tags"]} == {
+        row for row in before["tags:author_scouted"] if row[0] in retired_ids and row[0] != ids["robertson"]
+    }
+    assert all(
+        r["status"] and r["provenance"] in ("evidence", "memory") and r["scouted_at"] and r["field"]
+        for r in archive["scouted_style_tags"]
+    )
+    records = {UUID(r["author_id"]): r for r in archive["scout_records"]}
+    assert set(records) == {ids["pf"], ids["pe"], ids["zevin_typo"], ids["azzarello"]}
+    assert records[ids["pe"]]["outcome"] == "not_enough_evidence"
+    assert all(
+        r["research_note"] == "An invented note." and r["search_queries"] == ["invented query"]
+        for r in records.values()
+    )
+    assert {(UUID(r["author_id"]), r["tag_name"]) for r in archive["blended_profiles"]} == {
+        row for row in before["tags:author_blend"] if row[0] in retired_ids
+    }
+    assert report["summary"]["style_archive"] == {name: len(rows) for name, rows in archive.items()}
 
     # --- apply ---
     assert acr.main(["--apply", "--report", str(report_path)]) == 0
@@ -500,6 +534,105 @@ def test_apply_refuses_while_another_apply_holds_its_lock(manager, tmp_path, cap
         connection.execute(text("SELECT pg_advisory_unlock_all()"))
     holder.dispose()
     assert message in capsys.readouterr().out
+    assert _snapshot(manager.engine) == before
+
+
+def _seed_names(manager) -> dict[str, UUID]:
+    """Near-duplicate pairs whose survivor needs a better name or the operator's choice."""
+    names = {
+        "parry_caps": "H. G. PARRY",
+        "parry": "H.G. Parry",
+        "dare": "Abi Dare",
+        "dare_accent": "Abi Daré",
+        "zevin": "Gabrielle Zevin",
+        "zevin_typo": "Grabrielle Zevin",
+        "kay": "Elliott Kay",
+        "kay_typo": "Elliot Kay",
+    }
+    works = {
+        "magician": ["parry_caps", "parry"],
+        "magician_2": ["parry_caps"],
+        "girl": ["dare", "dare_accent"],
+        "girl_2": ["dare"],
+        "tomorrow": ["zevin", "zevin_typo"],
+        "poor_man": ["kay", "kay_typo"],
+    }
+    ids: dict[str, UUID] = {}
+    with manager.get_session() as session:
+        for key, name in names.items():
+            row = Author(name=name)
+            session.add(row)
+            session.flush()
+            ids[key] = row.id
+        for key, credited in works.items():
+            work = Work(title=f"An Invented Book: {key}")
+            session.add(work)
+            session.flush()
+            ids[f"work:{key}"] = work.id
+            for author_key in credited:
+                session.add(WorkContributor(work_id=work.id, author_id=ids[author_key], role="Author"))
+    return ids
+
+
+def test_survivor_names_and_the_operators_choice_round_trip(manager, tmp_path, capsys):
+    ids = _seed_names(manager)
+    engine = manager.engine
+    before = _snapshot(engine)
+    # A survivor outside any detected group is refused, and no report is written.
+    stray = tmp_path / "stray.json"
+    assert acr.main(["--report", str(stray), "--survivor", str(ids["work:magician"])]) == 1
+    assert acr.main(["--report", str(stray), "--survivor", str(ids["kay"]), "--survivor", str(ids["kay_typo"])]) == 1
+    assert not stray.exists()
+    capsys.readouterr()
+
+    report_path = tmp_path / "plan.json"
+    report = _dry_run(report_path, "--survivor", str(ids["dare_accent"]), "--survivor", str(ids["zevin"]))
+    assert report["inputs"]["survivors"] == sorted([str(ids["dare_accent"]), str(ids["zevin"])])
+    assert report["summary"]["near_duplicate_groups"] == 3
+    assert report["summary"]["authors_renamed"] == 1
+    [left] = report["report_only"]["near_duplicate_needs_decision"]
+    assert {a["name"] for a in left["authors"]} == {"Elliott Kay", "Elliot Kay"}
+    assert {
+        (g["survivor"]["name"], g["survivor"]["name_after"], g["survivor"]["chosen_by"])
+        for g in report["near_duplicates"]
+    } == {
+        ("H. G. PARRY", "H.G. Parry", "links"),
+        ("Abi Daré", "Abi Daré", "operator"),
+        ("Gabrielle Zevin", "Gabrielle Zevin", "operator"),
+    }
+    assert _snapshot(engine) == before
+
+    assert acr.main(["--apply", "--report", str(report_path)]) == 0
+    after = _snapshot(engine)
+    # The better-linked PARRY row stays and takes the well-formed name, after the merged row that
+    # held that name's lower-case key is gone (uq_authors_name_lower).
+    assert after["authors"] == {
+        (ids["parry_caps"], "H.G. Parry", None),
+        (ids["dare_accent"], "Abi Daré", None),
+        (ids["zevin"], "Gabrielle Zevin", None),
+        (ids["kay"], "Elliott Kay", None),
+        (ids["kay_typo"], "Elliot Kay", None),
+    }
+    assert _credits(engine) == {
+        "An Invented Book: magician": {("H.G. Parry", "Author")},
+        "An Invented Book: magician_2": {("H.G. Parry", "Author")},
+        "An Invented Book: girl": {("Abi Daré", "Author")},
+        "An Invented Book: girl_2": {("Abi Daré", "Author")},
+        "An Invented Book: tomorrow": {("Gabrielle Zevin", "Author")},
+        "An Invented Book: poor_man": {("Elliott Kay", "Author"), ("Elliot Kay", "Author")},
+    }
+
+
+def test_a_renamed_survivor_since_the_report_refuses(manager, tmp_path, capsys):
+    ids = _seed_names(manager)
+    report_path = tmp_path / "plan.json"
+    _dry_run(report_path)
+    with manager.get_session() as session:
+        session.execute(Author.__table__.update().where(Author.id == ids["parry_caps"]).values(name="H. G. Parry"))
+    before = _snapshot(manager.engine)
+    capsys.readouterr()
+    assert acr.main(["--apply", "--report", str(report_path)]) == 1
+    assert "in the report, no longer planned: ['rename_author'" in capsys.readouterr().out
     assert _snapshot(manager.engine) == before
 
 

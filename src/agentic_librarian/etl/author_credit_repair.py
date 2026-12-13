@@ -31,7 +31,13 @@ comma alone:
 * two rows are near-duplicates only when both are linked to the SAME work and
   `author_credit_names.near_duplicate` says one person. The survivor is the row with more
   links. Left for the operator: a spelling difference with equal links, and a group where
-  any two names are not near-duplicates of each other (two different initials).
+  any two names are not near-duplicates of each other (two different initials). The
+  survivor row never keeps an ALL-CAPS or oddly spaced name when a well-formed variant is in
+  the group (`rename_author`); accents are not judged. `--survivor` lets the operator pick
+  the row and name in a detected group (and settle a tied pair), never create a merge.
+
+Every style row the apply deletes is copied in full into the report's `style_archive`
+(owner rule: style data is test material and is never thrown out).
 
 What happens to every row that references a retired or merged author (the FKs have no ON
 DELETE action, so nothing is left to them):
@@ -104,7 +110,10 @@ from agentic_librarian.db.models import (
     Author,
     AuthorScoutedStyleTag,
     AuthorStyle,
+    AuthorStyleTag,
+    Style,
     StyleScoutRecord,
+    StyleVocabularyTag,
     Work,
     WorkContributor,
 )
@@ -117,6 +126,7 @@ from agentic_librarian.etl.author_credit_names import (
     full_name_shaped,
     name_key,
     near_duplicate,
+    well_formed,
 )
 from agentic_librarian.etl.style_rescout import APPLY_LOCK_NAMESPACE as RESCOUT_LOCK_NAMESPACE
 from agentic_librarian.etl.style_rescout import database_label
@@ -126,7 +136,7 @@ from agentic_librarian.style_vocab.service import DROP, MOVE, NOTHING, StyleHold
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 TOOL_NAME = "author-credit-repair-203"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # 2: `survivors` input, rename_author, the style archive
 AUTHOR_ROLE = "Author"
 NEW = "new:"  # an author the plan creates, named by its name key until it has an id
 
@@ -158,6 +168,7 @@ DROP_STYLE_TAGS = "drop_style_tags"
 MERGE_AUTHOR = "merge_author"
 RETIRE_COMBINED = "retire_combined"
 RETIRE_ORPHAN = "retire_orphan"
+RENAME_AUTHOR = "rename_author"
 RECOMPUTE_PROFILE = "recompute_author_profile"
 OPERATIONS = (
     REMOVE_LINK,
@@ -174,6 +185,7 @@ OPERATIONS = (
     MERGE_AUTHOR,
     RETIRE_COMBINED,
     RETIRE_ORPHAN,
+    RENAME_AUTHOR,
     RECOMPUTE_PROFILE,
 )
 
@@ -245,17 +257,21 @@ class PlanInputs:
         remove_links: Links the operator judged wrong, (work_id, author_id, role).
         create_missing_authors: Split a combined credit whose other parts have no row yet,
             creating them.
+        survivors: Author ids the operator chose to survive their detected near-duplicate
+            group, with their own name. Each must belong to a group the tool detected.
     """
 
     exclude_authors: tuple[str, ...] = ()
     remove_links: tuple[Link, ...] = ()
     create_missing_authors: bool = False
+    survivors: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
             "exclude_authors": list(self.exclude_authors),
             "remove_links": [list(link) for link in self.remove_links],
             "create_missing_authors": self.create_missing_authors,
+            "survivors": list(self.survivors),
         }
 
 
@@ -272,16 +288,33 @@ class Plan:
     style_merges: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     style_ops: list[Token] = field(default_factory=list)
     deletes: list[Token] = field(default_factory=list)
+    # (survivor, old name, new name): run after the deletes, which free the name's
+    # lower-case key held by the merged row (uq_authors_name_lower).
+    renames: list[Token] = field(default_factory=list)
     recompute: list[str] = field(default_factory=list)
+    # What the style archive holds, decided with the plan (see `archive_scope`).
+    archive: dict[str, list] = field(default_factory=dict)
+    # The full rows of that scope, read by the dry run (`load_archive`); report only, not hashed.
+    archive_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     sections: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     report_only: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
         tokens = [(CREATE_AUTHOR, key, display) for key, display in self.creates]
-        tokens += self.link_ops + self.legacy_ops + self.style_rows + self.style_ops + self.deletes
+        tokens += self.link_ops + self.legacy_ops + self.style_rows + self.style_ops + self.deletes + self.renames
         tokens += [(RECOMPUTE_PROFILE, author_id) for author_id in self.recompute]
         return sorted(tokens)
+
+    def archive_scope(self) -> dict[str, list]:
+        """Which style rows the apply deletes, so the dry run can copy them into the report.
+
+        ``legacy_author_styles``: (author, style, attribute) of every legacy link deleted;
+        ``scouted_style_tags``: authors whose scouted tags are dropped (a move keeps them);
+        ``scout_records``: authors whose scout record is deleted, by a drop or because a
+        move replaces the survivor's own; ``blended_profiles``: deleted authors with a blend.
+        """
+        return {name: sorted(items) for name, items in self.archive.items()}
 
     def counts(self) -> dict[str, int]:
         tally = Counter(token[0] for token in self.operations())
@@ -330,6 +363,11 @@ def _validate_inputs(catalog: Catalog, inputs: PlanInputs) -> None:
             raise PlanError(f"excluded author {author_id} does not exist")
     if len(set(inputs.remove_links)) != len(inputs.remove_links):
         raise PlanError("a link is listed more than once in the removals")
+    if len(set(inputs.survivors)) != len(inputs.survivors):
+        raise PlanError("a survivor is listed more than once")
+    for author_id in inputs.survivors:
+        if author_id not in catalog.authors:
+            raise PlanError(f"survivor {author_id} does not exist")
     for link in inputs.remove_links:
         if link not in catalog.links:
             raise PlanError(f"cannot remove {list(link)}: no such work_contributors row")
@@ -447,25 +485,17 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
 
     survivor_of: dict[str, str] = {}
     merge_groups: list[tuple[str, list[tuple[str, str]]]] = []
+    chosen = set(inputs.survivors)
+    used_choices: set[str] = set()
+    survivor_info: dict[str, dict[str, str]] = {}  # survivor -> {"chosen_by", "name_after"}
+
+    def rank(a: str) -> tuple:
+        # More links, then a display name with no comma ("Edward Robertson", not
+        # "Robertson, Edward"), then the fuller name (more initials), then the id.
+        name = catalog.authors[a]
+        return (-len(links_of[a]), "," in name, -len(name.split()), -len(name), a)
+
     for members in sorted((sorted(m) for m in groups.values()), key=lambda m: m[0]):
-        ranked = sorted(
-            members,
-            # More links, then a display name with no comma ("Edward Robertson", not
-            # "Robertson, Edward"), then the fuller name (more initials), then the id.
-            key=lambda a: (
-                -len(links_of[a]),
-                "," in catalog.authors[a],
-                -len(catalog.authors[a].split()),
-                -len(catalog.authors[a]),
-                a,
-            ),
-        )
-        survivor = ranked[0]
-        losers = sorted(ranked[1:])
-        bases = {loser: basis_between(survivor, loser) for loser in losers}
-        tied_spelling = any(
-            len(links_of[loser]) == len(links_of[survivor]) and bases[loser] == SPELLING for loser in losers
-        )
         # Every pair must read as one person, not only each loser against the survivor:
         # "Edward W." and "Edward Q." both match a bare "Edward Robertson" and are two people.
         conflicting = any(
@@ -473,21 +503,53 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             for index, first in enumerate(members)
             for second in members[index + 1 :]
         )
+        picked = sorted(chosen & set(members))
+        if len(picked) > 1:
+            raise PlanError(f"more than one survivor chosen in one near-duplicate group: {', '.join(picked)}")
+        if picked and conflicting:
+            raise PlanError(
+                f"survivor {picked[0]} is in a group whose names are not near-duplicates of each other "
+                f"({', '.join(repr(catalog.authors[a]) for a in members)}); exclude the other person with "
+                "--exclude-authors and plan again"
+            )
+        used_choices.update(picked)
+        ranked = sorted(members, key=rank)
+        survivor = picked[0] if picked else ranked[0]
+        losers = sorted(a for a in members if a != survivor)
+        bases = {loser: basis_between(survivor, loser) for loser in losers}
+        tied_spelling = not picked and any(
+            len(links_of[loser]) == len(links_of[survivor]) and bases[loser] == SPELLING for loser in losers
+        )
         if tied_spelling or conflicting:
             report_only["near_duplicate_needs_decision"].append(
                 {
                     "authors": [
                         {"author_id": a, "name": catalog.authors[a], "links": len(links_of[a])} for a in members
                     ],
-                    "reason": "spelling differs and the link counts tie"
+                    "reason": "spelling differs and the link counts tie (choose one with --survivor)"
                     if tied_spelling
                     else "two of these names are not near-duplicates of each other",
                 }
             )
             continue
+        name_after = catalog.authors[survivor]
+        if not picked and not well_formed(name_after):
+            # Keep the better-linked row, but not an ALL-CAPS or oddly spaced name when a
+            # well-formed variant of it is in the group.
+            better = sorted((a for a in losers if well_formed(catalog.authors[a])), key=rank)
+            if better:
+                name_after = catalog.authors[better[0]]
+                plan.renames.append((RENAME_AUTHOR, survivor, catalog.authors[survivor], name_after))
+        survivor_info[survivor] = {"chosen_by": "operator" if picked else "links", "name_after": name_after}
         merge_groups.append((survivor, [(loser, bases[loser]) for loser in losers]))
         for loser in losers:
             survivor_of[loser] = survivor
+
+    for author_id in sorted(chosen - used_choices):
+        raise PlanError(
+            f"survivor {author_id} ({catalog.authors[author_id]!r}) is in no detected near-duplicate group; "
+            "--survivor only chooses within a group the tool found"
+        )
 
     def resolve(author_id: str) -> str:
         return survivor_of.get(author_id, author_id)
@@ -554,10 +616,25 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     used_new = sorted({t[len(NEW) :] for targets in resolved_targets.values() for t in targets if t.startswith(NEW)})
     plan.creates = [(key, create_display[key]) for key in used_new]
 
-    # 6. Legacy styles, style rows, deletes.
+    # 6. Legacy styles, style rows, deletes; and which deleted style rows the report archives.
+    archive: dict[str, list] = {
+        "legacy_author_styles": [],
+        "scouted_style_tags": [],
+        "scout_records": [],
+        "blended_profiles": [],
+    }
+
+    def archive_dropped(author_id: str, holding: StyleHolding) -> None:
+        if holding.links:
+            archive["scouted_style_tags"].append(author_id)
+        if holding.record_outcome is not None:
+            archive["scout_records"].append(author_id)
+
     for survivor, losers in merge_groups:
         kept = set(catalog.legacy_styles.get(survivor, ()))
         holding = catalog.holding(survivor)
+        # Whose scout record sits on the survivor now: a move deletes it before taking the loser's.
+        record_owner = survivor if holding.record_outcome is not None else None
         # The survivor's own scout is snapshotted too: a move deletes its record first, so a
         # scout stored on it since the report must change the plan (Codex review, PR #217).
         _add_style_rows(plan, survivor, holding, catalog.style_fingerprints.get(survivor, ""))
@@ -565,6 +642,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             for style_id, attribute in sorted(catalog.legacy_styles.get(loser, ())):
                 if (style_id, attribute) in kept:
                     plan.legacy_ops.append((DROP_LEGACY_STYLE, loser, style_id, attribute))
+                    archive["legacy_author_styles"].append((loser, style_id, attribute))
                 else:
                     plan.legacy_ops.append((MOVE_LEGACY_STYLE, loser, survivor, style_id, attribute))
                     kept.add((style_id, attribute))
@@ -573,9 +651,15 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             operation = service.style_merge_operation(holding, loser_holding)
             if operation == MOVE:
                 plan.style_ops.append((MOVE_STYLE_TAGS, loser, survivor))
+                if record_owner is not None:
+                    archive["scout_records"].append(record_owner)
+                record_owner = loser if loser_holding.record_outcome is not None else None
                 holding = StyleHolding(loser_holding.links, loser_holding.record_outcome, holding.profile_links)
             elif operation == DROP:
                 plan.style_ops.append((DROP_STYLE_TAGS, loser, survivor))
+                archive_dropped(loser, loser_holding)
+            if loser_holding.profile_links:
+                archive["blended_profiles"].append(loser)
             plan.deletes.append((MERGE_AUTHOR, loser, survivor))
         plan.style_merges.append((survivor, tuple(loser for loser, _b in losers)))
     for author_id, operation in [(a, RETIRE_COMBINED) for a in sorted(combined_targets)] + [
@@ -583,12 +667,18 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     ]:
         for style_id, attribute in sorted(catalog.legacy_styles.get(author_id, ())):
             plan.legacy_ops.append((DELETE_LEGACY_STYLE, author_id, style_id, attribute))
+            archive["legacy_author_styles"].append((author_id, style_id, attribute))
         holding = catalog.holding(author_id)
         _add_style_rows(plan, author_id, holding, catalog.style_fingerprints.get(author_id, ""))
         if not holding.empty:
             plan.style_ops.append((DROP_STYLE_TAGS, author_id, ""))
+            archive_dropped(author_id, holding)
+            if holding.profile_links:
+                archive["blended_profiles"].append(author_id)
         plan.style_merges.append((author_id, ()))
         plan.deletes.append((operation, author_id))
+
+    plan.archive = archive
 
     # 7. Blends to recompute: every surviving author whose works changed.
     recompute = {survivor for survivor, _l in merge_groups}
@@ -620,6 +710,8 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 "survivor": {
                     "author_id": survivor,
                     "name": catalog.authors[survivor],
+                    "name_after": survivor_info[survivor]["name_after"],
+                    "chosen_by": survivor_info[survivor]["chosen_by"],
                     "works": _work_refs(catalog, links_of[survivor]),
                 },
                 "merged": [
@@ -762,9 +854,11 @@ def summarize(plan: Plan) -> dict[str, Any]:
         "orphans_retired": len(plan.sections.get("orphans_retired", [])),
         "authors_created": counts[CREATE_AUTHOR],
         "authors_deleted": counts[MERGE_AUTHOR] + counts[RETIRE_COMBINED] + counts[RETIRE_ORPHAN],
+        "authors_renamed": counts[RENAME_AUTHOR],
         "operations": len(plan.operations()),
         "by_operation": counts,
         "report_only": {name: len(items) for name, items in plan.report_only.items()},
+        "style_archive": {name: len(rows) for name, rows in plan.archive_rows.items()},
     }
 
 
@@ -780,6 +874,9 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
         "summary": summarize(plan),
         **plan.sections,
         "report_only": plan.report_only,
+        # Owner rule: style data is test material and is never thrown out. Every style row the
+        # apply deletes is copied here in full; it is not part of the hash.
+        "style_archive": plan.archive_rows,
         "plan_sha256": plan_sha256(plan.inputs, operations),
         "operations": [list(token) for token in operations],
     }
@@ -822,12 +919,14 @@ def parse_report(report_text: str) -> Report:
         excluded = raw_inputs.get("exclude_authors")
         links = raw_inputs.get("remove_links")
         create = raw_inputs.get("create_missing_authors")
-        if not isinstance(excluded, list) or not isinstance(links, list) or not isinstance(create, bool):
+        survivors = raw_inputs.get("survivors")
+        if not all(isinstance(v, list) for v in (excluded, links, survivors)) or not isinstance(create, bool):
             raise ReportError("the report's inputs are malformed")
         inputs = PlanInputs(
             exclude_authors=tuple(_canonical(a, "an excluded author") for a in excluded),
             remove_links=tuple(_link(link, "a removed link") for link in links),
             create_missing_authors=create,
+            survivors=tuple(_canonical(a, "a survivor") for a in survivors),
         )
     except PlanError as error:
         raise ReportError(str(error)) from error
@@ -924,6 +1023,121 @@ def build_plan(session: Session, inputs: PlanInputs) -> Plan:
     return plan_repair(load_catalog(session), inputs)
 
 
+_RECORD_ARCHIVE_COLUMNS = (
+    "id",
+    "author_id",
+    "scouted_at",
+    "outcome",
+    "outcome_reason",
+    "search_fired",
+    "search_queries",
+    "research_attempts",
+    "source_count",
+    "verified",
+    "memory_gate",
+    "memory_gate_reason",
+    "evidence_fields",
+    "memory_fields",
+    "empty_fields",
+    "thin",
+    "research_note",
+    "attempts",
+    "last_failed_at",
+    "last_failure_reason",
+    "prompt_versions",
+)
+
+
+def archive_statements(author_ids: Sequence[UUID]) -> dict[str, Any]:
+    """The reads that copy deleted style rows into the report; every one names its columns."""
+    return {
+        "legacy_author_styles": select(
+            AuthorStyle.author_id,
+            AuthorStyle.style_id,
+            AuthorStyle.attribute_type,
+            Style.name.label("style_name"),
+            Style.category,
+            Style.description,
+        )
+        .join(Style, Style.id == AuthorStyle.style_id)
+        .where(AuthorStyle.author_id.in_(author_ids)),
+        "scouted_style_tags": select(
+            AuthorScoutedStyleTag.author_id,
+            AuthorScoutedStyleTag.vocabulary_id,
+            AuthorScoutedStyleTag.entity,
+            AuthorScoutedStyleTag.field,
+            AuthorScoutedStyleTag.kind,
+            StyleVocabularyTag.name.label("tag_name"),
+            StyleVocabularyTag.status,
+            AuthorScoutedStyleTag.provenance,
+            AuthorScoutedStyleTag.scouted_at,
+        )
+        .join(StyleVocabularyTag, StyleVocabularyTag.id == AuthorScoutedStyleTag.vocabulary_id)
+        .where(AuthorScoutedStyleTag.author_id.in_(author_ids)),
+        "scout_records": select(*(getattr(StyleScoutRecord, name) for name in _RECORD_ARCHIVE_COLUMNS)).where(
+            StyleScoutRecord.author_id.in_(author_ids)
+        ),
+        "blended_profiles": select(
+            AuthorStyleTag.author_id,
+            AuthorStyleTag.vocabulary_id,
+            AuthorStyleTag.entity,
+            AuthorStyleTag.field,
+            AuthorStyleTag.kind,
+            StyleVocabularyTag.name.label("tag_name"),
+            StyleVocabularyTag.status,
+            AuthorStyleTag.computed_at,
+        )
+        .join(StyleVocabularyTag, StyleVocabularyTag.id == AuthorStyleTag.vocabulary_id)
+        .where(AuthorStyleTag.author_id.in_(author_ids)),
+    }
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def load_archive(session: Session, plan: Plan, authors: Mapping[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """Copy, in full, every style row the plan's apply deletes (its `archive_scope`).
+
+    Read in the dry run's own snapshot, so the copy is of exactly the rows the plan saw.
+    """
+    scope = plan.archive_scope()
+    out: dict[str, list[dict[str, Any]]] = {name: [] for name in scope}
+    if not style_tag_merge.has_style_tables(session):
+        scope = {**scope, "scouted_style_tags": [], "scout_records": [], "blended_profiles": []}
+    wanted_legacy = set(scope["legacy_author_styles"])
+    owners = {
+        "legacy_author_styles": sorted({author_id for author_id, _s, _a in wanted_legacy}),
+        "scouted_style_tags": scope["scouted_style_tags"],
+        "scout_records": scope["scout_records"],
+        "blended_profiles": scope["blended_profiles"],
+    }
+    for name, author_ids in owners.items():
+        if not author_ids:
+            continue
+        statement = archive_statements([UUID(a) for a in author_ids])[name]
+        for row in session.execute(statement).mappings():
+            item = {key: _plain(value) for key, value in row.items()}
+            if (
+                name == "legacy_author_styles"
+                and (
+                    item["author_id"],
+                    item["style_id"],
+                    item["attribute_type"],
+                )
+                not in wanted_legacy
+            ):
+                continue  # moved to the survivor, not deleted
+            item["author_name"] = authors.get(item["author_id"], "")
+            out[name].append(item)
+        out[name].sort(key=lambda item: json.dumps(item, sort_keys=True, default=str))
+    return out
+
+
 # Where each operation's tokens hold author ids (a `new:` author has no id yet).
 _AUTHOR_POSITIONS = {
     REMOVE_LINK: (2,),
@@ -940,6 +1154,7 @@ _AUTHOR_POSITIONS = {
     MERGE_AUTHOR: (1, 2),
     RETIRE_COMBINED: (1,),
     RETIRE_ORPHAN: (1,),
+    RENAME_AUTHOR: (1,),
     RECOMPUTE_PROFILE: (1,),
 }
 
@@ -1036,6 +1251,14 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
                 )
     for token in plan.deletes:
         _execute_one(session, delete(Author).where(Author.id == UUID(token[1])), str(token))
+    # After the deletes: the new name's lower-case key may belong to a row deleted just above.
+    for token in plan.renames:
+        _, author_id, old_name, new_name = token
+        _execute_one(
+            session,
+            update(Author).where(Author.id == UUID(author_id), Author.name == old_name).values(name=new_name),
+            str(token),
+        )
     recomputed = style_tag_merge.recompute_author_profiles(session, [_id(a, created) for a in plan.recompute])
     counts = plan.counts()
     counts["authors_recomputed"] = recomputed
@@ -1157,6 +1380,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         if args.remove_links
         else (),
         create_missing_authors=args.create_missing_authors,
+        survivors=tuple(sorted(_canonical(value, "--survivor") for value in args.survivor or ())),
     )
     location = _location(args.report)
     database = database_label(db_manager.engine)
@@ -1164,7 +1388,9 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         session.execute(READ_ONLY_SNAPSHOT)
         if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
             raise RepairRefusedError("the dry-run transaction is not READ ONLY; nothing was read")
-        plan = build_plan(session, inputs)
+        catalog = load_catalog(session)
+        plan = plan_repair(catalog, inputs)
+        plan.archive_rows = load_archive(session, plan, catalog.authors)
         session.rollback()
     data = serialize_report(plan, generated_at=datetime.now(UTC).isoformat(), database=database).encode("utf-8")
     try:
@@ -1239,6 +1465,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Dry run: also split combined credits whose other parts have no author row yet, creating them.",
     )
     parser.add_argument(
+        "--survivor",
+        action="append",
+        metavar="AUTHOR_ID",
+        help="Dry run, repeatable: the row (and name) that survives its detected near-duplicate group. Also "
+        "resolves a group left for decision. Refused if the author is in no detected group.",
+    )
+    parser.add_argument(
         "--expect-report-sha256",
         help="Apply: refuse unless the report's bytes have this SHA-256 (the dry run prints it).",
     )
@@ -1261,10 +1494,10 @@ def main(argv: list[str] | None = None) -> int:
         if db_manager.engine.dialect.name != "postgresql":
             raise RepairRefusedError("this tool only runs against PostgreSQL")
         if args.apply:
-            if args.exclude_authors or args.remove_links or args.create_missing_authors:
+            if args.exclude_authors or args.remove_links or args.create_missing_authors or args.survivor:
                 raise RepairRefusedError(
-                    "--exclude-authors, --remove-links and --create-missing-authors are dry-run inputs; an apply "
-                    "uses the ones recorded in the report"
+                    "--exclude-authors, --remove-links, --create-missing-authors and --survivor are dry-run inputs; "
+                    "an apply uses the ones recorded in the report"
                 )
             _apply(db_manager, args)
         else:
