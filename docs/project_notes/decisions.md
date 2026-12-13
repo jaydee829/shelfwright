@@ -3040,7 +3040,10 @@ next quota day.
   enabled: on a Monday the later one would refuse while the other runs, and together they
   could reach 1,500 grounded calls, the whole free allowance.
 - A timeout or a killed task loses only the in-flight entities' calls; the next run of the
-  same report continues. A local write killed mid-way can leave a truncated report, which
+  same report continues. The apply lock is released when the server sees the killed task's
+  connection close; if that connection is left half-open, a run started right after a
+  cancel can refuse ("another apply is running") until the server drops it. Nothing is
+  spent either way. A local write killed mid-way can leave a truncated report, which
   apply refuses; a Cloud Storage upload is atomic.
 - `jobs update --set-env-vars` would wipe the pin; the fixed `--require-report-sha256` turns
   that into a refusal, not an unreviewed apply.
