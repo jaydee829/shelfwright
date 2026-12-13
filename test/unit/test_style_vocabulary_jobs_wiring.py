@@ -63,7 +63,8 @@ def test_the_discriminator_job_runs_the_capped_run_and_the_digest_job_sends_the_
     run_args = tool.build_parser().parse_args(_job_args("DISCRIMINATOR_ARGS"))
     assert run_args.command == "run" and not run_args.dry_run
     assert run_args.max_grounded_calls == 50 == tool.DEFAULT_MAX_GROUNDED_CALLS
-    assert run_args.max_grounded_calls % disc.WORST_CASE_GROUNDED_CALLS == 0
+    # At least 16 proposals a run even if every one needs every research retry.
+    assert run_args.max_grounded_calls // disc.WORST_CASE_GROUNDED_CALLS >= 16
     digest_args = tool.build_parser().parse_args(_job_args("DIGEST_ARGS"))
     assert digest_args.command == "digest" and not digest_args.dry_run
 

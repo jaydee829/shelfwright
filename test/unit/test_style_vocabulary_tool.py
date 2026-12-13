@@ -35,7 +35,7 @@ class FakeDiscriminator:
         answer = self.answers.get(proposal.name, Verdict("reject", "Not a quality of the writing."))
         if isinstance(answer, Exception):
             raise answer
-        return Outcome(proposal, answer, Calls(grounded=2, ungrounded=1, search_queries=2))
+        return Outcome(proposal, answer, Calls(grounded=3, ungrounded=1, search_queries=2))
 
 
 class NoSession:
@@ -164,7 +164,7 @@ def test_the_trial_command_writes_its_results_and_opens_no_session(tmp_path, cap
     assert code == 0
     written = json.loads(out.read_text(encoding="utf-8"))
     assert sum(written["counts"].values()) == len(tool.read_trial_input(INPUTS))
-    assert len(fake.asked) == 3  # the cap: 6 grounded calls at 2 per proposal
+    assert len(fake.asked) == 6 // disc.WORST_CASE_GROUNDED_CALLS  # the cap reserves the worst case
     assert "summary:" in capsys.readouterr().out
 
 
@@ -173,3 +173,37 @@ def test_the_run_parser_has_the_cap_and_the_retry_backoff():
     assert (args.max_grounded_calls, args.retry_after_days, args.dry_run) == (50, 3, False)
     with pytest.raises(SystemExit):
         tool.build_parser().parse_args(["decide", "--scope", "book", "--field", "tone", "--name", "X", "approve"])
+
+
+def test_the_trial_counts_research_calls_and_each_miss_by_its_grounding_record():
+    """Prod trial 2026-12-13: 19 deferrals said "search did not fire" but not whether the
+    provider sent no grounding record or an empty one. The trial now says, per attempt."""
+    missed = [
+        {"attempt": 1, "grounding_record": "absent"},
+        {"attempt": 2, "grounding_record": "empty"},
+        {"attempt": 3, "grounding_record": "absent"},
+    ]
+    items = [
+        tool.TrialItem(
+            "book",
+            "tone",
+            "Cozy",
+            "discriminated",
+            "deferred",
+            evidence={"research_attempts": 3, "missed_attempts": missed},
+        ),
+        tool.TrialItem(
+            "book",
+            "tone",
+            "Gothic",
+            "discriminated",
+            "reject",
+            evidence={"research_attempts": 2, "missed_attempts": missed[:1]},
+        ),
+        tool.TrialItem("book", None, "dark", "screened", "already_a_tag"),
+    ]
+    assert tool.search_summary(items) == {
+        "research_calls": 5,
+        "fired": 1,
+        "missed": {"absent": 3, "empty": 1, "unreported": 0},
+    }

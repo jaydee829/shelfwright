@@ -6,7 +6,11 @@
     "1": "56bedd851abcced8d3e7c3bde07f0c0c4cbbf4e940b8dc140d09b62763bb0f69"
   },
   "discriminator_research": {
-    "1": "c2bf515871cd81c59c2a55120344052cf986d54d654dd51f00e47447015ab2a0"
+    "1": "c2bf515871cd81c59c2a55120344052cf986d54d654dd51f00e47447015ab2a0",
+    "2": "67445f2e47c98038b3759a37ec29f4a6097833a7c2a9e5cae987d236394f49c0"
+  },
+  "discriminator_retry_search": {
+    "1": "cb87f414d6917ba9f98fbd23735c08e687cb9bd747b75cfcde924ddf673e6bce"
   },
   "memory_classify": {
     "1": "44e74edbc1a9e982d7d73f3eb5bad4e6ccb95f272f6f7bb36a0ffb7a6ca9b559"

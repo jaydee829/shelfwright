@@ -1,6 +1,6 @@
 {
   "captured_from": "b853f84b9c3cff9d5762bfd32210e4e6dd040353",
-  "note": "Rendered by the Python-string builders at captured_from, before the prompts moved to files (ADR-079). The research_*_json cases (ADR-080) were rendered from their prompt files when those files were added. The three edition cases were re-rendered in PR D (ADR-085), when performance_type gained four tags and a maximum of four and became a closed list; their earlier text is under 'superseded'. The discriminator_* cases (ADR-085) were rendered from their prompt files when those files were added.",
+  "note": "Rendered by the Python-string builders at captured_from, before the prompts moved to files (ADR-079). The research_*_json cases (ADR-080) were rendered from their prompt files when those files were added. The three edition cases were re-rendered in PR D (ADR-085), when performance_type gained four tags and a maximum of four and became a closed list; their earlier text is under 'superseded'. The discriminator_* cases (ADR-085) were rendered from their prompt files when those files were added. The discriminator_research_v2 and discriminator_retry_search cases were rendered from their files when research version 2 and the retry prompt were added (after the 2026-12-13 prod trial).",
   "cases": {
     "classify/author": {
       "prompts": {
@@ -229,6 +229,42 @@
         "discriminator_decide": 1
       },
       "text": "You decide whether a proposed tag joins a controlled vocabulary that describes audiobook recordings. Every tag must mean the same thing on every one of them.\n\nField: performance_type. How this recording is cast and produced. It is a closed list: it takes no new tags, so the decision is alias or reject.\n\nApproved tags of this field, with their definitions:\n  - Multicast: Three or more narrators share the book.\n\nProposed tag: \"Multi-Cast\"\n\nLookups in the vocabulary:\n- An approved tag of this field differs only in spelling: Multicast\n\nNearest approved tags of this field by embedding distance (cosine distance: near 0 means close in meaning, above about 0.3 usually unrelated). Distance is only a hint; decide from meaning.\n  (no embeddings available)\n\nWeb evidence about how the term is used (a search note; the only evidence you have):\n<<<\n- Meaning: a {term} feeling of comfort\n- Usage: common in reviews\nVERIFIED: true\nSOURCES: 3\n>>>\n\nDecide exactly one:\n- accept: the term names a general quality of audiobook recordings that belongs in this field, that the web evidence shows in use, and that no approved tag above already covers.\n- alias: the term means the same as one approved tag above (a synonym, a variant spelling, or a narrower or wordier way of saying it). Name that tag exactly as it is listed above.\n- reject: anything else. For example: it belongs in another field, it is a genre, a plot element, a mood the reader feels, praise or criticism, a person, a place, a series or a title, it is too vague to mean the same thing everywhere, or the evidence does not show it in use.\n\nRules:\n- Use only the field, the approved tags, the lookups and the web evidence above.\n- Never alias to a tag that is not listed above.\n- An accepted tag needs a definition: one plain sentence of at most twelve words, in the style of the definitions above.\n- Answer with ONE raw JSON object and nothing else, no code fences:\n{\"decision\": \"accept or alias or reject\", \"alias_to\": \"the approved tag, for alias; otherwise null\", \"definition\": \"the definition, for accept; otherwise null\", \"reason\": \"one line of at most twenty-five words\"}\n"
+    },
+    "discriminator_research_v2/book": {
+      "prompts": {
+        "discriminator_research": 2
+      },
+      "text": "Run this web search first: \"Stream of Consciousness\" book review writing style\n\nThen run at least one more web search for reviews or reader discussion that use the word \"Stream of Consciousness\" about how books are written.\n\nFrom the pages those searches return, report, with a short line for each:\n- Quotes: up to two short phrases, from different pages, that use \"Stream of Consciousness\" about how books are written\n- Meaning: what the term means in those pages\n- Usage: whether reviews, publisher copy or reader discussion use it that way, and how commonly\n- Kind: whether it describes a quality of how books are written, or something else, such as a genre, a mood the reader feels, a plot element, praise or criticism, a person, a place, a series or a title\n- Related terms: other terms those pages use for the same quality\n\nEnd your answer with exactly these lines:\nVERIFIED: true or false\nSOURCES: the number of distinct web pages you actually drew on\n\nWrite VERIFIED: true only if your searches returned at least one page that uses \"Stream of Consciousness\" about how books are written. Answer only from those pages: where they say nothing about a point, write \"not found\" for that point.\n"
+    },
+    "discriminator_research_v2/narrator_braces": {
+      "prompts": {
+        "discriminator_research": 2
+      },
+      "text": "Run this web search first: \"{term} Voice\" audiobook narrator performance\n\nThen run at least one more web search for reviews or reader discussion that use the word \"{term} Voice\" about how audiobook narrators perform.\n\nFrom the pages those searches return, report, with a short line for each:\n- Quotes: up to two short phrases, from different pages, that use \"{term} Voice\" about how audiobook narrators perform\n- Meaning: what the term means in those pages\n- Usage: whether reviews, publisher copy or reader discussion use it that way, and how commonly\n- Kind: whether it describes a quality of how audiobook narrators perform, or something else, such as a genre, a mood the reader feels, a plot element, praise or criticism, a person, a place, a series or a title\n- Related terms: other terms those pages use for the same quality\n\nEnd your answer with exactly these lines:\nVERIFIED: true or false\nSOURCES: the number of distinct web pages you actually drew on\n\nWrite VERIFIED: true only if your searches returned at least one page that uses \"{term} Voice\" about how audiobook narrators perform. Answer only from those pages: where they say nothing about a point, write \"not found\" for that point.\n"
+    },
+    "discriminator_research_v2/edition": {
+      "prompts": {
+        "discriminator_research": 2
+      },
+      "text": "Run this web search first: \"Dramatized\" audiobook production\n\nThen run at least one more web search for reviews or reader discussion that use the word \"Dramatized\" about how audiobook recordings are cast and produced.\n\nFrom the pages those searches return, report, with a short line for each:\n- Quotes: up to two short phrases, from different pages, that use \"Dramatized\" about how audiobook recordings are cast and produced\n- Meaning: what the term means in those pages\n- Usage: whether reviews, publisher copy or reader discussion use it that way, and how commonly\n- Kind: whether it describes a quality of how audiobook recordings are cast and produced, or something else, such as a genre, a mood the reader feels, a plot element, praise or criticism, a person, a place, a series or a title\n- Related terms: other terms those pages use for the same quality\n\nEnd your answer with exactly these lines:\nVERIFIED: true or false\nSOURCES: the number of distinct web pages you actually drew on\n\nWrite VERIFIED: true only if your searches returned at least one page that uses \"Dramatized\" about how audiobook recordings are cast and produced. Answer only from those pages: where they say nothing about a point, write \"not found\" for that point.\n"
+    },
+    "discriminator_retry_search/book_1": {
+      "prompts": {
+        "discriminator_retry_search": 1
+      },
+      "text": "IMPORTANT: your previous answer did not run a web search, so it cannot be used. Run this exact web search now, before anything else: \"Cozy\" book review\nAnswer the request below only from the pages that search returns.\n\n"
+    },
+    "discriminator_retry_search/narrator_2": {
+      "prompts": {
+        "discriminator_retry_search": 1
+      },
+      "text": "IMPORTANT: your previous answer did not run a web search, so it cannot be used. Run this exact web search now, before anything else: \"{search}\" narrator voice\nAnswer the request below only from the pages that search returns.\n\n"
+    },
+    "discriminator_retry_search/edition_2": {
+      "prompts": {
+        "discriminator_retry_search": 1
+      },
+      "text": "IMPORTANT: your previous answer did not run a web search, so it cannot be used. Run this exact web search now, before anything else: \"Multicast\" audiobook cast\nAnswer the request below only from the pages that search returns.\n\n"
     }
   },
   "superseded": {

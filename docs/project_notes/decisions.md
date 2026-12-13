@@ -3112,6 +3112,14 @@ next quota day.
   and end of each discriminator run. A verdict the service refuses, or a database error
   after one retry, is logged as `deferred` and the run goes on. One discriminator run at a
   time (session advisory lock).
+- **Research v2 (after the 2026-12-13 prod trial).** v1 ("report how reviewers use the term")
+  fired a search on 24 of 67 calls; 19 of 43 proposals, mostly short common adjectives, were
+  answered "not found" without searching, even after one generic retry. v2 opens with the exact
+  query ("Run this web search first: \"{term}\" book review writing style"), asks for quotes
+  from the pages, and states VERIFIED as "true only if your searches returned a page". Up to
+  two retries (`RESEARCH_RETRIES = 2`), each prepending `discriminator_retry_search` with a
+  different exact query. Every miss is kept in the evidence with its grounding record (absent /
+  empty), which v1 coerced to `search_queries == []` either way. Safety rules unchanged.
 - **The classify and memory prompts read the database's vocabulary** (`load_vocabulary`, read
   per subject by deep enrichment and per entity by the re-scout). With the seeded tags they
   render byte-identically to the seed constant (golden tests, unit and db_integration).

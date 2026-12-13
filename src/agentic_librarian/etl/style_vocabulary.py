@@ -484,6 +484,19 @@ def _screen(scope: str, field_name: str | None, name: str, vocabulary: Vocabular
     return None
 
 
+def search_summary(items: Sequence[TrialItem]) -> dict:
+    """Research calls made, how many the provider shows a search for, and every miss by its
+    grounding record: ``absent`` (no grounding metadata) or ``empty`` (metadata, no query)."""
+    missed = dict.fromkeys(disc.RECORD_KINDS, 0)
+    calls = 0
+    for item in items:
+        evidence = item.evidence or {}
+        calls += int(evidence.get("research_attempts") or 0)
+        for attempt in evidence.get("missed_attempts") or ():
+            missed[attempt.get("grounding_record") or "unreported"] += 1
+    return {"research_calls": calls, "fired": calls - sum(missed.values()), "missed": missed}
+
+
 def trial_context(scope: str, field_name: str, name: str, vocabulary: Vocabulary) -> Context:
     """A proposal's context from a vocabulary alone (no database, no samples)."""
     entity = _ENTITY_OF_SCOPE[scope]
@@ -786,9 +799,16 @@ def _main_trial(args, db_manager, discriminator, embed) -> int:
         counts[item.result] = counts.get(item.result, 0) + 1
         print(f"{item.result:22} {item.scope}/{item.field or '-'}: {item.name[:60]!r} {item.detail[:120]}")
     print("summary: " + ", ".join(f"{key} {value}" for key, value in sorted(counts.items())))
+    searches = search_summary(items)
+    print(
+        f"research calls {searches['research_calls']}, search fired on {searches['fired']}; missed: record "
+        f"absent {searches['missed']['absent']}, empty {searches['missed']['empty']}, "
+        f"unreported {searches['missed']['unreported']}"
+    )
     if args.out:
         args.out.write_text(
-            json.dumps({"items": [item.to_dict() for item in items], "counts": counts}, indent=2) + "\n",
+            json.dumps({"items": [item.to_dict() for item in items], "counts": counts, "searches": searches}, indent=2)
+            + "\n",
             encoding="utf-8",
         )
         print(f"written: {args.out}")

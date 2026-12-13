@@ -183,7 +183,33 @@ def _discriminator_cases() -> dict[str, Case]:
         approved=(("Multicast", "Three or more narrators share the book."),),
         closed=True,
     )
-    return {
+    current = {
+        "discriminator_research_v2/book": (
+            lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research_v2/narrator_braces": (
+            lambda: discriminator.build_research_prompt("{term} Voice", "narrator"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research_v2/edition": (
+            lambda: discriminator.build_research_prompt("Dramatized", "edition"),
+            ("discriminator_research",),
+        ),
+        "discriminator_retry_search/book_1": (
+            lambda: discriminator.build_retry_instruction("Cozy", "book", 1),
+            ("discriminator_retry_search",),
+        ),
+        "discriminator_retry_search/narrator_2": (
+            lambda: discriminator.build_retry_instruction("{search}", "narrator", 2),
+            ("discriminator_retry_search",),
+        ),
+        "discriminator_retry_search/edition_2": (
+            lambda: discriminator.build_retry_instruction("Multicast", "edition", 2),
+            ("discriminator_retry_search",),
+        ),
+    }
+    return current | {
         "discriminator_research/book": (
             lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
             ("discriminator_research",),

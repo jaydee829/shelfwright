@@ -61,7 +61,7 @@ def test_every_prompt_file_loads_through_importlib_resources():
     folder = resources.files("agentic_librarian.style_vocab").joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
     assert on_disk == sorted(prompt_store.names())
-    assert len(on_disk) == 18
+    assert len(on_disk) == 19
     for name in on_disk:
         prompt = prompt_store.load(name)
         assert prompt.name == name

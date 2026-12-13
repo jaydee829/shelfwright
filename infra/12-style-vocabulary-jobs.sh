@@ -27,8 +27,8 @@
 set -euo pipefail
 source "$(dirname "$0")/00-config.sh"
 
-# The discriminator's cap per run: 2 grounded calls at most per proposal (one retry when the
-# search does not fire), so 50 calls decide at least 25 proposals. The 1,500 grounded prompts a
+# The discriminator's cap per run: 3 grounded calls at most per proposal (two retries when the
+# search does not fire), so 50 calls try at least 16 proposals. The 1,500 grounded prompts a
 # day on gemini-2.5-flash are shared with enrichment and the re-scout (runbook §3, §9).
 DISCRIMINATOR_GROUNDED_CALLS="${STYLE_DISCRIMINATOR_GROUNDED_CALLS:-50}"
 # 50 grounded calls, ~25-50 proposals at well under a minute each (research ~30 s, decide

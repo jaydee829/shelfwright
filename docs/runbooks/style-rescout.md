@@ -465,13 +465,21 @@ field (with definitions and embedding distances within that field), and exact, s
 alias lookups. Legacy free-text styles are never a comparison target; they are only sample
 inputs for the trial ("what if this were proposed?").
 
-**Per proposal:** one grounded research call (two when the search did not fire), one
-ungrounded decision call, and two embeddings at most. Estimate, not measured, on
+**Per proposal:** one grounded research call (up to three when the search does not fire),
+one ungrounded decision call, and two embeddings at most. Estimate, not measured, on
 gemini-2.5-flash ($0.30 / $2.50 per 1M input / output tokens, thinking billed as output):
 research about 2,000 input (with search results) and 1,500 output tokens, about $0.004;
 decision about 1,500 in and 600 out, about $0.002; embeddings under $0.0001. **About $0.006
-per proposal ($0.01 when the research is retried)** while the 1,500 free grounded prompts a
-day last; past them add $0.035 per grounded call. The 43 proposals waiting on 2026-12-13:
+per proposal ($0.01-$0.015 when the research is retried)** while the 1,500 free grounded
+prompts a day last; past them add $0.035 per grounded call.
+
+**First prod trial (2026-12-13, research v1, one generic retry):** 43 proposals, 67 research
+calls, the search fired on 24 (36%); 24 decided (9 accept, 4 alias, 11 reject), 19 deferred
+"search did not fire", almost all short common adjectives (Warm, Cozy, Spooky...). Research v2
+opens with the exact search to run and asks for quotes from the pages; each of two retries
+names a different exact query (`discriminator_retry_search`). The trial now prints, and its
+`--out` JSON stores (`searches`, and `missed_attempts` per item), every miss with its grounding
+record: `absent` (no grounding metadata) or `empty` (metadata, no query). v1 did not record it. The 43 proposals waiting on 2026-12-13:
 about $0.25-$0.45. A tag is decided once, however many works suggested it.
 
 ### Migrate before merging PR D (ADR-058)
@@ -533,7 +541,7 @@ $RUN python scripts/style_vocabulary.py decide --scope book --field tone --name 
 
 A run tries proposals never tried first, then the least recently deferred; one deferred less
 than three days ago waits (`--retry-after-days`). It stops at the cap (each proposal reserves
-two grounded calls), on a provider outage (exit 2), or refuses if another run holds the lock
+three grounded calls), on a provider outage (exit 2), or refuses if another run holds the lock
 (exit 1). Decisions land one per transaction; affected authors' blends are recomputed after.
 
 ### Remove a tag, and undo a removal

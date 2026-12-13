@@ -169,7 +169,8 @@ def test_the_evidence_records_models_neighbours_queries_sources_and_prompt_versi
     assert evidence["neighbours"] == [{"name": "Foreboding", "distance": 0.18}, {"name": "Dark", "distance": 0.24}]
     assert evidence["search_queries"] == ['"Claustrophobic" book review writing style']
     assert (evidence["source_count"], evidence["verified"], evidence["research_attempts"]) == (2, True, 1)
-    assert evidence["prompt_versions"] == prompt_store.versions(disc.PROMPTS)
+    assert evidence["prompt_versions"] == prompt_store.versions([disc.RESEARCH_PROMPT, disc.DECIDE_PROMPT])
+    assert evidence["missed_attempts"] == []
     assert evidence["research_note"].startswith("- Meaning:")
     assert outcome.result.definition == "A trapped, closed-in feeling."
 
@@ -273,20 +274,52 @@ def test_an_accept_needs_evidence_that_the_term_is_in_use_but_a_reject_does_not(
 # --- the search must demonstrably have run, about the term ------------------------------------------------
 
 
-def test_a_search_that_never_fires_is_retried_once_then_deferred_without_a_decide_call():
-    outcome, llm = run(proposal("Cozy", "tone"), [no_search("Cozy"), no_search("Cozy")])
+def empty_record(term: str) -> GroundedAnswer:
+    """Grounding metadata came back, with no search query in it."""
+    return GroundedAnswer(NOTE.format(meaning="not found", verified="false"), (), (), "empty")
+
+
+def test_a_search_that_never_fires_is_retried_twice_each_retry_naming_an_exact_query():
+    """2026-12-13 prod trial: 19 of 43 proposals deferred with the search never firing after
+    one generic retry. Each retry now names the exact search to run, a different one each time."""
+    outcome, llm = run(proposal("Cozy", "tone"), [no_search("Cozy"), empty_record("Cozy"), no_search("Cozy")])
     assert isinstance(outcome.result, Deferral) and outcome.result.reason == research.SEARCH_DID_NOT_FIRE
-    assert (outcome.calls.grounded, outcome.calls.ungrounded) == (2, 0)
-    assert llm.prompts[1][1].startswith(research.FIRMER_INSTRUCTION)
+    assert (outcome.calls.grounded, outcome.calls.ungrounded) == (3, 0) == (disc.WORST_CASE_GROUNDED_CALLS, 0)
+    first, second, third = (prompt for _kind, prompt in llm.prompts)
+    assert first.startswith('Run this web search first: "Cozy" book review writing style')
+    assert second.startswith("IMPORTANT: your previous answer did not run a web search")
+    assert 'Run this exact web search now, before anything else: "Cozy" book review' in second
+    assert 'Run this exact web search now, before anything else: "Cozy" novel prose' in third
+    assert second.endswith(first) and third.endswith(first)
     assert outcome.result.evidence["prompt_versions"] == prompt_store.versions(
-        [disc.RESEARCH_PROMPT, research.RETRY_SEARCH_PROMPT]
+        [disc.RESEARCH_PROMPT, disc.RETRY_PROMPT]
     )
+
+
+def test_every_missed_search_is_recorded_with_its_grounding_record():
+    """The trial's evidence says, per attempt, whether the provider sent no grounding metadata
+    at all ("absent") or metadata with no query ("empty"): both arrive as search_queries == ()."""
+    outcome, _llm = run(proposal("Cozy", "tone"), [no_search("Cozy"), empty_record("Cozy"), no_search("Cozy")])
+    missed = outcome.result.evidence["missed_attempts"]
+    assert [(m["attempt"], m["grounding_record"], m["answer_format"]) for m in missed] == [
+        (1, "absent", "lines"),
+        (2, "empty", "lines"),
+        (3, "absent", "lines"),
+    ]
+    assert "record absent 2, empty 1" in outcome.result.detail
 
 
 def test_a_retry_whose_search_fires_goes_on_to_decide():
     outcome, _llm = run(proposal("Cozy", "tone"), [no_search("Cozy"), searched("Cozy")], [decision("reject")])
     assert isinstance(outcome.result, Verdict)
     assert outcome.calls.grounded == 2 and outcome.result.evidence["research_attempts"] == 2
+    assert [m["grounding_record"] for m in outcome.result.evidence["missed_attempts"]] == ["absent"]
+
+
+def test_the_research_prompt_puts_the_search_first_and_asks_for_quotes_from_the_pages():
+    prompt = disc.build_research_prompt("Claustrophobic", "book")
+    assert prompt.startswith('Run this web search first: "Claustrophobic" book review writing style\n')
+    assert "- Quotes:" in prompt and "VERIFIED: true only if your searches returned" in prompt
 
 
 def test_a_provider_that_cannot_report_its_searches_is_deferred():

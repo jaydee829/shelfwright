@@ -10,7 +10,9 @@ For one proposal it makes two model calls and touches no database:
    The answer is a line-format note read by the scout's own helpers
    (``scouts.grounded_llm.generate_with_grounding`` and ``research.parse_research_note``):
    the evidence is the PROVIDER's record of the searches and sources, never the model's
-   claim. Retried once, with the scout's firmer instruction, when the search did not fire.
+   claim. Version 2 opens with the exact search to run. Retried up to twice when the search
+   did not fire, each retry naming a different exact query (``discriminator_retry_search``);
+   every miss is kept with its grounding record (absent or empty) in the evidence.
 2. Decide, UNGROUNDED (``prompt_files/discriminator_decide.md``). Given the field, its
    approved tags with definitions, the exact, spelling and alias lookups in the vocabulary,
    the nearest approved tags of the same field by embedding distance, and the research note,
@@ -53,7 +55,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
 
@@ -63,16 +65,25 @@ from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, generate_with_grounding
 from agentic_librarian.style_vocab import prompt_store, research
 from agentic_librarian.style_vocab.outage import ProviderOutageError, is_provider_outage
-from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
+from agentic_librarian.style_vocab.research import (
+    MissedSearch,
+    ResearchNote,
+    describe_missed_search,
+    parse_research_note,
+)
 from agentic_librarian.style_vocab.validation import KnownNames, canonical_form, contains_name, match_key
 
 RESEARCH_PROMPT = "discriminator_research"
 DECIDE_PROMPT = "discriminator_decide"
-PROMPTS = (RESEARCH_PROMPT, DECIDE_PROMPT)
+# Prepended on a retry: names the exact search to run, a different one on each retry.
+RETRY_PROMPT = "discriminator_retry_search"
+PROMPTS = (RESEARCH_PROMPT, DECIDE_PROMPT, RETRY_PROMPT)
 
-# One more research call when the search did not fire: a proposal is cheap to try again
-# tomorrow, so it gets fewer retries than a scout (whose research carries a whole book).
-RESEARCH_RETRIES = 1
+# Research calls beyond the first while the search does not fire. The 2026-12-13 prod trial
+# (research v1, one generic retry) fired on 24 of 67 calls and left 19 of 43 proposals
+# undecided; the scout's research fires on about 78% of first calls. Two retries, each naming
+# an exact query, as the scout allows two.
+RESEARCH_RETRIES = 2
 WORST_CASE_GROUNDED_CALLS = RESEARCH_RETRIES + 1
 WORST_CASE_CALLS = WORST_CASE_GROUNDED_CALLS + 1
 
@@ -81,6 +92,8 @@ ACCEPT, ALIAS, REJECT = "accept", "alias", "reject"
 REASON_MAX = 300
 DEFINITION_MAX = 160
 NOTE_KEPT_CHARS = 4000
+# A missed search's grounding record: no metadata, metadata without a query, no record kept.
+RECORD_KINDS = ("absent", "empty", "unreported")
 
 # Why a proposal was deferred.
 SEARCH_UNREPORTED = "the provider cannot report whether a search ran"
@@ -212,9 +225,23 @@ def nearest(vector: Sequence[float], approved: Mapping[str, Sequence[float]], k:
 
 
 def build_research_prompt(term: str, scope: str) -> str:
-    """The grounded, factual question about how ``term`` is used."""
+    """The grounded, factual question about how ``term`` is used. Version 2 opens with the
+    exact search to run (version 1 opened with "report how reviewers use", and a short common
+    adjective was then often answered "not found" without searching)."""
     prompt = prompt_store.load(RESEARCH_PROMPT)
     return prompt.render(term=term, subject=prompt.value(f"subject.{scope}"), query=prompt.value(f"query.{scope}"))
+
+
+def build_retry_instruction(term: str, scope: str, retry: int) -> str:
+    """What is prepended on retry number ``retry`` (1-based): the exact search to run now."""
+    prompt = prompt_store.load(RETRY_PROMPT)
+    return prompt.render(search=f'"{term}" {prompt.value(f"retry.{scope}.{retry}")}')
+
+
+def describe_misses(missed: Sequence[MissedSearch]) -> str:
+    """ "record absent 2, empty 1" for a deferral's detail."""
+    counts = {kind: sum(1 for m in missed if (m.grounding_record or "unreported") == kind) for kind in RECORD_KINDS}
+    return "record " + ", ".join(f"{kind} {count}" for kind, count in counts.items() if count)
 
 
 def _lookups(proposal: Proposal) -> str:
@@ -405,16 +432,21 @@ class Discriminator:
         prompt = build_research_prompt(proposal.name, proposal.scope)
         sent = [RESEARCH_PROMPT]
         note = ResearchNote("")
+        # Every attempt whose search did not fire, with what the provider's record looked like:
+        # "absent" (no grounding metadata) and "empty" (metadata, no query) both arrive as
+        # search_queries == (), and only this tells them apart.
+        missed: list[MissedSearch] = []
         for attempt in range(RESEARCH_RETRIES + 1):
-            prefix = research.FIRMER_INSTRUCTION if attempt else ""
-            if attempt and research.RETRY_SEARCH_PROMPT not in sent:
-                sent.append(research.RETRY_SEARCH_PROMPT)
+            prefix = build_retry_instruction(proposal.name, proposal.scope, attempt) if attempt else ""
+            if attempt and RETRY_PROMPT not in sent:
+                sent.append(RETRY_PROMPT)
             answer = self._call(lambda p=prefix + prompt: generate_with_grounding(self._research_llm, p), calls, True)
             note = parse_research_note(answer.text, answer.search_queries, answer.source_uris, attempt + 1)
             if note.search_fired is not False:
                 break
+            missed.append(describe_missed_search(attempt + 1, answer.text, answer.grounding_record))
         calls.search_queries += len(note.search_queries or ())
-        return note, sent
+        return replace(note, missed_attempts=tuple(missed)), sent
 
     def _evidence(self, proposal: Proposal, note: ResearchNote | None, sent: Sequence[str]) -> dict:
         evidence: dict = {
@@ -431,6 +463,7 @@ class Discriminator:
                 source_count=note.source_count,
                 verified=note.verified,
                 research_attempts=note.attempts,
+                missed_attempts=[m.to_dict() for m in note.missed_attempts],
                 research_note=note.text[:NOTE_KEPT_CHARS],
             )
         return evidence
@@ -452,7 +485,8 @@ class Discriminator:
             note, sent = self._research(proposal, calls)
             shortfall = research_shortfall(note, proposal.name)
             if shortfall is not None:
-                return Outcome(proposal, Deferral(shortfall, evidence=self._evidence(proposal, note, sent)), calls)
+                detail = describe_misses(note.missed_attempts) if note.missed_attempts else None
+                return Outcome(proposal, Deferral(shortfall, detail, self._evidence(proposal, note, sent)), calls)
             sent.append(DECIDE_PROMPT)
             text = self._call(
                 lambda: self._decide_llm.generate(build_decide_prompt(proposal, note), grounded=False), calls, False
