@@ -342,6 +342,36 @@ This file tracks important project configuration, constants, and environment det
   style data is deleted, never moved; a merge follows the rule above. Apply lock: advisory
   namespace 203; it refuses while the re-scout's lock (173) is held.
 
+## Catalog sources and the ISBN cross-check (ADR-075, ADR-083, GH #145/#201)
+- **Order** in the fast, format-completion and Flow-1 managers: Hardcover, Google Books, Open
+  Library (`scouts/open_library.py`). Each record passes `record_guard.judge_record`; a
+  refused record is discarded whole.
+- **Open Library** (no key; checked 2026-12-13, docs https://openlibrary.org/developers/api):
+  - Search: `GET https://openlibrary.org/search.json?title=&author=&fields=&limit=` (one doc
+    per work). Editions: `GET /works/{OLID}/editions.json?limit=`. ISBN:
+    `GET /search.json?isbn=` (the matched edition under `editions.docs`).
+  - Limits: 1 request/s unidentified, 3/s with a User-Agent naming the app AND a contact
+    email or phone.
+  - Contact: env `OPEN_LIBRARY_CONTACT`, from the repo Variable of the same name via
+    deploy.yml (NEVER written in the repo). Set: UA `Shelfwright (https://shelfwright.app;
+    <contact>)` at 3/s (0.34 s apart). Unset/empty/not an address: `Shelfwright
+    (https://shelfwright.app)` at 1/s. One function, `open_library.identity()`, decides both.
+    Change it with the Variable plus a redeploy (an out-of-band env change is wiped).
+  - Self-protection: skip a request whose turn is >2 s away; pause all Open Library calls 30 s
+    after a timeout / refused connection / 5xx / 401 / 403 / answer >6 s; after a 429 for
+    Retry-After (1-300 s, default 60). Other 4xx fail one call only. No resend on a 5xx.
+- **Cross-check** (`scouts/isbn_check.py`): agreed by two sources = stored, no call; else
+  looked up at Open Library, then Google Books (never the supplier, never for an audiobook,
+  never after Open Library skipped its own turn), at most 2 lookups;
+  confirmed = stored, refuted (another title or a derivative, judged against the asked title
+  and the supplying record's titles) = dropped, anything else = stored unconfirmed. Log lines:
+  `ISBN ... agreed by`, `confirmed by`, `dropped (`, `kept unconfirmed`.
+- **Light requests** (Open Library and lookups): 1 retry of connect/5xx, no retry of a slow
+  read or 429, timeouts 3.05 s connect / 5 s read. Unit tests cannot reach the network
+  through `APIScout._send` (test/conftest.py).
+- **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
+  Books keys) runs all three sources and the cross-check.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

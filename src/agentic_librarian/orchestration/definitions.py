@@ -11,6 +11,7 @@ from agentic_librarian.scouts.metadata_scout import (
     ScoutManager,
     StyleScout,
 )
+from agentic_librarian.scouts.open_library import OpenLibraryScout
 
 all_assets = load_assets_from_modules([assets])
 
@@ -20,21 +21,24 @@ def create_scout_manager() -> ScoutManager:
     manager = ScoutManager()
     manager.register_scout(HardcoverScout(), priority=1)
     manager.register_scout(GoogleBooksScout(), priority=2)
-    manager.register_scout(AudiobookScout(), priority=3)
-    manager.register_scout(DirectKnowledgeScout(), priority=4)
+    manager.register_scout(OpenLibraryScout(), priority=3)
+    manager.register_scout(AudiobookScout(), priority=4)
+    manager.register_scout(DirectKnowledgeScout(), priority=5)
     # StyleScout runs after the audiobook scouts so narrator_names is populated
     # before it scouts narrator styles. LLMTropeScout extracts deep tropes.
-    manager.register_scout(StyleScout(), priority=5)
-    manager.register_scout(LLMTropeScout(), priority=6)
+    manager.register_scout(StyleScout(), priority=6)
+    manager.register_scout(LLMTropeScout(), priority=7)
     return manager
 
 
 def create_fast_scout_manager() -> ScoutManager:
-    """Fast tier (Lift 2 Stage 3): API scouts only (Hardcover, Google Books) — no LLM,
-    so the add-a-book request returns in seconds and needs no Google API key."""
+    """Fast tier (Lift 2 Stage 3): API scouts only (Hardcover, Google Books, Open Library
+    since GH #201) — no LLM, so the add-a-book request returns in seconds and needs no
+    Google API key."""
     manager = ScoutManager()
     manager.register_scout(HardcoverScout(), priority=1)
     manager.register_scout(GoogleBooksScout(), priority=2)
+    manager.register_scout(OpenLibraryScout(), priority=3)
     return manager
 
 
@@ -64,8 +68,9 @@ def create_completion_scout_manager() -> ScoutManager:
     manager = ScoutManager()
     manager.register_scout(HardcoverScout(), priority=1)
     manager.register_scout(GoogleBooksScout(), priority=2)
-    manager.register_scout(AudiobookScout(), priority=3)
-    manager.register_scout(DirectKnowledgeScout(), priority=4)
+    manager.register_scout(OpenLibraryScout(), priority=3)
+    manager.register_scout(AudiobookScout(), priority=4)
+    manager.register_scout(DirectKnowledgeScout(), priority=5)
     return manager
 
 

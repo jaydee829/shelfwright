@@ -3172,3 +3172,172 @@ next quota day.
   operation flip, re-scout lock, edited report, `gs://`). Not run against prod: the owner's
   main session runs the audit read-only; apply waits for owner approval and the end of the
   running catalog re-scout.
+
+### ADR-083: Open Library is the third catalog source; a stored ISBN is cross-checked at a second source, and one no other source can speak to is kept (2026-12-13)
+
+**Context:**
+- GH #201, after ADR-075 (#145/#197): a record that is not the book asked for is discarded
+  whole, so a book both Hardcover and Google Books get wrong is "not found", and an ISBN is
+  trusted on one source's word. The #145 repair sees only ISBNs shared by two works; a wrong
+  ISBN on a single work is invisible to it.
+- Open Library, checked 2026-12-13 (https://openlibrary.org/developers/api,
+  https://openlibrary.org/dev/docs/api/search, https://openlibrary.org/dev/docs/api/books and
+  live responses recorded in `test/data/open_library`): free, no key; one search doc per
+  work; editions listed per work with a language each (often absent) and a free-text
+  `physical_format` (often absent, never seen on an ebook). Unidentified clients get 1
+  request a second, clients whose User-Agent names the application and a contact email or
+  phone number get 3; violations "may result in aggressive rate limiting or blocking".
+  Edition data is messy: "Cinder 6-Copy Floor Display" and "Cinder: Chapters 1-5" sit under
+  the novel's work, one ISBN-13 is 12 digits, and the work "Mistborn" has a median of 1712
+  pages (omnibus editions filed under it).
+
+**Decision:**
+- **`scouts/open_library.OpenLibraryScout`**, an `APIScout` with `catalog_record` True, is
+  registered third (after Hardcover and Google Books) in the fast, format-completion and
+  Flow-1 managers; never in the deep pass. Its record goes through `judge_record` like the
+  others. Requests: `GET /search.json?title=&author=&fields=&limit=10` (title through
+  `search_title`), then `GET /works/{id}/editions.json?limit=50` for the chosen work.
+  Selection uses `candidate_rank`. What it supplies: title, subtitle, authors, the year of
+  first publication, and from ONE edition the ISBN, page count (an integer 1-99,999) and
+  description, and its publication date only when it is a real ISO date (an ISO-shaped
+  non-date such as "2012-02-30" would fail the write every time). The edition must be in the
+  medium asked for, not explicitly non-English (a missing language is allowed behind an
+  explicit English one), not a derivative; an edition with an English-group ISBN ranks first,
+  but one without can still be chosen and supply its pages and date (its ISBN is then
+  blank). Its title must EQUAL (`title_tier` DIRECT) the
+  title asked for (as asked or as searched) or the work's: a subtitle match is not enough,
+  since "Saga: Volume 2" filed under the work "Saga" would carry its ISBN past the guard,
+  which sees only the work's title (Codex review, PR #216).
+  No genres (subjects are free text such as `nyt:young-adult=2012-01-22`), no median page
+  count.
+- **Identity and pace come from configuration, together** (owner decision, PR #216 review):
+  `open_library.identity()` reads `OPEN_LIBRARY_CONTACT` and returns the User-Agent AND the
+  interval as one value, which the process-wide `_Gate` (thread-safe) carries and the scout
+  sends. Set to a plain email address: `Shelfwright (https://shelfwright.app; <contact>)`
+  (the docs ask for the application's name and a contact email; their example is
+  `MyLibraryApp (contact@example.org)`) at 3 requests a second (0.34 s apart, a little under
+  the allowance). Unset, empty, or anything that is not a plain address (spaces, commas,
+  parentheses, line breaks): `Shelfwright (https://shelfwright.app)` at 1 a second, with a
+  WARNING that does not echo the value. The address is never written in the repo: deploy.yml
+  sets it from the repo Variable `OPEN_LIBRARY_CONTACT` (`|| ''`, so an unset Variable
+  deploys the unidentified pace), like `STYLE_SCOUT_MODE`; tests use `example.invalid`, and
+  `test_open_library_contact_wiring.py` fails on any real address in the Open Library code,
+  tests, recordings or these notes, and on any literal assignment of the variable. A request whose turn
+  is more than 2 s away is not sent. A timeout, refused connection, 5xx, 401/403 (a refusal
+  of the client repeats on every call), a non-JSON body or an answer slower than 6 s pauses
+  every Open Library call in the process for 30 s; a 429 for its Retry-After, bounded to
+  1-300 s, default 60. Another 4xx (400, 414: one odd title) fails only that call, so a
+  retried import row cannot silence Open Library for everyone. A failed call is
+  `SourceUnavailableError`; a call never sent (no turn, or paused) is its subclass
+  `SourceSkippedError` (`scouts/errors.py`). Either way the search returns nothing (or the
+  work without an edition). Open Library's requests are never resent on a 5xx (a resend would
+  go out at once, outside the pacing).
+- **Light requests** (`APIScout._send` / `_fetch_json`, new): Open Library and every ISBN
+  lookup use a session with one retry of a refused connection (and, for Google Books, of a
+  5xx; urllib3 sends the first retry at once), none of a slow read or a 429, timeouts
+  (3.05 s connect, 5 s read). The existing search requests (`_make_request`, four attempts of
+  10 s) are unchanged. `_send` is the one network seam for these; `test/conftest.py` makes
+  it fail like a refused connection outside `live`/`api_dependent` tests (the Hardcover and
+  Google Books searches are not covered by it) and gives live tests a production-paced gate.
+- **Contributors are de-duplicated per person** in the merge (all sources): one entry per
+  role for a name's words ignoring case, accents and punctuation (`record_guard.person_key`).
+  Open Library writes "R. F. Kuang" where Hardcover and readers write "R.F. Kuang"; before,
+  persist would have created a second author row and link. A contributor whose name is not a
+  non-empty string is skipped (it would raise in the merge, outside the per-scout guard).
+- **ISBN cross-check (`scouts/isbn_check.cross_check`, called at the end of
+  `ScoutManager.enrich`)**. The candidates are the English-group ISBNs of the accepted
+  records, in source priority order:
+  - two sources supplied the same ISBN: AGREED, stored, no lookup;
+  - otherwise a source that did not supply it looks it up (`lookup_isbn`; Open Library first
+    by `search.json?isbn=`, then Google Books by `volumes?q=isbn:`, which must list the ISBN
+    among the volume's identifiers; Open Library's answer counts only when one of the
+    work's listed editions holds the ISBN, since a work's title can be any edition's
+    language). Its record is judged with `judge_record` against the title asked for AND the
+    titles of the accepted record that supplied the ISBN (its title and alternative titles:
+    asked "... the Sorcerer's Stone", Hardcover's accepted record and every other source call
+    the UK ebook "... the Philosopher's Stone"), each as given and as searched (without a
+    Goodreads parenthetical); the kindest verdict stands. Accepted: CONFIRMED, stored.
+    Refused for every one of those titles as another book's title or as a derivative:
+    REFUTED, dropped (WARNING), and the next candidate is checked. A lookup source's edition
+    titles are noisier than search records (adversarial review, PR #216), so: a note about a
+    bonus excerpt or preview is removed before judging ("Red Rising: With Bonus Excerpt"),
+    and an "another title" refusal is not a refutation when a part of the found title around
+    a colon equals a part of one of the book's names, or a possessive precedes it, with the
+    same numbers ("The Lunar Chronicles: Cinder", "The Final Empire: Mistborn Book One",
+    "Frank Herbert's Dune"; never "Beware of Chicken 2" for "Beware of Chicken");
+  - **no other source has a record, none answered, the budget ran out, or the answer is not
+    evidence of another book (the same title with other listed names: a pen name, "Casual
+    Farmer" for "Casualfarmer", a translator alone; a weak subtitle match): UNCONFIRMED, and
+    the ISBN is stored** (INFO line), exactly as before this check. Owner-facing reasoning: every such ISBN already passed ADR-075 (an
+    accepted record, an English edition of the medium asked for, an English registration
+    group); Open Library lacks many current ebook and audiobook ISBNs, and dropping on
+    silence would blank them for no evidence that they are wrong.
+  - At most 2 lookups per enrichment (`MAX_LOOKUPS`). Hardcover does not look ISBNs up.
+    Google Books is not asked about an audiobook's ISBN (it holds no audiobooks; the lookup
+    would only spend its quota), so an audiobook ISBN gets at most the Open Library lookup.
+    When Open Library SKIPPED a lookup (its pacing had no turn, or it is paused), no further
+    source is asked about that ISBN: otherwise every lookup of a bulk import would land on
+    the Google Books daily quota, which the fast pass's own searches need. Google Books is
+    asked after Open Library only when Open Library answered with no record or no verdict,
+    or a single call failed, or the ISBN came from Open Library.
+- **No migration, no new dependency** (the repo's `requests`). The confirmation status is
+  not stored; the log lines are the record.
+
+**Calls and latency per book** (fast pass, completion pass, and each discovery the
+Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one after another):
+- Open Library scout: 2 requests when a work is found, 1 when not.
+- Cross-check: 0 when two sources agree; else 1 (Open Library) or 2 (see above for when
+  Google Books is the second; never for an audiobook, never after an Open Library skip).
+- So 2 to 4 extra requests: up to 3 to Open Library, up to 1 extra against the Google Books
+  daily quota.
+- Typical, measured warm: 0.2-0.5 s per Open Library request, and the 1-a-second pacing
+  spaces one book's search, editions and lookup at least 1 s apart, so about 1.2 s added
+  without a lookup and 2.2-2.5 s with one. One cold first search took 17 s (cause not
+  identified).
+- Worst cases, by arithmetic (not measured): one Open Library call up to about 15 s (2 s
+  wait for a turn, a 3.05 s connect retried once, a 5 s read); a Google Books lookup about
+  13 s (5 s read, an immediate 5xx retry, 3.05 s connect, 5 s read). A failure or an answer
+  over 6 s pauses Open Library for 30 s, so its later calls cost nothing, but answers just
+  under 6 s never pause: a degraded Open Library can add about 18 s per book. Worst case per
+  enrichment about 28 s, within Cloud Run's 300 s request timeout and the Cloud Tasks
+  deadline. A response that keeps trickling bytes is bounded only by the 6 s pause after it
+  completes (the read timeout is per read).
+
+**Alternatives considered:**
+- Drop an ISBN no second source confirms -> rejected: silence is not evidence, and it would
+  blank most ebook ISBNs (Open Library rarely records ebook formats).
+- `GET /isbn/{isbn}.json` for lookups -> not used: it redirects to the edition and names
+  authors by key only (a second request per author); `search.json?isbn=` returns the
+  edition, the work and the author names in one.
+- A third call for the work's description (`/works/{id}.json`) -> not done: the budget is
+  already 2-3 Open Library requests per book under a 1-a-second pace.
+- A dedicated client package (`internetarchive/openlibrary-client`, `olclient`) -> not added
+  (no new dependency without the owner). Pros: maintained by Open Library, typed models.
+  Cons: geared to editing records (login, writes), extra transitive dependencies, and the
+  three read calls used here are plain JSON GETs that `requests` already covers.
+- Judge the record's work title only for lookups -> rejected: an excerpt edition filed under
+  the novel ("Cinder: Chapters 1-5") must be refuted, so the edition title is judged and the
+  work title only answers as an alternative title.
+
+**Consequences / residuals:**
+- **Only the ISBN** of a refuted candidate is dropped; the rest of that record (page count,
+  dates from the same edition) passed the record guard and stays.
+- The cross-check does not check the medium: an ISBN confirmed as this book's may still be
+  another format's edition (the scouts' own edition rules are the only medium check).
+- **Pacing is per process**: two Cloud Run instances can send twice the pace (2 a second
+  unidentified, about 6 identified) from different addresses. During a bulk import (import queue 5 at once) many Open Library calls wait out
+  their 2 s or are skipped (logged at INFO), so Open Library contributes less and more ISBNs
+  end unconfirmed (by design: a skipped lookup does not move on to Google Books).
+- **Refutation is title-based and heuristic.** A spelled-out number ("Nineteen Eighty-Four"
+  for "1984") is still a refutation, as is "Watchmen: The Graphic Novel" (a listed
+  derivative word); a sequel whose title contains the opener's around a colon ("Mistborn:
+  The Well of Ascension" for "Mistborn") is not, and stays unconfirmed. Dropping an ISBN is
+  the safe side (ADR-075: blank is safe), keeping a wrong one is the status quo.
+- Open Library's work records can be omnibus or stub duplicates under the book's title
+  (live: "Mistborn"; several "The Trial" works); the guard cannot tell. Open Library is third
+  in priority, so this matters only when the first two sources have nothing for a field.
+- ISBN-10-only editions are not converted to ISBN-13.
+- **Not built**: re-checking existing catalog ISBNs (keeping the one correct owner in each
+  shared group, finding a wrong ISBN on a single work). The lookup and judge are reusable for
+  such an operator tool; it needs a plan -> report -> apply workflow (CLAUDE.md rules 6-7).
+- The web-search fallback (part 3 of #201) is not part of this decision.
