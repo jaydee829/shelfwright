@@ -34,21 +34,46 @@ class GroundedAnswer:
             NOT used, so the text came from the model's memory. None means the provider
             does not report it.
         source_uris: Distinct web sources the answer was grounded on; None when unreported.
+        grounding_record: What the provider's record looked like: ``RECORD_ABSENT`` (no
+            grounding metadata at all), ``RECORD_EMPTY`` (metadata but no search queries) or
+            ``RECORD_PRESENT``; None when the provider cannot report. Both of the first two
+            leave ``search_queries`` empty, but only "empty" says the tool reported no
+            search: on 2.5 Flash a JSON answer cites real pages and comes back with the
+            record absent (ADR-080).
     """
 
     text: str
     search_queries: tuple[str, ...] | None = None
     source_uris: tuple[str, ...] | None = None
+    grounding_record: str | None = None
+
+
+RECORD_ABSENT = "absent"
+RECORD_EMPTY = "empty"
+RECORD_PRESENT = "present"
+
+
+def _grounding_metadata(response):
+    try:
+        return response.candidates[0].grounding_metadata
+    except (AttributeError, IndexError, TypeError):
+        return None
+
+
+def _grounding_record(response) -> str:
+    """``RECORD_ABSENT``, ``RECORD_EMPTY`` or ``RECORD_PRESENT`` for a Gemini response."""
+    meta = _grounding_metadata(response)
+    if meta is None:
+        return RECORD_ABSENT
+    queries = [q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q]
+    return RECORD_PRESENT if queries else RECORD_EMPTY
 
 
 def _extract_grounding(response) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Search queries and distinct source URIs from a Gemini response's grounding metadata
     (google-genai ``Candidate.grounding_metadata``: ``web_search_queries`` and
     ``grounding_chunks[].web.uri``). Both are empty when the search tool did not fire."""
-    try:
-        meta = response.candidates[0].grounding_metadata
-    except (AttributeError, IndexError, TypeError):
-        meta = None
+    meta = _grounding_metadata(response)
     if meta is None:
         return (), ()
     queries = tuple(q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q)
@@ -136,7 +161,7 @@ class GeminiGroundedLLM:
         )
         _record_gemini_usage(self.model_name, response)
         queries, uris = _extract_grounding(response)
-        return GroundedAnswer(_extract_text(response) or "", queries, uris)
+        return GroundedAnswer(_extract_text(response) or "", queries, uris, _grounding_record(response))
 
 
 class ClaudeGroundedLLM:

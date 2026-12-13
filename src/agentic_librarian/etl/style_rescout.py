@@ -105,6 +105,7 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.scouts.grounded_llm import RECORD_ABSENT, RECORD_EMPTY
 from agentic_librarian.style_vocab import merge, pipeline, prompt_store, research, service, settings
 from agentic_librarian.style_vocab.pipeline import (
     CLASSIFY,
@@ -119,7 +120,7 @@ from agentic_librarian.style_vocab.pipeline import (
     Subject,
     VocabScout,
 )
-from agentic_librarian.style_vocab.research import SEARCH_DID_NOT_FIRE
+from agentic_librarian.style_vocab.research import SEARCH_DID_NOT_FIRE, MissedSearch
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 TOOL_NAME = "style-rescout-72"
@@ -742,6 +743,8 @@ class EntityOutcome:
     stored: service.StoreResult | None = None
     transient: bool = True
     authors: tuple[UUID, ...] = ()
+    # Research calls whose search did not fire (the edition-retry experiment, ADR-080).
+    missed_attempts: tuple[MissedSearch, ...] = ()
 
 
 @dataclass
@@ -850,7 +853,9 @@ def scout_entity(
         with db_manager.get_session() as session:
             stored = service.store_scout(session, entity, entity_id, result.merged, result.evidence)
             authors = _authors_touched(session, entity, entity_id)
-        return EntityOutcome(planned, SCOUTED, stored.outcome, calls, stored, authors=authors)
+        return EntityOutcome(
+            planned, SCOUTED, stored.outcome, calls, stored, authors=authors, missed_attempts=result.missed_attempts
+        )
     except ProviderOutageError as error:
         # No record: the subject was not scouted, and the next run must take it again.
         code = getattr(error.__cause__, "code", None)
@@ -1054,6 +1059,71 @@ def coverage_statistics(session: Session) -> dict[str, Any]:
     return {"by_kind": by_kind, "proposed_tags_in_vocabulary": int(proposed)}
 
 
+def missed_search_tally(result: ApplyResult) -> dict[str, dict[str, Any]]:
+    """Research calls whose search did not fire, by kind (kinds with none are left out).
+
+    Answers whether the misses are real (an empty record: the tool reported no search) or a
+    missing record (absent, often with redirect links in the answer: the model saw results).
+    """
+    tally: dict[str, dict[str, Any]] = {}
+    for outcome in result.outcomes:
+        if not outcome.missed_attempts:
+            continue
+        row = tally.setdefault(
+            outcome.entity.kind,
+            {
+                "entities": 0,
+                "missed_attempts": 0,
+                "record_absent": 0,
+                "record_empty": 0,
+                "record_unreported": 0,
+                "with_redirect_links": 0,
+                "by_answer_format": Counter(),
+            },
+        )
+        row["entities"] += 1
+        for missed in outcome.missed_attempts:
+            row["missed_attempts"] += 1
+            if missed.grounding_record == RECORD_ABSENT:
+                row["record_absent"] += 1
+            elif missed.grounding_record == RECORD_EMPTY:
+                row["record_empty"] += 1
+            else:
+                row["record_unreported"] += 1
+            row["with_redirect_links"] += missed.redirect_links > 0
+            row["by_answer_format"][missed.answer_format] += 1
+    for row in tally.values():
+        row["by_answer_format"] = dict(sorted(row["by_answer_format"].items()))
+    return dict(sorted(tally.items()))
+
+
+def _missed_search_lines(result: ApplyResult) -> list[str]:
+    tally = missed_search_tally(result)
+    if not tally:
+        return ["Missed searches (research calls with no search record): none"]
+    lines = ["Missed searches (research calls with no search record), by kind:"]
+    for kind, row in tally.items():
+        formats = ", ".join(f"{name} {n}" for name, n in row["by_answer_format"].items())
+        lines.append(
+            f"  {kind}: {row['missed_attempts']} missed calls in {row['entities']} entities; record absent "
+            f"{row['record_absent']}, empty {row['record_empty']}, unreported {row['record_unreported']}; "
+            f"with redirect links {row['with_redirect_links']}; answers {formats}"
+        )
+    return lines
+
+
+def format_outcome_line(outcome: EntityOutcome) -> str:
+    """One entity's progress line, with its missed searches when it had any."""
+    line = f"  {outcome.status:13} {outcome.entity.key}  {outcome.detail}"
+    if outcome.missed_attempts:
+        line += "  missed search: " + "; ".join(
+            f"call {m.attempt} record {m.grounding_record or 'unreported'}, {m.answer_format}, "
+            f"{m.redirect_links} redirect links"
+            for m in outcome.missed_attempts
+        )
+    return line
+
+
 def format_apply_summary(result: ApplyResult, budget: Budget, coverage: dict[str, Any]) -> str:
     """The apply's printed summary: what was done, what it cost in calls, what remains."""
     scouted = [o for o in result.outcomes if o.status == SCOUTED]
@@ -1078,6 +1148,7 @@ def format_apply_summary(result: ApplyResult, budget: Budget, coverage: dict[str
         f"Search queries the provider reported: {result.calls.search_queries} "
         "(billing can be higher: the provider's list leaves out uncited queries)",
         f"Author profiles recomputed: {result.recomputed_authors}",
+        *_missed_search_lines(result),
     ]
     if result.recompute_error:
         lines.append(
@@ -1171,7 +1242,7 @@ def _run_apply(
         )
 
     def progress(outcome: EntityOutcome) -> None:
-        print(f"  {outcome.status:13} {outcome.entity.key}  {outcome.detail}", flush=True)
+        print(format_outcome_line(outcome), flush=True)
 
     from agentic_librarian.style_vocab.trial import capture_usage
 

@@ -3,6 +3,8 @@
 `test_style_prompt_files.py` renders each case and compares it with
 `test/data/style_prompt_golden.json`, which holds what the builders produced when the
 prompts still lived in Python strings (captured from the code at the commit before the move).
+The `*_json` cases (the preserved, inactive JSON research prompts, ADR-080) were captured
+when those files were added, from the files themselves.
 Each case names the prompt files it renders, so a case is compared only while those files
 are still at the version the golden text was captured for.
 
@@ -66,6 +68,30 @@ def _research_cases() -> dict[str, Case]:
         "research_edition/no_names": (
             lambda: research.build_edition_research_prompt(_WEIRD_TITLE, [], []),
             ("research_edition",),
+        ),
+        "research_work_json/series": (
+            lambda: research.build_work_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], "The Stormlight Archive", as_json=True
+            ),
+            ("research_work_json",),
+        ),
+        "research_work_json/no_authors_braces": (
+            lambda: research.build_work_research_prompt(_WEIRD_TITLE, [], "{series}", as_json=True),
+            ("research_work_json",),
+        ),
+        "research_author_json": (
+            lambda: research.build_author_research_prompt("Ursula K. Le Guin", as_json=True),
+            ("research_author_json",),
+        ),
+        "research_narrator_json": (
+            lambda: research.build_narrator_research_prompt("Kate Reading", as_json=True),
+            ("research_narrator_json",),
+        ),
+        "research_edition_json/two_narrators": (
+            lambda: research.build_edition_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"], as_json=True
+            ),
+            ("research_edition_json",),
         ),
         "research_retry_search": (lambda: research.FIRMER_INSTRUCTION, ("research_retry_search",)),
         "research_retry_reviews": (lambda: research.REVIEWS_INSTRUCTION, ("research_retry_reviews",)),

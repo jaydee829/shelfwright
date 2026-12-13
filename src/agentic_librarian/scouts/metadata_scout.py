@@ -14,6 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from agentic_librarian.core.formats import canonical_format
+from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
 from agentic_librarian.scouts.record_guard import (
     EBOOK,
@@ -150,17 +151,7 @@ class LLMScout(BaseScout):
             print(f"Warning: empty LLM response for '{title}' by '{author}'.")
             return None
 
-        text = response_text.strip()
-
-        # Pull the JSON payload out of the response, tolerating code fences and any
-        # prose a grounded model may add before or after it.
-        fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
-        if fence:
-            text = fence.group(1).strip()
-        else:
-            block = re.search(r"(\{.*\}|\[.*\])", text, re.DOTALL)
-            if block:
-                text = block.group(1).strip()
+        text = json_payload(response_text)
 
         try:
             data = json.loads(text)

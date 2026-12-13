@@ -30,6 +30,12 @@ hash pinned for its version: change a prompt, bump its version, then run
 ``python -m agentic_librarian.style_vocab.prompt_store --update-manifest``, which only ever
 ADDS a (file, version) pair and refuses to re-pin one.
 
+RETIRED VERSIONS. Before a prompt's text changes, its file is copied, byte for byte, to
+``prompt_files/history/<name>.v<version>.md``. ``load(name, version)`` reads a retired version
+from there, and inside ``pinned({...})`` a plain ``load(name)`` does, so a golden test or a
+trial can render the text that produced older scout records. The guard checks every retired
+copy against the manifest's pin for its version, so an old text cannot drift either.
+
 Files are read through ``importlib.resources``, which is how the installed wheel in the
 production image finds them.
 """
@@ -40,7 +46,9 @@ import argparse
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
@@ -48,6 +56,7 @@ from pathlib import Path
 
 PACKAGE = "agentic_librarian.style_vocab"
 FOLDER = "prompt_files"
+HISTORY = "history"
 SUFFIX = ".md"
 MANIFEST = "manifest.json"
 UPDATE_COMMAND = "python -m agentic_librarian.style_vocab.prompt_store --update-manifest"
@@ -55,6 +64,10 @@ UPDATE_COMMAND = "python -m agentic_librarian.style_vocab.prompt_store --update-
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _KEY_LINE = re.compile(r"^([a-z][a-z0-9_.]*):[ \t]*(.*?)[ \t]*$")
 _FENCE = "---\n"
+_RETIRED_NAME = re.compile(r"^([a-z][a-z0-9_]*)\.v([1-9][0-9]*)\.md$")
+
+# Versions pinned by `pinned`; empty outside it. Thread pools do not inherit it.
+_PINS: ContextVar[Mapping[str, int] | None] = ContextVar("style_prompt_pins", default=None)
 
 
 class PromptFileError(ValueError):
@@ -154,12 +167,77 @@ def names() -> tuple[str, ...]:
     return tuple(sorted(entry.name[: -len(SUFFIX)] for entry in _folder().iterdir() if entry.name.endswith(SUFFIX)))
 
 
+def load(name: str, version: int | None = None) -> PromptFile:
+    """One prompt file, parsed. Read once per process.
+
+    Args:
+        name: The prompt's file name without ``.md``.
+        version: A specific version; a retired one is read from ``history/``. None means
+            the version ``pinned`` set for this name, else the current file.
+
+    Raises:
+        PromptFileError: No such prompt, or no file for the version asked.
+    """
+    if version is None:
+        version = (_PINS.get() or {}).get(name)
+    return _load(name, version)
+
+
 @cache
-def load(name: str) -> PromptFile:
-    """One prompt file, parsed. Read once per process."""
+def _load(name: str, version: int | None) -> PromptFile:
     if name not in names():
         raise PromptFileError(f"no prompt file {name}{SUFFIX} in {PACKAGE}.{FOLDER}")
-    return parse(name, _folder().joinpath(f"{name}{SUFFIX}").read_text(encoding="utf-8"))
+    current = parse(name, _folder().joinpath(f"{name}{SUFFIX}").read_text(encoding="utf-8"))
+    if version is None or version == current.version:
+        return current
+    retired = _folder().joinpath(HISTORY, f"{name}.v{version}{SUFFIX}")
+    if not retired.is_file():
+        raise PromptFileError(
+            f"{name} version {version} has no file: the current file is version {current.version} and "
+            f"{FOLDER}/{HISTORY}/{name}.v{version}{SUFFIX} does not exist"
+        )
+    prompt = parse(name, retired.read_text(encoding="utf-8"))
+    if prompt.version != version:
+        raise PromptFileError(f"{HISTORY}/{name}.v{version}{SUFFIX} says it is version {prompt.version}")
+    return prompt
+
+
+@contextmanager
+def pinned(versions: Mapping[str, int]) -> Iterator[None]:
+    """Within the block, ``load(name)`` returns the pinned version of each named prompt.
+
+    For tests and trials that render the text an older scout record was produced with.
+    Production never pins. Pins nest: an inner block adds to the outer one's.
+    """
+    token = _PINS.set({**(_PINS.get() or {}), **versions})
+    try:
+        yield
+    finally:
+        _PINS.reset(token)
+
+
+def load_history() -> list[PromptFile]:
+    """Every retired version in ``history/``, parsed, sorted by name and version.
+
+    Raises:
+        PromptFileError: A file there is not named ``<name>.v<version>.md`` or its front
+            matter gives another version.
+    """
+    folder = _folder().joinpath(HISTORY)
+    if not folder.is_dir():
+        return []
+    retired = []
+    for entry in folder.iterdir():
+        if not entry.name.endswith(SUFFIX):
+            continue
+        match = _RETIRED_NAME.match(entry.name)
+        if match is None:
+            raise PromptFileError(f"{HISTORY}/{entry.name} is not named <prompt>.v<version>{SUFFIX}")
+        prompt = parse(match.group(1), entry.read_text(encoding="utf-8"))
+        if prompt.version != int(match.group(2)):
+            raise PromptFileError(f"{HISTORY}/{entry.name} says it is version {prompt.version}")
+        retired.append(prompt)
+    return sorted(retired, key=lambda prompt: (prompt.name, prompt.version))
 
 
 def load_all() -> list[PromptFile]:
@@ -168,7 +246,8 @@ def load_all() -> list[PromptFile]:
 
 
 def versions(prompt_names: Iterable[str]) -> dict[str, int]:
-    """``{name: version}`` for the named prompts: what a scout record stores."""
+    """``{name: version}`` for the named prompts: what a scout record stores (the pinned
+    versions inside ``pinned``)."""
     return {name: load(name).version for name in prompt_names}
 
 
@@ -220,6 +299,28 @@ def manifest_problems(files: Sequence[PromptFile], manifest: Mapping[str, Mappin
                 f"with a new version, because scout records name the version that produced them: set "
                 f"'version: {latest + 1}' in its front matter, then run {UPDATE_COMMAND}."
             )
+    return problems
+
+
+def history_problems(
+    retired: Sequence[PromptFile], current: Sequence[PromptFile], manifest: Mapping[str, Mapping[str, str]]
+) -> list[str]:
+    """What is wrong with the retired copies; empty when nothing is.
+
+    A retired copy must be byte-identical to what shipped under its version (its hash is
+    the manifest's pin for that version) and older than the current file.
+    """
+    current_versions = {prompt.name: prompt.version for prompt in current}
+    problems = []
+    for prompt in retired:
+        file = f"{HISTORY}/{prompt.name}.v{prompt.version}{SUFFIX}"
+        if manifest.get(prompt.name, {}).get(str(prompt.version)) != prompt.sha256:
+            problems.append(
+                f"{file} does not match the manifest's pin for version {prompt.version}: a retired copy is the "
+                "file exactly as it shipped (copy it from git history, front matter included)"
+            )
+        if prompt.version >= current_versions.get(prompt.name, prompt.version + 1):
+            problems.append(f"{file} is not below the current version {current_versions[prompt.name]}")
     return problems
 
 
@@ -281,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Pinned: " + (", ".join(added) if added else "nothing new"))
     for prompt in files:
         print(f"  {prompt.name}: version {prompt.version}")
-    problems = manifest_problems(files, read_manifest(manifest_path()))
+    manifest = read_manifest(manifest_path())
+    problems = manifest_problems(files, manifest) + history_problems(load_history(), files, manifest)
     for problem in problems:
         print(f"PROBLEM: {problem}")
     return 1 if problems else 0

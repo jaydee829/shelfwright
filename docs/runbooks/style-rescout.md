@@ -270,10 +270,12 @@ secrets; the report lands on the job's ephemeral disk and its summary in the job
 ## Prompt files and versions (GH #14, ADR-079)
 
 The style scout's twelve prompts are files in `src/agentic_librarian/style_vocab/prompt_files/`,
-each with `version: N` in its front matter. Every scout record stores the versions its scout
-sent, in `style_scout_records.prompt_versions` (for example
+each with `version: N` in its front matter. Four more, `research_*_json`, are kept there but
+not sent (see "Active and preserved research prompts" below). Every scout record stores the
+versions its scout sent, in `style_scout_records.prompt_versions` (for example
 `{"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1}`). NULL means the
 record was written before versioning, or by a scout that raised before producing a result.
+Superseded versions are kept in `prompt_files/history/<name>.v<N>.md` (none yet).
 
 ### Migrate before merging the prompt-versions PR (ADR-058)
 
@@ -298,17 +300,26 @@ first, re-point `down_revision` before migrating.
 
 ### Changing a prompt
 
-1. Edit the file. The body after the closing `---` is sent byte for byte, including
+1. Copy the file, unchanged, to `prompt_files/history/<name>.v<current version>.md` (for
+   example `cp research_work.md history/research_work.v1.md`). The retired copy keeps the
+   old text renderable: `prompt_store.load(name, version)` reads it, and the golden test
+   renders the old version from it. The guard fails if a retired copy is not byte-identical
+   to what the manifest pinned for its version, or if a superseded version has no copy.
+2. Edit the file. The body after the closing `---` is sent byte for byte, including
    whether it ends with a newline. Placeholders are `{lower_case}` names the builder fills
    in; adding or removing one needs the matching change in the builder
    (`research.py`, `prompts.py` or `memory.py`), which refuses a mismatch.
-2. Bump `version:` in its front matter (to the manifest's latest for that file plus one).
-3. `uv run python -m agentic_librarian.style_vocab.prompt_store --update-manifest`, and
+3. Bump `version:` in its front matter (to the manifest's latest for that file plus one).
+4. `uv run python -m agentic_librarian.style_vocab.prompt_store --update-manifest`, and
    commit the manifest with the file. `test_style_prompt_files.py` fails until both are done;
    the tool never re-pins a version that is already pinned.
-4. The golden case(s) for that file are skipped from then on (the test names them); the
-   content tests in `test_style_vocab_prompts.py` still apply.
-5. After it deploys, find what the old text produced and re-scout only those:
+5. The golden case(s) for that file keep rendering the old version through the retired copy
+   (`prompt_store.pinned`). Python-side wording (the series line, "unknown" for no names) is
+   shared by every version, so a change there now fails the golden cases of the old
+   versions too: make it version-aware in the builder instead. Content tests for the new
+   text go in `test_style_vocab_prompts.py` or beside it. A research prompt and its
+   `_json` twin must list the same style points (a test fails otherwise): change both.
+6. After it deploys, find what the old text produced and re-scout only those:
 
 ```sql
 -- records by research prompt version, per kind (the apply summary prints the same counts)
@@ -321,6 +332,46 @@ WHERE work_id IS NOT NULL AND (prompt_versions->>'classify')::int < 2;
 
 `--ids` takes the `kind:id` lines (§6's tool, `--dry-run --ids <file>`); the report and the
 dry run print the prompt versions the run will use.
+
+### Active and preserved research prompts (ADR-080)
+
+- **Active:** `research_work`, `research_author`, `research_narrator`, `research_edition`
+  (the line format: `- Point: finding` bullets ending in `VERIFIED:` / `SOURCES:` / identity
+  lines). These are what the scout sends and what `prompt_versions` names.
+- **Preserved, inactive:** `research_*_json` (one JSON object per answer, no URLs requested).
+  These are pinned and tested but never sent: on gemini-2.5-flash a JSON answer comes back with
+  no `grounding_metadata`, so it cannot pass the evidence gate. GH #193 tests them on Gemini
+  3/4 with an enforced schema (issues.md has the exact test). Render one with
+  `research.build_work_research_prompt(..., as_json=True)` (and the author, narrator and
+  edition builders).
+- Either kind of answer reads back with `research.parse_research_note` (JSON first, the line
+  parser otherwise). The classifier always reads `note.evidence_text`: a line note as stored, a
+  JSON answer rendered in the line format. To re-classify stored notes after a vocabulary
+  change, parse each with `parse_research_note(record.research_note, record.search_queries,
+  ["stored"] * record.source_count)` (the record keeps the provider's source count, not the
+  addresses) and pass the note to `classify_style_evidence`.
+
+### Missed searches in the apply output (ADR-080)
+
+A research call whose search did not fire is a *missed search*. The apply shows each one on
+the entity's progress line, for example
+`scouted editions:<id> tagged  missed search: call 1 record absent, lines, 0 redirect links`.
+The summary then tallies them by kind:
+
+```
+Missed searches (research calls with no search record), by kind:
+  editions: 3 missed calls in 2 entities; record absent 2, empty 1, unreported 0; with redirect links 1; answers fenced_json 1, lines 1, prose 1
+```
+
+- **Record absent:** the provider sent no grounding metadata at all. With redirect links in
+  the answer, the model did search, and the record went missing.
+- **Record empty:** metadata came back with no search queries. As far as the provider says,
+  no search ran.
+
+Deep enrichment logs the same thing, one WARNING line per miss:
+`style research missed search {"subject": ..., "entity": ..., "attempt": ..., "grounding_record": ..., "answer_format": ..., "redirect_links": ..., "other_urls": ..., "answer_chars": ...}`.
+To find them in Cloud Logging, search for `"style research missed search"`. Nothing is stored
+in the database; a run's console output and the logs are the whole record.
 
 ## Rollback
 
