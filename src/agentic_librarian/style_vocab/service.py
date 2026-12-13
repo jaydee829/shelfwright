@@ -74,8 +74,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, insert, literal, select, update
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -1364,11 +1363,15 @@ def merge_style_tags(session: Session, entity: Entity, survivor_id: UUID, loser_
 #
 # Concurrency. Every decision takes one transaction-scoped advisory lock, so two decisions
 # (two discriminator runs, or a run and the owner) are serialized and each reads what the
-# other committed. Nothing here takes an entity lock, and no row lock is taken before the
-# rows a scout store would wait on, so a decision cannot deadlock with a store. Residual: a
-# store whose transaction read the vocabulary before an alias committed, and inserts its
-# links after, links the now-rejected row; `repoint_aliased_links`, run at the start and end
-# of every discriminator run, moves such links. Until then that one tag is not read there.
+# other committed. Before it writes a row it also takes the entity lock of every entity that
+# links the tag (`_lock_owners`), the lock a scout store holds while it rewrites an entity's
+# links, so a decision and a store on the same entity run one after the other (found in the
+# adversarial review of PR #218: without them they could deadlock, or a store's insert could
+# hit a unique violation). Links are moved in one statement per table, so a link committed
+# meanwhile is never deleted without being copied. Residual: an entity that did NOT link the
+# tag when the decision started, whose store read the vocabulary before the alias committed,
+# links the now-rejected row; `repoint_aliased_links`, run at the start and end of every
+# discriminator run, moves such links. Until then that one tag is not read there.
 #
 # Author profiles. `decide` and `remove` return the authors whose blended profile may have
 # changed; the caller recomputes each in its own transaction after this one commits
@@ -1661,49 +1664,49 @@ def _authors_for(session: Session, ids: Sequence[UUID], owners: Mapping[Entity, 
 def _repoint_links(session: Session, source: UUID, target: UUID) -> tuple[int, int]:
     """Move every scouted link of ``source`` to ``target``.
 
-    A link whose owner already has ``target`` is merged into it, its provenance becoming
-    evidence if either was (as `plan_links` merges two names for one tag). INSERT ... ON
-    CONFLICT, so a concurrent store that commits the same (owner, target) link first is
-    merged, not a unique violation. Returns (moved, merged).
+    ONE statement per link table (DELETE ... RETURNING feeding INSERT ... ON CONFLICT), so
+    one snapshot sees both halves: a link a concurrent store commits in between can never be
+    deleted without being copied (it stays on ``source`` for `repoint_aliased_links`). A link
+    whose owner already has ``target`` is merged into it, its provenance becoming evidence if
+    either was (as `plan_links` merges two names for one tag). Returns (moved, merged).
     """
     moved = merged = 0
     for link_model, owner, _entity in _SCOUTED_LINKS:
-        owner_column = getattr(link_model, owner)
-        total = session.execute(
-            select(func.count()).select_from(link_model).where(link_model.vocabulary_id == source)
-        ).scalar_one()
-        if not total:
-            continue
-        duplicates = session.execute(
-            select(func.count())
-            .select_from(link_model)
-            .where(
-                link_model.vocabulary_id == source,
-                owner_column.in_(select(owner_column).where(link_model.vocabulary_id == target)),
+        table = link_model.__tablename__
+        # Table and column names are this module's constants, never input.
+        statement = text(
+            f"""
+            WITH moved AS (
+                DELETE FROM {table} WHERE vocabulary_id = :source
+                RETURNING {owner}, entity, field, kind, provenance, scouted_at
             )
-        ).scalar_one()
-        rows = select(
-            owner_column,
-            literal(target, PG_UUID(as_uuid=True)),
-            link_model.entity,
-            link_model.field,
-            link_model.kind,
-            link_model.provenance,
-            link_model.scouted_at,
-        ).where(link_model.vocabulary_id == source)
-        statement = pg_insert(link_model).from_select(
-            [owner, "vocabulary_id", "entity", "field", "kind", "provenance", "scouted_at"], rows
+            INSERT INTO {table} AS link ({owner}, vocabulary_id, entity, field, kind, provenance, scouted_at)
+            SELECT {owner}, :target, entity, field, kind, provenance, scouted_at FROM moved
+            ON CONFLICT ({owner}, vocabulary_id) DO UPDATE
+                SET provenance = CASE WHEN EXCLUDED.provenance = 'evidence' THEN 'evidence' ELSE link.provenance END
+            RETURNING (xmax = 0) AS inserted
+            """
         )
-        statement = statement.on_conflict_do_update(
-            index_elements=[owner, "vocabulary_id"],
-            set_={"provenance": statement.excluded.provenance},
-            where=(statement.excluded.provenance == EVIDENCE) & (link_model.__table__.c.provenance == MEMORY),
-        )
-        session.execute(statement)
-        session.execute(delete(link_model).where(link_model.vocabulary_id == source))
-        moved += total - duplicates
-        merged += duplicates
+        rows = session.execute(statement, {"source": source, "target": target}).scalars().all()
+        moved += sum(1 for inserted in rows if inserted)
+        merged += sum(1 for inserted in rows if not inserted)
     return moved, merged
+
+
+def _lock_owners(session: Session, owners: Mapping[Entity, set[UUID]]) -> None:
+    """Take the entity lock of every owner whose links a decision changes, in one global order
+    (works, then authors, then narrators, then editions, each by id), before any row write.
+
+    A scout store holds its entity's lock (then its authors') while it deletes and rewrites the
+    entity's links, so with these locks a decision and a store on the same entity run one after
+    the other: no deadlock on their link rows, no unique violation, and a store that waited
+    reads the vocabulary as the decision left it. Stores take work before author, as this
+    order does, and never take the decision lock, so no cycle can form. Cost: one advisory lock
+    per linked entity, held until the decision commits.
+    """
+    for entity in (Entity.WORK, Entity.AUTHOR, Entity.NARRATOR, Entity.EDITION):
+        for owner_id in sorted(owners.get(entity, ()), key=str):
+            _lock(session, entity, owner_id)
 
 
 def _refresh_coverage(
@@ -1881,6 +1884,7 @@ def decide(
     # Only owners of THIS tag change: one that holds only the alias target keeps what it reads.
     ids = [row.id]
     owners = _owners_linking(session, ids)
+    _lock_owners(session, owners)
     session.execute(update(StyleVocabularyTag).where(StyleVocabularyTag.id == row.id).values(**values))
     moved = merged = 0
     if target is not None:
@@ -1946,6 +1950,7 @@ def remove(
     # Only owners of THIS tag change: one that holds only the alias target keeps what it reads.
     ids = [row.id]
     owners = _owners_linking(session, ids)
+    _lock_owners(session, owners)
     session.execute(
         update(StyleVocabularyTag)
         .where(StyleVocabularyTag.id == row.id)
@@ -2020,6 +2025,7 @@ def repoint_aliased_links(session: Session, vocabulary: Vocabulary = SEED_VOCABU
         return None
     ids = [source for source, _alias in pairs]
     owners = _owners_linking(session, ids)
+    _lock_owners(session, owners)
     moved = merged = 0
     for source, alias in pairs:
         pair_moved, pair_merged = _repoint_links(session, source, alias)

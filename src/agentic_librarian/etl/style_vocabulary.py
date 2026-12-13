@@ -20,7 +20,9 @@ through ``service.record_deferred``) in its own short transaction, then recomput
 affected author's blended profile in a transaction of its own. Rules:
 
 * It decides only ``proposed`` tags, never a scale, never across fields (``service.decide``
-  refuses, and the refusal is reported, not retried in the run).
+  refuses; the refusal is logged as a deferral, so it waits like one).
+* A database error while applying a verdict is retried once (the verdict is in hand), then
+  logged as a deferral; it never ends the run.
 * A tag deferred less than ``--retry-after-days`` ago (3) is not tried again yet, so a
   proposal the model cannot settle does not take the cap every day.
 * ``--max-grounded-calls`` (50) is the cap; each proposal reserves its worst case
@@ -49,6 +51,7 @@ from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from agentic_librarian.db.models import Author, Edition, Narrator, StyleVocabularyTag, Work
 from agentic_librarian.db.session import DatabaseManager
@@ -244,27 +247,67 @@ def recompute_authors(db_manager: DatabaseManager, authors: Sequence[UUID]) -> i
 
 
 def _sweep(db_manager: DatabaseManager) -> int:
-    with db_manager.get_session() as session:
-        result = service.repoint_aliased_links(session)
+    """Move links left on aliased tags. Never raises: a failed sweep is retried next run."""
+    try:
+        with db_manager.get_session() as session:
+            result = service.repoint_aliased_links(session)
+    except DBAPIError as error:
+        print(f"  alias sweep failed, retried next run: {type(error).__name__}: {error}")
+        return 0
     if result is None:
         return 0
     recompute_authors(db_manager, result.affected_authors)
     return result.links_repointed + result.links_merged
 
 
+def _note_deferred(db_manager: DatabaseManager, proposal: Proposal, reason: str, evidence: Mapping | None) -> bool:
+    """Log a deferral, so the proposal waits ``--retry-after-days`` instead of coming first
+    tomorrow. False when the tag is no longer proposed, or the database refused."""
+    try:
+        with db_manager.get_session() as session:
+            return service.record_deferred(
+                session, proposal.vocabulary_id, reason=reason[: service.REASON_MAX], evidence=evidence
+            )
+    except DBAPIError as error:
+        print(f"  could not note the deferral: {type(error).__name__}: {error}")
+        return False
+
+
+def _decide_with_retry(db_manager: DatabaseManager, proposal: Proposal, verdict: Verdict, vector):
+    """Apply a verdict; a transient database error (a deadlock, a dropped connection) is
+    retried once with the verdict already in hand, so its model calls are not wasted."""
+    for attempt in (1, 2):
+        try:
+            with db_manager.get_session() as session:
+                alias_id = None
+                if verdict.alias_to is not None:
+                    target = service.find_tag(session, proposal.scope, proposal.field, verdict.alias_to)
+                    alias_id = target.id if target else None
+                return service.decide(
+                    session,
+                    proposal.vocabulary_id,
+                    verdict.decision,
+                    decided_by=service.DISCRIMINATOR,
+                    reason=verdict.reason,
+                    alias_to=alias_id,
+                    definition=verdict.definition,
+                    embedding=vector,
+                    evidence=verdict.evidence,
+                )
+        except DBAPIError:
+            if attempt == 2:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _apply(db_manager: DatabaseManager, outcome: Outcome, embed: Embedder | None, result: RunResult) -> None:
     proposal, verdict = outcome.proposal, outcome.result
     label = f"{proposal.scope}/{proposal.field}: {proposal.name}"
     if isinstance(verdict, Deferral):
-        with db_manager.get_session() as session:
-            noted = service.record_deferred(
-                session,
-                proposal.vocabulary_id,
-                reason=verdict.reason if not verdict.detail else f"{verdict.reason}: {verdict.detail}",
-                evidence=verdict.evidence,
-            )
+        reason = verdict.reason if not verdict.detail else f"{verdict.reason}: {verdict.detail}"
+        noted = _note_deferred(db_manager, proposal, reason, verdict.evidence)
         result.deferred.append((proposal, verdict))
-        print(f"DEFERRED {label} - {verdict.reason}" + ("" if noted else " (decided meanwhile; nothing noted)"))
+        print(f"DEFERRED {label} - {verdict.reason}" + ("" if noted else " (nothing noted)"))
         return
     vector = None
     if verdict.decision == disc.ACCEPT and embed is not None:
@@ -273,24 +316,11 @@ def _apply(db_manager: DatabaseManager, outcome: Outcome, embed: Embedder | None
         except Exception:  # noqa: BLE001 - the embedding command fills it later
             vector = None
     try:
-        with db_manager.get_session() as session:
-            alias_id = None
-            if verdict.alias_to is not None:
-                target = service.find_tag(session, proposal.scope, proposal.field, verdict.alias_to)
-                alias_id = target.id if target else None
-            decided = service.decide(
-                session,
-                proposal.vocabulary_id,
-                verdict.decision,
-                decided_by=service.DISCRIMINATOR,
-                reason=verdict.reason,
-                alias_to=alias_id,
-                definition=verdict.definition,
-                embedding=vector,
-                evidence=verdict.evidence,
-            )
-    except service.DecisionError as error:
+        decided = _decide_with_retry(db_manager, proposal, verdict, vector)
+    except (service.DecisionError, DBAPIError) as error:
+        # Logged as deferred, so a verdict the service refuses is not re-bought every day.
         result.refused.append((label, str(error)))
+        _note_deferred(db_manager, proposal, f"refused: {error}", verdict.evidence)
         print(f"REFUSED {label} - {error}")
         return
     recompute_authors(db_manager, decided.affected_authors)

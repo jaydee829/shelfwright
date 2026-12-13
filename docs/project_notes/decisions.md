@@ -3100,10 +3100,18 @@ next quota day.
   entities get their coverage and `thin` recomputed. Affected authors are returned and
   recomputed by the caller, each in its own transaction after commit.
 - **Concurrency.** One transaction-scoped advisory lock (namespace 85) serializes every
-  decision; nothing takes an entity lock or a row lock a scout store waits on first, so a
-  decision cannot deadlock with a store. A store that planned before an alias committed can
-  still link the old row afterwards: `repoint_aliased_links` runs at the start and end of each
-  discriminator run. One discriminator run at a time (session advisory lock).
+  decision. Before writing, a decision also takes the entity lock (namespace 72) of every
+  entity that links the tag, in one order (works, authors, narrators, editions, by id): the
+  lock a scout store holds while it rewrites an entity's links, so a decision and a store on
+  one entity run one after the other. Links move in one statement per table (DELETE ...
+  RETURNING feeding INSERT ... ON CONFLICT), so a link committed meanwhile is never deleted
+  uncopied. (The adversarial review of PR #218 found that the first version, with neither,
+  could deadlock with a store, lose a just-committed link, or make a store's insert fail.)
+  An entity that did not link the tag when the decision started, whose store planned before
+  an alias committed, can still link the old row: `repoint_aliased_links` runs at the start
+  and end of each discriminator run. A verdict the service refuses, or a database error
+  after one retry, is logged as `deferred` and the run goes on. One discriminator run at a
+  time (session advisory lock).
 - **The classify and memory prompts read the database's vocabulary** (`load_vocabulary`, read
   per subject by deep enrichment and per entity by the re-scout). With the seeded tags they
   render byte-identically to the seed constant (golden tests, unit and db_integration).
@@ -3141,6 +3149,12 @@ next quota day.
   (bounded by a 60 s wait).
 - The name check at accept is a heuristic over at most five linked entities' names.
 - The cost per proposal is an estimate (runbook §9) until the first run's token counts.
+- A decision holds one advisory lock per entity linking the tag until it commits; removing a
+  seeded tag carried by thousands of entities needs that many lock slots
+  (`max_locks_per_transaction`). Fine for proposals, which have a handful of links.
+- Migration d0e1f2a3b4c5's approve-in-place of a proposed row with a new category's key
+  writes no decisions-log row and does not refresh those editions' coverage (few rows; the
+  next scout fixes coverage).
 - The Analyst's prompt (`agents/prompts.py`, PR B) still lists the SEED's book tags: it is a
   module constant built at agent construction, and making it read the database touches the
   recommendation mesh. An accepted tag is still reachable from a reader's request through the

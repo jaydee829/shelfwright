@@ -906,3 +906,99 @@ def test_a_decision_made_while_the_digest_sends_falls_in_the_next_window(manager
         assert decided_at > window_end
         found = service.decisions_between(session, window_end, decided_at + timedelta(seconds=1))
         assert [e.name for e in found] == ["Cozy"]
+
+
+# --- the adversarial review's findings (PR #218) -------------------------------------------------
+
+
+def test_an_alias_waits_for_a_store_on_the_same_entity_and_then_moves_what_it_committed(manager):
+    """Finding: a decision changed an entity's links without the entity lock a store holds,
+    so the two could deadlock, or the alias's two statements could delete a link the store
+    had just committed. Now the decision waits for the store, then moves its links."""
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    work = ids["works"][0]
+    _store_work(manager, work, proposed={"tone": ["Emotional Intense"]}, evidence={"pacing": ["Brisk"]})
+    with manager.get_session() as session:
+        variant = _tag(session, "tone", "Emotional Intense").id
+        target = _tag(session, "tone", "Emotionally Intense").id
+    holder = Session(manager.engine)
+    thread = None
+    try:
+        # A re-scout of the same work, still open: it rewrites the work's links with both tags.
+        store_scout(
+            holder,
+            Entity.WORK,
+            work,
+            _merged(
+                Entity.WORK, {"pacing": ["Brisk"]}, {"tone": ["Emotional Intense"]}, {"tone": ["Emotionally Intense"]}
+            ),
+            _evidence(),
+            now=T1,
+        )
+        thread, outcome = _run_loser(lambda: _decide_alias(manager, variant, target))
+        _wait_until_blocked(manager, thread, holder)  # the decision waits on the work's lock
+        holder.commit()
+        result = _join(thread, outcome)
+    finally:
+        _release(holder, thread)
+    assert (result.links_repointed, result.links_merged) == (0, 1)
+    with manager.get_session() as session:
+        assert _work_links(session, work) == [
+            ("pacing", "Brisk", "approved", EVIDENCE),
+            ("tone", "Emotionally Intense", "approved", EVIDENCE),
+        ]
+
+
+def test_a_refused_verdict_and_a_database_error_are_logged_as_deferrals_and_the_run_goes_on(manager, monkeypatch):
+    """Findings: a verdict the service refused was not logged (so it came first again every
+    day, re-buying its model calls), and any database error ended the whole run."""
+    from sqlalchemy.exc import OperationalError
+
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(
+        manager, ids["works"][0], proposed={"tone": ["Cozy", "Spooky", "Eerie"]}, evidence={"pacing": ["Brisk"]}
+    )
+    fake = FakeDiscriminator(
+        {
+            "Cozy": Verdict("alias", "Gone.", alias_to="Gritty"),  # the target is removed below
+            "Spooky": Verdict("reject", "Vague."),
+            "Eerie": Verdict("reject", "Vague too."),
+        }
+    )
+    with manager.get_session() as session:
+        service.remove(session, _tag(session, "tone", "Gritty").id, reason="Removed before the run.")
+    real_decide = service.decide
+    failures = {"left": 2}
+
+    def flaky(session, vocabulary_id, decision, **kwargs):
+        if vocabulary_id == spooky and failures["left"]:
+            failures["left"] -= 1
+            raise OperationalError("UPDATE style_vocabulary", {}, Exception("connection reset"))
+        return real_decide(session, vocabulary_id, decision, **kwargs)
+
+    with manager.get_session() as session:
+        spooky = _tag(session, "tone", "Spooky").id
+    monkeypatch.setattr(service, "decide", flaky)
+
+    result = tool.run(manager, fake, embed=None)
+
+    assert sorted(label for label, _error in result.refused) == ["book/tone: Cozy", "book/tone: Spooky"]
+    assert [p.name for p, _v in result.decided] == ["Eerie"]
+    with manager.get_session() as session:
+        statuses = {n: _tag(session, "tone", n).status for n in ("Cozy", "Spooky", "Eerie")}
+        assert statuses == {"Cozy": "proposed", "Spooky": "proposed", "Eerie": "rejected"}
+        deferred = dict(
+            session.execute(
+                select(StyleVocabularyTag.name, StyleVocabularyDecision.reason)
+                .join(StyleVocabularyTag, StyleVocabularyTag.id == StyleVocabularyDecision.vocabulary_id)
+                .where(StyleVocabularyDecision.decision == "deferred")
+            ).all()
+        )
+    assert set(deferred) == {"Cozy", "Spooky"}
+    assert deferred["Cozy"].startswith("refused: alias target 'Gritty' is rejected")
+    # Both now wait out the backoff instead of coming first tomorrow.
+    again = FakeDiscriminator({})
+    tool.run(manager, again, embed=None)
+    assert again.asked == []
