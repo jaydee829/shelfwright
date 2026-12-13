@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
@@ -680,3 +680,110 @@ def test_a_second_apply_is_refused_while_another_holds_the_lock(loop):
     with pytest.raises(sr.RescoutRefusedError, match="another style re-scout apply is running"):
         loop(_report(1), lambda planned, attempt: _ok(planned), sr.Budget(1000, 1000))
     loop.connection.close.assert_called_once()
+
+
+# --- reports in Cloud Storage and the approval pin (Cloud Run jobs) ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "now", "expected"),
+    [
+        (
+            "gs://b/style-rescout/sweep-{stamp}.json",
+            datetime(2026, 12, 14, 8, 30, 5, 123456, tzinfo=UTC),
+            "gs://b/style-rescout/sweep-20261214T083005Z.json",
+        ),
+        # A plan's time is stamped in UTC whatever zone it is expressed in.
+        (
+            "data/reports/{stamp}.json",
+            datetime(2026, 12, 14, 0, 30, tzinfo=timezone(timedelta(hours=-8))),
+            "data/reports/20261214T083000Z.json",
+        ),
+        ("data/reports/fixed.json", datetime(2026, 12, 14, tzinfo=UTC), "data/reports/fixed.json"),
+    ],
+)
+def test_a_plan_location_stamps_the_plans_utc_time(value, now, expected):
+    assert sr.plan_location(value, now) == expected
+
+
+SHA = "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("expected", "required", "refusal"),
+    [
+        (None, False, None),  # an operator's shell: no pin, as before
+        (SHA, False, None),
+        (SHA.upper(), True, None),
+        (f"  {SHA}\n", True, None),  # pasted with whitespace
+        (None, True, "no approved SHA-256 is set"),
+        ("unapproved", True, "not a SHA-256"),  # the job before the owner approves a report
+        ("", True, "not a SHA-256"),  # a pin blanked by hand is not "no pin"
+        ("b" * 64, True, "the file changed since it was approved"),
+        ("b" * 64, False, "the file changed since it was approved"),
+    ],
+)
+def test_the_report_pin(expected, required, refusal):
+    if refusal is None:
+        sr.check_report_pin(SHA, expected, required=required)
+    else:
+        with pytest.raises(sr.RescoutRefusedError, match=refusal):
+            sr.check_report_pin(SHA, expected, required=required)
+
+
+@pytest.mark.parametrize(
+    ("target", "report_database", "accepted", "outcome"),
+    [
+        ("h:5432/db", "h:5432/db", None, None),
+        ("h:5432/db", "h:5432/db", "other", None),
+        ("/cloudsql/p:r:i/db", "localhost:5433/db", "localhost:5433/db", "NOTE"),
+        ("/cloudsql/p:r:i/db", "localhost:5433/db", None, "REFUSED"),
+        ("/cloudsql/p:r:i/db", "localhost:5433/db", "localhost:5433/other", "REFUSED"),
+        ("/cloudsql/p:r:i/db", "localhost:5433/db", "", "REFUSED"),
+    ],
+)
+def test_a_report_from_another_address_needs_that_address_named(target, report_database, accepted, outcome):
+    if outcome == "REFUSED":
+        with pytest.raises(sr.RescoutRefusedError, match=f"--accept-report-database '{report_database}'"):
+            sr.check_database(target, report_database, accepted)
+        return
+    note = sr.check_database(target, report_database, accepted)
+    assert (note is not None) == (outcome == "NOTE")
+    if note:
+        assert report_database in note and target in note
+
+
+@pytest.mark.parametrize(
+    ("url", "label"),
+    [
+        ("postgresql://u:secret@localhost:5433/agentic_librarian", "localhost:5433/agentic_librarian"),
+        (
+            "postgresql+psycopg2://u:secret@/agentic_librarian?host=/cloudsql/proj:us-central1:librarian-sql",
+            "/cloudsql/proj:us-central1:librarian-sql/agentic_librarian",
+        ),
+    ],
+)
+def test_the_database_label_names_the_socket_and_never_the_credentials(url, label):
+    from sqlalchemy import create_engine
+
+    engine = create_engine(url)
+    try:
+        assert sr.database_label(engine) == label
+        assert "secret" not in sr.database_label(engine) and "u:" not in sr.database_label(engine)
+    finally:
+        engine.dispose()
+
+
+def test_the_tool_runs_as_a_module_the_way_the_cloud_run_job_starts_it():
+    """The production image has the installed package and no scripts/ directory."""
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-m", "agentic_librarian.etl.style_rescout", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--expect-report-sha256" in done.stdout and "--require-report-sha256" in done.stdout

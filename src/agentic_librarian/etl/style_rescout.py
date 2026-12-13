@@ -34,6 +34,13 @@ counts by phase, and a cost estimate whose assumptions are printed beside it.
 Apply consumes exactly a reviewed report:
 
 * It refuses a report whose entity list does not match its own hash (an edited report).
+* Reports are local files or Cloud Storage objects (``gs://bucket/object``, `report_store`),
+  with the same semantics: a plan never overwrites a report, and an apply reads the exact
+  bytes. The dry run prints the report's SHA-256; ``--expect-report-sha256`` (or
+  ``STYLE_RESCOUT_EXPECT_REPORT_SHA256``) makes an apply refuse any other file, which is how
+  a Cloud Run job with a fixed report path consumes only what the owner approved
+  (``--require-report-sha256`` refuses when no pin is set). Apply writes nothing back to the
+  report: its progress is the scout records, below.
 * An entity that no longer exists, or an edition that is no longer an audiobook, is
   SKIPPED AND REPORTED, not refused. A run takes hours across live traffic and the merge
   tools, so entities will vanish between plan and apply; a vanished entity cannot be
@@ -80,6 +87,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import re
+import sys
 import threading
 import time
 from collections import Counter
@@ -87,7 +97,6 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -105,6 +114,7 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.etl import report_store
 from agentic_librarian.scouts.grounded_llm import RECORD_ABSENT, RECORD_EMPTY
 from agentic_librarian.style_vocab import merge, pipeline, prompt_store, research, service, settings
 from agentic_librarian.style_vocab.pipeline import (
@@ -637,8 +647,18 @@ def load_candidates(session: Session, *, now: datetime, intervals: settings.Inte
 
 
 def database_label(engine) -> str:
-    """Host, port and database name: no user name or password."""
+    """Host, port and database name: no user name or password.
+
+    A Unix-socket URL (Cloud Run's Cloud SQL connection: no host, ``?host=/cloudsql/<instance>``)
+    is labelled by its socket directory, which names the instance.
+    """
     url = engine.url
+    if url.host is None:
+        socket = url.query.get("host")
+        if isinstance(socket, tuple):
+            socket = socket[0] if socket else None
+        if socket:
+            return f"{socket}/{url.database}"
     return f"{url.host}:{url.port}/{url.database}"
 
 
@@ -1188,29 +1208,134 @@ def format_apply_summary(result: ApplyResult, budget: Budget, coverage: dict[str
 # --- CLI --------------------------------------------------------------------------------------------
 
 
-def _write_report(report: Report, path: Path) -> None:
-    if path.exists():
-        raise RescoutRefusedError(f"{path} already exists; choose a new --report path (reports are never overwritten)")
-    path.parent.mkdir(parents=True, exist_ok=True)
+# A plan's --report may carry this; it becomes the plan's UTC time, so a scheduled job with
+# fixed arguments writes a new report each run (a report is never overwritten).
+STAMP = "{stamp}"
+STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+# Read by --apply only. A Cloud Run job sets the approved SHA-256 here, and its fixed args
+# carry --require-report-sha256, so a job whose pin was wiped refuses instead of applying
+# whatever sits at its report path.
+REPORT_SHA256_ENV = "STYLE_RESCOUT_EXPECT_REPORT_SHA256"
+ACCEPT_DATABASE_ENV = "STYLE_RESCOUT_ACCEPT_REPORT_DATABASE"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def plan_location(value: str, now: datetime) -> str:
+    """The report location a plan writes: ``{stamp}`` replaced by the plan's UTC time."""
+    return value.replace(STAMP, now.astimezone(UTC).strftime(STAMP_FORMAT))
+
+
+def check_report_pin(actual_sha256: str, expected: str | None, *, required: bool) -> None:
+    """Refuse unless the report is byte for byte the one the owner approved.
+
+    Args:
+        actual_sha256: SHA-256 of the report bytes this run read.
+        expected: The approved SHA-256 (flag or environment), or None when none is set.
+        required: The run may not apply an unpinned report (a Cloud Run job).
+
+    Raises:
+        RescoutRefusedError: No pin where one is required, a pin that is not a SHA-256
+            (a job not yet pointed at an approved report), or a different file.
+    """
+    if expected is None:
+        if required:
+            raise RescoutRefusedError(
+                f"this run applies only an approved report, and no approved SHA-256 is set (--expect-report-sha256 "
+                f"or {REPORT_SHA256_ENV}); nothing was scouted"
+            )
+        return
+    pinned = expected.strip().lower()
+    if not _SHA256_HEX.fullmatch(pinned):
+        raise RescoutRefusedError(
+            f"the approved report SHA-256 {expected!r} is not a SHA-256 (64 hex digits): no report is approved "
+            "for this run; nothing was scouted"
+        )
+    if pinned != actual_sha256:
+        raise RescoutRefusedError(
+            f"the report's SHA-256 is {actual_sha256}, not the approved {pinned}: the file changed since it was "
+            "approved. Nothing was scouted. Review the file at that location, then approve its SHA-256."
+        )
+
+
+def check_database(target: str, report_database: str, accepted: str | None) -> str | None:
+    """Refuse a report planned against another database.
+
+    One database is reachable under several addresses: an operator's Cloud SQL proxy
+    (``localhost:5433/...``) and Cloud Run's socket (``/cloudsql/<instance>/...``). The
+    owner may say a report's address is this database by naming it exactly.
+
+    Returns:
+        A note to print when the addresses differ and the owner accepted the report's.
+
+    Raises:
+        RescoutRefusedError: The addresses differ and the report's was not accepted.
+    """
+    if target == report_database:
+        return None
+    if accepted is not None and accepted == report_database:
+        return (
+            f"NOTE: the report was generated against {report_database}, not {target}; applying it because "
+            "--accept-report-database names that address as this database."
+        )
+    raise RescoutRefusedError(
+        f"the report was generated against {report_database}, not {target}; nothing was scouted. If that is "
+        f"this database through another address (a local proxy, Cloud Run's socket), pass "
+        f"--accept-report-database '{report_database}'"
+    )
+
+
+def _location(value: str) -> str:
     try:
-        with path.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(serialize_report(report))
-    except FileExistsError as error:
-        raise RescoutRefusedError(f"{path} already exists; choose a new --report path") from error
+        report_store.parse_location(value)
+    except ValueError as error:
+        raise RescoutRefusedError(str(error)) from error
+    return value
 
 
-def _plan(db_manager: DatabaseManager, args: argparse.Namespace, reasons: Sequence[str]) -> Report:
+def _write_report(report: Report, location: str) -> str:
+    """Write a new report (never over an existing one) and return its SHA-256."""
+    data = serialize_report(report).encode("utf-8")
+    try:
+        report_store.create(location, data)
+    except report_store.ReportStoreError as error:
+        raise RescoutRefusedError(str(error)) from error
+    return report_store.sha256(data)
+
+
+def _plan(db_manager: DatabaseManager, args: argparse.Namespace, reasons: Sequence[str]) -> tuple[Report, str, str]:
+    """Plan and write the report. Returns it, where it was written and its SHA-256."""
     explicit = None
     if args.ids:
         try:
-            explicit = parse_ids_file(args.ids.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError) as error:
+            explicit = parse_ids_file(report_store.read(_location(args.ids)).decode("utf-8"))
+        except (report_store.ReportStoreError, UnicodeDecodeError) as error:
             raise RescoutRefusedError(f"cannot read the ids file at {args.ids}: {error}") from error
-    report = build_report(
-        db_manager, now=datetime.now(UTC), only=args.only, reasons=reasons, explicit=explicit, limit=args.limit
-    )
-    _write_report(report, args.report)
-    return report
+    now = datetime.now(UTC)
+    location = _location(plan_location(args.report, now))
+    report = build_report(db_manager, now=now, only=args.only, reasons=reasons, explicit=explicit, limit=args.limit)
+    return report, location, _write_report(report, location)
+
+
+def _read_report(args: argparse.Namespace) -> Report:
+    """Read the report an apply consumes, and check it is the approved file."""
+    if STAMP in args.report:
+        raise RescoutRefusedError(f"--apply needs the exact report; {STAMP} is only for a plan's new report")
+    location = _location(args.report)
+    try:
+        data = report_store.read(location)
+    except report_store.ReportStoreError as error:
+        raise ReportError(f"cannot read the report at {location}: {error}") from error
+    sha = report_store.sha256(data)
+    print(f"Report: {location}  SHA-256 {sha}")
+    expected = args.expect_report_sha256
+    if expected is None:
+        expected = os.environ.get(REPORT_SHA256_ENV)
+    check_report_pin(sha, expected, required=args.require_report_sha256)
+    try:
+        report_text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ReportError(f"the report at {location} is not UTF-8 text ({error})") from error
+    return parse_report(report_text)
 
 
 def _budget(args: argparse.Namespace) -> Budget:
@@ -1235,11 +1360,13 @@ def _run_apply(
     print(f"Style re-scout - apply ({len(report.entities)} entities in the report)")
     print(f"Database: {target}")
     print(f"Report generated at {report.generated_at} against {report.database}")
-    if target != report.database:
-        # A paid run consumes the report reviewed for THIS database, nothing else.
-        raise RescoutRefusedError(
-            f"the report was generated against {report.database}, not {target}; nothing was scouted"
-        )
+    # A paid run consumes the report reviewed for THIS database, nothing else.
+    accepted = getattr(args, "accept_report_database", None)
+    if accepted is None:
+        accepted = os.environ.get(ACCEPT_DATABASE_ENV)
+    note = check_database(target, report.database, accepted)
+    if note:
+        print(note)
 
     def progress(outcome: EntityOutcome) -> None:
         print(format_outcome_line(outcome), flush=True)
@@ -1272,18 +1399,8 @@ def _default_scout() -> VocabScout:
     return EvidenceStyleScout.from_settings()
 
 
-def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] | None = None) -> int:
-    """Operator entry point.
-
-    Args:
-        argv: Command-line arguments; defaults to `sys.argv[1:]`.
-        scout_factory: Builds the scout; tests pass a fake. Defaults to the configured
-            evidence scout.
-
-    Returns:
-        0 when the run did what was asked (including stopping at its budget), 1 when it
-        refused, 2 when a provider outage stopped it.
-    """
+def build_parser() -> argparse.ArgumentParser:
+    """The command line; the Cloud Run jobs' fixed arguments are checked against it."""
     parser = argparse.ArgumentParser(
         description="Re-scout style tags for the catalog under a call budget. Dry run by default."
     )
@@ -1299,8 +1416,8 @@ def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] 
     parser.add_argument(
         "--report",
         required=True,
-        type=Path,
-        help="Dry run and sweep: path of the JSON report to create (must not exist). Apply: the reviewed report.",
+        help="A local path or a gs://bucket/object URI. Dry run and sweep: the JSON report to create (must not "
+        f"exist; {STAMP} in it becomes the plan's UTC time). Apply: the reviewed report.",
     )
     parser.add_argument(
         "--only",
@@ -1316,7 +1433,9 @@ def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] 
         default=list(STRUCTURAL_REASONS),
         help="Plan: reasons to include (default: all three).",
     )
-    parser.add_argument("--ids", type=Path, help="Plan: a file of kind:uuid lines; exactly these are selected.")
+    parser.add_argument(
+        "--ids", help="Plan: a file (local path or gs:// URI) of kind:uuid lines; exactly these are selected."
+    )
     parser.add_argument(
         "--limit", type=int, help="Plan: at most this many entities, taken round-robin across the kinds."
     )
@@ -1331,35 +1450,73 @@ def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] 
         default=DEFAULT_MIN_INTERVAL_SECONDS,
         help="Apply: seconds between starting two subjects.",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--expect-report-sha256",
+        help=f"Apply: refuse unless the report's bytes have this SHA-256 (the dry run prints it). Default: "
+        f"{REPORT_SHA256_ENV} when set.",
+    )
+    parser.add_argument(
+        "--require-report-sha256",
+        action="store_true",
+        help="Apply: refuse when no approved SHA-256 is set (the Cloud Run job's fixed arguments carry this).",
+    )
+    parser.add_argument(
+        "--accept-report-database",
+        help="Apply: the report's 'database' value, when that address is this same database reached another way "
+        f"(a local proxy vs Cloud Run's socket). Default: {ACCEPT_DATABASE_ENV} when set.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] | None = None) -> int:
+    """Operator entry point.
+
+    Args:
+        argv: Command-line arguments; defaults to `sys.argv[1:]`.
+        scout_factory: Builds the scout; tests pass a fake. Defaults to the configured
+            evidence scout.
+
+    Returns:
+        0 when the run did what was asked (including stopping at its budget), 1 when it
+        refused, 2 when a provider outage stopped it.
+    """
+    args = build_parser().parse_args(argv)
 
     db_manager = DatabaseManager()
     try:
         if db_manager.engine.dialect.name != "postgresql":
             raise RescoutRefusedError("this tool only runs against PostgreSQL")
+        if not args.apply and (
+            args.expect_report_sha256 is not None
+            or args.require_report_sha256
+            or args.accept_report_database is not None
+        ):
+            raise RescoutRefusedError(
+                "--expect-report-sha256, --require-report-sha256 and --accept-report-database are for --apply only"
+            )
         if args.apply:
-            try:
-                report_text = args.report.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as error:
-                raise ReportError(f"cannot read the report at {args.report}: {error}") from error
-            result = _run_apply(db_manager, parse_report(report_text), args, scout_factory or _default_scout)
+            result = _run_apply(db_manager, _read_report(args), args, scout_factory or _default_scout)
         elif args.sweep:
             if args.ids or args.reasons != list(STRUCTURAL_REASONS):
                 # The unattended mode is safe because it takes only what is due.
                 raise RescoutRefusedError("--sweep selects only what is due: --ids and --reasons are not allowed")
             _budget(args)
-            report = _plan(db_manager, args, SWEEP_REASONS)
+            report, location, sha = _plan(db_manager, args, SWEEP_REASONS)
             print(format_plan_summary(report))
-            print(f"Report written to: {args.report}")
+            print(f"Report written to: {location}  SHA-256 {sha}")
             if not report.entities:
                 print("Nothing is due: nothing to scout.")
                 return 0
             result = _run_apply(db_manager, report, args, scout_factory or _default_scout)
         else:
-            report = _plan(db_manager, args, args.reasons)
+            report, location, sha = _plan(db_manager, args, args.reasons)
             print(format_plan_summary(report))
-            print(f"Report written to: {args.report}")
-            print("Review it, then scout exactly this report with: --apply --report <that path> --max-calls N")
+            print(f"Report written to: {location}")
+            print(f"Report SHA-256: {sha}")
+            print(
+                "Review it, then scout exactly this report with: --apply --report <that location> "
+                "--expect-report-sha256 <that SHA-256> --max-calls N --max-grounded-calls M"
+            )
             return 0
     except RescoutRefusedError as refusal:
         print(f"REFUSED: {refusal}")
@@ -1367,3 +1524,9 @@ def main(argv: list[str] | None = None, scout_factory: Callable[[], VocabScout] 
     finally:
         db_manager.engine.dispose()
     return 2 if result.stopped == OUTAGE else 0
+
+
+if __name__ == "__main__":
+    # The production image ships the installed package, not scripts/: a Cloud Run job runs
+    # `python -m agentic_librarian.etl.style_rescout`.
+    sys.exit(main())

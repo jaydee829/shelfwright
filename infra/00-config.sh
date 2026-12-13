@@ -31,6 +31,20 @@ export SECRET_GOOGLE_SEARCH="librarian-google-search-key"
 export SECRET_GOOGLE_BOOKS="librarian-google-books-key"
 export SECRET_HARDCOVER="librarian-hardcover-key"
 
+# --- Style re-scout as Cloud Run jobs (GH #72, ADR-081; infra/11-style-rescout-jobs.sh) ---
+# A bucket of its own: the backups bucket holds database dumps and stays out of the job's reach.
+export STYLE_REPORTS_BUCKET="gs://${PROJECT_ID}-style-reports"
+export STYLE_JOB_SA_NAME="style-rescout-job"
+export STYLE_JOB_SA="${STYLE_JOB_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export STYLE_SCHEDULER_SA_NAME="style-rescout-scheduler"
+export STYLE_SCHEDULER_SA="${STYLE_SCHEDULER_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export STYLE_APPLY_JOB="style-rescout-apply"
+export STYLE_SWEEP_JOB="style-thin-sweep"
+export STYLE_APPLY_SCHEDULE_NAME="style-rescout-apply-daily"
+export STYLE_SWEEP_SCHEDULE_NAME="style-thin-sweep-weekly"
+# The fixed object the apply job reads; the owner copies an approved report here.
+export STYLE_APPROVED_REPORT="${STYLE_REPORTS_BUCKET}/style-rescout/approved/catalog.json"
+
 # Re-assert the target project in every script — prevents a fresh shell from silently
 # operating on whatever project the global gcloud config last pointed at.
 # (config set does not validate existence, so this is safe before 01 creates it.)

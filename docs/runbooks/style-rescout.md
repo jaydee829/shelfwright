@@ -17,7 +17,8 @@ RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:ho
 `GOOGLE_SEARCH_API_KEY` must be the production key (Secret Manager
 `librarian-google-search-key`): the grounding allowance is per Google Cloud project, and
 the estimates below assume the re-scout shares it with production. A dry run needs no key.
-Reports go under `data/reports/` (git-ignored).
+Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--report` and
+`--ids` also takes `gs://bucket/object` (§8), with the same never-overwrite rule.
 
 ## §0 Order of operations
 
@@ -28,6 +29,7 @@ Reports go under `data/reports/` (git-ignored).
 5. §5 Pilot: about 50 entities, report reviewed, stored tags read by a person.
 6. §6 Batches under a grounded-call budget until the catalog is covered.
 7. §7 The thin-book sweep (manual; a schedule only with approval).
+   §6 and §7 can run as Cloud Run jobs instead of from this shell: §8 (ADR-081).
 8. Later, separate approvals: `tags` mode, the fallback removal, the legacy retirement
    (build plan, PR C cut-over steps 5 and 6).
 
@@ -251,21 +253,97 @@ otherwise; `STYLE_RESCOUT_SEARCH_FAILED_DAYS` 7 after a search that did not fire
 that raised. A re-scout that again finds too little evidence waits the thin interval, and a
 tagged, not-thin entity is never due.
 
-**A schedule is NOT created by this PR.** If the owner approves one, the shape would be a
-Cloud Run job running the command above (same image, `DATABASE_URL` and
-`GOOGLE_SEARCH_API_KEY` from Secret Manager), triggered weekly by Cloud Scheduler, for
-example:
+The scheduled form is the `style-thin-sweep` Cloud Run job and its weekly trigger, created
+paused by `infra/11-style-rescout-jobs.sh` (§8). Its report goes to the reports bucket
+(`.../style-rescout/sweep/sweep-<stamp>.json`) and its summary to the job's logs.
+
+## §8 Running in Google Cloud: the Cloud Run jobs (ADR-081)
+
+The tool runs as two Cloud Run jobs on the app's image, so no run depends on this machine's
+memory or shell, and reports live in `gs://agentic-librarian-prod-style-reports` (its own
+bucket; the backups bucket holds database dumps). Each step below needs the owner's approval.
+
+| | `style-rescout-apply` | `style-thin-sweep` |
+|---|---|---|
+| Runs | `--apply` of `gs://.../style-rescout/approved/catalog.json`, `--require-report-sha256` | §7's `--sweep`, report `gs://.../style-rescout/sweep/sweep-{stamp}.json` |
+| Budget per run | 1,200 grounded, 9,600 calls, concurrency 2 | 300 grounded, 1,600 calls, 200 entities |
+| Task timeout | 20 h (see ADR-081) | 4 h |
+| Trigger (created PAUSED) | `style-rescout-apply-daily`, 00:30 America/Los_Angeles | `style-thin-sweep-weekly`, Mondays 01:30 |
+
+Both: one task, no retries (a retry would spend a second budget), 1 vCPU, 1 GiB, unbuffered
+output. Shell variables below: `B=gs://agentic-librarian-prod-style-reports`,
+`M=agentic_librarian.etl.style_rescout`.
+
+**Setup (once):** `bash infra/11-style-rescout-jobs.sh` from the WSL shell (it enables Cloud
+Scheduler, creates the bucket, the two service accounts, the jobs and the paused triggers,
+and prints the commands below). Run it when no deploy is in flight. After it, each deploy
+moves both jobs to the deployed image (deploy.yml's last step).
+
+**Approving a report** means pinning its exact bytes. The apply job refuses until its pin
+(`STYLE_RESCOUT_EXPECT_REPORT_SHA256`, created as `unapproved`) is a SHA-256 and matches the
+object at the fixed path, so a different file copied there later is refused before any call.
 
 ```bash
-# Owner approval required; not run by this PR.
-gcloud run jobs create style-thin-sweep --region=us-central1 --image=<api image> \
-  --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest \
-  --command=python --args=scripts/rescout_styles.py,--sweep,--limit,200,--report,/tmp/sweep.json,--max-calls,1600,--max-grounded-calls,300
-gcloud scheduler jobs create http style-thin-sweep-weekly --location=us-central1 --schedule="0 6 * * 1" ...
+# 1. Plan. Either in Google Cloud (free, no model call; the address matches the job's):
+gcloud run jobs execute style-rescout-apply --region=us-central1 --wait \
+  --args=-u,-m,$M,--dry-run,--report,$B/style-rescout/plans/catalog-{stamp}.json
+#    ...the log prints "Report written to: <uri>" and "Report SHA-256: <sha>". Or upload a
+#    report planned here (§6): gcloud storage cp data/reports/style-rescout/<file>.json $B/style-rescout/plans/
+# 2. Review it: gcloud storage cat <uri> | less ; its SHA-256: gcloud storage cat <uri> | sha256sum
+# 3. Approve: copy it to the fixed path and pin it (--update-env-vars merges; never use
+#    --set-env-vars here, it would wipe the pin and the job would refuse)
+gcloud storage cp <uri> $B/style-rescout/approved/catalog.json
+gcloud run jobs update style-rescout-apply --region=us-central1 \
+  --update-env-vars=STYLE_RESCOUT_EXPECT_REPORT_SHA256=<sha>
+#    A report planned through the proxy records the proxy's address (its "database" field,
+#    e.g. localhost:5433/agentic_librarian); the job reaches the same database through
+#    /cloudsql/..., so name that address too:
+#    --update-env-vars=STYLE_RESCOUT_EXPECT_REPORT_SHA256=<sha>,STYLE_RESCOUT_ACCEPT_REPORT_DATABASE=<database>
 ```
 
-The job needs the Cloud SQL connection and a service account that may read the two
-secrets; the report lands on the job's ephemeral disk and its summary in the job's logs.
+**The gate pilot** (`gate-pilot-20261213T050437Z.json`, 21 of 50 stored before the PC run was
+killed): upload it and run it once with its own arguments; the 21 already stored are skipped.
+
+```bash
+gcloud storage cp data/reports/style-rescout/gate-pilot-20261213T050437Z.json $B/style-rescout/plans/
+sha256sum data/reports/style-rescout/gate-pilot-20261213T050437Z.json
+jq -r .database data/reports/style-rescout/gate-pilot-20261213T050437Z.json
+gcloud run jobs execute style-rescout-apply --region=us-central1 --wait \
+  --args=-u,-m,$M,--apply,--report,$B/style-rescout/plans/gate-pilot-20261213T050437Z.json,--require-report-sha256,--expect-report-sha256,<sha>,--accept-report-database,<database>,--max-calls,400,--max-grounded-calls,150,--concurrency,2
+```
+
+(An `--args` override replaces the job's arguments for that execution only; overrides need
+`run.jobs.runWithOverrides`, which the owner has and the scheduler's account does not.)
+
+**Catalog batches:** approve the catalog report as above, then run once by hand to watch the
+first batch, and resume the daily trigger once it looks right:
+
+```bash
+gcloud run jobs execute style-rescout-apply --region=us-central1
+gcloud scheduler jobs resume style-rescout-apply-daily --location=us-central1
+```
+
+Each run takes up to 1,200 grounded calls and stops cleanly at the budget; the next day's run
+of the same report continues (entities with a scout attempt since the report's
+`generated_at` are skipped; progress lives in the scout records, not the report). When a
+run's summary says "Nothing remains in this report", pause the daily trigger. Resume the
+weekly sweep only after that: with both enabled the Monday runs would contend for the apply
+lock (the later one refuses, spending nothing) and could use the whole 1,500 free allowance.
+
+**Stop, pause, logs:**
+
+```bash
+gcloud scheduler jobs pause style-rescout-apply-daily --location=us-central1    # stop the schedule
+gcloud run jobs executions list --job=style-rescout-apply --region=us-central1   # what ran
+gcloud run jobs executions cancel <execution> --region=us-central1               # stop a run now
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="style-rescout-apply"' \
+  --freshness=2d --order=asc --format='value(textPayload)'                       # progress and summary
+```
+
+A cancelled or timed-out run loses only the entities in flight (each entity is stored in one
+transaction); the next run continues. Exit code 1 = refused (nothing scouted: no pin, a
+changed file, another apply running, budgets too small); 2 = stopped by a provider outage.
+In the console: Cloud Run → Jobs → the job → Executions → Logs.
 
 ## Prompt files and versions (GH #14, ADR-079)
 

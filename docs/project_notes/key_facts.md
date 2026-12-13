@@ -304,6 +304,17 @@ This file tracks important project configuration, constants, and environment det
   `docs/runbooks/style-rescout.md`. Intervals: `STYLE_RESCOUT_THIN_RECENT_DAYS` 30,
   `STYLE_RESCOUT_THIN_OLDER_DAYS` 180, `STYLE_RESCOUT_SEARCH_FAILED_DAYS` 7,
   `STYLE_RESCOUT_RECENT_WORK_YEARS` 1. Apply lock: advisory namespace 173.
+- **Re-scout Cloud Run jobs (ADR-081)**: created by `infra/11-style-rescout-jobs.sh` (names in
+  `infra/00-config.sh`). Bucket `gs://agentic-librarian-prod-style-reports` (reports only;
+  not the backups bucket). Jobs `style-rescout-apply` (reads
+  `.../style-rescout/approved/catalog.json`; pin `STYLE_RESCOUT_EXPECT_REPORT_SHA256`, created
+  `unapproved`; 1,200 grounded / 9,600 calls a run; 20 h timeout) and `style-thin-sweep`
+  (writes `.../style-rescout/sweep/sweep-{stamp}.json`; 4 h); `--max-retries 0`, 1 vCPU, 1 GiB.
+  SAs `style-rescout-job@` (Cloud SQL client, two secrets, the bucket) and
+  `style-rescout-scheduler@` (`roles/run.jobsExecutor` on the two jobs). Triggers
+  `style-rescout-apply-daily` (00:30 America/Los_Angeles) and `style-thin-sweep-weekly`
+  (Mondays 01:30), both created PAUSED. Logs: Cloud Logging, resource `cloud_run_job`.
+  deploy.yml moves both jobs to each verified image.
 - **Grounding billing**: Gemini 2.5 per grounded prompt (1,500/day free, then $35/1,000);
   Gemini 3+ per search query (5,000/month free, then $14/1,000).
 - **Enforced schema + search is Gemini 3/4 only**: `response_json_schema` combined with the
