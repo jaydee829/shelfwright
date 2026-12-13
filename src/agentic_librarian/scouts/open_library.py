@@ -146,8 +146,8 @@ class _Gate:
         """Wait for this request's turn.
 
         Raises:
-            SourceUnavailableError: Open Library is paused, or the turn is more than `max_wait`
-                away (nothing is reserved then).
+            SourceSkippedError: Open Library is paused, or the turn is more than `max_wait`
+                away (nothing is reserved then). A subclass of `SourceUnavailableError`.
         """
         with self._lock:
             now = self._clock()
