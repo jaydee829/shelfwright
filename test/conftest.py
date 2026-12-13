@@ -194,9 +194,10 @@ def _no_real_catalog_lookups(request, monkeypatch):
     from agentic_librarian.scouts.metadata_scout import APIScout
 
     if request.node.get_closest_marker("live") or request.node.get_closest_marker("api_dependent"):
-        monkeypatch.setattr(open_library, "_GATE", open_library._Gate())
+        monkeypatch.setattr(open_library, "_GATE", open_library._Gate())  # identity and pace from the env
         return
-    monkeypatch.setattr(open_library, "_GATE", open_library._Gate(min_interval=0.0))
+    unidentified = open_library.identity({})
+    monkeypatch.setattr(open_library, "_GATE", open_library._Gate(who=unidentified, min_interval=0.0))
 
     def _refuse(self, method, url, **kwargs):
         raise requests.ConnectionError(f"tests must not reach {url}")

@@ -20,9 +20,13 @@ https://openlibrary.org/dev/docs/api/search and live responses, test/data/open_l
   names authors by key only.
 
 Limits: the docs give 1 request a second to an unidentified client and 3 to one whose
-User-Agent names the application and a contact email or phone number, and say violations
-"may result in aggressive rate limiting or blocking". Shelfwright sends its name and public
-site and no email, so it paces itself at the unidentified rate, process-wide (`_Gate`).
+User-Agent names the application and a contact email or phone number (their example:
+`MyLibraryApp (contact@example.org)`), and say violations "may result in aggressive rate
+limiting or blocking". The contact comes from configuration only (`OPEN_LIBRARY_CONTACT`, set
+on Cloud Run from a repo Variable; the repo is public and never holds it). `identity()` turns
+it into the User-Agent AND the pace together, so the two cannot drift: set, 3 a second; unset,
+empty or not an address, the app's name and site alone and 1 a second. The pace is
+process-wide (`_Gate`).
 
 Failure handling, so a slow or refusing Open Library costs one short wait and not one per
 call: a request that would wait more than `MAX_WAIT_SECONDS` for its turn is not sent; a
@@ -37,10 +41,12 @@ the cross-check asks no other source about that ISBN.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date
 
 from agentic_librarian.core.formats import canonical_format
@@ -61,10 +67,15 @@ from agentic_librarian.scouts.record_guard import (
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://openlibrary.org"
-# The application's name and public site. The docs ask for a contact email or phone number
-# as well; none is sent (ADR-083), so requests count as unidentified.
-USER_AGENT = "Shelfwright (https://shelfwright.app)"
-MIN_INTERVAL_SECONDS = 1.0
+CONTACT_ENV = "OPEN_LIBRARY_CONTACT"
+_APP = "Shelfwright"
+_SITE = "https://shelfwright.app"
+UNIDENTIFIED_INTERVAL_SECONDS = 1.0
+# 3 a second allowed when identified; 0.34 s keeps a little margin under it.
+IDENTIFIED_INTERVAL_SECONDS = 0.34
+# An address and nothing else: no space, comma (the deploy's --set-env-vars splits on commas),
+# parenthesis, semicolon, angle bracket, quote or line break can reach the header.
+_CONTACT = re.compile(r"^[^\s@(),;<>\"]+@[^\s@(),;<>\".]+(?:\.[^\s@(),;<>\".]+)+$")
 MAX_WAIT_SECONDS = 2.0
 FAILURE_PAUSE_SECONDS = 30.0
 # A request that answers, but only after this long, pauses Open Library like a failure: the
@@ -82,19 +93,45 @@ _ENGLISH = "/languages/eng"
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+@dataclass(frozen=True)
+class Identity:
+    """What Open Library is told about us and the pace that earns: one value, so the
+    User-Agent and the interval cannot disagree."""
+
+    user_agent: str
+    min_interval: float
+    identified: bool
+
+
+def identity(environ: Mapping[str, str] | None = None) -> Identity:
+    """The User-Agent and pace for the configured contact (`OPEN_LIBRARY_CONTACT`)."""
+    contact = ((os.environ if environ is None else environ).get(CONTACT_ENV) or "").strip()
+    if contact and _CONTACT.match(contact):
+        return Identity(f"{_APP} ({_SITE}; {contact})", IDENTIFIED_INTERVAL_SECONDS, True)
+    if contact:
+        # The value is not logged: it is configuration, kept out of logs as out of the repo.
+        logger.warning("%s is set but is not an email address; Open Library calls stay unidentified", CONTACT_ENV)
+    return Identity(f"{_APP} ({_SITE})", UNIDENTIFIED_INTERVAL_SECONDS, False)
+
+
 class _Gate:
     """Process-wide pacing and pause for Open Library. Thread-safe: the API serves requests
-    from a thread pool, and the import and enrich queues run several passes at once."""
+    from a thread pool, and the import and enrich queues run several passes at once.
+
+    It carries the `Identity` whose pace it keeps; the scout sends that identity's User-Agent.
+    `min_interval` overrides the pace for tests only."""
 
     def __init__(
         self,
         *,
-        min_interval: float = MIN_INTERVAL_SECONDS,
+        who: Identity | None = None,
+        min_interval: float | None = None,
         max_wait: float = MAX_WAIT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ):
-        self.min_interval = min_interval
+        self.identity = who or identity()
+        self.min_interval = self.identity.min_interval if min_interval is None else min_interval
         self.max_wait = max_wait
         self._clock = clock
         self._sleep = sleep
@@ -201,7 +238,7 @@ class OpenLibraryScout(APIScout):
         self._gate = gate or _GATE
 
     def _request_headers(self) -> dict:
-        return {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        return {"User-Agent": self._gate.identity.user_agent, "Accept": "application/json"}
 
     def _fetch_json(self, method: str, url: str, **kwargs) -> dict | None:
         self._gate.acquire()

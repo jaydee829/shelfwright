@@ -3089,9 +3089,19 @@ next quota day.
   which sees only the work's title (Codex review, PR #216).
   No genres (subjects are free text such as `nyt:young-adult=2012-01-22`), no median page
   count.
-- **User-Agent `Shelfwright (https://shelfwright.app)`**, no email: the repo is public and
-  the owner has not chosen a contact address, so requests count as unidentified and the
-  client paces itself at 1 a second per process (`_Gate`, thread-safe). A request whose turn
+- **Identity and pace come from configuration, together** (owner decision, PR #216 review):
+  `open_library.identity()` reads `OPEN_LIBRARY_CONTACT` and returns the User-Agent AND the
+  interval as one value, which the process-wide `_Gate` (thread-safe) carries and the scout
+  sends. Set to a plain email address: `Shelfwright (https://shelfwright.app; <contact>)`
+  (the docs ask for the application's name and a contact email; their example is
+  `MyLibraryApp (contact@example.org)`) at 3 requests a second (0.34 s apart, a little under
+  the allowance). Unset, empty, or anything that is not a plain address (spaces, commas,
+  parentheses, line breaks): `Shelfwright (https://shelfwright.app)` at 1 a second, with a
+  WARNING that does not echo the value. The address is never written in the repo: deploy.yml
+  sets it from the repo Variable `OPEN_LIBRARY_CONTACT` (`|| ''`, so an unset Variable
+  deploys the unidentified pace), like `STYLE_SCOUT_MODE`; tests use `example.invalid`, and
+  `test_open_library_contact_wiring.py` fails on any real address in the Open Library code,
+  tests, recordings or these notes, and on any literal assignment of the variable. A request whose turn
   is more than 2 s away is not sent. A timeout, refused connection, 5xx, 401/403 (a refusal
   of the client repeats on every call), a non-JSON body or an answer slower than 6 s pauses
   every Open Library call in the process for 30 s; a 429 for its Retry-After, bounded to
@@ -3193,8 +3203,8 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   dates from the same edition) passed the record guard and stays.
 - The cross-check does not check the medium: an ISBN confirmed as this book's may still be
   another format's edition (the scouts' own edition rules are the only medium check).
-- **Pacing is per process**: two Cloud Run instances can send 2 a second from different
-  addresses. During a bulk import (import queue 5 at once) many Open Library calls wait out
+- **Pacing is per process**: two Cloud Run instances can send twice the pace (2 a second
+  unidentified, about 6 identified) from different addresses. During a bulk import (import queue 5 at once) many Open Library calls wait out
   their 2 s or are skipped (logged at INFO), so Open Library contributes less and more ISBNs
   end unconfirmed (by design: a skipped lookup does not move on to Google Books).
 - **Refutation is title-based and heuristic.** A spelled-out number ("Nineteen Eighty-Four"

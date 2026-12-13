@@ -346,9 +346,12 @@ This file tracks important project configuration, constants, and environment det
     per work). Editions: `GET /works/{OLID}/editions.json?limit=`. ISBN:
     `GET /search.json?isbn=` (the matched edition under `editions.docs`).
   - Limits: 1 request/s unidentified, 3/s with a User-Agent naming the app AND a contact
-    email or phone. We send `Shelfwright (https://shelfwright.app)`, no email, and pace at
-    1/s per process. Adding a contact (owner decision) would allow 3/s; change
-    `open_library.USER_AGENT` and `MIN_INTERVAL_SECONDS` together.
+    email or phone.
+  - Contact: env `OPEN_LIBRARY_CONTACT`, from the repo Variable of the same name via
+    deploy.yml (NEVER written in the repo). Set: UA `Shelfwright (https://shelfwright.app;
+    <contact>)` at 3/s (0.34 s apart). Unset/empty/not an address: `Shelfwright
+    (https://shelfwright.app)` at 1/s. One function, `open_library.identity()`, decides both.
+    Change it with the Variable plus a redeploy (an out-of-band env change is wiped).
   - Self-protection: skip a request whose turn is >2 s away; pause all Open Library calls 30 s
     after a timeout / refused connection / 5xx / 401 / 403 / answer >6 s; after a 429 for
     Retry-After (1-300 s, default 60). Other 4xx fail one call only. No resend on a 5xx.

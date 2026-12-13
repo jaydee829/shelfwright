@@ -58,6 +58,7 @@ class Clock:
 
 def _gate(clock: Clock | None = None, **kwargs) -> _Gate:
     clock = clock or Clock()
+    kwargs.setdefault("who", open_library.identity({}))  # unidentified, whatever the env says
     return _Gate(clock=clock, sleep=clock.sleep, **kwargs)
 
 
@@ -502,7 +503,7 @@ def test_requests_are_paced_one_a_second_across_scouts():
     clock.now += 5
     second.lookup_isbn("9781466800113")
 
-    assert clock.slept == [open_library.MIN_INTERVAL_SECONDS]
+    assert clock.slept == [open_library.UNIDENTIFIED_INTERVAL_SECONDS]
 
 
 def test_a_request_whose_turn_is_too_far_away_is_not_sent_and_reserves_nothing():
@@ -548,21 +549,86 @@ def test_concurrent_requests_get_distinct_turns():
 # --- what is sent ---------------------------------------------------------------------------------
 
 
-def test_requests_name_the_app_and_its_site_and_carry_no_email(monkeypatch):
+PLACEHOLDER_CONTACT = "ops@example.invalid"  # RFC 2606: never a real mailbox
+
+
+def _sent_headers(monkeypatch, scout: OpenLibraryScout) -> dict:
     seen = {}
 
     def request(session, method, url, **kwargs):
-        seen.update(headers=dict(session.headers), timeout=kwargs.get("timeout"), url=url)
+        seen.update(headers=dict(session.headers), timeout=kwargs.get("timeout"))
         return FakeResponse(200, {"docs": []})
 
     monkeypatch.setattr(requests.Session, "request", request)
-    scout = OpenLibraryScout(gate=_gate())
-
     REAL_SEND(scout, "GET", f"{open_library.BASE_URL}/search.json", params={"isbn": "9781466800113"})
+    return seen
 
-    assert seen["headers"]["User-Agent"] == "Shelfwright (https://shelfwright.app)"
-    assert "@" not in seen["headers"]["User-Agent"]
-    assert seen["timeout"] == md_scout.LIGHT_TIMEOUT
+
+@pytest.mark.parametrize(
+    ("environ", "user_agent", "interval"),
+    [
+        pytest.param({}, "Shelfwright (https://shelfwright.app)", 1.0, id="unset"),
+        pytest.param({"OPEN_LIBRARY_CONTACT": ""}, "Shelfwright (https://shelfwright.app)", 1.0, id="empty"),
+        pytest.param({"OPEN_LIBRARY_CONTACT": "   "}, "Shelfwright (https://shelfwright.app)", 1.0, id="blank"),
+        pytest.param(
+            {"OPEN_LIBRARY_CONTACT": PLACEHOLDER_CONTACT},
+            f"Shelfwright (https://shelfwright.app; {PLACEHOLDER_CONTACT})",
+            open_library.IDENTIFIED_INTERVAL_SECONDS,
+            id="set",
+        ),
+        pytest.param(
+            {"OPEN_LIBRARY_CONTACT": f"  {PLACEHOLDER_CONTACT} "},
+            f"Shelfwright (https://shelfwright.app; {PLACEHOLDER_CONTACT})",
+            open_library.IDENTIFIED_INTERVAL_SECONDS,
+            id="set_with_spaces",
+        ),
+    ],
+)
+def test_the_contact_decides_the_user_agent_and_the_pace_together(monkeypatch, environ, user_agent, interval):
+    monkeypatch.delenv("OPEN_LIBRARY_CONTACT", raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+
+    gate = _Gate()  # as production builds it: from the environment
+    sent = _sent_headers(monkeypatch, OpenLibraryScout(gate=gate))
+
+    assert (sent["headers"]["User-Agent"], gate.min_interval) == (user_agent, interval)
+    assert gate.identity == open_library.identity(environ)
+    assert sent["timeout"] == md_scout.LIGHT_TIMEOUT
+
+
+def test_identified_pace_stays_under_three_a_second_and_unidentified_at_one():
+    assert 1 / open_library.IDENTIFIED_INTERVAL_SECONDS < 3
+    assert open_library.IDENTIFIED_INTERVAL_SECONDS < 0.4  # and actually uses the allowance
+    assert open_library.UNIDENTIFIED_INTERVAL_SECONDS == 1.0
+
+
+@pytest.mark.parametrize(
+    "contact",
+    [
+        "not an address",
+        "ops-at-example.invalid",
+        "ops@localhost",
+        "ops@example.invalid\r\nX-Injected: 1",
+        "ops@example.invalid, other@example.invalid",
+        "Ops <ops@example.invalid>",
+        "ops@example.invalid)",
+        "ops@example.invalid; more",
+    ],
+)
+def test_a_contact_that_is_not_a_plain_address_falls_back_to_unidentified_and_is_not_logged(contact, caplog):
+    with caplog.at_level("WARNING"):
+        who = open_library.identity({"OPEN_LIBRARY_CONTACT": contact})
+
+    assert (who.user_agent, who.min_interval, who.identified) == ("Shelfwright (https://shelfwright.app)", 1.0, False)
+    assert "OPEN_LIBRARY_CONTACT is set but is not an email address" in caplog.text
+    assert contact not in caplog.text
+
+
+def test_the_module_gate_is_built_from_the_environment_at_import():
+    """Production's one gate: whatever identity it was built with, its pace is that one's."""
+    gate = _Gate()
+    assert gate.min_interval == gate.identity.min_interval
 
 
 def test_light_requests_retry_once_and_never_a_slow_read_or_a_429():
