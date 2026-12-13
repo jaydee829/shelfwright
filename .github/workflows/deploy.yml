@@ -300,24 +300,25 @@ jobs:
           fi
           echo "Rollback target ${PREVIOUS_REVISION} answers /health."
 
-      # ADR-081: the style re-scout Cloud Run jobs (infra/11-style-rescout-jobs.sh) run this
-      # same image, so they move with every verified deploy. Last, and only after a green smoke
+      # ADR-081: the style re-scout Cloud Run jobs (infra/11-style-rescout-jobs.sh), and ADR-085:
+      # the style vocabulary jobs (infra/12-style-vocabulary-jobs.sh), run this same image, so
+      # they move with every verified deploy. Last, and only after a green smoke
       # (a rolled-back deploy leaves the jobs where they were). Before the setup script has run
       # the jobs do not exist: skipped with a log line, so deploys keep working. The list is
       # captured first (with pipefail) so a failed lookup (permissions, API) fails the step
       # instead of reading as "no such job"; jq takes the name from either API shape. An
       # execution already running keeps the image it started with.
-      - name: Point the style re-scout jobs at the new image
+      - name: Point the style jobs at the new image
         env:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          STYLE_JOBS: style-rescout-apply style-thin-sweep
+          STYLE_JOBS: style-rescout-apply style-thin-sweep style-vocab-discriminator style-vocab-digest
         run: |
           set -o pipefail
           existing="$(gcloud run jobs list --region=us-central1 --project="${GCP_PROJECT_ID}" --format=json \
             | jq -r '.[] | (.metadata.name // .name) | split("/") | last')"
           for job in ${STYLE_JOBS}; do
             if ! grep -Fxq "${job}" <<<"${existing}"; then
-              echo "Cloud Run job ${job} does not exist yet (infra/11-style-rescout-jobs.sh not run): skipped."
+              echo "Cloud Run job ${job} does not exist yet (its infra/11 or infra/12 setup script has not run): skipped."
               continue
             fi
             gcloud run jobs update "${job}" --region=us-central1 --project="${GCP_PROJECT_ID}" \

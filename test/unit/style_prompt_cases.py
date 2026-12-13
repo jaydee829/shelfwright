@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from agentic_librarian.style_vocab import memory, research
+from agentic_librarian.style_vocab import discriminator, memory, research
+from agentic_librarian.style_vocab.discriminator import Neighbour, Proposal
 from agentic_librarian.style_vocab.prompts import build_classify_prompt
+from agentic_librarian.style_vocab.research import parse_research_note
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 Case = tuple[Callable[[], str], tuple[str, ...]]
@@ -156,4 +158,59 @@ def _memory_cases() -> dict[str, Case]:
     return cases
 
 
-CASES: dict[str, Case] = {**_research_cases(), **_classify_cases(), **_probe_cases(), **_memory_cases()}
+def _discriminator_cases() -> dict[str, Case]:
+    """The discriminator's prompts (ADR-085), captured from their files when they were added."""
+    note = parse_research_note(
+        "- Meaning: a {term} feeling of comfort\n- Usage: common in reviews\nVERIFIED: true\nSOURCES: 3\n",
+        ("cozy book review writing style",),
+        ("u1", "u2"),
+    )
+    open_field = Proposal(
+        name="Cozy",
+        scope="book",
+        field="tone",
+        description="The attitude of the writing. Not the reader's mood, and not the genre.",
+        approved=(("Hopeful", "Expects good outcomes."), ("Playful", "Light and teasing.")),
+        neighbours=(Neighbour("Playful", 0.1834), Neighbour("Hopeful", 0.2411)),
+        other_fields=("humor_style",),
+        aliases=(("Cosy", "Hopeful"),),
+    )
+    closed_field = Proposal(
+        name="Multi-Cast",
+        scope="edition",
+        field="performance_type",
+        description="How this recording is cast and produced.",
+        approved=(("Multicast", "Three or more narrators share the book."),),
+        closed=True,
+    )
+    return {
+        "discriminator_research/book": (
+            lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research/narrator_braces": (
+            lambda: discriminator.build_research_prompt("{term} Voice", "narrator"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research/edition": (
+            lambda: discriminator.build_research_prompt("Dramatized", "edition"),
+            ("discriminator_research",),
+        ),
+        "discriminator_decide/open_field": (
+            lambda: discriminator.build_decide_prompt(open_field, note),
+            ("discriminator_decide",),
+        ),
+        "discriminator_decide/closed_field_no_neighbours": (
+            lambda: discriminator.build_decide_prompt(closed_field, note),
+            ("discriminator_decide",),
+        ),
+    }
+
+
+CASES: dict[str, Case] = {
+    **_research_cases(),
+    **_classify_cases(),
+    **_probe_cases(),
+    **_memory_cases(),
+    **_discriminator_cases(),
+}

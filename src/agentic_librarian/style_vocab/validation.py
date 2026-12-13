@@ -47,6 +47,8 @@ class Rule(StrEnum):
     TITLE_CASE = "title_case"
     NAME = "name"
     NOT_IN_SCALE = "not_in_scale"
+    # A new value for a closed list field (``StyleField.closed``): no proposals, like a scale.
+    CLOSED_FIELD = "closed_field"
     REJECTED_TAG = "rejected_tag"
     CARDINALITY = "cardinality"
 
@@ -123,7 +125,8 @@ _NUMBER_WORDS: dict[str, str] = {
 }
 
 _MINOR_WORDS: frozenset[str] = frozenset({"of", "by", "and", "in", "the", "to", "for", "a"})
-_ACRONYMS: frozenset[str] = frozenset({"POV", "POVs"})
+# "AI" is for the seeded performance_type tag AI Narration (migration d0e1f2a3b4c5).
+_ACRONYMS: frozenset[str] = frozenset({"POV", "POVs", "AI"})
 _BRACKETS = frozenset("()[]{}")
 
 # "<Something>-Focused", "<Something> Style": when <Something> is not a vocabulary word it is
@@ -412,8 +415,10 @@ def _validate_field(
                 accepted.append(row.name)
             elif row.status is TagStatus.REJECTED and row.alias_to in approved:
                 accepted.append(row.alias_to)
-            elif row.status is TagStatus.PROPOSED and not style_field.is_scale:
+            elif row.status is TagStatus.PROPOSED and style_field.accepts_proposals:
                 proposed.append(row.name)
+            elif row.status is TagStatus.PROPOSED and style_field.closed:
+                rejections.append(Rejection(name, item, Rule.CLOSED_FIELD, (Rule.CLOSED_FIELD,)))
             else:
                 rejections.append(Rejection(name, item, Rule.REJECTED_TAG, (Rule.REJECTED_TAG,)))
             continue
@@ -425,6 +430,8 @@ def _validate_field(
             rejections.append(Rejection(name, item, broken[0], broken))
         elif style_field.is_scale:
             rejections.append(Rejection(name, item, Rule.NOT_IN_SCALE, (Rule.NOT_IN_SCALE,)))
+        elif style_field.closed:
+            rejections.append(Rejection(name, item, Rule.CLOSED_FIELD, (Rule.CLOSED_FIELD,)))
         else:
             if candidate != item:
                 normalised.append((name, item, candidate))

@@ -29,11 +29,15 @@ def migration():
     return module
 
 
-def test_migration_is_the_single_head_on_top_of_the_style_tags(migration):
+def test_migration_is_on_the_single_line_of_history_on_top_of_the_style_tags(migration):
+    """It was the head until the decisions-log migration (test_style_vocabulary_decisions_migration.py
+    pins the head now); it must stay an ancestor of whatever the one head is."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
+    script = ScriptDirectory.from_config(config)
 
-    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    (head,) = script.get_heads()
+    assert REVISION in {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert (migration.revision, migration.down_revision) == (REVISION, DOWN_REVISION)
 
 

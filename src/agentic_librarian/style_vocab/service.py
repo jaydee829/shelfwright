@@ -1,7 +1,8 @@
 """Every write and read of the style-tag tables (GH #72, #82, #178; ADR-076).
 
-INVARIANT: this module is the only writer of `style_vocabulary` (after the migration's
-seed), of the five tag link tables and of `style_scout_records`. A scout result reaches the
+INVARIANT: this module is the only writer of `style_vocabulary` (after the migrations'
+seed), of the five tag link tables, of `style_scout_records`, and of the decisions log and
+digest record (`style_vocabulary_decisions`, `style_vocabulary_digests`, ADR-085). A scout result reaches the
 database through `store_scout` and by no other path, which is what makes "a re-scout
 replaces, never appends" and "free text is never a style" true of every caller.
 
@@ -52,9 +53,10 @@ Residuals, named so nobody assumes otherwise:
 
 * The blended author profile (`author_style_tags`) is derived and stored. It is recomputed
   when one of the author's works or the author's scouted profile is stored through this
-  module. It is NOT recomputed when a vocabulary row changes status (accept, alias,
-  reject) or when a work gains or loses an author: the code that does those must call
-  `recompute_author_profile` or `recompute_all_author_profiles`. Reads filter on
+  module. It is NOT recomputed inside `decide`/`remove` (they return the affected authors
+  for the caller to recompute after commit) or when a work gains or loses an author: the
+  code that does those must call `recompute_author_profile` or
+  `recompute_all_author_profiles`. Reads filter on
   `approved`, so a rejected tag disappears from a stale profile at once; what a stale
   profile can miss is a tag that should have been promoted.
 * A re-scout that finds too little evidence does not wipe tags a previous scout stored:
@@ -72,7 +74,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, literal, select, update
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -86,6 +89,8 @@ from agentic_librarian.db.models import (
     Narrator,
     NarratorStyleTag,
     StyleScoutRecord,
+    StyleVocabularyDecision,
+    StyleVocabularyDigest,
     StyleVocabularyTag,
     Work,
     WorkContributor,
@@ -346,8 +351,9 @@ def find_new_proposals(
 ) -> list[NewProposal]:
     """Tags that need a new ``proposed`` vocabulary row before they can be linked.
 
-    Only an evidence tag in a pick-several field, of a storable shape, that no vocabulary
-    row (in any status) already answers. Memory cannot propose and a scale is closed.
+    Only an evidence tag in a pick-several field that is not closed, of a storable shape,
+    that no vocabulary row (in any status) already answers. Memory cannot propose; a scale
+    and a closed list take no proposals.
 
     Args:
         tags: The merged result's tags per field.
@@ -363,7 +369,7 @@ def find_new_proposals(
     found: dict[tuple[str, str], NewProposal] = {}
     for name, stored in tags.items():
         style_field = fields.get(name)
-        if style_field is None or style_field.is_scale:
+        if style_field is None or not style_field.accepts_proposals:
             continue
         for tag in stored:
             canonical = canonical_form(tag.name)
@@ -417,7 +423,13 @@ def plan_links(
             row = by_key.get((name, match_key(canonical_form(tag.name))))
             reason = None
             if row is None:
-                reason = "not_in_scale" if fields[name].is_scale else "not_in_vocabulary"
+                reason = (
+                    "not_in_scale"
+                    if fields[name].is_scale
+                    else "closed_field"
+                    if fields[name].closed
+                    else "not_in_vocabulary"
+                )
                 if reason == "not_in_vocabulary" and tag.provenance == MEMORY:
                     reason = "memory_cannot_propose"
             elif row.status == REJECTED:
@@ -430,6 +442,8 @@ def plan_links(
                     row = target
             elif row.status == PROPOSED and tag.provenance == MEMORY:
                 reason = "memory_cannot_propose"
+            elif row.status == PROPOSED and fields[name].closed:
+                reason = "closed_field"
             if reason is not None:
                 plan.dropped.append(Dropped(name, tag.name, reason))
                 continue
@@ -506,7 +520,13 @@ def load_vocabulary(session: Session, seed: Vocabulary = SEED_VOCABULARY) -> Voc
         StyleVocabularyTag.scale_position,
         StyleVocabularyTag.created_at,
     )
-    stored = session.execute(statement).all()
+    return vocabulary_from_rows(session.execute(statement).all(), seed)
+
+
+def vocabulary_from_rows(stored: Sequence, seed: Vocabulary = SEED_VOCABULARY) -> Vocabulary:
+    """`load_vocabulary` without the query: ``stored`` are rows with ``id``, ``entity``,
+    ``field``, ``name``, ``definition``, ``status``, ``alias_to``, ``scale_position`` and
+    ``created_at``. Pure, so a test can prove what the prompts render from given rows."""
     names = {row.id: row.name for row in stored}
     fields = []
     for style_field in seed.fields:
@@ -537,6 +557,7 @@ def load_vocabulary(session: Session, seed: Vocabulary = SEED_VOCABULARY) -> Voc
                 style_field.description,
                 radar_axis=style_field.radar_axis,
                 cloud=style_field.cloud,
+                closed=style_field.closed,
             )
         )
     return Vocabulary(tuple(fields))
@@ -1321,3 +1342,746 @@ def merge_style_tags(session: Session, entity: Entity, survivor_id: UUID, loser_
         records_deleted=records_deleted,
         profile_links_deleted=profile,
     )
+
+
+# --- decisions on vocabulary rows (ADR-085) -------------------------------------------------------
+#
+# The discriminator (`style_vocab/discriminator.py`, run by `etl/style_vocabulary.py`) and the
+# owner (`scripts/style_vocabulary.py`) change a tag's status only through `decide` and
+# `remove`, which also append the decision to `style_vocabulary_decisions` in the same
+# transaction. Rules:
+#
+# * Scales are never touched: a scale row cannot be decided or removed.
+# * A closed list (`StyleField.closed`) cannot gain a tag by decision: accept is refused there.
+# * An alias target is an approved tag of the same entity and field; anything else is a
+#   failure (`DecisionError`) and nothing is written.
+# * Accepting makes the links scouts already stored visible at once, with no re-scout.
+#   An alias re-points the links at the target (a link whose owner already has the target is
+#   merged into it, evidence winning); a reject or a removal without an alias keeps the
+#   links, unread, so re-approving undoes it.
+# * The scout records of the entities whose visible tags changed get their coverage counts
+#   and `thin` flag recomputed, so the thin sweep sees what readers see.
+#
+# Concurrency. Every decision takes one transaction-scoped advisory lock, so two decisions
+# (two discriminator runs, or a run and the owner) are serialized and each reads what the
+# other committed. Nothing here takes an entity lock, and no row lock is taken before the
+# rows a scout store would wait on, so a decision cannot deadlock with a store. Residual: a
+# store whose transaction read the vocabulary before an alias committed, and inserts its
+# links after, links the now-rejected row; `repoint_aliased_links`, run at the start and end
+# of every discriminator run, moves such links. Until then that one tag is not read there.
+#
+# Author profiles. `decide` and `remove` return the authors whose blended profile may have
+# changed; the caller recomputes each in its own transaction after this one commits
+# (`recompute_author_profile`), which keeps a decision's lock set small.
+
+ACCEPT = "accept"
+ALIAS = "alias"
+REJECT = "reject"
+REMOVE = "remove"
+DEFERRED = "deferred"
+DECISIONS = (ACCEPT, ALIAS, REJECT, REMOVE, DEFERRED)
+DISCRIMINATOR = "discriminator"
+OWNER = "owner"
+
+VOCABULARY_DECISION_LOCK_NAMESPACE = 85
+_DECISION_LOCK_KEY = "style-vocabulary-decisions"
+REASON_MAX = 500
+DEFINITION_MAX = 160
+
+# The scouted link tables: owner column and the entity whose fields they hold.
+_SCOUTED_LINKS: tuple[tuple[type, str, Entity], ...] = (
+    (WorkStyleTag, "work_id", Entity.WORK),
+    (AuthorScoutedStyleTag, "author_id", Entity.AUTHOR),
+    (NarratorStyleTag, "narrator_id", Entity.NARRATOR),
+    (EditionStyleTag, "edition_id", Entity.EDITION),
+)
+
+
+class DecisionError(StyleStoreError):
+    """The decision may not be made as asked. Nothing was written."""
+
+
+@dataclass(frozen=True)
+class DecisionResult:
+    """What `decide`, `remove` or `repoint_aliased_links` did.
+
+    Attributes:
+        vocabulary_id: The tag decided.
+        decision: ``accept``, ``alias``, ``reject`` or ``remove``.
+        status: The tag's status afterwards.
+        alias_to: The alias target, when there is one.
+        links_repointed: Links moved to the alias target.
+        links_merged: Links dropped because their owner already had the target.
+        aliases_repointed: Other rejected rows whose alias moved to the new target.
+        records_refreshed: Scout records whose coverage was recomputed.
+        affected_authors: Authors whose blended profile the caller must recompute.
+    """
+
+    vocabulary_id: UUID
+    decision: str
+    status: str
+    alias_to: UUID | None = None
+    links_repointed: int = 0
+    links_merged: int = 0
+    aliases_repointed: int = 0
+    records_refreshed: int = 0
+    affected_authors: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True)
+class VocabularyTagRow:
+    """A vocabulary row with what a decision needs to know about it."""
+
+    id: UUID
+    entity: str
+    field: str
+    kind: str
+    name: str
+    definition: str | None
+    status: str
+    alias_to: UUID | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class ProposedTag:
+    """A ``proposed`` tag waiting for a decision.
+
+    Attributes:
+        row: The vocabulary row.
+        links: How many entities link it (invisibly).
+        last_attempt: When the discriminator last deferred it; None if never.
+    """
+
+    row: VocabularyTagRow
+    links: int
+    last_attempt: datetime | None = None
+
+
+@dataclass(frozen=True)
+class DecisionLogEntry:
+    """One logged decision with the names a digest prints.
+
+    ``links`` is how many entities link the tag now, or its alias target for an alias.
+    """
+
+    id: UUID
+    vocabulary_id: UUID
+    entity: str
+    field: str
+    name: str
+    decision: str
+    decided_by: str
+    decided_at: datetime
+    reason: str
+    previous_status: str
+    alias_name: str | None
+    definition: str | None
+    links: int
+    evidence: Mapping | None
+
+
+_TAG_COLUMNS = (
+    StyleVocabularyTag.id,
+    StyleVocabularyTag.entity,
+    StyleVocabularyTag.field,
+    StyleVocabularyTag.kind,
+    StyleVocabularyTag.name,
+    StyleVocabularyTag.definition,
+    StyleVocabularyTag.status,
+    StyleVocabularyTag.alias_to,
+    StyleVocabularyTag.created_at,
+)
+
+
+def _decision_lock(session: Session) -> None:
+    advisory_xact_lock(session, VOCABULARY_DECISION_LOCK_NAMESPACE, _DECISION_LOCK_KEY)
+
+
+def get_tag(session: Session, vocabulary_id: UUID) -> VocabularyTagRow | None:
+    """One vocabulary row by id, in any status."""
+    row = session.execute(select(*_TAG_COLUMNS).where(StyleVocabularyTag.id == vocabulary_id)).first()
+    return VocabularyTagRow(*row) if row else None
+
+
+def find_tag(session: Session, scope: str, field_name: str, name: str) -> VocabularyTagRow | None:
+    """A vocabulary row of a field by name, compared form-insensitively, in any status."""
+    statement = select(*_TAG_COLUMNS).where(
+        StyleVocabularyTag.entity == scope,
+        StyleVocabularyTag.field == field_name,
+        StyleVocabularyTag.match_key == match_key(canonical_form(name)),
+    )
+    row = session.execute(statement).first()
+    return VocabularyTagRow(*row) if row else None
+
+
+def approved_tags(session: Session, scope: str, field_name: str) -> list[VocabularyTagRow]:
+    """The approved tags of one field, by name."""
+    statement = (
+        select(*_TAG_COLUMNS)
+        .where(
+            StyleVocabularyTag.entity == scope,
+            StyleVocabularyTag.field == field_name,
+            StyleVocabularyTag.status == APPROVED,
+        )
+        .order_by(StyleVocabularyTag.scale_position, StyleVocabularyTag.name)
+    )
+    return [VocabularyTagRow(*row) for row in session.execute(statement)]
+
+
+def approved_tag_embeddings(session: Session, scope: str, field_name: str) -> dict[UUID, list[float]]:
+    """Stored embeddings of a field's approved tags (a tag with none is absent)."""
+    statement = select(StyleVocabularyTag.id, StyleVocabularyTag.embedding).where(
+        StyleVocabularyTag.entity == scope,
+        StyleVocabularyTag.field == field_name,
+        StyleVocabularyTag.status == APPROVED,
+        StyleVocabularyTag.embedding.is_not(None),
+    )
+    return {row.id: [float(x) for x in row.embedding] for row in session.execute(statement)}
+
+
+def _link_counts(session: Session, ids: Sequence[UUID]) -> dict[UUID, int]:
+    counts: dict[UUID, int] = dict.fromkeys(ids, 0)
+    if not ids:
+        return counts
+    for link_model, _owner, _entity in _SCOUTED_LINKS:
+        statement = (
+            select(link_model.vocabulary_id, func.count())
+            .where(link_model.vocabulary_id.in_(list(ids)))
+            .group_by(link_model.vocabulary_id)
+        )
+        for vocabulary_id, count in session.execute(statement):
+            counts[vocabulary_id] += count
+    return counts
+
+
+def last_deferred(session: Session, ids: Sequence[UUID]) -> dict[UUID, datetime]:
+    """When the discriminator last deferred each tag (absent: never)."""
+    if not ids:
+        return {}
+    statement = (
+        select(StyleVocabularyDecision.vocabulary_id, func.max(StyleVocabularyDecision.decided_at))
+        .where(StyleVocabularyDecision.vocabulary_id.in_(list(ids)), StyleVocabularyDecision.decision == DEFERRED)
+        .group_by(StyleVocabularyDecision.vocabulary_id)
+    )
+    return dict(session.execute(statement).all())
+
+
+def list_proposed(session: Session, scope: str | None = None) -> list[ProposedTag]:
+    """Every ``proposed`` tag: never tried first, then least recently deferred, then oldest.
+
+    Args:
+        session: An open session.
+        scope: ``book``, ``narrator`` or ``edition``; None for all.
+    """
+    statement = select(*_TAG_COLUMNS).where(StyleVocabularyTag.status == PROPOSED)
+    if scope is not None:
+        statement = statement.where(StyleVocabularyTag.entity == scope)
+    rows = [VocabularyTagRow(*row) for row in session.execute(statement)]
+    ids = [row.id for row in rows]
+    links = _link_counts(session, ids)
+    attempts = last_deferred(session, ids)
+    out = [ProposedTag(row, links[row.id], attempts.get(row.id)) for row in rows]
+    epoch = datetime.min.replace(tzinfo=UTC)
+    out.sort(key=lambda p: (p.last_attempt is not None, p.last_attempt or epoch, p.row.created_at, p.row.name))
+    return out
+
+
+def linked_owners(session: Session, vocabulary_id: UUID, limit: int = 5) -> list[tuple[Entity, UUID]]:
+    """Up to ``limit`` entities that link a tag, earliest scout first."""
+    found: list[tuple[datetime, Entity, UUID]] = []
+    for link_model, owner, entity in _SCOUTED_LINKS:
+        column = getattr(link_model, owner)
+        statement = (
+            select(column, link_model.scouted_at)
+            .where(link_model.vocabulary_id == vocabulary_id)
+            .order_by(link_model.scouted_at, column)
+            .limit(limit)
+        )
+        found.extend((scouted_at, entity, owner_id) for owner_id, scouted_at in session.execute(statement))
+    found.sort(key=lambda item: (item[0], str(item[2])))
+    return [(entity, owner_id) for _at, entity, owner_id in found[:limit]]
+
+
+def _clean_line(value: str | None, what: str, limit: int) -> str:
+    text = " ".join((value or "").split())
+    if not text:
+        raise DecisionError(f"a {what} is required")
+    if len(text) > limit:
+        raise DecisionError(f"the {what} is longer than {limit} characters")
+    return text
+
+
+def _owners_linking(session: Session, ids: Sequence[UUID]) -> dict[Entity, set[UUID]]:
+    owners: dict[Entity, set[UUID]] = {}
+    for link_model, owner, entity in _SCOUTED_LINKS:
+        column = getattr(link_model, owner)
+        found = set(session.execute(select(column).where(link_model.vocabulary_id.in_(list(ids)))).scalars())
+        if found:
+            owners.setdefault(entity, set()).update(found)
+    return owners
+
+
+def _authors_for(session: Session, ids: Sequence[UUID], owners: Mapping[Entity, set[UUID]]) -> tuple[UUID, ...]:
+    """Authors whose blend can change: they link one of ``ids`` in their scouted profile or
+    stored blend, or are credited on a work that links one."""
+    authors = set(owners.get(Entity.AUTHOR, set()))
+    authors |= set(
+        session.execute(select(AuthorStyleTag.author_id).where(AuthorStyleTag.vocabulary_id.in_(list(ids)))).scalars()
+    )
+    works = owners.get(Entity.WORK)
+    if works:
+        authors |= set(
+            session.execute(
+                select(WorkContributor.author_id).where(
+                    WorkContributor.work_id.in_(list(works)), WorkContributor.role == AUTHOR_ROLE
+                )
+            ).scalars()
+        )
+    return tuple(sorted(authors, key=str))
+
+
+def _repoint_links(session: Session, source: UUID, target: UUID) -> tuple[int, int]:
+    """Move every scouted link of ``source`` to ``target``.
+
+    A link whose owner already has ``target`` is merged into it, its provenance becoming
+    evidence if either was (as `plan_links` merges two names for one tag). INSERT ... ON
+    CONFLICT, so a concurrent store that commits the same (owner, target) link first is
+    merged, not a unique violation. Returns (moved, merged).
+    """
+    moved = merged = 0
+    for link_model, owner, _entity in _SCOUTED_LINKS:
+        owner_column = getattr(link_model, owner)
+        total = session.execute(
+            select(func.count()).select_from(link_model).where(link_model.vocabulary_id == source)
+        ).scalar_one()
+        if not total:
+            continue
+        duplicates = session.execute(
+            select(func.count())
+            .select_from(link_model)
+            .where(
+                link_model.vocabulary_id == source,
+                owner_column.in_(select(owner_column).where(link_model.vocabulary_id == target)),
+            )
+        ).scalar_one()
+        rows = select(
+            owner_column,
+            literal(target, PG_UUID(as_uuid=True)),
+            link_model.entity,
+            link_model.field,
+            link_model.kind,
+            link_model.provenance,
+            link_model.scouted_at,
+        ).where(link_model.vocabulary_id == source)
+        statement = pg_insert(link_model).from_select(
+            [owner, "vocabulary_id", "entity", "field", "kind", "provenance", "scouted_at"], rows
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[owner, "vocabulary_id"],
+            set_={"provenance": statement.excluded.provenance},
+            where=(statement.excluded.provenance == EVIDENCE) & (link_model.__table__.c.provenance == MEMORY),
+        )
+        session.execute(statement)
+        session.execute(delete(link_model).where(link_model.vocabulary_id == source))
+        moved += total - duplicates
+        merged += duplicates
+    return moved, merged
+
+
+def _refresh_coverage(
+    session: Session, owners: Mapping[Entity, set[UUID]], vocabulary: Vocabulary = SEED_VOCABULARY
+) -> int:
+    """Recompute the coverage counts and `thin` of the ``tagged`` scout records of ``owners``
+    from their approved links, as `store_scout` computes them. Returns records updated."""
+    refreshed = 0
+    for link_model, owner, entity in _SCOUTED_LINKS:
+        ids = owners.get(entity)
+        if not ids:
+            continue
+        fields = [f.name for f in vocabulary.fields_for(entity)]
+        owner_column = getattr(link_model, owner)
+        sources: dict[UUID, dict[str, set[str]]] = {}
+        statement = (
+            select(owner_column, StyleVocabularyTag.field, link_model.provenance)
+            .join(StyleVocabularyTag, StyleVocabularyTag.id == link_model.vocabulary_id)
+            .where(owner_column.in_(list(ids)), StyleVocabularyTag.status == APPROVED)
+        )
+        for owner_id, field_name, provenance in session.execute(statement):
+            sources.setdefault(owner_id, {}).setdefault(field_name, set()).add(provenance)
+        record_owner = getattr(StyleScoutRecord, owner)
+        for owner_id in sorted(ids, key=str):
+            by_field = sources.get(owner_id, {})
+            evidence = sum(1 for f in fields if EVIDENCE in by_field.get(f, ()))
+            memory = sum(1 for f in fields if by_field.get(f) == {MEMORY})
+            refreshed += session.execute(
+                update(StyleScoutRecord)
+                .where(record_owner == owner_id, StyleScoutRecord.outcome == TAGGED)
+                .values(
+                    evidence_fields=evidence,
+                    memory_fields=memory,
+                    empty_fields=len(fields) - evidence - memory,
+                    thin=evidence < thin_threshold(len(fields)),
+                )
+            ).rowcount
+    return refreshed
+
+
+def _log(
+    session: Session,
+    row: VocabularyTagRow,
+    decision: str,
+    *,
+    decided_by: str,
+    reason: str,
+    now: datetime,
+    alias_to: UUID | None = None,
+    definition: str | None = None,
+    evidence: Mapping | None = None,
+) -> None:
+    session.execute(
+        insert(StyleVocabularyDecision).values(
+            vocabulary_id=row.id,
+            decision=decision,
+            decided_by=decided_by,
+            decided_at=now,
+            reason=reason,
+            alias_to=alias_to,
+            definition=definition,
+            previous_status=row.status,
+            evidence=None if evidence is None else dict(evidence),
+        )
+    )
+
+
+def _alias_target(session: Session, row: VocabularyTagRow, alias_to: UUID | None) -> VocabularyTagRow:
+    target = get_tag(session, alias_to) if alias_to is not None else None
+    if target is None:
+        raise DecisionError(f"alias target {alias_to} does not exist")
+    if target.id == row.id:
+        raise DecisionError(f"{row.name!r} cannot be an alias of itself")
+    if (target.entity, target.field) != (row.entity, row.field):
+        raise DecisionError(
+            f"alias target {target.name!r} is a {target.entity} {target.field!r} tag, not {row.entity} {row.field!r}"
+        )
+    if target.status != APPROVED:
+        raise DecisionError(f"alias target {target.name!r} is {target.status}, not approved")
+    return target
+
+
+def _field_of(row: VocabularyTagRow, vocabulary: Vocabulary) -> StyleField:
+    entity = next(e for e, scope in SCOPES.items() if scope == row.entity)
+    style_field = vocabulary.get(entity, row.field)
+    if style_field is None:  # pragma: no cover - the database's foreign key to style_fields
+        raise DecisionError(f"{row.field!r} is not a {row.entity} field")
+    return style_field
+
+
+def decide(
+    session: Session,
+    vocabulary_id: UUID,
+    decision: str,
+    *,
+    decided_by: str,
+    reason: str,
+    alias_to: UUID | None = None,
+    definition: str | None = None,
+    embedding: Sequence[float] | None = None,
+    evidence: Mapping | None = None,
+    now: datetime | None = None,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> DecisionResult:
+    """Accept, alias or reject a tag, and log the decision.
+
+    The discriminator decides ``proposed`` tags only. The owner may also re-approve a
+    ``rejected`` tag (``accept``), which undoes a removal: the links kept since are visible
+    again (links an alias moved stay with the alias target).
+
+    Args:
+        session: An open session; the caller commits, then recomputes
+            ``result.affected_authors``.
+        vocabulary_id: The tag.
+        decision: ``accept``, ``alias`` or ``reject``.
+        decided_by: ``discriminator`` or ``owner``.
+        reason: One line.
+        alias_to: The approved tag of the same field, for ``alias``.
+        definition: One line, for ``accept`` (optional when re-approving a tag that has one).
+        embedding: The accepted tag's embedding of "field: Tag — definition"; optional.
+        evidence: For the discriminator: model, neighbours shown, search queries.
+        now: Decision time; defaults to now.
+        vocabulary: Field definitions (closed lists, field counts for coverage).
+
+    Returns:
+        What was done.
+
+    Raises:
+        DecisionError: The tag does not exist, is a scale step, is not in a status this
+            decider may decide, a closed list would gain a tag, the alias target is not an
+            approved tag of the same field, or a required line is missing. Nothing was
+            written.
+    """
+    now = now or datetime.now(UTC)
+    if decision not in (ACCEPT, ALIAS, REJECT):
+        raise DecisionError(f"unknown decision {decision!r} (a removal is `remove`)")
+    if decided_by not in (DISCRIMINATOR, OWNER):
+        raise DecisionError(f"decided_by must be discriminator or owner, not {decided_by!r}")
+    reason = _clean_line(reason, "reason", REASON_MAX)
+    if decision != ALIAS and alias_to is not None:
+        raise DecisionError("only an alias names an alias target")
+    if embedding is not None and len(embedding) != EMBEDDING_DIMENSIONS:
+        raise DecisionError(f"embedding has {len(embedding)} dimensions, not {EMBEDDING_DIMENSIONS}")
+
+    _decision_lock(session)
+    row = get_tag(session, vocabulary_id)
+    if row is None:
+        raise DecisionError(f"no vocabulary row {vocabulary_id}")
+    if row.kind == FieldKind.SCALE.value:
+        raise DecisionError(f"{row.name!r} is a {row.field!r} scale step; scales are never decided")
+    allowed = {PROPOSED, REJECTED} if (decided_by == OWNER and decision == ACCEPT) else {PROPOSED}
+    if row.status not in allowed:
+        raise DecisionError(f"{row.name!r} is {row.status}; the {decided_by} cannot {decision} it")
+    style_field = _field_of(row, vocabulary)
+
+    values: dict = {"decided_by": decided_by, "decided_at": now, "reason": reason}
+    target: VocabularyTagRow | None = None
+    if decision == ACCEPT:
+        if style_field.closed and row.status == PROPOSED:
+            # Re-approving a removed tag of a closed list restores it; a proposal never joins one.
+            raise DecisionError(f"{row.field!r} is a closed list: a proposal there can only be aliased or rejected")
+        if not storable_name(row.name):
+            raise DecisionError(f"{row.name!r} is not a storable tag name")
+        definition = _clean_line(definition or row.definition, "definition", DEFINITION_MAX)
+        values.update(status=APPROVED, alias_to=None, definition=definition)
+        if embedding is not None:
+            values["embedding"] = list(embedding)
+    elif decision == ALIAS:
+        target = _alias_target(session, row, alias_to)
+        values.update(status=REJECTED, alias_to=target.id)
+    else:
+        values.update(status=REJECTED, alias_to=None)
+
+    # Only owners of THIS tag change: one that holds only the alias target keeps what it reads.
+    ids = [row.id]
+    owners = _owners_linking(session, ids)
+    session.execute(update(StyleVocabularyTag).where(StyleVocabularyTag.id == row.id).values(**values))
+    moved = merged = 0
+    if target is not None:
+        moved, merged = _repoint_links(session, row.id, target.id)
+    _log(
+        session,
+        row,
+        decision,
+        decided_by=decided_by,
+        reason=reason,
+        now=now,
+        alias_to=target.id if target else None,
+        definition=values["definition"] if decision == ACCEPT else None,
+        evidence=evidence,
+    )
+    refreshed = _refresh_coverage(session, owners, vocabulary)
+    authors = _authors_for(session, ids, owners)
+    session.flush()
+    return DecisionResult(
+        row.id,
+        decision,
+        values["status"],
+        target.id if target else None,
+        links_repointed=moved,
+        links_merged=merged,
+        records_refreshed=refreshed,
+        affected_authors=authors,
+    )
+
+
+def remove(
+    session: Session,
+    vocabulary_id: UUID,
+    *,
+    reason: str,
+    alias_to: UUID | None = None,
+    now: datetime | None = None,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+) -> DecisionResult:
+    """The owner removes an approved tag (seeded or accepted): status ``rejected``, decided
+    by ``owner``, logged as ``remove``.
+
+    Without an alias the tag's links are kept and stop being read at once, so re-approving
+    (`decide` ``accept`` by the owner) undoes it. With an alias the links are re-pointed at
+    the target, and every rejected row that aliased this tag now aliases the target, so no
+    alias chain is left. The tag leaves the next classify prompt either way.
+
+    Raises:
+        DecisionError: The tag does not exist, is a scale step, is not approved, or the
+            alias target is not another approved tag of the same field. Nothing was written.
+    """
+    now = now or datetime.now(UTC)
+    reason = _clean_line(reason, "reason", REASON_MAX)
+    _decision_lock(session)
+    row = get_tag(session, vocabulary_id)
+    if row is None:
+        raise DecisionError(f"no vocabulary row {vocabulary_id}")
+    if row.kind == FieldKind.SCALE.value:
+        raise DecisionError(f"{row.name!r} is a {row.field!r} scale step; scales are never removed")
+    if row.status != APPROVED:
+        raise DecisionError(f"{row.name!r} is {row.status}; only an approved tag can be removed (use decide)")
+    target = _alias_target(session, row, alias_to) if alias_to is not None else None
+    # Only owners of THIS tag change: one that holds only the alias target keeps what it reads.
+    ids = [row.id]
+    owners = _owners_linking(session, ids)
+    session.execute(
+        update(StyleVocabularyTag)
+        .where(StyleVocabularyTag.id == row.id)
+        .values(
+            status=REJECTED, alias_to=target.id if target else None, decided_by=OWNER, decided_at=now, reason=reason
+        )
+    )
+    moved = merged = flattened = 0
+    if target is not None:
+        moved, merged = _repoint_links(session, row.id, target.id)
+        flattened = session.execute(
+            update(StyleVocabularyTag).where(StyleVocabularyTag.alias_to == row.id).values(alias_to=target.id)
+        ).rowcount
+    _log(session, row, REMOVE, decided_by=OWNER, reason=reason, now=now, alias_to=target.id if target else None)
+    refreshed = _refresh_coverage(session, owners, vocabulary)
+    authors = _authors_for(session, ids, owners)
+    session.flush()
+    return DecisionResult(
+        row.id,
+        REMOVE,
+        REJECTED,
+        target.id if target else None,
+        links_repointed=moved,
+        links_merged=merged,
+        aliases_repointed=flattened,
+        records_refreshed=refreshed,
+        affected_authors=authors,
+    )
+
+
+def record_deferred(
+    session: Session,
+    vocabulary_id: UUID,
+    *,
+    reason: str,
+    evidence: Mapping | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Log that the discriminator tried a proposed tag and decided nothing; the tag stays
+    ``proposed`` and invisible. Returns False, logging nothing, when the tag is no longer
+    proposed (someone decided it meanwhile)."""
+    now = now or datetime.now(UTC)
+    reason = _clean_line(reason, "reason", REASON_MAX)
+    _decision_lock(session)
+    row = get_tag(session, vocabulary_id)
+    if row is None or row.status != PROPOSED:
+        return False
+    _log(session, row, DEFERRED, decided_by=DISCRIMINATOR, reason=reason, now=now, evidence=evidence)
+    session.flush()
+    return True
+
+
+def repoint_aliased_links(session: Session, vocabulary: Vocabulary = SEED_VOCABULARY) -> DecisionResult | None:
+    """Move links that still point at a rejected tag whose alias target is approved.
+
+    A scout store that planned its links before an alias committed can insert a link to the
+    newly rejected tag after it (the concurrency note above). Idempotent; logs nothing (the
+    alias is already logged). Returns None when there was nothing to move.
+    """
+    _decision_lock(session)
+    target = StyleVocabularyTag.__table__.alias("alias_target")
+    statement = (
+        select(StyleVocabularyTag.id, StyleVocabularyTag.alias_to)
+        .join(target, target.c.id == StyleVocabularyTag.alias_to)
+        .where(StyleVocabularyTag.status == REJECTED, target.c.status == APPROVED)
+        .order_by(StyleVocabularyTag.id)
+    )
+    pairs = list(session.execute(statement).tuples())
+    counts = _link_counts(session, [source for source, _target in pairs])
+    pairs = [(source, alias) for source, alias in pairs if counts[source]]
+    if not pairs:
+        return None
+    ids = [source for source, _alias in pairs]
+    owners = _owners_linking(session, ids)
+    moved = merged = 0
+    for source, alias in pairs:
+        pair_moved, pair_merged = _repoint_links(session, source, alias)
+        moved, merged = moved + pair_moved, merged + pair_merged
+    refreshed = _refresh_coverage(session, owners, vocabulary)
+    authors = _authors_for(session, ids, owners)
+    session.flush()
+    return DecisionResult(
+        pairs[0][0],
+        ALIAS,
+        REJECTED,
+        None,
+        links_repointed=moved,
+        links_merged=merged,
+        records_refreshed=refreshed,
+        affected_authors=authors,
+    )
+
+
+def decisions_between(session: Session, start: datetime, end: datetime) -> list[DecisionLogEntry]:
+    """Logged decisions with ``start <= decided_at < end``, oldest first, with the tag's
+    names and how many entities link the tag (or its alias target) now."""
+    target = StyleVocabularyTag.__table__.alias("alias_target")
+    statement = (
+        select(
+            StyleVocabularyDecision.id,
+            StyleVocabularyDecision.vocabulary_id,
+            StyleVocabularyTag.entity,
+            StyleVocabularyTag.field,
+            StyleVocabularyTag.name,
+            StyleVocabularyDecision.decision,
+            StyleVocabularyDecision.decided_by,
+            StyleVocabularyDecision.decided_at,
+            StyleVocabularyDecision.reason,
+            StyleVocabularyDecision.previous_status,
+            target.c.name.label("alias_name"),
+            StyleVocabularyDecision.definition,
+            StyleVocabularyDecision.alias_to,
+            StyleVocabularyDecision.evidence,
+        )
+        .join(StyleVocabularyTag, StyleVocabularyTag.id == StyleVocabularyDecision.vocabulary_id)
+        .outerjoin(target, target.c.id == StyleVocabularyDecision.alias_to)
+        .where(StyleVocabularyDecision.decided_at >= start, StyleVocabularyDecision.decided_at < end)
+        .order_by(StyleVocabularyDecision.decided_at, StyleVocabularyDecision.id)
+    )
+    rows = session.execute(statement).all()
+    links = _link_counts(session, list({row.alias_to or row.vocabulary_id for row in rows}))
+    return [
+        DecisionLogEntry(
+            row.id,
+            row.vocabulary_id,
+            row.entity,
+            row.field,
+            row.name,
+            row.decision,
+            row.decided_by,
+            row.decided_at,
+            row.reason,
+            row.previous_status,
+            row.alias_name,
+            row.definition,
+            links[row.alias_to or row.vocabulary_id],
+            row.evidence,
+        )
+        for row in rows
+    ]
+
+
+def latest_digest_end(session: Session) -> datetime | None:
+    """Where the last digest that was sent stopped; None before the first."""
+    return session.execute(select(func.max(StyleVocabularyDigest.period_end))).scalar_one_or_none()
+
+
+def record_digest(
+    session: Session, start: datetime, end: datetime, decisions: int, *, now: datetime | None = None
+) -> None:
+    """Record that a digest covering ``[start, end)`` was sent."""
+    session.execute(
+        insert(StyleVocabularyDigest).values(
+            period_start=start, period_end=end, sent_at=now or datetime.now(UTC), decisions=decisions
+        )
+    )
+    session.flush()

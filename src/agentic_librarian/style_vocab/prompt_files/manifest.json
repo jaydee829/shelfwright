@@ -2,6 +2,12 @@
   "classify": {
     "1": "d81cfb4f441b7b5d6b0d4215ac38c6465814e961c4a680ecb2d50ceedc2eec98"
   },
+  "discriminator_decide": {
+    "1": "56bedd851abcced8d3e7c3bde07f0c0c4cbbf4e940b8dc140d09b62763bb0f69"
+  },
+  "discriminator_research": {
+    "1": "c2bf515871cd81c59c2a55120344052cf986d54d654dd51f00e47447015ab2a0"
+  },
   "memory_classify": {
     "1": "44e74edbc1a9e982d7d73f3eb5bad4e6ccb95f272f6f7bb36a0ffb7a6ca9b559"
   },
