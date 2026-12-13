@@ -498,11 +498,25 @@ def test_the_thin_sweep_rescouts_only_what_is_due(tmp_path, manager, catalog, ca
     assert idle.calls == []
 
 
-def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_earlier_tags(tmp_path, manager, catalog):
+def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_earlier_tags(
+    tmp_path, manager, catalog, capsys
+):
     first = _plan(tmp_path, "--only", "works", name="first.json")
+    capsys.readouterr()
     _apply(first, FakeScout({"Third Book": "no_search"}))
     key = f"works:{catalog['works:Third Book']}"
     assert _records(manager)[key]["outcome"] == "not_enough_evidence"
+    # The missed searches are reported, per entity and in the summary, and nothing else missed.
+    out = capsys.readouterr().out
+    assert (
+        f"{key}  not_enough_evidence  missed search: call 1 record absent, lines, 0 redirect links; "
+        "call 2 record absent, lines, 0 redirect links; call 3 record absent, lines, 0 redirect links"
+    ) in out
+    assert out.count("missed search: call") == 1
+    assert (
+        "  works: 3 missed calls in 1 entities; record absent 3, empty 0, unreported 0; "
+        "with redirect links 0; answers lines 3"
+    ) in out
 
     # Three days later it is not due; eight days later it is.
     _age_record(manager, "work_id", catalog["works:Third Book"], 3)

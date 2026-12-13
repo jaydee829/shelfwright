@@ -25,8 +25,9 @@ from agentic_librarian.style_vocab.pipeline import (
     is_provider_outage,
     scout_subject,
 )
+from agentic_librarian.style_vocab.research import MissedSearch
 from agentic_librarian.style_vocab.vocabulary import Entity
-from test.style_fakes import ApiError, FakeScout
+from test.style_fakes import NO_SEARCH_MISSES, ApiError, FakeScout
 
 
 def _work(title: str = "An Invented Book") -> Subject:
@@ -80,6 +81,21 @@ def test_without_evidence_nothing_is_classified_and_memory_is_not_asked(how, sho
     assert scout.count("classify") == scout.count("probe") == scout.count("memory") == 0
     # The fake reports three research calls when the search never fired.
     assert result.calls.grounded == (3 if how == "no_search" else 1)
+    assert result.missed_attempts == (NO_SEARCH_MISSES if how == "no_search" else ())
+
+
+def test_the_missed_searches_of_a_tagged_subject_reach_the_result_too():
+    """A subject tagged on its second call still reports the first call's miss."""
+    missed = (MissedSearch(1, "absent", "fenced_json", 4, 0, 900),)
+
+    class Retried(FakeScout):
+        def _note(self, entity, key):
+            return dataclasses.replace(super()._note(entity, key), missed_attempts=missed)
+
+    result = scout_subject(Retried(), _work())
+    assert result.merged is not None
+    assert result.missed_attempts == missed
+    assert scout_subject(FakeScout(), _work()).missed_attempts == ()
 
 
 def test_verified_research_that_yields_no_tag_is_not_enough_evidence():

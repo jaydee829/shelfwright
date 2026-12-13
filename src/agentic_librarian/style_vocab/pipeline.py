@@ -190,6 +190,8 @@ class ScoutResult:
         evidence: The research verdict and the memory gate.
         calls: Model calls made.
         classify_runs_parsed: How many classify runs returned a JSON object.
+        missed_attempts: The research calls whose search did not fire (not stored; the
+            re-scout tool tallies them, ADR-080).
     """
 
     subject: Subject
@@ -197,6 +199,7 @@ class ScoutResult:
     evidence: ScoutEvidence
     calls: CallCounts
     classify_runs_parsed: int = 0
+    missed_attempts: tuple[research.MissedSearch, ...] = ()
 
 
 class Deadline:
@@ -291,7 +294,8 @@ def scout_subject(
 
     if not note.enough_evidence:
         # No evidence, no tags, and memory is not asked: there is nothing to check it against.
-        return ScoutResult(subject, None, ScoutEvidence.from_note(note, None, prompt_store.versions(used)), calls)
+        evidence = ScoutEvidence.from_note(note, None, prompt_store.versions(used))
+        return ScoutResult(subject, None, evidence, calls, missed_attempts=note.missed_attempts)
 
     used.append(prompts.CLASSIFY_PROMPT)
     validations = []
@@ -330,5 +334,7 @@ def scout_subject(
         # few classify runs parsed). Stored as "tagged" it would switch readers to an empty
         # tag set; it is "not enough evidence" instead, and comes round again as thin.
         reason = TOO_FEW_CLASSIFY_RUNS if len(validations) < merge.MAJORITY_THRESHOLD else NO_TAGS_FROM_EVIDENCE
-        return ScoutResult(subject, None, replace(evidence, shortfall=reason), calls, len(validations))
-    return ScoutResult(subject, merged, evidence, calls, len(validations))
+        return ScoutResult(
+            subject, None, replace(evidence, shortfall=reason), calls, len(validations), note.missed_attempts
+        )
+    return ScoutResult(subject, merged, evidence, calls, len(validations), note.missed_attempts)

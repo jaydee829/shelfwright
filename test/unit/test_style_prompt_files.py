@@ -61,7 +61,7 @@ def test_every_prompt_file_loads_through_importlib_resources():
     folder = resources.files("agentic_librarian.style_vocab").joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
     assert on_disk == sorted(prompt_store.names())
-    assert len(on_disk) == 12
+    assert len(on_disk) == 16
     for name in on_disk:
         prompt = prompt_store.load(name)
         assert prompt.name == name
@@ -73,6 +73,7 @@ def test_every_prompt_file_loads_through_importlib_resources():
 def test_the_names_the_code_records_are_the_files_it_renders():
     expected = {
         *research.RESEARCH_PROMPTS.values(),
+        *research.RESEARCH_JSON_PROMPTS.values(),
         research.RETRY_SEARCH_PROMPT,
         research.RETRY_REVIEWS_PROMPT,
         prompts.CLASSIFY_PROMPT,
@@ -80,7 +81,8 @@ def test_the_names_the_code_records_are_the_files_it_renders():
         memory.MEMORY_CLASSIFY_PROMPT,
     }
     assert expected == set(prompt_store.names())
-    assert set(research.RESEARCH_PROMPTS) == set(Entity) == set(memory.PROBE_PROMPTS)
+    assert set(research.RESEARCH_PROMPTS) == set(research.RESEARCH_JSON_PROMPTS) == set(Entity)
+    assert set(Entity) == set(memory.PROBE_PROMPTS)
 
 
 def _identity_lines(text: str) -> list[str]:
@@ -90,9 +92,9 @@ def _identity_lines(text: str) -> list[str]:
 @pytest.mark.parametrize("entity", [Entity.WORK, Entity.AUTHOR, Entity.NARRATOR])
 def test_line_format_research_and_probe_ask_for_the_same_identity_lines(entity):
     """The memory gate compares the facts of the two answers by code, so both prompts must
-    ask for exactly the same lines (they used to share one constant). Research version 1 is
-    the line format; later versions answer in JSON (checked below)."""
-    research_lines = _identity_lines(prompt_store.load(research.RESEARCH_PROMPTS[entity], 1).body)
+    ask for exactly the same lines (they used to share one constant). The preserved JSON
+    prompts ask for the same facts as keys (checked below)."""
+    research_lines = _identity_lines(prompt_store.load(research.RESEARCH_PROMPTS[entity]).body)
     probe_lines = _identity_lines(prompt_store.load(memory.PROBE_PROMPTS[entity]).body)
     assert research_lines and research_lines == probe_lines
 
@@ -102,7 +104,7 @@ def test_json_research_asks_for_a_key_for_every_identity_line_the_probe_asks_for
     """The JSON research prompt names, as keys, exactly the facts the probe's lines give."""
     probe_lines = _identity_lines(prompt_store.load(memory.PROBE_PROMPTS[entity]).body)
     wanted = sorted(line.split(":", 1)[0].lower() for line in probe_lines)
-    body = prompt_store.load(research.RESEARCH_PROMPTS[entity]).body
+    body = prompt_store.load(research.RESEARCH_JSON_PROMPTS[entity]).body
     asked = sorted(key for key in research.IDENTITY_KEYS if f'- "{key}":' in body)
     assert wanted and asked == wanted
 
@@ -188,24 +190,57 @@ def test_every_superseded_version_of_a_current_prompt_has_a_retired_copy():
                 assert (prompt.name, int(version)) in retired
 
 
-def test_a_retired_version_loads_from_history_and_pinning_renders_it():
-    current = prompt_store.load("research_work")
-    assert current.version >= 2
-    retired = prompt_store.load("research_work", 1)
-    assert retired.version == 1
-    assert retired.body != current.body
-    assert retired.sha256 == prompt_store.read_manifest()["research_work"]["1"]
-    with prompt_store.pinned({"research_work": 1}):
-        assert prompt_store.load("research_work") == retired
-        assert prompt_store.versions(["research_work", "classify"]) == {
-            "research_work": 1,
-            "classify": prompt_store.load("classify").version,
-        }
+@pytest.fixture
+def prompt_folder(tmp_path, monkeypatch):
+    """A prompt folder of its own: `greet` at version 2 with version 1 retired, `other` at 1."""
+    (tmp_path / "history").mkdir()
+    (tmp_path / "greet.md").write_text("---\nversion: 2\n---\nHello, {name}!\n", encoding="utf-8")
+    (tmp_path / "history" / "greet.v1.md").write_text("---\nversion: 1\n---\nHi {name}.\n", encoding="utf-8")
+    (tmp_path / "other.md").write_text("---\nversion: 1\n---\nOther.\n", encoding="utf-8")
+    monkeypatch.setattr(prompt_store, "_folder", lambda: tmp_path)
+    prompt_store.names.cache_clear()
+    prompt_store._load.cache_clear()
+    yield tmp_path
+    prompt_store.names.cache_clear()
+    prompt_store._load.cache_clear()
+
+
+def test_a_retired_version_loads_from_history_and_pinning_renders_it(prompt_folder):
+    current, retired = prompt_store.load("greet"), prompt_store.load("greet", 1)
+    assert (current.version, current.render(name="Ann")) == (2, "Hello, Ann!\n")
+    assert (retired.version, retired.render(name="Ann")) == (1, "Hi Ann.\n")
+    assert [(p.name, p.version) for p in prompt_store.load_history()] == [("greet", 1)]
+    with prompt_store.pinned({"greet": 1}):
+        assert prompt_store.load("greet") == retired
+        assert prompt_store.versions(["greet", "other"]) == {"greet": 1, "other": 1}
         # Nested pins add to the outer ones and restore them on the way out.
-        with prompt_store.pinned({"classify": prompt_store.load("classify").version}):
-            assert prompt_store.load("research_work") == retired
-    assert prompt_store.load("research_work") == current
-    assert prompt_store.load("research_work", current.version) == current
+        with prompt_store.pinned({"other": 1}):
+            assert prompt_store.load("greet") == retired
+        assert prompt_store.load("greet") == retired
+    assert prompt_store.load("greet") == current
+    assert prompt_store.load("greet", 2) == current
+
+
+@pytest.mark.parametrize(
+    ("file_name", "text", "message"),
+    [
+        ("greet-old.md", "---\nversion: 1\n---\nx\n", "not named"),
+        ("greet.v3.md", "---\nversion: 1\n---\nx\n", "says it is version 1"),
+    ],
+)
+def test_a_misnamed_retired_copy_is_refused(prompt_folder, file_name, text, message):
+    (prompt_folder / "history" / file_name).write_text(text, encoding="utf-8")
+    with pytest.raises(PromptFileError, match=message):
+        prompt_store.load_history()
+
+
+def test_with_no_history_folder_there_is_no_retired_version(prompt_folder):
+    for entry in (prompt_folder / "history").iterdir():
+        entry.unlink()
+    (prompt_folder / "history").rmdir()
+    assert prompt_store.load_history() == []
+    with pytest.raises(PromptFileError, match="greet version 1 has no file"):
+        prompt_store.load("greet", 1)
 
 
 def test_a_version_with_no_file_is_refused():

@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 
 from agentic_librarian.style_vocab.memory import MemoryProbe, parse_memory_probe
-from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
+from agentic_librarian.style_vocab.research import LINES, MissedSearch, ResearchNote, parse_research_note
 from agentic_librarian.style_vocab.vocabulary import Entity
+
+# What the real scout records for a subject whose three research calls all came back with no
+# grounding record (`EvidenceStyleScout._research`).
+NO_SEARCH_MISSES = tuple(MissedSearch(n, "absent", LINES, 0, 0, 120) for n in (1, 2, 3))
 
 WORK_TAGS = {
     "pacing": "Brisk",
@@ -93,7 +98,9 @@ class FakeScout:
         if how == "not_verified":
             return parse_research_note(f"{text}VERIFIED: false\nSOURCES: 0\n", ("q",), (), 1)
         if how == "no_search":
-            return parse_research_note(f"{text}VERIFIED: true\nSOURCES: 3\n", (), (), 3)
+            # As the real scout reports it: three calls, none with a grounding record.
+            note = parse_research_note(f"{text}VERIFIED: true\nSOURCES: 3\n", (), (), 3)
+            return replace(note, missed_attempts=NO_SEARCH_MISSES)
         note = parse_research_note(
             f"{text}VERIFIED: true\nSOURCES: 3\n", (f"{key} reviews", f"{key} prose style"), ("u1", "u2", "u3"), 1
         )

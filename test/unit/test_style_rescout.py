@@ -493,6 +493,120 @@ def test_a_failing_closing_recompute_still_returns_the_paid_runs_tally(loop, mon
     assert "Calls: 12 of 1000" in summary
 
 
+# --- missed searches (the edition-retry experiment, ADR-080) -------------------------------------------
+
+
+def _miss(attempt, record, answer_format, redirects=0):
+    from agentic_librarian.style_vocab.research import MissedSearch
+
+    return MissedSearch(attempt, record, answer_format, redirects, 0, 500)
+
+
+def _outcome(kind, misses):
+    planned = sr.PlannedEntity(kind, str(uuid4()), "never_scouted")
+    return sr.EntityOutcome(planned, sr.SCOUTED, "tagged", _calls(1, 0), missed_attempts=tuple(misses))
+
+
+def _missed_result():
+    return sr.ApplyResult(
+        outcomes=[
+            # The pilot's case: the first call had no record, the retry searched.
+            _outcome("editions", [_miss(1, "absent", "lines")]),
+            _outcome("editions", [_miss(1, "absent", "fenced_json", 3), _miss(2, "empty", "prose")]),
+            _outcome("editions", []),
+            _outcome("works", [_miss(1, "empty", "lines")]),
+            _outcome("works", []),
+            _outcome("authors", []),
+        ]
+    )
+
+
+def test_missed_searches_are_tallied_by_kind():
+    tally = sr.missed_search_tally(_missed_result())
+    assert tally == {
+        "editions": {
+            "entities": 2,
+            "missed_attempts": 3,
+            "record_absent": 2,
+            "record_empty": 1,
+            "record_unreported": 0,
+            "with_redirect_links": 1,
+            "by_answer_format": {"fenced_json": 1, "lines": 1, "prose": 1},
+        },
+        "works": {
+            "entities": 1,
+            "missed_attempts": 1,
+            "record_absent": 0,
+            "record_empty": 1,
+            "record_unreported": 0,
+            "with_redirect_links": 0,
+            "by_answer_format": {"lines": 1},
+        },
+    }
+
+
+def test_the_apply_summary_prints_the_missed_search_tally():
+    summary = sr.format_apply_summary(
+        _missed_result(), sr.Budget(1000, 1000), {"by_kind": {}, "proposed_tags_in_vocabulary": 0}
+    )
+    assert "Missed searches (research calls with no search record), by kind:" in summary
+    assert (
+        "  editions: 3 missed calls in 2 entities; record absent 2, empty 1, unreported 0; "
+        "with redirect links 1; answers fenced_json 1, lines 1, prose 1"
+    ) in summary
+    assert (
+        "  works: 1 missed calls in 1 entities; record absent 0, empty 1, unreported 0; "
+        "with redirect links 0; answers lines 1"
+    ) in summary
+    assert "authors:" not in summary.split("Missed searches", 1)[1].split("\n\n", 1)[0]
+
+
+def test_a_run_with_no_missed_search_says_so():
+    result = sr.ApplyResult(outcomes=[_outcome("works", []), _outcome("editions", [])])
+    assert sr.missed_search_tally(result) == {}
+    summary = sr.format_apply_summary(result, sr.Budget(1000, 1000), {"by_kind": {}, "proposed_tags_in_vocabulary": 0})
+    assert "Missed searches (research calls with no search record): none" in summary
+
+
+@pytest.mark.parametrize(
+    ("misses", "suffix"),
+    [
+        ([], ""),
+        ([_miss(1, "absent", "lines")], "  missed search: call 1 record absent, lines, 0 redirect links"),
+        (
+            [_miss(1, "absent", "fenced_json", 3), _miss(2, "empty", "prose")],
+            "  missed search: call 1 record absent, fenced_json, 3 redirect links;"
+            " call 2 record empty, prose, 0 redirect links",
+        ),
+    ],
+)
+def test_each_entitys_progress_line_names_its_missed_searches(misses, suffix):
+    outcome = _outcome("editions", misses)
+    assert sr.format_outcome_line(outcome) == f"  scouted       {outcome.entity.key}  tagged{suffix}"
+
+
+@pytest.mark.parametrize("behaviour", [None, "no_search"])
+def test_scouting_an_entity_carries_the_research_notes_missed_searches(monkeypatch, behaviour):
+    from agentic_librarian.style_vocab import service
+    from agentic_librarian.style_vocab.pipeline import Subject
+    from test.style_fakes import NO_SEARCH_MISSES, FakeScout
+
+    monkeypatch.setattr(
+        sr, "load_subject", lambda session, entity, entity_id: Subject(entity, entity_id, title="Book", authors=("A",))
+    )
+    monkeypatch.setattr(sr, "_attempted_since", lambda *a: False)
+    monkeypatch.setattr(sr, "_authors_touched", lambda *a: ())
+    monkeypatch.setattr(service, "store_scout", lambda session, *a, **k: service.StoreResult("tagged"))
+    scout = FakeScout({"Book": behaviour} if behaviour else {})
+
+    outcome = sr.scout_entity(
+        _CountingManager(), scout, sr.PlannedEntity("works", str(uuid4()), "never_scouted"), since=NOW
+    )
+
+    assert outcome.status == sr.SCOUTED
+    assert outcome.missed_attempts == (NO_SEARCH_MISSES if behaviour else ())
+
+
 def test_failed_and_skipped_entities_do_not_stop_the_run(loop):
     report = _report(3)
     statuses = {report.entities[0].id: sr.FAILED, report.entities[1].id: sr.MISSING, report.entities[2].id: sr.SCOUTED}

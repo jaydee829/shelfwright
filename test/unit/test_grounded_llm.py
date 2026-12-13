@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 import agentic_librarian.scouts.grounded_llm as gl
 
 
@@ -174,7 +176,9 @@ def test_generate_with_grounding_reports_queries_and_distinct_sources(monkeypatc
     # The evidence method always offers the tool, even where generate() would not.
     monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
     answer = _gemini_returning(monkeypatch, resp, captured).generate_with_grounding("p")
-    assert answer == gl.GroundedAnswer("NOTE", ("book x review", "book x pov"), ("https://a", "https://b"))
+    assert answer == gl.GroundedAnswer(
+        "NOTE", ("book x review", "book x pov"), ("https://a", "https://b"), gl.RECORD_PRESENT
+    )
     assert captured["config"]["tools"] == [{"google_search": {}}]
 
 
@@ -183,7 +187,7 @@ def test_generate_with_grounding_shows_when_the_tool_did_not_fire(monkeypatch):
     resp.text = "from memory"
     resp.candidates = [MagicMock(grounding_metadata=None)]
     answer = _gemini_returning(monkeypatch, resp, {}).generate_with_grounding("p")
-    assert answer == gl.GroundedAnswer("from memory", (), ())
+    assert answer == gl.GroundedAnswer("from memory", (), (), gl.RECORD_ABSENT)
 
 
 def test_generate_with_grounding_tolerates_a_response_without_candidates(monkeypatch):
@@ -191,7 +195,67 @@ def test_generate_with_grounding_tolerates_a_response_without_candidates(monkeyp
     resp.text = None
     resp.candidates = []
     answer = _gemini_returning(monkeypatch, resp, {}).generate_with_grounding("p")
-    assert answer == gl.GroundedAnswer("", (), ())
+    assert answer == gl.GroundedAnswer("", (), (), gl.RECORD_ABSENT)
+
+
+def _sdk_response(metadata, text="NOTE", candidates=True):
+    """A real google-genai response object, as the API client returns it."""
+    from google.genai import types
+
+    if not candidates:
+        return types.GenerateContentResponse(candidates=[])
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(parts=[types.Part(text=text)]),
+                grounding_metadata=metadata,
+                finish_reason="STOP",
+            )
+        ]
+    )
+
+
+def _metadata(queries=None, uris=None):
+    from google.genai import types
+
+    chunks = None if uris is None else [types.GroundingChunk(web=types.GroundingChunkWeb(uri=u)) for u in uris]
+    return types.GroundingMetadata(web_search_queries=queries, grounding_chunks=chunks)
+
+
+@pytest.mark.parametrize(
+    ("response", "record", "queries", "uris"),
+    [
+        # The 2026-12 JSON trial: no grounding_metadata at all, though the answer had searched.
+        (_sdk_response(None), gl.RECORD_ABSENT, (), ()),
+        (_sdk_response(None, candidates=False), gl.RECORD_ABSENT, (), ()),
+        # A metadata object with nothing in it, or with sources but no query list.
+        (_sdk_response(_metadata()), gl.RECORD_EMPTY, (), ()),
+        (_sdk_response(_metadata([], [])), gl.RECORD_EMPTY, (), ()),
+        (_sdk_response(_metadata(None, ["https://a"])), gl.RECORD_EMPTY, (), ("https://a",)),
+        (
+            _sdk_response(_metadata(["book review"], ["https://a", "https://b"])),
+            gl.RECORD_PRESENT,
+            ("book review",),
+            ("https://a", "https://b"),
+        ),
+    ],
+    ids=["absent", "no_candidates", "empty", "empty_lists", "sources_without_queries", "present"],
+)
+def test_the_answer_says_whether_the_grounding_record_was_absent_empty_or_present(
+    monkeypatch, response, record, queries, uris
+):
+    answer = _gemini_returning(monkeypatch, response, {}).generate_with_grounding("p")
+    assert answer.grounding_record == record
+    assert (answer.search_queries, answer.source_uris) == (queries, uris)
+    assert answer.text == ("" if not response.candidates else "NOTE")
+
+
+def test_a_provider_that_cannot_report_has_no_grounding_record():
+    class TextOnly:
+        def generate(self, prompt, grounded=True):
+            return "x"
+
+    assert gl.generate_with_grounding(TextOnly(), "p").grounding_record is None
 
 
 def test_helper_marks_grounding_unknown_for_a_provider_that_cannot_report_it():

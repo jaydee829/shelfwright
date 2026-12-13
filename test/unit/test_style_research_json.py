@@ -1,8 +1,8 @@
-"""Research answers in JSON (research prompt version 2), beside the line format of version 1.
+"""Research answers in JSON (the preserved, inactive JSON prompts), beside the line format.
 
-Prod stores line-format notes (`style_scout_records.research_note`) and the Flash vs
-Flash-Lite comparison re-reads them, so both formats must parse: JSON first, the line
-parser otherwise. The evidence gate rests on the provider's grounding record either way.
+The scout sends the line-format prompts; the JSON prompts are kept for the model upgrade
+review (GH #193, ADR-080). Either kind of answer must parse (JSON first, the line parser
+otherwise), and the evidence gate rests on the provider's grounding record either way.
 """
 
 from __future__ import annotations
@@ -503,7 +503,7 @@ def test_json_answers_drive_the_same_retries_and_record_them(answers, calls, fin
     first = llm.research_prompts[0]
     assert first == research.build_work_research_prompt("A Book", ["An Author"])
     for prompt in llm.research_prompts[1:]:
-        # The retry instructions are prepended to the JSON prompt, unchanged.
+        # The retry instructions are prepended to the research prompt, unchanged.
         assert prompt.startswith("IMPORTANT: ") and prompt.endswith(first)
         instructions = prompt[: -len(first)]
         assert instructions in {
@@ -513,15 +513,15 @@ def test_json_answers_drive_the_same_retries_and_record_them(answers, calls, fin
         }
 
 
-# --- the version 2 prompts ---
+# --- the preserved JSON prompts (inactive; GH #193) ---
 
 
-def _current_prompts() -> dict[Entity, str]:
+def _json_prompts() -> dict[Entity, str]:
     return {
-        Entity.WORK: research.build_work_research_prompt("A Book", ["An Author"], "A Series"),
-        Entity.AUTHOR: research.build_author_research_prompt("An Author"),
-        Entity.NARRATOR: research.build_narrator_research_prompt("A Narrator"),
-        Entity.EDITION: research.build_edition_research_prompt("A Book", ["An Author"], ["A Narrator"]),
+        Entity.WORK: research.build_work_research_prompt("A Book", ["An Author"], "A Series", as_json=True),
+        Entity.AUTHOR: research.build_author_research_prompt("An Author", as_json=True),
+        Entity.NARRATOR: research.build_narrator_research_prompt("A Narrator", as_json=True),
+        Entity.EDITION: research.build_edition_research_prompt("A Book", ["An Author"], ["A Narrator"], as_json=True),
     }
 
 
@@ -531,25 +531,30 @@ _KEYS = {
     Entity.NARRATOR: ("known_recordings",),
     Entity.EDITION: ("year", "narrators"),
 }
+_KEY_LINE = re.compile(r'^- "([a-z_]+)":', re.MULTILINE)
 
 
 @pytest.mark.parametrize("entity", list(Entity))
-def test_the_json_prompts_keep_the_search_plan_and_the_evidence_only_rule(entity):
-    prompt = _current_prompts()[entity]
-    assert prompt_store.load(research.RESEARCH_PROMPTS[entity]).version == 2
+def test_the_scout_sends_the_line_prompts_and_the_json_prompts_stay_separate(entity):
+    line_name, json_name = research.RESEARCH_PROMPTS[entity], research.RESEARCH_JSON_PROMPTS[entity]
+    assert json_name == f"{line_name}_json"
+    assert "JSON" not in prompt_store.load(line_name).body
+    assert "Answer with one JSON object and nothing else" in prompt_store.load(json_name).body
+
+
+@pytest.mark.parametrize("entity", list(Entity))
+def test_the_json_prompts_keep_the_search_plan_and_ask_for_no_urls(entity):
+    prompt = _json_prompts()[entity]
     assert prompt.startswith("Search the web and report what")
     assert "Run at least two separate web searches" in prompt
     assert "Do not fill gaps from memory" in prompt
-    assert "Answer with one JSON object and nothing else" in prompt
-    for key in ("style_points", "verified", "source_count", *_KEYS[entity]):
-        assert f'- "{key}":' in prompt
-    assert '"status": "found" or "not_found"' in prompt
-    assert '"sources": [' in prompt
-    # Still a factual question, not a tag-picking task (that is what stops the search).
+    assert _KEY_LINE.findall(prompt) == [*_KEYS[entity], "style_points", "verified", "source_count"]
+    assert '{"point": the point as listed, "status": "found" or "not_found", "finding":' in prompt
+    # Asking for addresses caused the only parse failure (unquoted URLs); sources come from
+    # the provider's grounding record.
+    assert '"sources"' not in prompt and "web address" not in prompt and "http" not in prompt
     assert "choose one" not in prompt
     assert "VERIFIED:" not in prompt and "SOURCES:" not in prompt
-    other_keys = set(research.IDENTITY_KEYS) - set(_KEYS[entity])
-    assert not [key for key in other_keys if f'- "{key}":' in prompt]
 
 
 def _points(body: str) -> list[str]:
@@ -563,10 +568,54 @@ def _points(body: str) -> list[str]:
 
 @pytest.mark.parametrize("entity", list(Entity))
 def test_the_json_prompts_ask_about_the_same_style_points_as_the_line_prompts(entity):
-    name = research.RESEARCH_PROMPTS[entity]
-    line_points = _points(prompt_store.load(name, 1).body)
+    """Changing a line prompt's points without its JSON twin (or the reverse) fails here."""
+    line_points = _points(prompt_store.load(research.RESEARCH_PROMPTS[entity]).body)
     assert line_points
-    assert _points(prompt_store.load(name).body) == line_points
+    assert _points(prompt_store.load(research.RESEARCH_JSON_PROMPTS[entity]).body) == line_points
+
+
+_SAMPLE_VALUES = {
+    "year": 2011,
+    "series": "none",
+    "series_position": None,
+    "known_works": [{"title": "Book One", "year": 2001}, {"title": "Book Two", "year": 2004}],
+    "known_recordings": ["Book One", "Book Two"],
+    "narrators": ["A Narrator"],
+    "verified": True,
+    "source_count": 4,
+}
+
+
+@pytest.mark.parametrize("entity", list(Entity))
+def test_an_answer_in_the_shape_a_json_prompt_asks_for_parses_into_every_field(entity):
+    """Every key the prompt asks for is a ResearchAnswer field, every key of a style point a
+    StylePoint field, and an answer built from exactly those keys parses with nothing lost."""
+    prompt = _json_prompts()[entity]
+    keys = _KEY_LINE.findall(prompt)
+    assert set(keys) <= set(research.ResearchAnswer.model_fields)
+    point_keys = re.findall(r'"(\w+)": ', re.search(r"\{\"point\".*?\}", prompt).group(0))
+    assert point_keys == ["point", "status", "finding"]
+    assert set(point_keys) <= set(research.StylePoint.model_fields)
+    points = _points(prompt)
+    answer = {key: _SAMPLE_VALUES[key] for key in keys if key != "style_points"}
+    answer["style_points"] = [
+        {"point": point, "status": "found" if i % 2 == 0 else "not_found", "finding": "Said so." if i % 2 == 0 else ""}
+        for i, point in enumerate(points)
+    ]
+    note = _note(f"```json\n{json.dumps(answer, indent=2)}\n```")
+    assert note.answer is not None
+    assert note.answer.model_fields_set == set(keys)
+    assert [p.point.casefold() for p in note.answer.style_points] == points
+    assert note.style_findings == (len(points) + 1) // 2
+    assert (note.verified, note.stated_sources, note.enough_evidence) == (True, 4, True)
+    expected_titles = {
+        Entity.AUTHOR: (("Book One", 2001), ("Book Two", 2004)),
+        Entity.NARRATOR: (("Book One", None), ("Book Two", None)),
+    }.get(entity, ())
+    assert note.facts.titles == expected_titles
+    assert note.facts.narrators == (("A Narrator",) if entity is Entity.EDITION else ())
+    assert note.facts.year == (2011 if entity in (Entity.WORK, Entity.EDITION) else None)
+    assert note.facts.series_stated is (entity is Entity.WORK)
 
 
 def test_the_identity_keys_the_parser_reads_are_the_ones_the_prompts_ask_for():

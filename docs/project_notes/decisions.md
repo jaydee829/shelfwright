@@ -2875,77 +2875,99 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
   the prompt files; the image workflow loads them from the production image. No model call
   was made.
 
-### ADR-080: Style research answers in JSON (research prompts version 2); line-format notes stay readable; retired prompt versions are kept (2026-12-12)
+### ADR-080: JSON style research deferred to #193 (prompts and parser preserved, inactive); retired prompt versions kept; missed-search diagnostics (2026-12-12)
 
 **Context:**
-- The research step's note (ADR-075/078) was labelled lines (`VERIFIED:`, `SOURCES:`, identity
-  lines) plus `- Point: finding` bullets, parsed by regexes. A finding's status and its
-  sources were implicit. Prod stores 50 such notes, kept so a tag can be audited and a
-  vocabulary change re-classified without paying for the search, so whatever replaces the
-  format must leave them readable.
-- Gemini's JSON mode (`response_json_schema`) cannot be combined with the search tool on
-  2.5 models (Gemini 3+ only), and research runs on gemini-2.5-flash.
+- The research step's note (ADR-078) is labelled lines (`VERIFIED:`, `SOURCES:`, identity
+  lines) plus `- Point: finding` bullets, parsed by regexes. A JSON answer would make each
+  finding's status explicit. Prod stores 50 line-format notes, kept so a tag can be audited
+  and a vocabulary change re-classified without paying for the search, so whatever reads
+  notes must keep reading them.
+- Gemini's JSON mode (`response_json_schema`) cannot be combined with the search tool on 2.5
+  models (Gemini 3+ only), and research runs on gemini-2.5-flash, so a JSON answer can only
+  be requested in the prompt.
+- In the 50-record pilot, 5 of 12 editions needed a second research call because the first
+  came back with no search record. Only the retry's answer is stored, so whether those misses
+  were real (no search) or a missing record (searched, no metadata) is unknown.
+
+**Live trials (gemini-2.5-flash with grounding; no database):**
+- Trial 1 (15 grounded calls, the cap): a JSON version of the research prompts on five
+  subjects. All 5 final answers parsed as JSON (each in a ```json fence; the 9 retry answers
+  were not kept). For four subjects the grounding record held no queries and no sources on
+  all 14 calls, retries included, so the gate refused them as "search did not fire" (trial 1
+  could not tell an absent record from an empty one). **The sources
+  those answers cited were real**: each cited 5 to 10 distinct
+  `vertexaisearch.cloud.google.com/grounding-api-redirect` links, and the sampled ones resolve
+  to real review pages (novelnotions.net and Medium reviews of Piranesi, the Chicago Review of
+  Books on James, boldly.blue on Le Guin). The line-format control searched and had its record.
+- Trial 2 (8 of 10 grounded calls; one call per subject, no retries; the full
+  `candidates[0].grounding_metadata` dumped for every call):
+
+  | Subject | Prompt | web_search_queries | grounding_chunks | grounding_supports | search_entry_point | Redirect links in text | Parsed JSON | style_findings |
+  |---|---|---|---|---|---|---|---|---|
+  | Harrow the Ninth | JSON, no URLs | 0 | 0 | 0 | no | 0 | yes | 13 |
+  | Piranesi | JSON, no URLs | 0 | 0 | 0 | no | 0 | yes | 8 |
+  | James | JSON, no URLs | 0 | 0 | 0 | no | 0 | yes | 9 |
+  | Ursula K. Le Guin | JSON, no URLs | 0 | 0 | 0 | no | 0 | yes | 7 |
+  | Piranesi | JSON, with URLs | 0 | 0 | 0 | no | 16 | yes | 9 |
+  | James | JSON, with URLs | 0 | 0 | 0 | no | 11 | no (unquoted URLs) | None |
+  | Piranesi | lines | 2 | 11 | 9 | yes | 0 | - | 10 |
+  | James | lines | 2 | 10 | 12 | yes | 0 | - | 12 |
+
+  For all six JSON calls `grounding_metadata` was **None**, not empty; `finish_reason` was STOP
+  throughout. Asking for URLs does not cause it (the no-URL variant lost the record too); the
+  JSON answer format does. JSON parse failures across both trials: 1 of 11, and that one came
+  from requesting URLs.
 
 **Decision:**
-- **Version 2 of the four research prompts asks for one JSON object**, in the prompt, not
-  enforced: identity facts as typed keys (work: `year`, `series` as a name / "none" /
-  "unknown", `series_position`; author: `known_works` [{title, year}]; narrator:
-  `known_recordings`; edition: `year`, `narrators`), then `style_points` (one per point the
-  version 1 prompt asked about, same points: `point`, `status` found | not_found, `finding`,
-  `sources`), then `verified` and `source_count` last, where the line format's footer was.
-  The search plan sentence (two searches, one for reviews) is unchanged.
-- **Parse order: JSON first, line parser otherwise** (`research.parse_research_note`). An
-  answer is a JSON research answer only when a JSON object can be read (fences and
-  surrounding prose tolerated, `core/llm_json.json_payload`, shared with
-  `LLMScout._safe_extract_json`), it has a `verified` or `style_points` key, and it fits the
-  Pydantic model (`ResearchAnswer`). Values are read with the line parser's own rules, so
-  the same facts give identical `IdentityFacts` and memory-gate verdicts in either format
-  (parametrized tests). Everything else, including truncated or schema-invalid JSON and
-  prose, goes to the unchanged line parser: line notes read exactly as before; prose and
-  unreadable JSON have no point lines, so `style_findings` is None (no reviews retry), and
-  whatever verdict the line regex can read stands, as it would have before JSON prompts.
-- **The gate does not loosen.** `search_fired` and the provider's source count stay
-  authoritative; `source_count` from the JSON plays the role the `SOURCES:` line did (used
-  only when the provider cannot report). Per-point `sources` never count. `style_findings`
-  counts points with status found and a finding that says something; found-but-empty and
-  any unknown status count as not found.
-- **The classifier reads `note.evidence_text`**: a line note exactly as stored, a JSON answer
-  rendered in the line format (findings, "not found", identity and verdict lines; per-point
-  addresses left out). The classify prompt keeps version 1: its input keeps the shape it was
-  written and trialled for, a classify version still means one input format, and a stored
-  note of either research version (a vocabulary re-classification) reaches it the same way.
-  The memory gate's title search reads the same text, so JSON key words are not mistaken
-  for source text. `research_note` stores the raw answer.
-- **Retired prompt versions are kept** in `prompt_files/history/<name>.v<N>.md`, byte copies.
-  `prompt_store.load(name, version)` and `prompt_store.pinned({...})` render them; the golden
-  test renders each case at its captured version instead of skipping it. The guard fails
-  when a retired copy differs from its manifest pin or a superseded version has no copy.
-  This supersedes ADR-079's "skipped, by name, once one moves on".
-
-**Live trial (2026-12-12, gemini-2.5-flash with grounding, 15 grounded calls, the cap):**
-- Version 2 on five subjects (a series entry, a standalone, an 1813 classic, a 2024 title,
-  an author): **JSON parse failures 0 of 5** (the final answer of each subject; each came in
-  a ```json fence, which the reader strips; the 9 intermediate retry answers were not kept,
-  so their parse rate is unmeasured). **The search tool
-  did not fire on 14 of 14 calls for four subjects, retries included** (the firmer
-  instruction twice each); only the classic searched, on its second call (2 queries, one a
-  review search, 6 sources). The unsearched answers claimed `verified: true`, a
-  `source_count` of 5 to 8, findings for 7 to 12 of 12-13 points, and page addresses for
-  most of them: memory presented as research. The gate refused all four (`search did not
-  fire`), as designed; model-reported sources would have passed them.
-- Version 1 (line format), one call left in the budget, on the series entry: searched on the
-  first call (2 queries, one a review search), 12 grounding sources, 13 findings.
-- The JSON instruction suppresses the search much as the tag-list prompt did in the first
-  trial (the reason `test_research_prompt_is_a_factual_search_question...` forbade "JSON").
-  **Version 2 must not become the production prompt as written**; a JSON prompt needs a
-  wording that keeps the search firing, proven by a live trial, first. Gemini 3+ can combine
-  an enforced schema with the search tool (GH #193); whether that keeps the search firing is
-  untested.
+- **The scout keeps the line-format research prompts** (`research_*`, version 1). JSON
+  research is deferred to the model upgrade review, GH #193: on Gemini 3+ an enforced schema
+  can be combined with the search tool, and #193 tests whether the record survives (see
+  issues.md).
+- **The JSON prompts are preserved, inactive**: `research_work_json`, `research_author_json`,
+  `research_narrator_json`, `research_edition_json` (`research.RESEARCH_JSON_PROMPTS`, version
+  1), rendered by the same builders with `as_json=True`. They ask for no URLs (that caused the
+  one parse failure) and for the same style points as the line prompts (a test keeps them in
+  step). They are pinned in the manifest and covered by golden cases. A test checks that an
+  answer in exactly the shape they ask for parses into every `ResearchAnswer` field. Separate
+  names, not versions of `research_*`: a version is what the scout sent, and these are never
+  sent.
+- **The JSON-first parser stays.** `parse_research_note` reads a JSON research answer when an
+  object can be read (fences and prose tolerated, `core/llm_json.json_payload`, shared with
+  `LLMScout._safe_extract_json`), has a `verified` or `style_points` key and fits
+  `ResearchAnswer`. Otherwise it uses the line parser, unchanged. Values go through the line
+  parser's own readers, so the same facts give identical `IdentityFacts` and memory-gate
+  verdicts in either format. The gate never trusts model-reported sources; `style_findings`
+  counts found points that say something and is None when there is nothing to count.
+- **The classifier reads `note.evidence_text`**: a line note as stored, a JSON answer rendered
+  in the line format. The classify prompt keeps its version and its input keeps the shape it
+  was written and trialled for. The memory gate's title search reads the same text.
+- **Retired prompt versions are kept** in `prompt_files/history/<name>.v<N>.md`, byte copies,
+  checked against the manifest. `prompt_store.load(name, version)` and
+  `prompt_store.pinned({...})` render them. The golden test renders every case at its
+  captured version, which supersedes ADR-079's "skipped once it moves on". None exist yet:
+  the JSON work never shipped a `research_*` version 2, so those pins were dropped, not
+  retired.
+- **Missed-search diagnostics.** `GroundedAnswer.grounding_record` says whether the provider's
+  record was absent (no `grounding_metadata`), empty (metadata, no search queries) or present.
+  Each research call whose search did not fire records a `MissedSearch` on the note
+  (`missed_attempts`): attempt number, absent or empty record, answer format (fenced JSON,
+  bare JSON, unreadable JSON, lines, prose, empty), redirect-link and other-URL counts, and
+  answer length. It never records the answer text. The scout logs one line per miss
+  (`style research missed search {json}` at WARNING: subject, entity and those fields), so
+  deep enrichment shows them in Cloud Logging. The re-scout apply prints them on each entity's
+  progress line and tallies them by kind in its summary. **No column**: the experiment needs
+  the run's console and the logs only.
 
 **Consequences / residuals:**
-- Python-side wording shared by every version (series line, "unknown" for no names) now
-  fails the golden cases of old versions too; a change there must be version-aware.
+- A miss with an absent record and redirect links in the answer searched; one with an empty
+  record did not, as far as the provider says. Absent with no links stays ambiguous.
+- Python-side wording shared by every version of a prompt (series line, "unknown" for no
+  names) now fails the golden cases of older versions too; a change there must be
+  version-aware.
 - A malformed JSON answer can still yield a verdict from the line regex (it matches
-  `"verified": true`); it is classified from its raw text. Not a loosening (the same answer
-  read the same way before), but the classifier then sees JSON.
-- `pinned` uses a ContextVar, which thread pools do not inherit; tests and trials only.
+  `"verified": true`), as the same answer would have before; it is classified from its raw
+  text.
+- `pinned` uses a ContextVar, which thread pools do not inherit; it is for tests and trials.
+- The missed-search log line is plain text with a JSON object in it (the app has no
+  structured-logging setup); Cloud Logging indexes it as text.

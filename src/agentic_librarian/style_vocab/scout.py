@@ -24,6 +24,8 @@ Calls, in the order a caller makes them:
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -33,8 +35,19 @@ from agentic_librarian.scouts.metadata_scout import LLMScout
 from agentic_librarian.style_vocab import memory, prompts, research
 from agentic_librarian.style_vocab.memory import MemoryProbe, parse_memory_probe
 from agentic_librarian.style_vocab.outage import is_provider_outage
-from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
+from agentic_librarian.style_vocab.research import (
+    MissedSearch,
+    ResearchNote,
+    describe_missed_search,
+    parse_research_note,
+)
 from agentic_librarian.style_vocab.vocabulary import Entity
+
+logger = logging.getLogger(__name__)
+
+# Prefix of the one log line per research attempt whose search did not fire; the rest of
+# the line is a JSON object (subject, entity and ``MissedSearch.to_dict()``), never the answer.
+MISSED_SEARCH_LOG = "style research missed search "
 
 # Extra research attempts (so up to 3 calls in all): while the search tool did not fire, and
 # once when a verified note found nothing about the writing.
@@ -44,6 +57,10 @@ _INSTRUCTIONS = {
     research.RETRY_SEARCH_PROMPT: research.FIRMER_INSTRUCTION,
     research.RETRY_REVIEWS_PROMPT: research.REVIEWS_INSTRUCTION,
 }
+
+
+def _names(names: Sequence[str]) -> str:
+    return ", ".join(names) if names else "unknown"
 
 
 class EvidenceStyleScout(LLMScout):
@@ -88,8 +105,12 @@ class EvidenceStyleScout(LLMScout):
         """Not a ScoutManager scout: the steps are driven separately so each can be gated."""
         raise NotImplementedError("EvidenceStyleScout is driven step by step; see the module docstring.")
 
-    def _research(self, prompt: str, before_retry: Callable[[], None] | None) -> ResearchNote:
+    def _research(
+        self, prompt: str, before_retry: Callable[[], None] | None, entity: Entity, subject: str
+    ) -> ResearchNote:
         attempts = 0
+        # Every attempt whose search did not fire (the edition-retry experiment, ADR-080).
+        missed: list[MissedSearch] = []
         note = ResearchNote("")
         # A verified note that answered every style point "not found": kept, because its
         # identity facts still serve the memory gate, and replaced only by a retry that
@@ -111,7 +132,9 @@ class EvidenceStyleScout(LLMScout):
                     before_retry()
                 except Exception as error:
                     if no_findings is not None:
-                        return replace(no_findings, attempts=attempts, retry_prompts=tuple(sent))
+                        return replace(
+                            no_findings, attempts=attempts, retry_prompts=tuple(sent), missed_attempts=tuple(missed)
+                        )
                     error.research_attempts = attempts
                     raise
             attempts = attempt + 1
@@ -121,7 +144,9 @@ class EvidenceStyleScout(LLMScout):
             except Exception as error:
                 if no_findings is not None and not is_provider_outage(error):
                     # The failed call is counted, and its prompt named: it may still be billed.
-                    return replace(no_findings, attempts=attempts, retry_prompts=tuple(sent))
+                    return replace(
+                        no_findings, attempts=attempts, retry_prompts=tuple(sent), missed_attempts=tuple(missed)
+                    )
                 # The calls made so far are spent whatever happens next; callers that
                 # enforce a budget read this (style_vocab/pipeline.py).
                 error.research_attempts = attempts
@@ -130,6 +155,10 @@ class EvidenceStyleScout(LLMScout):
             # Only a demonstrable "did not fire" is retried. Unknown (a provider with no
             # grounding record) is not: retrying could not tell us anything new.
             if note.search_fired is False:
+                missed.append(describe_missed_search(attempts, answer.text, answer.grounding_record))
+                logger.warning(
+                    MISSED_SEARCH_LOG + json.dumps({"subject": subject, "entity": entity.value, **missed[-1].to_dict()})
+                )
                 reviews = (research.RETRY_REVIEWS_PROMPT,) if no_findings else ()
                 instruction = (research.RETRY_SEARCH_PROMPT, *reviews)
                 continue
@@ -141,7 +170,7 @@ class EvidenceStyleScout(LLMScout):
         # A prose retry (style_findings None) may hold findings it does not list point by point.
         if no_findings is not None and not (note.enough_evidence and note.style_findings != 0):
             note = replace(no_findings, attempts=attempts)
-        return replace(note, retry_prompts=tuple(sent))
+        return replace(note, retry_prompts=tuple(sent), missed_attempts=tuple(missed))
 
     def research_work_style(
         self,
@@ -152,21 +181,31 @@ class EvidenceStyleScout(LLMScout):
         before_retry: Callable[[], None] | None = None,
     ) -> ResearchNote:
         """Web-researched evidence note on how one book is written."""
-        return self._research(research.build_work_research_prompt(title, authors, series), before_retry)
+        subject = f'work "{title}" by {_names(authors)}'
+        return self._research(
+            research.build_work_research_prompt(title, authors, series), before_retry, Entity.WORK, subject
+        )
 
     def research_author_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote:
         """Web-researched evidence note on how an author writes."""
-        return self._research(research.build_author_research_prompt(name), before_retry)
+        return self._research(
+            research.build_author_research_prompt(name), before_retry, Entity.AUTHOR, f"author {name}"
+        )
 
     def research_narrator_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote:
         """Web-researched evidence note on a narrator's performances across titles."""
-        return self._research(research.build_narrator_research_prompt(name), before_retry)
+        return self._research(
+            research.build_narrator_research_prompt(name), before_retry, Entity.NARRATOR, f"narrator {name}"
+        )
 
     def research_edition_style(
         self, title: str, authors: list[str], narrators: list[str], *, before_retry: Callable[[], None] | None = None
     ) -> ResearchNote:
         """Web-researched evidence note on one audiobook recording."""
-        return self._research(research.build_edition_research_prompt(title, authors, narrators), before_retry)
+        subject = f'edition "{title}" by {_names(authors)}, narrated by {_names(narrators)}'
+        return self._research(
+            research.build_edition_research_prompt(title, authors, narrators), before_retry, Entity.EDITION, subject
+        )
 
     def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None:
         """Maps an evidence note onto the vocabulary, without web search.

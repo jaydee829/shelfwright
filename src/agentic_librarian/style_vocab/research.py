@@ -14,15 +14,19 @@ tool did not fire, whatever the text claims.
 The prompt texts are files (``prompt_files/research_*.md``, ADR-079); this module fills in
 the names. Two answer formats, both read here (ADR-080):
 
-* Version 2 (current) asks for one JSON object: the verdict, the source count, the identity
-  facts the memory probe also asks for, and every style point with a found / not_found
-  status, a finding and the pages it came from. Requested in the prompt, not enforced: the
-  API's JSON mode cannot be combined with the search tool on Gemini 2.5, so the answer is
-  read tolerantly (fences, surrounding prose) and validated (``ResearchAnswer``).
-* Version 1 ended with fixed answer lines (VERIFIED, SOURCES, the identity lines) and
-  listed style points as "- Point: finding" bullets. Prod stores such notes and they are
-  re-read, so an answer that is not a valid JSON research answer goes to the line parser,
-  unchanged.
+* Lines (the active prompts, ``RESEARCH_PROMPTS``): the note ends with fixed answer lines
+  (VERIFIED, SOURCES, the identity lines) and lists style points as "- Point: finding"
+  bullets. Prod stores such notes.
+* JSON (preserved, inactive: ``RESEARCH_JSON_PROMPTS``): one object with the verdict, the
+  source count, the identity facts and every style point with a found / not_found status
+  and a finding. Requested in the prompt, not enforced, so it is read tolerantly (fences,
+  surrounding prose) and validated (``ResearchAnswer``). ``parse_research_note`` tries JSON
+  first and falls back to the line parser, so either kind of stored note reads.
+
+Missed searches. When an attempt's search did not fire, the scout records a
+``MissedSearch``: whether the provider's grounding record was absent or present but empty,
+and the answer's shape (no text). A miss with an absent record may still have searched: on
+2.5 Flash a JSON answer comes back with redirect links to real pages and no record at all.
 """
 
 from __future__ import annotations
@@ -70,6 +74,15 @@ RESEARCH_PROMPTS: dict[Entity, str] = {
     Entity.NARRATOR: "research_narrator",
     Entity.EDITION: "research_edition",
 }
+# The same questions with a JSON answer: preserved for the model upgrade review (GH #193),
+# NOT used by the scout. On gemini-2.5-flash a JSON answer comes back with no
+# grounding_metadata at all (2026-12 trials, ADR-080: absent on all 6 JSON calls, present on
+# both line-format controls), so it can never pass the evidence gate, which trusts only the
+# provider's record. Gemini 3+ can combine an enforced response_json_schema with the search
+# tool; #193 tests whether the record survives there. Kept versioned, pinned and tested so
+# that test needs nothing rebuilt. The prompts ask for no URLs: requesting them caused the
+# only parse failure (unquoted addresses).
+RESEARCH_JSON_PROMPTS: dict[Entity, str] = {entity: f"{name}_json" for entity, name in RESEARCH_PROMPTS.items()}
 # Prepended on a retry after the search tool did not fire.
 RETRY_SEARCH_PROMPT = "research_retry_search"
 # Prepended on a retry after a verified note answered "not found" for every style point. In
@@ -180,7 +193,7 @@ def _answers(finding: str) -> bool:
     return bool(value) and not value.startswith(_NOT_STATED)
 
 
-# --- the JSON answer (research prompt version 2) ---
+# --- the JSON answer (the preserved RESEARCH_JSON_PROMPTS) ---
 
 FOUND = "found"
 NOT_FOUND = "not_found"
@@ -198,7 +211,8 @@ class StylePoint(BaseModel):
 
     Lenient where a model's wording varies ("Not Found", "not-found"), strict about what
     counts: only status ``found`` with a finding that says something is a finding. A status
-    outside found / not_found reads as not_found.
+    outside found / not_found reads as not_found. ``sources`` is read if a model adds it but
+    the prompts do not ask for it, and it never counts towards the evidence gate.
     """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -251,7 +265,7 @@ def _known_title(item: object) -> KnownTitle | None:
 
 
 class ResearchAnswer(BaseModel):
-    """A research answer in the JSON format of research prompt version 2.
+    """A research answer in the JSON format of ``RESEARCH_JSON_PROMPTS``.
 
     Every field is optional so a partial answer still reads; what is missing is absent, as
     a missing line is in the line format. Values are read with the line parser's own rules
@@ -325,7 +339,7 @@ class ResearchAnswer(BaseModel):
         )
 
     def render(self) -> str:
-        """The answer as a version 1 line-format note, which is what the classifier and the
+        """The answer as a line-format note, which is what the classifier and the
         memory gate's title search read. Only keys the answer gave are rendered. Per-point
         source addresses are left out: the classifier tags findings, not pages."""
         points = [f"- {p.point}: {p.finding if p.answered else 'not found'}" for p in self.style_points]
@@ -370,6 +384,88 @@ def parse_json_answer(text: str) -> ResearchAnswer | None:
         return None
 
 
+# --- missed searches ---
+
+# The shape of an answer whose search did not fire (``MissedSearch.answer_format``).
+FENCED_JSON = "fenced_json"
+BARE_JSON = "bare_json"
+UNREADABLE_JSON = "unreadable_json"
+LINES = "lines"
+PROSE = "prose"
+EMPTY = "empty"
+ANSWER_FORMATS = (FENCED_JSON, BARE_JSON, UNREADABLE_JSON, LINES, PROSE, EMPTY)
+
+_REDIRECT = re.compile(r"https?://vertexaisearch\.cloud\.google\.com/grounding-api-redirect/[^\s\"'<>()\[\]]+")
+_URL = re.compile(r"https?://[^\s\"'<>()\[\]]+")
+_HAS_FENCE = re.compile(r"```(?:json)?\s*.*?```", re.DOTALL)
+
+
+def answer_format(text: str) -> str:
+    """Which of ``ANSWER_FORMATS`` a research answer has (for diagnostics only)."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return EMPTY
+    try:
+        data = json.loads(json_payload(stripped))
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        return FENCED_JSON if _HAS_FENCE.search(stripped) else BARE_JSON
+    if stripped.startswith(("```", "{")):
+        return UNREADABLE_JSON
+    if _VERIFIED.search(stripped) or _SOURCES.search(stripped) or _POINT_LINE.search(stripped):
+        return LINES
+    return PROSE
+
+
+@dataclass(frozen=True)
+class MissedSearch:
+    """One research attempt whose search did not fire, described without its text.
+
+    Attributes:
+        attempt: Which research call it was (1 is the first).
+        grounding_record: The provider's record: absent (no metadata at all) or empty
+            (metadata without search queries); None when the provider cannot report.
+        answer_format: One of ``ANSWER_FORMATS``.
+        redirect_links: Grounding redirect links in the answer. Any at all mean the model
+            saw search results, whatever the record says.
+        other_urls: Other web addresses in the answer.
+        answer_chars: Length of the answer.
+    """
+
+    attempt: int
+    grounding_record: str | None
+    answer_format: str
+    redirect_links: int
+    other_urls: int
+    answer_chars: int
+
+    def to_dict(self) -> dict[str, int | str | None]:
+        """For a log line or a report: catalog-free numbers and labels only."""
+        return {
+            "attempt": self.attempt,
+            "grounding_record": self.grounding_record,
+            "answer_format": self.answer_format,
+            "redirect_links": self.redirect_links,
+            "other_urls": self.other_urls,
+            "answer_chars": self.answer_chars,
+        }
+
+
+def describe_missed_search(attempt: int, text: str, grounding_record: str | None) -> MissedSearch:
+    """A ``MissedSearch`` for an attempt whose answer is ``text``."""
+    text = text or ""
+    redirects = len(_REDIRECT.findall(text))
+    return MissedSearch(
+        attempt=attempt,
+        grounding_record=grounding_record,
+        answer_format=answer_format(text),
+        redirect_links=redirects,
+        other_urls=len(_URL.findall(text)) - redirects,
+        answer_chars=len(text),
+    )
+
+
 @dataclass(frozen=True)
 class ResearchNote:
     """An evidence note and the proof (or absence of proof) that it came from the web.
@@ -387,6 +483,8 @@ class ResearchNote:
         retry_prompts: The retry instructions (prompt file names) prepended on any of
             those calls, in the order first used; empty when there was no retry.
         answer: The validated JSON answer; None for a line-format or unreadable answer.
+        missed_attempts: Every research call, among ``attempts``, whose search did not
+            fire, in order; empty when each call searched.
     """
 
     text: str
@@ -398,6 +496,7 @@ class ResearchNote:
     attempts: int = 1
     retry_prompts: tuple[str, ...] = ()
     answer: ResearchAnswer | None = None
+    missed_attempts: tuple[MissedSearch, ...] = ()
 
     @property
     def search_fired(self) -> bool | None:
@@ -462,8 +561,8 @@ def parse_research_note(
 ) -> ResearchNote:
     """Read the verdict, the source count and the identity facts out of a research answer.
 
-    A JSON research answer (version 2) is read first. Anything else, including JSON that
-    cannot be read, goes to the line parser (version 1) exactly as before JSON prompts.
+    A JSON research answer is read first. Anything else, including JSON that
+    cannot be read, goes to the line parser, unchanged.
     Either way the grounding record is the provider's, never the model's.
 
     Args:
@@ -506,26 +605,35 @@ def _people(names: Sequence[str]) -> str:
     return ", ".join(names) if names else "unknown"
 
 
-def build_work_research_prompt(title: str, authors: Sequence[str], series: str | None = None) -> str:
-    """Factual research question about how one book is written."""
+def _research_prompts(as_json: bool) -> dict[Entity, str]:
+    return RESEARCH_JSON_PROMPTS if as_json else RESEARCH_PROMPTS
+
+
+def build_work_research_prompt(
+    title: str, authors: Sequence[str], series: str | None = None, *, as_json: bool = False
+) -> str:
+    """Factual research question about how one book is written. ``as_json`` renders the
+    preserved, inactive JSON version (``RESEARCH_JSON_PROMPTS``)."""
     series_line = f' (series: "{series}")' if series else ""
-    return prompt_store.load(RESEARCH_PROMPTS[Entity.WORK]).render(
+    return prompt_store.load(_research_prompts(as_json)[Entity.WORK]).render(
         title=title, authors=_people(authors), series_line=series_line
     )
 
 
-def build_author_research_prompt(name: str) -> str:
+def build_author_research_prompt(name: str, *, as_json: bool = False) -> str:
     """Factual research question about how an author writes, across their books."""
-    return prompt_store.load(RESEARCH_PROMPTS[Entity.AUTHOR]).render(name=name)
+    return prompt_store.load(_research_prompts(as_json)[Entity.AUTHOR]).render(name=name)
 
 
-def build_narrator_research_prompt(name: str) -> str:
+def build_narrator_research_prompt(name: str, *, as_json: bool = False) -> str:
     """Factual research question about an audiobook narrator, across several recordings."""
-    return prompt_store.load(RESEARCH_PROMPTS[Entity.NARRATOR]).render(name=name)
+    return prompt_store.load(_research_prompts(as_json)[Entity.NARRATOR]).render(name=name)
 
 
-def build_edition_research_prompt(title: str, authors: Sequence[str], narrators: Sequence[str]) -> str:
+def build_edition_research_prompt(
+    title: str, authors: Sequence[str], narrators: Sequence[str], *, as_json: bool = False
+) -> str:
     """Factual research question about one specific audiobook recording."""
-    return prompt_store.load(RESEARCH_PROMPTS[Entity.EDITION]).render(
+    return prompt_store.load(_research_prompts(as_json)[Entity.EDITION]).render(
         title=title, authors=_people(authors), narrators=_people(narrators)
     )

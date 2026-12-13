@@ -18,16 +18,22 @@
     "1": "143677c01209f3b79257f3d1a72397b4f5aeab21856e4a5caa2eb89d07b3c004"
   },
   "research_author": {
-    "1": "799bb4d100ec2385d4df4ca6e7c379cc9c51bacf7e80cb97700037819cbe2b3f",
-    "2": "3b6cae6a0d8fb50c56235c3dae550617b3ab00ce54bd7caaef257f259c0f1a79"
+    "1": "799bb4d100ec2385d4df4ca6e7c379cc9c51bacf7e80cb97700037819cbe2b3f"
+  },
+  "research_author_json": {
+    "1": "9c684fe96c753746f95dc2ff40858b27a2420b3069b12a6eaa5a0f4e2350838b"
   },
   "research_edition": {
-    "1": "016ee9972a6b63c869270185f6b14a525d339ea814f274713a382dde4ef6a76a",
-    "2": "cb85a94fb549889432263a7d6ce90ace85c2119aa3f3e16f468b7beacee77131"
+    "1": "016ee9972a6b63c869270185f6b14a525d339ea814f274713a382dde4ef6a76a"
+  },
+  "research_edition_json": {
+    "1": "8c269813d844992a42413ab7a76b87b3c2fe9c5a2ee067a9ca9a5f914d246ff1"
   },
   "research_narrator": {
-    "1": "275340c5aff9514eab4b6894d14b02deae792e25d26bebfb9c8191180a0f2d74",
-    "2": "692b9a2951db8c3832aab166f02c83ee49308ebca2cfef4b984d24876df4f5ff"
+    "1": "275340c5aff9514eab4b6894d14b02deae792e25d26bebfb9c8191180a0f2d74"
+  },
+  "research_narrator_json": {
+    "1": "77cbd5c5484e29408f0292385cbc41705e19961e258cb559020df5adb271fe83"
   },
   "research_retry_reviews": {
     "1": "ff1ceb19f7f98cf5072ac6e81af8ade14768d5be4c633f3f28006fb284118343"
@@ -36,7 +42,9 @@
     "1": "6f3e5124dbd0775c9b28d33cf1495bf4c81e08f70655ffc985894ec3dfeb3e91"
   },
   "research_work": {
-    "1": "73e3dd0c8882e69568f05920357327cf9dfd970437e3ff3536ecf81065988ae8",
-    "2": "e5b5e239ce7a1b4710434a29510c931ff0bd05e3c9ee7fb28d9446a35db6a467"
+    "1": "73e3dd0c8882e69568f05920357327cf9dfd970437e3ff3536ecf81065988ae8"
+  },
+  "research_work_json": {
+    "1": "8531ccd558dffd7b6419888725e1d84e139aee0e17080ab9d67b5c0b9ab05977"
   }
 }

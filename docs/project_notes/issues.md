@@ -772,3 +772,37 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/14
 - **Notes**: The other agents' prompts stay in code (rest of #14, milestone 4). No backfill:
   existing records stay NULL.
+
+### 2026-12-12 - Style research JSON parser and prompts preserved (inactive), missed-search diagnostics (PR #211; ADR-080)
+- **Status**: PR open. No migration. The scout's research prompts are unchanged (the line
+  format, `research_*` version 1).
+- **Description**: `parse_research_note` reads a JSON research answer first (`ResearchAnswer`,
+  Pydantic) and falls back to the unchanged line parser. The classifier and the memory gate
+  read `note.evidence_text`, which renders a JSON answer in the line format. The JSON prompts
+  are kept as their own prompt files (`research_work_json`, `research_author_json`,
+  `research_narrator_json`, `research_edition_json`, version 1, no URLs requested), pinned and
+  golden-tested but not used by the scout. Retired prompt versions live in
+  `prompt_files/history/`. Each research call whose search did not fire records a
+  `MissedSearch` (grounding record absent or empty, answer format, redirect-link and URL
+  counts, length; no text). Each one is logged, and the re-scout apply prints it per entity
+  and tallies it by kind.
+- **URL**: https://github.com/jaydee829/shelfwright/pull/211
+- **Notes**: Two capped live trials on gemini-2.5-flash (15 + 8 grounded calls) showed that a
+  JSON answer comes back with no `grounding_metadata` at all, though it cites real pages
+  through redirect links, so it cannot pass the evidence gate. JSON research is deferred to
+  #193.
+
+### 2026-12-12 - #193 must test whether JSON research keeps the grounding record (ADR-080)
+- **Status**: Open; part of the model upgrade review, GH #193.
+- **Description**: On the Gemini 3/4 candidate, call the preserved JSON research prompts
+  (`research.RESEARCH_JSON_PROMPTS`; `build_*_research_prompt(..., as_json=True)`) with an
+  enforced `response_json_schema` (built from `research.ResearchAnswer`) together with the
+  `google_search` tool. Check whether `candidates[0].grounding_metadata` survives, with
+  `web_search_queries` and `grounding_chunks`. That decides whether JSON research can pass the
+  evidence gate, which trusts only the provider's record. Also count missed searches with the
+  line prompts on the same subjects.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+- **Notes**: On 2.5 Flash the record was absent on all 6 JSON calls and present on both
+  line-format controls (ADR-080 has the trial tables and the raw-metadata method). An optional
+  2.5 question is still untested: does unfenced JSON ("no code fence") keep the record? About
+  2 grounded calls would answer it.
