@@ -185,8 +185,12 @@ def test_a_stored_line_format_note_parses_exactly_as_before():
         _LINE_NOTE.replace("- Tense: past", '- Tense: past (a reviewer quoted {"tense": "past"})'),
         # JSON that is not an object.
         '["Tense", "Pace"]\nVERIFIED: true\nSOURCES: 2',
+        # A stray object that does carry a research key, inside a note with its own verdict lines.
+        _LINE_NOTE.replace(
+            "- Tense: past", '- Tense: past (the blurb\'s data: {"verified": false, "style_points": []})'
+        ),
     ],
-    ids=["stray_object", "json_list"],
+    ids=["stray_object", "json_list", "stray_object_with_research_keys"],
 )
 def test_json_that_is_not_a_research_answer_falls_back_to_the_line_parser(text):
     note = _note(text)

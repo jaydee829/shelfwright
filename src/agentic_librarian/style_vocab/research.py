@@ -369,14 +369,19 @@ def parse_json_answer(text: str) -> ResearchAnswer | None:
     """The answer's JSON research object, or None when it has none.
 
     None when no JSON object can be read (fences and surrounding prose are tolerated), when
-    the object has neither a "verified" nor a "style_points" key (a stray object inside a
-    line-format note), or when it does not fit the schema.
+    the object has neither a "verified" nor a "style_points" key, when the text around the
+    object carries line-format verdict lines (a stray object inside a line-format note), or
+    when it does not fit the schema.
     """
+    payload = json_payload(text or "")
     try:
-        data: Any = json.loads(json_payload(text or ""))
+        data: Any = json.loads(payload)
     except ValueError:
         return None
     if not isinstance(data, dict) or not {"verified", "style_points"} & data.keys():
+        return None
+    around = (text or "").replace(payload, "", 1)
+    if _VERIFIED.search(around) or _SOURCES.search(around):
         return None
     try:
         return ResearchAnswer.model_validate(data)
