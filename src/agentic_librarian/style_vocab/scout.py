@@ -216,7 +216,7 @@ class EvidenceStyleScout(LLMScout):
 
         The classifier reads ``note.evidence_text``: a line-format note exactly as stored, a
         JSON answer rendered in that same line format, so one classify prompt version serves
-        notes of either research version (ADR-080).
+        either answer format (ADR-080).
         """
         if not note.enough_evidence:
             return None
