@@ -3,7 +3,7 @@
 import pytest
 
 from agentic_librarian.scouts.grounded_llm import GroundedAnswer
-from agentic_librarian.style_vocab import research
+from agentic_librarian.style_vocab import prompt_store, research
 from agentic_librarian.style_vocab.prompts import build_classify_prompt
 from agentic_librarian.style_vocab.research import ResearchNote, parse_research_note
 from agentic_librarian.style_vocab.scout import EvidenceStyleScout
@@ -12,18 +12,28 @@ from agentic_librarian.style_vocab.vocabulary import SEED_FIELDS, SEED_VOCABULAR
 NOTE = "Published 2010. Told in third person through several viewpoint characters.\nVERIFIED: true\nSOURCES: 4"
 CLASSIFY = {entity: build_classify_prompt(entity, NOTE) for entity in Entity}
 
-WORK_RESEARCH = research.build_work_research_prompt("The Way of Kings", ["Brandon Sanderson"], "The Stormlight Archive")
-AUTHOR_RESEARCH = research.build_author_research_prompt("Brandon Sanderson")
-NARRATOR_RESEARCH = research.build_narrator_research_prompt("Kate Reading")
-EDITION_RESEARCH = research.build_edition_research_prompt(
-    "The Way of Kings", ["Brandon Sanderson"], ["Kate Reading", "Michael Kramer"]
-)
-ALL_RESEARCH = {
-    "work": WORK_RESEARCH,
-    "author": AUTHOR_RESEARCH,
-    "narrator": NARRATOR_RESEARCH,
-    "edition": EDITION_RESEARCH,
-}
+
+def _render_research() -> dict[str, str]:
+    return {
+        "work": research.build_work_research_prompt(
+            "The Way of Kings", ["Brandon Sanderson"], "The Stormlight Archive"
+        ),
+        "author": research.build_author_research_prompt("Brandon Sanderson"),
+        "narrator": research.build_narrator_research_prompt("Kate Reading"),
+        "edition": research.build_edition_research_prompt(
+            "The Way of Kings", ["Brandon Sanderson"], ["Kate Reading", "Michael Kramer"]
+        ),
+    }
+
+
+# The content tests below describe research version 1, the line format, which prod's stored
+# notes came from; the JSON versions have their own in test_style_research_json.py.
+with prompt_store.pinned(dict.fromkeys(research.RESEARCH_PROMPTS.values(), 1)):
+    ALL_RESEARCH = _render_research()
+CURRENT_RESEARCH = _render_research()
+WORK_RESEARCH = ALL_RESEARCH["work"]
+NARRATOR_RESEARCH = ALL_RESEARCH["narrator"]
+EDITION_RESEARCH = ALL_RESEARCH["edition"]
 
 _TAGS = [(f.entities[0], f.name, t.name, t.definition) for f in SEED_FIELDS for t in f.tags]
 _NARRATOR_ONLY = sorted(
@@ -184,7 +194,7 @@ def test_research_methods_send_their_prompt_and_carry_the_grounding_record():
         scout.research_narrator_style("Kate Reading"),
         scout.research_edition_style("The Way of Kings", ["Brandon Sanderson"], ["Kate Reading", "Michael Kramer"]),
     ]
-    assert llm.research_prompts == [WORK_RESEARCH, AUTHOR_RESEARCH, NARRATOR_RESEARCH, EDITION_RESEARCH]
+    assert llm.research_prompts == [CURRENT_RESEARCH[kind] for kind in ("work", "author", "narrator", "edition")]
     assert llm.classify_calls == []
     assert notes[0] == ResearchNote(NOTE, True, 4, ("way of kings review",), 2)
     assert all(note.enough_evidence for note in notes)

@@ -174,10 +174,14 @@ class EvidenceStyleScout(LLMScout):
         Returns the model's parsed JSON untouched (no flattening, no hoisting) for
         style_vocab.validation, or None when the note may not be classified (search did not
         fire, unverified, or no sources) or the answer is not a JSON object.
+
+        The classifier reads ``note.evidence_text``: a line-format note exactly as stored, a
+        JSON answer rendered in that same line format, so one classify prompt version serves
+        notes of either research version (ADR-080).
         """
         if not note.enough_evidence:
             return None
-        text = self._classify_llm.generate(prompts.build_classify_prompt(entity, note.text), grounded=False)
+        text = self._classify_llm.generate(prompts.build_classify_prompt(entity, note.evidence_text), grounded=False)
         return self._safe_extract_json(text, "Style Classify", entity.value)
 
     def probe_style_memory(

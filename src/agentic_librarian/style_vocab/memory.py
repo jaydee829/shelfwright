@@ -193,7 +193,8 @@ def memory_gate(
         return _work_gate(probe.facts, note.facts)
     if entity is Entity.EDITION:
         return _edition_gate(probe.facts, known_narrators)
-    return _titles_gate(probe.facts, note.facts, note.text, check_years=entity is Entity.AUTHOR)
+    # The rendered note, not a JSON answer's raw text, whose key words are not source text.
+    return _titles_gate(probe.facts, note.facts, note.evidence_text, check_years=entity is Entity.AUTHOR)
 
 
 # --- prompts ---

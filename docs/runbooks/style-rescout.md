@@ -272,8 +272,9 @@ secrets; the report lands on the job's ephemeral disk and its summary in the job
 The style scout's twelve prompts are files in `src/agentic_librarian/style_vocab/prompt_files/`,
 each with `version: N` in its front matter. Every scout record stores the versions its scout
 sent, in `style_scout_records.prompt_versions` (for example
-`{"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1}`). NULL means the
+`{"research_work": 2, "classify": 1, "probe_work": 1, "memory_classify": 1}`). NULL means the
 record was written before versioning, or by a scout that raised before producing a result.
+Superseded versions are kept in `prompt_files/history/<name>.v<N>.md`.
 
 ### Migrate before merging the prompt-versions PR (ADR-058)
 
@@ -298,17 +299,25 @@ first, re-point `down_revision` before migrating.
 
 ### Changing a prompt
 
-1. Edit the file. The body after the closing `---` is sent byte for byte, including
+1. Copy the file, unchanged, to `prompt_files/history/<name>.v<current version>.md` (for
+   example `cp research_work.md history/research_work.v2.md`). The retired copy keeps the
+   old text renderable: `prompt_store.load(name, version)` reads it, and the golden test
+   renders the old version from it. The guard fails if a retired copy is not byte-identical
+   to what the manifest pinned for its version, or if a superseded version has no copy.
+2. Edit the file. The body after the closing `---` is sent byte for byte, including
    whether it ends with a newline. Placeholders are `{lower_case}` names the builder fills
    in; adding or removing one needs the matching change in the builder
    (`research.py`, `prompts.py` or `memory.py`), which refuses a mismatch.
-2. Bump `version:` in its front matter (to the manifest's latest for that file plus one).
-3. `uv run python -m agentic_librarian.style_vocab.prompt_store --update-manifest`, and
+3. Bump `version:` in its front matter (to the manifest's latest for that file plus one).
+4. `uv run python -m agentic_librarian.style_vocab.prompt_store --update-manifest`, and
    commit the manifest with the file. `test_style_prompt_files.py` fails until both are done;
    the tool never re-pins a version that is already pinned.
-4. The golden case(s) for that file are skipped from then on (the test names them); the
-   content tests in `test_style_vocab_prompts.py` still apply.
-5. After it deploys, find what the old text produced and re-scout only those:
+5. The golden case(s) for that file keep rendering the old version through the retired copy
+   (`prompt_store.pinned`). Python-side wording (the series line, "unknown" for no names) is
+   shared by every version, so a change there now fails the golden cases of the old
+   versions too: make it version-aware in the builder instead. Content tests for the new
+   text go in `test_style_vocab_prompts.py` or beside it.
+6. After it deploys, find what the old text produced and re-scout only those:
 
 ```sql
 -- records by research prompt version, per kind (the apply summary prints the same counts)
@@ -321,6 +330,23 @@ WHERE work_id IS NOT NULL AND (prompt_versions->>'classify')::int < 2;
 
 `--ids` takes the `kind:id` lines (§6's tool, `--dry-run --ids <file>`); the report and the
 dry run print the prompt versions the run will use.
+
+### Research answers: JSON from version 2, lines before (ADR-080)
+
+Research prompts at version 1 asked for a note ending in `VERIFIED:` / `SOURCES:` / identity
+lines with `- Point: finding` bullets; version 2 asks for one JSON object (`verified`,
+`source_count`, the identity facts, and `style_points`, each with `point`, `status`
+found/not_found, `finding` and `sources`). `style_scout_records.research_note` stores the
+model's answer as written, so it holds lines for `research_*` version 1 records and JSON for
+version 2. Both read back with `research.parse_research_note` (JSON first, the line parser
+otherwise), and the classifier always reads `note.evidence_text`: a stored line note as is, a
+JSON answer rendered in the line format. To re-classify stored notes (the Flash vs Flash-Lite
+comparison), parse each with `parse_research_note(record.research_note, record.search_queries,
+["stored"] * record.source_count)` (the record keeps the provider's source count, not the
+addresses) and hand the note to `classify_style_evidence`; the classify prompt version is the
+same for both formats.
+The per-point `sources` are the model's own claim: they are stored in the note but never
+count towards the evidence gate, which reads only the provider's grounding record.
 
 ## Rollback
 

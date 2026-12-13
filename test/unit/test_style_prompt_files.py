@@ -38,13 +38,14 @@ def test_every_case_has_a_golden_text_and_every_golden_text_a_case():
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_rendered_prompt_is_byte_identical_to_the_python_builders(case):
+    """A prompt that has moved on is rendered at the captured version from its retired copy
+    in ``prompt_files/history/``: the old text stays reproducible byte for byte."""
     build, names = CASES[case]
     golden = GOLDEN["cases"][case]
     assert sorted(golden["prompts"]) == sorted(names)
-    current = prompt_store.versions(names)
-    if current != golden["prompts"]:
-        pytest.skip(f"{case}: prompt versions moved from {golden['prompts']} to {current}; the golden is for the old")
-    assert build() == golden["text"]
+    with prompt_store.pinned(golden["prompts"]):
+        assert prompt_store.versions(names) == golden["prompts"]
+        assert build() == golden["text"]
 
 
 def test_every_prompt_file_is_rendered_by_some_golden_case():
@@ -87,12 +88,23 @@ def _identity_lines(text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("entity", [Entity.WORK, Entity.AUTHOR, Entity.NARRATOR])
-def test_research_and_probe_ask_for_the_same_identity_lines(entity):
+def test_line_format_research_and_probe_ask_for_the_same_identity_lines(entity):
     """The memory gate compares the facts of the two answers by code, so both prompts must
-    ask for exactly the same lines (they used to share one constant)."""
-    research_lines = _identity_lines(prompt_store.load(research.RESEARCH_PROMPTS[entity]).body)
+    ask for exactly the same lines (they used to share one constant). Research version 1 is
+    the line format; later versions answer in JSON (checked below)."""
+    research_lines = _identity_lines(prompt_store.load(research.RESEARCH_PROMPTS[entity], 1).body)
     probe_lines = _identity_lines(prompt_store.load(memory.PROBE_PROMPTS[entity]).body)
     assert research_lines and research_lines == probe_lines
+
+
+@pytest.mark.parametrize("entity", [Entity.WORK, Entity.AUTHOR, Entity.NARRATOR])
+def test_json_research_asks_for_a_key_for_every_identity_line_the_probe_asks_for(entity):
+    """The JSON research prompt names, as keys, exactly the facts the probe's lines give."""
+    probe_lines = _identity_lines(prompt_store.load(memory.PROBE_PROMPTS[entity]).body)
+    wanted = sorted(line.split(":", 1)[0].lower() for line in probe_lines)
+    body = prompt_store.load(research.RESEARCH_PROMPTS[entity]).body
+    asked = sorted(key for key in research.IDENTITY_KEYS if f'- "{key}":' in body)
+    assert wanted and asked == wanted
 
 
 def _prompt(text: str, name: str = "example") -> PromptFile:
@@ -156,6 +168,80 @@ def test_the_committed_manifest_matches_every_prompt_file():
     `python -m agentic_librarian.style_vocab.prompt_store --update-manifest`."""
     problems = prompt_store.manifest_problems(prompt_store.load_all(), prompt_store.read_manifest())
     assert problems == [], "\n".join(problems)
+
+
+def test_every_retired_copy_is_the_text_that_shipped_under_its_version():
+    """A retired copy in history/ must hash to the manifest's pin for its version, so the
+    old text a golden case renders is provably the one scout records name."""
+    manifest = prompt_store.read_manifest()
+    problems = prompt_store.history_problems(prompt_store.load_history(), prompt_store.load_all(), manifest)
+    assert problems == [], "\n".join(problems)
+
+
+def test_every_superseded_version_of_a_current_prompt_has_a_retired_copy():
+    """Each version below a prompt's current one that the manifest pins is kept in history/."""
+    retired = {(prompt.name, prompt.version) for prompt in prompt_store.load_history()}
+    manifest = prompt_store.read_manifest()
+    for prompt in prompt_store.load_all():
+        for version in manifest.get(prompt.name, {}):
+            if int(version) < prompt.version:
+                assert (prompt.name, int(version)) in retired
+
+
+def test_a_retired_version_loads_from_history_and_pinning_renders_it():
+    current = prompt_store.load("research_work")
+    assert current.version >= 2
+    retired = prompt_store.load("research_work", 1)
+    assert retired.version == 1
+    assert retired.body != current.body
+    assert retired.sha256 == prompt_store.read_manifest()["research_work"]["1"]
+    with prompt_store.pinned({"research_work": 1}):
+        assert prompt_store.load("research_work") == retired
+        assert prompt_store.versions(["research_work", "classify"]) == {
+            "research_work": 1,
+            "classify": prompt_store.load("classify").version,
+        }
+        # Nested pins add to the outer ones and restore them on the way out.
+        with prompt_store.pinned({"classify": prompt_store.load("classify").version}):
+            assert prompt_store.load("research_work") == retired
+    assert prompt_store.load("research_work") == current
+    assert prompt_store.load("research_work", current.version) == current
+
+
+def test_a_version_with_no_file_is_refused():
+    with pytest.raises(PromptFileError, match="research_work version 99"):
+        prompt_store.load("research_work", 99)
+
+
+def _retired(name: str, version: int, body: str) -> PromptFile:
+    return prompt_store.parse(name, f"---\nversion: {version}\n---\n{body}")
+
+
+@pytest.mark.parametrize(
+    ("retired", "pins", "message"),
+    [
+        # A retired copy that is not byte-identical to what shipped.
+        (_retired("classify", 1, "edited later"), {"1": "aa", "2": "bb"}, "does not match"),
+        # A retired copy of a version that never shipped.
+        (_retired("classify", 1, "text"), {"2": "bb"}, "does not match"),
+        # A retired copy at or above the current version.
+        (
+            _retired("classify", 2, "text"),
+            {"1": "aa", "2": _retired("classify", 2, "text").sha256},
+            "below the current",
+        ),
+    ],
+)
+def test_the_history_guard_reports_a_copy_that_is_not_what_shipped(retired, pins, message):
+    current = _retired("classify", 2, "current text")
+    (problem,) = prompt_store.history_problems([retired], [current], {"classify": pins})
+    assert message in problem
+
+
+def test_a_faithful_retired_copy_has_no_problem():
+    retired, current = _retired("classify", 1, "old"), _retired("classify", 2, "new")
+    manifest = {"classify": {"1": retired.sha256, "2": current.sha256}}
+    assert prompt_store.history_problems([retired], [current], manifest) == []
 
 
 def _file(name: str, version: int, body: str) -> PromptFile:
@@ -231,5 +317,7 @@ def test_the_prompt_files_live_inside_the_package_the_wheel_ships():
     assert "exclude" not in wheel and "only-include" not in wheel
     assert PROMPT_DIR.is_dir()
     assert sorted(p.stem for p in PROMPT_DIR.glob("*.md")) == sorted(prompt_store.names())
+    retired = sorted(p.name for p in (PROMPT_DIR / "history").glob("*.md"))
+    assert retired == sorted(f"{p.name}.v{p.version}.md" for p in prompt_store.load_history())
     gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
     assert not re.search(r"^\*\.md$|^\*\.json$|prompt_files", gitignore, re.MULTILINE)

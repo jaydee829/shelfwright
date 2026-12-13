@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 Search the web and report what listeners and critics say about this specific audiobook recording.
 
@@ -9,15 +9,18 @@ Run at least two separate web searches: one to confirm the details below, and at
 
 Look at the Audible listing and its listener reviews, AudioFile Magazine, Libro.fm, r/audiobooks and similar listener discussion of this recording.
 
-First confirm the recording exists: give its publisher or release year and its narrators.
+First confirm the recording exists: find its release year and its narrators.
 
-Then report only what the sources say about:
+Then report only what the sources say about each of these points:
 - Casting: one narrator, narrators splitting sections, narrators each voicing a character throughout, a full cast, or read by the author
 - Music or sound effects
 - Technical audio quality (noise, edits, levels, mastering). Report this only if reviews say something about it; "not found" otherwise.
 
-End your answer with exactly these lines:
-VERIFIED: true or false
-SOURCES: the number of distinct web pages you actually drew on
+Answer with one JSON object and nothing else, with these keys in this order:
+- "year": the release year of this recording as a number, or null if unknown
+- "narrators": the names of its narrators, as a list
+- "style_points": a list with one object for each point above, in the same order: {"point": the point as listed, "status": "found" or "not_found", "finding": a short line on what the sources say, "sources": ["the web address of each page that says it"]}
+- "verified": true or false
+- "source_count": the number of distinct web pages you actually drew on
 
-Write VERIFIED: false if your search did not find this exact recording, or found it but found nothing about how it was cast and produced. Do not fill gaps from memory or from what is typical of the genre: where the sources say nothing about a point, write "not found" for that point.
+Set "verified" to false if your search did not find this exact recording, or found it but found nothing about how it was cast and produced. Do not fill gaps from memory or from what is typical of the genre: where the sources say nothing about a point, give that point "status": "not_found", an empty "finding" and no sources.
