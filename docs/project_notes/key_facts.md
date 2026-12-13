@@ -331,7 +331,24 @@ This file tracks important project configuration, constants, and environment det
 - **Changing the seed** (`style_vocab/vocabulary.py`) needs a migration:
   `test/unit/test_style_tags_migration.py` fails until the two agree.
 - **Tests**: the per-test database reset truncates the vocabulary and re-inserts the seed
-  with the migration's `insert_seed`.
+  with the migrations' own inserts (a7b8c9d0e1f2 `insert_seed`, then d0e1f2a3b4c5 `apply_seed`):
+  155 tags at head.
+- **Vocabulary decisions (ADR-085)**: `scripts/style_vocabulary.py list | run [--dry-run] |
+  trial --input F [--estimate] [--from-db] | decide | remove | digest [--dry-run]`
+  (`python -m agentic_librarian.etl.style_vocabulary` in the image). Only `service.decide` /
+  `service.remove` change a tag's status; each appends to `style_vocabulary_decisions`
+  (append-only, trigger-enforced). Accepted tags are live at once; the classify and memory
+  prompts read the database's vocabulary. `performance_type` is a closed list (10 tags, max 4).
+  Decision lock and discriminator-run lock: advisory namespace 85. Run cap 50 grounded calls;
+  a deferred proposal waits 3 days.
+- **Vocabulary Cloud Run jobs (ADR-085)**: `infra/12-style-vocabulary-jobs.sh`. Jobs
+  `style-vocab-discriminator` (daily 03:00 America/Los_Angeles, 2 h) and `style-vocab-digest`
+  (Mondays 08:00, 10 min), triggers `style-vocab-discriminator-daily` and
+  `style-vocab-digest-weekly` created PAUSED. SAs `style-vocab-job@` (Cloud SQL client;
+  `librarian-db-url`, `librarian-google-search-key`), `style-digest-job@` (Cloud SQL client;
+  `librarian-db-url`, `librarian-smtp-password`), `style-vocab-scheduler@`
+  (`roles/run.jobsExecutor` on the two jobs). The digest job's mail settings are copied from
+  the live service by the setup script; the digest goes to `ACCESS_REQUEST_NOTIFY_TO`.
 - **Deleting a work, author, narrator or edition that has tags fails** on a foreign key by
   design. The works merge, contributor dedup and constraint dedup gate carry or drop tags
   first (`etl/style_tag_merge.py`: the survivor keeps its own; with none it takes the
