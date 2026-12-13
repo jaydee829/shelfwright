@@ -79,7 +79,10 @@ through 2026-12-31, then $1.50 / $7.50. These are in `style_vocab/settings.py`
   "shared across models"; only the 3+ rate limit is stated per project.
 - How many search queries a 3+ research call runs. The provider's
   `webSearchQueries` leaves out uncited queries, so the count the tool prints is a lower
-  bound; the estimate assumes 3.
+  bound; the estimate assumes 3. The 50-entity pilot (pre-#209 prompt, 2.5 Flash) recorded
+  about 1.9 queries per entity (author 2.2, narrator 2.1, work 1.8, edition 1.6); those are
+  `webSearchQueries` counts, so also a lower bound. #209's prompt asks for at least two per
+  call.
 - Token sizes: the estimate assumes 1,500 in / 1,500 out per research call (output
   includes thinking) and 4,500 / 400 per ungrounded call. No trial measured them. The
   pilot prints the real totals ("Tokens <model>: ...") and replaces them.
@@ -104,16 +107,22 @@ Worst case (every research call retried twice because the search did not fire) i
 - Research: keep **`gemini-2.5-flash`** (leave `STYLE_RESEARCH_MODEL` unset). Its per-prompt
   billing and 1,500 free a day make the grounded half of the re-scout close to free when
   paced at about 1,000 grounded calls a day, and it is what the trials validated.
-- Classify: keep `gemini-2.5-flash` for the pilot. `gemini-2.5-flash-lite` would cut tokens
-  by about $19 and keep the five ungrounded calls per entity off the grounded-call budgets
-  (next point), but nothing has measured its classification quality on this vocabulary;
-  compare it on the pilot's research notes before switching.
+- Classify: stays on `gemini-2.5-flash`. The Flash vs Flash-Lite comparison once planned
+  here is dropped (owner, 2026-12-12): the direction is an upgrade, not a downgrade.
 - Budgets: the per-user and global daily grounded budgets (`core/budgets.py`) count usage
   rows by MODEL NAME. With the defaults every style-scout call of a new book (up to eight
   per entity, four or more entities for an audiobook) counts as a grounded call against
   the reader who added it (free tier: 300 a day) and the global governor (1,400). The
   re-scout tool writes no usage rows (it has no user) and is bounded by its own flags.
 - The $25 monthly cost budget will be exceeded by a full re-scout (about $35 of tokens).
+
+**After the re-scout (owner, 2026-12-12).** The catalog re-scout runs on 2.5 Flash and
+becomes the baseline. Moving the scouts to Gemini 3/4 is evaluated afterwards under GH #193,
+with a split pilot of about 30 items: research model × classification model, 2.5 Flash vs
+the candidate. Re-classifying stored notes tests only the classification step, because the
+grounded model writes the note. The candidate-research runs cost about 75–90 queries,
+inside the free allowance. Full design:
+https://github.com/jaydee829/shelfwright/issues/193#issuecomment-7664828970
 
 ## §4 Switch new books to `both`
 
