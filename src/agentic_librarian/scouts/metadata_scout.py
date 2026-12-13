@@ -105,6 +105,9 @@ class BaseScout(ABC):
     # Where this source stands among those asked to look up an ISBN for the cross-check
     # (scouts/isbn_check.py, GH #201); lower is asked first. None: it does not look ISBNs up.
     isbn_lookup_order: int | None = None
+    # True for a source that holds no audiobook editions: it is not asked about an audiobook's
+    # ISBN, which it could only answer with "no record".
+    isbn_lookup_skips_audio = False
 
     def __init__(self, api_key: str = None):
         self.api_key = api_key
@@ -255,6 +258,7 @@ class GoogleBooksScout(APIScout):
 
     # Asked after Open Library: these lookups count against the Google Books daily quota.
     isbn_lookup_order = 1
+    isbn_lookup_skips_audio = True
 
     def __init__(self, api_key: str = None):
         key = api_key or os.environ.get("GOOGLE_BOOKS_API_KEY")
@@ -848,7 +852,11 @@ class ScoutManager:
             # english_isbn: the backstop for every source and medium (record_guard). Which
             # candidate is stored is the cross-check's decision, after the loop.
             if agrees and (isbn := english_isbn(res.get("isbn_13"))):
-                isbn_candidates.append((isbn, scout.source_name))
+                # The record was accepted as this book, so its own titles are names of it too.
+                aliases = [record_title(res.get("title"), res.get("subtitle"))]
+                if isinstance(res.get("alternative_titles"), list):
+                    aliases.extend(res["alternative_titles"])
+                isbn_candidates.append((isbn, scout.source_name, [a for a in aliases if isinstance(a, str)]))
 
             if merged_data["title"] == title and (t := res.get("title")):
                 merged_data["title"] = t
@@ -914,7 +922,7 @@ class ScoutManager:
             verifiers = [
                 scout for scout, _ in self.scouts if isinstance(getattr(scout, "isbn_lookup_order", None), int)
             ]
-            decision = cross_check(isbn_candidates, verifiers, title=title, author=author)
+            decision = cross_check(isbn_candidates, verifiers, title=title, author=author, fmt=format)
             if decision.isbn:
                 merged_data["isbn_13"] = decision.isbn
 

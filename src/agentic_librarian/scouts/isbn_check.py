@@ -9,11 +9,16 @@ the record guard's own rule (`record_guard.judge_record`):
 
 - AGREED: two sources supplied the same ISBN in this enrichment. Trusted, no extra call.
 - CONFIRMED: a source that did not supply it resolves it to this book. Stored.
-- REFUTED: a source resolves it to another title, a derivative (a study guide, a boxed set) or
-  the same title by another author. Dropped, and the next source's ISBN, if any, is checked.
+- REFUTED: a source resolves it to another title or to a derivative (a study guide, a boxed
+  set). Dropped, and the next source's ISBN, if any, is checked. "Another title" means one
+  that matches neither the title asked for nor any title of the accepted record that
+  supplied the ISBN (asked "... the Sorcerer's Stone", Hardcover's accepted record and every
+  other source call the UK edition "... the Philosopher's Stone").
 - UNCONFIRMED: no source asked has a record for it, the ones asked did not answer, the
-  lookup budget ran out, or the answer was only a weak subtitle match that the guard would
-  refuse for want of evidence rather than because it names another book. Stored, as it was
+  lookup budget ran out, or the answer is not evidence of another book: the same title with
+  other listed names (a pen name, "Casual Farmer" for "Casualfarmer", a translator alone), a
+  record with no title, or a weak subtitle match the guard refuses for want of evidence.
+  Stored, as it was
   before this check: the cross-check adds evidence and must not turn "Open Library lacks this
   ISBN" into "this book has no ISBN". The log line names it as unconfirmed.
 
@@ -21,17 +26,25 @@ Only the ISBN is affected. The rest of the record that supplied a refuted ISBN (
 count, dates) has already passed the record guard and stays: that is ADR-083's residual.
 
 Cost: at most `MAX_LOOKUPS` lookups per enrichment. Asked in `isbn_lookup_order` (Open
-Library first: free and keyless; Google Books second: its daily quota), never the source that
-supplied the ISBN.
+Library first: free and keyless; Google Books second: its daily quota, and never about an
+audiobook's ISBN, since it holds no audiobooks), never the source that supplied the ISBN.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from agentic_librarian.scouts.record_guard import contributor_names, judge_record, record_title, search_title
+from agentic_librarian.scouts.record_guard import (
+    AUDIO,
+    contributor_names,
+    judge_record,
+    medium,
+    record_title,
+    search_title,
+)
 
 if TYPE_CHECKING:
     from agentic_librarian.scouts.metadata_scout import BaseScout
@@ -61,43 +74,58 @@ class Decision:
     dropped: tuple[str, ...] = ()
 
 
-def judge_lookup(record: dict, *, title: str, author: str) -> tuple[str, str | None]:
+# Refusals that name another book. Any other refusal ("author:", "subtitle match:", a record
+# with no title) is a lack of evidence, and a refusal here drops an ISBN.
+_REFUTING = ("derivative:", "title: it is another book's")
+
+
+def judge_lookup(record: dict, *, title: str, author: str, also: Iterable[str] = ()) -> tuple[str, str | None]:
     """Whether a record found by ISBN is the book asked for.
 
+    Args:
+        record: The record the lookup returned.
+        title: The title asked for.
+        author: The author asked for.
+        also: Other titles this book is known by: those of the accepted record that supplied
+            the ISBN (its title and alternative titles).
+
     Returns:
-        (CONFIRMED, None); (REFUTED, why) when the guard refuses it on its title, as a
-        derivative or on its author; (UNKNOWN, why) when it refuses only a weak subtitle match.
-        The title is judged as asked and as searched (`search_title`: without a Goodreads-style
-        "(Series, #1)"), and the kinder verdict stands: the guard cuts a subtitle only from a
-        title without that parenthetical, and a refusal here drops an ISBN.
+        (CONFIRMED, None); (REFUTED, why) when the guard refuses it for every title as another
+        book's or as a derivative; otherwise (UNKNOWN, why). Each title is judged as given and
+        as searched (`search_title`: without a Goodreads-style "(Series, #1)", since the guard
+        cuts a subtitle only from a title without one), and the kindest verdict stands.
     """
     # One record, no search around it: there is no direct match elsewhere among results.
     candidate = {**record, "direct_candidate": False}
+    names = [name for name in (title, *also) if isinstance(name, str) and name.strip()]
     verdicts = []
-    for asked in dict.fromkeys((title, search_title(title))):
+    for asked in dict.fromkeys(form for name in names for form in (name, search_title(name))):
         refusal = judge_record(candidate, title=asked, author=author)
         if refusal is None:
             return CONFIRMED, None
-        verdicts.append((UNKNOWN if refusal.startswith("subtitle match:") else REFUTED, refusal))
+        verdicts.append((REFUTED if refusal.startswith(_REFUTING) else UNKNOWN, refusal))
     return next((v for v in verdicts if v[0] == UNKNOWN), verdicts[0])
 
 
 def cross_check(
-    candidates: list[tuple[str, str]],
+    candidates: list[tuple],
     verifiers: list[BaseScout],
     *,
     title: str,
     author: str,
+    fmt: str | None = None,
     max_lookups: int = MAX_LOOKUPS,
 ) -> Decision:
     """Pick the ISBN to store from the candidates the accepted records supplied.
 
     Args:
-        candidates: (ISBN, source name) in source priority order, one per record that
-            supplied an ISBN.
+        candidates: (ISBN, source name) or (ISBN, source name, the supplying record's
+            titles) in source priority order, one per record that supplied an ISBN.
         verifiers: The sources that can look an ISBN up (`isbn_lookup_order` set).
         title: The title asked for.
         author: The author asked for.
+        fmt: The format asked for. For an audiobook, sources that hold no audiobook editions
+            (`isbn_lookup_skips_audio`) are not asked.
         max_lookups: The most lookups to send.
 
     Returns:
@@ -105,8 +133,10 @@ def cross_check(
         that is not refuted; checking stops at the first such candidate.
     """
     suppliers: dict[str, set[str]] = {}
-    for isbn, source in candidates:
+    known_as: dict[str, list[str]] = {}
+    for isbn, source, *titles in candidates:
         suppliers.setdefault(isbn, set()).add(source)
+        known_as.setdefault(isbn, []).extend(titles[0] if titles else ())
     if not suppliers:
         return Decision(None, NONE, 0)
     for isbn, sources in suppliers.items():
@@ -114,7 +144,11 @@ def cross_check(
             logger.info("ISBN %s agreed by %s for %r (GH #201)", isbn, sorted(sources), title)
             return Decision(isbn, AGREED, 0)
 
-    ordered = sorted(verifiers, key=lambda scout: scout.isbn_lookup_order)
+    audio = medium(fmt) == AUDIO
+    ordered = sorted(
+        (scout for scout in verifiers if not (audio and getattr(scout, "isbn_lookup_skips_audio", False))),
+        key=lambda scout: scout.isbn_lookup_order,
+    )
     lookups = 0
     dropped: list[str] = []
     for isbn, sources in suppliers.items():
@@ -135,7 +169,7 @@ def cross_check(
             if not record:
                 unanswered.append(f"{verifier.source_name} has no record")
                 continue
-            outcome, reason = judge_lookup(record, title=title, author=author)
+            outcome, reason = judge_lookup(record, title=title, author=author, also=known_as[isbn])
             if outcome == CONFIRMED:
                 logger.info(
                     "ISBN %s from %s confirmed by %s for %r (GH #201)",

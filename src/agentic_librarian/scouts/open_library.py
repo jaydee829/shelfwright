@@ -45,7 +45,6 @@ from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.metadata_scout import APIScout, SourceUnavailableError
 from agentic_librarian.scouts.record_guard import (
     DIRECT,
-    NO_MATCH,
     candidate_rank,
     english_isbn,
     is_derivative,
@@ -162,6 +161,7 @@ class OpenLibraryScout(APIScout):
     """Scout for the Open Library search and editions APIs (no key)."""
 
     isbn_lookup_order = 0
+    isbn_lookup_skips_audio = False  # it lists "Audio CD" and "Audio book" editions
 
     def __init__(self, gate: _Gate | None = None):
         super().__init__(api_key=None)
@@ -177,9 +177,11 @@ class OpenLibraryScout(APIScout):
             body = super()._fetch_json(method, url, **kwargs)
         except SourceUnavailableError as error:
             response = getattr(error, "response", None)
+            # 404 is "no record" and never reaches here. Every other refusal would repeat on
+            # the next call (a 403 on a User-Agent policy change, a 400 on a malformed request).
             if getattr(response, "status_code", None) == 429:
                 self._gate.pause(_retry_after(response))
-            elif response is None or getattr(response, "status_code", 0) >= 500:
+            else:
                 self._gate.pause(FAILURE_PAUSE_SECONDS)
             raise
         elapsed = self._gate.now() - started
@@ -235,7 +237,7 @@ class OpenLibraryScout(APIScout):
         try:
             data = self._fetch_json("GET", f"{BASE_URL}{work_key}/editions.json", params={"limit": EDITIONS_LIMIT})
         except SourceUnavailableError as error:
-            # The work is still a record; it just brings no edition (no ISBN, the median pages).
+            # The work is still a record; it just brings no edition (no ISBN or page count).
             logger.warning("Open Library editions skipped for %s: %s", work_key, error)
             return []
         return [entry for entry in (data or {}).get("entries") or [] if isinstance(entry, dict)]
@@ -245,15 +247,18 @@ class OpenLibraryScout(APIScout):
         """The edition in the medium asked for whose title is this book's, or {}.
 
         Open Library's edition titles are often not the book's ("Cinder 6-Copy Floor
-        Display" and "Cinder: Chapters 1-5" sit under the novel), so the title must match the
-        title asked for or the work's own, and not be a derivative. Language: an explicit
+        Display" and "Cinder: Chapters 1-5" sit under the novel), so the title must equal
+        (`title_tier` DIRECT) the title asked for, as asked or as searched, or the work's own,
+        and not be a derivative. A subtitle match is not enough: "Saga: Volume 2" under the
+        work "Saga" is another volume, and the work's record would carry its ISBN past the
+        record guard, which sees only the work's title. Language: an explicit
         non-English edition is refused; one with no language is allowed (common, and its ISBN
         must still be in an English-language group), behind an explicitly English one.
         """
         want = medium(format_val)
         if not want:
             return {}
-        work_title = work if isinstance(work, str) else ""
+        names = [name for name in dict.fromkeys((asked, search_title(asked), work)) if isinstance(name, str) and name]
 
         def fits(edition: dict) -> bool:
             languages = _languages(edition)
@@ -264,9 +269,7 @@ class OpenLibraryScout(APIScout):
             full = record_title(edition.get("title"), edition.get("subtitle"))
             if not full or is_derivative(full, asked):
                 return False
-            return title_tier(full, asked)[0] != NO_MATCH or (
-                bool(work_title) and title_tier(full, work_title)[0] == DIRECT
-            )
+            return any(title_tier(full, name)[0] == DIRECT for name in names)
 
         def rank(edition: dict) -> tuple:
             return (
@@ -281,7 +284,10 @@ class OpenLibraryScout(APIScout):
 
     def lookup_isbn(self, isbn: str) -> dict | None:
         """The edition Open Library files under `isbn`, with its work's title as an
-        alternative title and the work's authors (GH #201 cross-check)."""
+        alternative title and the work's authors (GH #201 cross-check), or None.
+
+        None also when the work is found but no listed edition holds the ISBN: the work's title
+        can be any edition's language, and judged alone it could refute a correct ISBN."""
         data = self._fetch_json("GET", f"{BASE_URL}/search.json", params={"isbn": isbn, "fields": _ISBN_FIELDS})
         docs = [doc for doc in (data or {}).get("docs") or [] if isinstance(doc, dict)]
         if not docs:
@@ -293,14 +299,13 @@ class OpenLibraryScout(APIScout):
         record = {
             "contributors": [{"name": name, "role": "Author"} for name in doc.get("author_name") or [] if name],
         }
-        if edition and record_title(edition.get("title"), edition.get("subtitle")):
-            # Judged by the edition's own title (an excerpt filed under the novel is refused as
-            # a derivative); the work's title answers for an edition titled oddly.
-            record.update(
-                title=edition.get("title"),
-                subtitle=edition.get("subtitle"),
-                alternative_titles=[work_title] if work_title else [],
-            )
-        else:
-            record.update(title=doc.get("title"), subtitle=doc.get("subtitle"))
+        if not edition or not record_title(edition.get("title"), edition.get("subtitle")):
+            return None
+        # Judged by the edition's own title (an excerpt filed under the novel is refused as a
+        # derivative); the work's title answers for an edition titled oddly.
+        record.update(
+            title=edition.get("title"),
+            subtitle=edition.get("subtitle"),
+            alternative_titles=[work_title] if work_title else [],
+        )
         return record

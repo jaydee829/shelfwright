@@ -350,11 +350,12 @@ This file tracks important project configuration, constants, and environment det
     1/s per process. Adding a contact (owner decision) would allow 3/s; change
     `open_library.USER_AGENT` and `MIN_INTERVAL_SECONDS` together.
   - Self-protection: skip a request whose turn is >2 s away; pause all Open Library calls 30 s
-    after a timeout / refused connection / 5xx / answer >6 s; after a 429 for Retry-After
-    (1-300 s, default 60).
+    after a timeout / refused connection / 5xx / 4xx other than 404 / answer >6 s; after a
+    429 for Retry-After (1-300 s, default 60).
 - **Cross-check** (`scouts/isbn_check.py`): agreed by two sources = stored, no call; else
   looked up at Open Library, then Google Books (never the supplier), at most 2 lookups;
-  confirmed = stored, refuted = dropped, no answer = stored unconfirmed. Log lines:
+  confirmed = stored, refuted (another title or a derivative, judged against the asked title
+  and the supplying record's titles) = dropped, anything else = stored unconfirmed. Log lines:
   `ISBN ... agreed by`, `confirmed by`, `dropped (`, `kept unconfirmed`.
 - **Light requests** (Open Library and lookups): 1 retry of connect/5xx, no retry of a slow
   read or 429, timeouts 3.05 s connect / 5 s read. Unit tests cannot reach the network

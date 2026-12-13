@@ -151,6 +151,40 @@ def test_lookups_stop_at_the_budget():
     assert third.asked == []
 
 
+def test_an_audiobook_isbn_is_not_looked_up_where_no_audiobook_is_held():
+    """Google Books has no audiobook volumes: asking it about an audiobook's ISBN always
+    answers "no record" and spends its daily quota (audiobook-heavy Libby imports)."""
+    ol = Verifier("OpenLibraryScout", 0, {})
+    google = Verifier("GoogleBooksScout", 1, {ISBN_A: THE_BOOK})
+    google.isbn_lookup_skips_audio = True
+
+    audio = _check([(ISBN_A, "HardcoverScout")], ol, google, fmt="audiobook")
+    print_book = _check([(ISBN_A, "HardcoverScout")], ol, google, fmt="paperback")
+
+    assert audio == isbn_check.Decision(ISBN_A, isbn_check.UNCONFIRMED, 1)
+    assert print_book == isbn_check.Decision(ISBN_A, isbn_check.CONFIRMED, 2)
+    assert google.asked == [ISBN_A]  # once, for the paperback
+
+
+def test_google_books_skips_audiobook_lookups_and_open_library_does_not():
+    assert md_scout.GoogleBooksScout.isbn_lookup_skips_audio is True
+    assert OpenLibraryScout.isbn_lookup_skips_audio is False
+
+
+def test_the_merge_passes_the_format_to_the_cross_check():
+    hardcover = Catalog("HardcoverScout", HARDCOVER_RECORD)
+    google = Catalog("GoogleBooksScout", {}, order=1, answers={ISBN_A: THE_BOOK})
+    google.isbn_lookup_skips_audio = True
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(google, priority=2)
+
+    merged = manager.enrich(TITLE, AUTHOR, format="audiobook")
+
+    assert merged["isbn_13"] == ISBN_A
+    assert google.asked == []
+
+
 def test_nothing_to_check():
     assert _check([]) == isbn_check.Decision(None, isbn_check.NONE, 0)
 
@@ -177,15 +211,17 @@ def test_nothing_to_check():
         pytest.param({**THE_BOOK, "subtitle": "Chapters 1-5"}, isbn_check.REFUTED, "derivative:", id="excerpt"),
         pytest.param(ANOTHER_BOOK, isbn_check.REFUTED, "title:", id="another_title"),
         pytest.param(
+            # Same title, another listed name: a pen name, a spacing ("Casual Farmer" for
+            # "Casualfarmer"), a translator listed alone. Not evidence of another book.
             {"title": "Cinder", "contributors": [{"name": "Someone Else"}]},
-            isbn_check.REFUTED,
+            isbn_check.UNKNOWN,
             "author:",
-            id="another_author",
+            id="another_author_is_not_a_refutation",
         ),
         pytest.param(
             {"title": "Cinder: A Different Subtitle"}, isbn_check.UNKNOWN, "subtitle match:", id="weak_subtitle"
         ),
-        pytest.param({"title": None}, isbn_check.REFUTED, "title:", id="no_title"),
+        pytest.param({"title": None}, isbn_check.UNKNOWN, "title: the record has none", id="no_title"),
     ],
 )
 def test_judge_lookup(record, outcome, reason):
@@ -214,6 +250,46 @@ def test_a_goodreads_parenthetical_does_not_refute_the_book(title, record):
     author = record["contributors"][0]["name"]
 
     assert isbn_check.judge_lookup(record, title=title, author=author) == (isbn_check.CONFIRMED, None)
+
+
+def test_the_suppliers_own_title_for_the_book_answers_too():
+    """Live #197 case: asked "Harry Potter and the Sorcerer's Stone", Hardcover's accepted
+    record is "... the Philosopher's Stone" (by its alternative title) and supplies the UK
+    ebook's ISBN, which any other source files under "Philosopher's Stone". That is not
+    another book."""
+    asked = "Harry Potter and the Sorcerer's Stone"
+    record = {"title": "Harry Potter and the Philosopher's Stone", "contributors": [{"name": "J.K. Rowling"}]}
+
+    assert isbn_check.judge_lookup(record, title=asked, author="J.K. Rowling")[0] == isbn_check.REFUTED
+    assert isbn_check.judge_lookup(
+        record, title=asked, author="J.K. Rowling", also=["Harry Potter and the Philosopher's Stone"]
+    ) == (isbn_check.CONFIRMED, None)
+
+
+def test_the_merge_lends_the_accepted_records_titles_to_the_cross_check():
+    asked = "Harry Potter and the Sorcerer's Stone"
+    hardcover_record = {
+        "title": "Harry Potter and the Philosopher's Stone",
+        "alternative_titles": [asked],
+        "contributors": [{"name": "J.K. Rowling", "role": "Author"}],
+        "isbn_13": ISBN_A,
+    }
+    ol = Catalog(
+        "OpenLibraryScout",
+        {},
+        order=0,
+        answers={
+            ISBN_A: {"title": "Harry Potter and the Philosopher's Stone", "contributors": [{"name": "J. K. Rowling"}]}
+        },
+    )
+    manager = md_scout.ScoutManager()
+    manager.register_scout(Catalog("HardcoverScout", hardcover_record), priority=1)
+    manager.register_scout(ol, priority=2)
+
+    merged = manager.enrich(asked, "J.K. Rowling", format="ebook")
+
+    assert merged["isbn_13"] == ISBN_A
+    assert ol.asked == [ISBN_A]
 
 
 # --- the merge ------------------------------------------------------------------------------------

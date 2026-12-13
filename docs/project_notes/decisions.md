@@ -3080,15 +3080,19 @@ next quota day.
   first publication, and from ONE edition the ISBN, page count, description and (only an ISO
   date) publication date. The edition must be in the medium asked for, not explicitly
   non-English (a missing language is allowed behind an explicit English one), not a
-  derivative, titled as the book asked for or as the work, with an English-group ISBN.
+  derivative, with an English-group ISBN, and its title must EQUAL (`title_tier` DIRECT) the
+  title asked for (as asked or as searched) or the work's: a subtitle match is not enough,
+  since "Saga: Volume 2" filed under the work "Saga" would carry its ISBN past the guard,
+  which sees only the work's title (Codex review, PR #216).
   No genres (subjects are free text such as `nyt:young-adult=2012-01-22`), no median page
   count.
 - **User-Agent `Shelfwright (https://shelfwright.app)`**, no email: the repo is public and
   the owner has not chosen a contact address, so requests count as unidentified and the
   client paces itself at 1 a second per process (`_Gate`, thread-safe). A request whose turn
-  is more than 2 s away is not sent. A timeout, refused connection, 5xx, non-JSON body or an
-  answer slower than 6 s pauses every Open Library call in the process for 30 s; a 429 for
-  its Retry-After, bounded to 1-300 s, default 60. A skipped or paused call is
+  is more than 2 s away is not sent. A timeout, refused connection, 5xx, any 4xx other than
+  404 (a 403 on a policy change would repeat on every call), a non-JSON body or an answer
+  slower than 6 s pauses every Open Library call in the process for 30 s; a 429 for its
+  Retry-After, bounded to 1-300 s, default 60. A skipped or paused call is
   `SourceUnavailableError`: the search returns nothing (or the work without an edition) and
   the cross-check counts Open Library as silent.
 - **Light requests** (`APIScout._send` / `_fetch_json`, new): Open Library and every ISBN
@@ -3102,24 +3106,33 @@ next quota day.
   - two sources supplied the same ISBN: AGREED, stored, no lookup;
   - otherwise a source that did not supply it looks it up (`lookup_isbn`; Open Library first
     by `search.json?isbn=`, then Google Books by `volumes?q=isbn:`, which must list the ISBN
-    among the volume's identifiers). Its record is judged with `judge_record` against the
-    title as asked and as searched (without a Goodreads parenthetical), the kinder verdict
-    standing. Accepted: CONFIRMED, stored. Refused on its title, as a derivative or on its
-    author: REFUTED, dropped (WARNING), and the next candidate is checked;
-  - **no other source has a record, none answered, the budget ran out, or the answer was only
-    a weak subtitle match: UNCONFIRMED, and the ISBN is stored** (INFO line), exactly as
-    before this check. Owner-facing reasoning: every such ISBN already passed ADR-075 (an
+    among the volume's identifiers; Open Library's answer counts only when one of the
+    work's listed editions holds the ISBN, since a work's title can be any edition's
+    language). Its record is judged with `judge_record` against the title asked for AND the
+    titles of the accepted record that supplied the ISBN (its title and alternative titles:
+    asked "... the Sorcerer's Stone", Hardcover's accepted record and every other source call
+    the UK ebook "... the Philosopher's Stone"), each as given and as searched (without a
+    Goodreads parenthetical); the kindest verdict stands. Accepted: CONFIRMED, stored.
+    Refused for every one of those titles as another book's title or as a derivative:
+    REFUTED, dropped (WARNING), and the next candidate is checked;
+  - **no other source has a record, none answered, the budget ran out, or the answer is not
+    evidence of another book (the same title with other listed names: a pen name, "Casual
+    Farmer" for "Casualfarmer", a translator alone; a weak subtitle match): UNCONFIRMED, and
+    the ISBN is stored** (INFO line), exactly as before this check. Owner-facing reasoning: every such ISBN already passed ADR-075 (an
     accepted record, an English edition of the medium asked for, an English registration
     group); Open Library lacks many current ebook and audiobook ISBNs, and dropping on
     silence would blank them for no evidence that they are wrong.
   - At most 2 lookups per enrichment (`MAX_LOOKUPS`). Hardcover does not look ISBNs up.
+    Google Books is not asked about an audiobook's ISBN (it holds no audiobooks; the lookup
+    would only spend its quota), so an audiobook ISBN gets at most the Open Library lookup.
 - **No migration, no new dependency** (the repo's `requests`). The confirmation status is
   not stored; the log lines are the record.
 
 **Calls and latency per book (fast pass and completion pass):**
 - Open Library scout: 2 requests when a work is found, 1 when not.
 - Cross-check: 0 when two sources agree; else 1 (Open Library) or 2 (Open Library, then
-  Google Books when Open Library has no record or the ISBN came from Open Library).
+  Google Books when Open Library has no record or the ISBN came from Open Library; never
+  Google Books for an audiobook).
 - So 2 to 4 extra requests: up to 3 to Open Library, up to 1 extra against the Google Books
   daily quota. Measured warm, live: 0.2-0.5 s per Open Library request; one cold first
   search took 17 s (cause not identified; the slow-answer pause now bounds the cascade to

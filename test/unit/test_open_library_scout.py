@@ -284,6 +284,9 @@ def _edition(isbn: str = "9780000000011", **fields) -> dict:
         pytest.param(
             [_edition(subtitle="Book One of the Lunar Chronicles")], "paperback", "9780000000011", id="series_label"
         ),
+        # Another volume filed under the work: a subtitle match is not this book's edition.
+        pytest.param([_edition(title="Cinder", subtitle="Volume 2")], "paperback", None, id="another_volume"),
+        pytest.param([_edition(title="Cinder", subtitle="The Graphic Story")], "paperback", None, id="longer_title"),
         pytest.param([_edition(isbn="9783000000000")], "paperback", None, id="german_group_isbn"),
         pytest.param([_edition(isbn="978125076889")], "paperback", None, id="twelve_digits"),
         pytest.param(
@@ -445,7 +448,10 @@ def test_a_429_pauses_open_library_for_its_retry_after_within_bounds(headers, pa
         pytest.param(FakeResponse(500, None), True, id="server_error"),
         pytest.param(requests.ConnectionError("refused"), True, id="refused_connection"),
         pytest.param(FakeResponse(200, ValueError("not json")), True, id="not_json"),
-        pytest.param(FakeResponse(400, None), False, id="bad_request"),
+        # Any other refusal (a 403 on a User-Agent policy change, a 400 on a request this
+        # code builds wrongly) would repeat on every call: pause rather than spend each one.
+        pytest.param(FakeResponse(400, None), True, id="bad_request"),
+        pytest.param(FakeResponse(403, None), True, id="forbidden"),
     ],
 )
 def test_which_failures_pause_open_library(answer, pauses):
@@ -606,15 +612,19 @@ def test_isbn_lookup_record_shape():
     }
 
 
-def test_isbn_lookup_falls_back_to_the_work_title_when_no_edition_carries_the_isbn():
+@pytest.mark.parametrize(
+    "editions",
+    [
+        pytest.param({"docs": [{"title": "Other", "isbn": ["9780000000099"]}]}, id="another_editions_isbn"),
+        pytest.param({"docs": []}, id="no_edition_listed"),
+        pytest.param(None, id="no_editions_field"),
+    ],
+)
+def test_isbn_lookup_without_the_edition_that_holds_it_is_no_record(editions):
+    """The work's title can be any edition's language ("סינדר" for Cinder): judged alone it
+    could refute a correct English ISBN, so a work with no edition holding the ISBN says
+    nothing."""
     scout = OpenLibraryScout(gate=_gate())
-    body = _search_body(
-        _doc("Cinder", ["Marissa Meyer"], editions={"docs": [{"title": "Other", "isbn": ["9780000000099"]}]})
-    )
-    _scripted(scout, FakeResponse(200, body))
+    _scripted(scout, FakeResponse(200, _search_body(_doc("סינדר", ["Marissa Meyer"], editions=editions))))
 
-    assert scout.lookup_isbn("9781466800113") == {
-        "title": "Cinder",
-        "subtitle": None,
-        "contributors": [{"name": "Marissa Meyer", "role": "Author"}],
-    }
+    assert scout.lookup_isbn("9781466800113") is None
