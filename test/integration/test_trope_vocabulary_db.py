@@ -212,8 +212,13 @@ def test_the_migration_approves_every_existing_trope_and_keeps_the_previous_revi
         with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
             conn.execute(text(statement))
 
-    # Downgrade refuses while a trope is not approved, unless the history is discarded knowingly.
-    with pytest.raises(RuntimeError, match="refusing to downgrade: 1 trope"):
+    # Downgrade refuses while a trope is not approved, or while any decision is logged (even
+    # with every trope approved), unless the history is discarded knowingly.
+    with pytest.raises(RuntimeError, match=r"refusing to downgrade: 1 trope\(s\) .* and 1 decision\(s\)"):
+        command.downgrade(cfg, "7178d520873c")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE tropes SET status = 'approved' WHERE status <> 'approved'"))
+    with pytest.raises(RuntimeError, match=r"refusing to downgrade: 0 trope\(s\) .* and 1 decision\(s\)"):
         command.downgrade(cfg, "7178d520873c")
     monkeypatch.setenv("TROPE_DOWNGRADE_DISCARD_DECISIONS", "1")
     command.downgrade(cfg, "7178d520873c")

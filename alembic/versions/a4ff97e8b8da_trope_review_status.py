@@ -35,8 +35,9 @@ instead of queueing traffic behind it.
 
 Downgrade drops the two tables (and the trigger and its function) and the six columns. A
 trope that was proposed or rejected becomes an ordinary visible trope again, and the decision
-history is lost: downgrade refuses while any trope is not approved, unless
-`TROPE_DOWNGRADE_DISCARD_DECISIONS=1` is set, so the history is not thrown away by accident.
+history is lost: downgrade refuses while any trope is not approved or any decision is logged,
+unless `TROPE_DOWNGRADE_DISCARD_DECISIONS=1` is set, so the history is not thrown away by
+accident.
 """
 
 import os
@@ -158,11 +159,14 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
-    undecided = op.get_bind().execute(sa.text("SELECT count(*) FROM tropes WHERE status <> 'approved'")).scalar()
-    if undecided and os.environ.get(DISCARD_ENV) != "1":
+    bind = op.get_bind()
+    undecided = bind.execute(sa.text("SELECT count(*) FROM tropes WHERE status <> 'approved'")).scalar()
+    logged = bind.execute(sa.text("SELECT count(*) FROM trope_decisions")).scalar()
+    if (undecided or logged) and os.environ.get(DISCARD_ENV) != "1":
         raise RuntimeError(
-            f"refusing to downgrade: {undecided} trope(s) are proposed or rejected, and downgrading makes them "
-            f"visible and discards the decision history. Set {DISCARD_ENV}=1 to do it anyway (ADR-088)."
+            f"refusing to downgrade: {undecided} trope(s) are proposed or rejected and {logged} decision(s) are "
+            "logged; downgrading makes every trope visible and discards the decision history. "
+            f"Set {DISCARD_ENV}=1 to do it anyway (ADR-088)."
         )
     op.drop_index("ix_trope_digests_period_end", table_name="trope_digests")
     op.drop_table("trope_digests")

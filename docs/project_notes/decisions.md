@@ -3865,9 +3865,11 @@ retry existed):
   (nearest tropes and the ranking select), the negative-trope exclusion, `_vibe_score`,
   `get_work_details`, the trope lift ranking, and the pitch `because_tropes` check. NOT
   filtered, by design: persist's and the enrichment queue's "has a real trope" checks and the
-  enrichment sweep (a deep pass that produced only proposed tropes did produce tropes;
-  re-enqueueing it would buy the same proposals again), and the merge/dedup tools, which move
-  links whatever the status.
+  enrichment sweep (a deep pass that produced only proposed or rejected tropes did produce
+  tropes; re-enqueueing it would buy the same proposals again, and an exact hit links the
+  same rejected rows), and the merge/dedup tools, which move links whatever the status. A
+  work whose real tropes were all rejected therefore shows none and is not requeued; it
+  regains them through an owner's re-approval or a manual re-scout.
 - **The catalog clean-up tools hold reviewed tropes** (`service.cleanup_held_trope_ids`):
   `trope_backfill` (clean_catalog `--tropes`) never renames, merges or deletes, and the #70
   `fallback_repair` never prunes, a trope that is not approved, that the decisions log

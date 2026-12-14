@@ -68,6 +68,8 @@ def _has_real_trope(work_id: UUID) -> bool:
         work = session.get(Work, work_id)
         if work is None:
             return False
+        # Every status counts, deliberately (ADR-088): a deep pass whose tropes are proposed, or
+        # were rejected, did produce real tropes; another paid pass would link the same rows.
         names = (
             session.query(Trope.name)
             .join(WorkTrope, WorkTrope.trope_id == Trope.id)

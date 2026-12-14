@@ -85,6 +85,8 @@ def test_the_decisions_table_is_append_only_by_trigger_and_downgrade_guards_the_
     assert "BEFORE UPDATE OR DELETE ON trope_decisions" in source
     assert migration.APPEND_ONLY_TRIGGER == "trg_trope_decisions_append_only"
     assert migration.DISCARD_ENV == "TROPE_DOWNGRADE_DISCARD_DECISIONS"
-    assert "os.environ.get(DISCARD_ENV)" in source.split("def downgrade()")[1]
+    downgrade = source.split("def downgrade()")[1]
+    assert "os.environ.get(DISCARD_ENV)" in downgrade
+    assert "SELECT count(*) FROM trope_decisions" in downgrade and "(undecided or logged)" in downgrade
     # The migration is self-contained: it imports nothing from the application.
     assert "agentic_librarian" not in source.split('"""', 2)[2]
