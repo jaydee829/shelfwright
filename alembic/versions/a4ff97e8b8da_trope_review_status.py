@@ -27,9 +27,11 @@ trope the way that code does, naming no status). No tool of this revision runs a
 schema before it: the migration guard (ADR-058) refuses a revision whose database is behind.
 
 Locks: ADD COLUMN with a constant or now() default is a catalog-only change on Postgres 11+
-(no table rewrite) but takes ACCESS EXCLUSIVE briefly; the CHECKs are added NOT VALID and
-then validated (SHARE UPDATE EXCLUSIVE, reads and writes continue). A five-second lock timeout
-makes a busy table fail the migration instead of queueing traffic behind it.
+(no table rewrite), but it takes ACCESS EXCLUSIVE on `tropes`, held until this transaction
+commits; the CHECKs' validation and the partial index build (one scan each of a table of
+some thousands of rows; estimated, not measured) happen under it, so reads of `tropes` wait
+for the whole migration. A five-second lock timeout makes a busy table fail the migration
+instead of queueing traffic behind it.
 
 Downgrade drops the two tables (and the trigger and its function) and the six columns. A
 trope that was proposed or rejected becomes an ordinary visible trope again, and the decision

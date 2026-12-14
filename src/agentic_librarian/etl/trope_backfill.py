@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import Trope, Work, WorkTrope
 from agentic_librarian.etl.tag_cleaning import _normalize, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
+from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,15 @@ def _safe_embed(trope_manager, name: str):
 
 
 def plan_trope_changes(session: Session) -> list[TropeChange]:
+    """Every trope whose name the cleaner would change. Tropes under review (GH #204) are left
+    alone: a proposed or rejected trope belongs to the trope discriminator, and a trope the
+    decisions log or an alias references cannot be deleted (`cleanup_held_trope_ids`)."""
+    held = cleanup_held_trope_ids(session)
     existing = {t.name for t in session.query(Trope).all()}
     out: list[TropeChange] = []
     for t in session.query(Trope).all():
+        if t.id in held:
+            continue
         cleaned = clean_trope_name(t.name)
         if cleaned == [t.name]:
             continue

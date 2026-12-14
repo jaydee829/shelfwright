@@ -384,6 +384,36 @@ def test_reject_keeps_links_unread_remove_with_alias_flattens_and_the_owner_reap
         assert _log(session)[-1][3] == "rejected"
 
 
+def test_the_name_cleaner_leaves_tropes_under_review_alone_and_applies_without_a_foreign_key_error(manager):
+    """trope_backfill deletes a trope after moving its links. A trope the append-only log
+    references cannot be deleted, and a proposed one belongs to the discriminator: the plan
+    holds them (`cleanup_held_trope_ids`), so `clean_catalog --tropes --apply` still runs."""
+    from agentic_librarian.etl import trope_backfill
+
+    with manager.get_session() as session:
+        work = _work(session, "W")
+        dirty_proposed = _trope(session, "found family!", _vec((0, 1.0)), status="proposed")
+        dirty_decided = _trope(session, "chosen one.", _vec((1, 1.0)), status="proposed")
+        target = _trope(session, "Mentor Dies", _vec((2, 1.0)))
+        aliased = _trope(session, "mentor-dies", _vec((2, 1.0)), status="proposed")
+        dirty_plain = _trope(session, "slow burn ", _vec((3, 1.0)))
+        for trope in (dirty_proposed, dirty_decided, target, dirty_plain):
+            _link(session, work, trope)
+        service.decide(session, dirty_decided, service.ACCEPT, decided_by=service.OWNER, reason="A trope.")
+        service.decide(session, aliased, service.ALIAS, decided_by=service.OWNER, reason="Same.", alias_to=target)
+        held = service.cleanup_held_trope_ids(session)
+        assert held == {dirty_proposed, dirty_decided, target, aliased}
+        planned = {c.trope_id for c in trope_backfill.plan_trope_changes(session)}
+        assert planned & held == set()
+        trope_backfill.apply_trope_changes(session, trope_manager=None)
+    with manager.get_session() as session:
+        names = set(session.execute(select(Trope.name)).scalars())
+        assert {"found family!", "chosen one.", "Mentor Dies", "mentor-dies"} <= names
+        # An ordinary approved trope is still cleaned (a cosmetic rename keeps its row).
+        assert session.get(Trope, dirty_plain).name == "Slow Burn" and "slow burn " not in names
+        assert len(_log(session)) == 2
+
+
 # --- the run --------------------------------------------------------------------------------------------
 
 

@@ -261,6 +261,23 @@ def aliased_spellings(session: Session) -> list[tuple[str, str]]:
     return [(name, target_name) for name, target_name in session.execute(statement)]
 
 
+def cleanup_held_trope_ids(session: Session) -> set[UUID]:
+    """Tropes the catalog clean-up tools (`trope_backfill`, `fallback_repair`) must not rename,
+    merge or delete: any trope that is not approved (the discriminator, or the owner, owns its
+    status), that the append-only decisions log references (a delete would violate its
+    foreign key and lose the history), or that another trope aliases."""
+    statement = (
+        select(Trope.id)
+        .where(Trope.status != APPROVED)
+        .union(
+            select(TropeDecision.trope_id),
+            select(TropeDecision.alias_to).where(TropeDecision.alias_to.is_not(None)),
+            select(Trope.alias_to).where(Trope.alias_to.is_not(None)),
+        )
+    )
+    return set(session.execute(statement).scalars())
+
+
 @dataclass(frozen=True)
 class LinkedWork:
     """A work that links a trope: what the fallback screen and the name check read."""

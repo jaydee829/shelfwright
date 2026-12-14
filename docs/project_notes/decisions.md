@@ -3868,6 +3868,12 @@ retry existed):
   enrichment sweep (a deep pass that produced only proposed tropes did produce tropes;
   re-enqueueing it would buy the same proposals again), and the merge/dedup tools, which move
   links whatever the status.
+- **The catalog clean-up tools hold reviewed tropes** (`service.cleanup_held_trope_ids`):
+  `trope_backfill` (clean_catalog `--tropes`) never renames, merges or deletes, and the #70
+  `fallback_repair` never prunes, a trope that is not approved, that the decisions log
+  references, or that another trope aliases. Deleting one would fail on the append-only
+  log's foreign key and abort the whole apply (found in this PR's adversarial pass), and a
+  proposed trope's fate belongs to the discriminator.
 - **Fallback genre/mood tropes are kept out of the discriminator structurally.** The fallback
   writer creates rows `approved`, exact name only (#70 unchanged), so they never enter the
   queue. A scout-proposed trope that some linked work holds as a genre/mood fallback (the
