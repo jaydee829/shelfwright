@@ -14,7 +14,7 @@ from agentic_librarian.api import internal as internal_mod
 from agentic_librarian.api.main import app
 from agentic_librarian.enrichment import style_scout, tasks, two_phase
 from agentic_librarian.orchestration import definitions
-from agentic_librarian.scouts.metadata_scout import StyleScout
+from agentic_librarian.scouts.metadata_scout import AudiobookScout, DirectKnowledgeScout, LLMTropeScout
 from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.pipeline import Deadline, Subject
 from agentic_librarian.style_vocab.vocabulary import Entity
@@ -243,15 +243,17 @@ def test_a_store_that_refuses_is_not_a_failure_of_the_request(wired, monkeypatch
 # --- request: enqueue, inline, off --------------------------------------------------------------------
 
 
-def test_request_does_nothing_in_the_default_mode(monkeypatch):
-    monkeypatch.setattr(tasks, "enqueue_style_scout", lambda *a, **k: pytest.fail("enqueued in legacy mode"))
-    monkeypatch.setattr(style_scout, "run_for_work", lambda *a, **k: pytest.fail("scouted in legacy mode"))
+def test_request_does_nothing_in_off_mode(monkeypatch):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "off")
+    monkeypatch.setattr(tasks, "enqueue_style_scout", lambda *a, **k: pytest.fail("enqueued in off mode"))
+    monkeypatch.setattr(style_scout, "run_for_work", lambda *a, **k: pytest.fail("scouted in off mode"))
     assert style_scout.request(uuid4(), db_manager=MagicMock()) == "off"
 
 
-@pytest.mark.parametrize("mode", ["both", "tags"])
+@pytest.mark.parametrize("mode", [None, "tags"], ids=["unset-means-tags", "tags"])
 def test_request_enqueues_its_own_task_when_the_mode_writes_tags(monkeypatch, mode):
-    monkeypatch.setenv("STYLE_SCOUT_MODE", mode)
+    if mode is not None:
+        monkeypatch.setenv("STYLE_SCOUT_MODE", mode)
     seen = {}
     monkeypatch.setattr(
         tasks, "enqueue_style_scout", lambda work_id, user_id=None: seen.update(w=work_id, u=user_id) or True
@@ -312,9 +314,12 @@ def test_enqueue_style_scout_is_a_no_op_without_cloud_tasks():
 
 
 def _deep_pass(monkeypatch, mode: str | None, row=None):
-    """Run enrich_deep with fake sessions and scouts; returns (result, manager kwargs, requests)."""
+    """Run enrich_deep with fake sessions and scout results but the real deep scout manager;
+    returns (result, the scout types of each manager the pass ran, requests, work id)."""
     if mode is not None:
         monkeypatch.setenv("STYLE_SCOUT_MODE", mode)
+    # The LLM scouts need a key at construction; none of them is called.
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     work_id = uuid4()
     work = MagicMock()
     work.id = work_id
@@ -339,11 +344,13 @@ def _deep_pass(monkeypatch, mode: str | None, row=None):
     manager = MagicMock()
     manager.get_session = lambda: FakeSession()
     monkeypatch.setattr(two_phase, "db_manager", manager)
-    manager_kwargs = {}
-    monkeypatch.setattr(
-        two_phase, "create_deep_scout_manager", lambda **kwargs: manager_kwargs.update(kwargs) or MagicMock()
-    )
-    monkeypatch.setattr(two_phase, "_run_scouts", lambda manager, **kwargs: row)
+    scouts_run = []
+
+    def fake_run_scouts(manager, **kwargs):
+        scouts_run.append([type(scout) for scout, _priority in manager.scouts])
+        return row
+
+    monkeypatch.setattr(two_phase, "_run_scouts", fake_run_scouts)
     monkeypatch.setattr(two_phase, "_warm_embeddings", lambda row: None)
     monkeypatch.setattr(two_phase, "_persist_row", lambda session, row: work)
     requests = []
@@ -353,43 +360,41 @@ def _deep_pass(monkeypatch, mode: str | None, row=None):
         return "enqueued"
 
     monkeypatch.setattr(style_scout, "request", fake_request)
-    return two_phase.enrich_deep(work_id), manager_kwargs, requests, work_id
+    return two_phase.enrich_deep(work_id), scouts_run, requests, work_id
 
 
-@pytest.mark.parametrize("mode", [None, "legacy", "nonsense"])
-def test_legacy_mode_keeps_the_legacy_scout_and_requests_no_tags(monkeypatch, mode):
-    result, manager_kwargs, requests, _work_id = _deep_pass(monkeypatch, mode, row={"Title": "An Invented Book"})
+# The deep tier after GH #72: no legacy free-text style scout in any mode.
+DEEP_SCOUTS = [AudiobookScout, DirectKnowledgeScout, LLMTropeScout]
+
+
+@pytest.mark.parametrize(
+    ("mode", "requested"),
+    [
+        pytest.param(None, True, id="unset-means-tags"),
+        pytest.param("tags", True, id="tags"),
+        pytest.param("off", False, id="off"),
+    ],
+)
+def test_the_deep_pass_runs_no_legacy_style_scout_and_requests_tags_only_in_tags_mode(monkeypatch, mode, requested):
+    result, scouts_run, requests, work_id = _deep_pass(monkeypatch, mode, row={"Title": "An Invented Book"})
     assert result == "done"
-    assert manager_kwargs == {"legacy_style": True}
-    assert requests == []
-
-
-def test_both_mode_keeps_the_legacy_scout_and_requests_tags_after_the_pass(monkeypatch):
-    result, manager_kwargs, requests, work_id = _deep_pass(monkeypatch, "both", row={"Title": "An Invented Book"})
-    assert result == "done"
-    assert manager_kwargs == {"legacy_style": True}
-    assert requests == [(work_id, 0)]  # requested once, with every session of the pass closed
-
-
-def test_tags_mode_drops_the_legacy_scout_and_requests_tags(monkeypatch):
-    result, manager_kwargs, requests, work_id = _deep_pass(monkeypatch, "tags", row={"Title": "An Invented Book"})
-    assert result == "done"
-    assert manager_kwargs == {"legacy_style": False}
-    assert requests == [(work_id, 0)]
+    assert scouts_run == [DEEP_SCOUTS]
+    # Requested once, with every session of the pass closed.
+    assert requests == ([(work_id, 0)] if requested else [])
 
 
 def test_an_empty_pass_requests_nothing_because_it_may_be_redelivered(monkeypatch):
     """An empty pass on a work with no real trope is answered 503 and redelivered up to
     eight times; requesting the style scout from each delivery would queue overlapping
     paid scouts of the same work. The re-scout tool finds the work as never scouted."""
-    result, _kwargs, requests, _work_id = _deep_pass(monkeypatch, "tags", row=None)
+    result, _scouts_run, requests, _work_id = _deep_pass(monkeypatch, "tags", row=None)
     assert result == "empty"
     assert requests == []
 
 
 def test_a_failing_style_request_does_not_change_the_result_of_the_pass(monkeypatch):
     monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
-    result, _kwargs, _requests, _work_id = _deep_pass(monkeypatch, "tags", row={"Title": "An Invented Book"})
+    result, _scouts_run, _requests, _work_id = _deep_pass(monkeypatch, "tags", row={"Title": "An Invented Book"})
 
     def boom(target, *, db_manager, user_id=None):
         raise RuntimeError("queue unavailable")
@@ -399,12 +404,29 @@ def test_a_failing_style_request_does_not_change_the_result_of_the_pass(monkeypa
     assert result == "done"
 
 
-def test_the_deep_tier_without_the_legacy_style_scout(monkeypatch):
+@pytest.mark.parametrize("mode", ["legacy", "both", "nonsense"])
+def test_a_retired_or_unknown_mode_does_not_fail_a_committed_pass(monkeypatch, mode):
+    """The API refuses these modes at startup; a pass that runs anyway has already
+    committed, so it reports its own result and requests no style scout."""
+    result, scouts_run, requests, _work_id = _deep_pass(monkeypatch, mode, row={"Title": "An Invented Book"})
+    assert result == "done"
+    assert scouts_run == [DEEP_SCOUTS]
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        definitions.create_scout_manager,
+        definitions.create_fast_scout_manager,
+        definitions.create_deep_scout_manager,
+        definitions.create_completion_scout_manager,
+    ],
+)
+def test_no_scout_manager_carries_a_legacy_style_scout(monkeypatch, factory):
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
-    with_legacy = [type(scout) for scout, _priority in definitions.create_deep_scout_manager().scouts]
-    without = [type(scout) for scout, _priority in definitions.create_deep_scout_manager(legacy_style=False).scouts]
-    assert StyleScout in with_legacy
-    assert without == [cls for cls in with_legacy if cls is not StyleScout]
+    names = {type(scout).__name__ for scout, _priority in factory().scouts}
+    assert "StyleScout" not in names
 
 
 # --- the task endpoint ----------------------------------------------------------------------------------
@@ -461,8 +483,8 @@ def test_the_endpoint_runs_the_scout_and_answers_200(endpoint):
     assert endpoint["enqueued"] == []
 
 
-def test_the_endpoint_does_nothing_once_the_mode_is_back_to_legacy(endpoint, monkeypatch):
-    monkeypatch.setenv("STYLE_SCOUT_MODE", "legacy")
+def test_the_endpoint_does_nothing_once_the_mode_is_switched_off(endpoint, monkeypatch):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "off")
     response = _post(uuid4())
     assert (response.status_code, response.json()["status"]) == (200, "mode_off")
     assert endpoint["runs"] == []

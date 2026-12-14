@@ -17,9 +17,9 @@ Two helpers:
   case-insensitive lookup for the recovery path.
 
 - `advisory_xact_lock` — for get-or-create sites with NO backing unique constraint
-  (styles, GH #137): nothing makes the second INSERT fail, so both racers would succeed
-  and leave duplicate rows. Same-key creators are serialized instead, and the caller
-  re-queries once it holds the lock.
+  (first written for the legacy styles, GH #137): nothing makes the second INSERT fail,
+  so both racers would succeed and leave duplicate rows. Same-key creators are
+  serialized instead, and the caller re-queries once it holds the lock.
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ T = TypeVar("T")
 # its works-dedup lock, so a hashtext collision can never couple the two lock classes.
 ADVISORY_XACT_LOCK = text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))")
 
-STYLE_LOCK_NAMESPACE = 137
+# Lock class 137 belonged to the legacy free-text styles (GH #137), retired with their
+# tables (GH #72). Do not reuse it: a process still running old code would share its keys.
 
 
 def advisory_xact_lock(session, namespace: int, key: str) -> bool:

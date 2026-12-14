@@ -68,7 +68,6 @@ class Author(Base):
     bio: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     contributions: Mapped[list["WorkContributor"]] = relationship(back_populates="author")
-    styles: Mapped[list["AuthorStyle"]] = relationship(back_populates="author", cascade="all, delete-orphan")
 
     # GH #95/schema-drift: model parity with the 48e3762d6c0c migration's raw-DDL
     # functional unique index (CREATE UNIQUE INDEX uq_authors_name_lower ON authors
@@ -95,7 +94,6 @@ class Work(Base):
     editions: Mapped[list["Edition"]] = relationship(back_populates="work")
     tropes: Mapped[list["WorkTrope"]] = relationship(back_populates="work")
     suggestions: Mapped[list["Suggestions"]] = relationship(back_populates="work")
-    styles: Mapped[list["WorkStyle"]] = relationship(back_populates="work", cascade="all, delete-orphan")
 
 
 class Narrator(Base):
@@ -104,60 +102,15 @@ class Narrator(Base):
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
 
-    styles: Mapped[list["NarratorStyle"]] = relationship(back_populates="narrator", cascade="all, delete-orphan")
-
     # GH #95/schema-drift: model parity with the 48e3762d6c0c migration's raw-DDL
     # functional unique index (same shape as Author.name above) — name must match exactly.
     __table_args__ = (Index("uq_narrators_name_lower", func.lower(name), unique=True),)
 
 
-class Style(Base):
-    """Standardized attributes for Authors (pacing, tone) or Narrators (voice diff, accent)."""
-
-    __tablename__ = "styles"
-
-    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
-    name: Mapped[str] = mapped_column(String, nullable=False)
-    category: Mapped[str] = mapped_column(String, nullable=False)  # 'Author', 'Narrator', or 'Work'
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    embedding: Mapped[Vector | None] = mapped_column(Vector(1536), nullable=True)
-
-    author_links: Mapped[list["AuthorStyle"]] = relationship(back_populates="style")
-    narrator_links: Mapped[list["NarratorStyle"]] = relationship(back_populates="style")
-    work_links: Mapped[list["WorkStyle"]] = relationship(back_populates="style")
-
-
-class AuthorStyle(Base):
-    __tablename__ = "author_styles"
-
-    author_id: Mapped[UUID] = mapped_column(ForeignKey("authors.id"), primary_key=True)
-    style_id: Mapped[UUID] = mapped_column(ForeignKey("styles.id"), primary_key=True, index=True)
-    attribute_type: Mapped[str] = mapped_column(String, primary_key=True)  # 'pacing', 'tone', 'style', 'humor', etc.
-
-    author: Mapped["Author"] = relationship(back_populates="styles")
-    style: Mapped["Style"] = relationship(back_populates="author_links")
-
-
-class NarratorStyle(Base):
-    __tablename__ = "narrator_styles"
-
-    narrator_id: Mapped[UUID] = mapped_column(ForeignKey("narrators.id"), primary_key=True)
-    style_id: Mapped[UUID] = mapped_column(ForeignKey("styles.id"), primary_key=True, index=True)
-    attribute_type: Mapped[str] = mapped_column(String, primary_key=True)  # 'voice_differentiation', etc.
-
-    narrator: Mapped["Narrator"] = relationship(back_populates="styles")
-    style: Mapped["Style"] = relationship(back_populates="narrator_links")
-
-
-class WorkStyle(Base):
-    __tablename__ = "work_styles"
-
-    work_id: Mapped[UUID] = mapped_column(ForeignKey("works.id"), primary_key=True)
-    style_id: Mapped[UUID] = mapped_column(ForeignKey("styles.id"), primary_key=True, index=True)
-    attribute_type: Mapped[str] = mapped_column(String, primary_key=True)  # 'perspective', 'interiority', etc.
-
-    work: Mapped["Work"] = relationship(back_populates="styles")
-    style: Mapped["Style"] = relationship(back_populates="work_links")
+# The legacy free-text style tables (`styles`, `author_styles`, `narrator_styles`,
+# `work_styles`) have no model: migration 7178d520873c moves them to the `archive` schema
+# (ADR-086). Nothing in the application reads or writes them; db/legacy_styles.py is the
+# one place that knows their names. test_legacy_styles_retired.py keeps it that way.
 
 
 class Trope(Base):
@@ -578,8 +531,8 @@ class ImportRow(Base):
 # --- Style tags (GH #72, #82, #178; ADR-076; migration a7b8c9d0e1f2) -------------------------
 #
 # The style vocabulary as rows, and tagged links. `style_vocab/service.py` is the only
-# writer of every table below. Nothing in the application reads them until the reader
-# switch; the legacy `styles` tables above stay in use until then.
+# writer of every table below. They are the only style data the application reads
+# (ADR-086 retired the legacy free-text tables).
 #
 # No relationship is declared from Work, Author, Narrator or Edition to these tables on
 # purpose: loading or deleting one of those must behave exactly as it did before.

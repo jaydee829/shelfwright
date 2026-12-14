@@ -1,9 +1,10 @@
 """Every reader of style data over a catalog that holds tagged and untagged works side by
-side (GH #72, #82, #178; ADR-076).
+side (GH #72, #82, #178; ADR-076, ADR-086).
 
 A tagged work is read from its tags only; a work never scouted, or scouted with not enough
-evidence, is read from its legacy rows exactly as before; a proposed or rejected tag is
-never returned; narrator and edition tags never take part in book matching.
+evidence, has no style (ADR-086 retired the legacy fallback); a proposed or rejected tag is
+never returned; narrator and edition tags never take part in book matching. Legacy rows sit
+in the archived tables and no reader may use them.
 
 No model is called. Tags are stored through `service.store_scout`; embeddings come from the
 deterministic `fake_embed` of `style_reader_baseline.py`."""
@@ -11,12 +12,11 @@ deterministic `fake_embed` of `style_reader_baseline.py`."""
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
 from agentic_librarian.api import analysis as analysis_mod
 from agentic_librarian.api import analysis_style, auth
@@ -24,17 +24,14 @@ from agentic_librarian.api import main as api_main
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Edition,
     Narrator,
     ReadingHistory,
-    Style,
     StyleVocabularyTag,
     ToRead,
     Trope,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -59,8 +56,7 @@ def _tag_text(field: str, name: str) -> str:
 
 FAST_TEXT = _tag_text("pacing", "Fast-Paced")
 # What the fake embedder returns for a reader's request. "Fast-Paced" sits where the tag
-# does (so the legacy arm, which always embeds the request, sees the same direction);
-# "a quick read" is free text at cosine 0.9 from the tag.
+# does; "a quick read" is free text at cosine 0.9 from the tag.
 REQUESTS = {"Fast-Paced": fake_embed(FAST_TEXT), "a quick read": near(FAST_TEXT, 0.9, "request")}
 
 
@@ -81,13 +77,11 @@ def manager(db_url, monkeypatch):
         lambda: auth.AuthenticatedUser(id=DEFAULT_USER_ID, email=DEFAULT_USER_EMAIL),
     )
     monkeypatch.setattr(server.TropeManager, "_get_embedding", lambda self, text: request_embed(text))
-    monkeypatch.setattr(server.StyleManager, "_get_embedding", lambda self, text: request_embed(text))
+    monkeypatch.setattr(server, "_embed_style", request_embed)
     # The lazy tag-embedding fill goes through this name. Refuse by default, so a test that
     # expects no fill (or a failed one) cannot quietly get one.
     monkeypatch.setattr(server, "get_cached_embedding", _refuse_to_embed)
-    analysis_style._anchor_cache.clear()
     yield m
-    analysis_style._anchor_cache.clear()
     m.engine.dispose()
 
 
@@ -117,13 +111,21 @@ def _tag(manager, entity: Entity, entity_id: UUID, *, evidence=None, memory=None
 
 
 def _legacy_style(session, name: str, embedding, *, work=None, author=None, attribute: str) -> None:
-    style = Style(name=name, category="Work" if work is not None else "Author", embedding=embedding)
-    session.add(style)
-    session.flush()
+    """A legacy style row in the archived tables (migration 7178d520873c), by raw SQL: the
+    tables have no model, and no reader may find this row."""
+    style_id = uuid4()
+    session.execute(
+        text("INSERT INTO archive.styles (id, name, category, embedding) VALUES (:id, :n, :c, CAST(:e AS vector))"),
+        {"id": style_id, "n": name, "c": "Work" if work is not None else "Author", "e": str(list(embedding))},
+    )
     if work is not None:
-        session.add(WorkStyle(work_id=work.id, style_id=style.id, attribute_type=attribute))
+        table, column, owner = "work_styles", "work_id", work
     else:
-        session.add(AuthorStyle(author_id=author.id, style_id=style.id, attribute_type=attribute))
+        table, column, owner = "author_styles", "author_id", author
+    session.execute(
+        text(f"INSERT INTO archive.{table} ({column}, style_id, attribute_type) VALUES (:o, :s, :a)"),
+        {"o": owner.id, "s": style_id, "a": attribute},
+    )
 
 
 TITLES = {
@@ -143,14 +145,16 @@ def catalog(manager) -> dict[str, UUID]:
     with one score):
 
     * evidence: Fast-Paced, Warm, Dark + Gritty, First-Person + Single POV, Dry, all on
-      evidence. Also a legacy style row that no reader may use.
+      evidence. Also an archived legacy style row that no reader may use.
     * memory: Hopeful on evidence, Fast-Paced from memory.
     * gap: Hopeful on evidence and no pacing tag; its author's profile is Fast-Paced, Dark.
     * own: Slow-Burn on evidence; same author, whose Fast-Paced must not count for it.
     * proposed: tagged, but its only tag is a proposal, and its author has no other work
-      and so no profile. Has a legacy row right on the request, which must not be read.
-    * legacy: never scouted; legacy pacing at cosine 0.8 to the request; author tone "wry voice".
-    * thin: scouted with not enough evidence; legacy pacing at cosine 0.7; same author.
+      and so no profile. Has an archived legacy row right on the request.
+    * legacy: never scouted; archived legacy pacing at cosine 0.8 to the request; archived
+      author tone "wry voice". It has no style.
+    * thin: scouted with not enough evidence; archived legacy pacing at cosine 0.7; same
+      author. It has no style.
     """
     with manager.get_session() as session:
         ada, bo, cy, di = (Author(name=f"Invented {name}") for name in ("Ada", "Bo", "Cy", "Di"))
@@ -265,18 +269,17 @@ def _by_id(ids: dict[str, UUID], *keys: str) -> list[str]:
 # --- catalog search: the style arm ------------------------------------------------------------------
 
 
-def test_an_exact_tag_ranks_tagged_works_by_overlap_and_untagged_works_by_their_legacy_distance(manager, catalog):
+def test_an_exact_tag_ranks_tagged_works_by_overlap_and_finds_no_untagged_work(manager, catalog):
     results = server.search_internal_database(target_tropes=[], target_styles=["Fast-Paced"])
 
     assert _titles(results) == [
         "Tagged Evidence",  # carries the tag on evidence: 1 - 1.0 = 0.0
-        "Untagged Legacy",  # legacy distance 0.2
-        "Untagged Not Enough Evidence",  # scouted without evidence: still its legacy rows, 0.3
         "Tagged Memory",  # carries the tag from memory: 1 - 0.6 = 0.4
         "Tagged Author Gap",  # only its author's profile has it: 1 - 0.3 = 0.7
     ]
     # Not found: "Tagged Own Pace" has its own pacing tag, so its author's does not count;
-    # "Tagged Proposal Only" is tagged, so the legacy row sitting on the request is not read.
+    # "Tagged Proposal Only" has no visible tag; the two untagged works have no style, and
+    # the archived legacy rows near the request (on three of these works) are never read.
     first = results[0]
     assert first == {
         "id": str(catalog["evidence"]),
@@ -297,8 +300,6 @@ def test_free_text_is_mapped_to_its_nearest_tag_once_the_tags_are_embedded(manag
 
     assert _titles(results) == [
         "Tagged Evidence",  # 1 - 0.9 x 1.0 = 0.10
-        "Untagged Legacy",  # legacy cosine 0.9 x 0.8: about 0.28
-        "Untagged Not Enough Evidence",  # about 0.37
         "Tagged Memory",  # 1 - 0.9 x 0.6 = 0.46
         "Tagged Author Gap",  # 1 - 0.9 x 0.3 = 0.73
     ]
@@ -325,15 +326,13 @@ def test_the_first_free_text_request_embeds_the_book_tags_and_only_those(manager
     assert [text for text in calls if text != "a quick read"] == embedded_after_first
 
 
-def test_when_the_tags_cannot_be_embedded_free_text_falls_back_to_the_legacy_arm_for_every_work(manager, catalog):
-    # `manager` leaves the tag embedder refusing, as with a missing or invalid key.
-    results = server.search_internal_database(target_tropes=[], target_styles=["a quick read"])
-
-    titles = _titles(results)
-    # The legacy arm reads legacy rows of tagged works too, as it did before any tag existed.
-    assert titles[:3] == ["Tagged Proposal Only", "Untagged Legacy", "Untagged Not Enough Evidence"]
-    assert "Tagged Evidence" in titles  # through its legacy row
-    assert "Tagged Memory" not in titles and "Tagged Author Gap" not in titles  # no legacy rows
+def test_when_the_tags_cannot_be_embedded_free_text_styles_take_no_part(manager, catalog):
+    # `manager` leaves the tag embedder refusing, as with a missing or invalid key. There is
+    # no legacy arm to fall back to (ADR-086): a style-only search finds nothing.
+    assert server.search_internal_database(target_tropes=[], target_styles=["a quick read"]) == []
+    # With a trope, the trope arm still answers, every work at its trope score (id order).
+    results = server.search_internal_database(target_tropes=["shared trope"], target_styles=["a quick read"])
+    assert _titles(results) == _by_id(catalog, *TITLES)
     assert _embedded_counts(manager) == {}
 
 
@@ -384,24 +383,20 @@ def test_an_excluded_tag_drops_tagged_works_that_carry_it_whatever_its_provenanc
 
     # Every work scores 0.1 on the trope. Dropped: evidence (carries the tag) and memory
     # (carries it from memory; an exclusion is not softened). Kept clean, in id order: gap
-    # (only its author has the tag), own (Slow-Burn), proposed (its legacy row, 0.01 from
-    # the exclusion, is not read). Demoted below them: the two untagged works, whose
-    # legacy rows sit 0.2 and 0.3 from the exclusion.
-    assert _titles(results) == [*_by_id(catalog, "gap", "own", "proposed"), *_by_id(catalog, "legacy", "thin")]
+    # (only its author has the tag), own (Slow-Burn), proposed (its archived legacy row,
+    # 0.01 from the exclusion, is not read), and the two untagged works (no tag to measure:
+    # kept, as a work with no tropes is by a trope exclusion).
+    assert _titles(results) == _by_id(catalog, "gap", "own", "proposed", "legacy", "thin")
 
 
-def test_without_tag_embeddings_a_free_text_exclusion_uses_legacy_rows_for_every_work(manager, catalog):
+def test_without_tag_embeddings_a_free_text_exclusion_removes_nothing(manager, catalog):
     results = server.search_internal_database(
         target_tropes=["shared trope"], target_styles=[], exclude_styles=["a quick read"], limit=10
     )
 
-    # Every work scores 0.1 on the trope, and every work is checked against its legacy rows,
-    # tagged or not. Demoted (a legacy row within 0.35 of the exclusion): proposed (0.11)
-    # and legacy (0.28). Clean: thin (0.37) and the works with no legacy row near it.
-    assert _titles(results) == [
-        *_by_id(catalog, "evidence", "memory", "gap", "own", "thin"),
-        *_by_id(catalog, "proposed", "legacy"),
-    ]
+    # The exclusion cannot be mapped to a tag and there is nothing else to measure it
+    # against: every work stays, at its trope score, in id order.
+    assert _titles(results) == _by_id(catalog, *TITLES)
 
 
 # --- To Read ranking --------------------------------------------------------------------------------
@@ -421,29 +416,31 @@ def _save(manager, catalog, *keys: str) -> None:
             )
 
 
-def test_to_read_ranking_scores_a_tagged_work_by_its_tags_and_an_untagged_one_by_its_legacy_styles(manager, catalog):
+def test_to_read_ranking_scores_tagged_works_by_their_tags_and_untagged_ones_not_at_all(manager, catalog):
     _embed_vocabulary(manager)
     _save(manager, catalog, "own", "evidence", "gap", "legacy")
 
     ranked = server.get_to_read_list(target_tropes=[], target_styles=["Fast-Paced"])
 
-    assert _titles(ranked) == [
-        "Untagged Legacy",  # legacy: mean of its pacing row (0.8) and its author's tone row: 0.4
+    titles = _titles(ranked)
+    assert titles[:2] == [
         "Tagged Author Gap",  # Hopeful (1.0) + the author's Fast-Paced (0.3): 0.3 / 1.3 = 0.23
         "Tagged Evidence",  # Fast-Paced is one of seven evidence tags: 0.14
-        "Tagged Own Pace",  # Slow-Burn, and the author's Dark: nothing toward the request
     ]
+    # Both about zero: Slow-Burn and the author's Dark point nowhere near the request, and
+    # the untagged work has no style (its archived legacy row near the request is not read).
+    assert set(titles[2:]) == {"Tagged Own Pace", "Untagged Legacy"}
     assert set(ranked[0]) == {"id", "title", "justification", "saved_at", "tropes"}
 
 
-def test_to_read_ranking_without_tag_embeddings_uses_legacy_styles_for_every_work(manager, catalog):
+def test_to_read_ranking_without_tag_embeddings_keeps_newest_saved_first(manager, catalog):
     _save(manager, catalog, "own", "evidence", "gap", "legacy")
 
     ranked = server.get_to_read_list(target_tropes=[], target_styles=["Fast-Paced"])
 
-    # Only the legacy row near the request scores; the rest tie at about zero.
-    assert _titles(ranked)[0] == "Untagged Legacy"
-    assert set(_titles(ranked)) == {TITLES[key] for key in ("own", "evidence", "gap", "legacy")}
+    # No style vector for any work: every score is 0 and the stable sort keeps the list's
+    # newest-saved-first order (saved one day apart, in the order given above).
+    assert _titles(ranked) == ["Untagged Legacy", "Tagged Author Gap", "Tagged Evidence", "Tagged Own Pace"]
     assert _embedded_counts(manager) == {}
 
 
@@ -490,14 +487,8 @@ EMPTY_FIELDS = {f.name: [] for f in SEED_VOCABULARY.fields_for(Entity.WORK)}
         ),
         pytest.param("gap", {**EMPTY_FIELDS, "tone": ["Hopeful"]}, id="tagged-no-author-overlay-empty-stays-empty"),
         pytest.param("proposed", EMPTY_FIELDS, id="tagged-a-proposed-tag-is-not-returned"),
-        pytest.param(
-            "legacy", {"pacing": "quick, relentless", "tone": "wry voice"}, id="untagged-legacy-shape-with-author"
-        ),
-        pytest.param(
-            "thin",
-            {"pacing": "brisk and breathless", "tone": "wry voice"},
-            id="not-enough-evidence-legacy-shape-with-author",
-        ),
+        pytest.param("legacy", EMPTY_FIELDS, id="untagged-every-field-empty-archived-rows-not-read"),
+        pytest.param("thin", EMPTY_FIELDS, id="not-enough-evidence-every-field-empty"),
     ],
 )
 def test_get_work_details_styles(manager, catalog, key, expected):
@@ -532,7 +523,7 @@ def test_a_rejected_tag_disappears_from_every_reader_at_once(manager, catalog):
 # --- GET /api/works ---------------------------------------------------------------------------------
 
 
-def test_api_works_lists_a_tagged_works_tags_and_an_untagged_works_legacy_styles(manager, catalog):
+def test_api_works_lists_a_tagged_works_tags_and_nothing_for_an_untagged_work(manager, catalog):
     rows = TestClient(api_main.app).get("/api/works", params={"limit": 200}).json()
     styles = {row["title"]: row["styles"] for row in rows}
 
@@ -548,8 +539,8 @@ def test_api_works_lists_a_tagged_works_tags_and_an_untagged_works_legacy_styles
     ]
     assert styles["Tagged Author Gap"] == [{"attribute": "tone", "name": "Hopeful"}]
     assert styles["Tagged Proposal Only"] == []
-    assert styles["Untagged Legacy"] == [{"attribute": "pacing", "name": "quick, relentless"}]
-    assert styles["Untagged Not Enough Evidence"] == [{"attribute": "pacing", "name": "brisk and breathless"}]
+    assert styles["Untagged Legacy"] == []
+    assert styles["Untagged Not Enough Evidence"] == []
     evidence_row = next(row for row in rows if row["title"] == "Tagged Evidence")
     assert set(evidence_row) == {"id", "title", "authors", "publication_year", "genres", "moods", "tropes", "styles"}
 
@@ -570,45 +561,26 @@ def _read(manager, catalog, *keys: str) -> None:
             )
 
 
-def _legacy_pace(cosine: float, salt: str) -> float:
-    """What the legacy projection gives a pacing row, recomputed from the anchors."""
-    low, high = (fake_embed(text) for text in analysis_style.ANCHORS["pace"])
-    return analysis_style.score_axis(near(FAST_TEXT, cosine, salt), low, high)
-
-
 READ = ("evidence", "memory", "proposed", "legacy", "thin")
 
 
-def test_the_radar_averages_scale_positions_and_legacy_projections_one_vote_per_read_work(manager, catalog):
+def test_the_radar_averages_scale_positions_over_tagged_read_works_only(manager, catalog):
     _read(manager, catalog, *READ)
 
-    with patch.object(analysis_style, "default_embedder", lambda: fake_embed):
-        radar = TestClient(api_main.app).get("/api/analysis").json()["style_radar"]
+    radar = TestClient(api_main.app).get("/api/analysis").json()["style_radar"]
 
-    assert set(radar) == set(analysis_style.AXES)
-    # pace: Fast-Paced is the top step (1.0) on two tagged works, evidence and memory
-    # alike; the two untagged works are projected as before.
-    expected_pace = (1.0 + 1.0 + _legacy_pace(0.8, "l2") + _legacy_pace(0.7, "l3")) / 4
-    assert radar["pace"] == pytest.approx(expected_pace, abs=1e-6)
+    assert list(radar) == list(analysis_style.AXES)
+    # pace: Fast-Paced is the top step (1.0) on two tagged works, evidence and memory alike;
+    # the untagged works add nothing (their archived legacy pacing rows are not read).
+    assert radar["pace"] == 1.0
     assert radar["warmth"] == pytest.approx(0.75)  # Warm is step 3 of 5 (0-based), on one work
     assert {axis for axis, value in radar.items() if value is not None} == {"pace", "warmth"}
 
 
-def test_the_radar_needs_no_embedder_for_tagged_works(manager, catalog):
+def test_the_cloud_counts_every_cloud_tag_of_a_tagged_work_and_nothing_else(manager, catalog):
     _read(manager, catalog, *READ)
 
-    with patch.object(analysis_style, "default_embedder", lambda: None):
-        radar = TestClient(api_main.app).get("/api/analysis").json()["style_radar"]
-
-    assert radar["pace"] == 1.0 and radar["warmth"] == 0.75
-    assert {axis for axis, value in radar.items() if value is not None} == {"pace", "warmth"}
-
-
-def test_the_cloud_counts_every_cloud_tag_of_a_tagged_work_and_one_legacy_value_per_field_otherwise(manager, catalog):
-    _read(manager, catalog, *READ)
-
-    with patch.object(analysis_style, "default_embedder", lambda: None):
-        body = TestClient(api_main.app).get("/api/analysis").json()
+    body = TestClient(api_main.app).get("/api/analysis").json()
 
     assert {row["name"]: row["count"] for row in body["style_cloud"]} == {
         "Dark": 1,
@@ -616,8 +588,8 @@ def test_the_cloud_counts_every_cloud_tag_of_a_tagged_work_and_one_legacy_value_
         "First-Person": 1,
         "Single POV": 1,  # as spelled, not title-cased
         "Hopeful": 1,
-        "Wry Voice": 2,  # the two untagged works' legacy tone, from their author
-    }  # no Dry (humor_style is not a cloud field), no Devastating (proposed), no pacing values
+    }  # no Dry (humor_style is not a cloud field), no Devastating (proposed), no pacing
+    # values, and no "Wry Voice" (the untagged works' archived author tone)
     assert body["snapshot"]["total_read"] == 5
 
 

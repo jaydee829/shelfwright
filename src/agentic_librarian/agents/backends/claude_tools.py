@@ -94,8 +94,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     (
         "get_work_details",
         "Deep metadata + tropes + styles for a work id. styles is per style field: a list of approved "
-        "tags for a style-tagged book (the book's own; an empty list = unknown, nothing is taken from "
-        "the author), or one free-text description for a book not tagged yet.",
+        "tags (the book's own; an empty list = unknown, nothing is taken from the author).",
         _schema({"work_id": _STR}, required=["work_id"]),
         mcp_server.get_work_details,
     ),

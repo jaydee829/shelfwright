@@ -706,6 +706,21 @@ def _composition(*, survivor=None, loser=None, with_edition_merge_group=False):
     return comp
 
 
+def _with_token(lines: list[str], token: str) -> list[str]:
+    end = lines.index("== END PLAN TOKENS ==")
+    return [*lines[:end], token, *lines[end:]]
+
+
+def test_trope_link_tokens_are_not_mistaken_for_legacy_style_tokens(tmp_path):
+    comp = _composition()
+    comp.copy_trope_links = [(comp.loser_ids[0], uuid4(), 0.5, "why")]
+    comp.drop_trope_links = [(comp.loser_ids[0], uuid4())]
+    report_path = write_works_merge_apply_report(WorksMergeClusters(), [comp], reports_dir=tmp_path)
+    parsed = parse_works_merge_report(report_path.read_text(encoding="utf-8"))
+    assert parsed == works_merge_tokens([comp])
+    assert {t.split(":", 2)[1] for t in parsed if t.startswith(("copy_link:", "drop_link:"))} == {"trope"}
+
+
 def test_token_round_trip_write_parse_equal(tmp_path):
     comp = _composition(with_edition_merge_group=True)
     expected = works_merge_tokens([comp])
@@ -732,8 +747,24 @@ def test_token_round_trip_write_parse_equal(tmp_path):
             lambda _lines: ["== PLAN IDS ==", "delete:1234", "== END PLAN IDS =="],
             "PLAN TOKENS",
         ),
+        # Reports written before the legacy style tables were retired (ADR-086) carry these
+        # tokens; the fresh plan never produces them, so the drift gate alone would pass them.
+        (
+            lambda lines: _with_token(lines, f"copy_link:style:{(uuid4(), uuid4(), 'tone')}"),
+            "legacy style-link",
+        ),
+        (
+            lambda lines: _with_token(lines, f"drop_link:style:{(uuid4(), uuid4(), 'pacing')}"),
+            "legacy style-link",
+        ),
     ],
-    ids=["missing_end_marker", "malformed_header_line", "dedup_report_handed_to_merge_parser"],
+    ids=[
+        "missing_end_marker",
+        "malformed_header_line",
+        "dedup_report_handed_to_merge_parser",
+        "old_report_copy_style_link",
+        "old_report_drop_style_link",
+    ],
 )
 def test_parse_works_merge_report_fails_closed(mutate, match):
     """Mirrors test_fallback_repair.py's test_parse_report_fails_closed. The third case is the

@@ -12,6 +12,8 @@ import importlib.util
 import uuid
 from pathlib import Path
 
+import pytest
+
 from agentic_librarian.etl import dedup_backfill as db_
 from agentic_librarian.etl.dedup_backfill import (
     ContributorMergeGroup,
@@ -283,6 +285,46 @@ def test_parse_plan_ids_raises_on_malformed_class_header():
         clean_catalog._parse_plan_ids(text)
 
 
+# Reports written before the legacy style tables were retired (ADR-086) carried author_styles /
+# narrator_styles repoint/delete tokens shaped `<op>:(loser, (loser, style, attribute))`. A fresh
+# plan never produces them, so plan_delta alone would accept such a report (fresh ⊆ reviewed)
+# while the operator reviewed different work. Found by structure, not by guessing.
+_L, _S, _W, _E = (uuid.UUID(f"00000000-0000-4000-8000-{n:012d}") for n in (1, 2, 3, 4))
+
+
+@pytest.mark.parametrize(
+    ("token", "is_legacy"),
+    [
+        (f"repoint:{(_L, (_L, _S, 'tone'))}", True),  # an old author_styles repoint
+        (f"delete:{(_L, (_L, _S, 'voice_differentiation'))}", True),  # an old narrator_styles delete
+        (f"repoint:{(_L, (_W, _L, 'Author'))}", False),  # the same loser's work_contributors link
+        (f"delete:{(_L, (_W, _L, 'Editor'))}", False),
+        (f"repoint:{(_L, (_E, _L))}", False),  # an edition_narrators link is a pair
+        (f"merge:{_L}", False),
+    ],
+)
+def test_legacy_style_tokens_are_found_by_structure(token, is_legacy):
+    reviewed = {"duplicate_authors": {token}, "duplicate_narrators": {token}}
+    assert db_.legacy_style_tokens(reviewed) == ({token} if is_legacy else set())
+
+
+def test_a_report_with_legacy_style_tokens_is_refused(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    plan = _sample_plan()
+    group = plan.duplicate_authors[0]
+    loser = group.loser_ids[0]
+    # A current report for the same plan parses; the old writer's extra line refuses it.
+    report_path = clean_catalog._write_dedup_report(plan)
+    current = report_path.read_text(encoding="utf-8")
+    assert clean_catalog._parse_plan_ids(current) == db_.plan_id_set(plan)
+    lines = current.splitlines()
+    header = next(i for i, line in enumerate(lines) if line.startswith("[duplicate_authors]"))
+    lines.insert(header + 1, f"repoint:{(loser, (loser, _S, 'tone'))}")
+
+    with pytest.raises(ValueError, match="legacy style-link"):
+        clean_catalog._parse_plan_ids("\n".join(lines))
+
+
 class _Sess:
     """Minimal fake session — plan_dedup itself is monkeypatched below, so the fake session
     only needs to satisfy main()'s top-of-loop recency probe (column-explicit
@@ -309,6 +351,9 @@ class _Sess:
 
     def scalar(self):
         return 0
+
+    def rollback(self):
+        pass
 
 
 def _patch_db(monkeypatch, plans):
@@ -399,3 +444,25 @@ def test_apply_refuses_when_no_report_exists(monkeypatch, tmp_path, capsys):
 
     assert rc == 1
     assert "no dedup report found" in out
+
+
+def test_apply_refuses_cleanly_when_a_deleted_row_has_a_live_legacy_style_row(monkeypatch, tmp_path, capsys):
+    """apply_dedup's legacy-style guard (ADR-086) surfaces as a refusal with exit 1, not a traceback."""
+    from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
+
+    monkeypatch.chdir(tmp_path)
+    plan = _sample_plan()
+    _patch_db(monkeypatch, [plan, plan])
+
+    def _refuse(session, plan):
+        raise LegacyStyleRowsError("the legacy style tables are still in the live schema (author_styles: 1)")
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "apply_dedup", _refuse)
+    assert clean_catalog.main(["--dedup-for-constraints", "--dry-run"]) == 0
+
+    rc = clean_catalog.main(["--dedup-for-constraints", "--apply", "--yes"])
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "REFUSING --apply: the legacy style tables are still in the live schema (author_styles: 1)" in out
+    assert "applied:" not in out

@@ -95,8 +95,8 @@ class BaseScout(ABC):
 
     # True for a source that answers with ONE catalog record of a book (title, contributors,
     # ISBN, pages). ScoutManager discards such a record whole when it is not the book asked
-    # for (GH #145). The LLM scouts stay False: the style and trope scouts return no title to
-    # judge, and the audiobook scouts' titles come from a page or a model and often carry
+    # for (GH #145). The LLM scouts stay False: the trope scout returns no title to judge,
+    # and the audiobook scouts' titles come from a page or a model and often carry
     # "Book 1" or "Unabridged", which the title rule would refuse.
     catalog_record = False
 
@@ -644,116 +644,6 @@ class DirectKnowledgeScout(LLMScout):
         return data or {}
 
 
-def _flatten_style_map(data: dict | None) -> dict[str, str]:
-    """Coerce a scouted style dict to {attribute: non-empty-string}. The work-style prompt asks the
-    model to also list attributes that DIFFER from the author baseline, so a value can come back as a
-    nested dict (e.g. {"differences": {"pacing": "..."}}). Hoist one level of nested string values to
-    the top level and drop anything that is not a non-empty string (REC-021)."""
-    out: dict[str, str] = {}
-    if not isinstance(data, dict):
-        return out
-    for key, val in data.items():
-        if isinstance(val, str) and val.strip():
-            out[key] = val.strip()
-        elif isinstance(val, dict):
-            for sub_key, sub_val in val.items():
-                if isinstance(sub_val, str) and sub_val.strip():
-                    out.setdefault(sub_key, sub_val.strip())  # top-level value wins on collision
-    return out
-
-
-class StyleScout(LLMScout):
-    """Scouts deep style attributes for authors and narrators using LLM knowledge."""
-
-    def search(self, title: str, author: str, **kwargs) -> dict:
-        """
-        In the context of a work, we might want to scout the style of its primary author,
-        the specific style of the work itself, and its narrators.
-        """
-        style_data = {"author_style": {}, "narrator_styles": {}, "work_style": {}}
-        author_baseline = kwargs.get("author_styles", {})
-
-        # 1. Scout Author Style
-        style_data["author_style"] = self.scout_author_style(author)
-
-        # 2. Scout Work Specific Style (Informed Scouting, ADR-023). For a new author the
-        # DB baseline (author_styles kwarg) is empty, so fall back to the author style we
-        # just scouted above rather than scouting the work with no baseline.
-        baseline = author_baseline or style_data["author_style"]
-        style_data["work_style"] = self.scout_work_style(title, author, author_baseline=baseline)
-
-        # 3. Scout Narrator Styles (if provided in kwargs)
-        narrators = kwargs.get("narrators", [])
-        for n in narrators:
-            style_data["narrator_styles"][n] = self.scout_narrator_style(n)
-
-        return style_data
-
-    def scout_work_style(self, title: str, author: str, author_baseline: dict = None) -> dict:
-        """Extracts style attributes specific to a single work, informed by author's usual style."""
-        baseline_str = ", ".join([f"{k}: {v}" for k, v in author_baseline.items()]) if author_baseline else "Unknown"
-
-        prompt = f"""
-        Analyze the literary style of the book: '{title}' by {author}
-
-        The author's typical style baseline is: [{baseline_str}]
-
-        Focus on work-specific attributes:
-        - perspective: (e.g., 1st person, 3rd person limited, omniscient)
-        - interiority: (e.g., deep character thoughts, external/plot-focused)
-        - thematic_depth: (e.g., light/entertainment, moderate, heavy/philosophical)
-
-        Also identify any attributes where this specific book DIFFERS from the author's usual baseline:
-        - pacing, tone, style, prose_density, humor, etc.
-
-        Return ONLY a raw JSON object with these keys.
-        If an attribute is identical to the author's general baseline, omit it from the JSON.
-        """
-        text = self._llm.generate(prompt, grounded=True)
-        return _flatten_style_map(self._safe_extract_json(text, "Work Style", title))
-
-    def scout_author_style(self, name: str) -> dict:
-        """Extracts style attributes for an author."""
-        prompt = f"""
-        Analyze the literary style of the author: {name}
-        Focus on:
-        - pacing: (e.g., fast-paced, slow-burn, brisk)
-        - tone: (e.g., cynical, optimistic, atmospheric, clinical)
-        - style: (e.g., lyrical, minimalist, technical, humorous)
-        - prose_density: (e.g., minimalist, flowery, dense, accessible)
-        - dialogue_style: (e.g., naturalistic, formal, witty, sparse)
-        - lexicon: (e.g., archaic, academic, simple, specialized)
-        - humor: (e.g., dry, satirical, slapstick, none)
-        - world_building: (e.g., immersive, heavy, seamless, minimalist)
-        - emotional_distance: (e.g., intimate, clinical, detached, warm)
-
-        Return ONLY a raw JSON object with these nine keys.
-        If unknown, return empty strings for those keys.
-        """
-        text = self._llm.generate(prompt, grounded=True)
-        return _flatten_style_map(self._safe_extract_json(text, "Author Style", name))
-
-    def scout_narrator_style(self, name: str) -> dict:
-        """Extracts performance attributes for an audiobook narrator."""
-        prompt = f"""
-        Analyze the performance style of the audiobook narrator: {name}
-        Provide values for:
-        - pacing: (speed and rhythm)
-        - voice_differentiation: (ability to create distinct characters)
-        - accent_dialect: (accuracy/consistency of accents)
-        - pitch_tone: (musicality/depth of voice)
-        - consistency: (maintenance of tone/voices over time)
-        - emotional_range: (conveying complex emotions)
-        - gender_range: (believability of cross-gender performance)
-        - production_quality: (clarity and technical quality)
-
-        Return ONLY a raw JSON object with these keys. Use short descriptive phrases (3-5 words max).
-        If unknown, return empty strings for those keys.
-        """
-        text = self._llm.generate(prompt, grounded=True)
-        return _flatten_style_map(self._safe_extract_json(text, "Narrator Style", name))
-
-
 class LLMTropeScout(LLMScout):
     """Scouts deep literary tropes for a work using LLM knowledge."""
 
@@ -803,9 +693,6 @@ class ScoutManager:
             "genres": set(),
             "moods": set(),
             "source_priority": [],
-            "author_style": {},
-            "narrator_styles": {},
-            "work_style": {},
             "narrator_names": [],
             "enriched_tropes": [],
         }
@@ -817,7 +704,7 @@ class ScoutManager:
                 continue
 
             try:
-                res = scout.search(title, author, format=format, narrators=merged_data["narrator_names"], **kwargs)
+                res = scout.search(title, author, format=format, **kwargs)
             except Exception as e:  # noqa: BLE001 - one scout's failure must not discard the others' data
                 print(f"Warning: {scout.source_name} scout failed: {e}")
                 continue
@@ -881,15 +768,7 @@ class ScoutManager:
                     merged_data["contributors"].append(new_c)
                     existing_contributors.add(key)
 
-            # Merge Styles (StyleScout specific)
-            if style_data := res.get("author_style"):
-                merged_data["author_style"].update(style_data)
-            if w_style := res.get("work_style"):
-                merged_data["work_style"].update(w_style)
-            if n_styles := res.get("narrator_styles"):
-                merged_data["narrator_styles"].update(n_styles)
-
-            # Update Narrators list for StyleScout
+            # Merge Narrators (audiobook scouts)
             if new_narrators := res.get("narrator_names"):
                 for n in new_narrators:
                     if n not in merged_data["narrator_names"]:

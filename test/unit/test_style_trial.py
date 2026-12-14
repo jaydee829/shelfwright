@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from agentic_librarian.api.analysis_style import ANCHORS
 from agentic_librarian.scouts import grounded_llm
 from agentic_librarian.scouts import utils as scout_utils
 from agentic_librarian.style_vocab import derive, merge, trial
 from agentic_librarian.style_vocab.memory import parse_memory_probe
+from agentic_librarian.style_vocab.radar import ANCHORS
 from agentic_librarian.style_vocab.research import IdentityFacts, ResearchNote
 from agentic_librarian.style_vocab.scout import EvidenceStyleScout
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity

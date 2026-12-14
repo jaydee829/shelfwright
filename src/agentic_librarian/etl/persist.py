@@ -16,21 +16,17 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Edition,
     Narrator,
-    NarratorStyle,
     ReadingHistory,
     Trope,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.etl.contributor_dedup import norm_name
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 logger = logging.getLogger(__name__)
@@ -46,11 +42,9 @@ def merge_edition_and_narrators(
     audio_minutes=None,
     publication_date=None,
     narrator_names=None,
-    narrator_styles=None,
-    style_manager,
     apply_metadata=True,
 ):
-    """Resolve narrators (+ narrator styles) and get-or-create/merge the (work_id, fmt)
+    """Resolve narrators and get-or-create/merge the (work_id, fmt)
     Edition. Extracted from persist_enriched_work (history-format-edit spec) so the
     format-completion pass (two_phase.complete_edition) shares the exact same merge
     semantics. apply_metadata=False (persist's skip_enrichment rows) still merges
@@ -64,7 +58,7 @@ def merge_edition_and_narrators(
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
-            stores (including None). Raised before any narrator or style is touched."""
+            stores (including None). Raised before any narrator is touched."""
     edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
     if edition is None:
         canonical = require_format(fmt)
@@ -72,14 +66,12 @@ def merge_edition_and_narrators(
             fmt = canonical
             edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
 
-    # A row may carry narrator_names/styles as NaN (float) — pandas fills the column with
-    # NaN for rows that lack it. Coerce non-list/dict to empty so this never crashes.
+    # A row may carry narrator_names as NaN (float) — pandas fills the column with NaN for
+    # rows that lack it. Coerce a non-list to empty so this never crashes.
     if not isinstance(narrator_names, list):
         narrator_names = []
     # Keep only non-empty strings: a malformed/NaN element would crash norm_name/.lower().
     narrator_names = [n for n in narrator_names if isinstance(n, str) and n.strip()]
-    if not isinstance(narrator_styles, dict):
-        narrator_styles = {}
 
     seen_narr: set[str] = set()
     deduped_names = []
@@ -89,21 +81,6 @@ def merge_edition_and_narrators(
             seen_narr.add(k)
             deduped_names.append(n_name)
     narrator_names = deduped_names
-
-    # GH #137: resolve every narrator's styles in ONE sorted pass before linking. Each new
-    # style takes a lock held to end of transaction, and all narrators share one lock class,
-    # so per-narrator (scout-order) creation would let two persists take the same two
-    # styles in opposite orders and deadlock.
-    style_items_by_narrator = {
-        n_name: list(_iter_style_items(narrator_styles.get(n_name), f"Narrator '{n_name}'"))
-        for n_name in narrator_names
-    }
-    narrator_style_objs = {
-        style_name: _safe_standardize(
-            style_manager.standardize_style, style_name, category="Narrator", label=f"style {style_name!r}"
-        )
-        for style_name in _lock_order({name for items in style_items_by_narrator.values() for _attr, name in items})
-    }
 
     narrator_objs = []
     for n_name in narrator_names:
@@ -118,19 +95,6 @@ def merge_edition_and_narrators(
                     session.query(Narrator).filter(func.lower(Narrator.name) == n_name.lower()).first()
                 ),
             )
-
-        for attr_type, style_name in style_items_by_narrator[n_name]:
-            standard_style = narrator_style_objs[style_name]
-            if standard_style is None:
-                continue
-            existing_link = (
-                session.query(NarratorStyle)
-                .filter_by(narrator_id=narrator.id, style_id=standard_style.id, attribute_type=attr_type)
-                .first()
-            )
-            if not existing_link:
-                session.add(NarratorStyle(narrator=narrator, style=standard_style, attribute_type=attr_type))
-
         narrator_objs.append(narrator)
 
     if not edition:
@@ -170,7 +134,7 @@ def merge_edition_and_narrators(
 
 
 def _safe_standardize(fn, *args, label: str, **kwargs):
-    """Run a standardize_* embedding call, returning its Trope/Style, or None on failure.
+    """Run a standardize_* embedding call, returning its Trope, or None on failure.
     An embedding API error (bad/transient key, 429/5xx) must skip that one vectorization,
     not abort the whole persist (REC-021/REC-023 degrade-gracefully pattern). Takes the
     callable + its args directly (not a lambda) so loop variables bind by value (avoids B023).
@@ -184,7 +148,7 @@ def _safe_standardize(fn, *args, label: str, **kwargs):
     contained (a rejected value), and a client-side one that never reached the server (an
     unadaptable parameter). That fails a persist that could have skipped the item, in
     exchange for one rule with no cases to get wrong; callers must therefore validate
-    scout values BEFORE they reach a query (see _iter_style_items, _valid_tropes)."""
+    scout values BEFORE they reach a query (see _valid_tropes)."""
     try:
         return fn(*args, **kwargs)
     except SQLAlchemyError:
@@ -192,25 +156,6 @@ def _safe_standardize(fn, *args, label: str, **kwargs):
     except Exception:  # noqa: BLE001 - any embedding/standardize failure degrades to skip-this-item
         logger.warning("skipping vectorization for %s (embedding/standardize failed)", label, exc_info=True)
         return None
-
-
-def _iter_style_items(style_data: dict | None, owner_label: str):
-    """Yield (attr_type, style_name) for valid non-empty string values only. A malformed scout
-    response can nest a value as a dict/list; passing that to standardize_style would make it a
-    Style.name and raise 'can't adapt type dict'. Skip + warn instead so persistence degrades
-    gracefully (REC-021)."""
-    if not isinstance(style_data, dict):
-        return
-    valid: list[tuple[str, str]] = []
-    for attr_type, style_name in style_data.items():
-        if isinstance(style_name, str) and style_name.strip():
-            valid.append((attr_type, style_name.strip()))
-        elif style_name:
-            print(f"Warning: skipping non-string style '{attr_type}'={type(style_name).__name__} for {owner_label}")
-    # GH #137: creating a style/trope takes a lock held to end of transaction. Every persist
-    # must take them in the same order or two workers creating the same pair in opposite
-    # orders deadlock (see _lock_order).
-    yield from sorted(valid, key=lambda item: (item[1], str(item[0])))
 
 
 def _lock_order(names):
@@ -257,9 +202,8 @@ def _nan_to_list(value):
 
 
 def collect_embedding_texts(row: dict) -> list[str]:
-    """Every text persist_enriched_work will pass to standardize_trope/standardize_style for
-    this row — trope names, author/work/narrator style strings, plus the cleaned genre∪mood
-    fallback tags IF (and only if) persist would actually fall back to them (no real
+    """Every text persist_enriched_work will pass to standardize_trope for this row — trope
+    names, plus the cleaned genre∪mood fallback tags IF (and only if) persist would actually fall back to them (no real
     enriched_tropes AND the caller hasn't opted out via write_fallback_tropes=False). Used to
     warm the get_cached_embedding LRU BEFORE a write session opens (GH #123) so the in-session
     standardize_* calls become cache hits instead of network embeds."""
@@ -271,15 +215,6 @@ def collect_embedding_texts(row: dict) -> list[str]:
         if isinstance(name, str) and name.strip():
             texts.append(name)
 
-    for style_data in (row.get("author_style"), row.get("work_style")):
-        for _attr_type, style_name in _iter_style_items(style_data, "warm"):
-            texts.append(style_name)
-    narrator_styles = row.get("narrator_styles")
-    if isinstance(narrator_styles, dict):
-        for n_style_data in narrator_styles.values():
-            for _attr_type, style_name in _iter_style_items(n_style_data, "warm"):
-                texts.append(style_name)
-
     if not enriched_tropes and row.get("write_fallback_tropes", True):
         genres = clean_genres(_nan_to_list(row.get("genres")))
         moods = clean_moods(_nan_to_list(row.get("moods")))
@@ -289,11 +224,13 @@ def collect_embedding_texts(row: dict) -> list[str]:
     return texts
 
 
-def persist_enriched_work(
-    session: Session, row: dict, trope_manager: TropeManager, style_manager: StyleManager
-) -> Work | None:
+def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManager) -> Work | None:
     """Create/Update the Work graph for one enriched row. Returns the Work, or None if the
-    row has no contributors. Does NOT commit — the caller controls the transaction."""
+    row has no contributors. Does NOT commit — the caller controls the transaction.
+
+    Style keys a row may still carry from before GH #72 (``author_style``, ``work_style``,
+    ``narrator_styles``) are ignored: the legacy style tables are archived, and style now
+    comes only from the evidence scout's tags."""
     # 1. Contributors (Name + Role)
     # Use enriched contributors if available, otherwise fallback to CSV authors
     raw_contributors = row.get("contributors")
@@ -337,7 +274,6 @@ def persist_enriched_work(
     # Dagster ETL's skip_enrichment=True branch can still flush an unlinked Author for an
     # existing work — acceptable for operator-curated re-runs, listed in PR-D's dry-run.
     desired: list[tuple[Author, str]] = []
-    author_style_data = row.get("author_style", {})
 
     seen_contributors: set[tuple[str, str]] = set()
     for c_data in raw_contributors:
@@ -362,22 +298,6 @@ def persist_enriched_work(
                 Author(name=name),
                 lambda name=name: session.query(Author).filter(func.lower(Author.name) == name.lower()).first(),
             )
-
-        # Process Author Styles if role is Author
-        if role == "Author" and author_style_data:
-            for attr_type, style_name in _iter_style_items(author_style_data, f"Author '{name}'"):
-                standard_style = _safe_standardize(
-                    style_manager.standardize_style, style_name, category="Author", label=f"style {style_name!r}"
-                )
-                if standard_style is None:
-                    continue
-                existing_link = (
-                    session.query(AuthorStyle)
-                    .filter_by(author_id=author.id, style_id=standard_style.id, attribute_type=attr_type)
-                    .first()
-                )
-                if not existing_link:
-                    session.add(AuthorStyle(author=author, style=standard_style, attribute_type=attr_type))
 
         desired.append((author, role))
 
@@ -423,23 +343,6 @@ def persist_enriched_work(
             if (author.id, role) not in existing_pairs:
                 work.contributors.append(WorkContributor(author=author, role=role))
 
-    # 2.5 Work Styles
-    work_style_data = row.get("work_style", {})
-    if work_style_data:
-        for attr_type, style_name in _iter_style_items(work_style_data, f"Work '{row.get('Title')}'"):
-            standard_style = _safe_standardize(
-                style_manager.standardize_style, style_name, category="Work", label=f"style {style_name!r}"
-            )
-            if standard_style is None:
-                continue
-            existing_link = (
-                session.query(WorkStyle)
-                .filter_by(work_id=work.id, style_id=standard_style.id, attribute_type=attr_type)
-                .first()
-            )
-            if not existing_link:
-                session.add(WorkStyle(work=work, style=standard_style, attribute_type=attr_type))
-
     # 3. Edition & Narrators (shared with two_phase.complete_edition — history-format-edit)
     edition = merge_edition_and_narrators(
         session,
@@ -450,8 +353,6 @@ def persist_enriched_work(
         audio_minutes=audio_minutes,
         publication_date=publication_date,
         narrator_names=row.get("narrator_names"),
-        narrator_styles=row.get("narrator_styles"),
-        style_manager=style_manager,
         apply_metadata=not row.get("skip_enrichment"),
     )
 

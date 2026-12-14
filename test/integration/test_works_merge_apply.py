@@ -7,7 +7,7 @@ USER GATE — re-plans fresh, refuses on drift, executes in one transaction).
 Kept as a sibling to test/integration/test_works_merge.py (H1's detection-only tests) rather
 than extending that file: H1 asserts purely on plan_works_merge's read-only detection output;
 this file additionally seeds mutable child rows (editions, reading_history, suggestions,
-work_tropes, work_styles, work_contributors, detected_duplicates) and asserts on real DB
+work_tropes, work_contributors, detected_duplicates) and asserts on real DB
 mutation, so keeping the seeding/assertion shapes separate avoids the two concerns bleeding
 into one giant fixture file.
 
@@ -20,27 +20,27 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import (
     Author,
     DetectedDuplicate,
     Edition,
     Narrator,
     ReadingHistory,
-    Style,
     Suggestions,
     Trope,
     User,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
     edition_narrators,
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import dedup_backfill as db_
+from test.integration.legacy_style_tables import live_legacy_style_tables
 
 pytestmark = pytest.mark.db_integration
 
@@ -341,34 +341,6 @@ def test_trope_link_union_copies_missing_drops_existing(db_url):
 
         assert comp.drop_trope_links == [(loser.id, shared_trope.id)]
         assert comp.copy_trope_links == [(loser.id, new_trope.id, 0.9, "unique to loser")]
-
-
-def test_style_link_union_copies_missing_drops_existing(db_url):
-    manager = DatabaseManager(db_url)
-    with manager.get_session() as session:
-        survivor = _work("Mistborn")
-        loser = _work("Mistborn")
-        session.add_all([survivor, loser])
-        session.flush()
-        shared_style = Style(name="Fast-paced", category="Work")
-        new_style = Style(name="Introspective", category="Work")
-        session.add_all([shared_style, new_style])
-        session.flush()
-        session.add(WorkStyle(work_id=survivor.id, style_id=shared_style.id, attribute_type="pacing"))
-        session.add(WorkStyle(work_id=loser.id, style_id=shared_style.id, attribute_type="pacing"))
-        session.add(WorkStyle(work_id=loser.id, style_id=new_style.id, attribute_type="tone"))
-        session.flush()
-
-        cluster = db_.WorksMergeCluster(
-            class_name="works_same_identity",
-            work_ids=[survivor.id, loser.id],
-            titles=[survivor.title, loser.title],
-            survivor_id=survivor.id,
-        )
-        comp = db_.compose_cluster_merge(session, cluster)
-
-        assert comp.drop_style_links == [(loser.id, shared_style.id, "pacing")]
-        assert comp.copy_style_links == [(loser.id, new_style.id, "tone")]
 
 
 # --------------------------------------------------------------------------------------------
@@ -963,3 +935,152 @@ def test_ender_shaped_chain_apply_is_a_no_op_snapshot_equality(db_url):
         assert applied["delete_work"] == 0
         after = _snapshot()
         assert after == before
+
+
+# --------------------------------------------------------------------------------------------
+# Retired legacy style tables (ADR-086): the composition no longer copies or drops work_styles
+# rows, but the tool ships before migration 7178d520873c archives them — in that window a live
+# work_styles row still holds a foreign key to the loser Work. apply_works_merge must refuse
+# inside its transaction, before its first write. These tests build that PRE-migration shape.
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def legacy(db_url):
+    with live_legacy_style_tables(db_url) as tables:
+        yield tables
+
+
+def _seed_mistborn_pair(manager) -> dict:
+    """Two 'Mistborn' works sharing an ISBN (works_same_isbn); the deep-enriched one survives.
+    The loser carries a read, a suggestion, a trope link, a contributor and a detection."""
+    with manager.get_session() as session:
+        survivor = _work("Mistborn", deep_enriched_at=datetime(2026, 1, 1, tzinfo=UTC))
+        loser = _work("Mistborn")
+        author = Author(name="Brandon Sanderson")
+        trope = Trope(name="Heist")
+        session.add_all([survivor, loser, author, trope])
+        session.flush()
+        session.add(Edition(work_id=survivor.id, isbn_13="9780765311788", format="ebook"))
+        loser_edition = Edition(work_id=loser.id, isbn_13="9780765311788", format="audiobook")
+        session.add(loser_edition)
+        session.flush()
+        session.add_all(
+            [
+                ReadingHistory(edition_id=loser_edition.id, user_id=DEFAULT_USER_ID, date_completed=date(2024, 2, 2)),
+                Suggestions(work_id=loser.id, user_id=DEFAULT_USER_ID, status="Suggested"),
+                # Unjustified, so it does not outweigh deep_enriched_at in survivor selection.
+                WorkTrope(work_id=loser.id, trope_id=trope.id, relevance_score=0.8, justification=None),
+                WorkContributor(work_id=loser.id, author_id=author.id, role="Author"),
+                DetectedDuplicate(work_id_a=loser.id, work_id_b=survivor.id, source="deep_pass_redirect"),
+            ]
+        )
+        session.flush()
+        return {"survivor": survivor.id, "loser": loser.id, "loser_edition": loser_edition.id, "author": author.id}
+
+
+def _merge_snapshot(connection, legacy) -> dict[str, set]:
+    """Every row of every table apply_works_merge may touch, read on `connection` (a session
+    sees its own uncommitted transaction)."""
+
+    def rows(sql: str) -> set:
+        return {tuple(r) for r in connection.execute(text(sql))}
+
+    return {
+        "works": rows("SELECT id, title FROM works"),
+        "editions": rows("SELECT id, work_id, isbn_13, format FROM editions"),
+        "reading_history": rows("SELECT id, edition_id, user_id, date_completed FROM reading_history"),
+        "suggestions": rows("SELECT id, work_id, user_id, status FROM suggestions"),
+        "work_tropes": rows("SELECT work_id, trope_id, relevance_score, justification FROM work_tropes"),
+        "work_contributors": rows("SELECT work_id, author_id, role FROM work_contributors"),
+        "detected_duplicates": rows("SELECT work_id_a, work_id_b FROM detected_duplicates"),
+        "edition_narrators": rows("SELECT edition_id, narrator_id FROM edition_narrators"),
+        "work_style_tags": rows("SELECT work_id, vocabulary_id FROM work_style_tags"),
+        "edition_style_tags": rows("SELECT edition_id, vocabulary_id FROM edition_style_tags"),
+        "style_scout_records": rows("SELECT id, work_id, edition_id FROM style_scout_records"),
+        **legacy.rows(connection),
+    }
+
+
+def _reviewed_report(manager, tmp_path):
+    with manager.get_session() as session:
+        clusters = db_.plan_works_merge(session)
+        compositions = [db_.compose_cluster_merge(session, c) for c in db_.applyable_works_merge_clusters(clusters)]
+        return db_.write_works_merge_apply_report(clusters, compositions, reports_dir=tmp_path)
+
+
+def test_apply_refuses_before_any_write_when_a_loser_work_has_a_live_legacy_style_row(db_url, legacy, tmp_path):
+    manager = DatabaseManager(db_url)
+    ids = _seed_mistborn_pair(manager)
+    with manager.get_session() as session:
+        legacy.add(session, "work_styles", ids["loser"])
+    report_path = _reviewed_report(manager, tmp_path)
+    assert f"delete_work:{ids['loser']}" in db_.parse_works_merge_report(report_path.read_text(encoding="utf-8"))
+
+    with manager.get_session() as session:
+        before = _merge_snapshot(session, legacy)
+        with pytest.raises(LegacyStyleRowsError, match="work_styles: 1"):
+            db_.apply_works_merge(session, report_path)
+        # Same transaction, before any rollback: nothing pending, nothing flushed.
+        assert not (session.new or session.dirty or session.deleted)
+        assert _merge_snapshot(session, legacy) == before
+        session.rollback()
+    with manager.get_session() as session:
+        assert _merge_snapshot(session, legacy) == before
+
+    # As once the migration archives the tables: the same reviewed report then applies.
+    with manager.get_session() as session:
+        legacy.remove(session, "work_styles", ids["loser"])
+    with manager.get_session() as session:
+        applied = db_.apply_works_merge(session, report_path)
+    assert applied["delete_work"] == 1 and applied["skipped_stale"] == 0
+    with manager.get_session() as session:
+        assert session.get(Work, ids["loser"]) is None
+
+
+def test_apply_merges_when_only_the_survivor_has_a_legacy_style_row(db_url, legacy, tmp_path):
+    manager = DatabaseManager(db_url)
+    ids = _seed_mistborn_pair(manager)
+    with manager.get_session() as session:
+        legacy.add(session, "work_styles", ids["survivor"])
+    legacy_before = legacy.rows()
+    report_path = _reviewed_report(manager, tmp_path)
+
+    with manager.get_session() as session:
+        applied = db_.apply_works_merge(session, report_path)
+
+    assert applied == {
+        "repoint_edition": 1,
+        "merge_edition": 0,
+        "repoint_read": 0,
+        "drop_duplicate_read": 0,
+        "repoint_narrator": 0,
+        "drop_narrator": 0,
+        "repoint_suggestion": 1,
+        "drop_duplicate_suggestion": 0,
+        "repoint_to_read": 0,
+        "drop_duplicate_to_read": 0,
+        "relink_to_read": 0,
+        "copy_link": 1,
+        "drop_link": 0,
+        "copy_contributor": 1,
+        "drop_contributor": 0,
+        "delete_detection": 1,
+        "move_style_tags": 0,
+        "drop_style_tags": 0,
+        "recompute_author_profile": 0,
+        "delete_work": 1,
+        "skipped_stale": 0,
+        "orphaned_authors_pointer": 0,
+    }
+    with manager.get_session() as session:
+        assert session.get(Work, ids["loser"]) is None
+        assert session.get(Edition, ids["loser_edition"]).work_id == ids["survivor"]
+        assert {(wc.work_id, wc.author_id) for wc in session.query(WorkContributor).all()} == {
+            (ids["survivor"], ids["author"])
+        }
+        assert {wt.work_id for wt in session.query(WorkTrope).all()} == {ids["survivor"]}
+        assert {s.work_id for s in session.query(Suggestions).all()} == {ids["survivor"]}
+        assert session.query(DetectedDuplicate).count() == 0
+    # The tool never writes the legacy tables: the survivor's row is exactly as it was.
+    assert legacy.rows() == legacy_before

@@ -1,4 +1,4 @@
-"""GH #137: two workers racing to create the SAME trope (or style) must both end up linked
+"""GH #137: two workers racing to create the SAME trope must both end up linked
 to ONE row — the loser adopts the winner's.
 
 Unlike test_constraint_backstops.py (sequential double-insert), these drive a REAL
@@ -27,18 +27,13 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import (
     Author,
     Edition,
-    Narrator,
-    NarratorStyle,
-    Style,
     Trope,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl.persist import persist_enriched_work
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 pytestmark = pytest.mark.db_integration
@@ -55,10 +50,7 @@ def _one_hot(_self, name: str) -> list[float]:
 
 @pytest.fixture(autouse=True)
 def _fake_embeddings():
-    with (
-        patch.object(TropeManager, "_get_embedding", _one_hot),
-        patch.object(StyleManager, "_get_embedding", _one_hot),
-    ):
+    with patch.object(TropeManager, "_get_embedding", _one_hot):
         yield
 
 
@@ -133,16 +125,11 @@ def _create_fallback_trope(session, name):
     return TropeManager(session=session, api_key="fake").get_or_create_fallback_trope(name)
 
 
-def _create_style(session, name):
-    return StyleManager(session=session, api_key="fake").standardize_style(name, category="Work")
-
-
 @pytest.mark.parametrize(
     ("create", "model"),
     [
         pytest.param(_create_trope, Trope, id="standardize_trope"),
         pytest.param(_create_fallback_trope, Trope, id="get_or_create_fallback_trope"),
-        pytest.param(_create_style, Style, id="standardize_style"),
     ],
 )
 def test_loser_adopts_winners_row_and_its_transaction_survives(manager, create, model):
@@ -218,12 +205,7 @@ def _row(title: str, author: str, **extra) -> dict:
 
 
 def _persist(session, row):
-    return persist_enriched_work(
-        session,
-        row,
-        TropeManager(session=session, api_key="fake"),
-        StyleManager(session=session, api_key="fake"),
-    )
+    return persist_enriched_work(session, row, TropeManager(session=session, api_key="fake"))
 
 
 def _trope_links(session) -> set[tuple[str, str]]:
@@ -339,43 +321,6 @@ def test_concurrent_persists_sharing_a_new_fallback_trope_both_end_up_linked(man
         assert check.query(Work).count() == 2
 
 
-def test_concurrent_persists_sharing_a_new_style_both_end_up_linked(manager):
-    """`styles` has no unique constraint, so an unguarded race succeeds twice and leaves
-    two identical (name, category) rows — a different symptom of the same get-or-create
-    gap. Both works must share ONE style row."""
-    style = {"pacing": "Breakneck"}
-    winner_row = _row("Winner Book", "Winner Author", work_style=style, write_fallback_tropes=False)
-    loser_row = _row("Loser Book", "Loser Author", work_style=style, write_fallback_tropes=False)
-
-    winner = Session(manager.engine)
-    thread = None
-    try:
-        _persist(winner, winner_row)
-        winner.flush()
-
-        def _loser():
-            with manager.get_session() as session:
-                return _persist(session, loser_row).id
-
-        thread, outcome = _run_loser(_loser)
-        _wait_until_blocked(manager, thread, winner)
-        winner.commit()
-        _join(thread, outcome)
-    finally:
-        _release(winner, thread)
-
-    with manager.get_session() as check:
-        assert [(s.name, s.category) for s in check.query(Style).all()] == [("Breakneck", "Work")]
-        assert {
-            (title, name, attr)
-            for title, name, attr in check.query(Work.title, Style.name, WorkStyle.attribute_type)
-            .join(WorkStyle, WorkStyle.work_id == Work.id)
-            .join(Style, Style.id == WorkStyle.style_id)
-            .all()
-        } == {("Winner Book", "Breakneck", "pacing"), ("Loser Book", "Breakneck", "pacing")}
-        assert check.query(WorkStyle).count() == 2
-
-
 def test_malformed_scout_trope_is_skipped_and_the_rest_of_the_persist_lands(manager):
     """Scout output is unvalidated LLM JSON. A nested trope_name would reach the database
     as an unadaptable parameter; since database errors are no longer swallowed (#137), it
@@ -399,45 +344,3 @@ def test_malformed_scout_trope_is_skipped_and_the_rest_of_the_persist_lands(mana
         assert [t.name for t in check.query(Trope).all()] == ["Heist Gone Wrong"]
         assert _trope_links(check) == {("Malformed Book", "Heist Gone Wrong")}
         assert check.query(Work).count() == 1
-
-
-def test_narrator_styles_are_created_in_one_order_across_narrators(manager):
-    """All narrators share one style lock class, so the creation order must be global to
-    the persist, not per narrator in scout order — otherwise two persists listing the same
-    narrators' styles differently take the locks in opposite orders and deadlock."""
-    created: list[str] = []
-    real = StyleManager.standardize_style
-
-    def _recording(self, raw_tag, category, threshold=0.85):
-        created.append(raw_tag)
-        return real(self, raw_tag, category=category, threshold=threshold)
-
-    row = _row(
-        "Narrated Book",
-        "Some Author",
-        format="audiobook",
-        narrator_names=["Zed Reader", "Amy Reader"],
-        narrator_styles={
-            "Zed Reader": {"voice": "Warm", "accent": "Gravelly"},
-            "Amy Reader": {"voice": "Brisk", "accent": "Warm"},
-        },
-        write_fallback_tropes=False,
-    )
-    with patch.object(StyleManager, "standardize_style", _recording), manager.get_session() as session:
-        _persist(session, row)
-
-    assert created == ["Brisk", "Gravelly", "Warm"]
-    with manager.get_session() as check:
-        assert {
-            (narrator, style, attr)
-            for narrator, style, attr in check.query(Narrator.name, Style.name, NarratorStyle.attribute_type)
-            .join(NarratorStyle, NarratorStyle.narrator_id == Narrator.id)
-            .join(Style, Style.id == NarratorStyle.style_id)
-            .all()
-        } == {
-            ("Zed Reader", "Warm", "voice"),
-            ("Zed Reader", "Gravelly", "accent"),
-            ("Amy Reader", "Brisk", "voice"),
-            ("Amy Reader", "Warm", "accent"),
-        }
-        assert check.query(Style).count() == 3

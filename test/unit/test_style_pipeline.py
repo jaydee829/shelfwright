@@ -434,26 +434,31 @@ def test_a_scout_whose_evidence_gave_no_tags_still_records_what_it_sent():
 
 
 @pytest.mark.parametrize(
-    ("value", "mode", "tags", "legacy"),
+    ("value", "mode", "tags"),
     [
-        (None, "legacy", False, True),
-        ("", "legacy", False, True),
-        ("legacy", "legacy", False, True),
-        ("both", "both", True, True),
-        ("TAGS", "tags", True, False),
-        ("tgas", "legacy", False, True),
+        (None, "tags", True),
+        ("", "tags", True),
+        ("TAGS", "tags", True),
+        (" off ", "off", False),
     ],
 )
-def test_style_scout_mode_defaults_to_legacy_and_a_typo_does_not_start_a_paid_scout(
-    monkeypatch, value, mode, tags, legacy
-):
+def test_style_scout_mode_defaults_to_tags_and_off_stops_the_scout(monkeypatch, value, mode, tags):
     if value is None:
         monkeypatch.delenv("STYLE_SCOUT_MODE", raising=False)
     else:
         monkeypatch.setenv("STYLE_SCOUT_MODE", value)
     assert settings.style_scout_mode() == mode
     assert settings.writes_tags() is tags
-    assert settings.writes_legacy() is legacy
+    assert not hasattr(settings, "writes_legacy")  # nothing writes the legacy style tables
+
+
+@pytest.mark.parametrize("value", ["legacy", "both", "tgas"])
+def test_a_retired_or_unknown_mode_is_refused_rather_than_guessed(monkeypatch, value):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", value)
+    with pytest.raises(settings.StyleScoutModeError):
+        settings.style_scout_mode()
+    with pytest.raises(settings.StyleScoutModeError):
+        settings.writes_tags()
 
 
 def test_models_are_set_separately_and_fall_back_to_the_grounding_model(monkeypatch):

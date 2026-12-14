@@ -12,16 +12,13 @@ UUID = "4c14c349-8d52-4893-aaf0-34f7e33bf275"
 
 
 class _NullManager:
-    """Stand-in for Trope/Style managers — never actually called for a skip_enrichment row,
-    but persist takes them as args."""
+    """Stand-in for the trope manager — never actually called for a skip_enrichment row,
+    but persist takes it as an arg."""
 
     def standardize_trope(self, *a, **k):
         return None
 
     def get_or_create_fallback_trope(self, *a, **k):
-        return None
-
-    def standardize_style(self, *a, **k):
         return None
 
 
@@ -36,7 +33,7 @@ def test_persist_cleans_genres_and_moods(db_url):
         "skip_enrichment": True,
     }
     with manager.get_session() as session:
-        persist_enriched_work(session, row, _NullManager(), _NullManager())
+        persist_enriched_work(session, row, _NullManager())
         session.flush()
         work = session.query(Work).filter_by(title="Tag Cleaning Test").one()
         assert work.genres == ["Science Fiction", "Fantasy"]

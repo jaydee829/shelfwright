@@ -27,18 +27,19 @@ def test_fk_indexes_exist(db_url):
     # Final-review Minor 5: editions.work_id is deliberately NOT in this list (and has no
     # standalone ix_editions_work_id) — uq_editions_work_format's leading column (work_id,
     # format) already serves lookups on work_id alone; see test_no_redundant_editions_work_id_index.
-    for table, col in [
-        ("reading_history", "edition_id"),
-        ("work_tropes", "trope_id"),
-        ("work_contributors", "author_id"),
-        ("suggestions", "work_id"),
-        ("author_styles", "style_id"),
-        ("work_styles", "style_id"),
-        ("usage", "conversation_id"),
-        ("narrator_styles", "style_id"),
-        ("edition_narrators", "narrator_id"),
+    # The legacy style link tables moved to the `archive` schema with their indexes (ADR-086).
+    for table, col, schema in [
+        ("reading_history", "edition_id", None),
+        ("work_tropes", "trope_id", None),
+        ("work_contributors", "author_id", None),
+        ("suggestions", "work_id", None),
+        ("author_styles", "style_id", "archive"),
+        ("work_styles", "style_id", "archive"),
+        ("usage", "conversation_id", None),
+        ("narrator_styles", "style_id", "archive"),
+        ("edition_narrators", "narrator_id", None),
     ]:
-        names = {i["name"] for i in insp.get_indexes(table)}
+        names = {i["name"] for i in insp.get_indexes(table, schema=schema)}
         assert f"ix_{table}_{col}" in names, f"missing ix_{table}_{col}"
 
 

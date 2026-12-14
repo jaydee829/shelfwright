@@ -46,10 +46,7 @@ def test_enrich_persists_new_discovery(db_url, monkeypatch):
         "genres": ["Fantasy"],
         "moods": [],
         "enriched_tropes": [{"trope_name": "Heist", "relevance_score": 0.8}],
-        "author_style": {},
-        "work_style": {},
         "narrator_names": [],
-        "narrator_styles": {},
     }
     fake_manager = MagicMock()
     fake_manager.enrich.return_value = fake_enriched

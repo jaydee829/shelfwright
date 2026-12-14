@@ -71,12 +71,10 @@ CRITIC_INSTRUCTION = """
                read-status-tagged, novelty-balanced candidates (unread-first, with has_unread).
                It already holds back books pitched to the reader recently, books they marked
                Not for me and books on their To Read list — do not re-add them. You may also use 'search_internal_database' for extra nuance.
-            2. Use 'get_work_details' to see deep metadata for candidates. Its 'styles' come in
-               one of two shapes. A book that has been style-tagged lists, per style field, the
-               tags from the approved vocabulary that describe THAT book ("pacing": ["Brisk"]);
-               an empty list means nothing is known for that field, so do not assume the
-               author's usual style. A book not tagged yet gives one free-text description per
-               field, which may be the author's general style and not this book's.
+            2. Use 'get_work_details' to see deep metadata for candidates. Its 'styles' list,
+               per style field, the tags from the approved vocabulary that describe THAT book
+               ("pacing": ["Brisk"]); an empty list means nothing is known for that field, so
+               do not assume the author's usual style.
             3. Use 'check_reading_history' to check re-read eligibility (>2 years).
             4. Rank candidates by similarity to Target Vibes.
             5. APPLY CONSTRAINTS: session constraints are hard filters — a candidate matching one

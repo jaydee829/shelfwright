@@ -1,8 +1,7 @@
-"""Named settings of the style-tag write path (GH #72, #82; ADR-078).
+"""Named settings of the style-tag write path (GH #72, #82; ADR-078, ADR-086).
 
 Every value is read from the environment at call time, so production can change one
-without a code change. Each has a default that leaves production as it was before this
-write path existed: the mode defaults to ``legacy``.
+without a code change.
 
 Pricing facts behind the model and cost settings are in
 ``docs/runbooks/style-rescout.md`` (checked 2026-12-12, with what could not be verified).
@@ -13,10 +12,17 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-LEGACY = "legacy"
-BOTH = "both"
 TAGS = "tags"
-MODES = (LEGACY, BOTH, TAGS)
+OFF = "off"
+MODES = (TAGS, OFF)
+# Retired with the legacy style tables (ADR-086): they wrote the free-text rows that no
+# longer exist. Named so the refusal can say what happened rather than "unknown value".
+RETIRED_MODES = ("legacy", "both")
+
+
+class StyleScoutModeError(ValueError):
+    """``STYLE_SCOUT_MODE`` holds a value this code refuses to run with."""
+
 
 # The model used when neither a style setting nor GROUNDING_MODEL / EXPLORER_MODEL is set:
 # the same fallback every other grounded scout has (core/tiers.grounding_model_name).
@@ -42,24 +48,35 @@ def _non_negative_float(name: str, default: float) -> float:
 def style_scout_mode() -> str:
     """What deep enrichment does about style: ``STYLE_SCOUT_MODE``.
 
-    ``legacy`` (default): the free-text ``StyleScout`` only; nothing writes a tag.
-    ``both``: the legacy scout as before, and the evidence scout writes tags as well.
-    ``tags``: the evidence scout only; no legacy style row is written for new books.
+    ``tags`` (default, also when unset or blank): the evidence scout writes style tags for
+    each new book in its own task. ``off``: no style scout runs; the stop lever for its
+    paid calls. Queued style-scout tasks then answer ``mode_off``.
 
-    An unknown value is ``legacy``: a typo must not start a paid scout.
+    Raises:
+        StyleScoutModeError: ``legacy`` or ``both`` (retired with the legacy style tables,
+            ADR-086), or any other value. The API checks this at startup
+            (`check_style_scout_mode`), so a revision with a bad value never serves.
     """
     value = os.environ.get("STYLE_SCOUT_MODE", "").strip().lower()
-    return value if value in MODES else LEGACY
+    if not value:
+        return TAGS
+    if value in MODES:
+        return value
+    if value in RETIRED_MODES:
+        raise StyleScoutModeError(
+            f"STYLE_SCOUT_MODE={value} was retired with the legacy style tables (ADR-086); set it to {TAGS} or {OFF}"
+        )
+    raise StyleScoutModeError(f"STYLE_SCOUT_MODE={value!r} is not one of {', '.join(MODES)}")
+
+
+def check_style_scout_mode() -> str:
+    """Startup check: the configured mode, or `StyleScoutModeError` (see `style_scout_mode`)."""
+    return style_scout_mode()
 
 
 def writes_tags(mode: str | None = None) -> bool:
     """Whether the evidence scout runs in this mode."""
-    return (mode or style_scout_mode()) in (BOTH, TAGS)
-
-
-def writes_legacy(mode: str | None = None) -> bool:
-    """Whether the legacy free-text style scout runs in this mode."""
-    return (mode or style_scout_mode()) in (LEGACY, BOTH)
+    return (mode or style_scout_mode()) == TAGS
 
 
 def _grounding_default() -> str:

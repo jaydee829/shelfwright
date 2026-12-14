@@ -8,8 +8,10 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.main import app
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
-from agentic_librarian.db.models import Author, Style, Trope, Work, WorkContributor, WorkStyle, WorkTrope
+from agentic_librarian.db.models import Author, Trope, Work, WorkContributor, WorkTrope
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.style_vocab.vocabulary import Entity
+from test.integration.tag_seed import tag
 
 
 @pytest.fixture(autouse=True)
@@ -28,15 +30,15 @@ def test_get_works_end_to_end(db_url):
     with manager.get_session() as session:
         author = Author(name="Lift Zero Author")
         trope = Trope(name="Lift Zero Trope")
-        style = Style(name="Lift Zero Style", category="Work")
         work_a = Work(title="AAA Lift Zero First", original_publication_year=2001, genres=["Test"], moods=None)
         work_b = Work(title="ZZZ Lift Zero Last")
         work_a.contributors.append(WorkContributor(author=author, role="Author"))
         work_a.tropes.append(WorkTrope(trope=trope, relevance_score=1.0))
-        work_a.styles.append(WorkStyle(style=style, attribute_type="perspective"))
         session.add_all([work_a, work_b])
         session.flush()
         created["a"], created["b"] = str(work_a.id), str(work_b.id)
+        work_a_id = work_a.id
+    tag(manager, Entity.WORK, work_a_id, {"perspective": ["First-Person", "Single POV"], "pacing": ["Brisk"]})
 
     # No per-test teardown: conftest's autouse _clean_db_tables TRUNCATEs before each
     # db_integration test, so leftover rows can't poison runs.
@@ -53,7 +55,13 @@ def test_get_works_end_to_end(db_url):
         assert entry["genres"] == ["Test"]
         assert entry["moods"] == []
         assert entry["tropes"] == ["Lift Zero Trope"]
-        assert entry["styles"] == [{"attribute": "perspective", "name": "Lift Zero Style"}]
+        # One entry per tag, fields in vocabulary order (GH #72); an untagged work lists none.
+        assert entry["styles"] == [
+            {"attribute": "pacing", "name": "Brisk"},
+            {"attribute": "perspective", "name": "First-Person"},
+            {"attribute": "perspective", "name": "Single POV"},
+        ]
+        assert by_id[created["b"]]["styles"] == []
 
         # Ordering: AAA... before ZZZ... in the returned page
         ids_in_order = [e["id"] for e in data]

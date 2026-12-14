@@ -6,17 +6,24 @@ Style tags (GH #72): a loser's scouted style tags and scout record go to the sur
 the survivor has none of its own, and are deleted otherwise; a loser author's blended
 profile is deleted and the survivor's recomputed once it holds the loser's works. The rule
 and the code are in etl/style_tag_merge.py; the dry run lists each operation by id. Nothing
-style-related is touched in a database that has no style-tag tables yet."""
+style-related is touched in a database that has no style-tag tables yet.
+
+The retired legacy style tables (ADR-086) are neither read nor written. Until migration
+7178d520873c archives them their link tables still hold foreign keys into authors and
+narrators, so the apply refuses up front (`legacy_styles.refuse_if_referenced`) when a loser
+it would delete still has a legacy row, before it changes anything."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from agentic_librarian.db.models import Author, AuthorStyle, Narrator, NarratorStyle, WorkContributor, edition_narrators
+from agentic_librarian.db import legacy_styles
+from agentic_librarian.db.models import Author, Narrator, WorkContributor, edition_narrators
 from agentic_librarian.etl import style_tag_merge
 from agentic_librarian.style_vocab.vocabulary import Entity
 
@@ -74,17 +81,6 @@ def _merge_authors(session: Session) -> list[ContributorChange]:
                     session.delete(wc)  # survivor already has this (work, role) — drop the true dup
                 else:
                     wc.author_id = survivor.id  # re-point the PK in place
-            # author_styles: re-point unless (survivor, style, attr) already exists
-            for st in session.query(AuthorStyle).filter_by(author_id=loser.id).all():
-                target = (
-                    session.query(AuthorStyle)
-                    .filter_by(author_id=survivor.id, style_id=st.style_id, attribute_type=st.attribute_type)
-                    .first()
-                )
-                if target is not None:
-                    session.delete(st)
-                else:
-                    st.author_id = survivor.id
             session.flush()  # land re-points before deleting the loser row (no dangling FK)
         planned = style_tag_merge.plan_merges(session, Entity.AUTHOR, survivor.id, [a.id for a in losers])
         style_tag_merge.apply_merges(session, Entity.AUTHOR, survivor.id, [a.id for a in losers], planned)
@@ -129,16 +125,6 @@ def _merge_narrators(session: Session) -> list[ContributorChange]:
                 )
                 if not exists:
                     session.execute(edition_narrators.insert().values(edition_id=eid, narrator_id=survivor.id))
-            for st in session.query(NarratorStyle).filter_by(narrator_id=loser.id).all():
-                target = (
-                    session.query(NarratorStyle)
-                    .filter_by(narrator_id=survivor.id, style_id=st.style_id, attribute_type=st.attribute_type)
-                    .first()
-                )
-                if target is not None:
-                    session.delete(st)
-                else:
-                    st.narrator_id = survivor.id
             session.flush()
         planned = style_tag_merge.plan_merges(session, Entity.NARRATOR, survivor.id, [n.id for n in losers])
         style_tag_merge.apply_merges(session, Entity.NARRATOR, survivor.id, [n.id for n in losers], planned)
@@ -166,8 +152,26 @@ def plan_contributor_changes(session: Session) -> list[ContributorChange]:
     return out
 
 
+def _loser_ids(rows: list) -> list[UUID]:
+    losers: list[UUID] = []
+    for group in _dup_groups(rows):
+        survivor = _pick_survivor(group)
+        losers += [r.id for r in group if r.id != survivor.id]
+    return losers
+
+
 def apply_contributor_changes(session: Session) -> list[ContributorChange]:
-    """Merge author then narrator dup-groups (narrators added in Task 3). Returns what was merged."""
+    """Merge author then narrator dup-groups (narrators added in Task 3). Returns what was merged.
+
+    Raises:
+        legacy_styles.LegacyStyleRowsError: Before anything is changed, when a live legacy
+            style row still references an author or narrator this apply would delete.
+    """
+    legacy_styles.refuse_if_referenced(
+        session,
+        author_ids=_loser_ids(session.query(Author).all()),
+        narrator_ids=_loser_ids(session.query(Narrator).all()),
+    )
     return _merge_authors(session) + _merge_narrators(session)
 
 

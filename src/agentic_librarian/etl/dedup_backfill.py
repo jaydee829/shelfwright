@@ -52,6 +52,17 @@ writer is style_vocab/service.py). None of those tables is touched until
 `style_tag_merge.has_style_tables` says they exist, so the module still runs against a
 database from before that revision. The operations are planned by id, shown in the report
 and tokenised like every other operation; apply refuses if one would differ.
+
+The retired legacy style tables (`styles`, `author_styles`, `narrator_styles`, `work_styles`;
+ADR-086) are neither read nor written here. This code ships before migration 7178d520873c
+archives them, and in that window their link tables still hold foreign keys into works,
+authors and narrators. So every apply that deletes one of those rows first calls
+`legacy_styles.refuse_if_referenced` with exactly the ids it is about to delete: a live legacy
+row on one of them refuses the whole apply, before anything is written, instead of failing
+on a foreign key halfway through. A report written by the code before the retirement still
+carries legacy-style tokens; `legacy_style_tokens` (dedup gate) and `parse_works_merge_report`
+(works merge) find them, so that report is refused rather than applied as a plan the operator
+reviewed with different contents.
 """
 
 from __future__ import annotations
@@ -69,19 +80,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 
+from agentic_librarian.db import legacy_styles
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Base,
     DetectedDuplicate,
     Edition,
     Narrator,
-    NarratorStyle,
     ReadingHistory,
     Suggestions,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
     edition_narrators,
 )
@@ -129,9 +138,6 @@ class ContributorMergeGroup:
     # work_contributors (authors) / edition_narrators (narrators): (loser_id, pk_tuple) to repoint
     repoint_links: list[tuple[UUID, tuple]] = field(default_factory=list)
     delete_links: list[tuple[UUID, tuple]] = field(default_factory=list)
-    # author_styles / narrator_styles
-    repoint_styles: list[tuple[UUID, tuple]] = field(default_factory=list)
-    delete_styles: list[tuple[UUID, tuple]] = field(default_factory=list)
     # GH #72: what happens to each loser's style tags, scout record and blended profile.
     style_tag_ops: list[StyleMergeOp] = field(default_factory=list)
 
@@ -234,13 +240,7 @@ def _plan_authors(session: Session) -> list[ContributorMergeGroup]:
     for a in authors:
         groups[a.name.lower()].append(a)
 
-    wc_counts = Counter(row.author_id for row in session.query(WorkContributor.author_id).all())
-    as_counts = Counter(row.author_id for row in session.query(AuthorStyle.author_id).all())
-    link_counts = Counter()
-    for aid, n in wc_counts.items():
-        link_counts[aid] += n
-    for aid, n in as_counts.items():
-        link_counts[aid] += n
+    link_counts = Counter(row.author_id for row in session.query(WorkContributor.author_id).all())
 
     out: list[ContributorMergeGroup] = []
     for rows in groups.values():
@@ -261,13 +261,6 @@ def _plan_authors(session: Session) -> list[ContributorMergeGroup]:
             .order_by(WorkContributor.work_id, WorkContributor.role)
             .all()
         }
-        survivor_style_keys = {
-            (st.style_id, st.attribute_type)
-            for st in session.query(AuthorStyle)
-            .filter_by(author_id=survivor.id)
-            .order_by(AuthorStyle.style_id, AuthorStyle.attribute_type)
-            .all()
-        }
         for loser in losers:
             for wc in (
                 session.query(WorkContributor)
@@ -282,19 +275,6 @@ def _plan_authors(session: Session) -> list[ContributorMergeGroup]:
                 else:
                     group.repoint_links.append((loser.id, pk))
                     survivor_wc_keys.add(key)
-            for st in (
-                session.query(AuthorStyle)
-                .filter_by(author_id=loser.id)
-                .order_by(AuthorStyle.style_id, AuthorStyle.attribute_type)
-                .all()
-            ):
-                key = (st.style_id, st.attribute_type)
-                pk = (st.author_id, st.style_id, st.attribute_type)
-                if key in survivor_style_keys:
-                    group.delete_styles.append((loser.id, pk))
-                else:
-                    group.repoint_styles.append((loser.id, pk))
-                    survivor_style_keys.add(key)
         out.append(group)
     return out
 
@@ -306,13 +286,7 @@ def _plan_narrators(session: Session) -> list[ContributorMergeGroup]:
     for n in narrators:
         groups[n.name.lower()].append(n)
 
-    en_counts = Counter(row.narrator_id for row in session.execute(select(edition_narrators.c.narrator_id)).all())
-    ns_counts = Counter(row.narrator_id for row in session.query(NarratorStyle.narrator_id).all())
-    link_counts = Counter()
-    for nid, n in en_counts.items():
-        link_counts[nid] += n
-    for nid, n in ns_counts.items():
-        link_counts[nid] += n
+    link_counts = Counter(row.narrator_id for row in session.execute(select(edition_narrators.c.narrator_id)).all())
 
     out: list[ContributorMergeGroup] = []
     for rows in groups.values():
@@ -334,13 +308,6 @@ def _plan_narrators(session: Session) -> list[ContributorMergeGroup]:
                 .order_by(edition_narrators.c.edition_id)
             ).all()
         }
-        survivor_style_keys = {
-            (st.style_id, st.attribute_type)
-            for st in session.query(NarratorStyle)
-            .filter_by(narrator_id=survivor.id)
-            .order_by(NarratorStyle.style_id, NarratorStyle.attribute_type)
-            .all()
-        }
         for loser in losers:
             loser_edition_ids = [
                 row.edition_id
@@ -357,19 +324,6 @@ def _plan_narrators(session: Session) -> list[ContributorMergeGroup]:
                 else:
                     group.repoint_links.append((loser.id, pk))
                     survivor_edition_ids.add(eid)
-            for st in (
-                session.query(NarratorStyle)
-                .filter_by(narrator_id=loser.id)
-                .order_by(NarratorStyle.style_id, NarratorStyle.attribute_type)
-                .all()
-            ):
-                key = (st.style_id, st.attribute_type)
-                pk = (st.narrator_id, st.style_id, st.attribute_type)
-                if key in survivor_style_keys:
-                    group.delete_styles.append((loser.id, pk))
-                else:
-                    group.repoint_styles.append((loser.id, pk))
-                    survivor_style_keys.add(key)
         out.append(group)
     return out
 
@@ -378,14 +332,11 @@ def _apply_contributor_group(session: Session, group: ContributorMergeGroup, *, 
     """kind: 'author' | 'narrator'. Applies exactly the ids in `group`; anything vanished since
     planning is skipped and counted under skipped_stale.
 
-    Belt-and-braces (adversarial pass, GH #95 #97 follow-up): mirrors _apply_edition_group's
-    unplanned-row re-verify. Author.styles / Narrator.styles cascade `all, delete-orphan` — a
-    bare `session.delete(loser)` would silently cascade-delete ANY style row still attached to
-    that loser at delete time, including one a concurrent write attached AFTER this group was
-    planned (this group's own repoint_styles/delete_styles is silent about it, same as the
-    edition case's silence about an unplanned narrator link). Before deleting each loser, check
-    for a style row that survives and was NOT named by this group's own plan for that loser id;
-    if found, refuse the delete and count it under skipped_unsafe instead."""
+    No cascade hides behind `session.delete(loser)` any more: the only ORM cascade that could
+    silently take an unplanned row with the loser was the legacy style relationship, now
+    retired, and a live legacy row on a loser is refused for the whole apply up front
+    (`apply_dedup`, `legacy_styles.refuse_if_referenced`). `skipped_unsafe` stays in the stats
+    for the shape `apply_dedup` sums; it is always 0 here."""
     stats = {"merged": 0, "skipped_stale": 0, "skipped_unsafe": 0}
     survivor_id_present = session.get(Author if kind == "author" else Narrator, group.survivor_id) is not None
     if not survivor_id_present:
@@ -407,25 +358,6 @@ def _apply_contributor_group(session: Session, group: ContributorMergeGroup, *, 
                 stats["skipped_stale"] += 1
                 continue
             session.delete(wc)
-        session.flush()
-        for _loser_id, pk in group.repoint_styles:
-            author_id, style_id, attribute_type = pk
-            st = session.get(
-                AuthorStyle, {"author_id": author_id, "style_id": style_id, "attribute_type": attribute_type}
-            )
-            if st is None:
-                stats["skipped_stale"] += 1
-                continue
-            st.author_id = group.survivor_id
-        for _loser_id, pk in group.delete_styles:
-            author_id, style_id, attribute_type = pk
-            st = session.get(
-                AuthorStyle, {"author_id": author_id, "style_id": style_id, "attribute_type": attribute_type}
-            )
-            if st is None:
-                stats["skipped_stale"] += 1
-                continue
-            session.delete(st)
         session.flush()
     else:
         for _loser_id, pk in group.repoint_links:
@@ -452,49 +384,13 @@ def _apply_contributor_group(session: Session, group: ContributorMergeGroup, *, 
                     edition_narrators.c.edition_id == edition_id, edition_narrators.c.narrator_id == narrator_id
                 )
             )
-        for _loser_id, pk in group.repoint_styles:
-            narrator_id, style_id, attribute_type = pk
-            st = session.get(
-                NarratorStyle, {"narrator_id": narrator_id, "style_id": style_id, "attribute_type": attribute_type}
-            )
-            if st is None:
-                stats["skipped_stale"] += 1
-                continue
-            st.narrator_id = group.survivor_id
-        for _loser_id, pk in group.delete_styles:
-            narrator_id, style_id, attribute_type = pk
-            st = session.get(
-                NarratorStyle, {"narrator_id": narrator_id, "style_id": style_id, "attribute_type": attribute_type}
-            )
-            if st is None:
-                stats["skipped_stale"] += 1
-                continue
-            session.delete(st)
         session.flush()
 
-    # Planned style pks per loser, so the re-verify below can tell "planned, already handled
-    # above" apart from "unplanned, showed up since this group was planned".
-    planned_style_pks_by_loser: dict[UUID, set[tuple]] = defaultdict(set)
-    for loser_id, pk in group.repoint_styles:
-        planned_style_pks_by_loser[loser_id].add(pk)
-    for loser_id, pk in group.delete_styles:
-        planned_style_pks_by_loser[loser_id].add(pk)
-
     model = Author if kind == "author" else Narrator
-    style_model = AuthorStyle if kind == "author" else NarratorStyle
-    style_fk = "author_id" if kind == "author" else "narrator_id"
     for loser_id in group.loser_ids:
         row = session.get(model, loser_id)
         if row is None:
             stats["skipped_stale"] += 1
-            continue
-        remaining_style_pks = {
-            (getattr(st, style_fk), st.style_id, st.attribute_type)
-            for st in session.query(style_model).filter_by(**{style_fk: loser_id}).all()
-        }
-        unplanned = remaining_style_pks - planned_style_pks_by_loser.get(loser_id, set())
-        if unplanned:
-            stats["skipped_unsafe"] += 1
             continue
         # GH #72: the loser's style tags go to the survivor or are dropped, as planned, before
         # the row they hang off is deleted (no ON DELETE action on those foreign keys).
@@ -718,7 +614,7 @@ def _apply_keep_delete(session: Session, model, group: KeepDeleteGroup, *, optio
 
 
 # --------------------------------------------------------------------------------------------
-# Class 6: orphan_authors (zero work_contributors AND zero author_styles)
+# Class 6: orphan_authors (zero work_contributors)
 # --------------------------------------------------------------------------------------------
 
 
@@ -727,10 +623,11 @@ def _plan_orphan_authors(session: Session) -> list[UUID]:
     orphaned BY this run's own author-merge is caught only on a re-plan/re-apply; this is
     deliberate (documented here and echoed in the CLI output), not an oversight: simulating
     ahead of a not-yet-applied plan would make apply's ids depend on apply's own outcome,
-    breaking the "apply exactly what plan showed" discipline."""
-    linked_wc = {row.author_id for row in session.query(WorkContributor.author_id).all()}
-    linked_as = {row.author_id for row in session.query(AuthorStyle.author_id).all()}
-    linked = linked_wc | linked_as
+    breaking the "apply exactly what plan showed" discipline.
+
+    An author with no work is an orphan whatever style rows it holds: its style tags go
+    with it (`orphan_author_style_ops`), and a live legacy style row refuses the apply."""
+    linked = {row.author_id for row in session.query(WorkContributor.author_id).all()}
     return [a.id for a in session.query(Author).all() if a.id not in linked]
 
 
@@ -744,9 +641,7 @@ def _apply_orphan_authors(session: Session, ids: list[UUID]) -> dict[str, int]:
         # re-verify structurally at apply time too — never delete a row that gained a link
         # between plan and apply (still id-scoped to the plan; this is a safety re-check, not
         # a re-derivation of WHICH ids are orphans)
-        has_wc = session.query(WorkContributor).filter_by(author_id=aid).first() is not None
-        has_as = session.query(AuthorStyle).filter_by(author_id=aid).first() is not None
-        if has_wc or has_as:
+        if session.query(WorkContributor).filter_by(author_id=aid).first() is not None:
             stats["skipped_stale"] += 1
             continue
         # GH #72: an author with no book has no use for a scouted profile; drop it with the row.
@@ -1595,7 +1490,18 @@ def apply_dedup(session: Session, plan: DedupPlan) -> dict[str, int]:
     Rows that vanished between plan and apply are skipped and counted under skipped_stale.
     Rows that survived but weren't accounted for by the group's own plan (the
     _apply_edition_group / _apply_contributor_group belt-and-braces re-verify — see their
-    docstrings) are counted separately under skipped_unsafe, distinct from skipped_stale."""
+    docstrings) are counted separately under skipped_unsafe, distinct from skipped_stale.
+
+    Raises:
+        legacy_styles.LegacyStyleRowsError: Before anything is written, when a live legacy
+            style row still references an author or narrator this plan deletes (see the
+            module docstring).
+    """
+    legacy_styles.refuse_if_referenced(
+        session,
+        author_ids=[*(lid for g in plan.duplicate_authors for lid in g.loser_ids), *plan.orphan_authors],
+        narrator_ids=[lid for g in plan.duplicate_narrators for lid in g.loser_ids],
+    )
     result = {
         "duplicate_authors": 0,
         "duplicate_narrators": 0,
@@ -1694,8 +1600,6 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"merge:{lid}" for lid in g.loser_ids)
         s.update(f"repoint:{item}" for item in g.repoint_links)
         s.update(f"delete:{item}" for item in g.delete_links)
-        s.update(f"repoint:{item}" for item in g.repoint_styles)
-        s.update(f"delete:{item}" for item in g.delete_styles)
         s.update(op.token for op in g.style_tag_ops)
 
     for g in plan.duplicate_narrators:
@@ -1704,8 +1608,6 @@ def plan_id_set(plan: DedupPlan) -> dict[str, set[str]]:
         s.update(f"merge:{lid}" for lid in g.loser_ids)
         s.update(f"repoint:{item}" for item in g.repoint_links)
         s.update(f"delete:{item}" for item in g.delete_links)
-        s.update(f"repoint:{item}" for item in g.repoint_styles)
-        s.update(f"delete:{item}" for item in g.delete_styles)
         s.update(op.token for op in g.style_tag_ops)
 
     for g in plan.duplicate_editions:
@@ -1747,6 +1649,30 @@ def plan_delta(reviewed: dict[str, set[str]], fresh: DedupPlan) -> dict[str, set
     return {name: fresh_ids.get(name, set()) - reviewed.get(name, set()) for name in PLAN_ID_SET_CLASSES}
 
 
+# A legacy author_styles / narrator_styles repoint or delete token, as the code before the
+# retirement wrote it: `<op>:(loser_id, (loser_id, style_id, attribute_type))`. Structural, not
+# a guess: a work_contributors pk is (work_id, author_id, role), so its FIRST element is a work
+# id and never the loser; an edition_narrators pk is a pair, not a triple.
+_UUID_REPR = r"UUID\('([0-9a-f-]{36})'\)"
+_LEGACY_STYLE_TOKEN = re.compile(
+    rf"^(?:repoint|delete):\({_UUID_REPR}, \({_UUID_REPR}, {_UUID_REPR}, (?:'.*'|\".*\")\)\)$"
+)
+
+
+def legacy_style_tokens(reviewed: dict[str, set[str]]) -> set[str]:
+    """The legacy-style tokens in a reviewed id set, i.e. a report written before the legacy
+    style tables were retired. A fresh plan never produces them, so plan_delta alone would
+    accept such a report as "fresh ⊆ reviewed" while the reviewed plan promised to move or
+    delete style rows the current code leaves alone; the CLI refuses the report instead."""
+    found: set[str] = set()
+    for class_name in ("duplicate_authors", "duplicate_narrators"):
+        for token in reviewed.get(class_name, set()):
+            match = _LEGACY_STYLE_TOKEN.match(token)
+            if match and match.group(1) == match.group(2):
+                found.add(token)
+    return found
+
+
 # --------------------------------------------------------------------------------------------
 # Works-merge APPLY (H2, Spec 2026-07-14 "Merge composition" / "Gate" / item 6). Builds the
 # actual merge composition on top of plan_works_merge's clusters (same module, same file, per
@@ -1771,7 +1697,7 @@ def plan_delta(reviewed: dict[str, set[str]], fresh: DedupPlan) -> dict[str, set
 # disjoint SET OF WORK IDS — no work id appears in two clusters (union-find guarantees this by
 # construction: any pair that shares a work id gets unioned into the SAME cluster). Every row this
 # composition touches via a SINGLE NOT-NULL foreign key (Edition.work_id, ReadingHistory.edition_id
-# -> Edition.work_id transitively, Suggestions.work_id, WorkTrope.work_id, WorkStyle.work_id,
+# -> Edition.work_id transitively, Suggestions.work_id, WorkTrope.work_id,
 # WorkContributor.work_id) hangs off exactly one work id, so it can only ever be "in play" for the
 # ONE cluster containing that id.
 #
@@ -1849,11 +1775,9 @@ class WorkMergeComposition:
     # it is), so the dry-run names them for the operator to weigh before approving.
     dropped_reading_to_read_ids: list[UUID] = field(default_factory=list)
 
-    # 3. Trope/style links: union onto the survivor.
+    # 3. Trope links: union onto the survivor.
     copy_trope_links: list[tuple[UUID, UUID, float, str | None]] = field(default_factory=list)
     drop_trope_links: list[tuple[UUID, UUID]] = field(default_factory=list)
-    copy_style_links: list[tuple[UUID, UUID, str]] = field(default_factory=list)
-    drop_style_links: list[tuple[UUID, UUID, str]] = field(default_factory=list)
 
     # 4. Contributors: union by (author_id, role).
     copy_contributors: list[tuple[UUID, str]] = field(default_factory=list)
@@ -1878,7 +1802,7 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
     cluster.survivor_id — against CURRENT session state. See the module-level disjointness proof
     above for why composing clusters independently (no cross-cluster deferral) is safe.
 
-    Ordered exactly per the design spec: editions -> suggestions -> trope/style links ->
+    Ordered exactly per the design spec: editions -> suggestions -> trope links ->
     contributors -> detected_duplicates -> Work rows. apply_works_merge executes in this order."""
     survivor_id = cluster.survivor_id
     loser_ids = sorted((wid for wid in cluster.work_ids if wid != survivor_id), key=str)
@@ -2040,16 +1964,9 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
                     kept = kept_active_suggestion[dropped_suggestion_user[suggestion_id]]
                     comp.relink_to_read.append((entry_id, kept))
 
-    # --- 3. Trope/style links: union ------------------------------------------------------------
+    # --- 3. Trope links: union ------------------------------------------------------------------
     survivor_trope_ids = {
         wt.trope_id for wt in session.query(WorkTrope).filter_by(work_id=survivor_id).order_by(WorkTrope.trope_id).all()
-    }
-    survivor_style_keys = {
-        (ws.style_id, ws.attribute_type)
-        for ws in session.query(WorkStyle)
-        .filter_by(work_id=survivor_id)
-        .order_by(WorkStyle.style_id, WorkStyle.attribute_type)
-        .all()
     }
     for loser_id in loser_ids:
         for wt in session.query(WorkTrope).filter_by(work_id=loser_id).order_by(WorkTrope.trope_id).all():
@@ -2058,18 +1975,6 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
             else:
                 comp.copy_trope_links.append((loser_id, wt.trope_id, wt.relevance_score, wt.justification))
                 survivor_trope_ids.add(wt.trope_id)
-        for ws in (
-            session.query(WorkStyle)
-            .filter_by(work_id=loser_id)
-            .order_by(WorkStyle.style_id, WorkStyle.attribute_type)
-            .all()
-        ):
-            key = (ws.style_id, ws.attribute_type)
-            if key in survivor_style_keys:
-                comp.drop_style_links.append((loser_id, ws.style_id, ws.attribute_type))
-            else:
-                comp.copy_style_links.append((loser_id, ws.style_id, ws.attribute_type))
-                survivor_style_keys.add(key)
 
     # --- 4. Contributors: union by (author_id, role) --------------------------------------------
     # Author names joined in one query per work (Gemini review, #144) — the previous
@@ -2213,8 +2118,6 @@ def works_merge_tokens(compositions: list[WorkMergeComposition]) -> set[str]:
         tokens.update(f"relink_to_read:{item}" for item in comp.relink_to_read)
         tokens.update(f"copy_link:trope:{item}" for item in comp.copy_trope_links)
         tokens.update(f"drop_link:trope:{item}" for item in comp.drop_trope_links)
-        tokens.update(f"copy_link:style:{item}" for item in comp.copy_style_links)
-        tokens.update(f"drop_link:style:{item}" for item in comp.drop_style_links)
         tokens.update(f"copy_contributor:{(comp.survivor_id, item)}" for item in comp.copy_contributors)
         tokens.update(f"drop_contributor:{item}" for item in comp.drop_contributors)
         tokens.update(f"delete_detection:{item}" for item in comp.delete_detection_pairs)
@@ -2271,8 +2174,7 @@ def render_works_merge_apply_report(
                 "(the reader's format and start date go with them; their entry on the survivor is kept as it is)"
             )
         lines.append(
-            f"    copy_trope_links={len(comp.copy_trope_links)}  drop_trope_links={len(comp.drop_trope_links)}  "
-            f"copy_style_links={len(comp.copy_style_links)}  drop_style_links={len(comp.drop_style_links)}"
+            f"    copy_trope_links={len(comp.copy_trope_links)}  drop_trope_links={len(comp.drop_trope_links)}"
         )
         lines.append(f"    copy_contributors={comp.copy_contributors}  drop_contributors={comp.drop_contributors}")
         if comp.malformed_author_candidates:
@@ -2320,11 +2222,15 @@ def write_works_merge_apply_report(
     return path
 
 
+_LEGACY_WORK_STYLE_TOKEN_PREFIXES = ("copy_link:style:", "drop_link:style:")
+
+
 def parse_works_merge_report(report_text: str) -> set[str]:
     """Parse the '== PLAN TOKENS ==' block back into the flat token set works_merge_tokens
     produces. Fail-closed (mirrors fallback_repair.parse_report EXACTLY): raises ValueError if
-    the start marker is missing, if the END marker is missing (truncated report), or if a
-    class-header-shaped line (`[...]`) doesn't actually parse as one."""
+    the start marker is missing, if the END marker is missing (truncated report), if a
+    class-header-shaped line (`[...]`) doesn't actually parse as one, or if the report carries
+    legacy style-link tokens (written before the legacy style tables were retired)."""
     lines = report_text.splitlines()
     try:
         start = lines.index("== PLAN TOKENS ==")
@@ -2346,6 +2252,15 @@ def parse_works_merge_report(report_text: str) -> set[str]:
             continue
         if line:
             out.add(line)
+    # A report from before the legacy style tables were retired promised to copy or drop
+    # work_styles rows; the fresh plan never does, so the drift gate alone would let it through.
+    legacy = sorted(token for token in out if token.startswith(_LEGACY_WORK_STYLE_TOKEN_PREFIXES))
+    if legacy:
+        raise ValueError(
+            f"report carries {len(legacy)} legacy style-link token(s) (e.g. {legacy[0]}): it was written before "
+            "the legacy style tables were retired and plans work it no longer does. Run a new --merge-works "
+            "dry run and review that report."
+        )
     return out
 
 
@@ -2402,10 +2317,16 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
 
     shrinkage = len(reviewed_tokens - fresh_tokens)
 
+    # Before the first write: a live legacy style row on a loser work refuses the whole apply
+    # (see the module docstring).
+    legacy_styles.refuse_if_referenced(
+        session, work_ids=[wid for comp in fresh_compositions for wid in comp.delete_work_ids]
+    )
+
     # Orphan-author pointer (deliverable 1.6): every author id linked to ANY loser Work in this
     # apply, gathered NOW — before any loser Work row (and its cascaded WorkContributor rows)
     # gets deleted below. Re-checked AFTER the whole apply completes using the SAME structural
-    # predicate _plan_orphan_authors uses (zero work_contributors AND zero author_styles), scoped
+    # predicate _plan_orphan_authors uses (zero work_contributors), scoped
     # to just this apply's own candidates rather than a full-catalog scan — this is a POINTER for
     # the operator, not a delete: actual removal stays the existing --dedup-for-constraints
     # dry-run/apply loop's job (never mutate an Author here).
@@ -2586,7 +2507,7 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             result["drop_duplicate_suggestion"] += 1
         session.flush()
 
-        # 3. Trope/style link union.
+        # 3. Trope link union.
         for loser_work_id, trope_id, relevance, justification in comp.copy_trope_links:
             existing = session.get(WorkTrope, {"work_id": comp.survivor_id, "trope_id": trope_id})
             source = session.get(WorkTrope, {"work_id": loser_work_id, "trope_id": trope_id})
@@ -2610,29 +2531,6 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
                 result["skipped_stale"] += 1
                 continue
             session.delete(wt)
-            result["drop_link"] += 1
-        session.flush()
-
-        for loser_work_id, style_id, attribute_type in comp.copy_style_links:
-            pk = {"work_id": comp.survivor_id, "style_id": style_id, "attribute_type": attribute_type}
-            existing = session.get(WorkStyle, pk)
-            source_pk = {"work_id": loser_work_id, "style_id": style_id, "attribute_type": attribute_type}
-            source = session.get(WorkStyle, source_pk)
-            if source is None:
-                result["skipped_stale"] += 1
-                continue
-            if existing is None:
-                session.add(WorkStyle(work_id=comp.survivor_id, style_id=style_id, attribute_type=attribute_type))
-                result["copy_link"] += 1
-            session.delete(source)
-        for loser_work_id, style_id, attribute_type in comp.drop_style_links:
-            ws = session.get(
-                WorkStyle, {"work_id": loser_work_id, "style_id": style_id, "attribute_type": attribute_type}
-            )
-            if ws is None:
-                result["skipped_stale"] += 1
-                continue
-            session.delete(ws)
             result["drop_link"] += 1
         session.flush()
 
@@ -2705,9 +2603,7 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
     # _plan_orphan_authors, applied to the narrower candidate set so the pointer is precise about
     # what THIS merge did, not the whole catalog's pre-existing orphan backlog.
     for author_id in candidate_author_ids:
-        has_wc = session.query(WorkContributor).filter_by(author_id=author_id).first() is not None
-        has_as = session.query(AuthorStyle).filter_by(author_id=author_id).first() is not None
-        if not has_wc and not has_as:
+        if session.query(WorkContributor).filter_by(author_id=author_id).first() is None:
             result["orphaned_authors_pointer"] += 1
 
     return result

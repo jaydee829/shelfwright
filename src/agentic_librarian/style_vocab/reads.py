@@ -1,10 +1,12 @@
-"""How every reader of style data reads the tag tables (GH #72, #82, #178; ADR-076).
+"""How every reader of style data reads the tag tables (GH #72, #82, #178; ADR-076, ADR-086).
 
-THE FALLBACK RULE, stated once: a work is "tagged" when it has a `style_scout_records` row
-whose outcome is `tagged`. A tagged work is read from the tag tables only. Any other work
-(never scouted, or scouted with not enough evidence) is read from the legacy `styles`
-tables exactly as before. `tagged_work_exists` and `work_style_tags` are the only places
-that rule is written; a reader asks them and never re-implements it.
+THE TAGGED RULE, stated once: a work is "tagged" when it has a `style_scout_records` row
+whose outcome is `tagged`. A tagged work is read from the tag tables. Any other work (never
+scouted, or scouted with not enough evidence) has no style: it scores nothing on a style
+request, shows no style tags and adds nothing to a radar or a cloud. Until ADR-086 such a
+work was read from the legacy `styles` tables; those are archived and nothing reads them.
+`tagged_work_exists` and `work_style_tags` are the only places the rule is written; a
+reader asks them and never re-implements it.
 
 Nothing here writes, calls a model or calls the network. A caller that needs a request
 embedded passes its own embedder.
@@ -23,21 +25,16 @@ the nearest approved book tag by embedding at its cosine similarity. A work's sc
 
 which is a cosine distance when one style is asked for and the book carries the tag on
 evidence, and grows toward 1 as fewer of the requested styles are met. It is deliberately on
-the scale the trope arm and the legacy style arm already use (lower is better), so one pool
-holds tagged and untagged works and the exclusion rule keeps comparing distances.
+the scale the trope arm uses (lower is better), so one pool holds works found by either arm
+and the exclusion rule keeps comparing distances.
 
 Residuals, named so nobody assumes otherwise:
 
-* Tagged and untagged works are not scored by the same measure. An untagged work is placed
-  by its single best legacy style against the averaged request; a tagged work by how many
-  of the requested styles it carries. On a request for several styles a tagged work that
-  meets some of them can rank below an untagged work whose one paragraph sits near the
-  average. The two distributions were not measured against each other on real data.
+* An untagged work (no evidence found, or not scouted yet) can be found by its tropes but
+  never by a style request, and a style exclusion cannot remove it (no tag to measure).
 * A requested style that is not a style at all still maps to its nearest tag (there is no
-  similarity floor, as the legacy arm has none); the low similarity keeps such a match far
-  down the pool.
-* A tagged work whose tags are all still `proposed` reads as a work with no style, not as
-  its legacy rows.
+  similarity floor); the low similarity keeps such a match far down the pool.
+* A tagged work whose tags are all still `proposed` reads as a work with no style.
 * The author signal is the stored blended profile, so it is as fresh as the service's last
   recompute (see `service.py`).
 * Scores are computed in Python over the link rows of the matched tags: linear in the
@@ -85,7 +82,7 @@ Embedder = Callable[[str], Sequence[float]]
 
 class TagMappingError(RuntimeError):
     """A style request could not be mapped to tags (tag embeddings missing, or the request
-    could not be embedded). The caller falls back to the legacy arm for every work."""
+    could not be embedded). The caller leaves the styles out of that search."""
 
 
 @dataclass(frozen=True)
@@ -120,7 +117,7 @@ def any_tagged_work_select():
 
 
 def any_tagged_work(session: Session) -> bool:
-    """Whether any work is tagged. While none is, every reader is on the legacy path."""
+    """Whether any work is tagged. While none is, no work has a style to match."""
     return session.execute(any_tagged_work_select()).scalar() is True
 
 
@@ -148,7 +145,7 @@ def work_style_tags(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, di
     Returns:
         One entry per TAGGED work: ``{field: [tags]}``, approved tags only, evidence before
         memory and then by name. A tagged work with no visible tag maps to ``{}``. A work
-        that is absent is untagged: read its legacy rows.
+        that is absent is untagged: it has no style.
     """
     tagged = tagged_work_ids(session, work_ids)
     if not tagged:
@@ -278,7 +275,7 @@ def map_targets(session: Session, targets: Sequence[str], embed: Embedder) -> li
             embeddings_checked = True
         try:
             vector = list(embed(target))
-        except Exception as exc:  # noqa: BLE001 - any embed failure means the legacy arm
+        except Exception as exc:  # noqa: BLE001 - any embed failure leaves the styles unmatched
             raise TagMappingError(f"could not embed {target!r}") from exc
         row = session.execute(nearest_tag_select(vector)).first()
         if row is None:
@@ -497,8 +494,8 @@ def work_tag_vectors(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, n
 
     Returns:
         One entry per TAGGED work; None for a tagged work with no visible tag (it has no
-        style to compare). A work that is absent is untagged: use its legacy rows. Empty
-        when the tag embeddings are not all stored, so every work then uses its legacy rows.
+        style to compare). A work that is absent is untagged and has no style. Empty when
+        the tag embeddings are not all stored: style then takes no part in the ranking.
     """
     tagged = tagged_work_ids(session, work_ids)
     if not tagged or not book_tag_embeddings_complete(session):

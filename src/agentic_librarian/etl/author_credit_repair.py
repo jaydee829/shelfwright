@@ -47,8 +47,6 @@ DELETE action, so nothing is left to them):
                                survivor already holds that (work, role).
                                combined: one link per real author added where missing, then
                                the combined row's link deleted.
-    author_styles (legacy)     merge: moved to the survivor, or deleted where it holds that
-                               (style, attribute) already. combined / orphan: deleted.
     author_scouted_style_tags  merge: the house rule (`style_tag_merge`): the survivor keeps
     style_scout_records        its own; with none it takes the loser's tags and record;
                                otherwise the loser's are deleted. combined / orphan: deleted
@@ -60,11 +58,14 @@ DELETE action, so nothing is left to them):
     authors                    the merged, combined and orphaned rows are deleted. An author
                                left with no work by this plan's link removals is an orphan.
 
-Not touched, on purpose: work style tags and legacy work styles (they describe the book, not
-who is credited), narrators (#203 is about authors), embeddings (no author row has one; the
-vocabulary's and legacy styles' are per tag), `availability_cache` (keyed by a normalized
+Not touched, on purpose: work style tags (they describe the book, not who is credited),
+narrators (#203 is about authors), embeddings (no author row has one; the vocabulary's are
+per tag), `availability_cache` (keyed by a normalized
 author string, no foreign key, expires in hours), `import_rows.raw_author` (the reader's own
-input, kept as the audit log), chat text.
+input, kept as the audit log), chat text. The retired legacy style tables (ADR-086) are
+neither read nor written: until migration 7178d520873c archives them, `author_styles` still
+holds a foreign key into `authors`, so an apply that would delete an author with a live legacy
+row refuses before it writes (`legacy_styles.refuse_if_referenced`).
 
 Plan -> report -> apply, as the other catalog repairs (CLAUDE.md rule 6):
 
@@ -75,15 +76,16 @@ Plan -> report -> apply, as the other catalog repairs (CLAUDE.md rule 6):
   inputs are hashed together.
 * ``--apply --report`` refuses an edited report (hash), a report for another database, or
   any other bytes than ``--expect-report-sha256`` when given. In one transaction it takes
-  this tool's lock, refuses while a style re-scout apply holds its lock, locks `authors`,
-  `work_contributors` and `author_styles` against writers, takes every listed author's
-  style lock, re-plans from the report's own inputs and refuses unless the operations are
-  exactly the reviewed ones, both ways: a new link to a retired author, a near-duplicate
-  that changed survivor, a scout stored since the report or a link that vanished is drift.
-  Then it applies that plan. Any failure rolls the whole transaction back.
+  this tool's lock, refuses while a style re-scout apply holds its lock, locks `authors`
+  and `work_contributors` against writers, takes every listed author's style lock,
+  re-plans from the report's own inputs and refuses unless the operations are exactly the
+  reviewed ones, both ways: a new link to a retired author, a near-duplicate that changed
+  survivor, a scout stored since the report or a link that vanished is drift. Then it
+  applies that plan. Any failure rolls the whole transaction back.
 
 SCHEMA: runs against the schema at head (after `b8c9d0e1f2a3`). It is not a migration gate,
-so there is no earlier schema it has to tolerate (CLAUDE.md rule 11). Every statement names
+so there is no earlier schema it has to tolerate (CLAUDE.md rule 11), except that the legacy
+style tables may still be live or already archived (see above). Every statement names
 its columns; style rows are read and written only through `style_vocab/service.py` (via
 `style_tag_merge`), their only writer.
 """
@@ -106,12 +108,11 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
+from agentic_librarian.db import legacy_styles
 from agentic_librarian.db.models import (
     Author,
     AuthorScoutedStyleTag,
-    AuthorStyle,
     AuthorStyleTag,
-    Style,
     StyleScoutRecord,
     StyleVocabularyTag,
     Work,
@@ -136,7 +137,9 @@ from agentic_librarian.style_vocab.service import DROP, MOVE, NOTHING, StyleHold
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 TOOL_NAME = "author-credit-repair-203"
-FORMAT_VERSION = 2  # 2: `survivors` input, rename_author, the style archive
+# 2: `survivors` input, rename_author, the style archive. 3: no legacy author_styles
+# operations or archive (the legacy tables are retired); a version-2 report is refused.
+FORMAT_VERSION = 3
 AUTHOR_ROLE = "Author"
 NEW = "new:"  # an author the plan creates, named by its name key until it has an id
 
@@ -148,7 +151,7 @@ TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('author-
 NO_RESCOUT_RUNNING = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('style-rescout-apply'))")
 LOCK_TIMEOUT = text("SET LOCAL lock_timeout = '10s'")
 # Every writer of these waits until the apply commits; readers do not.
-LOCK_TABLES = text("LOCK TABLE authors, work_contributors, author_styles IN SHARE ROW EXCLUSIVE MODE")
+LOCK_TABLES = text("LOCK TABLE authors, work_contributors IN SHARE ROW EXCLUSIVE MODE")
 READ_ONLY_SNAPSHOT = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
 TRANSACTION_READ_ONLY = text("SHOW transaction_read_only")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
@@ -159,9 +162,6 @@ REPOINT_LINK = "repoint_link"
 DROP_LINK = "drop_link"
 ADD_LINK = "add_link"
 CREATE_AUTHOR = "create_author"
-MOVE_LEGACY_STYLE = "move_legacy_style"
-DROP_LEGACY_STYLE = "drop_legacy_style"
-DELETE_LEGACY_STYLE = "delete_legacy_style"
 STYLE_ROWS = "style_rows"
 MOVE_STYLE_TAGS = "move_style_tags"
 DROP_STYLE_TAGS = "drop_style_tags"
@@ -176,9 +176,6 @@ OPERATIONS = (
     DROP_LINK,
     ADD_LINK,
     CREATE_AUTHOR,
-    MOVE_LEGACY_STYLE,
-    DROP_LEGACY_STYLE,
-    DELETE_LEGACY_STYLE,
     STYLE_ROWS,
     MOVE_STYLE_TAGS,
     DROP_STYLE_TAGS,
@@ -229,7 +226,6 @@ class Catalog:
         authors: Author id to name.
         links: Every work_contributors row.
         titles: Work id to title (for the reviewer only; never compared).
-        legacy_styles: Author id to its author_styles (style_id, attribute_type) pairs.
         holdings: Author id to its style rows; absent means none.
         style_fingerprints: Author id to a digest of its scout record (when, how many
             attempts) and scouted tags (which, with provenance), so a re-scout that leaves
@@ -240,7 +236,6 @@ class Catalog:
     authors: Mapping[str, str]
     links: frozenset[Link]
     titles: Mapping[str, str] = field(default_factory=dict)
-    legacy_styles: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     holdings: Mapping[str, StyleHolding] = field(default_factory=dict)
     style_fingerprints: Mapping[str, str] = field(default_factory=dict)
 
@@ -282,7 +277,6 @@ class Plan:
     inputs: PlanInputs
     creates: list[tuple[str, str]] = field(default_factory=list)  # (name key, display name)
     link_ops: list[Token] = field(default_factory=list)
-    legacy_ops: list[Token] = field(default_factory=list)
     style_rows: list[Token] = field(default_factory=list)
     # (survivor, [losers in order]) per merge group; (author, None) per plain delete.
     style_merges: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
@@ -302,14 +296,13 @@ class Plan:
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
         tokens = [(CREATE_AUTHOR, key, display) for key, display in self.creates]
-        tokens += self.link_ops + self.legacy_ops + self.style_rows + self.style_ops + self.deletes + self.renames
+        tokens += self.link_ops + self.style_rows + self.style_ops + self.deletes + self.renames
         tokens += [(RECOMPUTE_PROFILE, author_id) for author_id in self.recompute]
         return sorted(tokens)
 
     def archive_scope(self) -> dict[str, list]:
         """Which style rows the apply deletes, so the dry run can copy them into the report.
 
-        ``legacy_author_styles``: (author, style, attribute) of every legacy link deleted;
         ``scouted_style_tags``: authors whose scouted tags are dropped (a move keeps them);
         ``scout_records``: authors whose scout record is deleted, by a drop or because a
         move replaces the survivor's own; ``blended_profiles``: deleted authors with a blend.
@@ -616,9 +609,8 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     used_new = sorted({t[len(NEW) :] for targets in resolved_targets.values() for t in targets if t.startswith(NEW)})
     plan.creates = [(key, create_display[key]) for key in used_new]
 
-    # 6. Legacy styles, style rows, deletes; and which deleted style rows the report archives.
+    # 6. Style rows, deletes; and which deleted style rows the report archives.
     archive: dict[str, list] = {
-        "legacy_author_styles": [],
         "scouted_style_tags": [],
         "scout_records": [],
         "blended_profiles": [],
@@ -631,7 +623,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             archive["scout_records"].append(author_id)
 
     for survivor, losers in merge_groups:
-        kept = set(catalog.legacy_styles.get(survivor, ()))
         holding = catalog.holding(survivor)
         # Whose scout record sits on the survivor now: a move deletes it before taking the loser's.
         record_owner = survivor if holding.record_outcome is not None else None
@@ -639,13 +630,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         # scout stored on it since the report must change the plan (Codex review, PR #217).
         _add_style_rows(plan, survivor, holding, catalog.style_fingerprints.get(survivor, ""))
         for loser, _basis in losers:
-            for style_id, attribute in sorted(catalog.legacy_styles.get(loser, ())):
-                if (style_id, attribute) in kept:
-                    plan.legacy_ops.append((DROP_LEGACY_STYLE, loser, style_id, attribute))
-                    archive["legacy_author_styles"].append((loser, style_id, attribute))
-                else:
-                    plan.legacy_ops.append((MOVE_LEGACY_STYLE, loser, survivor, style_id, attribute))
-                    kept.add((style_id, attribute))
             loser_holding = catalog.holding(loser)
             _add_style_rows(plan, loser, loser_holding, catalog.style_fingerprints.get(loser, ""))
             operation = service.style_merge_operation(holding, loser_holding)
@@ -665,9 +649,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     for author_id, operation in [(a, RETIRE_COMBINED) for a in sorted(combined_targets)] + [
         (a, RETIRE_ORPHAN) for a in orphans
     ]:
-        for style_id, attribute in sorted(catalog.legacy_styles.get(author_id, ())):
-            plan.legacy_ops.append((DELETE_LEGACY_STYLE, author_id, style_id, attribute))
-            archive["legacy_author_styles"].append((author_id, style_id, attribute))
         holding = catalog.holding(author_id)
         _add_style_rows(plan, author_id, holding, catalog.style_fingerprints.get(author_id, ""))
         if not holding.empty:
@@ -700,7 +681,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 "name": catalog.authors[author_id],
                 "parts": [part_json(*part) for part in combined_targets[author_id]],
                 "works": _work_refs(catalog, (link for link in kept_links if link[1] == author_id)),
-                "legacy_styles": len(catalog.legacy_styles.get(author_id, ())),
                 "style_rows": _holding_json(catalog.holding(author_id)),
             }
             for author_id in sorted(combined_targets)
@@ -720,7 +700,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                         "name": catalog.authors[loser],
                         "basis": basis,
                         "works": _work_refs(catalog, links_of[loser]),
-                        "legacy_styles": len(catalog.legacy_styles.get(loser, ())),
                         "style_rows": _holding_json(catalog.holding(loser)),
                     }
                     for loser, basis in losers
@@ -743,7 +722,6 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             {
                 "author_id": author_id,
                 "name": catalog.authors[author_id],
-                "legacy_styles": len(catalog.legacy_styles.get(author_id, ())),
                 "style_rows": _holding_json(catalog.holding(author_id)),
             }
             for author_id in orphans
@@ -904,7 +882,12 @@ def parse_report(report_text: str) -> Report:
         raise ReportError(f"the file is not an author-credit repair report (expected tool {TOOL_NAME!r})")
     version = payload.get("format_version")
     if version != FORMAT_VERSION or isinstance(version, bool):
-        raise ReportError(f"unsupported report format version {version!r}")
+        detail = (
+            " (written before the legacy style tables were retired; run a new dry run and review that report)"
+            if version == 2
+            else ""
+        )
+        raise ReportError(f"unsupported report format version {version!r}{detail}")
     for name, allowed in (
         ("generated_at", str),
         ("database", str),
@@ -958,7 +941,6 @@ def catalog_statements() -> dict[str, Any]:
         "authors": select(Author.id, Author.name),
         "links": select(WorkContributor.work_id, WorkContributor.author_id, WorkContributor.role),
         "titles": select(Work.id, Work.title),
-        "legacy_styles": select(AuthorStyle.author_id, AuthorStyle.style_id, AuthorStyle.attribute_type),
     }
 
 
@@ -999,9 +981,6 @@ def load_catalog(session: Session) -> Catalog:
     authors = {str(row.id): row.name for row in session.execute(statements["authors"])}
     links = frozenset((str(row.work_id), str(row.author_id), row.role) for row in session.execute(statements["links"]))
     titles = {str(row.id): row.title for row in session.execute(statements["titles"])}
-    legacy: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for row in session.execute(statements["legacy_styles"]):
-        legacy[str(row.author_id)].append((str(row.style_id), row.attribute_type))
     holdings: dict[str, StyleHolding] = {}
     fingerprints: dict[str, str] = {}
     if authors and style_tag_merge.has_style_tables(session):
@@ -1012,7 +991,6 @@ def load_catalog(session: Session) -> Catalog:
         authors=authors,
         links=links,
         titles=titles,
-        legacy_styles={author_id: tuple(sorted(pairs)) for author_id, pairs in legacy.items()},
         holdings=holdings,
         style_fingerprints=fingerprints,
     )
@@ -1051,16 +1029,6 @@ _RECORD_ARCHIVE_COLUMNS = (
 def archive_statements(author_ids: Sequence[UUID]) -> dict[str, Any]:
     """The reads that copy deleted style rows into the report; every one names its columns."""
     return {
-        "legacy_author_styles": select(
-            AuthorStyle.author_id,
-            AuthorStyle.style_id,
-            AuthorStyle.attribute_type,
-            Style.name.label("style_name"),
-            Style.category,
-            Style.description,
-        )
-        .join(Style, Style.id == AuthorStyle.style_id)
-        .where(AuthorStyle.author_id.in_(author_ids)),
         "scouted_style_tags": select(
             AuthorScoutedStyleTag.author_id,
             AuthorScoutedStyleTag.vocabulary_id,
@@ -1108,30 +1076,13 @@ def load_archive(session: Session, plan: Plan, authors: Mapping[str, str]) -> di
     scope = plan.archive_scope()
     out: dict[str, list[dict[str, Any]]] = {name: [] for name in scope}
     if not style_tag_merge.has_style_tables(session):
-        scope = {**scope, "scouted_style_tags": [], "scout_records": [], "blended_profiles": []}
-    wanted_legacy = set(scope["legacy_author_styles"])
-    owners = {
-        "legacy_author_styles": sorted({author_id for author_id, _s, _a in wanted_legacy}),
-        "scouted_style_tags": scope["scouted_style_tags"],
-        "scout_records": scope["scout_records"],
-        "blended_profiles": scope["blended_profiles"],
-    }
-    for name, author_ids in owners.items():
+        scope = {name: [] for name in scope}
+    for name, author_ids in scope.items():
         if not author_ids:
             continue
         statement = archive_statements([UUID(a) for a in author_ids])[name]
         for row in session.execute(statement).mappings():
             item = {key: _plain(value) for key, value in row.items()}
-            if (
-                name == "legacy_author_styles"
-                and (
-                    item["author_id"],
-                    item["style_id"],
-                    item["attribute_type"],
-                )
-                not in wanted_legacy
-            ):
-                continue  # moved to the survivor, not deleted
             item["author_name"] = authors.get(item["author_id"], "")
             out[name].append(item)
         out[name].sort(key=lambda item: json.dumps(item, sort_keys=True, default=str))
@@ -1145,9 +1096,6 @@ _AUTHOR_POSITIONS = {
     REPOINT_LINK: (2, 3),
     ADD_LINK: (2,),
     CREATE_AUTHOR: (),
-    MOVE_LEGACY_STYLE: (1, 2),
-    DROP_LEGACY_STYLE: (1,),
-    DELETE_LEGACY_STYLE: (1,),
     STYLE_ROWS: (1,),
     MOVE_STYLE_TAGS: (1, 2),
     DROP_STYLE_TAGS: (1, 2),
@@ -1218,16 +1166,6 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
             session.execute(
                 insert(WorkContributor).values(work_id=UUID(work), author_id=_id(target, created), role=role)
             )
-    for token in plan.legacy_ops:
-        legacy = (AuthorStyle.author_id == UUID(token[1]),)
-        if token[0] == MOVE_LEGACY_STYLE:
-            _, loser, survivor, style_id, attribute = token
-            where = (*legacy, AuthorStyle.style_id == UUID(style_id), AuthorStyle.attribute_type == attribute)
-            _execute_one(session, update(AuthorStyle).where(*where).values(author_id=UUID(survivor)), str(token))
-        else:
-            _, _author, style_id, attribute = token
-            where = (*legacy, AuthorStyle.style_id == UUID(style_id), AuthorStyle.attribute_type == attribute)
-            _execute_one(session, delete(AuthorStyle).where(*where), str(token))
     planned_style = {(token[1], token[2]): token[0] for token in plan.style_ops}
     for owner, losers in plan.style_merges:
         if losers:
@@ -1272,6 +1210,8 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
         RepairRefusedError: Another apply of this tool, or a style re-scout apply, is
             running; the tables could not be locked within the timeout; or the plan made now
             differs from the report (`DriftError`). Nothing was changed.
+        legacy_styles.LegacyStyleRowsError: An author the plan deletes still has a row in a
+            live legacy style table. Nothing was changed.
     """
     if session.get_bind().dialect.name != "postgresql":
         raise RepairRefusedError("this tool only runs against PostgreSQL")
@@ -1293,6 +1233,7 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
     reviewed = set(report.operations)
     if fresh != reviewed:
         raise DriftError(sorted(fresh - reviewed), sorted(reviewed - fresh))
+    legacy_styles.refuse_if_referenced(session, author_ids=[UUID(token[1]) for token in plan.deletes])
     return plan, execute_plan(session, plan)
 
 
@@ -1504,7 +1445,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.expect_report_sha256 or args.accept_report_database:
                 raise RepairRefusedError("--expect-report-sha256 and --accept-report-database are for --apply only")
             _dry_run(db_manager, args)
-    except (RepairRefusedError, style_tag_merge.StyleMergeDriftError) as refusal:
+    except (RepairRefusedError, style_tag_merge.StyleMergeDriftError, legacy_styles.LegacyStyleRowsError) as refusal:
         print(f"REFUSED: {refusal}")
         return 1
     except DBAPIError as error:

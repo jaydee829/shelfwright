@@ -18,17 +18,14 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Edition,
     ReadingHistory,
-    Style,
     Suggestions,
     ToRead,
     Trope,
     UserLibrary,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -38,7 +35,6 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -140,39 +136,6 @@ def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_id
     return stmt.group_by(WorkTrope.work_id).order_by(score).limit(pool_limit)
 
 
-# The two legacy style arms. `untagged_only` keeps tagged works out (GH #72: a tagged work
-# is scored from its tags, `style_reads.rank_tagged_works`); it is passed only when the tag
-# arm runs, so while no work is tagged these statements are the ones they always were.
-def _work_style_rank_select(query_vector, style_ids, pool_limit: int, exclude_work_ids=None, untagged_only=False):
-    score = func.min(Style.embedding.cosine_distance(query_vector)).label("score")
-    stmt = (
-        select(WorkStyle.work_id, score)
-        .join(Style, Style.id == WorkStyle.style_id)
-        .where(WorkStyle.style_id.in_(style_ids), Style.embedding.isnot(None))
-    )
-    if exclude_work_ids:
-        stmt = stmt.where(WorkStyle.work_id.notin_(exclude_work_ids))
-    if untagged_only:
-        stmt = stmt.where(~style_reads.tagged_work_exists(WorkStyle.work_id))
-    return stmt.group_by(WorkStyle.work_id).order_by(score).limit(pool_limit)
-
-
-def _author_style_rank_select(query_vector, style_ids, pool_limit: int, exclude_work_ids=None, untagged_only=False):
-    score = func.min(Style.embedding.cosine_distance(query_vector)).label("score")
-    stmt = (
-        select(WorkContributor.work_id, score)
-        .join(Author, Author.id == WorkContributor.author_id)
-        .join(AuthorStyle, AuthorStyle.author_id == Author.id)
-        .join(Style, Style.id == AuthorStyle.style_id)
-        .where(AuthorStyle.style_id.in_(style_ids), Style.embedding.isnot(None))
-    )
-    if exclude_work_ids:
-        stmt = stmt.where(WorkContributor.work_id.notin_(exclude_work_ids))
-    if untagged_only:
-        stmt = stmt.where(~style_reads.tagged_work_exists(WorkContributor.work_id))
-    return stmt.group_by(WorkContributor.work_id).order_by(score).limit(pool_limit)
-
-
 def _neg_trope_distance_select(query_vector, work_ids):
     """Best (min) distance from each candidate's tropes to one negative target. Measured
     for EVERY candidate — no LIMIT; an exclusion check must never truncate."""
@@ -182,24 +145,6 @@ def _neg_trope_distance_select(query_vector, work_ids):
         .where(WorkTrope.work_id.in_(work_ids), Trope.embedding.isnot(None))
         .group_by(WorkTrope.work_id)
     )
-
-
-def _neg_style_distance_selects(query_vector, work_ids):
-    work_arm = (
-        select(WorkStyle.work_id, func.min(Style.embedding.cosine_distance(query_vector)))
-        .join(Style, Style.id == WorkStyle.style_id)
-        .where(WorkStyle.work_id.in_(work_ids), Style.embedding.isnot(None))
-        .group_by(WorkStyle.work_id)
-    )
-    author_arm = (
-        select(WorkContributor.work_id, func.min(Style.embedding.cosine_distance(query_vector)))
-        .join(Author, Author.id == WorkContributor.author_id)
-        .join(AuthorStyle, AuthorStyle.author_id == Author.id)
-        .join(Style, Style.id == AuthorStyle.style_id)
-        .where(WorkContributor.work_id.in_(work_ids), Style.embedding.isnot(None))
-        .group_by(WorkContributor.work_id)
-    )
-    return work_arm, author_arm
 
 
 def _merge_min(*score_maps: dict) -> dict:
@@ -247,18 +192,24 @@ def _warm_embeddings(texts: list[str]) -> None:
             logger.warning("embed warm failed for %r — retrying in-session", text)
 
 
+def _embed_style(text: str) -> list[float]:
+    """A style request's embedding, in the space the tag embeddings are stored in."""
+    return get_cached_embedding(EMBED_MODEL, text)
+
+
 def _warm_tag_embeddings() -> None:
     """GH #72: before the session opens, make sure the vocabulary's book tags are embedded,
     so a free-text style request can be mapped to its nearest tag. A no-op until a work is
-    tagged; best-effort after that (a failure leaves the request on the legacy arm)."""
+    tagged; best-effort after that (a failure leaves the request's styles unmatched)."""
     tag_embeddings.ensure_book_tag_embeddings(db_manager, lambda text: get_cached_embedding(EMBED_MODEL, text))
 
 
 def _map_style_requests(session, embed, target_styles, exclude_styles):
     """The reader's style targets and exclusions as vocabulary tags: (targets, exclusions).
 
-    None means "use the legacy arm for every work": no work is tagged yet, or a free-text
-    request could not be mapped (tag embeddings not stored, or the request failed to embed)."""
+    None means the styles take no part in this search: no work is tagged, or a free-text
+    request could not be mapped (tag embeddings not stored, or the request failed to embed).
+    Style is read from tags only (ADR-086); there is nothing else to fall back to."""
     if not style_reads.any_tagged_work(session):
         return None
     try:
@@ -267,7 +218,7 @@ def _map_style_requests(session, embed, target_styles, exclude_styles):
             style_reads.map_targets(session, exclude_styles or [], embed),
         )
     except style_reads.TagMappingError:
-        logger.warning("style request could not be mapped to tags; using the legacy style arm", exc_info=True)
+        logger.warning("style request could not be mapped to tags; styles left out of this search", exc_info=True)
         return None
 
 
@@ -298,7 +249,6 @@ def search_internal_database(
 
     with db_manager.get_session() as session:
         tm = TropeManager(session=session)
-        sm = StyleManager(session=session)
         pool_limit = max(limit, 1) * _POOL_OVERFETCH
         pos_scores: dict[UUID, float] = {}
 
@@ -324,33 +274,15 @@ def search_internal_database(
                 rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
                 pos_scores = _merge_min(pos_scores, dict(rows))
 
-        # 2. Style arm — ranked into the pool. A tagged work is scored by tag overlap, any
-        # other work by its legacy styles (work styles + primary-author styles); both are
-        # distances, so one pool holds them (style_vocab/reads.py names the residual).
+        # 2. Style arm — ranked into the pool. A work is scored by how many of the requested
+        # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
+        # An untagged work has no style and takes no part in this arm.
         tag_requests = None
         if target_styles or exclude_styles:
-            tag_requests = _map_style_requests(session, sm._get_embedding, target_styles, exclude_styles)
+            tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
         if tag_requests is not None and tag_requests[0]:
             ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
             pos_scores = _merge_min(pos_scores, dict(ranked))
-        if target_styles:
-            untagged_only = tag_requests is not None
-            s_embeddings = [sm._get_embedding(s) for s in target_styles]
-            avg_style_vector = np.mean(s_embeddings, axis=0).tolist()
-            style_ids = [
-                s.id
-                for s in session.query(Style)
-                .filter(Style.embedding.isnot(None))
-                .order_by(Style.embedding.cosine_distance(avg_style_vector))
-                .limit(_POOL_NEAREST_TAGS)
-                .all()
-            ]
-            for stmt in (
-                _work_style_rank_select(avg_style_vector, style_ids, pool_limit, suggested, untagged_only),
-                _author_style_rank_select(avg_style_vector, style_ids, pool_limit, suggested, untagged_only),
-            ):
-                if style_ids:
-                    pos_scores = _merge_min(pos_scores, dict(session.execute(stmt).all()))
 
         if not pos_scores:
             return []
@@ -363,19 +295,12 @@ def search_internal_database(
             neg_scores = _merge_min(
                 neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
             )
-        # Style exclusions: a tagged candidate is checked against its own tags, any other
-        # against its legacy styles.
-        legacy_candidates = candidate_ids
+        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
+        # has no measured distance and is kept (fail-open, as for a work with no tropes).
         if tag_requests is not None and exclude_styles:
-            tagged_candidates = style_reads.tagged_work_ids(session, candidate_ids)
-            legacy_candidates = [wid for wid in candidate_ids if wid not in tagged_candidates]
             neg_scores = _merge_min(
-                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], tagged_candidates)
+                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
             )
-        for text in (exclude_styles or []) if legacy_candidates else []:
-            vec = sm._get_embedding(text)
-            for stmt in _neg_style_distance_selects(vec, legacy_candidates):
-                neg_scores = _merge_min(neg_scores, dict(session.execute(stmt).all()))
 
         ordered_ids = _apply_exclusions(pos_scores, neg_scores)[:limit]
         if not ordered_ids:
@@ -450,39 +375,26 @@ def _vibe_options() -> list:
     """Eager loads for everything `_vibe_score` reads on a work."""
     return [
         selectinload(Work.tropes).joinedload(WorkTrope.trope),
-        selectinload(Work.styles).joinedload(WorkStyle.style),
-        selectinload(Work.contributors)
-        .joinedload(WorkContributor.author)
-        .selectinload(Author.styles)
-        .joinedload(AuthorStyle.style),
     ]
 
 
 def _vibe_score(work, trope_vec, style_vec, tag_vecs=None) -> float:
     """How well a work matches target vectors: the dot product (cosine similarity for
     normalized embeddings) of each target with the mean of the work's trope embeddings and
-    of its style embeddings (its own plus its primary author's). A target that is None, or
-    a work with nothing embedded on that side, contributes 0.
+    with its style vector. A target that is None, or a work with nothing embedded on that
+    side, contributes 0.
 
-    `tag_vecs` (`style_reads.work_tag_vectors`) holds one style vector per TAGGED work: such
-    a work is compared by that vector and its legacy styles are not read (GH #72)."""
+    `tag_vecs` (`style_reads.work_tag_vectors`) holds the style vector of each tagged work;
+    a work that is not in it has no style (GH #72, ADR-086)."""
     score = 0.0
     if trope_vec is not None:
         trope_vecs = [np.array(wt.trope.embedding) for wt in work.tropes if wt.trope.embedding is not None]
         if trope_vecs:
             score += float(np.dot(trope_vec, np.mean(trope_vecs, axis=0)))
-    if style_vec is not None and tag_vecs and work.id in tag_vecs:
-        tag_vec = tag_vecs[work.id]
+    if style_vec is not None and tag_vecs:
+        tag_vec = tag_vecs.get(work.id)
         if tag_vec is not None:
             score += float(np.dot(style_vec, tag_vec))
-    elif style_vec is not None:
-        style_links = list(work.styles)
-        primary_contributor = next((c for c in work.contributors if c.role == "Author"), None)
-        if primary_contributor:
-            style_links.extend(primary_contributor.author.styles)
-        style_vecs = [np.array(sl.style.embedding) for sl in style_links if sl.style.embedding is not None]
-        if style_vecs:
-            score += float(np.dot(style_vec, np.mean(style_vecs, axis=0)))
     return score
 
 
@@ -517,9 +429,8 @@ def get_to_read_list(target_tropes: list[str], target_styles: list[str] = None, 
             entries = query.options(work, joinedload(ToRead.suggestion)).limit(_LIST_POOL).all()
             try:
                 tm = TropeManager(session=session)
-                sm = StyleManager(session=session)
                 trope_vec = np.mean([tm._get_embedding(t) for t in target_tropes], axis=0) if target_tropes else None
-                style_vec = np.mean([sm._get_embedding(t) for t in target_styles], axis=0) if target_styles else None
+                style_vec = np.mean([_embed_style(t) for t in target_styles], axis=0) if target_styles else None
             except Exception:  # noqa: BLE001 - degrade to newest-first, never fail the turn
                 logger.warning("get_to_read_list could not embed the targets; returning newest first")
             else:
@@ -1089,7 +1000,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 MAX_PICKS_PER_CALL = 10
-PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is styles (db/get_or_create.py)
+PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is reserved (retired legacy styles, db/get_or_create.py)
 
 _PRESENT_MISMATCH_HELP = (
     "Nothing was recorded for this pick. Present the work you are actually recommending: enrich it with"
@@ -1680,12 +1591,10 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
 def get_work_details(work_id: str) -> dict:
     """Returns metadata, tropes and the style profile of a work.
 
-    `styles` has one of two shapes. For a book that has been style-tagged it maps every
-    style field to a LIST of tags from the approved vocabulary, e.g.
+    `styles` maps every style field to a LIST of tags from the approved vocabulary, e.g.
     {"pacing": ["Fast-Paced"], "tone": ["Dark", "Gritty"], "humor_style": []}: these are the
     book's own values, an empty list means nothing is known for that field, and nothing is
-    filled in from the author. For a book not tagged yet it maps a field to ONE free-text
-    description (the book's own, else its primary author's)."""
+    filled in from the author. A book not style-tagged yet has every field empty."""
     # Web-discovered candidates have no DB id; an agent may pass a title instead of a
     # UUID. Guard the lookup so a bad work_id returns no details rather than crashing the
     # run (the psycopg2 UUID cast would otherwise raise). Resolving discoveries to DB
@@ -1709,9 +1618,8 @@ def get_work_details(work_id: str) -> dict:
             for wt in work.tropes
         ]
 
-        # A tagged work (GH #72) reports its own tags per field, with no author overlay.
-        tags = style_reads.work_style_tags(session, [work.id]).get(work.id)
-        styles = style_reads.names_by_field(tags) if tags is not None else _legacy_merged_styles(work)
+        # The work's own tags per field, with no author overlay (GH #72); none when untagged.
+        styles = style_reads.names_by_field(style_reads.work_style_tags(session, [work.id]).get(work.id, {}))
 
         return {
             "title": work.title,
@@ -1720,26 +1628,6 @@ def get_work_details(work_id: str) -> dict:
             "tropes": tropes,
             "styles": styles,
         }
-
-
-def _legacy_merged_styles(work) -> dict[str, str]:
-    """An untagged work's legacy style profile: {field: one style name}."""
-    # Style Inheritance/Override Logic:
-    # 1. Start with Work-specific styles
-    merged_styles = {ws.attribute_type: ws.style.name for ws in work.styles}
-
-    # 2. Inherit from Primary Author for missing attributes
-    # Find primary author (role='Author' or first contributor)
-    primary_contributor = next((c for c in work.contributors if c.role == "Author"), None)
-    if not primary_contributor and work.contributors:
-        primary_contributor = work.contributors[0]
-
-    if primary_contributor:
-        author = primary_contributor.author
-        for ads in author.styles:
-            if ads.attribute_type not in merged_styles:
-                merged_styles[ads.attribute_type] = ads.style.name
-    return merged_styles
 
 
 @mcp.tool()

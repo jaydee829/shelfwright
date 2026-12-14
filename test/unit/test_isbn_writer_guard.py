@@ -40,7 +40,7 @@ class GoogleBooks(_FakeScout):
     catalog_record = True
 
 
-class LLMStyle(_FakeScout):
+class LLMTrope(_FakeScout):
     """Stands in for an LLM scout: its record is not a catalog record of one book."""
 
 
@@ -90,9 +90,6 @@ def _merged_from_the_book(source: str) -> dict:
         "genres": ["shadow-genre"],
         "moods": ["shadow-mood"],
         "source_priority": [source],
-        "author_style": {},
-        "narrator_styles": {},
-        "work_style": {},
         "narrator_names": [],
         "enriched_tropes": [],
         "isbn_13": OTHER_ISBN,
@@ -185,13 +182,12 @@ def test_first_matching_isbn_still_wins_over_a_later_one():
 
 
 def test_llm_scout_records_still_merge_when_the_catalog_record_is_discarded():
-    """The deep pass's style and trope records carry no title; they are not catalog records."""
-    styles = {"author_style": {"pacing": "fast"}, "tropes": [{"trope_name": "Child Prodigy"}]}
+    """The deep pass's trope records carry no title; they are not catalog records."""
+    tropes = {"tropes": [{"trope_name": "Child Prodigy"}]}
 
-    result = _manager(Hardcover(BOOK_1), LLMStyle(styles)).enrich("Ender's Shadow", "Ann Author")
+    result = _manager(Hardcover(BOOK_1), LLMTrope(tropes)).enrich("Ender's Shadow", "Ann Author")
 
-    assert result["source_priority"] == ["LLMStyle"]
-    assert result["author_style"] == {"pacing": "fast"}
+    assert result["source_priority"] == ["LLMTrope"]
     assert result["enriched_tropes"] == [{"trope_name": "Child Prodigy"}]
     assert result["contributors"] == [{"name": "Ann Author", "role": "Author"}]
     assert result["genres"] == [] and result["moods"] == []
@@ -202,7 +198,7 @@ def test_an_unjudged_record_for_another_book_never_supplies_the_isbn():
     """An LLM scout's record merges as before, but an ISBN needs the book to agree."""
     record = {**BOOK_1, "narrator_names": ["Nora Narrator"]}
 
-    result = _manager(LLMStyle(record)).enrich("Ender's Shadow", "Ann Author")
+    result = _manager(LLMTrope(record)).enrich("Ender's Shadow", "Ann Author")
 
     assert "isbn_13" not in result
     assert result["narrator_names"] == ["Nora Narrator"]
@@ -674,4 +670,5 @@ def test_complete_edition_merges_only_the_agreeing_sources_record(monkeypatch):
         "audio_minutes": None,
         "publication_date": "1999-09-01",
     }
-    assert merged["narrator_names"] == [] and merged["narrator_styles"] == {}
+    assert merged["narrator_names"] == []
+    assert set(merged) == {*scouted, "work_id", "narrator_names"}

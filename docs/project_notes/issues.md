@@ -12,6 +12,18 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-13 - GH #72, #82, #178: legacy style system retired (archive, tags only)
+- **Status**: PR open (merges after #218 and #221; its migration is re-pointed onto #221's head).
+- **Description**: Every reader reads style tags only (an untagged work has no style); the
+  legacy write path (free-text `StyleScout`, `StyleManager`, persist's legacy rows) is gone;
+  the maintenance tools no longer touch legacy rows and refuse an apply that would trip a
+  live legacy foreign key; `STYLE_SCOUT_MODE` is `tags` or `off` (`legacy`/`both` refused at
+  startup). Migration `7178d520873c` moves the four legacy tables to schema `archive`
+  (post-deploy; ADR-086). #178 is moot (no live `styles` table).
+- **Retention**: until 2027-06-15, then drop only with the owner's approval:
+  https://github.com/jaydee829/shelfwright/issues/223
+- **Runbook**: `docs/runbooks/style-rescout.md`, "Retiring the legacy style tables" (Tuesday order).
+
 ### 2026-12-11 - Milestone "2. Picks and recommendations" complete
 - **Status**: Completed. Issues #88, #128, #129, #160, #163, #68 closed.
 - **Description**: The Picks tab became the To Read list (#185), the Librarian stopped

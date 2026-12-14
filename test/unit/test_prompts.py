@@ -308,11 +308,14 @@ def test_analyst_may_still_answer_in_free_text():
     assert "Respond with the structured fields tropes, styles, session_constraints." in text
 
 
-def test_critic_is_told_both_shapes_of_a_works_styles():
+def test_critic_is_told_a_works_styles_are_tag_lists_only():
+    """ADR-086: the free-text shape for untagged books is gone; the prompt must not describe it."""
     text = " ".join(CRITIC_INSTRUCTION.split())
-    assert "Its 'styles' come in one of two shapes" in text
+    assert "Its 'styles' list, per style field, the tags from the approved vocabulary" in text
     assert "an empty list means nothing is known for that field" in text
     assert "do not assume the author's usual style" in text
+    assert "two shapes" not in text
+    assert "free-text description" not in text
 
 
 def test_tool_descriptions_describe_the_tagged_shape():
@@ -322,5 +325,7 @@ def test_tool_descriptions_describe_the_tagged_shape():
     assert "LIST of tags from the approved vocabulary" in server.get_work_details.__doc__
     assert "exact style tags" in server.search_internal_database.__doc__
     described = {name: description for name, description, _schema, _fn in claude_tools._TOOL_SCHEMAS}
-    assert "a list of approved tags for a style-tagged book" in described["get_work_details"]
+    assert "a list of approved tags (the book's own" in described["get_work_details"]
+    assert "free-text" not in described["get_work_details"]
+    assert "free-text" not in server.get_work_details.__doc__
     assert "exact approved style tags" in described["search_internal_database"]

@@ -6,7 +6,6 @@ from sqlalchemy import text
 from agentic_librarian.db.models import Trope, WorkTrope
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl.persist import persist_enriched_work
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 pytestmark = pytest.mark.db_integration
@@ -40,9 +39,6 @@ class _PassthroughTrope:
         self.fallback_calls.append(name)
         return self._get_or_create(name)
 
-    def standardize_style(self, *a, **k):
-        return None
-
 
 def test_fallback_tropes_are_cleaned(db_url):
     manager = DatabaseManager(db_url)
@@ -56,7 +52,7 @@ def test_fallback_tropes_are_cleaned(db_url):
     }
     with manager.get_session() as session:
         tm = _PassthroughTrope(session)
-        work = persist_enriched_work(session, row, tm, tm)
+        work = persist_enriched_work(session, row, tm)
         session.flush()
         names = {
             session.get(Trope, wt.trope_id).name for wt in session.query(WorkTrope).filter_by(work_id=work.id).all()
@@ -77,7 +73,7 @@ def test_fallback_branch_dispatches_to_get_or_create_fallback_trope_not_standard
     }
     with manager.get_session() as session:
         tm = _PassthroughTrope(session)
-        persist_enriched_work(session, row, tm, tm)
+        persist_enriched_work(session, row, tm)
         session.flush()
         assert set(tm.fallback_calls) == {"Science Fiction", "Fantasy"}
         assert tm.standardize_trope_calls == []
@@ -97,7 +93,7 @@ def test_enriched_branch_still_dispatches_to_standardize_trope(db_url):
     }
     with manager.get_session() as session:
         tm = _PassthroughTrope(session)
-        persist_enriched_work(session, row, tm, tm)
+        persist_enriched_work(session, row, tm)
         session.flush()
         assert tm.standardize_trope_calls == ["Chosen One"]
         assert tm.fallback_calls == []
@@ -124,7 +120,6 @@ def test_fallback_tag_never_lands_on_a_real_semantically_close_trope(db_url, mon
 
     with manager.get_session() as session:
         tm = TropeManager(session=session)
-        sm = StyleManager(session=session)
         row = {
             "Title": "Dark Fallback Collision Test",
             "Author_1": "T. Author",
@@ -137,7 +132,7 @@ def test_fallback_tag_never_lands_on_a_real_semantically_close_trope(db_url, mon
         # since it's pre-seeded) returns the SAME vector as the real trope's, so a semantic
         # (cosine) match would be a guaranteed hit if the fallback path used standardize_trope.
         with patch.object(TropeManager, "_get_embedding", return_value=real_trope_embedding):
-            work = persist_enriched_work(session, row, tm, sm)
+            work = persist_enriched_work(session, row, tm)
             session.flush()
 
         linked_names = {

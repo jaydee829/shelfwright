@@ -16,7 +16,6 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl.ingest import HistoryIngestor
 from agentic_librarian.etl.persist import persist_enriched_work
 from agentic_librarian.scouts.metadata_scout import ScoutManager
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 csv_partitions = DynamicPartitionsDefinition(name="csv_files")
@@ -85,16 +84,7 @@ def enriched_metadata(
                 enriched_rows.append({**row.to_dict(), "skip_enrichment": True})
             else:
                 context.log.info(f"Enriching new entry: {title} ({fmt})")
-
-                # Informed Scouting: Fetch existing author baseline
-                author_styles = {}
-                author_obj = session.query(Author).filter(Author.name == primary_author).first()
-                if author_obj:
-                    author_styles = {s.attribute_type: s.style.name for s in author_obj.styles}
-
-                metadata = scout_manager.enrich(
-                    title=title, author=primary_author, format=fmt, author_styles=author_styles
-                )
+                metadata = scout_manager.enrich(title=title, author=primary_author, format=fmt)
                 # Merge original row with metadata
                 combined = {**row.to_dict(), **metadata, "skip_enrichment": False}
                 enriched_rows.append(combined)
@@ -108,12 +98,11 @@ def enriched_metadata(
 def vectorized_tropes(
     context: AssetExecutionContext, enriched_metadata: pd.DataFrame, db_manager: ResourceParam[DatabaseManager]
 ) -> None:
-    """Standardizes tropes/styles and saves metadata + reading history to the database."""
+    """Standardizes tropes and saves metadata + reading history to the database."""
 
     with as_user(_ingest_user_id()), db_manager.get_session() as session:
         trope_manager = TropeManager(session=session)
-        style_manager = StyleManager(session=session)
         for _, row in enriched_metadata.iterrows():
-            if persist_enriched_work(session, row.to_dict(), trope_manager, style_manager) is None:
+            if persist_enriched_work(session, row.to_dict(), trope_manager) is None:
                 context.log.warning(f"No contributors found for '{row['Title']}'. Skipping work creation.")
     context.log.info("Successfully vectorized tropes and updated database.")

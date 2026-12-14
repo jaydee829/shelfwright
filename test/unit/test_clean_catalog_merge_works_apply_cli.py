@@ -93,6 +93,38 @@ def test_merge_works_apply_drift_refusal_printout(monkeypatch, capsys, tmp_path)
     assert f"--merge-works-apply --yes --report {fresh_report_path}" in out
 
 
+def test_merge_works_apply_refuses_cleanly_on_a_live_legacy_style_row(monkeypatch, capsys, tmp_path):
+    """apply_works_merge's legacy-style guard (ADR-086) surfaces as a refusal with exit 1, the
+    transaction rolled back, not a traceback."""
+    from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
+
+    rolled_back = []
+
+    class _RollbackSess(_Sess):
+        def rollback(self):
+            rolled_back.append(True)
+
+    _patch_db(monkeypatch)
+    monkeypatch.setattr(
+        clean_catalog, "DatabaseManager", lambda db_url: type("M", (), {"get_session": lambda s: _RollbackSess()})()
+    )
+    report = tmp_path / "works-merge-reviewed.txt"
+    report.write_text("== PLAN TOKENS ==\n== END PLAN TOKENS ==\n", encoding="utf-8")
+
+    def _refuse(session, reviewed_report_path):
+        raise LegacyStyleRowsError("the legacy style tables are still in the live schema (work_styles: 1)")
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "apply_works_merge", _refuse)
+
+    rc = clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(report)])
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "REFUSING --merge-works-apply: the legacy style tables are still in the live schema (work_styles: 1)" in out
+    assert "applied:" not in out
+    assert rolled_back == [True]
+
+
 def test_merge_works_apply_success_prints_applied_counts_and_orphan_pointer(monkeypatch, capsys, tmp_path):
     """The generic 'applied:' counts loop plus the orphan-author pointer sentence (deliverable
     1.6) — printed only when the count is non-zero."""

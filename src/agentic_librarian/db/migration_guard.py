@@ -16,6 +16,15 @@ OLD revision's cold starts see a newer schema and must keep serving rather than
 crash-loop. The same tolerance lets an image roll back after a migration without
 requiring MIGRATION_GUARD=off. Only a schema that is BEHIND a *known* revision (not the
 head) fails startup.
+
+POST-DEPLOY migrations (ADR-086). A migration module that sets ``POST_DEPLOY = True``
+declares that the code shipped with it does not need it: it only removes or archives what
+that code no longer touches, so the code is deployed first and the migration applied after
+(the reverse order would leave the old code querying what had just been removed). The guard
+accepts a database that is behind the head by post-deploy migrations only: when the head
+and its ancestors down to some revision R are all post-deploy, a database at any of them
+or at R itself serves, with a warning naming what is still to apply. A post-deploy
+migration that is not at the top of history counts like any other.
 """
 
 import logging
@@ -43,6 +52,25 @@ def expected_head(config_path: str = "alembic.ini") -> str:
     if len(heads) != 1:
         raise MigrationMismatchError(f"expected exactly one alembic head, found {heads!r}")
     return heads[0]
+
+
+def post_deploy_tolerance(script: ScriptDirectory, head: str) -> dict[str, list[str]]:
+    """Database revisions this head still serves on, each with the post-deploy revisions
+    that remain to be applied on top of it (oldest first). Empty when the head is not a
+    post-deploy migration."""
+    tolerated: dict[str, list[str]] = {}
+    pending: list[str] = []  # post-deploy revisions from the one just seen up to the head
+    revision = script.get_revision(head)
+    while revision is not None and getattr(revision.module, "POST_DEPLOY", False) is True:
+        if pending:
+            tolerated[revision.revision] = list(pending)
+        pending.insert(0, revision.revision)
+        parent = revision.down_revision
+        if not isinstance(parent, str):
+            break  # a root or a merge point: stop rather than guess
+        tolerated[parent] = list(pending)
+        revision = script.get_revision(parent)
+    return tolerated
 
 
 def check_migrations(db_manager, config_path: str = "alembic.ini") -> None:
@@ -96,6 +124,17 @@ def check_migrations(db_manager, config_path: str = "alembic.ini") -> None:
         return
 
     if current == head:
+        return
+
+    still_to_apply = post_deploy_tolerance(script, head).get(current)
+    if still_to_apply:
+        logger.warning(
+            "migration guard: database is at %s, behind the code head %s by post-deploy migration(s) %s "
+            "only; continuing. Apply them after this deploy (alembic upgrade head).",
+            current,
+            head,
+            ", ".join(still_to_apply),
+        )
         return
 
     try:

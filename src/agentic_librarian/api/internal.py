@@ -237,7 +237,7 @@ def style_scout(
 
     base = {"work_id": str(work_id), "round": round_number}
     if not style_settings.writes_tags():
-        # The mode was switched back to legacy while this task was queued.
+        # The mode was switched to off while this task was queued.
         return {**base, "status": "mode_off"}
     try:
         retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0

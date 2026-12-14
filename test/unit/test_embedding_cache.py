@@ -66,11 +66,10 @@ def test_shared_client_requires_key(monkeypatch):
 def test_managers_share_the_module_cache(monkeypatch):
     calls = []
     monkeypatch.setattr(utils, "_shared_client", _fake_client(calls))
-    from agentic_librarian.scouts.style_manager import StyleManager
     from agentic_librarian.scouts.trope_manager import TropeManager
 
-    tm = TropeManager(session=MagicMock(), api_key="k")
-    sm = StyleManager(session=MagicMock(), api_key="k")
-    tm._get_embedding("Enemies to Lovers")
-    sm._get_embedding("Enemies to Lovers")  # same model+text -> cache hit
+    first = TropeManager(session=MagicMock(), api_key="k")
+    second = TropeManager(session=MagicMock(), api_key="k")
+    first._get_embedding("Enemies to Lovers")
+    second._get_embedding("Enemies to Lovers")  # another manager, same model+text -> cache hit
     assert len(calls) == 1

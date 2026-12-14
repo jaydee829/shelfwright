@@ -13,9 +13,12 @@ Seeded catalog (made-up titles beside well-known public author names):
   Harper L. Woods on *What Lies Beyond* (Woods keeps her own book);
 * left alone: an organization with "and" in its name, a "Jr." suffix, and a bystander.
 
-Every test compares the whole of `authors`, `work_contributors`, `author_styles`, the five
-style-tag tables and the scout records before and after, so a row changed that the report did
-not name fails."""
+Every test compares the whole of `authors`, `work_contributors`, the five style-tag tables
+and the scout records before and after, so a row changed that the report did not name fails.
+
+The retired legacy style tables (ADR-086) are neither read nor written by the tool; the last
+tests build their PRE-migration shape (live, with a foreign key into `authors`) and prove an
+apply that would delete an author holding a legacy row refuses before it writes."""
 
 from __future__ import annotations
 
@@ -26,14 +29,13 @@ from uuid import UUID
 import pytest
 from sqlalchemy import create_engine, select, text
 
+from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import (
     Author,
     AuthorScoutedStyleTag,
-    AuthorStyle,
     AuthorStyleTag,
     EditionStyleTag,
     NarratorStyleTag,
-    Style,
     StyleScoutRecord,
     StyleVocabularyTag,
     Work,
@@ -47,6 +49,7 @@ from agentic_librarian.style_vocab import merge, service
 from agentic_librarian.style_vocab.service import ScoutEvidence
 from agentic_librarian.style_vocab.vocabulary import Entity
 from test.gcs_fakes import FakeGcs
+from test.integration.legacy_style_tables import live_legacy_style_tables
 
 pytestmark = pytest.mark.db_integration
 
@@ -155,22 +158,6 @@ def _seed(manager) -> dict[str, UUID]:
             for author_key, role in credits:
                 session.add(WorkContributor(work_id=work.id, author_id=ids[author_key], role=role))
         session.flush()
-        styles = {name: Style(name=name, category="Author") for name in ("Fast-Paced", "Lyrical", "Wry")}
-        session.add_all(styles.values())
-        session.flush()
-        ids |= {f"style:{name}": style.id for name, style in styles.items()}
-        for author_key, style_name, attribute in [
-            ("pf", "Fast-Paced", "pacing"),
-            ("robertson", "Lyrical", "tone"),
-            ("robertson", "Wry", "humor"),
-            ("robertson_w", "Wry", "humor"),
-            ("lee", "Fast-Paced", "pacing"),
-            ("bystander", "Wry", "humor"),
-        ]:
-            session.add(
-                AuthorStyle(author_id=ids[author_key], style_id=styles[style_name].id, attribute_type=attribute)
-            )
-        session.flush()
     # One store per transaction (the service's rule).
     for entity, key, tags in [
         (Entity.WORK, "work:black", FAST),
@@ -191,30 +178,33 @@ def _seed(manager) -> dict[str, UUID]:
 def _snapshot(engine) -> dict[str, set]:
     """Every row of every table the repair may touch."""
     with engine.connect() as connection:
+        return _rows(connection)
 
-        def rows(sql: str) -> set:
-            return {tuple(row) for row in connection.execute(text(sql))}
 
-        names = dict(connection.execute(text("SELECT id, name FROM style_vocabulary")).all())
-        out = {
-            "authors": rows("SELECT id, name, bio FROM authors"),
-            "work_contributors": rows("SELECT work_id, author_id, role FROM work_contributors"),
-            "author_styles": rows("SELECT author_id, style_id, attribute_type FROM author_styles"),
-            "works": rows("SELECT * FROM works"),
-            "work_styles": rows("SELECT * FROM work_styles"),
+def _rows(connection) -> dict[str, set]:
+    """`_snapshot` read on a given connection or session (which sees its own transaction)."""
+
+    def rows(sql: str) -> set:
+        return {tuple(row) for row in connection.execute(text(sql))}
+
+    names = dict(connection.execute(text("SELECT id, name FROM style_vocabulary")).all())
+    out = {
+        "authors": rows("SELECT id, name, bio FROM authors"),
+        "work_contributors": rows("SELECT work_id, author_id, role FROM work_contributors"),
+        "works": rows("SELECT * FROM works"),
+    }
+    for label, (model, owner) in _LINK_TABLES.items():
+        table = model.__tablename__
+        out[f"tags:{label}"] = {
+            (owner_id, names[vocabulary_id])
+            for owner_id, vocabulary_id in connection.execute(text(f"SELECT {owner}, vocabulary_id FROM {table}"))
         }
-        for label, (model, owner) in _LINK_TABLES.items():
-            table = model.__tablename__
-            out[f"tags:{label}"] = {
-                (owner_id, names[vocabulary_id])
-                for owner_id, vocabulary_id in connection.execute(text(f"SELECT {owner}, vocabulary_id FROM {table}"))
-            }
-        out["records"] = {
-            (owner, row[owner], row["outcome"], row["attempts"])
-            for row in connection.execute(text("SELECT * FROM style_scout_records")).mappings()
-            for owner in _RECORD_OWNERS
-            if row[owner] is not None
-        }
+    out["records"] = {
+        (owner, row[owner], row["outcome"], row["attempts"])
+        for row in connection.execute(text("SELECT * FROM style_scout_records")).mappings()
+        for owner in _RECORD_OWNERS
+        if row[owner] is not None
+    }
     return out
 
 
@@ -304,15 +294,8 @@ def test_dry_run_then_apply_repairs_every_class_and_nothing_else(manager, tmp_pa
     retired_ids = {
         ids[k] for k in ("pf", "pe", "farmer_combined", "robertson", "zevin_typo", "azzarello", "lee", "williams")
     }
-    s_ids = {v: k[len("style:") :] for k, v in ids.items() if k.startswith("style:")}
-    assert {
-        (r["author_name"], r["style_name"], r["category"], r["attribute_type"]) for r in archive["legacy_author_styles"]
-    } == {
-        ("James Patterson & Candice Fox", "Fast-Paced", "Author", "pacing"),
-        ("Edward Robertson", "Wry", "Author", "humor"),  # the survivor already has it
-        ("Jim Lee", "Fast-Paced", "Author", "pacing"),
-    }
-    assert all(s_ids[UUID(r["style_id"])] == r["style_name"] for r in archive["legacy_author_styles"])
+    assert set(archive) == {"scouted_style_tags", "scout_records", "blended_profiles"}
+    assert not any(token[0].endswith("_legacy_style") for token in report["operations"])
     # Scouted tags of the rows whose tags are dropped (Edward Robertson's move to the survivor).
     assert {(UUID(r["author_id"]), r["tag_name"]) for r in archive["scouted_style_tags"]} == {
         row for row in before["tags:author_scouted"] if row[0] in retired_ids and row[0] != ids["robertson"]
@@ -377,17 +360,9 @@ def test_dry_run_then_apply_repairs_every_class_and_nothing_else(manager, tmp_pa
         + 2 * by_operation["repoint_link"]
     )
 
-    # Legacy author styles: the loser's new one moved, its duplicate dropped; combined/orphan deleted.
-    s = {k[len("style:") :]: v for k, v in ids.items() if k.startswith("style:")}
-    assert after["author_styles"] == {
-        (ids["robertson_w"], s["Lyrical"], "tone"),
-        (ids["robertson_w"], s["Wry"], "humor"),
-        (ids["bystander"], s["Wry"], "humor"),
-    }
-
     # Style tags and scout records.
     assert after["tags:work"] == before["tags:work"]
-    assert after["work_styles"] == before["work_styles"] and after["works"] == before["works"]
+    assert after["works"] == before["works"]
     scouted = after["tags:author_scouted"]
     assert {owner for owner, _ in scouted} == {ids["robertson_w"], ids["zevin"], ids["bystander"]}
     # The survivor had none: it took the loser's tags. Zevin kept her own; the typo's were dropped.
@@ -686,3 +661,61 @@ def test_apply_without_style_rows_on_any_author_still_runs(manager, tmp_path):
         assert set(session.execute(select(Author.name)).scalars()) == {"Invented Q. Writer"}
         assert session.execute(select(StyleScoutRecord.id)).first() is None
         assert session.execute(select(StyleVocabularyTag.id)).first() is not None  # the seed is untouched
+
+
+# --- the retired legacy style tables, in their pre-migration shape -----------------------------------
+
+
+@pytest.fixture
+def legacy(db_url):
+    with live_legacy_style_tables(db_url) as tables:
+        yield tables
+
+
+@pytest.mark.parametrize(
+    ("doomed", "operation"),
+    [("pf", acr.RETIRE_COMBINED), ("robertson", acr.MERGE_AUTHOR), ("lee", acr.RETIRE_ORPHAN)],
+)
+def test_apply_refuses_before_any_write_when_a_deleted_author_has_a_live_legacy_style_row(
+    manager, tmp_path, legacy, doomed, operation
+):
+    ids = _seed(manager)
+    with manager.get_session() as session:
+        legacy.add(session, "author_styles", ids[doomed])
+    report_path, report = _plan_with_removals(tmp_path, ids)
+    # The plan deletes the author anyway: the tool no longer reads the legacy tables.
+    assert any(op[0] == operation and op[1] == str(ids[doomed]) for op in report["operations"])
+    before = _snapshot(manager.engine) | legacy.rows()
+
+    parsed = acr.parse_report(report_path.read_text(encoding="utf-8"))
+    with manager.get_session() as session:
+        with pytest.raises(LegacyStyleRowsError, match="author_styles: 1"):
+            acr.apply_report(session, parsed)
+        # Same transaction, before the rollback: nothing was written.
+        assert _rows(session) | legacy.rows(session) == before
+        session.rollback()
+    assert _snapshot(manager.engine) | legacy.rows() == before
+
+
+def test_the_cli_refuses_on_a_legacy_row_and_applies_once_it_is_gone(manager, tmp_path, legacy, capsys):
+    ids = _seed(manager)
+    with manager.get_session() as session:
+        legacy.add(session, "author_styles", ids["pf"])  # retired by the plan
+        legacy.add(session, "author_styles", ids["robertson_w"])  # a merge survivor: never in the way
+    report_path, _report = _plan_with_removals(tmp_path, ids)
+    before = _snapshot(manager.engine) | legacy.rows()
+    capsys.readouterr()
+
+    assert acr.main(["--apply", "--report", str(report_path)]) == 1
+    out = capsys.readouterr().out
+    assert "REFUSED: the legacy style tables are still in the live schema" in out
+    assert "author_styles: 1" in out
+    assert _snapshot(manager.engine) | legacy.rows() == before
+
+    # As after the archive migration: the combined row's legacy row is gone, and the same
+    # reviewed report applies. The survivor's legacy row is not touched.
+    with manager.get_session() as session:
+        legacy.remove(session, "author_styles", ids["pf"])
+    assert acr.main(["--apply", "--report", str(report_path)]) == 0
+    assert ids["pf"] not in _names(manager.engine)
+    assert {row[0] for row in legacy.rows()["author_styles"]} == {ids["robertson_w"]}

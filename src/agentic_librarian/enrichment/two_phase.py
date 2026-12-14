@@ -45,8 +45,6 @@ from agentic_librarian.orchestration.definitions import (
     create_deep_scout_manager,
     create_fast_scout_manager,
 )
-from agentic_librarian.scouts.metadata_scout import StyleScout
-from agentic_librarian.scouts.style_manager import StyleManager
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import settings as style_settings
@@ -98,17 +96,19 @@ def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tr
 
 def _persist_row(session, row: dict) -> Work | None:
     """Persist a scouted row via the shared function (the only part needing a session)."""
-    return persist_enriched_work(session, row, TropeManager(session=session), StyleManager(session=session))
+    return persist_enriched_work(session, row, TropeManager(session=session))
 
 
 def _request_style_scout(work_id: UUID) -> None:
     """GH #72: after a completed pass, ask for the evidence style scout of the work's
     unscouted subjects (its own Cloud Tasks request; see enrichment/style_scout.py). A
-    no-op in the default `legacy` mode. Called with NO session open, and it never raises:
-    the pass has already committed and must not be failed or retried by this."""
-    if not style_settings.writes_tags():
-        return
+    no-op in `off` mode. Called with NO session open, and it never raises:
+    the pass has already committed and must not be failed or retried by this. That includes
+    a retired or unknown STYLE_SCOUT_MODE, which the API refuses at startup but a process
+    that skipped the check could still hold."""
     try:
+        if not style_settings.writes_tags():
+            return
         from agentic_librarian.enrichment import style_scout
 
         style_scout.request(work_id, db_manager=db_manager, user_id=current_user_id.get())
@@ -264,10 +264,10 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
 def complete_edition(work_id: UUID, fmt: str) -> str:
     """Format-completion pass (history-format-edit spec): fill the (work_id, fmt)
     edition's metadata after a history-entry format change. Fast API scouts always
-    (ISBN, pages/audio minutes, publication date); audiobook scouts + per-narrator
-    style scouting only when fmt is an audiobook. Deliberately NEVER LLMTropeScout or
-    author/work-style scouting — the Work is unchanged; this pass must not touch
-    deep_enriched_at or the deep pass's retry gating.
+    (ISBN, pages/audio minutes, publication date); audiobook scouts only when fmt is an
+    audiobook. Deliberately NEVER LLMTropeScout — the Work is unchanged; this pass must not
+    touch deep_enriched_at or the deep pass's retry gating. Style is not scouted here: for
+    an audiobook the evidence style scout is requested once the pass is done (GH #72).
 
     Same session discipline as the other passes here (#94): short read session, scouts
     with NO session held, fresh write session. Idempotent (all merges) — Cloud Tasks
@@ -306,25 +306,6 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
         return "empty"
 
     narrator_names = [n for n in (enriched.get("narrator_names") or []) if isinstance(n, str) and n.strip()]
-    narrator_styles: dict[str, dict] = {}
-    # GH #72: `tags` mode writes no legacy narrator style; the evidence scout requested at
-    # the end of this pass tags the narrators and the audiobook edition instead.
-    if "audiobook" in fmt.lower() and narrator_names and style_settings.writes_legacy():
-        style_scout = StyleScout()
-        for n_name in narrator_names:
-            try:
-                narrator_styles[n_name] = style_scout.scout_narrator_style(n_name)
-            except Exception:  # noqa: BLE001 - style scouting is additive; narrators still merge without it
-                logger.warning("narrator style scout failed for %r — merging narrator without styles", n_name)
-
-    # GH #123: warm the embedding LRU for every style string the persist will standardize,
-    # so no network embed happens inside the write session.
-    for style_map in narrator_styles.values():
-        for style_text in style_map.values():
-            try:
-                get_cached_embedding(EMBED_MODEL, style_text)
-            except Exception:  # noqa: BLE001 - warming is best-effort; _safe_standardize degrades in-session
-                logger.warning("embed warm failed for %r — persist will retry in-session", style_text)
 
     with db_manager.get_session() as session:
         if session.get(Work, work_id) is None:
@@ -346,12 +327,10 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
             audio_minutes=enriched.get("audio_minutes"),
             publication_date=enriched.get("publication_date"),
             narrator_names=narrator_names,
-            narrator_styles=narrator_styles,
-            style_manager=StyleManager(session=session),
         )
         session.flush()
     if "audiobook" in fmt.lower():
-        # A new audiobook edition and its narrators; a no-op in the default `legacy` mode.
+        # A new audiobook edition and its narrators; a no-op in `off` mode.
         _request_style_scout(work_id)
     return "done"
 
@@ -359,7 +338,7 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
 def enrich_deep(work_id: UUID) -> str:
     """Deep pass (Cloud Tasks target). The pass itself is `_enrich_deep_pass`, whose
     docstring lists the return values. GH #72: when the pass returns "done" or "redirected",
-    and STYLE_SCOUT_MODE is `both` or `tags`, the evidence style scout is requested for the
+    and STYLE_SCOUT_MODE is `tags`, the evidence style scout is requested for the
     work, after every session of the pass has closed. On a redirect the work scouted is the
     twin the data landed on, not the duplicate that was invoked. "empty" requests nothing
     (see `_enrich_deep_pass`)."""
@@ -435,10 +414,7 @@ def _enrich_deep_pass(work_id: UUID, completed: list[UUID]) -> str:
         title = work.title  # scalars captured before close (detached-instance rule)
         fmt = work.editions[0].format if work.editions else "ebook"
 
-    # GH #72: in `tags` mode the legacy free-text StyleScout is left out of the deep tier, so
-    # no legacy style row is written; `legacy` (default) and `both` keep it.
-    manager = create_deep_scout_manager(legacy_style=style_settings.writes_legacy())
-    row = _run_scouts(manager, title=title, author=author, fmt=fmt)
+    row = _run_scouts(create_deep_scout_manager(), title=title, author=author, fmt=fmt)
     if row is None:
         # scouts found nothing to add; the pass is done (not retryable on its own), but
         # stamp completion so the requeue sweep doesn't treat this work as never-attempted.

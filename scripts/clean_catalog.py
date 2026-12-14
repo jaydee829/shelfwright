@@ -23,7 +23,7 @@ the reviewed --report (default: newest data/reports/dedup-*.txt) — refuses if 
 --repair-fallbacks-apply likewise re-plans fresh and refuses on any drift from --report (required,
 no default — GH #70). --merge-works (Spec 2026-07-14 PR-2 part 1) is detection/planning ONLY —
 always a dry-run. --merge-works-apply (PR-2 part 2, H2) executes the merge composition (editions/
-suggestions/trope+style links/contributors/detected_duplicates/Work-row deletion) behind the same
+suggestions/trope links/contributors/detected_duplicates/Work-row deletion) behind the same
 drift-refusing gate — requires --yes and --report (no default, same as --repair-fallbacks-apply).
 --promote-pair (H4) is the operator's front door for hand-promoting a duplicate pair the detection
 classes missed (e.g. a works_fuzzy_report_only pair, or one an operator just spots by eye): it
@@ -40,6 +40,7 @@ from uuid import UUID
 
 from sqlalchemy import func
 
+from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import Trope, Work
 from agentic_librarian.db.session import DatabaseManager, resolve_database_url
 from agentic_librarian.etl import contributor_dedup, dedup_backfill, enrichment_sweep, fallback_repair, trope_backfill
@@ -74,14 +75,12 @@ def _write_dedup_report(plan) -> Path:
     for g in plan.duplicate_authors:
         lines.append(f"  survivor={g.survivor_id} ({g.survivor_name!r})  losers={g.loser_ids} ({g.loser_names!r})")
         lines.append(f"    repoint_links={g.repoint_links}  delete_links={g.delete_links}")
-        lines.append(f"    repoint_styles={g.repoint_styles}  delete_styles={g.delete_styles}")
     lines.append("")
 
     lines.append(f"duplicate_narrators: {len(plan.duplicate_narrators)} groups")
     for g in plan.duplicate_narrators:
         lines.append(f"  survivor={g.survivor_id} ({g.survivor_name!r})  losers={g.loser_ids} ({g.loser_names!r})")
         lines.append(f"    repoint_links={g.repoint_links}  delete_links={g.delete_links}")
-        lines.append(f"    repoint_styles={g.repoint_styles}  delete_styles={g.delete_styles}")
     lines.append("")
 
     lines.append(f"duplicate_editions: {len(plan.duplicate_editions)} groups")
@@ -162,8 +161,10 @@ def _parse_plan_ids(report_text: str) -> dict[str, set[str]]:
     missing (an old-format report, or the wrong file); if the '== END PLAN IDS ==' terminator is
     missing (a truncated report — e.g. a write that got cut off mid-file); or if a line that
     looks like a class header (starts with '[') doesn't actually parse as one (a malformed
-    header must not be silently absorbed as a plain id token). --apply catches this ValueError
-    and refuses rather than proceeding against a corrupt or incomplete reviewed set."""
+    header must not be silently absorbed as a plain id token); or if the report carries legacy
+    author_styles/narrator_styles tokens (written before the legacy style tables were retired —
+    see dedup_backfill.legacy_style_tokens). --apply catches this ValueError and refuses rather
+    than proceeding against a corrupt, incomplete or outdated reviewed set."""
     lines = report_text.splitlines()
     try:
         start = lines.index("== PLAN IDS ==")
@@ -187,6 +188,13 @@ def _parse_plan_ids(report_text: str) -> dict[str, set[str]]:
             continue
         if current is not None and line:
             out[current].add(line)
+    legacy = sorted(dedup_backfill.legacy_style_tokens(out))
+    if legacy:
+        raise ValueError(
+            f"report carries {len(legacy)} legacy style-link token(s) (e.g. {legacy[0]}): it was written before "
+            "the legacy style tables were retired and plans work this code no longer does. Run a new --dry-run "
+            "and review that report."
+        )
     return out
 
 
@@ -311,7 +319,7 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
                 f"repoint_to_read={len(comp.repoint_to_read_ids)}  "
                 f"drop_duplicate_to_read={len(comp.drop_duplicate_to_read_ids)}  "
                 f"relink_to_read={len(comp.relink_to_read)}  "
-                f"copy_links={len(comp.copy_trope_links) + len(comp.copy_style_links)}  "
+                f"copy_links={len(comp.copy_trope_links)}  "
                 f"copy_contributors={len(comp.copy_contributors)}  "
                 f"delete_detections={len(comp.delete_detection_pairs)}  "
                 f"delete_works={len(comp.delete_work_ids)}"
@@ -363,6 +371,10 @@ def _run_merge_works_apply(manager: DatabaseManager, args, url: str, safe: str) 
             )
             return 1
         except (OSError, ValueError) as exc:
+            print(f"\nREFUSING --merge-works-apply: {exc}")
+            return 1
+        except LegacyStyleRowsError as exc:
+            session.rollback()
             print(f"\nREFUSING --merge-works-apply: {exc}")
             return 1
 
@@ -554,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
             "each cluster independently and can never grow an applyable cluster. Each cluster shows "
             "its deterministic survivor pick (most justified trope links -> newest "
             "deep_enriched_at -> most editions -> lowest UUID), plus the per-cluster merge "
-            "composition (editions/suggestions/trope+style links/contributors/detected_"
+            "composition (editions/suggestions/trope links/contributors/detected_"
             "duplicates/Work-row deletion) that --merge-works-apply would execute. Writes "
             "data/reports/works-merge-<UTC timestamp>.txt for review — the same report "
             "--merge-works-apply's drift gate cross-checks a fresh re-plan against."
@@ -686,7 +698,12 @@ def main(argv: list[str] | None = None) -> int:
             early = _refuse(args, url, safe)
             if early is not None:
                 return early
-            applied = contributor_dedup.apply_contributor_changes(session)
+            try:
+                applied = contributor_dedup.apply_contributor_changes(session)
+            except LegacyStyleRowsError as exc:
+                session.rollback()
+                print(f"\nREFUSING --apply: {exc}")
+                return 1
             print(f"\napplied: merged {len(applied)} groups.")
             return 0
 
@@ -824,7 +841,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\nre-review {report_path}, then re-run --apply --yes --report {report_path}")
                 return 1
 
-            applied = dedup_backfill.apply_dedup(session, plan)
+            try:
+                applied = dedup_backfill.apply_dedup(session, plan)
+            except LegacyStyleRowsError as exc:
+                session.rollback()
+                print(f"\nREFUSING --apply: {exc}")
+                return 1
             print("\napplied:")
             for key, count in applied.items():
                 print(f"  {key:32} {count}")

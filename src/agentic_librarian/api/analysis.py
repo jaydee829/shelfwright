@@ -16,13 +16,10 @@ from sqlalchemy.orm import joinedload
 from agentic_librarian.api import analysis_style
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.db.models import (
-    Author,
-    AuthorStyle,
     Edition,
     ReadingHistory,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -63,16 +60,6 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
                 .selectinload(Work.tropes)
                 .joinedload(WorkTrope.trope),
                 joinedload(ReadingHistory.edition).selectinload(Edition.narrators),
-                joinedload(ReadingHistory.edition)
-                .joinedload(Edition.work)
-                .selectinload(Work.contributors)
-                .joinedload(WorkContributor.author)
-                .selectinload(Author.styles)
-                .joinedload(AuthorStyle.style),
-                joinedload(ReadingHistory.edition)
-                .joinedload(Edition.work)
-                .selectinload(Work.styles)
-                .joinedload(WorkStyle.style),
             )
             .all()
         )
@@ -86,8 +73,7 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
         authors: Counter = Counter()
         narrators: Counter = Counter()
         author_names: set[str] = set()
-        style_maps: list[dict] = []
-        # GH #72: a tagged work is read from its tags, any other from its legacy styles.
+        # GH #72, ADR-086: style comes from a work's tags; an untagged work adds nothing.
         tagged = style_reads.work_style_tags(session, {r.edition.work_id for r in rows})
         tagged_scores: list[dict[str, float]] = []
         tagged_names: list[list[str]] = []
@@ -112,21 +98,9 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             if work.id in tagged:
                 tagged_scores.append(style_reads.radar_axis_scores(tagged[work.id]))
                 tagged_names.append(style_reads.cloud_tag_names(tagged[work.id]))
-                continue
-            # Per-work style map: author baseline overlaid with work-specific overrides.
-            # For co-authored works the baseline is last-author-wins per attribute (rare at
-            # this scale; merging across co-authors is a deferred product decision).
-            baseline: dict = {}
-            for c in work.contributors:
-                if c.role == "Author" and c.author:
-                    for asty in c.author.styles:
-                        baseline[asty.attribute_type] = asty.style
-            overrides = {wsty.attribute_type: wsty.style for wsty in work.styles}
-            style_maps.append({**baseline, **overrides})
 
-        embed = analysis_style.default_embedder()
-        style_radar = analysis_style.aggregate_radar(style_maps, embed, tagged_scores)
-        style_cloud = analysis_style.aggregate_cloud(style_maps, tagged_names=tagged_names)
+        style_radar = analysis_style.aggregate_radar(tagged_scores)
+        style_cloud = analysis_style.aggregate_cloud(tagged_names)
 
         return {
             "snapshot": {
