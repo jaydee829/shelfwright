@@ -3341,3 +3341,134 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   shared group, finding a wrong ISBN on a single work). The lookup and judge are reusable for
   such an operator tool; it needs a plan -> report -> apply workflow (CLAUDE.md rules 6-7).
 - The web-search fallback (part 3 of #201) is not part of this decision.
+
+### ADR-084: The web-search fallback identifies a book the catalog sources missed, retries them with the corrected names, and creates a book from the web record only past a structural verification bar (2026-12-13)
+
+**Context:**
+- GH #201 part 3. After ADR-075 (#145/#197) a book that every catalog source misses, or whose
+  every record the guard throws out, is "not found": a misspelled title, a small indie book,
+  a very old one. ADR-083 added Open Library as a third source; this is what happens when all
+  three miss.
+- Evidence from 2026-12-11 (#201): asked a plain factual question, the grounded model
+  searched and answered correctly for books released after its training; asked to fill a
+  form, it did not search at all. Risks named in #197: invented numbers, the model echoing
+  the title it was given.
+- Grounded calls share gemini-2.5-flash's 1,500-a-day free allowance with production
+  enrichment and the catalog style re-scout (~1,200 a day until about 2026-12-15).
+- Owner decisions (2026-12-13, #216 follow-up): (a) a switch, off by default, with its own
+  daily cap of about 25 searches, also counted in the shared grounded budget; (b) a marker
+  column on the work; (c) NEVER create a book from what the reader typed alone: the search
+  identifies the book and corrects its names, the catalog sources are retried with them, and
+  only a confident web identification ever creates a book.
+
+**Decision:**
+- **When it runs**: in the fast pass (`two_phase.enrich_fast`, so every entry point: add
+  book, To Read save, import row, the Librarian's tool), only after the catalog tier returned
+  nothing, whether it found nothing or the record guard discarded everything. Never in the
+  completion pass, the deep pass or the Flow-1 ETL.
+- **Gates, in order** (`enrichment/web_fallback.rescue`): `WEB_FALLBACK_MODE=on` (repo
+  Variable via deploy.yml, `|| 'off'`); `budgets.enrichment_allowed` (the shared per-user and
+  global grounded budget); a provider that reports its searches (Gemini; the Claude backend
+  leaves no grounding record, so the fallback does not run there); the daily cap
+  (`WEB_FALLBACK_DAILY_CAP`, default 25): `reserve` counts today's (UTC) rows of
+  `web_fallback_searches` under a transaction-scoped advisory lock and inserts a `pending`
+  row, so concurrent passes cannot overrun it. Failing any gate: "not found", as before.
+- **The search** (`scouts/web_identify.py`): one grounded RESEARCH call, a plain question
+  about the typed title and author that says they may be misspelled, asks for the exact
+  title and author as published, the first year, genres, a short description and which kinds
+  of sites list it, and ends with a `VERIFIED: true|false` line. It never asks for an ISBN or
+  a page count. Then one EXTRACT call without search turns the note into JSON (found, title,
+  author, year, up to 5 genres, description). The queries and sources are read from the
+  provider's grounding record, never from the model: on the Gemini API each source's page
+  `title` is its domain (the API docs' example; `GroundingChunkWeb.domain` is documented as
+  not supported there), and the URI is a redirect, so `grounded_llm.GroundedAnswer` (URIs
+  only) cannot give domains; `GeminiWebSearch` makes its own call and reuses grounded_llm's
+  helpers, including usage metering, without changing that module. 1 grounded + 1 ungrounded
+  call per search.
+- **IDENTIFIED** (may the found names be used): the provider records a search (grounding
+  record present, at least one query); the extraction found one book with a title and an
+  author; it is not a derivative (the guard's list); and the found names are a plausible
+  correction of the typed ones: each title matches by the guard's title rule or is within a
+  0.75 similarity ratio of the typed one (folded), and the author matches by the guard's
+  author rule or within 0.75. "The Hobbit" for a typed "The Wumple", or "Children of Dune"
+  for "Dune", is another book and is not used.
+- **Identified, then** (in order): the found names are looked up in the catalog (the book may
+  already be there under its real spelling: returned, nothing written); else the catalog tier
+  is RETRIED with them (skipped when they equal the typed names, which just missed); a record
+  it accepts is persisted as a normal book under the found names, through the same record
+  guard and ISBN cross-check (ADR-075/083 untouched). This is the spelling-fix path.
+- **VERIFIED** (may a book be created from the web record alone, when the retry missed too):
+  identified, and every one of:
+  1. the echo guard: a search query contains the typed title (folded, without a series
+     parenthetical): the model searched for what the reader typed;
+  2. at least 2 distinct web SITES among the provider's sources (subdomains and `www.` count
+     once; `amazon.co.uk` is one site);
+  3. at least one is a book-specific source (`web_identify.BOOK_DOMAINS`: retailers, library
+     and union catalogues, reader databases and review sites, the large publishers). A forum
+     or social post never is; an indie book's own author or publisher site counts toward the
+     two sites but not as this source;
+  4. the research note names the found title and the found author;
+  5. the note's last `VERIFIED:` line says true.
+  The bar is checked from the provider's record and fixed text, so each clause is a unit
+  test that takes it away from an otherwise passing case.
+- **What a verified record stores**: the found title and author, description, up to 5 genres
+  (through the usual genre cleaning) and the first year, where found; never an ISBN or page
+  count. The work gets `works.metadata_source = 'web_search'` (migration `6878bf489d84`).
+- **Every search is a row** of `web_fallback_searches` (searched_at, outcome, work_id; no
+  title or author), outcome one of `pending | not_identified | existing | corrected | created
+  | insufficient | error`. The outcome is written in the same transaction as the book
+  (corrected/created/existing) or in a short session (the others). A search that died
+  mid-way stays `pending` and still counts against the cap.
+- **The deep pass knows**: an empty deep pass on a work with the marker is final (200
+  `empty_web_identified`), not retried. A book no catalog source has is exactly the one the
+  trope scout cannot place, and the normal empty-pass path would buy up to 8 more paid deep
+  passes for the same empty answer.
+- **Rule 11**: `Work.metadata_source` is `deferred`, has a `FetchedValue` server default (no
+  DDL default; the ORM leaves it out of an INSERT when unset) and the Work mapper has
+  `eager_defaults=False` (otherwise an INSERT would `RETURNING` it). So every load and insert
+  of Work works against a database that has not run the migration;
+  `test_web_fallback_db.py` drives the fast pass and an entity load at `b8c9d0e1f2a3`. Only
+  the fallback writes the column or the table, and it is off by default. The migration is
+  still applied BEFORE merge (ADR-058). Its id is random (`6878bf489d84`); RE-POINT BEFORE MERGE: #218 adds `c9d0e1f2a3b4` -> `d0e1f2a3b4c5` on the same parent (`b8c9d0e1f2a3`) and merges first; once it is on main, this revision's down_revision becomes `d0e1f2a3b4c5` (with DOWN_REVISION in test_web_fallback_migration.py and PRE in test_web_fallback_db.py), so history stays one line.
+
+**Cost and latency:**
+- Per affected work: 1 grounded call (counted in the 1,500/day free allowance and in
+  `enrichment_allowed`'s usage rows) + 1 ungrounded extraction, and on a spelling fix one
+  more catalog tier run (2-4 HTTP requests, no model call). At most 25 searches a day by
+  default, so at most 25 grounded calls a day.
+- Added time, by estimate (no live call was made): a grounded call is typically several
+  seconds and can be 10-20 s, the extraction a few seconds, a catalog retry about 2-3 s.
+  The interactive POST /books waits for it; Cloud Run's request timeout is 300 s.
+
+**Alternatives considered:**
+- Create the book from the typed names when the search is unsure -> rejected (owner): a typo
+  would become a catalog entry.
+- Read domains from `GroundedAnswer.source_uris` -> impossible on the Gemini API (redirect
+  URIs). Resolving each redirect -> one more HTTP request per source, for what the grounding
+  record already says.
+- Count the cap from `usage` rows -> they do not say which feature made the call. Count it
+  in-process -> two instances double it and a deploy resets it. A small table it is; it also
+  answers "how often does the fallback help" from its outcomes.
+- Ask the model for structured JSON while searching -> on 2.5 Flash a schema-bound answer
+  comes back without the grounding record (ADR-080), so the research is prose and the JSON a
+  second, unsearched call.
+- Fire only when every record was discarded, not when nothing was found (#201's first
+  wording) -> changed by the owner: the spelling-fix path is the main value, and a typo is
+  exactly the "nothing found" case. The verification bar, not the trigger, keeps typos out.
+
+**Consequences / residuals:**
+- **Off until the owner turns it on** (after the re-scout). Setting `WEB_FALLBACK_MODE=on`
+  needs the migration applied first.
+- **Heuristic bounds**: the 0.75 similarity can refuse a heavily misspelled title (the book
+  stays "not found") and accept a near-twin title by the same author (a sequel named almost
+  alike; the catalog retry and its guard then decide, or the bar does). The book-domain list
+  is a list: a legitimate small-press listing elsewhere does not satisfy clause 3.
+- **The model can still be wrong about details** of a created book (year, genres,
+  description); those come from its note, not a catalog. The marker says so. Names are
+  checked against the note and the sources' sites, not against each page's content.
+- **Page titles as domains is the Gemini API's documented shape, not verified live here**
+  (no live model call was allowed); a provider change that puts real page titles there makes
+  `source_domain` fall back to the URI host, which is the redirect, so clause 2 fails closed
+  (not found, never a wrong creation).
+- A search the process loses mid-way (a killed request) stays `pending` and costs a slot.
+- The fallback runs only in the fast pass; a work already created is never re-identified.

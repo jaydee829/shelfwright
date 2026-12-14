@@ -1,0 +1,256 @@
+"""GH #201 part 3: the fast pass's web-search fallback, every branch, without a database.
+
+`reserve` and `finish` (the cap and the bookkeeping) are replaced by recorders, and the search
+by a fake; what each branch hands back and records is asserted whole. The real cap, the real
+writes and the fast pass end to end are in test/integration/test_web_fallback_db.py."""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+import pytest
+
+from agentic_librarian.db import models
+from agentic_librarian.enrichment import web_fallback as wf
+from agentic_librarian.scouts import web_identify as wi
+
+TYPED = ("Projct Hail Mery", "Andy Wier")
+FOUND = ("Project Hail Mary", "Andy Weir")
+SEARCH_ID = uuid4()
+NOTE = "Project Hail Mary is a 2021 science fiction novel by Andy Weir.\nVERIFIED: true"
+
+
+def _evidence(**changes) -> wi.WebEvidence:
+    base = {
+        "text": NOTE,
+        "queries": ("Projct Hail Mery Andy Wier",),
+        "sources": (wi.WebSource(None, "goodreads.com"), wi.WebSource(None, "penguinrandomhouse.com")),
+        "record": "present",
+    }
+    return wi.WebEvidence(**{**base, **changes})
+
+
+EXTRACTION = (
+    '{"found": true, "title": "Project Hail Mary", "author": "Andy Weir", "first_published_year": 2021, '
+    '"genres": ["Science Fiction"], "description": "An astronaut wakes alone."}'
+)
+
+
+class Searcher:
+    def __init__(
+        self, evidence: wi.WebEvidence | None = None, extraction: str = EXTRACTION, error: Exception | None = None
+    ):
+        self.evidence = evidence or _evidence()
+        self.extraction = extraction
+        self.error = error
+        self.calls = 0
+
+    def search(self, prompt):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.evidence
+
+    def extract(self, prompt):
+        return self.extraction
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """The switch on, budget allowed, a free cap; records what was reserved and finished."""
+    state = {"reserved": 0, "finished": [], "existing": None, "scouted": [], "scout_row": None}
+    monkeypatch.setenv(wf.MODE_ENV, "on")
+    monkeypatch.setattr(wf.budgets, "enrichment_allowed", lambda user_id: (True, ""))
+
+    def reserve(db_manager):
+        state["reserved"] += 1
+        return SEARCH_ID
+
+    monkeypatch.setattr(wf, "reserve", reserve)
+    monkeypatch.setattr(
+        wf, "finish", lambda db, sid, outcome, work_id=None: state["finished"].append((sid, outcome, work_id))
+    )
+    return state
+
+
+def _rescue(state, searcher, typed=TYPED):
+    def run_scouts(title, author):
+        state["scouted"].append((title, author))
+        return state["scout_row"]
+
+    return wf.rescue(
+        *typed,
+        "ebook",
+        db_manager=object(),
+        find_existing=lambda t, a: state["existing"],
+        run_scouts=run_scouts,
+        searcher=searcher,
+    )
+
+
+def test_off_by_default_nothing_is_searched_or_counted(world, monkeypatch):
+    monkeypatch.delenv(wf.MODE_ENV)
+    searcher = Searcher()
+
+    assert _rescue(world, searcher) is None
+    assert (searcher.calls, world["reserved"], world["finished"]) == (0, 0, [])
+
+
+def test_over_the_shared_grounded_budget_nothing_is_searched(world, monkeypatch):
+    monkeypatch.setattr(
+        wf.budgets, "enrichment_allowed", lambda user_id: (False, "global grounded-call governor reached")
+    )
+    searcher = Searcher()
+
+    assert _rescue(world, searcher) is None
+    assert (searcher.calls, world["reserved"]) == (0, 0)
+
+
+def test_past_the_daily_cap_nothing_is_searched(world, monkeypatch):
+    monkeypatch.setattr(wf, "reserve", lambda db_manager: None)
+    searcher = Searcher()
+
+    assert _rescue(world, searcher) is None
+    assert (searcher.calls, world["finished"]) == (0, [])
+
+
+def test_a_cap_that_cannot_be_read_searches_nothing_and_never_raises(world, monkeypatch):
+    """Switched on before its migration (no web_fallback_searches table): fail closed to
+    "not found", never a 500 from the add-a-book request."""
+
+    def broken(db_manager):
+        raise RuntimeError('relation "web_fallback_searches" does not exist')
+
+    monkeypatch.setattr(wf, "reserve", broken)
+    searcher = Searcher()
+
+    assert _rescue(world, searcher) is None
+    assert (searcher.calls, world["finished"]) == (0, [])
+
+
+def test_a_search_that_fails_is_recorded_and_not_found(world):
+    assert _rescue(world, Searcher(error=RuntimeError("503 from the model"))) is None
+    assert world["finished"] == [(SEARCH_ID, wf.ERROR, None)]
+    assert world["scouted"] == []
+
+
+def test_not_identified_is_recorded_and_not_found(world):
+    assert _rescue(world, Searcher(extraction='{"found": false}')) is None
+    assert world["finished"] == [(SEARCH_ID, wf.NOT_IDENTIFIED, None)]
+    assert world["scouted"] == []
+
+
+def test_the_corrected_book_already_in_the_catalog_is_returned(world):
+    world["existing"] = existing = uuid4()
+
+    rescued = _rescue(world, Searcher())
+
+    assert rescued == wf.Rescue(*FOUND, SEARCH_ID, wf.EXISTING, existing_id=existing)
+    assert world["finished"] == [(SEARCH_ID, wf.EXISTING, existing)]
+    assert world["scouted"] == []
+
+
+def test_the_spelling_fix_retries_the_catalog_sources_with_the_found_names(world):
+    world["scout_row"] = row = {"Title": "Project Hail Mary", "isbn_13": "9780593135204"}
+
+    rescued = _rescue(world, Searcher(evidence=_evidence(sources=())))  # not verified: irrelevant here
+
+    assert rescued == wf.Rescue(*FOUND, SEARCH_ID, wf.CORRECTED, row=row)
+    assert world["scouted"] == [FOUND]
+    assert world["finished"] == []  # the fast pass records CORRECTED with the work it writes
+
+
+def test_a_verified_record_is_created_when_the_retry_misses(world):
+    rescued = _rescue(world, Searcher())
+
+    assert rescued == wf.Rescue(
+        *FOUND,
+        SEARCH_ID,
+        wf.CREATED,
+        row={
+            "Title": "Project Hail Mary",
+            "Author_1": "Andy Weir",
+            "format": "ebook",
+            "skip_enrichment": False,
+            "date_completed": None,
+            "title": "Project Hail Mary",
+            "contributors": [{"name": "Andy Weir", "role": "Author"}],
+            "description": "An astronaut wakes alone.",
+            "genres": ["Science Fiction"],
+            "moods": [],
+            "original_publication_year": 2021,
+            "source_priority": ["WebSearch"],
+            "write_fallback_tropes": False,
+            "metadata_source": "web_search",
+        },
+    )
+    assert world["scouted"] == [FOUND]
+    assert "isbn_13" not in rescued.row and "page_count" not in rescued.row
+
+
+def test_too_little_evidence_is_recorded_and_not_found(world):
+    assert _rescue(world, Searcher(evidence=_evidence(sources=(wi.WebSource(None, "reddit.com"),)))) is None
+    assert world["scouted"] == [FOUND]
+    assert world["finished"] == [(SEARCH_ID, wf.INSUFFICIENT, None)]
+
+
+def test_unchanged_names_do_not_retry_the_sources_that_just_missed(world):
+    typed = FOUND
+    evidence = _evidence(queries=("Project Hail Mary Andy Weir",))
+
+    rescued = _rescue(world, Searcher(evidence=evidence), typed=typed)
+
+    assert world["scouted"] == []
+    assert rescued.outcome == wf.CREATED
+
+
+def test_another_book_found_for_a_typo_is_not_used(world):
+    """The model swaps the typed book for a famous one: not a spelling fix, so the catalog is
+    never retried with it and nothing is created."""
+    extraction = '{"found": true, "title": "The Martian", "author": "Andy Weir"}'
+
+    assert _rescue(world, Searcher(extraction=extraction)) is None
+    assert world["scouted"] == []
+    assert world["finished"] == [(SEARCH_ID, wf.NOT_IDENTIFIED, None)]
+
+
+@pytest.mark.parametrize(
+    ("value", "on"), [(None, False), ("off", False), ("", False), ("ON", True), (" on ", True), ("yes", False)]
+)
+def test_the_switch(monkeypatch, value, on):
+    if value is None:
+        monkeypatch.delenv(wf.MODE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(wf.MODE_ENV, value)
+
+    assert wf.enabled() is on
+
+
+@pytest.mark.parametrize(("value", "cap"), [(None, 25), ("", 25), ("10", 10), (" 40 ", 40), ("-3", 0), ("many", 25)])
+def test_the_daily_cap(monkeypatch, value, cap):
+    if value is None:
+        monkeypatch.delenv(wf.CAP_ENV, raising=False)
+    else:
+        monkeypatch.setenv(wf.CAP_ENV, value)
+
+    assert wf.daily_cap() == cap
+
+
+@pytest.mark.parametrize(
+    ("backend", "key", "provider"),
+    [("adk", "k", True), ("", "k", True), ("claude", "k", False), ("adk", None, False)],
+)
+def test_the_default_provider_needs_one_that_reports_its_searches(monkeypatch, backend, key, provider):
+    monkeypatch.setenv("AGENT_BACKEND", backend)
+    if key:
+        monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", key)
+    else:
+        monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
+    monkeypatch.setattr(wi, "GeminiWebSearch", lambda: "gemini")
+
+    assert (wf.default_searcher() == "gemini") is provider
+
+
+def test_the_outcomes_are_the_ones_the_database_allows():
+    assert wf.OUTCOMES == models.WEB_FALLBACK_OUTCOMES
+    assert wf.WEB_SEARCH in models.WORK_METADATA_SOURCE_CHECK_SQL
