@@ -68,6 +68,10 @@ NO_DESCRIPTION = "(none given)"
 _PARENTHETICAL = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _SLASH = re.compile(r"\s*/\s*")
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
+# A connector left on either side of a part by "and/or".
+_EDGE_CONNECTOR = re.compile(r"^(?:and|or)\s+|\s+(?:and|or)$", re.IGNORECASE)
+# Double quotes inside a part would end the exact quoted search early.
+_DOUBLE_QUOTES = re.compile('["\u201c\u201d]')
 _EDGE = " ,;:-\u2013\u2014"
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*")
 STOPWORDS = frozenset(
@@ -77,7 +81,8 @@ KEYWORDS_MAX = 5
 
 
 def _clean_part(text: str) -> str:
-    part = " ".join(text.split()).strip(_EDGE)
+    part = " ".join(_DOUBLE_QUOTES.sub(" ", text).split()).strip(_EDGE)
+    part = _EDGE_CONNECTOR.sub("", part).strip(_EDGE)
     return _LEADING_THE.sub("", part).strip(_EDGE)
 
 
@@ -114,13 +119,15 @@ def search_plan(name: str) -> tuple[str, ...]:
     """The exact search for each research call: the first two parts quoted, then the key words
     unquoted, then the first part quoted with "book review" when there are calls to spare."""
     parts = search_parts(name)
+    words = key_words(name)
     plan: list[str] = []
     for query in (
         *(f'"{part}" trope' for part in parts[:2]),
-        f"{key_words(name)} trope",
+        f"{words} trope" if words else "",
         f'"{parts[0]}" book review',
+        f'"{parts[0]}" trope in books',
     ):
-        if query not in plan:
+        if query and query not in plan:
             plan.append(query)
     return tuple(plan[:WORST_CASE_GROUNDED_CALLS])
 
@@ -224,13 +231,15 @@ def trope_proposal(
         trope_id: The trope row; None in a trial of a name.
     """
     key = loose_key(name)
+    # An alias target can match on any part of a compound name, by spelling or by an alias
+    # already on record for that spelling.
     keys = {key} | {loose_key(part) for part in search_parts(name)}
     descriptions = descriptions or {}
     candidates: dict[str, str | None] = {n: d for n, d, _distance in nearest}
     for other in approved_names:
         if loose_key(other) in keys and other != name:
             candidates.setdefault(other, descriptions.get(other))
-    shown_aliases = tuple((s, t) for s, t in aliases if loose_key(s) == key and s != name)
+    shown_aliases = tuple((s, t) for s, t in aliases if loose_key(s) in keys and s != name)
     for _spelling, target in shown_aliases:
         candidates.setdefault(target, descriptions.get(target))
     return Proposal(

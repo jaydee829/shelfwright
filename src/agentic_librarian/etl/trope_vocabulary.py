@@ -162,7 +162,7 @@ def read_context(
     wanted = (
         set(spelling_matches(name, names))
         | {other for other in names if loose_key(other) in part_keys}
-        | {target for spelling, target in aliases if loose_key(spelling) == loose_key(name)}
+        | {target for spelling, target in aliases if loose_key(spelling) in part_keys | {loose_key(name)}}
     )
     descriptions = (
         dict(session.execute(select(Trope.name, Trope.description).where(Trope.name.in_(sorted(wanted)))).all())

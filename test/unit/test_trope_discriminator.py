@@ -305,3 +305,42 @@ def test_the_decision_sees_the_full_name_its_parts_and_can_alias_on_a_part():
         in prompt
     )
     assert (outcome.result.decision, outcome.result.alias_to) == ("alias", "Benevolent-Betrayer")
+
+
+# --- adversarial pass over research v2 (before the #229 merge) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "parts"),
+    [
+        # A quote inside a part would end the exact quoted search early.
+        ('The "Chosen One" Burden', ("Chosen One Burden",)),
+        ("“Not Like Other Girls” / Pick-Me", ("Not Like Other Girls", "Pick-Me")),
+        # "and/or" must not leave a dangling connector on either side.
+        ("Love Triangle and/or Rivalry", ("Love Triangle", "Rivalry")),
+    ],
+)
+def test_search_parts_never_carry_quotes_or_dangling_connectors(name, parts):
+    assert tdisc.search_parts(name) == parts
+    assert all(query.count('"') in (0, 2) for query in tdisc.search_plan(name))
+
+
+def test_a_name_with_no_key_words_never_searches_the_bare_word_trope():
+    plan = tdisc.search_plan("And/Or")
+    assert all(query.strip() != "trope" for query in plan)
+    assert plan and len(set(plan)) == len(plan)
+
+
+def test_an_alias_on_record_for_a_part_offers_its_target():
+    """An alias target can match on any part: a rejected spelling of a part that was aliased
+    before points at an approved trope, which is shown and accepted as the alias target."""
+    name = "The Innocent Facade/Benevolent Betrayers"
+    p = proposal(name, aliases=(("Benevolent Betrayer", "Wolf in Sheep's Clothing"), ("Mentor Dies", "Mentor Death")))
+    assert p.aliases == (("Benevolent Betrayer", "Wolf in Sheep's Clothing"),)
+    assert "Wolf in Sheep's Clothing" in [n for n, _d in p.approved]
+    outcome, _llm = run(
+        p,
+        [searched(name, queries=('"Innocent Facade" trope',))],
+        [decision("alias", alias_to="Wolf in Sheep's Clothing")],
+    )
+    assert (outcome.result.decision, outcome.result.alias_to) == ("alias", "Wolf in Sheep's Clothing")
