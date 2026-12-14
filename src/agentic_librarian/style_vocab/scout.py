@@ -27,10 +27,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
+from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM, GroundedLLM, generate_with_grounding
 from agentic_librarian.scouts.metadata_scout import LLMScout
 from agentic_librarian.style_vocab import memory, prompts, research
@@ -94,7 +94,7 @@ class EvidenceStyleScout(LLMScout):
         """Build the scout.
 
         Args:
-            api_key: Google API key; defaults to GOOGLE_SEARCH_API_KEY.
+            api_key: Gemini API key; defaults to core.api_keys.gemini_api_key().
             model_name: Model of the research call.
             llm: The research (grounded) provider; injectable for tests.
             classify_llm: Provider of the ungrounded calls; defaults to ``llm``.
@@ -111,9 +111,9 @@ class EvidenceStyleScout(LLMScout):
         """
         from agentic_librarian.style_vocab import settings
 
-        api_key = os.environ.get("GOOGLE_SEARCH_API_KEY")
+        api_key = gemini_api_key()
         if not api_key:
-            raise ValueError("EvidenceStyleScout requires a Google API key.")
+            raise ValueError("EvidenceStyleScout requires a Gemini API key (GEMINI_API_KEY).")
         research_model, classify_model = settings.research_model(), settings.classify_model()
         research = GeminiGroundedLLM(api_key, research_model)
         classify = research if classify_model == research_model else GeminiGroundedLLM(api_key, classify_model)

@@ -464,7 +464,7 @@ def test_a_retired_or_unknown_mode_is_refused_rather_than_guessed(monkeypatch, v
 def test_models_are_set_separately_and_fall_back_to_the_grounding_model(monkeypatch):
     for name in ("STYLE_RESEARCH_MODEL", "STYLE_CLASSIFY_MODEL", "GROUNDING_MODEL", "EXPLORER_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    assert (settings.research_model(), settings.classify_model()) == ("gemini-2.5-flash", "gemini-2.5-flash")
+    assert (settings.research_model(), settings.classify_model()) == ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite")
     monkeypatch.setenv("GROUNDING_MODEL", "model-g")
     assert (settings.research_model(), settings.classify_model()) == ("model-g", "model-g")
     monkeypatch.setenv("STYLE_RESEARCH_MODEL", "model-r")

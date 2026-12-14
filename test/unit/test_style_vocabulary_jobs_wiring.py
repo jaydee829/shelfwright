@@ -78,14 +78,15 @@ def test_each_job_sa_reads_exactly_the_secrets_its_job_needs():
         [
             ("SECRET_NAME", "STYLE_VOCAB_JOB_SA"),
             ("SECRET_GOOGLE_SEARCH", "STYLE_VOCAB_JOB_SA"),
+            ("SECRET_GEMINI", "STYLE_VOCAB_JOB_SA"),
             ("SECRET_NAME", "STYLE_DIGEST_JOB_SA"),
             ("SECRET_SMTP_PASSWORD", "STYLE_DIGEST_JOB_SA"),
         ]
     )
-    assert code.count("roles/secretmanager.secretAccessor") == 4
+    assert code.count("roles/secretmanager.secretAccessor") == 5
     assert (
-        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest"'
-        in code
+        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,'
+        'GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in code
     )
     assert '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,SMTP_PASSWORD=${SECRET_SMTP_PASSWORD}:latest"' in code
     # No bucket, no project role but Cloud SQL client.

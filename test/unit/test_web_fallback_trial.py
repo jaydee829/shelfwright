@@ -137,6 +137,7 @@ def test_the_key_is_never_printed_or_written(trial, tmp_path, monkeypatch, capsy
 
 
 def test_without_a_key_it_stops_before_any_call(trial, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
     calls = []
 
@@ -146,8 +147,22 @@ def test_without_a_key_it_stops_before_any_call(trial, tmp_path, monkeypatch, ca
     )
 
     assert code == 2 and calls == []
-    assert "GOOGLE_SEARCH_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "GEMINI_API_KEY" in err and "GOOGLE_SEARCH_API_KEY" in err
     assert not (tmp_path / "r.json").exists()
+
+
+def test_the_gemini_key_alone_is_enough(trial, tmp_path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    searcher = Searcher()
+
+    code = trial.main(
+        ["--input", str(_write(tmp_path, CASES[:1])), "--out", str(tmp_path / "r.json")],
+        searcher_factory=lambda: searcher,
+    )
+
+    assert code == 0 and searcher.searches == 1
 
 
 def test_a_search_that_raises_is_recorded_and_counts(trial, tmp_path, monkeypatch):

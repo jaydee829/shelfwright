@@ -8,7 +8,7 @@ Embed every approved tag that has no embedding and store the vectors:
 
   python scripts/embed_style_vocabulary.py --apply
 
-Reads DATABASE_URL and GOOGLE_SEARCH_API_KEY. Idempotent: a tag that already has an
+Reads DATABASE_URL and GEMINI_API_KEY (else GOOGLE_SEARCH_API_KEY). Idempotent: a tag that already has an
 embedding is never re-embedded or overwritten, so it is safe to run again after a tag is
 accepted into the vocabulary. See agentic_librarian/style_vocab/tag_embeddings.py and
 docs/runbooks/style-tags-rollout.md.

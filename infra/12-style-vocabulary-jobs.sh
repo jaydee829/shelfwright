@@ -4,8 +4,8 @@
 #
 # Creates:
 #   - two job service accounts, each with only what its job reads:
-#       style-vocab-job   (the discriminator): Cloud SQL client; the database URL and the search
-#                         key secrets. No bucket: it reads and writes the database only.
+#       style-vocab-job   (the discriminator): Cloud SQL client; the database URL, search key
+#                         and Gemini key secrets. No bucket: it reads and writes the database only.
 #       style-digest-job  (the digest): Cloud SQL client; the database URL and the SMTP password
 #                         secrets. No search key: it makes no model call.
 #     (infra/11's style-rescout-job also holds object admin on the reports bucket and no SMTP
@@ -28,8 +28,9 @@ set -euo pipefail
 source "$(dirname "$0")/00-config.sh"
 
 # The discriminator's cap per run: 3 grounded calls at most per proposal (two retries when the
-# search does not fire), so 50 calls try at least 16 proposals. The 1,500 grounded prompts a
-# day on gemini-2.5-flash are shared with enrichment and the re-scout (runbook §3, §9).
+# search does not fire), so 50 calls try at least 16 proposals. Grounding on Gemini 3+ is
+# billed per search query, 5,000 a month free across the account, shared with enrichment and
+# the re-scout (ADR-089; runbook §3, §9).
 DISCRIMINATOR_GROUNDED_CALLS="${STYLE_DISCRIMINATOR_GROUNDED_CALLS:-50}"
 # 50 grounded calls, ~25-50 proposals at well under a minute each (research ~30 s, decide
 # ~10 s, two embeddings; not measured): under an hour. Two hours of margin.
@@ -107,12 +108,14 @@ for sa in "${STYLE_VOCAB_JOB_SA}" "${STYLE_DIGEST_JOB_SA}" "${STYLE_VOCAB_SCHEDU
 done
 
 # 2) Grants, each named.
-#    discriminator: Cloud SQL client; secrets: database URL, search key.
+#    discriminator: Cloud SQL client; secrets: database URL, search key, Gemini key.
 _retry gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/cloudsql.client" --condition=None
 _retry gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
 _retry gcloud secrets add-iam-policy-binding "${SECRET_GOOGLE_SEARCH}" \
+  --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
+_retry gcloud secrets add-iam-policy-binding "${SECRET_GEMINI}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
 #    digest: Cloud SQL client; secrets: database URL, SMTP password.
 _retry gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
@@ -143,7 +146,7 @@ COMMON_JOB_FLAGS=(
 )
 _retry gcloud run jobs create "${STYLE_DISCRIMINATOR_JOB}" "${COMMON_JOB_FLAGS[@]}" \
   --service-account="${STYLE_VOCAB_JOB_SA}" \
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest" \
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
   --task-timeout="${DISCRIMINATOR_TASK_TIMEOUT}" \
   --set-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},AGENT_BACKEND=adk,PYTHONUNBUFFERED=1" \
   --args="${DISCRIMINATOR_ARGS}"

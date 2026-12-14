@@ -26,8 +26,9 @@ affected author's blended profile in a transaction of its own. Rules:
 * A tag deferred less than ``--retry-after-days`` ago (3) is not tried again yet, so a
   proposal the model cannot settle does not take the cap every day.
 * ``--max-grounded-calls`` (50) is the cap; each proposal reserves its worst case
-  (``discriminator.WORST_CASE_GROUNDED_CALLS``) before it starts. The 1,500 grounded
-  prompts a day on gemini-2.5-flash are shared with production enrichment and the re-scout.
+  (``discriminator.WORST_CASE_GROUNDED_CALLS``) before it starts. Grounding on Gemini 3+ is
+  billed per search query, 5,000 a month free across the account, shared with production
+  enrichment and the re-scout (ADR-089).
 * A provider outage stops the run (exit 2) without recording anything for that proposal.
 * One run at a time: a session-level advisory lock; a second run refuses (exit 1) and
   spends nothing.

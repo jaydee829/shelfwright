@@ -1,0 +1,112 @@
+"""Structured log lines for Gemini metering alerts (GH #193, ADR-089).
+
+Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
+``jsonPayload`` (``severity`` becomes the entry's severity):
+
+* ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
+  grounding per search QUERY, 5,000 a month free across the whole account, then $14 per
+  1,000. Usage rows count calls, not searches, so the count is logged here and summed by a
+  log-based metric. ``search_queries`` is the number of queries in the response's grounding
+  record; Google can bill searches the record leaves out, so it is a lower bound.
+* ``gemini_model_rerouted`` (WARNING), when a response names a model that is not the one
+  requested. Usage rows keep the REQUESTED name because the grounded budgets count rows by it
+  (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
+  2026-12-01) gets noticed.
+
+The lines are written directly, not through ``logging``: the app configures no logging, and
+a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
+duplicate nor silence them. Nothing here logs prompt text, query text, titles or reader data.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+
+GROUNDED_SEARCH = "grounded_search"
+MODEL_REROUTED = "gemini_model_rerouted"
+
+_write_lock = threading.Lock()
+
+
+def _emit(severity: str, message: str, fields: dict[str, object]) -> None:
+    line = json.dumps({"severity": severity, "message": message, **fields}, sort_keys=True)
+    try:
+        with _write_lock:
+            stream = sys.stdout
+            stream.write(line + "\n")
+            stream.flush()
+    except (OSError, ValueError):  # a closed or broken stdout must not fail the model call
+        pass
+
+
+def log_grounded_search(
+    *,
+    requested_model: str,
+    model_version: str | None,
+    search_queries: int | None,
+    grounding_record: str | None,
+    caller: str,
+) -> None:
+    """Write one ``grounded_search`` line.
+
+    Args:
+        requested_model: The model the call asked for.
+        model_version: The model the response says answered; None when it says nothing.
+        search_queries: Queries in the grounding record (0 when it lists none); None, and
+            left out of the line, when the provider cannot report them.
+        grounding_record: ``absent``, ``empty`` or ``present`` (scouts.grounded_llm).
+        caller: The code path that made the call, e.g. ``grounded_llm.generate``.
+    """
+    fields: dict[str, object] = {
+        "requested_model": requested_model,
+        "model_version": model_version,
+        "grounding_record": grounding_record,
+        "caller": caller,
+    }
+    if search_queries is not None:
+        fields["search_queries"] = int(search_queries)
+    _emit("INFO", GROUNDED_SEARCH, fields)
+
+
+def response_model_version(response) -> str | None:
+    """``response.model_version`` when it is a non-empty string, else None."""
+    version = getattr(response, "model_version", None)
+    return version if isinstance(version, str) and version else None
+
+
+def _bare(model: str) -> str:
+    return model.removeprefix("models/")
+
+
+def is_rerouted(requested_model: str, model_version: str) -> bool:
+    """Whether ``model_version`` names another model than ``requested_model``.
+
+    The same model is the exact name or the name plus a version suffix that starts with a
+    digit (``-002``, ``-09-2025``), ignoring a leading ``models/``. A prefix match is not
+    enough: ``gemini-3.5-flash`` answered by ``gemini-3.5-flash-lite`` (a sibling model) and
+    ``-preview`` builds are reroutes.
+    """
+    requested, version = _bare(requested_model), _bare(model_version)
+    if version == requested:
+        return False
+    suffix = version[len(requested) + 1 :] if version.startswith(requested + "-") else ""
+    return not suffix[:1].isdigit()
+
+
+def warn_if_rerouted(requested_model: str, response, caller: str) -> None:
+    """Write a ``gemini_model_rerouted`` WARNING line when the response names another model
+    than ``requested_model`` (`is_rerouted`). Silent when the response names no model. Never
+    raises."""
+    try:
+        version = response_model_version(response)
+        if version is None or not is_rerouted(requested_model, version):
+            return
+        _emit(
+            "WARNING",
+            MODEL_REROUTED,
+            {"requested_model": requested_model, "model_version": version, "caller": caller},
+        )
+    except Exception:  # noqa: BLE001 - metering must not fail the call it describes
+        pass

@@ -312,7 +312,9 @@ def _provider(monkeypatch, responses: list) -> tuple[wi.GeminiWebSearch, list, l
     provider._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
     from agentic_librarian.scouts import grounded_llm
 
-    monkeypatch.setattr(grounded_llm, "_record_gemini_usage", lambda model, response: metered.append(model))
+    monkeypatch.setattr(
+        grounded_llm, "_record_gemini_usage", lambda model, response, caller=None: metered.append(model)
+    )
     return provider, calls, metered
 
 

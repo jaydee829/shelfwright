@@ -6,7 +6,8 @@ For one proposal it makes two model calls and touches no database:
    reviewers, critics and readers use this term about books (narrators, recordings)? It
    carries no tag list, no field and no request for JSON, because a prompt that looks like a
    classification task is what stopped the search from firing in the first style trial, and
-   on gemini-2.5-flash a JSON answer comes back with no grounding record at all (ADR-080).
+   a JSON answer came back with no grounding record at all (ADR-080; seen on calls Google was
+   already answering with gemini-3.5-flash-lite, not re-tested since, ADR-089).
    The answer is a line-format note read by the scout's own helpers
    (``scouts.grounded_llm.generate_with_grounding`` and ``research.parse_research_note``):
    the evidence is the PROVIDER's record of the searches and sources, never the model's
@@ -414,14 +415,13 @@ class Discriminator:
     def from_settings(cls) -> Discriminator:
         """Gemini on the style scout's models: research on ``STYLE_RESEARCH_MODEL``, the
         decision on ``STYLE_CLASSIFY_MODEL`` (both default to the grounding model)."""
-        import os
-
+        from agentic_librarian.core.api_keys import gemini_api_key
         from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM
         from agentic_librarian.style_vocab import settings
 
-        api_key = os.environ.get("GOOGLE_SEARCH_API_KEY")
+        api_key = gemini_api_key()
         if not api_key:
-            raise ValueError("the discriminator requires GOOGLE_SEARCH_API_KEY")
+            raise ValueError("the discriminator requires GEMINI_API_KEY (or GOOGLE_SEARCH_API_KEY)")
         research_model, decide_model = settings.research_model(), settings.classify_model()
         grounded = GeminiGroundedLLM(api_key, research_model)
         decide = grounded if decide_model == research_model else GeminiGroundedLLM(api_key, decide_model)

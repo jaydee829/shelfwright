@@ -10,8 +10,8 @@ store. Nothing is written anywhere: no database, no files unless --json is given
   python scripts/scout_smoke.py --titles my.txt      # one "Title | Author | format" per line
   python scripts/scout_smoke.py --json out.json      # also write the rows as JSON
 
-Needs HARDCOVER_API_KEY and GOOGLE_BOOKS_API_KEY in the environment, and GOOGLE_SEARCH_API_KEY
-set as it is for the app (the guard's title matcher imports the enrichment module, which builds
+Needs HARDCOVER_API_KEY and GOOGLE_BOOKS_API_KEY in the environment, and GEMINI_API_KEY (or
+GOOGLE_SEARCH_API_KEY) set as it is for the app (the guard's title matcher imports the enrichment module, which builds
 the LLM scouts; the smoke test never calls them). It makes about five
 requests per title (two of them to Open Library, which paces itself at one a second, plus up to
 two ISBN lookups) and pauses between titles; keep the list short (Hardcover rate-limits: a

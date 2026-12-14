@@ -9,6 +9,7 @@ the tool does not read, and a trigger left enabled. No gcloud command is run.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -136,13 +137,13 @@ def test_jobs_never_retry_and_triggers_are_created_paused():
     assert "projects add-iam-policy-binding" not in setup.split("STYLE_SCHEDULER_SA}")[-1]
 
 
-def test_the_job_sa_reads_exactly_two_secrets():
+def test_the_job_sa_reads_exactly_three_secrets():
     setup = SETUP.read_text(encoding="utf-8")
-    assert 'for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}"; do' in setup
+    assert 'for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}" "${SECRET_GEMINI}"; do' in setup
     assert setup.count("secretmanager.secretAccessor") == 1
     assert (
-        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest"'
-        in setup
+        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,'
+        'GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in setup
     )
 
 
@@ -175,6 +176,7 @@ def _run_style_jobs_step(tmp_path: Path, listing: str, list_exit: int = 0):
         STUB_DIR=stub.as_posix(),
         GCP_PROJECT_ID="stub-project",
         STYLE_JOBS=_style_jobs_step()["env"]["STYLE_JOBS"],
+        GEMINI_JOBS=_style_jobs_step()["env"]["GEMINI_JOBS"],
         IMAGE="us-central1-docker.pkg.dev/stub/librarian/librarian-api:abc123",
     )
     # `bash -e` is what GitHub Actions uses for a `run:` step with no explicit shell.
@@ -214,6 +216,32 @@ def test_the_deploy_step_updates_exactly_the_jobs_that_exist(tmp_path, listing, 
         assert "--image=us-central1-docker.pkg.dev/stub/librarian/librarian-api:abc123" in call
     for job in set(_style_jobs_step()["env"]["STYLE_JOBS"].split()) - set(updated):
         assert f"Cloud Run job {job} does not exist yet" in result.stdout
+
+
+GEMINI_JOBS = {"style-rescout-apply", "style-thin-sweep", "style-vocab-discriminator", "trope-vocab-discriminator"}
+GEMINI_MOUNT = "--update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest"
+
+
+def test_the_deploy_step_names_exactly_the_jobs_that_call_gemini():
+    env = _style_jobs_step()["env"]
+    assert set(env["GEMINI_JOBS"].split()) == GEMINI_JOBS
+    assert set(env["STYLE_JOBS"].split()) > GEMINI_JOBS
+    assert GEMINI_MOUNT in _style_jobs_step()["run"]
+
+
+def test_the_deploy_step_mounts_the_gemini_key_on_the_gemini_jobs_only(tmp_path):
+    _needs_bash_and_jq()
+    every_job = _style_jobs_step()["env"]["STYLE_JOBS"].split()
+    listing = json.dumps([{"metadata": {"name": job}} for job in every_job])
+
+    result, updates = _run_style_jobs_step(tmp_path, listing)
+
+    assert result.returncode == 0, result.stderr
+    assert [call.split()[3] for call in updates] == every_job
+    for call in updates:
+        job = call.split()[3]
+        assert "--image=us-central1-docker.pkg.dev/stub/librarian/librarian-api:abc123" in call
+        assert (GEMINI_MOUNT in call.split()) is (job in GEMINI_JOBS), job
 
 
 def test_a_failed_job_lookup_fails_the_deploy_step_instead_of_skipping(tmp_path):

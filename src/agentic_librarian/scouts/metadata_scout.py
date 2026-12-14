@@ -13,8 +13,10 @@ from googleapiclient.discovery import build
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from agentic_librarian.core.api_keys import custom_search_api_key, gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
@@ -213,17 +215,14 @@ class LLMScout(BaseScout):
     """Abstract base class for scouts using LLMs for unstructured data."""
 
     def __init__(self, api_key: str = None, model_name: str = None, llm: GroundedLLM | None = None):
-        # Fallback to GOOGLE_SEARCH_API_KEY if no specific key provided (also used by AudiobookScout's
-        # Custom Search and by the Gemini provider/embeddings).
-        key = api_key or os.environ.get("GOOGLE_SEARCH_API_KEY")
+        # The Gemini key. AudiobookScout's Custom Search reads its own key (core/api_keys).
+        key = api_key or gemini_api_key()
         if not key:
-            raise ValueError(f"{self.__class__.__name__} requires a Google API key.")
+            raise ValueError(f"{self.__class__.__name__} requires a Gemini API key (GEMINI_API_KEY).")
         super().__init__(key)
         # Backend-selectable grounding LLM (Gemini default; Claude when AGENT_BACKEND=claude). Injectable
         # for tests. model_name is threaded into the Gemini provider (so it isn't silently ignored).
-        self.model_name = (
-            model_name or os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or "gemini-2.5-flash"
-        )
+        self.model_name = model_name or grounding_model_name()
         self._llm = llm or get_grounded_llm(self.api_key, model_name=self.model_name)
 
     def _safe_extract_json(self, response_text: str, title: str, author: str, retry_count: int = 0) -> dict | None:
@@ -559,8 +558,12 @@ class AudiobookScout(LLMScout):
         search_engine_id = os.environ.get("SEARCH_ENGINE_ID")
         if not search_engine_id:
             raise ValueError("Search Engine ID not set.")
+        # Never self.api_key: that is the Gemini key, and a Gemini-only key cannot call Custom Search.
+        search_key = custom_search_api_key()
+        if not search_key:
+            raise ValueError("GOOGLE_SEARCH_API_KEY not set.")
 
-        service = build("customsearch", "v1", developerKey=self.api_key)
+        service = build("customsearch", "v1", developerKey=search_key)
         search_results = (
             service.cse().list(q=f"site:audible.com {title} audiobook", cx=search_engine_id, num=1).execute()
         )

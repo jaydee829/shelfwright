@@ -25,8 +25,9 @@ the names. Two answer formats, both read here (ADR-080):
 
 Missed searches. When an attempt's search did not fire, the scout records a
 ``MissedSearch``: whether the provider's grounding record was absent or present but empty,
-and the answer's shape (no text). A miss with an absent record may still have searched: on
-2.5 Flash a JSON answer comes back with redirect links to real pages and no record at all.
+and the answer's shape (no text). A miss with an absent record may still have searched: in
+the ADR-080 trials a JSON answer came back with redirect links to real pages and no record at
+all (calls to gemini-2.5-flash that Google was answering with 3.5 Flash-Lite, ADR-089).
 """
 
 from __future__ import annotations
@@ -75,11 +76,12 @@ RESEARCH_PROMPTS: dict[Entity, str] = {
     Entity.EDITION: "research_edition",
 }
 # The same questions with a JSON answer: preserved for the model upgrade review (GH #193),
-# NOT used by the scout. On gemini-2.5-flash a JSON answer comes back with no
-# grounding_metadata at all (2026-12 trials, ADR-080: absent on all 6 JSON calls, present on
-# both line-format controls), so it can never pass the evidence gate, which trusts only the
-# provider's record. Gemini 3+ can combine an enforced response_json_schema with the search
-# tool; #193 tests whether the record survives there. Kept versioned, pinned and tested so
+# NOT used by the scout. In the 2026-12 trials a prompt-requested JSON answer came back with no
+# grounding_metadata at all (ADR-080: absent on all 6 JSON calls, present on both line-format
+# controls), so it can never pass the evidence gate, which trusts only the provider's record.
+# Those calls asked for gemini-2.5-flash but Google was already answering them with
+# gemini-3.5-flash-lite (ADR-089), which documents an enforced response_json_schema together
+# with the search tool; #193 part B tests whether the record survives that. Kept versioned, pinned and tested so
 # that test needs nothing rebuilt. The prompts ask for no URLs: requesting them caused the
 # only parse failure (unquoted addresses).
 RESEARCH_JSON_PROMPTS: dict[Entity, str] = {entity: f"{name}_json" for entity, name in RESEARCH_PROMPTS.items()}
@@ -92,7 +94,7 @@ RETRY_REVIEWS_PROMPT = "research_retry_reviews"
 
 # The retry for narrators and editions, in place of the two above (GH #214). It names an exact
 # search built from the subject's names: in the discriminator trial a retry naming an exact
-# query recovered most missed searches on 2.5 Flash, and the generic review retry's example
+# query recovered most missed searches, and the generic review retry's example
 # is a book's writing, which misdirects a narrator search.
 NARRATION_RETRY_PROMPT = "research_retry_narration"
 

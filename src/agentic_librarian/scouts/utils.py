@@ -6,6 +6,8 @@ from functools import lru_cache
 from google import genai
 from google.genai import types
 
+from agentic_librarian.core.api_keys import gemini_api_key
+from agentic_librarian.core.search_log import warn_if_rerouted
 from agentic_librarian.core.usage import record_llm_call
 
 # Current GA Gemini embedding model — the single source of truth for the model name (managers
@@ -58,9 +60,11 @@ def get_shared_genai_client() -> genai.Client:
             if _shared_client is None:
                 from agentic_librarian.llm_retry import genai_http_options
 
-                key = os.environ.get("GOOGLE_SEARCH_API_KEY")
+                key = gemini_api_key()
                 if not key:
-                    raise ValueError("GOOGLE_SEARCH_API_KEY is not set — cannot build the shared genai client.")
+                    raise ValueError(
+                        "GEMINI_API_KEY (or GOOGLE_SEARCH_API_KEY) is not set — cannot build the shared genai client."
+                    )
                 _shared_client = genai.Client(api_key=key, http_options=genai_http_options())
     return _shared_client
 
@@ -87,5 +91,6 @@ def get_cached_embedding(model_name: str, text: str) -> list[float]:
     # #100: embed responses expose no token counts and lru_cache means only MISSES reach
     # here — record per network call with a documented chars//4 estimate (visibility, not
     # billing-grade; embeddings are $0.15/M).
+    warn_if_rerouted(model_name, response, "embeddings")
     record_llm_call("gemini", model_name, len(text) // 4, 0)
     return response.embeddings[0].values

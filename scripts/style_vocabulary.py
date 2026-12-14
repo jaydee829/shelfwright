@@ -16,7 +16,7 @@ read-only transaction); it makes model calls unless --estimate is given. `decide
 removed tag re-approves it. The production image has no scripts/ directory: the Cloud Run jobs
 run `python -m agentic_librarian.etl.style_vocabulary` (infra/12-style-vocabulary-jobs.sh).
 
-Reads DATABASE_URL and GOOGLE_SEARCH_API_KEY; the models are STYLE_RESEARCH_MODEL and
+Reads DATABASE_URL and GEMINI_API_KEY (else GOOGLE_SEARCH_API_KEY); the models are STYLE_RESEARCH_MODEL and
 STYLE_CLASSIFY_MODEL. See agentic_librarian/etl/style_vocabulary.py and
 docs/runbooks/style-rescout.md section 9.
 """

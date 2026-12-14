@@ -10,8 +10,8 @@
 #   - one grant per job: infra/12's scheduler service account may run (and cancel) it.
 #
 # Creates NO service account and no other grant. The jobs run as infra/12's accounts, which
-# hold exactly what they need: style-vocab-job (Cloud SQL client; the database URL and search
-# key secrets) for the discriminator, style-digest-job (Cloud SQL client; the database URL and
+# hold exactly what they need: style-vocab-job (Cloud SQL client; the database URL, search key
+# and Gemini key secrets) for the discriminator, style-digest-job (Cloud SQL client; the database URL and
 # SMTP password secrets) for the digest. infra/12 also let the deployer act as both, so
 # deploy.yml moves these jobs to each new image too. Run infra/12 first; this script refuses
 # when its accounts do not exist.
@@ -26,8 +26,9 @@ source "$(dirname "$0")/00-config.sh"
 
 # The discriminator's cap per run: 3 grounded calls at most per proposal (two retries when the
 # search does not fire), so 50 calls try at least 16 proposals; the structural screens cost
-# nothing. The 1,500 grounded prompts a day on gemini-2.5-flash are shared with the style
-# discriminator (50), the style re-scout and enrichment (ADR-088, runbook).
+# nothing. Grounding on Gemini 3+ is billed per search query, 5,000 a month free across the
+# account, shared with the style discriminator (50), the style re-scout and enrichment
+# (ADR-088, ADR-089, runbook).
 DISCRIMINATOR_GROUNDED_CALLS="${TROPE_DISCRIMINATOR_GROUNDED_CALLS:-50}"
 DISCRIMINATOR_TASK_TIMEOUT="7200s"
 DIGEST_TASK_TIMEOUT="600s"
@@ -111,7 +112,7 @@ COMMON_JOB_FLAGS=(
 )
 _retry gcloud run jobs create "${TROPE_DISCRIMINATOR_JOB}" "${COMMON_JOB_FLAGS[@]}" \
   --service-account="${STYLE_VOCAB_JOB_SA}" \
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest" \
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
   --task-timeout="${DISCRIMINATOR_TASK_TIMEOUT}" \
   --set-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},AGENT_BACKEND=adk,PYTHONUNBUFFERED=1" \
   --args="${DISCRIMINATOR_ARGS}"

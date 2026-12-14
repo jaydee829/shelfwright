@@ -42,6 +42,7 @@ def test_cache_misses_on_different_text(monkeypatch):
 
 
 def test_shared_client_is_singleton(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "test-key")
     built = []
 
@@ -58,8 +59,9 @@ def test_shared_client_is_singleton(monkeypatch):
 
 
 def test_shared_client_requires_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="GOOGLE_SEARCH_API_KEY"):
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         utils.get_shared_genai_client()
 
 

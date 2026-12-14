@@ -1,20 +1,25 @@
 """Backend-selectable grounded-LLM provider for the enrichment scouts. The single AGENT_BACKEND knob
 (shared with the recommendation mesh) picks Gemini grounding (default) or Claude WebSearch, so an
-`AGENT_BACKEND=claude` run enriches off the Max subscription instead of the Gemini free-tier daily cap
-(REC-024). Embeddings stay on Gemini (separate, higher quota)."""
+`AGENT_BACKEND=claude` run enriches off the Max subscription instead of the Gemini grounding
+allowance (REC-024). Embeddings stay on Gemini (separate, higher quota)."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from google import genai
 
+from agentic_librarian.core.api_keys import gemini_api_key
+from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.llm_retry import genai_http_options
+
+logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -38,8 +43,9 @@ class GroundedAnswer:
             grounding metadata at all), ``RECORD_EMPTY`` (metadata but no search queries) or
             ``RECORD_PRESENT``; None when the provider cannot report. Both of the first two
             leave ``search_queries`` empty, but only "empty" says the tool reported no
-            search: on 2.5 Flash a JSON answer cites real pages and comes back with the
-            record absent (ADR-080).
+            search: a JSON answer can cite real pages and come back with the record absent
+            (ADR-080; observed on calls Google was already answering with 3.5 Flash-Lite,
+            ADR-089).
     """
 
     text: str
@@ -116,11 +122,17 @@ def gemini_token_counts(usage_metadata) -> tuple[int, int]:
     )
 
 
-def _record_gemini_usage(model_name: str, response) -> None:
+def _record_gemini_usage(model_name: str, response, caller: str = "gemini") -> None:
     """Meter at the RESPONSE object (#100): the SDK's HTTP-level 429/5xx retry must not
     double-count; scout-level retries are genuinely separate billable calls and each
     records via its own response. record_llm_call never raises (warns + drops when no
-    user is in context, e.g. pre-#100 queued tasks)."""
+    user is in context, e.g. pre-#100 queued tasks).
+
+    The row keeps the REQUESTED ``model_name`` even when another model answered: the grounded
+    budgets count rows by the configured names (core/budgets), so recording the answering
+    model would let rerouted calls escape them. A reroute is reported by the
+    ``gemini_model_rerouted`` log line instead (GH #193, ADR-089)."""
+    warn_if_rerouted(model_name, response, caller)
     um = getattr(response, "usage_metadata", None)
     if um is None:
         return
@@ -128,11 +140,27 @@ def _record_gemini_usage(model_name: str, response) -> None:
     record_llm_call("gemini", model_name, input_tokens, output_tokens)
 
 
+def _log_grounded_search(model_name: str, response, caller: str) -> None:
+    """The ``grounded_search`` line (core/search_log) for one grounded Gemini response. Never
+    raises: the call is already paid for, and its answer matters more than the line."""
+    try:
+        queries, _uris = _extract_grounding(response)
+        log_grounded_search(
+            requested_model=model_name,
+            model_version=response_model_version(response),
+            search_queries=len(queries),
+            grounding_record=_grounding_record(response),
+            caller=caller,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("could not log grounded_search for %s", caller, exc_info=True)
+
+
 class GeminiGroundedLLM:
     """Grounded generation via Gemini's google_search tool — the prior scout behavior, relocated."""
 
     def __init__(self, api_key: str | None = None, model_name: str | None = None):
-        self.api_key = api_key or os.environ.get("GOOGLE_SEARCH_API_KEY")
+        self.api_key = api_key or gemini_api_key()
         self.model_name = model_name or grounding_model_name()
         self._client = genai.Client(api_key=self.api_key, http_options=genai_http_options())
 
@@ -143,7 +171,9 @@ class GeminiGroundedLLM:
             contents=prompt,
             config={"tools": [{"google_search": {}}] if use_grounding else []},
         )
-        _record_gemini_usage(self.model_name, response)
+        _record_gemini_usage(self.model_name, response, "grounded_llm.generate")
+        if use_grounding:
+            _log_grounded_search(self.model_name, response, "grounded_llm.generate")
         return _extract_text(response) or ""
 
     def generate_with_grounding(self, prompt: str) -> GroundedAnswer:
@@ -159,7 +189,8 @@ class GeminiGroundedLLM:
             contents=prompt,
             config={"tools": [{"google_search": {}}]},
         )
-        _record_gemini_usage(self.model_name, response)
+        _record_gemini_usage(self.model_name, response, "grounded_llm.generate_with_grounding")
+        _log_grounded_search(self.model_name, response, "grounded_llm.generate_with_grounding")
         queries, uris = _extract_grounding(response)
         return GroundedAnswer(_extract_text(response) or "", queries, uris, _grounding_record(response))
 

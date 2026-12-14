@@ -52,7 +52,13 @@ def test_new_secrets_are_referenced_only_behind_the_opt_in_variable():
     assert "SMTP_PASSWORD" not in unconditional
     assert "ACCESS_REQUEST_SIGNING_SECRET" not in unconditional
     # ...and the pre-existing ones are still unconditional (the gate did not swallow them).
-    for required in ("DATABASE_URL=", "GOOGLE_SEARCH_API_KEY=", "GOOGLE_BOOKS_API_KEY=", "HARDCOVER_API_KEY="):
+    for required in (
+        "DATABASE_URL=",
+        "GOOGLE_SEARCH_API_KEY=",
+        "GEMINI_API_KEY=",
+        "GOOGLE_BOOKS_API_KEY=",
+        "HARDCOVER_API_KEY=",
+    ):
         assert required in unconditional
     (gate,) = re.findall(r"\$\{\{(.*?)\}\}", secrets_flag)
     assert "vars.ACCESS_REQUEST_SECRETS == 'enabled'" in gate

@@ -14,8 +14,9 @@ stops hard after --max-searches searches (default 6), retries included.
 
   python scripts/web_fallback_trial.py --input titles.json --out result.json [--max-searches N]
 
-The input is a JSON list of {"title", "author", "kind"}. The key is read from
-GOOGLE_SEARCH_API_KEY in the environment and is never printed or written.
+The input is a JSON list of {"title", "author", "kind"}. The Gemini key is read from
+GEMINI_API_KEY (else GOOGLE_SEARCH_API_KEY, the pre-split key) in the environment and is
+never printed or written.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from pathlib import Path
 from agentic_librarian.scouts import web_identify
 
 DEFAULT_MAX_SEARCHES = 6
-KEY_ENV = "GOOGLE_SEARCH_API_KEY"
+# core/api_keys.gemini_api_key's order, inlined: this script imports nothing but web_identify.
+KEY_ENVS = ("GEMINI_API_KEY", "GOOGLE_SEARCH_API_KEY")
 
 
 class _Recording:
@@ -132,8 +134,8 @@ def main(argv: list[str] | None = None, searcher_factory: Callable[[], web_ident
     parser.add_argument("--max-searches", type=int, default=DEFAULT_MAX_SEARCHES, help="Hard stop (default 6).")
     args = parser.parse_args(argv)
 
-    if not os.environ.get(KEY_ENV):
-        print(f"{KEY_ENV} is not set in the environment; nothing was called.", file=sys.stderr)
+    if not any(os.environ.get(name) for name in KEY_ENVS):
+        print(f"{' or '.join(KEY_ENVS)} is not set in the environment; nothing was called.", file=sys.stderr)
         return 2
     cases = json.loads(args.input.read_text(encoding="utf-8"))
     searcher = (searcher_factory or web_identify.GeminiWebSearch)()
