@@ -390,6 +390,27 @@ This file tracks important project configuration, constants, and environment det
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
 
+## Web-search fallback (ADR-084, GH #201 part 3)
+- **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
+  `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the
+  Variable plus a redeploy. Turn on only after migration `6878bf489d84` is applied.
+- **Runs** in the fast pass only, when every catalog source missed. Order: switch, shared
+  grounded budget (`enrichment_allowed`), a provider that reports its searches (Gemini only),
+  daily cap; then 1 grounded research call (+1 retry with an exact query when the provider
+  records no search; the retry takes its own cap slot) + 1 ungrounded extraction.
+- **Outcomes**: corrected names already in the catalog -> that work; catalog retry with the
+  corrected names hits -> a normal book; else a verified web record -> a book with
+  `works.metadata_source = 'web_search'`; else "not found".
+- **Verification bar** (`scouts/web_identify.judge`): search recorded, plausible correction,
+  a query contains the typed title, >= 2 distinct sites, >= 1 in `BOOK_DOMAINS`, the note
+  names the title and author, the note ends `VERIFIED: true`.
+- **Tables/columns** (migration `6878bf489d84`, down `d0e1f2a3b4c5`, the repository's head): `works.metadata_source`
+  (NULL or 'web_search'; deferred in the model) and `web_fallback_searches` (searched_at,
+  outcome, work_id; no title or author). Count today's searches:
+  `SELECT outcome, count(*) FROM web_fallback_searches WHERE searched_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' GROUP BY 1`.
+- **Deep pass**: an empty pass on a `web_search` work is final (`empty_web_identified`), not
+  retried.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

@@ -37,12 +37,16 @@ def performance_type():
     return _load("d0e1f2a3b4c5_performance_type_tags.py")
 
 
-def test_the_two_revisions_sit_on_the_prompt_versions_migration_and_the_last_is_the_single_head(
+def test_the_two_revisions_sit_on_the_prompt_versions_migration_on_the_single_line_of_history(
     decisions, performance_type
 ):
+    """d0e1f2a3b4c5 was the head until the web-fallback migration (test_web_fallback_migration.py
+    pins the head now); both must stay ancestors of whatever the one head is."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["d0e1f2a3b4c5"]
+    script = ScriptDirectory.from_config(config)
+    (head,) = script.get_heads()
+    assert {"c9d0e1f2a3b4", "d0e1f2a3b4c5"} <= {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert (decisions.revision, decisions.down_revision) == ("c9d0e1f2a3b4", "b8c9d0e1f2a3")
     assert (performance_type.revision, performance_type.down_revision) == ("d0e1f2a3b4c5", "c9d0e1f2a3b4")
 

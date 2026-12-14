@@ -883,3 +883,14 @@ This file tracks work history and ticket references.
 - **Notes**: Run after #218's migration. The live trial and the full thin re-scout need the
   owner's approval (runbook `style-rescout.md`, "Thin narrators and editions on the GH #214
   prompts").
+
+### 2026-12-13 - Web-search fallback (GH #201 part 3; ADR-084)
+- **Status**: PR open; closes #201. Needs migration `6878bf489d84` applied on prod BEFORE
+  merge (owner); ships switched off (`WEB_FALLBACK_MODE`).
+- **Description**: when every catalog source misses, one grounded search identifies the book
+  and corrects its names; the catalog sources are retried with them; only a record passing a
+  structural verification bar creates a book (marked `metadata_source = 'web_search'`).
+  Own daily cap (25) logged in `web_fallback_searches`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/201
+- **Notes**: no live model call was made; a live trial needs owner approval (1 grounded
+  search plus 1 ungrounded call per title tried).

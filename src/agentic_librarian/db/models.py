@@ -9,6 +9,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -34,6 +35,21 @@ from agentic_librarian.core.formats import CANONICAL_FORMATS
 # test cannot see a mismatch here: test_format_check_constraint.py pins this text to the
 # migration's, and test_format_check_constraint_db.py compares constraint names per table.
 FORMAT_CHECK_SQL = "format IS NULL OR format IN ({})".format(", ".join(f"'{value}'" for value in CANONICAL_FORMATS))
+
+# GH #201 / ADR-084: the CHECKs migration 6878bf489d84 adds (pinned to its text by
+# test_web_fallback_migration.py, for the same reason as above).
+WORK_METADATA_SOURCE_CHECK_SQL = "metadata_source IS NULL OR metadata_source IN ('web_search')"
+WEB_FALLBACK_OUTCOMES = (
+    "pending",
+    "not_identified",
+    "existing",
+    "corrected",
+    "created",
+    "insufficient",
+    "error",
+    "retried",
+)
+WEB_FALLBACK_OUTCOME_CHECK_SQL = "outcome IN ({})".format(", ".join(f"'{value}'" for value in WEB_FALLBACK_OUTCOMES))
 
 
 class Base(DeclarativeBase):
@@ -91,11 +107,47 @@ class Work(Base):
     # NULL means never deep-enriched. See etl/enrichment_sweep.py's requeue predicate.
     deep_enriched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # GH #201 (ADR-084, migration 6878bf489d84): 'web_search' for a work created from a
+    # verified web-search record because no catalog source had it; NULL for every other work.
+    # Deferred on purpose (CLAUDE.md rule 11): an entity load of Work never names the column,
+    # so every path but the one that writes it works against a database that has not run the
+    # migration yet.
+    # FetchedValue (no DDL default) so an INSERT leaves the column out when it is unset: the ORM
+    # renders NULL for every other unset column, and naming this one would fail before the
+    # migration (test_web_fallback_db.py drives that case).
+    metadata_source: Mapped[str | None] = mapped_column(
+        String, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+
     contributors: Mapped[list["WorkContributor"]] = relationship(back_populates="work", cascade="all, delete-orphan")
     editions: Mapped[list["Edition"]] = relationship(back_populates="work")
     tropes: Mapped[list["WorkTrope"]] = relationship(back_populates="work")
     suggestions: Mapped[list["Suggestions"]] = relationship(back_populates="work")
     styles: Mapped[list["WorkStyle"]] = relationship(back_populates="work", cascade="all, delete-orphan")
+
+    __table_args__ = (CheckConstraint(WORK_METADATA_SOURCE_CHECK_SQL, name="ck_works_metadata_source"),)
+    # Not 'auto': with RETURNING available it would fetch metadata_source after every INSERT,
+    # naming the column again (rule 11). Work has no other server-side default.
+    __mapper_args__ = {"eager_defaults": False}
+
+
+class WebFallbackSearch(Base):
+    """One web search of the fast pass's fallback (GH #201, ADR-084), whatever came of it. The
+    daily cap counts these rows by UTC day. Holds no title or author: what the reader typed is
+    in the logs, not here. `work_id` is the work it found or created; no foreign key, so
+    deleting or merging a work never fails on this log."""
+
+    __tablename__ = "web_fallback_searches"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    searched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+    work_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(WEB_FALLBACK_OUTCOME_CHECK_SQL, name="ck_web_fallback_searches_outcome"),
+        Index("ix_web_fallback_searches_searched_at", "searched_at"),
+    )
 
 
 class Narrator(Base):
