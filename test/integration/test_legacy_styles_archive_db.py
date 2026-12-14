@@ -48,6 +48,11 @@ PRE = migration.down_revision  # follows a re-point of down_revision
 SCRATCH_DB = "alembic_legacy_styles_archive_test"
 TABLES = migration.TABLES
 EMPTY = {f.name: [] for f in SEED_VOCABULARY.fields_for(Entity.WORK)}
+TROPE_REVIEW_COLUMNS = (
+    "ALTER TABLE tropes ADD COLUMN status varchar NOT NULL DEFAULT 'approved', ADD COLUMN alias_to uuid, "
+    "ADD COLUMN decided_by varchar, ADD COLUMN decided_at timestamptz, ADD COLUMN reason text, "
+    "ADD COLUMN created_at timestamptz NOT NULL DEFAULT now()"
+)
 
 
 def _server_url(db_name: str) -> str:
@@ -154,6 +159,10 @@ def scratch(monkeypatch):
     command.upgrade(cfg, PRE)
     engine = create_engine(url)
     with engine.begin() as conn:
+        # The readers now also need the trope review columns of a4ff97e8b8da (GH #204), a later
+        # migration than the archive; they are unrelated to the legacy tables, so they are
+        # added here by hand, with the migration's defaults, to run this code at PRE and POST.
+        conn.execute(text(TROPE_REVIEW_COLUMNS))
         ids = _seed(conn)
     manager = DatabaseManager(url)
     # The tags-mode writer, at the schema before the archive.
