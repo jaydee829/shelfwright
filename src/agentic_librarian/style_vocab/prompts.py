@@ -9,7 +9,10 @@ It also says nothing about an author's other books: asking for differences from 
 profile is what produced "darker than baseline" values.
 
 The wording is ``prompt_files/classify.md`` (ADR-079), whose front matter holds the few
-words that name each kind of subject; the field listing is computed here.
+words that name each kind of subject; the field listing is computed here, from the
+vocabulary the caller passes. Production passes the database's (``service.load_vocabulary``),
+so a tag the discriminator accepts is offered from the next scout on and a removed one is not
+(ADR-085); with the seeded tags only, the listing is byte-identical to the seed's.
 """
 
 from __future__ import annotations
@@ -23,7 +26,14 @@ CLASSIFY_PROMPT = "classify"
 
 
 def _field_block(style_field: StyleField) -> str:
-    choice = "choose one; listed from low to high" if style_field.is_scale else f"choose up to {style_field.max_tags}"
+    if style_field.is_scale:
+        choice = "choose one; listed from low to high"
+    elif style_field.closed:
+        # The classify file's rules invite one new tag in a "choose up to N" list; a closed
+        # list says here, on its own line, that it takes none (the validator refuses one too).
+        choice = f"choose up to {style_field.max_tags}; a closed list: never add a tag of your own"
+    else:
+        choice = f"choose up to {style_field.max_tags}"
     lines = [f"{style_field.name} ({choice}): {style_field.description}"]
     lines.extend(f"  - {tag.name}: {tag.definition}" for tag in style_field.approved_tags)
     return "\n".join(lines)

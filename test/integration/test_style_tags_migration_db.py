@@ -20,7 +20,7 @@ from sqlalchemy.schema import CheckConstraint
 
 from agentic_librarian.db.models import Base
 from alembic import command
-from test.conftest import style_tags_migration
+from test.conftest import performance_type_migration, style_tags_migration
 
 pytestmark = pytest.mark.db_integration
 
@@ -163,6 +163,37 @@ def _expected_vocabulary(migration) -> list[dict]:
         "reason",
     )
     rows = [{k: row[k] for k in keep} for row in migration.seed_tag_rows()]
+    return sorted(rows, key=lambda row: (row["entity"], row["field"], str(row["id"])))
+
+
+# The vocabulary at head: a7b8c9d0e1f2's seed with d0e1f2a3b4c5's four performance_type tags
+# and its one rewritten definition. What the per-test reset leaves.
+HEAD_TAGS = 155
+
+
+def _expected_vocabulary_at_head(migration) -> list[dict]:
+    later = performance_type_migration()
+    changes = {name: new for name, _old, new in later.DEFINITION_CHANGES}
+    rows = [
+        {**row, "definition": changes[row["name"]]} if row["field"] == later.FIELD and row["name"] in changes else row
+        for row in _expected_vocabulary(migration)
+    ]
+    rows += [
+        {
+            "id": later.tag_id(name),
+            "entity": later.ENTITY,
+            "field": later.FIELD,
+            "kind": "tags",
+            "name": name,
+            "match_key": later.match_key(name),
+            "definition": definition,
+            "scale_position": None,
+            "status": "approved",
+            "decided_by": "seed",
+            "reason": later.REASON,
+        }
+        for name, definition in later.TAGS
+    ]
     return sorted(rows, key=lambda row: (row["entity"], row["field"], str(row["id"])))
 
 
@@ -384,8 +415,9 @@ def _count(engine, table: str) -> int:
 
 def test_the_test_database_holds_the_seed_after_the_per_test_reset(engine, migration):
     """The conftest truncates every table before each test and puts the seed back with the
-    migration's own insert; the tests below depend on it."""
-    assert _vocabulary(engine) == _expected_vocabulary(migration)
+    migrations' own inserts; the tests below depend on it."""
+    assert _vocabulary(engine) == _expected_vocabulary_at_head(migration)
+    assert len(_vocabulary(engine)) == HEAD_TAGS
     assert _count(engine, "style_fields") == 23
 
 
@@ -412,7 +444,7 @@ def test_free_text_cannot_be_stored_as_a_tag(engine, name):
     with pytest.raises(IntegrityError, match="ck_style_vocabulary_name_shape"), engine.begin() as conn:
         _insert_tag(conn, name=name)
 
-    assert _count(engine, "style_vocabulary") == 151
+    assert _count(engine, "style_vocabulary") == HEAD_TAGS
 
 
 @pytest.mark.parametrize(
@@ -463,7 +495,7 @@ def test_the_vocabulary_refuses(engine, overrides, constraint):
     with pytest.raises(IntegrityError, match=constraint), engine.begin() as conn:
         _insert_tag(conn, **overrides)
 
-    assert _count(engine, "style_vocabulary") == 151
+    assert _count(engine, "style_vocabulary") == HEAD_TAGS
 
 
 def test_the_vocabulary_accepts_a_well_formed_proposal_and_an_alias(engine):
@@ -479,7 +511,7 @@ def test_the_vocabulary_accepts_a_well_formed_proposal_and_an_alias(engine):
             ).all()
         )
     assert rows == {proposed: "proposed", aliased: "rejected"}
-    assert _count(engine, "style_vocabulary") == 153
+    assert _count(engine, "style_vocabulary") == HEAD_TAGS + 2
 
 
 @pytest.mark.parametrize(
@@ -505,7 +537,7 @@ def test_an_alias_must_sit_on_a_rejected_tag_and_stay_in_its_field(engine, statu
     with pytest.raises(IntegrityError, match=constraint), engine.begin() as conn:
         _insert_tag(conn, status=status, alias_to=_tag(conn, *target).id)
 
-    assert _count(engine, "style_vocabulary") == 151
+    assert _count(engine, "style_vocabulary") == HEAD_TAGS
 
 
 def test_a_tag_cannot_alias_itself(engine):
@@ -680,7 +712,7 @@ def test_a_tag_in_use_cannot_be_deleted_from_the_vocabulary(engine, owners):
     with pytest.raises(IntegrityError, match="fk_work_style_tags_vocabulary"), engine.begin() as conn:
         conn.execute(text("DELETE FROM style_vocabulary WHERE id = :id"), {"id": tag.id})
 
-    assert _count(engine, "style_vocabulary") == 151
+    assert _count(engine, "style_vocabulary") == HEAD_TAGS
 
 
 @pytest.mark.parametrize(

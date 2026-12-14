@@ -950,9 +950,14 @@ def scout_entity(
             # Live enrichment, or an earlier run of this report, may have got here first.
             if _attempted_since(session, entity, entity_id, since):
                 return EntityOutcome(planned, ALREADY_DONE)
-        result = pipeline.scout_subject(scout, subject, calls=calls)
+            # Read per entity, so a tag accepted or removed during a long run applies to the
+            # next entity (ADR-085). With the seeded tags only it equals the seed.
+            vocabulary = service.load_vocabulary(session)
+        result = pipeline.scout_subject(scout, subject, vocabulary=vocabulary, calls=calls)
         with db_manager.get_session() as session:
-            stored = service.store_scout(session, entity, entity_id, result.merged, result.evidence)
+            stored = service.store_scout(
+                session, entity, entity_id, result.merged, result.evidence, vocabulary=vocabulary
+            )
             authors = _authors_touched(session, entity, entity_id)
         return EntityOutcome(
             planned, SCOUTED, stored.outcome, calls, stored, authors=authors, missed_attempts=result.missed_attempts

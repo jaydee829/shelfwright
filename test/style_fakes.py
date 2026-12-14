@@ -120,7 +120,7 @@ class FakeScout:
     def research_edition_style(self, title, authors, narrators, *, before_retry=None):
         return self._note(Entity.EDITION, title)
 
-    def classify_style_evidence(self, entity, note):
+    def classify_style_evidence(self, entity, note, vocabulary=None):
         key = self._subject_of_note.get(note.text, "?")
         self._record("classify", key)
         tags = dict(CLASSIFY[entity])
@@ -134,7 +134,7 @@ class FakeScout:
             return parse_memory_probe("KNOWN: false\n")
         return parse_memory_probe(f"KNOWN: true\n{_FOOTERS[entity]}DETAIL: an invented detail\n")
 
-    def classify_style_from_memory(self, entity, subject, only=None):
+    def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
         self._record("memory", subject)
         return {name: value for name, value in MEMORY_TAGS[entity].items() if only is None or name in only}
 

@@ -3342,6 +3342,135 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   such an operator tool; it needs a plan -> report -> apply workflow (CLAUDE.md rules 6-7).
 - The web-search fallback (part 3 of #201) is not part of this decision.
 
+### ADR-085: Proposed style tags are decided by a grounded-research + ungrounded-decision discriminator, logged append-only, live at once and reported weekly; `performance_type` is closed (2026-12-13)
+
+**Context:**
+- Scouts propose a new tag for a pick-several field when no approved tag fits; a proposal is
+  linked at once and invisible until accepted (ADR-076). 43 proposals were waiting on
+  2026-12-13 (e.g. tone "Serious", "Cozy", "Emotional Intense"; style "Atmospheric", which is
+  an approved TONE tag; narrative_structure "Ensemble Cast", an approved PERSPECTIVE tag).
+- Owner decisions of 2026-12-13: the digest is weekly; an accepted tag goes live right away
+  (readers see it, the next classify prompt offers it) and the owner removes afterwards;
+  `performance_type` is closed to proposals, completed with Multicast, Dramatized, AI
+  Narration and Abridged, maximum 4.
+- The discriminator compares a proposal ONLY with the vocabulary (the approved tags of its
+  field, plus exact, spelling and alias lookups). Legacy free-text styles are never a
+  comparison target; they are sample inputs for tests and the trial.
+
+**Decision:**
+- **Two calls per proposal** (`style_vocab/discriminator.py`): a GROUNDED factual question
+  ("how do reviewers use the term X about how books are written?"), line format, no tag list,
+  no field, no JSON; then an UNGROUNDED decision call that sees the field, its approved tags
+  and definitions, the lookups, the nearest approved tags of the same field by embedding
+  distance, and the research note, and answers one JSON object (accept / alias / reject,
+  reason, definition or alias target). Why not one call: the first style trial found that a
+  prompt that looks like classification stops the search firing, and ADR-080 found that on
+  gemini-2.5-flash a JSON answer comes back with no grounding record, so a single call could
+  have neither the full field context nor a provable search. Prompts are versioned files
+  (`discriminator_research`, `discriminator_decide`, ADR-079).
+- **Evidence from the provider, checked in code.** The research answer is read with the
+  scout's own `generate_with_grounding` and `parse_research_note`, unchanged. Deferred (tag
+  stays proposed, logged `deferred`, retried after 3 days): no search reported, search did not
+  fire after one firmer retry, no query containing the term (a note that only restates the
+  proposal is not evidence), no verdict line, verified with no sources, an unparseable answer,
+  an alias to anything but an approved tag of the same field, an accept on a closed field, an
+  accept of a value that looks like a name (the validator's heuristic with the names of the
+  entities that suggested it), an accept without `VERIFIED: true`, a call failure. A provider
+  outage stops the run. `VERIFIED: false` with a search that ran is evidence of absence:
+  enough to alias or reject, never to accept.
+- **`service.decide` / `service.remove`** are the only writers of status changes, each in
+  one transaction with an append-only log row (`style_vocabulary_decisions`, migration
+  `c9d0e1f2a3b4`; a trigger refuses UPDATE/DELETE). Scales are never decided or removed; a
+  closed list never gains a tag by decision; an alias target must be an approved tag of the
+  same entity and field. Accept makes existing links visible with no re-scout and stores the
+  definition (and the embedding when given). Alias re-points links (INSERT ... ON CONFLICT,
+  merging a duplicate, evidence winning). Reject and remove without alias keep the links
+  unread; the owner's `decide accept` on a rejected tag re-approves it. Remove with alias also
+  re-points rows that aliased the removed tag (no chains). The scout records of affected
+  entities get their coverage and `thin` recomputed. Affected authors are returned and
+  recomputed by the caller, each in its own transaction after commit.
+- **Concurrency.** One transaction-scoped advisory lock (namespace 85) serializes every
+  decision. Before writing, a decision also takes the entity lock (namespace 72) of every
+  entity that links the tag, in one order (works, authors, narrators, editions, by id): the
+  lock a scout store holds while it rewrites an entity's links, so a decision and a store on
+  one entity run one after the other. Links move in one statement per table (DELETE ...
+  RETURNING feeding INSERT ... ON CONFLICT), so a link committed meanwhile is never deleted
+  uncopied. (The adversarial review of PR #218 found that the first version, with neither,
+  could deadlock with a store, lose a just-committed link, or make a store's insert fail.)
+  An entity that did not link the tag when the decision started, whose store planned before
+  an alias committed, can still link the old row: `repoint_aliased_links` runs at the start
+  and end of each discriminator run. A verdict the service refuses, or a database error
+  after one retry, is logged as `deferred` and the run goes on. One discriminator run at a
+  time (session advisory lock).
+- **Research v2 (after the 2026-12-13 prod trial).** v1 ("report how reviewers use the term")
+  fired a search on 24 of 67 calls; 19 of 43 proposals, mostly short common adjectives, were
+  answered "not found" without searching, even after one generic retry. v2 opens with the exact
+  query ("Run this web search first: \"{term}\" book review writing style"), asks for quotes
+  from the pages, and states VERIFIED as "true only if your searches returned a page". Up to
+  two retries (`RESEARCH_RETRIES = 2`), each prepending `discriminator_retry_search` with a
+  different exact query. Every miss is kept in the evidence with its grounding record (absent /
+  empty), which v1 coerced to `search_queries == []` either way. Safety rules unchanged.
+- **Decide v2 (owner, after the v2 re-trial).** A term that is also a genre name or names a
+  feeling may be accepted in a tone-like field when the evidence shows reviewers using it for
+  how the book is written or its tone; it is rejected only when used solely as a genre label,
+  a plot element or praise (Gothic is a tone; Cozy and Heartwarming were wrongly rejected as
+  moods; Engaging and Bold rightly rejected as praise). Alias only when reviewers use the two
+  terms interchangeably, same quality and strength ("related", "close", "a kind of" is not
+  enough): Ornate Prose -> Flowery Prose and Spare -> Minimalist stay aliases; Whimsical ->
+  Playful and Serious -> Earnest were wrong. v1 kept in `prompt_files/history`.
+- **The classify and memory prompts read the database's vocabulary** (`load_vocabulary`, read
+  per subject by deep enrichment and per entity by the re-scout). With the seeded tags they
+  render byte-identically to the seed constant (golden tests, unit and db_integration).
+- **`performance_type` closed** (`StyleField.closed`): the prompt says "a closed list: never
+  add a tag of your own", the validator refuses a new value (`closed_field`), `store_scout`
+  drops a stale proposed row there, `decide` refuses accept. Migration `d0e1f2a3b4c5` adds the
+  four tags (approving in place a proposed row with the same key) and rewrites Dual Narration
+  to "Two narrators split sections by viewpoint." "AI" joins the validator's acronyms.
+- **Weekly digest** (`style_vocab/digest.py`) to `ACCESS_REQUEST_NOTIFY_TO` through
+  `access/mailer.py`: accepted (with definition, reason, entity count), aliased, rejected,
+  removed, re-approved, deferred counts by reason, proposals waiting. Window = from the end of
+  the last digest that was SENT (`style_vocabulary_digests`) to now; a failed send records
+  nothing; no decisions, no email. The digest holds the decision lock while it reads, sends and records,
+  and every decision takes its time from the DATABASE clock after that lock, so a decision
+  can never commit into a window already sent (found in review of PR #218).
+- **Jobs** (`infra/12-style-vocabulary-jobs.sh`): `style-vocab-discriminator` (daily 03:00
+  Pacific, `run --max-grounded-calls 50`) and `style-vocab-digest` (Mondays 08:00 Pacific),
+  triggers created paused, no retries, own least-privilege SAs, mail settings copied from the
+  live service at setup time; deploy.yml moves both to each verified image.
+
+**Alternatives considered:**
+- One grounded call with a line-format decision: rejected for the trial-1 finding above.
+- Recompute every author inside `decide` (the plan's wording): rejected; holding every
+  author's lock in the decision's transaction widens the lock set for no gain. Only the
+  affected authors are recomputed, after commit.
+- An accept waiting for the digest: rejected by the owner (live at once, remove afterwards).
+
+**Consequences / residuals:**
+- A scout record does not record the vocabulary its prompt offered; the decisions log's
+  timestamps reconstruct it.
+- Between an alias and the next run's sweep, a link a concurrent store wrote to the old row
+  is not read on that one entity.
+- A digest whose send succeeded but whose record did not commit is sent again next week (a
+  duplicate preferred to a lost week). The digest holds its session open during the SMTP send
+  (bounded by a 60 s wait).
+- The name check at accept is a heuristic over at most five linked entities' names.
+- The cost per proposal is an estimate (runbook §9) until the first run's token counts.
+- A decision holds one advisory lock per entity linking the tag until it commits; removing a
+  seeded tag carried by thousands of entities needs that many lock slots
+  (`max_locks_per_transaction`). Fine for proposals, which have a handful of links.
+- Migration d0e1f2a3b4c5's approve-in-place of a proposed row with a new category's key
+  writes no decisions-log row and does not refresh those editions' coverage (few rows; the
+  next scout fixes coverage).
+- The Analyst's prompt (`agents/prompts.py`, PR B) still lists the SEED's book tags: it is a
+  module constant built at agent construction, and making it read the database touches the
+  recommendation mesh. An accepted tag is still reachable from a reader's request through the
+  search tools' nearest-tag mapping. Follow-up, not in this PR.
+- A proposal the model can never settle is retried every three days (about two grounded
+  calls each time) until the owner decides it by hand.
+- Web pages reach the decision call through the research note; a page written to push a term
+  could get it accepted. The checks bound what can be accepted (in use per the search, not a
+  name, a one-line definition); the weekly digest and `remove` are the backstop.
+
 ### ADR-086: Narrator and edition research opens with an exact Kirkus search, retries name an exact search, and the re-scout can target thin entities scouted with an older research prompt (2026-12-13)
 
 **Context:**

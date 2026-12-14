@@ -11,6 +11,13 @@ first implementation PR; where the "Data model" section below and
 `docs/superpowers/plans/2026-12-12-style-vocabulary-build.md` differ, the plan and ADR-076
 describe what exists.
 
+**Revised 2026-12-13 (owner decisions, PR D, ADR-085).** The digest is weekly. An
+accepted tag is live at once (readers and the next classify prompt) and the owner removes
+afterwards. `performance_type` is closed to proposals and holds up to four of ten tags
+(Multicast, Dramatized, AI Narration and Abridged added; Dual Narration means two narrators).
+The discriminator is built as two calls, grounded research then an ungrounded decision; see
+ADR-085 for what it is shown and which answers it refuses.
+
 This PR ships the vocabulary seed, the validator, an evidence-first scout (research,
 classify, then gated memory for the gaps) and a trial script. It changes no production
 behaviour and no data. The migration is a later PR, after the owner has read the third
@@ -212,7 +219,8 @@ Owner decisions of 2026-12-11, including those made after the first trial.
 The seed is `src/agentic_librarian/style_vocab/vocabulary.py`. The prompts, the validator
 and later the migration all read it; the tables below are generated from it.
 
-151 seeded tags in all.
+155 tags in all: 151 seeded by migration a7b8c9d0e1f2 and four `performance_type` tags
+added by d0e1f2a3b4c5 (ADR-085).
 
 ### Works (and, derived, authors): 108 tags
 
@@ -380,7 +388,7 @@ Closed scales, one tag each, low → high.
 | Authoritative | Confident and commanding. |
 | Energetic | Lively, with high energy. |
 
-### Audiobook editions: 9 tags
+### Audiobook editions: 13 tags
 
 Closed scales, one tag each, low → high.
 
@@ -388,16 +396,20 @@ Closed scales, one tag each, low → high.
 |---|---|---|
 | `production_quality` (3) | — | **Rough Audio**: Noticeable noise, edits or level changes. · **Clean Audio**: No distracting technical faults. · **Studio Polish**: High-end recording and mastering. |
 
-**`performance_type`**: up to 3, 6 seeded tags. How this recording is cast and produced.
+**`performance_type`**: up to 4, 10 tags, a CLOSED list (no proposals; owner, 2026-12-13). How this recording is cast and produced.
 
 | Tag | Definition |
 |---|---|
 | Solo Narration | One narrator for the whole book. |
-| Dual Narration | Narrators split sections by viewpoint. |
+| Dual Narration | Two narrators split sections by viewpoint. |
 | Duet Narration | Each narrator voices their own character throughout. |
 | Full Cast | A voice actor for each character. |
 | Read by Author | The author narrates. |
 | Sound Design | Music or sound effects. |
+| Multicast | Three or more narrators share the book, without a voice for each character. |
+| Dramatized | The book adapted into a script and performed as an audio drama. |
+| AI Narration | A synthetic or AI-generated voice. |
+| Abridged | A shortened version of the text. |
 
 Notes on the seed:
 
@@ -1417,15 +1429,15 @@ discriminator, digest and removal command; consumer switch; retirement of the ol
    · Unwavering, and Rough Audio · Clean Audio · Studio Polish. `gender_range` is a
    two-step scale (Own-Gender Focus · Cross-Gender Voices). If these still do not
    discriminate once they rest on reviews, they may need to go.
-8. **`performance_type` maximum of three** (a casting tag plus Read by Author plus Sound
-   Design). Should it be open to proposals at all, or closed like a scale?
+8. ~~`performance_type` maximum of three, and open to proposals?~~ Closed 2026-12-13: a
+   closed list of ten, maximum four (ADR-085).
 9. **What a reader sees for a book with not enough evidence**, and how often such a book
    is retried.
 10. **Should the Analyst be given the tag list** so reader requests become exact tags?
 11. **How long are the old tables kept** after the switch, and how long is a research note
     kept?
-12. **Digest frequency**, and whether an accepted tag should wait for the first digest
-    before appearing in classify prompts.
+12. ~~Digest frequency, and whether an accepted tag waits for the digest.~~ Closed
+    2026-12-13: weekly; accepted tags are live at once (ADR-085).
 13. **The Claude backend** has no grounding record. Is Gemini-only acceptable for the
     style scout, or must an equivalent record be built first?
 

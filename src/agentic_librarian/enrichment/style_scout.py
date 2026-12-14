@@ -224,9 +224,13 @@ def run_for_work(
                 # Another task (a second book by the same author) may have finished it.
                 if _scouted_ids(session, subject.entity, [subject.entity_id]):
                     continue
-            result = pipeline.scout_subject(scout, subject, deadline=call_deadline)
+                # Read per subject, so a tag accepted or removed meanwhile applies (ADR-085).
+                vocabulary = service.load_vocabulary(session)
+            result = pipeline.scout_subject(scout, subject, vocabulary=vocabulary, deadline=call_deadline)
             with db_manager.get_session() as session:
-                stored = service.store_scout(session, subject.entity, subject.entity_id, result.merged, result.evidence)
+                stored = service.store_scout(
+                    session, subject.entity, subject.entity_id, result.merged, result.evidence, vocabulary=vocabulary
+                )
             summary.scouted[_key(subject)] = stored.outcome
         except TimeBudgetExceededError:
             # Half a scout is not a failed scout: no record, so the next round redoes it.

@@ -49,7 +49,9 @@ pytestmark = pytest.mark.db_integration
 
 T0 = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 BOOK_TAGS = 108
-ALL_TAGS = 151
+# 151 seeded by a7b8c9d0e1f2 plus four performance_type tags from d0e1f2a3b4c5.
+ALL_TAGS = 155
+EDITION_TAGS = 13
 
 
 def _tag_text(field: str, name: str) -> str:
@@ -630,7 +632,7 @@ def test_storing_tag_embeddings_is_idempotent_and_never_overwrites(manager):
 
     assert _embed_vocabulary(manager, scope=None) == ALL_TAGS
     assert tag_embeddings.pending(manager) == []
-    assert _embedded_counts(manager) == {"book": BOOK_TAGS, "narrator": 34, "edition": 9}
+    assert _embedded_counts(manager) == {"book": BOOK_TAGS, "narrator": 34, "edition": EDITION_TAGS}
 
     tag = pending[0]
     with manager.get_session() as session:
@@ -682,15 +684,15 @@ def test_the_embed_command_reports_then_applies_then_has_nothing_left_to_do(mana
 
     assert tag_embeddings.main([], db_manager=manager, embed=embed) == 0
     dry = capsys.readouterr().out
-    assert "approved tags without an embedding: 151 (book: 108, edition: 9, narrator: 34)" in dry
-    assert "dry run: nothing embedded. --apply makes 151 embedding call(s)." in dry
+    assert "approved tags without an embedding: 155 (book: 108, edition: 13, narrator: 34)" in dry
+    assert "dry run: nothing embedded. --apply makes 155 embedding call(s)." in dry
     assert calls == [] and _embedded_counts(manager) == {}
 
     assert tag_embeddings.main(["--apply"], db_manager=manager, embed=embed) == 0
-    assert "embedded and stored: 151; still without an embedding: 0" in capsys.readouterr().out
+    assert "embedded and stored: 155; still without an embedding: 0" in capsys.readouterr().out
     assert len(calls) == ALL_TAGS and len(set(calls)) == ALL_TAGS
     assert FAST_TEXT in calls
-    assert _embedded_counts(manager) == {"book": BOOK_TAGS, "narrator": 34, "edition": 9}
+    assert _embedded_counts(manager) == {"book": BOOK_TAGS, "narrator": 34, "edition": EDITION_TAGS}
 
     assert tag_embeddings.main(["--apply"], db_manager=manager, embed=embed) == 0
     assert "approved tags without an embedding: 0 (none)" in capsys.readouterr().out

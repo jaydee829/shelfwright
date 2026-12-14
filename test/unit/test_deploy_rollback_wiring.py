@@ -56,7 +56,7 @@ def test_deploy_records_the_rollback_target_before_deploying_and_rolls_back_last
     # image (ADR-081): it runs on success alone, so a failed smoke skips it, and its own
     # failure leaves the job red without anything to roll back.
     after = steps[rollback + 1 :]
-    assert [s["name"] for s in after] == ["Point the style re-scout jobs at the new image"]
+    assert [s["name"] for s in after] == ["Point the style jobs at the new image"]
     assert all("if" not in s for s in after)
 
 
