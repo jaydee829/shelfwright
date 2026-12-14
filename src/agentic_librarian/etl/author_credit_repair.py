@@ -62,7 +62,7 @@ Not touched, on purpose: work style tags (they describe the book, not who is cre
 narrators (#203 is about authors), embeddings (no author row has one; the vocabulary's are
 per tag), `availability_cache` (keyed by a normalized
 author string, no foreign key, expires in hours), `import_rows.raw_author` (the reader's own
-input, kept as the audit log), chat text. The retired legacy style tables (ADR-086) are
+input, kept as the audit log), chat text. The retired legacy style tables (ADR-087) are
 neither read nor written: until migration 7178d520873c archives them, `author_styles` still
 holds a foreign key into `authors`, so an apply that would delete an author with a live legacy
 row refuses before it writes (`legacy_styles.refuse_if_referenced`).

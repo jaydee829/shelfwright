@@ -110,7 +110,7 @@ def _clean_db_tables(request):
     tables = ", ".join(f'"{t.name}"' for t in sorted_tables)
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
-        # The archived legacy style tables (7178d520873c, ADR-086) have no model, so the
+        # The archived legacy style tables (7178d520873c, ADR-087) have no model, so the
         # metadata above does not list them; tests that write archived rows must not leak them.
         archived = [
             f"{ARCHIVE_SCHEMA}.{t}"

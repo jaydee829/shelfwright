@@ -1,5 +1,5 @@
 """The retired legacy style tables, for the tools that can run before they are archived
-(GH #72, #82, #178; ADR-086).
+(GH #72, #82, #178; ADR-087).
 
 The legacy free-text style tables have no ORM model and no reader or writer. Migration
 7178d520873c moves them, data intact, from the live schema to the ``archive`` schema and

@@ -10,7 +10,7 @@ What can and cannot be found after the fact:
   Deep-pass failures leave no such trace; works they never completed are already covered by
   `clean_catalog.py --requeue-unenriched --dry-run`.
 - Style races left duplicate rows in the legacy `styles` table. That table is retired and
-  archived (ADR-086) with no reader and no writer, so the audit no longer looks at it.
+  archived (ADR-087) with no reader and no writer, so the audit no longer looks at it.
 
 Invariant: every statement here is column-explicit raw SQL inside a READ ONLY transaction.
 Nothing entity-loads an ORM model, so the audit runs unchanged against a schema that is

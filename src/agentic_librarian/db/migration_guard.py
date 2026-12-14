@@ -17,7 +17,7 @@ crash-loop. The same tolerance lets an image roll back after a migration without
 requiring MIGRATION_GUARD=off. Only a schema that is BEHIND a *known* revision (not the
 head) fails startup.
 
-POST-DEPLOY migrations (ADR-086). A migration module that sets ``POST_DEPLOY = True``
+POST-DEPLOY migrations (ADR-087). A migration module that sets ``POST_DEPLOY = True``
 declares that the code shipped with it does not need it: it only removes or archives what
 that code no longer touches, so the code is deployed first and the migration applied after
 (the reverse order would leave the old code querying what had just been removed). The guard

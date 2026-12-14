@@ -27,7 +27,7 @@ def test_fk_indexes_exist(db_url):
     # Final-review Minor 5: editions.work_id is deliberately NOT in this list (and has no
     # standalone ix_editions_work_id) — uq_editions_work_format's leading column (work_id,
     # format) already serves lookups on work_id alone; see test_no_redundant_editions_work_id_index.
-    # The legacy style link tables moved to the `archive` schema with their indexes (ADR-086).
+    # The legacy style link tables moved to the `archive` schema with their indexes (ADR-087).
     for table, col, schema in [
         ("reading_history", "edition_id", None),
         ("work_tropes", "trope_id", None),

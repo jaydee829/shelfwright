@@ -3,7 +3,7 @@
 Deletes, for every work, author, narrator and audiobook edition whose scout record was
 written inside ``[since, until)``, its tag links and its scout record, then recomputes the
 blended profile of every author those entities touch. A work with no `tagged` record has no
-style from then on (ADR-086 retired the legacy read path) until it is scouted again, so this
+style from then on (ADR-087 retired the legacy read path) until it is scouted again, so this
 is how a bad batch is taken back.
 
 Destructive, so it follows plan -> report -> apply (CLAUDE.md rules 6 and 7):

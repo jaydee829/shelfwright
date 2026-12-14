@@ -94,7 +94,7 @@ def test_merge_works_apply_drift_refusal_printout(monkeypatch, capsys, tmp_path)
 
 
 def test_merge_works_apply_refuses_cleanly_on_a_live_legacy_style_row(monkeypatch, capsys, tmp_path):
-    """apply_works_merge's legacy-style guard (ADR-086) surfaces as a refusal with exit 1, the
+    """apply_works_merge's legacy-style guard (ADR-087) surfaces as a refusal with exit 1, the
     transaction rolled back, not a traceback."""
     from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 

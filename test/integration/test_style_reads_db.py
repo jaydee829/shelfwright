@@ -1,8 +1,8 @@
 """Every reader of style data over a catalog that holds tagged and untagged works side by
-side (GH #72, #82, #178; ADR-076, ADR-086).
+side (GH #72, #82, #178; ADR-076, ADR-087).
 
 A tagged work is read from its tags only; a work never scouted, or scouted with not enough
-evidence, has no style (ADR-086 retired the legacy fallback); a proposed or rejected tag is
+evidence, has no style (ADR-087 retired the legacy fallback); a proposed or rejected tag is
 never returned; narrator and edition tags never take part in book matching. Legacy rows sit
 in the archived tables and no reader may use them.
 
@@ -328,7 +328,7 @@ def test_the_first_free_text_request_embeds_the_book_tags_and_only_those(manager
 
 def test_when_the_tags_cannot_be_embedded_free_text_styles_take_no_part(manager, catalog):
     # `manager` leaves the tag embedder refusing, as with a missing or invalid key. There is
-    # no legacy arm to fall back to (ADR-086): a style-only search finds nothing.
+    # no legacy arm to fall back to (ADR-087): a style-only search finds nothing.
     assert server.search_internal_database(target_tropes=[], target_styles=["a quick read"]) == []
     # With a trope, the trope arm still answers, every work at its trope score (id order).
     results = server.search_internal_database(target_tropes=["shared trope"], target_styles=["a quick read"])

@@ -51,7 +51,7 @@ def test_field_shape(style_field):
 
 def test_radar_scales_match_the_analysis_axes():
     """Each radar axis the chart draws is fed by exactly one work scale field (the mapping the
-    legacy radar used, pinned by value since ADR-086 removed the legacy table)."""
+    legacy radar used, pinned by value since ADR-087 removed the legacy table)."""
     radar = {f.name: f.radar_axis for f in SEED_VOCABULARY.fields_for(Entity.WORK) if f.radar_axis}
     assert radar == {
         "pacing": "pace",

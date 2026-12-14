@@ -8,7 +8,7 @@ profile is deleted and the survivor's recomputed once it holds the loser's works
 and the code are in etl/style_tag_merge.py; the dry run lists each operation by id. Nothing
 style-related is touched in a database that has no style-tag tables yet.
 
-The retired legacy style tables (ADR-086) are neither read nor written. Until migration
+The retired legacy style tables (ADR-087) are neither read nor written. Until migration
 7178d520873c archives them their link tables still hold foreign keys into authors and
 narrators, so the apply refuses up front (`legacy_styles.refuse_if_referenced`) when a loser
 it would delete still has a legacy row, before it changes anything."""

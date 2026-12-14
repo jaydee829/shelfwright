@@ -1,5 +1,5 @@
 """The retired legacy style tables in their PRE-migration shape, for the maintenance tools'
-guard tests (ADR-086).
+guard tests (ADR-087).
 
 The tools ship before migration 7178d520873c archives `styles`, `author_styles`,
 `narrator_styles` and `work_styles`; in that window the link tables are live, with foreign

@@ -1,7 +1,7 @@
-"""deploy.yml <-> code contract for the style-scout settings (GH #72; ADR-078, ADR-086).
+"""deploy.yml <-> code contract for the style-scout settings (GH #72; ADR-078, ADR-087).
 
 The mode must survive a deploy (an out-of-band env var is wiped by --set-env-vars). Since
-the legacy style tables were retired (ADR-086) the only modes are `tags` and `off`; an unset
+the legacy style tables were retired (ADR-087) the only modes are `tags` and `off`; an unset
 Variable deploys `tags`, and `legacy`/`both` are refused at startup so a stale Variable fails
 the revision instead of every enrichment."""
 
@@ -62,7 +62,7 @@ def test_an_unset_mode_is_tags(monkeypatch):
 @pytest.mark.parametrize("retired", ["legacy", "both", "Legacy", " BOTH "])
 def test_the_retired_modes_are_refused_by_name(monkeypatch, retired):
     monkeypatch.setenv("STYLE_SCOUT_MODE", retired)
-    with pytest.raises(settings.StyleScoutModeError, match=r"retired with the legacy style tables \(ADR-086\)"):
+    with pytest.raises(settings.StyleScoutModeError, match=r"retired with the legacy style tables \(ADR-087\)"):
         settings.check_style_scout_mode()
     with pytest.raises(settings.StyleScoutModeError):
         settings.writes_tags()

@@ -747,7 +747,7 @@ def test_token_round_trip_write_parse_equal(tmp_path):
             lambda _lines: ["== PLAN IDS ==", "delete:1234", "== END PLAN IDS =="],
             "PLAN TOKENS",
         ),
-        # Reports written before the legacy style tables were retired (ADR-086) carry these
+        # Reports written before the legacy style tables were retired (ADR-087) carry these
         # tokens; the fresh plan never produces them, so the drift gate alone would pass them.
         (
             lambda lines: _with_token(lines, f"copy_link:style:{(uuid4(), uuid4(), 'tone')}"),

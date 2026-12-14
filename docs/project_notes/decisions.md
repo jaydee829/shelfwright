@@ -3342,7 +3342,7 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   such an operator tool; it needs a plan -> report -> apply workflow (CLAUDE.md rules 6-7).
 - The web-search fallback (part 3 of #201) is not part of this decision.
 
-### ADR-086: The legacy style tables are archived, not dropped, until 2027-06-15; tags are the only style data; `legacy` and `both` modes are refused; the archive is a post-deploy migration (2026-12-13)
+### ADR-087: The legacy style tables are archived, not dropped, until 2027-06-15; tags are the only style data; `legacy` and `both` modes are refused; the archive is a post-deploy migration (2026-12-13)
 
 **Context:**
 - GH #72, #82, #178. ADR-076 to ADR-085 built the style vocabulary, its readers, the evidence
@@ -3374,7 +3374,7 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   otherwise.
 - **Retention**: `RETENTION_UNTIL = date(2027, 6, 15)` in the migration, the one place the
   date is set. Upgrade writes `Legacy free-text style data (GH #72), archived <day>,
-  retention until 2027-06-15; drop only with the owner's approval (ADR-086).` as each table's
+  retention until 2027-06-15; drop only with the owner's approval (ADR-087).` as each table's
   COMMENT. GH #223 (milestone "5. Platform upkeep") tracks the drop. No code, job or
   migration drops the tables.
 - **Tags are the only style data.** The fallback rule of ADR-077 becomes the tagged rule: a

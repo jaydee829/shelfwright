@@ -109,7 +109,7 @@ class Narrator(Base):
 
 # The legacy free-text style tables (`styles`, `author_styles`, `narrator_styles`,
 # `work_styles`) have no model: migration 7178d520873c moves them to the `archive` schema
-# (ADR-086). Nothing in the application reads or writes them; db/legacy_styles.py is the
+# (ADR-087). Nothing in the application reads or writes them; db/legacy_styles.py is the
 # one place that knows their names. test_legacy_styles_retired.py keeps it that way.
 
 
@@ -532,7 +532,7 @@ class ImportRow(Base):
 #
 # The style vocabulary as rows, and tagged links. `style_vocab/service.py` is the only
 # writer of every table below. They are the only style data the application reads
-# (ADR-086 retired the legacy free-text tables).
+# (ADR-087 retired the legacy free-text tables).
 #
 # No relationship is declared from Work, Author, Narrator or Edition to these tables on
 # purpose: loading or deleting one of those must behave exactly as it did before.

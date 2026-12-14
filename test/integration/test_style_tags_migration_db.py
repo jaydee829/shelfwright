@@ -307,7 +307,7 @@ def engine(db_url):
 @pytest.fixture
 def owners(engine):
     """Ids of one work, author, narrator and audiobook edition. No legacy style rows: at head
-    the legacy tables are archived (7178d520873c, ADR-086)."""
+    the legacy tables are archived (7178d520873c, ADR-087)."""
     with engine.begin() as conn:
         return _seed_owners(conn)
 

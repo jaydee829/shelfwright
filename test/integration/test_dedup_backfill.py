@@ -946,7 +946,7 @@ def test_dedup_dry_run_cli_runs_against_pre_migration_schema(db_url, _drop_deep_
 
 
 # --------------------------------------------------------------------------------------------
-# Retired legacy style tables (ADR-086): the tool no longer reads or writes them, but it ships
+# Retired legacy style tables (ADR-087): the tool no longer reads or writes them, but it ships
 # before migration 7178d520873c archives them. In that window a live legacy row still holds a
 # foreign key to the author/narrator a merge or the orphan sweep deletes, so apply_dedup must
 # refuse up front — inside the apply's transaction, before its first write — instead of failing

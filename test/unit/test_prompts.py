@@ -309,7 +309,7 @@ def test_analyst_may_still_answer_in_free_text():
 
 
 def test_critic_is_told_a_works_styles_are_tag_lists_only():
-    """ADR-086: the free-text shape for untagged books is gone; the prompt must not describe it."""
+    """ADR-087: the free-text shape for untagged books is gone; the prompt must not describe it."""
     text = " ".join(CRITIC_INSTRUCTION.split())
     assert "Its 'styles' list, per style field, the tags from the approved vocabulary" in text
     assert "an empty list means nothing is known for that field" in text

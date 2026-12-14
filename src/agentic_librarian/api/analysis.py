@@ -73,7 +73,7 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
         authors: Counter = Counter()
         narrators: Counter = Counter()
         author_names: set[str] = set()
-        # GH #72, ADR-086: style comes from a work's tags; an untagged work adds nothing.
+        # GH #72, ADR-087: style comes from a work's tags; an untagged work adds nothing.
         tagged = style_reads.work_style_tags(session, {r.edition.work_id for r in rows})
         tagged_scores: list[dict[str, float]] = []
         tagged_names: list[list[str]] = []

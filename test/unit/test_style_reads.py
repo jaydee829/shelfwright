@@ -189,7 +189,7 @@ class _Work:
     ],
 )
 def test_vibe_score_reads_style_from_tag_vectors_only(tag_vecs, expected):
-    """ADR-086: there is no legacy vector to fall back to; a work not in `tag_vecs` scores 0."""
+    """ADR-087: there is no legacy vector to fall back to; a work not in `tag_vecs` scores 0."""
     assert server._vibe_score(_Work(W1), None, np.array([1.0, 0.0]), tag_vecs) == pytest.approx(expected)
 
 

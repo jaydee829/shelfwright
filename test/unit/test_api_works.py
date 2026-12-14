@@ -90,7 +90,7 @@ def test_get_works_shape():
 
 
 def test_get_works_untagged_work_lists_no_styles():
-    """ADR-086: tags are the only style data; an untagged work lists none."""
+    """ADR-087: tags are the only style data; an untagged work lists none."""
     with patch("agentic_librarian.api.main.db_manager") as mock_db:
         mock_session = MagicMock()
         mock_db.get_session.return_value.__enter__.return_value = mock_session

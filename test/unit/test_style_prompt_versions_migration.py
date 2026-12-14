@@ -30,7 +30,7 @@ def migration():
 
 
 def test_migration_sits_on_the_style_tags_on_the_single_line_of_history(migration):
-    """It was the head until the legacy style archive (7178d520873c, ADR-086) and later
+    """It was the head until the legacy style archive (7178d520873c, ADR-087) and later
     migrations were added on top."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))

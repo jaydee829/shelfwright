@@ -1,7 +1,7 @@
 """Deterministic fake embeddings for the style reader tests (GH #72).
 
 This module also held a legacy-only catalog and the recording of what every reader returned
-for it before the readers learned about tags. ADR-086 retired the legacy fallback, so that
+for it before the readers learned about tags. ADR-087 retired the legacy fallback, so that
 baseline no longer describes the code and was removed with it; the embedders stay.
 
 No model is called: `fake_embed` is built from SHA-256 so every platform gets the same vectors.

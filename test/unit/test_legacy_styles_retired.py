@@ -1,4 +1,4 @@
-"""The legacy free-text style tables are retired (GH #72, #82, #178; ADR-086): no model, no
+"""The legacy free-text style tables are retired (GH #72, #82, #178; ADR-087): no model, no
 relationship, and no application code that names them, except the one module that checks
 whether they are still live (`db/legacy_styles.py`)."""
 
@@ -129,3 +129,20 @@ def test_the_legacy_table_names_match_the_archive_migration():
     assert {(t, c, target) for t, c, target in migration.LIVE_FOREIGN_KEYS} == {
         (t, c, target) for t, (target, c) in legacy_styles.LEGACY_LINK_TABLES.items()
     }
+
+
+def test_the_archive_comment_names_the_retention_date_and_the_adr():
+    """The COMMENT is written into prod at upgrade: it must name this decision's ADR (ADR-087;
+    ADR-086 belongs to another decision) and the owner's retention date."""
+    import importlib.util
+    from datetime import date
+
+    path = SRC.parents[1] / "alembic" / "versions" / "7178d520873c_archive_legacy_styles.py"
+    spec = importlib.util.spec_from_file_location("archive_legacy_styles", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert date(2027, 6, 15) == migration.RETENTION_UNTIL
+    assert migration.archive_comment(date(2026, 12, 15)) == (
+        "Legacy free-text style data (GH #72), archived 2026-12-15, retention until 2027-06-15; "
+        "drop only with the owner's approval (ADR-087)."
+    )

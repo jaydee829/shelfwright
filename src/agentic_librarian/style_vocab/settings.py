@@ -1,4 +1,4 @@
-"""Named settings of the style-tag write path (GH #72, #82; ADR-078, ADR-086).
+"""Named settings of the style-tag write path (GH #72, #82; ADR-078, ADR-087).
 
 Every value is read from the environment at call time, so production can change one
 without a code change.
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 TAGS = "tags"
 OFF = "off"
 MODES = (TAGS, OFF)
-# Retired with the legacy style tables (ADR-086): they wrote the free-text rows that no
+# Retired with the legacy style tables (ADR-087): they wrote the free-text rows that no
 # longer exist. Named so the refusal can say what happened rather than "unknown value".
 RETIRED_MODES = ("legacy", "both")
 
@@ -54,7 +54,7 @@ def style_scout_mode() -> str:
 
     Raises:
         StyleScoutModeError: ``legacy`` or ``both`` (retired with the legacy style tables,
-            ADR-086), or any other value. The API checks this at startup
+            ADR-087), or any other value. The API checks this at startup
             (`check_style_scout_mode`), so a revision with a bad value never serves.
     """
     value = os.environ.get("STYLE_SCOUT_MODE", "").strip().lower()
@@ -64,7 +64,7 @@ def style_scout_mode() -> str:
         return value
     if value in RETIRED_MODES:
         raise StyleScoutModeError(
-            f"STYLE_SCOUT_MODE={value} was retired with the legacy style tables (ADR-086); set it to {TAGS} or {OFF}"
+            f"STYLE_SCOUT_MODE={value} was retired with the legacy style tables (ADR-087); set it to {TAGS} or {OFF}"
         )
     raise StyleScoutModeError(f"STYLE_SCOUT_MODE={value!r} is not one of {', '.join(MODES)}")
 

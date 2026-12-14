@@ -16,7 +16,7 @@ Seeded catalog (made-up titles beside well-known public author names):
 Every test compares the whole of `authors`, `work_contributors`, the five style-tag tables
 and the scout records before and after, so a row changed that the report did not name fails.
 
-The retired legacy style tables (ADR-086) are neither read nor written by the tool; the last
+The retired legacy style tables (ADR-087) are neither read nor written by the tool; the last
 tests build their PRE-migration shape (live, with a foreign key into `authors`) and prove an
 apply that would delete an author holding a legacy row refuses before it writes."""
 

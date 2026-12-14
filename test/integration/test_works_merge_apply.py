@@ -938,7 +938,7 @@ def test_ender_shaped_chain_apply_is_a_no_op_snapshot_equality(db_url):
 
 
 # --------------------------------------------------------------------------------------------
-# Retired legacy style tables (ADR-086): the composition no longer copies or drops work_styles
+# Retired legacy style tables (ADR-087): the composition no longer copies or drops work_styles
 # rows, but the tool ships before migration 7178d520873c archives them — in that window a live
 # work_styles row still holds a foreign key to the loser Work. apply_works_merge must refuse
 # inside its transaction, before its first write. These tests build that PRE-migration shape.

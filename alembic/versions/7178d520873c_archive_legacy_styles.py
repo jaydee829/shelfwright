@@ -1,5 +1,5 @@
 """archive_legacy_styles — the legacy free-text style tables leave the live schema, data
-intact, for a fixed retention period (GH #72, #82, #178; ADR-086).
+intact, for a fixed retention period (GH #72, #82, #178; ADR-087).
 
 Revision ID: 7178d520873c
 Revises: b8c9d0e1f2a3
@@ -73,7 +73,7 @@ def archive_comment(archived_on: date, retention_until: date = RETENTION_UNTIL) 
     """The COMMENT each archived table carries."""
     return (
         f"Legacy free-text style data (GH #72), archived {archived_on.isoformat()}, "
-        f"retention until {retention_until.isoformat()}; drop only with the owner's approval (ADR-086)."
+        f"retention until {retention_until.isoformat()}; drop only with the owner's approval (ADR-087)."
     )
 
 

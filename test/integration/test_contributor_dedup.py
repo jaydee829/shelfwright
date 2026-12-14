@@ -83,7 +83,7 @@ def test_apply_merges_dup_narrators(db_url):
         assert [n.id for n in e.narrators] == [survivor.id]  # link folded, no dup
 
 
-# --- the retired legacy style tables (ADR-086), in their pre-migration shape --------------------------
+# --- the retired legacy style tables (ADR-087), in their pre-migration shape --------------------------
 
 
 @pytest.fixture

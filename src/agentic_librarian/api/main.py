@@ -90,7 +90,7 @@ async def lifespan(app: FastAPI):
     # head — the failed revision keeps traffic on the previous one. Unreachable DB only
     # warns (cold-start protection); MIGRATION_GUARD=off is the emergency bypass.
     check_migrations(shared)
-    # ADR-086: STYLE_SCOUT_MODE=legacy/both wrote tables that are archived; refuse to serve
+    # ADR-087: STYLE_SCOUT_MODE=legacy/both wrote tables that are archived; refuse to serve
     # with either (or any unknown value) so the revision fails instead of every enrichment.
     style_settings.check_style_scout_mode()
     app.state.db_manager = shared
@@ -409,7 +409,7 @@ def get_works(
         )
 
         # GH #72: a work lists its tags, one entry per tag, a field's tags together. An
-        # untagged work lists none (ADR-086: tags are the only style data).
+        # untagged work lists none (ADR-087: tags are the only style data).
         tagged = style_reads.work_style_tags(session, [w.id for w in works])
 
         return [

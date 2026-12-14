@@ -92,7 +92,7 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, stan
     # session.execute(<select>) calls, in order: "is any work style-tagged?" (GH #72, asked
     # before the session to decide whether tag embeddings are needed: no), trope-rank, the
     # same question again in the style arm. No work is tagged, so the style arm adds
-    # nothing: style is read from tags only (ADR-086) and no legacy statement runs.
+    # nothing: style is read from tags only (ADR-087) and no legacy statement runs.
     trope_rank = MagicMock(all=MagicMock(return_value=[(mock_works[0].id, 0.1)]))
     no_tagged_work = MagicMock(scalar=MagicMock(return_value=False))
     session.execute.side_effect = [no_tagged_work, trope_rank, no_tagged_work]
@@ -320,7 +320,7 @@ def test_get_work_details_mock(mock_db_manager):
     assert len(details["tropes"]) == 1
     assert details["tropes"][0]["name"] == "Test Trope"
     assert details["tropes"][0]["justification"] == "manifests in test"
-    # ADR-086: an untagged work has every style field, all empty; there is no free-text
+    # ADR-087: an untagged work has every style field, all empty; there is no free-text
     # fallback from legacy rows or the author.
     assert len(details["styles"]) == 14
     assert all(value == [] for value in details["styles"].values())

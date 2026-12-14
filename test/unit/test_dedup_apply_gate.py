@@ -285,7 +285,7 @@ def test_parse_plan_ids_raises_on_malformed_class_header():
         clean_catalog._parse_plan_ids(text)
 
 
-# Reports written before the legacy style tables were retired (ADR-086) carried author_styles /
+# Reports written before the legacy style tables were retired (ADR-087) carried author_styles /
 # narrator_styles repoint/delete tokens shaped `<op>:(loser, (loser, style, attribute))`. A fresh
 # plan never produces them, so plan_delta alone would accept such a report (fresh ⊆ reviewed)
 # while the operator reviewed different work. Found by structure, not by guessing.
@@ -447,7 +447,7 @@ def test_apply_refuses_when_no_report_exists(monkeypatch, tmp_path, capsys):
 
 
 def test_apply_refuses_cleanly_when_a_deleted_row_has_a_live_legacy_style_row(monkeypatch, tmp_path, capsys):
-    """apply_dedup's legacy-style guard (ADR-086) surfaces as a refusal with exit 1, not a traceback."""
+    """apply_dedup's legacy-style guard (ADR-087) surfaces as a refusal with exit 1, not a traceback."""
     from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 
     monkeypatch.chdir(tmp_path)

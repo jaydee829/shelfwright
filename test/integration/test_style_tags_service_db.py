@@ -122,7 +122,7 @@ def _links(session: Session, model) -> list[tuple]:
 
 def _counts(session: Session) -> dict[str, int]:
     """Rows of every style table, the archived legacy ones included (by raw SQL: they have no
-    model since ADR-086)."""
+    model since ADR-087)."""
     models = (*LINK_MODELS, StyleScoutRecord, StyleVocabularyTag)
     counts = {m.__tablename__: session.execute(select(func.count()).select_from(m)).scalar_one() for m in models}
     for table in LEGACY_STYLE_TABLES:

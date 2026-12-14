@@ -2,7 +2,7 @@
 
 Operator-run. PR C of the style vocabulary (`docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`).
 After it merges nothing changes in production: `STYLE_SCOUT_MODE` is `legacy` until the
-owner sets the repo Variable. **Since ADR-086 the only modes are `tags` (default) and `off`;
+owner sets the repo Variable. **Since ADR-087 the only modes are `tags` (default) and `off`;
 `legacy` and `both` are refused at startup.** §4 below is history. Every step below that makes a paid model call or writes to
 prod needs the owner's approval of that step.
 
@@ -32,7 +32,7 @@ Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--re
 7. §7 The thin-book sweep (manual; a schedule only with approval).
    §6 and §7 can run as Cloud Run jobs instead of from this shell: §8 (ADR-081).
 8. Later, separate approvals: `tags` mode, the fallback removal, the legacy retirement
-   (build plan, PR C cut-over steps 5 and 6). All three are one procedure since ADR-086:
+   (build plan, PR C cut-over steps 5 and 6). All three are one procedure since ADR-087:
    "Retiring the legacy style tables" at the end of this runbook.
 
 ## §1 Prerequisites
@@ -458,9 +458,9 @@ in the database; a run's console output and the logs are the whole record.
 
 1. **Stop new tags:** set the repo Variable `STYLE_SCOUT_MODE = off` and redeploy
    (§4). Queued style-scout tasks then answer `mode_off` and do nothing. (`legacy` was the
-   stop lever until ADR-086; it is now refused at startup.)
+   stop lever until ADR-087; it is now refused at startup.)
 2. **Take back a window of scouts** (a rolled-back work has no style until it is scouted
-   again; before ADR-086 it fell back to its legacy rows):
+   again; before ADR-087 it fell back to its legacy rows):
 
 ```bash
 $RUN python scripts/rollback_style_tags.py \
@@ -476,7 +476,7 @@ every author they touch, in one transaction. It refuses, changing nothing, when 
 no longer holds exactly the reviewed entities or while a re-scout apply runs. Proposed
 vocabulary rows created in the window stay (invisible to readers).
 
-Since ADR-086 no reader falls back to legacy rows: every rolled-back work shows no style
+Since ADR-087 no reader falls back to legacy rows: every rolled-back work shows no style
 until it is scouted again (`scripts/rescout_styles.py --ids`). The whole-database fallback is
 the §2 backup.
 
@@ -503,7 +503,7 @@ so a delete that forgot them fails on a foreign key instead of losing rows silen
   code.
 - **ISBN repair** (`scripts/repair_shared_isbns.py`): only blanks `isbn_13`; deletes nothing.
 
-## Retiring the legacy style tables (ADR-086, GH #72/#82/#178; Tuesday 2026-12-15)
+## Retiring the legacy style tables (ADR-087, GH #72/#82/#178; Tuesday 2026-12-15)
 
 The PR that retires the legacy free-text style system ships code that reads and writes tags
 only, refuses `STYLE_SCOUT_MODE=legacy`/`both` at startup, and migration `7178d520873c`, which
@@ -654,12 +654,12 @@ SQL
 
 ### Changing the retention date
 
-The date lives in the migration (`RETENTION_UNTIL`), ADR-086 and GH #223. After the
+The date lives in the migration (`RETENTION_UNTIL`), ADR-087 and GH #223. After the
 migration has run, the database copy is the table comment; to extend it (owner decision),
 for each of the four tables:
 
 ```sql
-COMMENT ON TABLE archive.styles IS 'Legacy free-text style data (GH #72), archived <day>, retention until <new date>; drop only with the owner''s approval (ADR-086).';
+COMMENT ON TABLE archive.styles IS 'Legacy free-text style data (GH #72), archived <day>, retention until <new date>; drop only with the owner''s approval (ADR-087).';
 ```
 
 and update the ADR and the issue title. Nothing drops the tables on that date; dropping them

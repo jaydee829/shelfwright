@@ -1,4 +1,4 @@
-"""The legacy style archive migration (7178d520873c; GH #72, #82, #178; ADR-086), executed,
+"""The legacy style archive migration (7178d520873c; GH #72, #82, #178; ADR-087), executed,
 and the code that retires the legacy tables, run against the schema BEFORE it (CLAUDE.md
 rule 11).
 
@@ -341,7 +341,7 @@ def test_upgrade_archives_every_row_intact_and_drops_only_the_live_foreign_keys(
     today = datetime.now(UTC).date()
     expected_comment = (
         f"Legacy free-text style data (GH #72), archived {today.isoformat()}, retention until 2027-06-15; "
-        "drop only with the owner's approval (ADR-086)."
+        "drop only with the owner's approval (ADR-087)."
     )
     assert _comments(engine) == {f"archive.{t}": expected_comment for t in TABLES}
     assert date(2027, 6, 15) == migration.RETENTION_UNTIL

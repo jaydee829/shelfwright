@@ -1,9 +1,9 @@
-"""Style aggregation for the Analysis radar and style cloud (GH #13, #72; ADR-077, ADR-086).
+"""Style aggregation for the Analysis radar and style cloud (GH #13, #72; ADR-077, ADR-087).
 
 A read work's radar scores come from its scale tags (step / (steps - 1), no embedding;
 `style_vocab/reads.radar_axis_scores`) and its cloud entries are the tags of the cloud
 fields as spelled (`style_vocab/reads.cloud_tag_names`). An untagged work contributes
-nothing. Until ADR-086 an untagged work was scored by projecting the embedding of its legacy
+nothing. Until ADR-087 an untagged work was scored by projecting the embedding of its legacy
 free-text style onto an anchor pair per axis; that method and its embedding call are gone
 (the anchors survive in `style_vocab/radar.py`, for the trial's old-against-new column).
 """

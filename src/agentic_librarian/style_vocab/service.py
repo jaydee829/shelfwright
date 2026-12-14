@@ -15,7 +15,7 @@ or delete works, editions, authors and narrators (`merge_style_tags`, `delete_st
 The build plan is docs/superpowers/plans/2026-12-12-style-vocabulary-build.md.
 
 Readers go through `style_vocab/reads.py`; tags are the only style data (the legacy
-`styles` tables were archived, ADR-086). The one write the read side needs, a tag's
+`styles` tables were archived, ADR-087). The one write the read side needs, a tag's
 embedding, is `store_tag_embeddings` here; the vectors are computed by
 `style_vocab/tag_embeddings.py`.
 

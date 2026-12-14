@@ -54,7 +54,7 @@ database from before that revision. The operations are planned by id, shown in t
 and tokenised like every other operation; apply refuses if one would differ.
 
 The retired legacy style tables (`styles`, `author_styles`, `narrator_styles`, `work_styles`;
-ADR-086) are neither read nor written here. This code ships before migration 7178d520873c
+ADR-087) are neither read nor written here. This code ships before migration 7178d520873c
 archives them, and in that window their link tables still hold foreign keys into works,
 authors and narrators. So every apply that deletes one of those rows first calls
 `legacy_styles.refuse_if_referenced` with exactly the ids it is about to delete: a live legacy

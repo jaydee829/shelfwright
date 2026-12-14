@@ -19,7 +19,7 @@ This file tracks work history and ticket references.
   the maintenance tools no longer touch legacy rows and refuse an apply that would trip a
   live legacy foreign key; `STYLE_SCOUT_MODE` is `tags` or `off` (`legacy`/`both` refused at
   startup). Migration `7178d520873c` moves the four legacy tables to schema `archive`
-  (post-deploy; ADR-086). #178 is moot (no live `styles` table).
+  (post-deploy; ADR-087). #178 is moot (no live `styles` table).
 - **Retention**: until 2027-06-15, then drop only with the owner's approval:
   https://github.com/jaydee829/shelfwright/issues/223
 - **Runbook**: `docs/runbooks/style-rescout.md`, "Retiring the legacy style tables" (Tuesday order).

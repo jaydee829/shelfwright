@@ -209,7 +209,7 @@ def _map_style_requests(session, embed, target_styles, exclude_styles):
 
     None means the styles take no part in this search: no work is tagged, or a free-text
     request could not be mapped (tag embeddings not stored, or the request failed to embed).
-    Style is read from tags only (ADR-086); there is nothing else to fall back to."""
+    Style is read from tags only (ADR-087); there is nothing else to fall back to."""
     if not style_reads.any_tagged_work(session):
         return None
     try:
@@ -385,7 +385,7 @@ def _vibe_score(work, trope_vec, style_vec, tag_vecs=None) -> float:
     side, contributes 0.
 
     `tag_vecs` (`style_reads.work_tag_vectors`) holds the style vector of each tagged work;
-    a work that is not in it has no style (GH #72, ADR-086)."""
+    a work that is not in it has no style (GH #72, ADR-087)."""
     score = 0.0
     if trope_vec is not None:
         trope_vecs = [np.array(wt.trope.embedding) for wt in work.tropes if wt.trope.embedding is not None]

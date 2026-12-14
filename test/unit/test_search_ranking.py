@@ -40,7 +40,7 @@ def test_rank_select_omits_exclusion_by_default():
 
 
 def test_the_legacy_style_arms_are_gone():
-    """ADR-086: style is matched by tags only (`style_vocab/reads.py`); no statement of the
+    """ADR-087: style is matched by tags only (`style_vocab/reads.py`); no statement of the
     search reaches the archived legacy tables."""
     for name in ("_work_style_rank_select", "_author_style_rank_select", "_neg_style_distance_selects"):
         assert not hasattr(server, name)

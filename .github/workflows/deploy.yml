@@ -190,7 +190,7 @@ jobs:
       # it with a redeploy; a one-off `gcloud run services update --update-env-vars` would be
       # wiped by the next deploy, because --set-env-vars replaces the whole set. Unset, it is
       # `tags`; `off` stops the paid style scout. `legacy`/`both` were retired with the legacy
-      # style tables (ADR-086) and fail the revision at startup. STYLE_RESEARCH_MODEL / STYLE_CLASSIFY_MODEL are not set
+      # style tables (ADR-087) and fail the revision at startup. STYLE_RESEARCH_MODEL / STYLE_CLASSIFY_MODEL are not set
       # here (they default to the grounding model); to change one, add it to this list.
       #
       # GH #201 (ADR-083): OPEN_LIBRARY_CONTACT is the contact address Open Library asks

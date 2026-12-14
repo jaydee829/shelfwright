@@ -1,5 +1,5 @@
 """GH #137: the read-only audit finds race-marked import rows, lists every id, and cannot
-write. The legacy `styles` duplicate section is gone with the retired tables (ADR-086)."""
+write. The legacy `styles` duplicate section is gone with the retired tables (ADR-087)."""
 
 from __future__ import annotations
 

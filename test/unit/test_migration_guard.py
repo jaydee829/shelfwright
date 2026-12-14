@@ -89,7 +89,7 @@ def test_lifespan_calls_guard(monkeypatch):
     assert len(calls) == 1
 
 
-# --- post-deploy migrations (ADR-086) ---------------------------------------------------------------
+# --- post-deploy migrations (ADR-087) ---------------------------------------------------------------
 
 
 def _write_history(tmp_path, chain: list[tuple[str, str | None, bool]]) -> str:
@@ -160,7 +160,7 @@ def test_a_database_further_behind_than_the_post_deploy_migrations_still_fails(m
 
 
 def test_the_legacy_style_archive_is_a_post_deploy_migration():
-    """ADR-086: the code that retires the legacy style tables is deployed before their
+    """ADR-087: the code that retires the legacy style tables is deployed before their
     archive migration, so that migration must be tolerated while it is pending."""
     from alembic.config import Config
     from alembic.script import ScriptDirectory

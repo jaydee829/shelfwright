@@ -1,9 +1,9 @@
-"""How every reader of style data reads the tag tables (GH #72, #82, #178; ADR-076, ADR-086).
+"""How every reader of style data reads the tag tables (GH #72, #82, #178; ADR-076, ADR-087).
 
 THE TAGGED RULE, stated once: a work is "tagged" when it has a `style_scout_records` row
 whose outcome is `tagged`. A tagged work is read from the tag tables. Any other work (never
 scouted, or scouted with not enough evidence) has no style: it scores nothing on a style
-request, shows no style tags and adds nothing to a radar or a cloud. Until ADR-086 such a
+request, shows no style tags and adds nothing to a radar or a cloud. Until ADR-087 such a
 work was read from the legacy `styles` tables; those are archived and nothing reads them.
 `tagged_work_exists` and `work_style_tags` are the only places the rule is written; a
 reader asks them and never re-implements it.

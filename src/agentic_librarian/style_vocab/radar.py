@@ -4,7 +4,7 @@ The design is B: a scale tag's score is its index divided by (steps - 1), evenly
 with no embedding anywhere. The trial measured option C (calibrating each tag by embedding
 projection) and it put steps out of order on three of the eight axes, so C was dropped.
 
-A, the method the Analysis radar used for legacy free-text styles until ADR-086 (project the
+A, the method the Analysis radar used for legacy free-text styles until ADR-087 (project the
 embedding of the stored text onto the axis's anchor pair), is kept here only so the trial can
 show old against new from the stored text in its sample file. Nothing in the application
 calls it.

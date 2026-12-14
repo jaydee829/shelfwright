@@ -276,7 +276,7 @@ This file tracks important project configuration, constants, and environment det
   (ADR-058; `docs/runbooks/style-tags-rollout.md`). Additive: eight new tables, no existing
   table altered. Then `b8c9d0e1f2a3` (ADR-079): nullable `style_scout_records.prompt_versions`;
   migrate before merging (`docs/runbooks/style-rescout.md`, "Prompt files and versions").
-- **Legacy style tables ARCHIVED (ADR-086, 2026-12-13)**: migration `7178d520873c` (post-deploy:
+- **Legacy style tables ARCHIVED (ADR-087, 2026-12-13)**: migration `7178d520873c` (post-deploy:
   deploy the code first, then migrate; runbook "Retiring the legacy style tables") moves
   `styles`, `author_styles`, `narrator_styles`, `work_styles` to schema `archive`, data intact,
   live-table FKs dropped. **Retention until 2027-06-15** (`RETENTION_UNTIL` in the migration;
@@ -293,10 +293,10 @@ This file tracks important project configuration, constants, and environment det
   `edition_style_tags`, `style_scout_records`.
 - **Only writer**: `agentic_librarian/style_vocab/service.py` (`store_scout`,
   `recompute_author_profile`). It makes no model, network or embedding call.
-- **Readers (ADR-077, ADR-086)**: `style_vocab/reads.py`. A work with a `tagged` scout record
+- **Readers (ADR-077, ADR-087)**: `style_vocab/reads.py`. A work with a `tagged` scout record
   is read from its tags; any other work has NO style (the legacy fallback was retired with
   the tables). Analysis radar = scale positions only, no embedding call.
-- **Writers (ADR-078, ADR-086)**: `STYLE_SCOUT_MODE` = `tags` (default, also unset) | `off`
+- **Writers (ADR-078, ADR-087)**: `STYLE_SCOUT_MODE` = `tags` (default, also unset) | `off`
   (stops the paid scout); `legacy`/`both` are refused at API startup (the revision fails).
   Set in prod ONLY through the repo Variable of the same name plus a redeploy (deploy.yml
   `--set-env-vars` wipes anything set out of band; its default is `tags`). In `tags`
