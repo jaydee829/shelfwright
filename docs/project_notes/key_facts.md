@@ -75,8 +75,9 @@ This file tracks important project configuration, constants, and environment det
 - **Endpoints**: `/health` (open); `/health/db`, `/history` (caller-scoped), `/works`
   (shared catalog) — all Firebase-gated (Lift 1, ADR-048). `SIGNUP_MODE=invite` on the
   service; invites via `librarian user invite <email>` (runbook
-  `docs/runbooks/lift1-multi-user-rollout.md`). Operator account (user #1,
-  `jaydee829@gmail.com`) claimed via Google sign-in 2026-06-07; token-minting for
+  `docs/runbooks/lift1-multi-user-rollout.md`). Operator account (user #1, the owner's
+  Google account; the address is only in the local `.env` as `OWNER_EMAIL`, see Security
+  Guidelines) claimed via Google sign-in 2026-06-07; token-minting for
   live tests needs `FIREBASE_WEB_API_KEY` + `FIREBASE_SERVICE_ACCOUNT_ID` (runbook §1).
 - **Database**: Cloud SQL Postgres 16 `librarian-sql` (db-f1-micro, 10GB SSD) +
   pgvector; restored 2026-06-06 from `agentic_librarian_FINAL_20260605_014912.sql.gz`
@@ -376,3 +377,11 @@ This file tracks important project configuration, constants, and environment det
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.
 - Use environment variables or secret managers for sensitive info.
+- **The owner's personal email is not in the repo** (public; removed 2026-12-13). It lives
+  only in the local `.env` as `OWNER_EMAIL`, which migration `c804d02d6fbb` reads to seed
+  the owner account on a brand-new database (unset = `owner@example.invalid`, the same value
+  as `core/user_context.DEFAULT_USER_EMAIL`, which only tests use). Docs and examples use
+  `you@example.com`. `test/unit/test_no_owner_email_in_repo.py` fails if the address
+  reappears in any tracked file (it matches a SHA-256, so the guard does not publish it).
+  Git history before the removal still contains the address; the owner decided against a
+  history rewrite.

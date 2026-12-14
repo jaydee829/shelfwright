@@ -8,7 +8,7 @@ is a genuine Firebase ID token, so verifying it exercises the exact prod code pa
 
 Usage (from the WSL clone, routed through the app container like verify_restore.py):
   GOOGLE_CLOUD_PROJECT=agentic-librarian-prod FIREBASE_WEB_API_KEY=<key> \\
-    python infra/get_firebase_token.py jaydee829@gmail.com
+    python infra/get_firebase_token.py you@example.com
 
 Requires: gcloud ADC (gcloud auth application-default login). The Web API key is in
 Firebase console → Project settings → General → Web API Key (an identifier, not a

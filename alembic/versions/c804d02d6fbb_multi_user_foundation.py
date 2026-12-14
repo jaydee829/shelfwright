@@ -6,6 +6,7 @@ Create Date: 2026-06-06 20:43:17.759624
 
 """
 
+import os
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -22,10 +23,15 @@ depends_on: str | Sequence[str] | None = None
 # Must match core/user_context.DEFAULT_USER_ID — pinned here as a literal because
 # migrations are frozen and must not import application code.
 DEFAULT_USER_ID = "00000000-0000-4000-8000-000000000001"
-DEFAULT_USER_EMAIL = "jaydee829@gmail.com"
+# The repo is public, so the owner's real address is not pinned here. Prod ran this long
+# ago; a brand-new database seeds OWNER_EMAIL from the environment so the owner can claim
+# the row by signing in, or this placeholder (matches core/user_context) when it is unset.
+# Lowercased because claim-by-email compares against the lowercased token email.
+PLACEHOLDER_USER_EMAIL = "owner@example.invalid"
 
 
 def upgrade() -> None:
+    seed_email = os.environ.get("OWNER_EMAIL", "").strip().lower() or PLACEHOLDER_USER_EMAIL
     # 1. users
     op.create_table(
         "users",
@@ -43,7 +49,7 @@ def upgrade() -> None:
         sa.text(
             "INSERT INTO users (id, email, display_name, created_at) "
             "VALUES (:id, :email, 'Justin', timezone('utc', now()))"
-        ).bindparams(id=DEFAULT_USER_ID, email=DEFAULT_USER_EMAIL)
+        ).bindparams(id=DEFAULT_USER_ID, email=seed_email)
     )
     # 3. user_id, nullable first so existing rows survive the ALTER
     op.add_column("reading_history", sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=True))
