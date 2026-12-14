@@ -3634,3 +3634,58 @@ retry existed):
 - Web pages reach the decision call through the research note; a page written to push a term
   could get it accepted. The checks bound what can be accepted (in use per the search, not a
   name, a one-line definition); the weekly digest and `remove` are the backstop.
+
+### ADR-086: Narrator and edition research opens with an exact Kirkus search, retries name an exact search, and the re-scout can target thin entities scouted with an older research prompt (2026-12-13)
+
+**Context:**
+- GH #214. Narrator and edition style profiles come back thin far more often than books:
+  after the catalog re-scout so far, 64 of 82 narrators and 106 of 130 audiobook editions
+  with records are thin, and no narrator or edition record's queries or note mention
+  AudioFile or Kirkus. `research_narrator` v1 only lists AudioFile among places to look.
+- AudioFile Magazine reviews the performance, not the story. Kirkus Reviews bought it in
+  January 2026. Checked 2026-12-13: `audiofilemagazine.com` review and narrator URLs return
+  301 to a generic `kirkusreviews.com/discover-audiobooks/` page, and the reviews live at
+  `kirkusreviews.com/audiobook-reviews/<author-slug>/<title-slug>/`, titled
+  "by <author> ; read by <narrator> ‧ RELEASE DATE: ..." with a body about the narration.
+  Google still indexes old AudioFile URLs with snippets. Narrator names link to
+  `/author/<slug>/` pages on Kirkus; no narrator page or search URL was found.
+- On 2.5 Flash a prompt that opens with the exact search fires it far more often (the
+  discriminator trial, PR #218: about 36% to 64% of calls), and a retry naming an exact query
+  recovered most misses. The generic review retry's example is a book's writing.
+- 2.5 Flash cannot combine an enforced JSON schema with search (ADR-080): the line format stays.
+
+**Decision:**
+- `research_narrator` v2 and `research_edition` v2 open with `Run this web search first:`
+  `"read by {name}" Kirkus audiobook review` (narrator) or
+  `Kirkus audiobook review "{title}" {authors} read by {narrators}` (edition), then ask for
+  at least one general listener-review search, say where AudioFile's reviews now live, and
+  ask for short quotes from the pages beside the findings. For narrators the style points,
+  the identity line, the verdict footer and its rules are unchanged. For editions the
+  casting point also names two narrators, three or more narrators, an audio drama and a
+  synthetic or AI voice, and an `Abridged` point reports only an abridged recording (nearly
+  every listing says "Unabridged"; as a finding it would stop the review retry). The JSON
+  twin `research_edition_json` v2 lists the same points.
+- `research_retry_narration` v1 replaces the two generic retries for narrators and editions:
+  one instruction naming an exact search, a different one on each missed call
+  (`search.<entity>.<call>`), and a review search after a verified note with no findings
+  (`reviews.<entity>`). Books and authors keep the generic retries. The evidence gate (the
+  provider's search record, `VERIFIED`, sources) is untouched.
+- The re-scout plan gains an opt-in reason, `thin_older_prompt`: thin, and the record's
+  research prompt version is below the checkout's or unrecorded. With `--only narrators
+  editions` it targets exactly the thin audio entities, ignoring the thin interval but not the
+  failed-search backoff (a latest attempt that failed outright waits its interval). It is not
+  in the default plan or the unattended sweep. A structural reason that was asked for wins.
+
+**Consequences / residuals:**
+- The queries are hypotheses until a live trial: whether grounding keeps the quoted phrase,
+  whether it reaches Kirkus pages at all, whether `site:` would do better (not used: the
+  trials found plain exact queries reliable, and no `site:` behaviour is documented for
+  grounding). Records keep queries, not cited domains, so a Kirkus citation is not yet
+  measured (#214 item 1).
+- An entity that held tags and whose new-prompt attempt found too little evidence keeps its
+  old record and version, so a later `thin_older_prompt` plan lists it again.
+- An edition with no narrator on record searches "read by unknown", as v1 said
+  "narrated by unknown".
+- Run the thin re-scout after PR #218's migration: before it, the classifier would propose
+  the four new performance types instead of linking approved ones (the migration approves
+  such proposed rows in place).

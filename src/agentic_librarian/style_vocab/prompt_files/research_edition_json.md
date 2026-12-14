@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 Search the web and report what listeners and critics say about this specific audiobook recording.
 
@@ -12,7 +12,8 @@ Look at the Audible listing and its listener reviews, AudioFile Magazine, Libro.
 First confirm the recording exists: find its release year and its narrators.
 
 Then report only what the sources say about each of these points:
-- Casting: one narrator, narrators splitting sections, narrators each voicing a character throughout, a full cast, or read by the author
+- Casting: one narrator, two narrators splitting sections, narrators each voicing a character throughout, three or more narrators sharing the book, a full cast, an audio drama adapted from the book, a synthetic or AI voice, or read by the author
+- Abridged: whether this recording is a shortened version. Report this only if a source says it is abridged; "not found" otherwise.
 - Music or sound effects
 - Technical audio quality (noise, edits, levels, mastering). Report this only if reviews say something about it; "not found" otherwise.
 

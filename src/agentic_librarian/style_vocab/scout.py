@@ -12,7 +12,8 @@ Calls, in the order a caller makes them:
 
 1. ``research_*``: a grounded factual question. Retried, with a firmer instruction, while
    the provider reports that the search tool did not fire, and once, asking for review
-   searches, when a verified note answered every style point "not found". ``before_retry``
+   searches, when a verified note answered every style point "not found". A narrator's or an
+   edition's retry names the exact search to run instead (GH #214). ``before_retry``
    (the caller's deadline check) runs before each retry, so no new paid call starts after
    the deadline.
 2. ``classify_style_evidence``: ungrounded; maps ONLY the research note onto the vocabulary.
@@ -27,7 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM, GroundedLLM, generate_with_grounding
@@ -61,6 +62,23 @@ _INSTRUCTIONS = {
 
 def _names(names: Sequence[str]) -> str:
     return ", ".join(names) if names else "unknown"
+
+
+def _retry_instruction(
+    entity: Entity, retry_values: Mapping[str, str] | None, *, missed: bool, reviews: bool, call: int
+) -> tuple[tuple[str, str], ...]:
+    """(prompt file name, text) of each instruction prepended to a retry.
+
+    Books and authors get the generic retries; narrators and editions (``retry_values``
+    given) get one instruction that names an exact search (``research.build_narration_retry``).
+    """
+    if retry_values is None:
+        names = ((research.RETRY_SEARCH_PROMPT,) if missed else ()) + (
+            (research.RETRY_REVIEWS_PROMPT,) if reviews else ()
+        )
+        return tuple((name, _INSTRUCTIONS[name]) for name in names)
+    text = research.build_narration_retry(entity, retry_values, missed=missed, reviews=reviews, call=call)
+    return ((research.NARRATION_RETRY_PROMPT, text),)
 
 
 class EvidenceStyleScout(LLMScout):
@@ -106,7 +124,12 @@ class EvidenceStyleScout(LLMScout):
         raise NotImplementedError("EvidenceStyleScout is driven step by step; see the module docstring.")
 
     def _research(
-        self, prompt: str, before_retry: Callable[[], None] | None, entity: Entity, subject: str
+        self,
+        prompt: str,
+        before_retry: Callable[[], None] | None,
+        entity: Entity,
+        subject: str,
+        retry_values: Mapping[str, str] | None = None,
     ) -> ResearchNote:
         attempts = 0
         # Every attempt whose search did not fire (the edition-retry experiment, ADR-080).
@@ -116,11 +139,12 @@ class EvidenceStyleScout(LLMScout):
         # identity facts still serve the memory gate, and replaced only by a retry that
         # found something.
         no_findings: ResearchNote | None = None
-        # Retry instructions by prompt file name; `sent` is every one that went out, for
-        # the scout record's prompt versions.
-        instruction: tuple[str, ...] = ()
+        # Retry instructions as (prompt file name, text); `sent` names every one that went
+        # out, for the scout record's prompt versions.
+        instruction: tuple[tuple[str, str], ...] = ()
         sent: list[str] = []
         for attempt in range(RESEARCH_RETRIES + 1):
+            last_call = attempt == RESEARCH_RETRIES
             # Once a verified note is held, a retry stopped by the deadline, or failing for a
             # reason that is not a provider outage, returns that note rather than losing a
             # paid answer; the pipeline's next guarded call re-checks the deadline. A provider
@@ -138,9 +162,9 @@ class EvidenceStyleScout(LLMScout):
                     error.research_attempts = attempts
                     raise
             attempts = attempt + 1
-            sent.extend(name for name in instruction if name not in sent)
+            sent.extend(name for name, _text in instruction if name not in sent)
             try:
-                answer = generate_with_grounding(self._llm, "".join(_INSTRUCTIONS[n] for n in instruction) + prompt)
+                answer = generate_with_grounding(self._llm, "".join(text for _name, text in instruction) + prompt)
             except Exception as error:
                 if no_findings is not None and not is_provider_outage(error):
                     # The failed call is counted, and its prompt named: it may still be billed.
@@ -159,12 +183,19 @@ class EvidenceStyleScout(LLMScout):
                 logger.warning(
                     MISSED_SEARCH_LOG + json.dumps({"subject": subject, "entity": entity.value, **missed[-1].to_dict()})
                 )
-                reviews = (research.RETRY_REVIEWS_PROMPT,) if no_findings else ()
-                instruction = (research.RETRY_SEARCH_PROMPT, *reviews)
+                # No instruction for a call that will not be made: the narration retry has
+                # a search written only for the calls that exist.
+                if not last_call:
+                    instruction = _retry_instruction(
+                        entity, retry_values, missed=True, reviews=no_findings is not None, call=attempts + 1
+                    )
                 continue
             if no_findings is None and note.enough_evidence and note.style_findings == 0:
                 no_findings = note
-                instruction = (research.RETRY_REVIEWS_PROMPT,)
+                if not last_call:
+                    instruction = _retry_instruction(
+                        entity, retry_values, missed=False, reviews=True, call=attempts + 1
+                    )
                 continue
             break
         # A prose retry (style_findings None) may hold findings it does not list point by point.
@@ -195,7 +226,11 @@ class EvidenceStyleScout(LLMScout):
     def research_narrator_style(self, name: str, *, before_retry: Callable[[], None] | None = None) -> ResearchNote:
         """Web-researched evidence note on a narrator's performances across titles."""
         return self._research(
-            research.build_narrator_research_prompt(name), before_retry, Entity.NARRATOR, f"narrator {name}"
+            research.build_narrator_research_prompt(name),
+            before_retry,
+            Entity.NARRATOR,
+            f"narrator {name}",
+            research.narrator_retry_values(name),
         )
 
     def research_edition_style(
@@ -204,7 +239,11 @@ class EvidenceStyleScout(LLMScout):
         """Web-researched evidence note on one audiobook recording."""
         subject = f'edition "{title}" by {_names(authors)}, narrated by {_names(narrators)}'
         return self._research(
-            research.build_edition_research_prompt(title, authors, narrators), before_retry, Entity.EDITION, subject
+            research.build_edition_research_prompt(title, authors, narrators),
+            before_retry,
+            Entity.EDITION,
+            subject,
+            research.edition_retry_values(title, authors, narrators),
         )
 
     def classify_style_evidence(
