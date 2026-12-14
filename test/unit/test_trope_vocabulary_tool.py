@@ -18,7 +18,7 @@ START = datetime(2026, 12, 7, 16, 15, tzinfo=UTC)
 END = START + timedelta(days=7)
 
 
-def _context(name, approved=(), *, fallback_works=0, nearest=()):
+def _context(name, approved=(), *, fallback_works=0, nearest=(), genre_mood_name=False):
     return tool.Context(
         name=name,
         description=None,
@@ -30,6 +30,7 @@ def _context(name, approved=(), *, fallback_works=0, nearest=()):
         aliases=(),
         samples=(),
         fallback_works=fallback_works,
+        genre_mood_name=genre_mood_name,
     )
 
 
@@ -60,6 +61,17 @@ def test_the_structural_screens(name, approved, fallback, expected):
         assert screened.reason and len(screened.reason) <= service.REASON_MAX
         if screened.kind == tool.FALLBACK:
             assert f"{fallback} linked work(s)" in screened.reason
+
+
+def test_a_name_any_work_carries_as_a_genre_or_mood_is_approved_without_a_model_call():
+    """Review of PR #229: the fallback writer links genre/mood names by exact name, so one the
+    discriminator rejected would leave a later work's genre-as-trope fallback unread."""
+    screened = tool.screen(_context("Cozy Mystery", ["Found Family"], genre_mood_name=True))
+    assert (screened.kind, screened.decision, screened.alias_to) == ("fallback", "accept", None)
+    assert screened.reason == tool.GENRE_MOOD_REASON
+    # A spelling variant of an approved trope is still aliased first.
+    spelled = tool.screen(_context("cozy mystery", ["Cozy Mystery"], genre_mood_name=True))
+    assert (spelled.kind, spelled.alias_to) == ("spelling", "Cozy Mystery")
 
 
 def test_a_proposal_is_never_its_own_spelling_match_and_its_lookups_reach_the_discriminator():

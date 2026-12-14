@@ -24,8 +24,11 @@ model, gemini-2.5-flash) and the production search key.
   rejected trope never attracts a near-match, and an exact hit on an aliased trope links its
   target.
 - Every existing trope is `approved` by the migration. Genre/mood fallback tropes are created
-  `approved` (never proposed); a proposal that some linked work holds as a fallback is
-  approved by the run without a model call.
+  `approved` (never proposed); a proposal that some linked work holds as a fallback, or that
+  is named like a genre or mood any work carries, is approved by the run without a model
+  call. The fallback writer follows an alias, as the scout path does.
+- `clean_catalog --tropes` and the #70 fallback repair leave tropes under review alone (not
+  approved, referenced by the decisions log, or an alias target).
 - Readers see approved tropes only: the works list and detail, To Read cards, the Analysis
   page, the Librarian's tools (trope search, exclusions, `get_work_details`, trope
   preferences, the To Read and recall ranking) and the pitch `because_tropes` check.

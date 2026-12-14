@@ -90,6 +90,10 @@ FALLBACK_REASON = (
     "A genre or mood fallback tag of {works} linked work(s) (the #111 predicate); fallback tags are approved "
     "without a model call so genre-as-trope matching keeps reading them (ADR-088)."
 )
+GENRE_MOOD_REASON = (
+    "Names a genre or mood the catalog's works carry (the #111 predicate over every work's tags); the fallback "
+    "writer needs such a trope readable, so it is approved without a model call (ADR-088)."
+)
 
 
 class RunRefusedError(RuntimeError):
@@ -113,6 +117,8 @@ class Context:
     aliases: tuple[tuple[str, str], ...]
     samples: tuple[str, ...]
     fallback_works: int = 0
+    # The name is (a clean of) a genre or mood some work in the catalog carries.
+    genre_mood_name: bool = False
 
 
 def spelling_matches(name: str, approved_names: Sequence[str]) -> list[str]:
@@ -146,6 +152,7 @@ def read_context(
     )
     works = service.linked_works(session, trope_id) if trope_id is not None else []
     fallback = sum(1 for w in works if is_fallback_trope_name(name, list(w.genres), list(w.moods)) is True)
+    genre_mood = is_fallback_trope_name(name, sorted(service.catalog_genre_mood_names(session)), []) is True
     samples: list[str] = []
     for work in works[:SAMPLES]:
         samples.extend(a for a in work.authors if a not in samples)
@@ -160,6 +167,7 @@ def read_context(
         aliases=aliases,
         samples=tuple(samples),
         fallback_works=fallback,
+        genre_mood_name=genre_mood,
     )
 
 
@@ -175,12 +183,17 @@ class Screened:
 
 def screen(context: Context) -> Screened | None:
     """The structural decisions, spelling first: a spelling variant of one approved trope is
-    that trope, even when some work also holds it as a fallback."""
+    that trope, even when some work also holds it as a fallback. Then genre/mood names (by
+    membership, never `justification`): one a linked work holds as its fallback, or one any
+    work in the catalog carries as a genre or mood. The fallback writer links such names by
+    exact name, so a rejected one would leave a later work's fallback unread."""
     matches = spelling_matches(context.name, context.approved_names)
     if len(matches) == 1:
         return Screened(SPELLING, service.ALIAS, SPELLING_REASON, matches[0])
     if context.fallback_works:
         return Screened(FALLBACK, service.ACCEPT, FALLBACK_REASON.format(works=context.fallback_works))
+    if context.genre_mood_name:
+        return Screened(FALLBACK, service.ACCEPT, GENRE_MOOD_REASON)
     return None
 
 
@@ -333,7 +346,11 @@ def _write(
 def _apply_screen(
     db_manager: DatabaseManager, context: Context, screened: Screened, stored: bool, embed, result: RunResult
 ) -> None:
-    evidence = {"screen": screened.kind, "fallback_works": context.fallback_works}
+    evidence = {
+        "screen": screened.kind,
+        "fallback_works": context.fallback_works,
+        "genre_mood_name": context.genre_mood_name,
+    }
     embedding = _embedding_for_accept(context, stored, embed) if screened.decision == service.ACCEPT else None
     if _write(
         db_manager,

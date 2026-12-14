@@ -3877,9 +3877,12 @@ retry existed):
 - **Fallback genre/mood tropes are kept out of the discriminator structurally.** The fallback
   writer creates rows `approved`, exact name only (#70 unchanged), so they never enter the
   queue. A scout-proposed trope that some linked work holds as a genre/mood fallback (the
-  shared #111 predicate over that work's own genres and moods, never `justification`) is
-  approved by the run without a model call ("genre/mood fallback"), because a fallback must
-  stay readable for genre-as-trope matching. A proposal whose letters-only key equals exactly
+  shared #111 predicate over that work's own genres and moods, never `justification`), or
+  whose name is a genre or mood ANY work in the catalog carries (the same predicate over the
+  catalog's tag set), is approved by the run without a model call, because the fallback
+  writer links such names by exact name and a fallback must stay readable for
+  genre-as-trope matching. The fallback writer follows an alias on an exact hit, as
+  `standardize_trope` does (review of PR #229). A proposal whose letters-only key equals exactly
   one approved trope's ("Found family" / "Found Family") is aliased to it without a model
   call. Both screens are logged as discriminator decisions with their reason.
 - **The trope discriminator** (`trope_vocab/discriminator.py`): research v1 opens with
@@ -3940,8 +3943,10 @@ retry existed):
   once. Unlike the style service there is no per-work lock to serialize them: persist takes
   none. A store that read the trope before an alias committed can link the now-rejected row;
   the next run's sweep moves it.
-- `trope_backfill`'s canonicalisation creates rows through the server default (approved),
-  even when the source was proposed (operator tool, run rarely).
+- A genre/mood-named trope the owner removed (or one rejected before any work carried that
+  genre or mood) still receives fallback links by exact name; they stay unread.
+- `trope_backfill`'s canonicalisation creates new canonical rows through the server default
+  (approved); it no longer touches a trope under review (above).
 - The name check at accept uses the linked works' author names (titles share words with real
   tropes); a character or place name is left to the decide prompt's rule and the digest.
 - Web pages reach the decide call through the research note (as ADR-085); the checks bound

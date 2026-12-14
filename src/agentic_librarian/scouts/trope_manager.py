@@ -97,9 +97,17 @@ class TropeManager:
         genre/mood-as-trope matching keeps working; it just cannot land on a real trope.
         A new slug trope is `approved`, never `proposed` (GH #204): fallback tags stay out of
         the trope discriminator, and genre-as-trope matching must read them at once."""
-        # 1. Exact Name Match (do NOT update description — this is a slug tag, not a scout trope)
+        # 1. Exact Name Match (do NOT update description — this is a slug tag, not a scout trope).
+        # An aliased trope resolves to its target, as in standardize_trope. A rejected one
+        # without an alias is returned and its link stays unread: the run approves a proposal
+        # named like any genre or mood the catalog carries, so this is an owner's removal, or
+        # a name rejected before any work carried it as a genre or mood (ADR-088 residual).
         existing = self.session.query(Trope).filter(Trope.name == name).first()
         if existing:
+            if existing.status == TROPE_REJECTED and existing.alias_to is not None:
+                target = self.session.get(Trope, existing.alias_to)
+                if target is not None:
+                    return target
             return existing
 
         # 2. Create New — no semantic-similarity step, mirrors standardize_trope's creation

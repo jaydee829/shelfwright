@@ -261,6 +261,14 @@ def aliased_spellings(session: Session) -> list[tuple[str, str]]:
     return [(name, target_name) for name, target_name in session.execute(statement)]
 
 
+def catalog_genre_mood_names(session: Session) -> frozenset[str]:
+    """Every genre and mood any work carries, lower case (they are stored cleaned)."""
+    names: set[str] = set()
+    for column in (Work.genres, Work.moods):
+        names.update(session.execute(select(func.lower(func.unnest(column))).distinct()).scalars())
+    return frozenset(n for n in names if n)
+
+
 def cleanup_held_trope_ids(session: Session) -> set[UUID]:
     """Tropes the catalog clean-up tools (`trope_backfill`, `fallback_repair`) must not rename,
     merge or delete: any trope that is not approved (the discriminator, or the owner, owns its

@@ -140,6 +140,31 @@ def test_an_exact_name_hit_follows_an_alias_and_nothing_else(trope_manager, stat
     trope_manager.session.add.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("status", "alias", "expect_target"),
+    [
+        pytest.param("rejected", True, True, id="aliased-slug-resolves-to-the-target"),
+        pytest.param("rejected", False, False, id="removed-slug-keeps-the-row-unread"),
+        pytest.param("proposed", False, False, id="proposed-slug-is-linked-as-is"),
+    ],
+)
+def test_a_fallback_exact_hit_follows_an_alias_like_the_scout_path(trope_manager, status, alias, expect_target):
+    """Review of PR #229: a fallback slug whose name was aliased must link the alias target,
+    not keep feeding the rejected row until the next run's sweep."""
+    target = Trope(name="Romance", status="approved")
+    target_id = uuid4()
+    existing = Trope(name="Romances", status=status, alias_to=target_id if alias else None)
+    mock_query = trope_manager.session.query.return_value
+    mock_query.filter.return_value = mock_query
+    mock_query.first.return_value = existing
+    trope_manager.session.get.return_value = target
+
+    result = trope_manager.get_or_create_fallback_trope("Romances")
+
+    assert result is (target if expect_target else existing)
+    trope_manager.session.add.assert_not_called()
+
+
 def test_a_new_fallback_trope_is_approved_never_proposed(trope_manager, mock_genai_client):
     mock_response = MagicMock()
     mock_response.embeddings = [MagicMock(values=[0.5] * 1536)]

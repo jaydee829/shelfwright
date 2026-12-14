@@ -384,6 +384,21 @@ def test_reject_keeps_links_unread_remove_with_alias_flattens_and_the_owner_reap
         assert _log(session)[-1][3] == "rejected"
 
 
+def test_a_proposal_named_like_a_genre_another_work_carries_is_approved_without_a_model_call(manager):
+    with manager.get_session() as session:
+        _work(session, "Genre Holder", genres=["Cozy Mystery"], moods=["Hopeful"])
+        scouted = _work(session, "Scouted", genres=["Fantasy"])
+        for index, name in enumerate(("Cozy Mystery", "hopeful", "Locked Room")):
+            _link(session, scouted, _trope(session, name, _vec((index, 1.0)), status="proposed"))
+        assert service.catalog_genre_mood_names(session) >= {"cozy mystery", "hopeful", "fantasy"}
+    fake = FakeDiscriminator({"Locked Room": Verdict("accept", "In use.", definition="A crime in a sealed room.")})
+    result = tool.run(manager, fake, embed=None)
+    assert [p.name for p in fake.asked] == ["Locked Room"]
+    assert {name for name, s in result.screened if s.reason == tool.GENRE_MOOD_REASON} == {"Cozy Mystery", "hopeful"}
+    with manager.get_session() as session:
+        assert {_state(session, n).status for n in ("Cozy Mystery", "hopeful", "Locked Room")} == {"approved"}
+
+
 def test_the_name_cleaner_leaves_tropes_under_review_alone_and_applies_without_a_foreign_key_error(manager):
     """trope_backfill deletes a trope after moving its links. A trope the append-only log
     references cannot be deleted, and a proposed one belongs to the discriminator: the plan
