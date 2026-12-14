@@ -861,7 +861,7 @@ def _my_entry(client):
 
 
 def test_patch_format_creates_sibling_edition_and_repoints(two_user_client, db_url):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -885,7 +885,7 @@ def test_patch_format_reuses_existing_sibling_edition(two_user_client, db_url):
         work_id = s.query(Edition).filter(Edition.format == "ebook").first().work_id
         s.add(Edition(work_id=work_id, format="audiobook", isbn_13="9781111111111"))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     assert client.patch(f"/history/{entry['id']}", json={"format": "audiobook"}).status_code == 200
     with _db(db_url).get_session() as s:
@@ -895,7 +895,7 @@ def test_patch_format_reuses_existing_sibling_edition(two_user_client, db_url):
 
 
 def test_patch_same_format_is_a_noop(two_user_client, db_url):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     assert client.patch(f"/history/{entry['id']}", json={"format": "ebook"}).status_code == 200
     with _db(db_url).get_session() as s:
@@ -912,7 +912,7 @@ def test_patch_format_collision_is_409_and_rolls_back(two_user_client, db_url):
         # Same user, same work, SAME date — but as an audiobook (an import-duplicate shape).
         s.add(ReadingHistory(edition_id=audio.id, user_id=DEFAULT_USER_ID, date_completed=date(2021, 1, 1)))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"format": "audiobook", "notes": "should not stick"})
     assert resp.status_code == 409
@@ -930,7 +930,7 @@ def test_patch_date_collision_is_409_not_500(two_user_client, db_url):
         edition_id = s.query(Edition).filter(Edition.format == "ebook").first().id
         s.add(ReadingHistory(edition_id=edition_id, user_id=DEFAULT_USER_ID, date_completed=date(2020, 6, 6)))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)  # the 2021-01-01 read
     assert client.patch(f"/history/{entry['id']}", json={"date_completed": "2020-06-06"}).status_code == 409
 
@@ -938,7 +938,7 @@ def test_patch_date_collision_is_409_not_500(two_user_client, db_url):
 def test_patch_format_enqueues_completion_for_new_audiobook(two_user_client, monkeypatch):
     calls = []
     monkeypatch.setattr(api_main, "enqueue_edition_completion", lambda wid, fmt: calls.append((wid, fmt)) or True)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -951,7 +951,7 @@ def test_patch_format_enqueue_failure_never_fails_the_edit(two_user_client, monk
         raise RuntimeError("tasks down")
 
     monkeypatch.setattr(api_main, "enqueue_edition_completion", _boom)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -970,7 +970,7 @@ def test_patch_format_skips_enqueue_when_edition_complete(two_user_client, db_ur
         s.flush()
     calls = []
     monkeypatch.setattr(api_main, "enqueue_edition_completion", lambda wid, fmt: calls.append(1) or True)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -981,7 +981,7 @@ def test_patch_format_skips_enqueue_when_edition_complete(two_user_client, db_ur
 def test_patch_notes_only_never_enqueues(two_user_client, monkeypatch):
     calls = []
     monkeypatch.setattr(api_main, "enqueue_edition_completion", lambda wid, fmt: calls.append(1) or True)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, "you@example.com")
     entry = _my_entry(client)
     resp = client.patch(f"/history/{entry['id']}", json={"notes": "just notes"})
     assert resp.status_code == 200

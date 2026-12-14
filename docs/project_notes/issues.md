@@ -846,6 +846,18 @@ This file tracks work history and ticket references.
   1/s); whether unconfirmed ISBNs should ever be dropped. Follow-up not built: an operator
   tool that re-checks existing catalog ISBNs with the same lookup (plan -> report -> apply).
 
+### 2026-12-13 - Owner's personal email removed from the public repo
+- **Status**: PR open.
+- **Description**: The owner's address (61 lines in 14 files: a migration, a constant, tests,
+  a token script, runbooks, plans) is replaced by placeholders. `DEFAULT_USER_EMAIL` is now
+  `owner@example.invalid`; migration `c804d02d6fbb` seeds `OWNER_EMAIL` from the environment
+  on a brand-new database (placeholder when unset); docs use `you@example.com`. A unit guard
+  (`test/unit/test_no_owner_email_in_repo.py`) fails if the address reappears in a tracked
+  file, matching it by SHA-256.
+- **Notes**: Prod is unaffected (the owner row is matched by `firebase_uid`, and the
+  migration does not re-run there). Git history still contains the address; the owner
+  decided against a history rewrite. See key_facts.md, Security Guidelines.
+
 ### 2026-12-13 - Style vocabulary PR D: the discriminator, decisions log and weekly digest (GH #72; ADR-085)
 - **Status**: PR open. Migrations `c9d0e1f2a3b4` and `d0e1f2a3b4c5` must reach prod before the
   merge; nothing changes in GCP until the owner runs `infra/12-style-vocabulary-jobs.sh`; both

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from agentic_librarian.api import main as api_main
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
-from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 from agentic_librarian.db.models import Author as AuthorModel
 from agentic_librarian.db.models import Edition, ReadingHistory, User, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
@@ -42,7 +42,7 @@ def two_user_client(db_url, monkeypatch):
 
 
 def test_history_is_scoped_to_the_caller(two_user_client):
-    mine = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/api/history").json()
+    mine = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL).get("/api/history").json()
     assert [h["date_completed"] for h in mine] == ["2021-01-01"]
     theirs = two_user_client(FRIEND_ID, "friend@example.com").get("/api/history").json()
     assert [h["date_completed"] for h in theirs] == ["2022-02-02"]
@@ -66,7 +66,7 @@ def test_history_pagination_correct_with_multi_contributor_work(two_user_client,
             session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=d))
         session.flush()
 
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     page = client.get("/api/history?limit=3&offset=0").json()
     # 3 newest reads (all on the co-authored work) must come back as 3 DISTINCT history rows,
     # each listing both authors — not collapsed by row multiplication.
@@ -87,7 +87,7 @@ def test_history_paginates_newest_first(two_user_client, db_url):
             session.add(ReadingHistory(edition_id=edition_id, user_id=DEFAULT_USER_ID, date_completed=d))
         session.flush()
 
-    c = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    c = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     page1 = c.get("/api/history?limit=2&offset=0").json()
     page2 = c.get("/api/history?limit=2&offset=2").json()
     assert [h["date_completed"] for h in page1] == ["2025-05-05", "2024-04-04"]  # newest first
@@ -116,7 +116,7 @@ def test_history_includes_genre_and_top_three_tropes(two_user_client, db_url):
         session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=date(2026, 1, 2)))
         session.flush()
 
-    rows = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/api/history").json()
+    rows = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL).get("/api/history").json()
     row = next(r for r in rows if r["title"] == "Tropey Book")
     assert row["genre"] == "Fantasy"
     assert row["tropes"] == ["Antihero", "Found Family", "Heist"]  # top 3, score desc; "Low Score" dropped
@@ -154,21 +154,21 @@ def test_history_top_tropes_prefer_justified_over_slug_fallbacks(two_user_client
         session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=date(2026, 1, 3)))
         session.flush()
 
-    rows = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/api/history").json()
+    rows = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL).get("/api/history").json()
     row = next(r for r in rows if r["title"] == "Slugged Book")
     # Both justified tropes lead (relevance desc) despite lower scores; ONE slug fills slot 3.
     assert row["tropes"] == ["Reluctant Mentor", "Heist Gone Wrong", "Dark"]
 
 
 def test_history_no_tropes_returns_empty_list(two_user_client):
-    rows = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/api/history").json()
+    rows = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL).get("/api/history").json()
     shared = next(r for r in rows if r["title"] == "Shared Book")
     assert shared["tropes"] == []
     assert shared["genre"] is None
 
 
 def test_delete_history_removes_only_callers_row(two_user_client):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry_id = client.get("/api/history").json()[0]["id"]
     assert client.delete(f"/api/history/{entry_id}").status_code == 200
     assert entry_id not in [h["id"] for h in client.get("/api/history").json()]
@@ -178,15 +178,13 @@ def test_delete_history_other_users_row_is_404(two_user_client, db_url):
     manager = DatabaseManager(db_url)
     with manager.get_session() as session:
         friend_id = str(session.query(ReadingHistory).filter(ReadingHistory.user_id == FRIEND_ID).first().id)
-    assert (
-        two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").delete(f"/api/history/{friend_id}").status_code == 404
-    )
+    assert two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL).delete(f"/api/history/{friend_id}").status_code == 404
     with manager.get_session() as session:
         assert session.get(ReadingHistory, UUID(friend_id)) is not None
 
 
 def test_patch_history_updates_rating_date_notes(two_user_client):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry_id = client.get("/api/history").json()[0]["id"]
     resp = client.patch(
         f"/api/history/{entry_id}", json={"rating": 5, "date_completed": "2020-12-31", "notes": "loved it"}
@@ -200,7 +198,7 @@ def test_patch_history_updates_rating_date_notes(two_user_client):
 def test_patch_history_rejects_bad_input_and_other_users(two_user_client, db_url):
     from datetime import timedelta
 
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry_id = client.get("/api/history").json()[0]["id"]
     assert client.patch(f"/api/history/{entry_id}", json={"rating": True}).status_code == 422
     assert client.patch(f"/api/history/{entry_id}", json={"rating": 9}).status_code == 422
@@ -226,7 +224,7 @@ def _my_entry(client, fmt="ebook"):
 
 
 def test_patch_format_creates_sibling_edition_and_repoints(two_user_client, db_url):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     # Seed rating + notes first so the repoint has non-null scalars to preserve (#96 lens).
     assert client.patch(f"/api/history/{entry['id']}", json={"rating": 4, "notes": "keep me"}).status_code == 200
@@ -259,7 +257,7 @@ def test_patch_combined_date_and_format_valid_at_final_state_succeeds(two_user_c
         # Occupy the intermediate (ebook, 2020-06-06) pair (mirrors the date-collision setup).
         s.add(ReadingHistory(edition_id=edition_id, user_id=DEFAULT_USER_ID, date_completed=date(2020, 6, 6)))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)  # the 2021-01-01 read
     resp = client.patch(f"/api/history/{entry['id']}", json={"date_completed": "2020-06-06", "format": "audiobook"})
     assert resp.status_code == 200
@@ -272,7 +270,7 @@ def test_patch_format_reuses_existing_sibling_edition(two_user_client, db_url):
         work_id = s.query(Edition).filter(Edition.format == "ebook").first().work_id
         s.add(Edition(work_id=work_id, format="audiobook", isbn_13="9781111111111"))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     assert client.patch(f"/api/history/{entry['id']}", json={"format": "audiobook"}).status_code == 200
     with _db(db_url).get_session() as s:
@@ -282,7 +280,7 @@ def test_patch_format_reuses_existing_sibling_edition(two_user_client, db_url):
 
 
 def test_patch_same_format_is_a_noop(two_user_client, db_url):
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     assert client.patch(f"/api/history/{entry['id']}", json={"format": "ebook"}).status_code == 200
     with _db(db_url).get_session() as s:
@@ -299,7 +297,7 @@ def test_patch_format_collision_is_409_and_rolls_back(two_user_client, db_url):
         # Same user, same work, SAME date — but as an audiobook (an import-duplicate shape).
         s.add(ReadingHistory(edition_id=audio.id, user_id=DEFAULT_USER_ID, date_completed=date(2021, 1, 1)))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     resp = client.patch(f"/api/history/{entry['id']}", json={"format": "audiobook", "notes": "should not stick"})
     assert resp.status_code == 409
@@ -317,7 +315,7 @@ def test_patch_date_collision_is_409_not_500(two_user_client, db_url):
         edition_id = s.query(Edition).filter(Edition.format == "ebook").first().id
         s.add(ReadingHistory(edition_id=edition_id, user_id=DEFAULT_USER_ID, date_completed=date(2020, 6, 6)))
         s.flush()
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)  # the 2021-01-01 read
     assert client.patch(f"/api/history/{entry['id']}", json={"date_completed": "2020-06-06"}).status_code == 409
 
@@ -329,7 +327,7 @@ def test_patch_format_enqueues_completion_for_new_audiobook(two_user_client, mon
         "enqueue_edition_completion",
         lambda wid, fmt, user_id=None: calls.append((wid, fmt, user_id)) or True,
     )
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     resp = client.patch(f"/api/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -344,7 +342,7 @@ def test_patch_format_enqueue_failure_never_fails_the_edit(two_user_client, monk
         raise RuntimeError("tasks down")
 
     monkeypatch.setattr(api_main, "enqueue_edition_completion", _boom)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     resp = client.patch(f"/api/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -363,7 +361,7 @@ def test_patch_format_skips_enqueue_when_edition_complete(two_user_client, db_ur
         s.flush()
     calls = []
     monkeypatch.setattr(api_main, "enqueue_edition_completion", lambda wid, fmt, user_id=None: calls.append(1) or True)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     resp = client.patch(f"/api/history/{entry['id']}", json={"format": "audiobook"})
     assert resp.status_code == 200
@@ -374,7 +372,7 @@ def test_patch_format_skips_enqueue_when_edition_complete(two_user_client, db_ur
 def test_patch_notes_only_never_enqueues(two_user_client, monkeypatch):
     calls = []
     monkeypatch.setattr(api_main, "enqueue_edition_completion", lambda wid, fmt, user_id=None: calls.append(1) or True)
-    client = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    client = two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
     entry = _my_entry(client)
     resp = client.patch(f"/api/history/{entry['id']}", json={"notes": "just notes"})
     assert resp.status_code == 200

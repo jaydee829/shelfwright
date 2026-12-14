@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from agentic_librarian.api import auth as auth_module
-from agentic_librarian.core.user_context import DEFAULT_USER_ID, current_user_id
+from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID, current_user_id
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
 
@@ -76,7 +76,7 @@ def test_known_firebase_uid_resolves_and_sets_context(_wire_db, fake_claims):
         user = session.query(User).filter(User.id == DEFAULT_USER_ID).one()
         user.firebase_uid = "fb-uid-justin"
         session.flush()
-    fake_claims({"uid": "fb-uid-justin", "email": "jaydee829@gmail.com", "email_verified": True})
+    fake_claims({"uid": "fb-uid-justin", "email": DEFAULT_USER_EMAIL, "email_verified": True})
     result, ctx_user = _call("Bearer good")
     assert result.id == DEFAULT_USER_ID
     assert ctx_user == DEFAULT_USER_ID  # the dependency itself set the context (not the fixture)
@@ -85,7 +85,9 @@ def test_known_firebase_uid_resolves_and_sets_context(_wire_db, fake_claims):
 def test_claim_by_email_links_invited_row(_wire_db, fake_claims):
     # the conftest-seeded default user has firebase_uid NULL — a verified matching
     # email claims it on first sign-in (case-insensitively)
-    fake_claims({"uid": "fb-uid-new", "email": "JayDee829@Gmail.com", "email_verified": True})
+    claim_email = DEFAULT_USER_EMAIL.upper()
+    assert claim_email != DEFAULT_USER_EMAIL  # otherwise the case-insensitive path is not exercised
+    fake_claims({"uid": "fb-uid-new", "email": claim_email, "email_verified": True})
     result, ctx_user = _call("Bearer good")
     assert result.id == DEFAULT_USER_ID
     assert ctx_user == DEFAULT_USER_ID
@@ -95,7 +97,7 @@ def test_claim_by_email_links_invited_row(_wire_db, fake_claims):
 
 def test_unverified_email_cannot_claim_invite(fake_claims, monkeypatch):
     monkeypatch.delenv("SIGNUP_MODE", raising=False)  # default: invite
-    fake_claims({"uid": "fb-uid-spoof", "email": "jaydee829@gmail.com", "email_verified": False})
+    fake_claims({"uid": "fb-uid-spoof", "email": DEFAULT_USER_EMAIL, "email_verified": False})
     with pytest.raises(HTTPException) as exc:
         _call("Bearer good")
     assert exc.value.status_code == 403
@@ -163,7 +165,7 @@ def test_recreated_firebase_account_cannot_reclaim_linked_row(_wire_db, fake_cla
         user = session.query(User).filter(User.id == DEFAULT_USER_ID).one()
         user.firebase_uid = "fb-uid-original"
         session.flush()
-    fake_claims({"uid": "fb-uid-recreated", "email": "jaydee829@gmail.com", "email_verified": True})
+    fake_claims({"uid": "fb-uid-recreated", "email": DEFAULT_USER_EMAIL, "email_verified": True})
     with pytest.raises(HTTPException) as exc:
         _call("Bearer good")
     assert exc.value.status_code == 403

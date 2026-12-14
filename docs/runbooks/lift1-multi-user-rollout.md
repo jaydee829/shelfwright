@@ -42,7 +42,7 @@ before every migration.**
     gcloud services enable iamcredentials.googleapis.com --project agentic-librarian-prod
     export FIREBASE_SERVICE_ACCOUNT_ID=firebase-adminsdk-fbsvc@agentic-librarian-prod.iam.gserviceaccount.com
     gcloud iam service-accounts add-iam-policy-binding "$FIREBASE_SERVICE_ACCOUNT_ID" \
-      --member="user:jaydee829@gmail.com" --role="roles/iam.serviceAccountTokenCreator" \
+      --member="user:you@example.com" --role="roles/iam.serviceAccountTokenCreator" \
       --project agentic-librarian-prod
     ```
 
@@ -81,7 +81,7 @@ Verify — `psql` lives in the **db** container, not the app container:
 docker exec -it agentic_librarian-db-1 psql -U librarian -d agentic_librarian -c '\dt' \
   -c "SELECT count(*) AS null_user_rows FROM reading_history WHERE user_id IS NULL;" \
   -c "SELECT email, firebase_uid, display_name FROM users;"
-# pass: users/usage/user_credentials listed; null_user_rows = 0; one row jaydee829@gmail.com
+# pass: users/usage/user_credentials listed; null_user_rows = 0; one row, the owner's email
 ```
 
 ## §3 Migrate PROD
@@ -128,7 +128,7 @@ gcloud and the proxy binary live on the WSL host from the Lift 0 run).
     docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
       -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
       python -c 'from sqlalchemy import create_engine, text, inspect; from agentic_librarian.db.session import resolve_database_url; e = create_engine(resolve_database_url()); i = inspect(e); print("multi-user tables:", [t for t in ("users","usage","user_credentials") if t in i.get_table_names()]); c = e.connect(); print("null user_id rows:", c.execute(text("SELECT count(*) FROM reading_history WHERE user_id IS NULL")).scalar()); print("users:", c.execute(text("SELECT email, firebase_uid IS NULL FROM users")).fetchall()); c.close()'
-    # pass: all three tables; null user_id rows: 0; users: [('jaydee829@gmail.com', True)]
+    # pass: all three tables; null user_id rows: 0; users: [('you@example.com', True)] (the owner's Google account; on a fresh database the migration seeds it from OWNER_EMAIL)
     ```
 
 **Since ADR-058**, the startup migration guard tolerates a migrated-ahead DB: old
@@ -153,7 +153,7 @@ AND 401-enforcement on `/history`.
 TOKEN=$(docker run --rm -v "$PWD":/app -w /app \
   -v "$HOME/.config/gcloud:/home/appuser/.config/gcloud" \
   -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e FIREBASE_WEB_API_KEY -e FIREBASE_SERVICE_ACCOUNT_ID \
-  agentic_librarian-app:latest python infra/get_firebase_token.py jaydee829@gmail.com)
+  agentic_librarian-app:latest python infra/get_firebase_token.py you@example.com)
 IAM="$(gcloud auth print-identity-token)"
 URL="https://librarian-api-hnucndzntq-uc.a.run.app"
 

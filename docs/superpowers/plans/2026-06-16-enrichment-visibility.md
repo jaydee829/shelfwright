@@ -64,7 +64,7 @@ def test_history_includes_genre_and_top_three_tropes(two_user_client, db_url):
         session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=date(2026, 1, 2)))
         session.flush()
 
-    rows = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/history").json()
+    rows = two_user_client(DEFAULT_USER_ID, "you@example.com").get("/history").json()
     row = next(r for r in rows if r["title"] == "Tropey Book")
     assert row["genre"] == "Fantasy"
     assert row["tropes"] == ["Antihero", "Found Family", "Heist"]  # top 3, score desc; "Low Score" dropped
@@ -72,7 +72,7 @@ def test_history_includes_genre_and_top_three_tropes(two_user_client, db_url):
 
 def test_history_no_tropes_returns_empty_list(two_user_client):
     # The fixture's "Shared Book" has no tropes/genres -> drives the "Enriching…" UI state.
-    rows = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/history").json()
+    rows = two_user_client(DEFAULT_USER_ID, "you@example.com").get("/history").json()
     shared = next(r for r in rows if r["title"] == "Shared Book")
     assert shared["tropes"] == []
     assert shared["genre"] is None
