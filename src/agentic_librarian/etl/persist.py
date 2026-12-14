@@ -27,6 +27,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.etl.contributor_dedup import norm_name
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
+from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ def merge_edition_and_narrators(
     audio_minutes=None,
     publication_date=None,
     narrator_names=None,
+    narrator_source=None,
     apply_metadata=True,
 ):
     """Resolve narrators and get-or-create/merge the (work_id, fmt)
@@ -55,6 +57,12 @@ def merge_edition_and_narrators(
     is looked up first so a pass that read its format off an existing edition (the deep pass,
     the completion pass) still updates that row while it carries a pre-cleanup spelling.
     When nothing matches, the format must be canonical or a known spelling of it.
+
+    GH #193 (ADR-090): narrator_source is where the names came from (scouts/narrators.py).
+    A model's names (narrators.MODEL) are added only to an edition that has no narrators, so
+    a later deep pass never puts a model's guess beside a catalog's credit; any other source
+    (a catalog, a reader's import) adds to them. Placeholder names ("Various", "Full Cast")
+    are never stored.
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
@@ -70,8 +78,11 @@ def merge_edition_and_narrators(
     # rows that lack it. Coerce a non-list to empty so this never crashes.
     if not isinstance(narrator_names, list):
         narrator_names = []
-    # Keep only non-empty strings: a malformed/NaN element would crash norm_name/.lower().
-    narrator_names = [n for n in narrator_names if isinstance(n, str) and n.strip()]
+    # Keep only real names: a malformed/NaN element would crash norm_name/.lower(), and a
+    # placeholder is nobody.
+    narrator_names = [n for n in narrator_names if not is_placeholder_narrator(n)]
+    if narrator_source == MODEL and edition is not None and edition.narrators:
+        narrator_names = []
 
     seen_narr: set[str] = set()
     deduped_names = []
@@ -353,6 +364,7 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         audio_minutes=audio_minutes,
         publication_date=publication_date,
         narrator_names=row.get("narrator_names"),
+        narrator_source=row.get("narrator_source"),
         apply_metadata=not row.get("skip_enrichment"),
     )
 

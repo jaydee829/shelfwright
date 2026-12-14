@@ -13,8 +13,6 @@ dependencies = [
     "dvc>=3.66.1",
     # API and Web packages
     "requests>=2.32.5",
-    "google-api-python-client>=2.188.0",
-    "beautifulsoup4>=4.14.3",
     "python-dotenv>=1.2.1",
     # LLM packages
     # google-adk 2.1.0 is the latest stable and supports output_schema+tools together

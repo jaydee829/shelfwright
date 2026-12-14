@@ -41,7 +41,6 @@ on the host.
    - `GCP_RUN_BASE_URL` = the Cloud Run service base URL (used for BOTH `ENRICH_TARGET_BASE_URL`
      and `ENRICH_OIDC_AUDIENCE` — they MUST match or every enrichment 403s)
    - `GCP_ENRICH_INVOKER_SA` = the invoker SA email
-   - `GCP_SEARCH_ENGINE_ID` = the Programmable Search Engine id
 4. **Firebase web config for the SPA** (so the deployed app can sign in — `firebase.ts` inlines
    these at build time). Get the values from the **Firebase Console** → Project settings →
    General → Your apps → the Web app registered in Lift 1 (§1) → SDK setup and configuration →

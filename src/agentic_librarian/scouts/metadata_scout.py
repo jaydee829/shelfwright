@@ -8,20 +8,20 @@ from abc import ABC, abstractmethod
 from contextlib import suppress
 
 import requests
-from bs4 import BeautifulSoup
-from googleapiclient.discovery import build
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from agentic_librarian.core.api_keys import custom_search_api_key, gemini_api_key
+from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.core.tiers import grounding_model_name
+from agentic_librarian.scouts import narrators
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
+    AUDIO,
     EBOOK,
     PRINT,
     candidate_rank,
@@ -60,14 +60,6 @@ _API_RETRY = Retry(
     respect_retry_after_header=False,
 )
 
-# Shared session for raw page scrapes (AudiobookScout extends LLMScout, which has no
-# APIScout session/timeout machinery — GH #103). Same retry policy as the API scouts;
-# timeout in SECONDS (requests convention — the genai HttpOptions timeout is milliseconds).
-_PAGE_TIMEOUT = 15
-_page_session = requests.Session()
-_page_session.mount("https://", HTTPAdapter(max_retries=_API_RETRY))
-_page_session.mount("http://", HTTPAdapter(max_retries=_API_RETRY))
-
 _gbooks_nokey_warned = False
 
 # For calls added on top of a source's own search (the ISBN cross-check, every Open Library
@@ -92,13 +84,23 @@ LIGHT_TIMEOUT = (3.05, 5)
 logger = logging.getLogger(__name__)
 
 
+# Audio editions that are another production of the book, not a reading of it: a fallback
+# edition's narrators must not come from one (GH #193). "Unabridged" has no word break before
+# "abridged", so it does not match.
+_OTHER_PRODUCTION = re.compile(
+    r"\bdramati[sz](?:ation|ed)\b|\bfull[\s-]+cast\b|\bbbc\s+radio\b|\bradio\s+(?:play|drama)\b|\babridged\b",
+    re.IGNORECASE,
+)
+_ADAPTER_ROLE = re.compile(r"\badapt|\bdramati[sz]", re.IGNORECASE)
+
+
 class BaseScout(ABC):
     """Abstract base class for all metadata scouts."""
 
     # True for a source that answers with ONE catalog record of a book (title, contributors,
     # ISBN, pages). ScoutManager discards such a record whole when it is not the book asked
     # for (GH #145). The LLM scouts stay False: the trope scout returns no title to judge,
-    # and the audiobook scouts' titles come from a page or a model and often carry
+    # and the audiobook scout's titles come from a model and often carry
     # "Book 1" or "Unabridged", which the title rule would refuse.
     catalog_record = False
 
@@ -108,6 +110,10 @@ class BaseScout(ABC):
     # True for a source that holds no audiobook editions: it is not asked about an audiobook's
     # ISBN, which it could only answer with "no record".
     isbn_lookup_skips_audio = False
+
+    # Where this source's `narrator_names` come from (scouts/narrators.py): a catalog record's
+    # credits win over a model's memory. A source that does not say counts as a model.
+    narrator_source = narrators.MODEL
 
     def __init__(self, api_key: str = None):
         self.api_key = api_key
@@ -215,7 +221,6 @@ class LLMScout(BaseScout):
     """Abstract base class for scouts using LLMs for unstructured data."""
 
     def __init__(self, api_key: str = None, model_name: str = None, llm: GroundedLLM | None = None):
-        # The Gemini key. AudiobookScout's Custom Search reads its own key (core/api_keys).
         key = api_key or gemini_api_key()
         if not key:
             raise ValueError(f"{self.__class__.__name__} requires a Gemini API key (GEMINI_API_KEY).")
@@ -359,6 +364,8 @@ class GoogleBooksScout(APIScout):
 class HardcoverScout(APIScout):
     """Scout for Hardcover.app GraphQL API."""
 
+    narrator_source = narrators.CATALOG
+
     def __init__(self, api_key: str = None):
         key = api_key or os.environ.get("HARDCOVER_API_KEY")
         super().__init__(key)
@@ -374,7 +381,7 @@ class HardcoverScout(APIScout):
             book_id = None
         if book_id is None:
             return {}
-        book = self._fetch_book(book_id)
+        book = self._fetch_book(book_id, audio=medium(format_val) == AUDIO)
         if not book:
             return {}
         # What the record guard needs from selection (scouts/record_guard.py), all from the
@@ -394,6 +401,11 @@ class HardcoverScout(APIScout):
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         url = "https://api.hardcover.app/v1/graphql"
         data = self._make_request("POST", url, headers=headers, json={"query": query, "variables": variables})
+        if errors := data.get("errors"):
+            # Hasura answers a rejected query with HTTP 200 and `errors`; without this line the
+            # record is silently empty. Messages only: never the request or its headers.
+            messages = [e.get("message") for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+            logger.warning("Hardcover GraphQL errors: %s", "; ".join(str(m) for m in messages) or "(no message)")
         return data.get("data") or {}
 
     def _find_hit(self, title: str, author: str) -> tuple[dict | None, bool]:
@@ -447,25 +459,53 @@ class HardcoverScout(APIScout):
         best = max(range(len(docs)), key=lambda index: (ranks[index], docs[index].get("users_read_count") or 0))
         return docs[best], any(is_direct_candidate(rank) for rank in ranks)
 
-    def _fetch_book(self, book_id: int) -> dict | None:
+    def _fetch_book(self, book_id: int, *, audio: bool = False) -> dict | None:
+        """The book, its tags and its most-used English editions, in one request.
+
+        Args:
+            book_id: Hardcover's book id.
+            audio: The request is for an audiobook. Hardcover credits narrators on the audio
+                edition, not on the book (GH #193), so the query then also asks for each
+                edition's credits and, as `audio_editions`, for the book's most-used audio
+                editions whatever their language field says (it is often empty on audio).
+        """
         # Editions: English only, most-used first, bounded. Unfiltered, a popular book returns
         # hundreds of editions in no useful order (582 for Harry Potter, the first one
         # Portuguese), and the old "first edition" fallback stored a translation's ISBN.
-        query = """
-            query GetBook($id: Int!) {
-                books(where: {id: {_eq: $id}}) {
+        edition_credits = "contributions { author { name } contribution }" if audio else ""
+        # reading_format_id 2 is Hardcover's "Listened" class.
+        audio_editions = (
+            """
+                    audio_editions: editions(
+                        where: {reading_format_id: {_eq: 2}}
+                        order_by: {users_count: desc}
+                        limit: 10
+                    ) {
+                        title
+                        edition_format
+                        users_count
+                        language { code2 }
+                        reading_format { format }
+                        contributions { author { name } contribution }
+                    }"""
+            if audio
+            else ""
+        )
+        query = f"""
+            query GetBook($id: Int!) {{
+                books(where: {{id: {{_eq: $id}}}}) {{
                     title
                     description
                     pages
                     release_date
-                    contributions { author { name } contribution }
+                    contributions {{ author {{ name }} contribution }}
                     moods: cached_tags(path: "Mood")
                     genres: cached_tags(path: "Genre")
                     editions(
-                        where: {language: {code2: {_eq: "en"}}}
-                        order_by: {users_count: desc}
+                        where: {{language: {{code2: {{_eq: "en"}}}}}}
+                        order_by: {{users_count: desc}}
                         limit: 40
-                    ) {
+                    ) {{
                         title
                         isbn_13
                         edition_format
@@ -473,14 +513,21 @@ class HardcoverScout(APIScout):
                         audio_seconds
                         release_date
                         users_count
-                        country { name }
-                        language { code2 }
-                        reading_format { format }
-                    }
-                }
-            }
+                        country {{ name }}
+                        language {{ code2 }}
+                        reading_format {{ format }}
+                        {edition_credits}
+                    }}{audio_editions}
+                }}
+            }}
         """
-        books = (self._graphql(query, {"id": book_id}).get("books")) or []
+        data = self._graphql(query, {"id": book_id})
+        if audio and not isinstance(data.get("books"), list):
+            # The audio fields were refused, or the answer held no data: ask once more without
+            # them, so the ISBN, length, description and tags still arrive (no narrators).
+            logger.warning("Hardcover book %s: the audiobook query returned no data; retrying without it", book_id)
+            return self._fetch_book(book_id, audio=False)
+        books = data.get("books") or []
         return books[0] if books else None
 
     @staticmethod
@@ -521,21 +568,74 @@ class HardcoverScout(APIScout):
         candidates = [e for e in (book.get("editions") or []) if want and fits(e)]
         return max(candidates, key=rank) if candidates else {}
 
+    @staticmethod
+    def _narrator_credits(contributions: object) -> list[str]:
+        """The real narrators among Hardcover credits ("Narrator", "Reader", "Performer"; no
+        "Various" or "Full Cast"), once each, in credit order."""
+        names = [
+            (credit.get("author") or {}).get("name")
+            for credit in (contributions if isinstance(contributions, list) else [])
+            if isinstance(credit, dict) and narrators.is_narrator_role(credit.get("contribution"))
+        ]
+        return narrators.usable_narrators(names)
+
+    @classmethod
+    def _edition_narrators(cls, book: dict, selected: dict, asked: str) -> list[str]:
+        """Narrators for an audiobook request: the selected edition's own credits; else those
+        of the most-used English (or unlabeled) audio edition of this book that credits one;
+        else a narrator the book itself credits. A fallback edition must be a reading of this
+        book: not a boxed set or other derivative (as `_pick_edition` skips its ISBN), and
+        not a dramatisation, full-cast or radio production or an abridgement, whose cast is
+        not the reading's narrator."""
+        if names := cls._narrator_credits(selected.get("contributions")):
+            return names
+
+        def another_production(edition: dict) -> bool:
+            for text in (edition.get("title"), edition.get("edition_format")):
+                found = _OTHER_PRODUCTION.search(text) if isinstance(text, str) else None
+                if found and found.group(0).casefold() not in asked.casefold():
+                    return True
+            # A dramatisation often keeps the plain title but credits its adapter (seen live:
+            # Good Omens, BBC Radio 4, "Dirk Maggs: Adapter").
+            credits = edition.get("contributions") if isinstance(edition.get("contributions"), list) else []
+            return any(isinstance(c, dict) and _ADAPTER_ROLE.search(str(c.get("contribution") or "")) for c in credits)
+
+        def usable(edition: dict) -> bool:
+            language = edition.get("language")
+            if isinstance(language, dict) and language.get("code2") not in (None, "en"):
+                return False
+            reading_format = (edition.get("reading_format") or {}).get("format")
+            if medium(edition.get("edition_format"), reading_format) != AUDIO:
+                return False
+            return not is_derivative(edition.get("title"), asked) and not another_production(edition)
+
+        audio_editions = [e for e in book.get("audio_editions") or [] if isinstance(e, dict) and usable(e)]
+        for edition in sorted(audio_editions, key=lambda e: e.get("users_count") or 0, reverse=True):
+            if names := cls._narrator_credits(edition.get("contributions")):
+                return names
+        return cls._narrator_credits(book.get("contributions"))
+
     def _book_to_metadata(self, book: dict, format_val: str, *, asked: str | None = None) -> dict:
-        selected = self._pick_edition(book, format_val, asked if asked is not None else (book.get("title") or ""))
+        asked_title = asked if asked is not None else (book.get("title") or "")
+        selected = self._pick_edition(book, format_val, asked_title)
 
         audio_seconds = selected.get("audio_seconds")
+        # A narrator credit ("Narrator", "Reader", "Performer") is never a work credit: persist
+        # would store it as one (GH #193).
         contributors = []
         for c in book.get("contributions") or []:
             name = (c.get("author") or {}).get("name")
             role = c.get("contribution") or "Author"
-            if name:
+            if name and not narrators.is_narrator_role(role):
                 contributors.append({"name": name, "role": role})
+        # Only an audiobook edition has narrators: a print or ebook request takes none.
+        names = self._edition_narrators(book, selected, asked_title) if medium(format_val) == AUDIO else []
 
         edition_release = selected.get("release_date")
         return {
             "title": book.get("title"),
             "contributors": contributors,
+            "narrator_names": names,
             "edition_format": selected.get("edition_format"),
             "page_count": selected.get("pages") or book.get("pages"),
             "publication_date": edition_release,
@@ -546,69 +646,6 @@ class HardcoverScout(APIScout):
             "description": book.get("description", ""),
             "audio_minutes": audio_seconds // 60 if audio_seconds else None,
         }
-
-
-class AudiobookScout(LLMScout):
-    """Scouts audiobook metadata from Audible using LLM extraction."""
-
-    def search(self, title: str, author: str, **kwargs) -> dict:
-        return self._extract_metadata_from_page(title, author)
-
-    def search_audible_link(self, title: str) -> str | None:
-        search_engine_id = os.environ.get("SEARCH_ENGINE_ID")
-        if not search_engine_id:
-            raise ValueError("Search Engine ID not set.")
-        # Never self.api_key: that is the Gemini key, and a Gemini-only key cannot call Custom Search.
-        search_key = custom_search_api_key()
-        if not search_key:
-            raise ValueError("GOOGLE_SEARCH_API_KEY not set.")
-
-        service = build("customsearch", "v1", developerKey=search_key)
-        search_results = (
-            service.cse().list(q=f"site:audible.com {title} audiobook", cx=search_engine_id, num=1).execute()
-        )
-
-        if "items" in search_results and len(search_results["items"]) > 0:
-            return search_results["items"][0]["link"]
-        return None
-
-    def fetch_page_content(self, title: str) -> str:
-        url = self.search_audible_link(title)
-        if not url:
-            raise ValueError(f"No Audible link found for title: {title}")
-
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/91.0.4472.124 Safari/537.36"}
-        response = _page_session.get(url, headers=headers, timeout=_PAGE_TIMEOUT)
-        soup = BeautifulSoup(response.content, "html.parser")
-        for script in soup(["script", "style"]):
-            script.extract()
-        return soup.get_text()
-
-    def _extract_metadata_from_page(self, title: str, author: str = "Unknown") -> dict:
-        text_content = self.fetch_page_content(title)
-        prompt = f"""
-        Extract the following fields from the text. Return ONLY a raw JSON object.
-        - title (string)
-        - narrators (list of strings)
-        - length_minutes (int): convert "X hrs Y mins" to total minutes
-        Input: {text_content[:30000]}
-
-        CRITICAL: If the information is not present in the text, return an empty object {{}}.
-        DO NOT hallucinate or guess.
-        """
-        text = self._llm.generate(prompt, grounded=False)
-        data = self._safe_extract_json(text, title, author)
-        if data is None:
-            text = self._llm.generate(prompt + "\nJSON ONLY.", grounded=False)
-            data = self._safe_extract_json(text, title, author, retry_count=1)
-
-        # Normalize keys
-        if data and "narrators" in data:
-            data["narrator_names"] = data.pop("narrators")
-        if data and "length_minutes" in data:
-            data["audio_minutes"] = data.pop("length_minutes")
-
-        return data or {}
 
 
 class DirectKnowledgeScout(LLMScout):
@@ -688,6 +725,22 @@ class ScoutManager:
         self.scouts.append((scout, priority))
         self.scouts.sort(key=lambda x: x[1])
 
+    @staticmethod
+    def _merge_narrators(merged_data: dict, names: object, source: str) -> None:
+        """Catalog narrators win (scouts/narrators.py): a catalog source's names replace a
+        model's, a model's are taken only while no catalog source has supplied any, and
+        sources of the same kind are merged one per person. Placeholders never count."""
+        new = narrators.usable_narrators(names)
+        if not new:
+            return
+        held = merged_data["narrator_source"]
+        if held == narrators.CATALOG and source != narrators.CATALOG:
+            return
+        if source == narrators.CATALOG and held != narrators.CATALOG:
+            merged_data["narrator_names"] = []
+        merged_data["narrator_names"] = narrators.usable_narrators(merged_data["narrator_names"] + new)
+        merged_data["narrator_source"] = narrators.CATALOG if source == narrators.CATALOG else narrators.MODEL
+
     def enrich(self, title: str, author: str, format: str = "Paperback", **kwargs) -> dict:
         """Aggregates metadata from all registered scouts."""
         merged_data = {
@@ -697,13 +750,16 @@ class ScoutManager:
             "moods": set(),
             "source_priority": [],
             "narrator_names": [],
+            # narrators.CATALOG or narrators.MODEL once a source supplied narrators: persist adds
+            # a model's narrators only to an edition that has none.
+            "narrator_source": None,
             "enriched_tropes": [],
         }
         isbn_candidates: list[tuple[str, str]] = []
 
         for scout, _ in self.scouts:
             # Skip audiobook-only scouts if format is not audiobook
-            if isinstance(scout, AudiobookScout | DirectKnowledgeScout) and "audiobook" not in format.lower():
+            if isinstance(scout, DirectKnowledgeScout) and "audiobook" not in format.lower():
                 continue
 
             try:
@@ -771,11 +827,9 @@ class ScoutManager:
                     merged_data["contributors"].append(new_c)
                     existing_contributors.add(key)
 
-            # Merge Narrators (audiobook scouts)
-            if new_narrators := res.get("narrator_names"):
-                for n in new_narrators:
-                    if n not in merged_data["narrator_names"]:
-                        merged_data["narrator_names"].append(n)
+            self._merge_narrators(
+                merged_data, res.get("narrator_names"), getattr(scout, "narrator_source", narrators.MODEL)
+            )
 
             # Single-value fields loop
             for key in [

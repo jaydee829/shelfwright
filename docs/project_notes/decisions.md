@@ -4137,3 +4137,109 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   model); this ADR is about Gemini.
 - ADR-080's JSON + search observation was made on 3.5 Flash-Lite (corrected in place there);
   the re-test with an enforced schema is #193 part B.
+
+### ADR-090: Custom Search is dropped (Google shuts it down 2027-01-01); Hardcover's audio edition credits supply audiobook narrators; the GOOGLE_SEARCH_API_KEY fallback is deprecated (2026-12-14)
+
+**Context:**
+- GH #193 part A. Google shuts the Custom Search JSON API down on 2027-01-01 and has closed it
+  to new customers. Its only caller was `AudiobookScout`: Custom Search found an Audible page,
+  the scout downloaded it (from Cloud Run that mostly failed: Audible blocks it) and Gemini
+  extracted narrators and length. It ran in the ETL, deep and format-completion managers.
+- `HardcoverScout` read only BOOK-level `contributions`, but Hardcover credits narrators on
+  the audiobook EDITION. A book-level "Narrator" credit went into `contributors` and was
+  persisted as a WORK credit; `ScoutManager` fills edition narrators only from
+  `narrator_names`, which Hardcover never set.
+- Operator trial on 25 prod audiobook editions (2026-12-14, read-only; catalog data only):
+  without `AudiobookScout`, Hardcover plus `DirectKnowledgeScout` matched or filled narrators
+  for all 25 (16 exact, 7 filled a gap, 2 found more than stored, none contradicted) and
+  length for all 25 (19 within 3%, 1 within 10%, 5 filled a gap). The scout as it was found
+  narrators for 1 of 25 (book-level); reading the book's audio editions' credits found them
+  for 19 of 25 (14 exact, 4 new, 1 subset), with no contradiction of stored data.
+
+**Decision:**
+- **Remove `AudiobookScout`**, its registrations, the Custom Search call, the Audible page
+  download (`_page_session`), `SEARCH_ENGINE_ID`, and the now-unused `google-api-python-client`
+  and `beautifulsoup4` dependencies (the lock only lost packages). `scratch/scraping_agent.py`,
+  an unreferenced Custom Search prototype, is deleted.
+- **HardcoverScout returns `narrator_names` for an audiobook request**, in this order: the
+  credits of the edition it already selects for the format (`_pick_edition`, which also gives
+  `audio_minutes` and the ISBN as before); else the most-used English or unlabeled audio
+  edition of the same book that credits a narrator (not a boxed set or other derivative, as
+  in `_pick_edition`, nor another production, below); else a narrator the book itself
+  credits. A narrator credit is never a work contributor, whatever the format; a print or
+  ebook request returns no narrators.
+- **No extra request.** For an audiobook request the existing book query also asks for each
+  edition's `contributions` and, aliased as `audio_editions`, the book's 10 most-used
+  `reading_format_id: 2` ("Listened") editions with theirs. Other formats send the query
+  unchanged. Checked live against Hardcover on 2026-12-14 (schema accepted; two requests per
+  title as before).
+- The record guard is unchanged: the narrators are part of Hardcover's record, so a record
+  `judge_record` refuses contributes none of them.
+- **Narrator roles and names** (`scouts/narrators.py`): a credit role is a narrator when it
+  contains "narrat" or is "Reader", "Read by", "Performer" or "Performed by" (whole words, any
+  case; live, Hardcover credits Jim Dale as "Reader"). Such a credit is never a work
+  contributor. Placeholder names ("Various", "Full Cast", "Various Narrators", "Unknown", ...)
+  are never narrators: dropped by the scout, the merge and persist.
+- **The fallback edition must be a reading of this book.** Besides derivatives, it skips
+  dramatisations and other productions: a title or format naming a dramatisation or
+  dramatization, a full cast, BBC Radio, a radio play or drama, or "Abridged" (not
+  "Unabridged"), and an edition that credits an adapter (live: Good Omens' BBC Radio 4
+  production keeps the plain title and credits "Dirk Maggs: Adapter").
+- **Catalog narrators win over a model's memory**, within a pass and across passes. Each
+  scout declares `narrator_source`: `catalog` (HardcoverScout) or `model`
+  (DirectKnowledgeScout, and any scout that does not say). `ScoutManager` keeps a model's
+  names only while no catalog source supplied any (a catalog answer replaces them, whatever
+  the order), merges sources of one kind one per person, and returns `narrator_source`.
+  `merge_edition_and_narrators` adds a model's names only to an edition that has no
+  narrators; catalog (and unlabelled, e.g. CSV) names add as before. The fast, deep, ETL and
+  format-completion paths all pass the source through. Structural, never guessed from names.
+  Why: DirectKnowledgeScout named the wrong narrator for "Assassin's Apprentice" (Joe Eyre for
+  Paul Boehmer) and the author as narrator of "The Great When"; a union stored those beside
+  Hardcover's correct names, and the deep pass runs after the fast pass stored them.
+- **A refused audio query does not cost the record.** `_graphql` logs GraphQL `errors` (the
+  messages only). When the audiobook query returns errors or no data, the book is asked for
+  once more without the audio fields, so ISBN, length, description and tags survive (with no
+  edition narrators).
+- **Deployment:** the service's `--set-secrets` no longer lists `GOOGLE_SEARCH_API_KEY`
+  (`--set-secrets` replaces the whole set, so its mount goes); the deploy's job update adds
+  `--remove-secrets=GOOGLE_SEARCH_API_KEY` for the four Gemini jobs (gcloud applies it before
+  `--update-secrets`; removing an absent key is a no-op). infra/00, 08, 09, 11, 12, 13 and
+  `.env.example` no longer create, grant or mount the search key or set the engine id. CI's
+  dummy construction key is now `GEMINI_API_KEY`.
+- **`core/api_keys`**: `custom_search_api_key` is gone; the `GEMINI_API_KEY` →
+  `GOOGLE_SEARCH_API_KEY` fallback stays, deprecated, for old local `.env` files only.
+  Guard tests assert nothing deployed mounts or sets it.
+
+**Rollout:**
+1. Merge and deploy.
+2. Disable the secret `librarian-google-search-key` only after confirming that the deploy's
+   job-update step ran (the four Gemini jobs no longer mount it) and that the logs show no
+   Gemini traffic on the old key. Once it is disabled, a rollback to any revision from before
+   this change cannot start, because those revisions mount the secret: disable it only after
+   this release has been stable for a few days, or re-enable it before rolling back.
+3. The old project's key `aglib_search` is the same key, so the same rule applies to it;
+   retire the project `agenticlibrarian` after it is disabled.
+
+**Consequences / residuals:**
+- `DirectKnowledgeScout` is unchanged. Its grounded call answers from the model's memory and
+  in the trial never searched; that is GH #193 part B.
+- When the narrators come from another audio edition than the selected one, they may belong
+  to a different recording than the length and ISBN stored with them (an abridged or
+  re-recorded edition). The trial saw no contradiction; Hardcover lists few such editions.
+- Only the 10 most-used audio editions are read for the fallback, and the selected edition
+  still comes from the 40 most-used English editions.
+- About 6 of 25 audiobooks in the trial had no narrator credit on Hardcover at all; for those,
+  narrators now come from `DirectKnowledgeScout` alone (part B).
+- Many test files still set `GOOGLE_SEARCH_API_KEY` as a dummy construction key; they work
+  through the deprecated fallback and should move to `GEMINI_API_KEY` when it is removed.
+- With no ISBN to go on, the selected edition can be another market's recording, and catalog
+  narrators win, so that recording's narrator is the one stored: "Harry Potter and the
+  Sorcerer's Stone" as an audiobook selects the UK Stephen Fry edition where a US reader has
+  Jim Dale's. Likewise the SELECTED edition is not filtered for productions: Good Omens
+  selects the BBC Radio 4 dramatisation (its cast, not Martin Jarvis or Stephen Briggs).
+  Changing the selection would change the stored ISBN and length too; not done here.
+- Which source stored an edition's existing narrators is not recorded, so a later catalog
+  answer adds to them rather than replacing a model's earlier guess.
+- Persist matches narrators on exact `lower(name)`, so two passes spelling one person
+  differently ("Kobna Holdbrook-Smith" / "Kobna Holdbrook Smith") still make two Narrator
+  rows. A separate follow-up.

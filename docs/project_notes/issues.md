@@ -958,3 +958,16 @@ This file tracks work history and ticket references.
   disabled. The Gemini key could not move (2.5 Flash 404 for new users), and was rolled back
   within about 40 s with no instance affected.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193#issuecomment-7710723248
+
+### 2026-12-14 - Custom Search dropped; Hardcover supplies audiobook narrators (GH #193 part A; ADR-090)
+- **Status**: PR open (merge, then deploy, then retire the old key and secret).
+- **Description**: `AudiobookScout` (Custom Search + Audible page download) removed ahead of
+  Google's 2027-01-01 shutdown; `google-api-python-client` and `beautifulsoup4` dropped.
+  HardcoverScout reads narrators from the audiobook edition's credits (no extra request) and
+  never stores a narrator as a work credit. Service and jobs stop mounting
+  `GOOGLE_SEARCH_API_KEY`; the Gemini fallback to it is deprecated. Review fixes: catalog
+  narrators win over the model's within and across passes (`narrator_source`), Reader /
+  Performer roles, placeholder names dropped, dramatisations skipped in the fallback, a refused
+  audio query retried without the audio fields. DirectKnowledgeScout's memory answers stay for
+  part B.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193

@@ -6,8 +6,7 @@ def run_efficacy_test():
     manager = md_scout.ScoutManager()
     manager.register_scout(md_scout.HardcoverScout(), priority=1)
     manager.register_scout(md_scout.GoogleBooksScout(), priority=2)
-    manager.register_scout(md_scout.AudiobookScout(), priority=3)
-    manager.register_scout(md_scout.DirectKnowledgeScout(), priority=4)
+    manager.register_scout(md_scout.DirectKnowledgeScout(), priority=3)
 
     print("Starting Efficacy Test...")
     books = [

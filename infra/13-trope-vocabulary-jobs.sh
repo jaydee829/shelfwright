@@ -10,8 +10,8 @@
 #   - one grant per job: infra/12's scheduler service account may run (and cancel) it.
 #
 # Creates NO service account and no other grant. The jobs run as infra/12's accounts, which
-# hold exactly what they need: style-vocab-job (Cloud SQL client; the database URL, search key
-# and Gemini key secrets) for the discriminator, style-digest-job (Cloud SQL client; the database URL and
+# hold exactly what they need: style-vocab-job (Cloud SQL client; the database URL and Gemini
+# key secrets) for the discriminator, style-digest-job (Cloud SQL client; the database URL and
 # SMTP password secrets) for the digest. infra/12 also let the deployer act as both, so
 # deploy.yml moves these jobs to each new image too. Run infra/12 first; this script refuses
 # when its accounts do not exist.
@@ -112,7 +112,7 @@ COMMON_JOB_FLAGS=(
 )
 _retry gcloud run jobs create "${TROPE_DISCRIMINATOR_JOB}" "${COMMON_JOB_FLAGS[@]}" \
   --service-account="${STYLE_VOCAB_JOB_SA}" \
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
   --task-timeout="${DISCRIMINATOR_TASK_TIMEOUT}" \
   --set-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},AGENT_BACKEND=adk,PYTHONUNBUFFERED=1" \
   --args="${DISCRIMINATOR_ARGS}"

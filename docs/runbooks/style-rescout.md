@@ -12,12 +12,12 @@ a plain WSL shell at `~/agentic_librarian`, the tools docker-wrapped. With the p
 has this prefix, written `$RUN` below:
 
 ```bash
-RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
 ```
 
 `GEMINI_API_KEY` must be the production Gemini key (Secret Manager `librarian-gemini-key`,
-ADR-089); without it the tools fall back to `GOOGLE_SEARCH_API_KEY` (`librarian-google-search-key`),
-which works only until that key is restricted to Custom Search. The estimates below assume
+ADR-089). The old `GOOGLE_SEARCH_API_KEY` fallback is deprecated and its secret is being
+retired with Custom Search (ADR-090): do not pass it. The estimates below assume
 the re-scout shares the grounding allowance with production. A dry run needs no key.
 Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--report` and
 `--ids` also takes `gs://bucket/object` (§8), with the same never-overwrite rule.
@@ -670,7 +670,7 @@ is written anywhere in the repository).
 | | `style-vocab-discriminator` | `style-vocab-digest` |
 |---|---|---|
 | Runs | `run --max-grounded-calls 50` | `digest` |
-| Service account | `style-vocab-job@`: Cloud SQL client; `librarian-db-url`, `librarian-google-search-key` | `style-digest-job@`: Cloud SQL client; `librarian-db-url`, `librarian-smtp-password` |
+| Service account | `style-vocab-job@`: Cloud SQL client; `librarian-db-url`, `librarian-gemini-key` | `style-digest-job@`: Cloud SQL client; `librarian-db-url`, `librarian-smtp-password` |
 | Trigger (created PAUSED) | `style-vocab-discriminator-daily`, 03:00 America/Los_Angeles | `style-vocab-digest-weekly`, Mondays 08:00 |
 | Timeout | 2 h | 10 min |
 

@@ -46,7 +46,7 @@ Commit `pyproject.toml` and `uv.lock` together; CI fails if the lock is out of d
 The development environment includes the following packages:
 
 - **ML/Data Science**: mlflow, pandas, scikit-learn, PyTorch
-- **API/Web**: requests, google-api-python-client, firecrawl-py
+- **API/Web**: requests, firecrawl-py
 - **Audio/Books**: audible
 - **LLM**: openai, langchain, langchain-openai
 

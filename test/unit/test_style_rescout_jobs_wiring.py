@@ -137,14 +137,11 @@ def test_jobs_never_retry_and_triggers_are_created_paused():
     assert "projects add-iam-policy-binding" not in setup.split("STYLE_SCHEDULER_SA}")[-1]
 
 
-def test_the_job_sa_reads_exactly_three_secrets():
+def test_the_job_sa_reads_exactly_two_secrets():
     setup = SETUP.read_text(encoding="utf-8")
-    assert 'for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}" "${SECRET_GEMINI}"; do' in setup
+    assert 'for secret in "${SECRET_NAME}" "${SECRET_GEMINI}"; do' in setup
     assert setup.count("secretmanager.secretAccessor") == 1
-    assert (
-        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,'
-        'GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in setup
-    )
+    assert '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in setup
 
 
 # --- the deploy step's script, executed against a stub gcloud (jq runs for real) -----------------------
@@ -220,6 +217,8 @@ def test_the_deploy_step_updates_exactly_the_jobs_that_exist(tmp_path, listing, 
 
 GEMINI_JOBS = {"style-rescout-apply", "style-thin-sweep", "style-vocab-discriminator", "trope-vocab-discriminator"}
 GEMINI_MOUNT = "--update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest"
+# The infra scripts mounted the Custom Search key on these jobs; the deploy takes it off (ADR-090).
+OLD_KEY_REMOVAL = "--remove-secrets=GOOGLE_SEARCH_API_KEY"
 
 
 def test_the_deploy_step_names_exactly_the_jobs_that_call_gemini():
@@ -229,7 +228,7 @@ def test_the_deploy_step_names_exactly_the_jobs_that_call_gemini():
     assert GEMINI_MOUNT in _style_jobs_step()["run"]
 
 
-def test_the_deploy_step_mounts_the_gemini_key_on_the_gemini_jobs_only(tmp_path):
+def test_the_deploy_step_mounts_the_gemini_key_and_drops_the_old_key_on_the_gemini_jobs_only(tmp_path):
     _needs_bash_and_jq()
     every_job = _style_jobs_step()["env"]["STYLE_JOBS"].split()
     listing = json.dumps([{"metadata": {"name": job}} for job in every_job])
@@ -242,6 +241,7 @@ def test_the_deploy_step_mounts_the_gemini_key_on_the_gemini_jobs_only(tmp_path)
         job = call.split()[3]
         assert "--image=us-central1-docker.pkg.dev/stub/librarian/librarian-api:abc123" in call
         assert (GEMINI_MOUNT in call.split()) is (job in GEMINI_JOBS), job
+        assert (OLD_KEY_REMOVAL in call.split()) is (job in GEMINI_JOBS), job
 
 
 def test_a_failed_job_lookup_fails_the_deploy_step_instead_of_skipping(tmp_path):

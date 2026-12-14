@@ -111,19 +111,19 @@ on the legacy path, so nothing changes for readers.
 
 After the deploy, embed the tags (about 151 embedding calls, well under a cent; a prod
 write, so it needs the owner's approval). With the proxy up and `PROD_DB_URL` exported as
-in §2, and the real `GEMINI_API_KEY` in the container's environment (`GOOGLE_SEARCH_API_KEY`
-is the fallback until it is restricted to Custom Search, ADR-089):
+in §2, and the real `GEMINI_API_KEY` in the container's environment (ADR-089; the old
+`GOOGLE_SEARCH_API_KEY` is being retired with Custom Search, ADR-090):
 
 ```bash
 # Dry run: prints the count, embeds nothing.
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
-  -e DATABASE_URL="$PROD_DB_URL" -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY agentic_librarian-app:latest \
+  -e DATABASE_URL="$PROD_DB_URL" -e GEMINI_API_KEY agentic_librarian-app:latest \
   python scripts/embed_style_vocabulary.py
 # expect: approved tags without an embedding: 151 (book: 108, edition: 9, narrator: 34)
 
 # Apply.
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
-  -e DATABASE_URL="$PROD_DB_URL" -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY agentic_librarian-app:latest \
+  -e DATABASE_URL="$PROD_DB_URL" -e GEMINI_API_KEY agentic_librarian-app:latest \
   python scripts/embed_style_vocabulary.py --apply
 # expect: embedded and stored: 151; still without an embedding: 0
 ```

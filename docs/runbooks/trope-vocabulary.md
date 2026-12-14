@@ -10,13 +10,13 @@ owner's approval of that step.
 WSL shell at `~/agentic_librarian`, the tools docker-wrapped, with this prefix written `$RUN`:
 
 ```bash
-RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
 ```
 
 The trope discriminator uses the style discriminator's models (`STYLE_RESEARCH_MODEL` for the
 grounded research, `STYLE_CLASSIFY_MODEL` for the decision; both default to the grounding
-model, gemini-3.5-flash-lite since ADR-089) and the production Gemini key (`GEMINI_API_KEY`,
-falling back to `GOOGLE_SEARCH_API_KEY` until that key is restricted to Custom Search).
+model, gemini-3.5-flash-lite since ADR-089) and the production Gemini key (`GEMINI_API_KEY`;
+the old `GOOGLE_SEARCH_API_KEY` is being retired with Custom Search, ADR-090).
 
 ## §1 What changes, and what does not
 
