@@ -68,10 +68,11 @@ def test_each_retry_names_a_different_exact_query_containing_the_term_and_the_fl
         [decision("accept", definition="Unrelated people form a family of their own.")],
     )
     research = tdisc.build_research_prompt("Chosen Family")
-    first, second = tdisc.build_retry_instruction("Chosen Family", 1), tdisc.build_retry_instruction("Chosen Family", 2)
+    plan = tdisc.search_plan("Chosen Family")
+    first, second = tdisc.build_retry_instruction(plan[1]), tdisc.build_retry_instruction(plan[2])
     assert [kind for kind, _prompt in llm.prompts] == ["grounded", "grounded", "grounded", "ungrounded"]
     assert [prompt for _kind, prompt in llm.prompts[:3]] == [research, first + research, second + research]
-    assert '"Chosen Family" trope in books' in first and '"Chosen Family" book review' in second
+    assert "Chosen Family trope" in first and '"Chosen Family" book review' in second
     assert first != second
     evidence = outcome.result.evidence
     assert evidence["prompt_versions"] == prompt_store.versions(
@@ -193,3 +194,114 @@ def test_a_provider_outage_stops_the_caller_and_another_failure_is_a_deferral():
         run(proposal(), [ApiError(429)])
     outcome, _llm = run(proposal(), [searched("Chosen Family")], [ValueError("boom")])
     assert isinstance(outcome.result, Deferral) and outcome.result.reason == disc.CALL_FAILED
+
+
+# --- compound trope names (the 2026-12-14 prod trial: the search fired on 10 of 46 calls) ---------------
+#
+# Scout trope names are often long compound descriptions; asked to run the exact quoted whole name
+# the model did not search at all. The search terms are derived from the name instead.
+
+
+@pytest.mark.parametrize(
+    ("name", "parts"),
+    [
+        ("The Innocent Facade/Benevolent Betrayer", ("Innocent Facade", "Benevolent Betrayer")),
+        ("Comedy of Errors / Chaos as Plot Engine", ("Comedy of Errors", "Chaos as Plot Engine")),
+        ("Dying God / Gods Need Prayer Badly", ("Dying God", "Gods Need Prayer Badly")),
+        ("The Debunker Pattern (Claim → Exposure → Resolution)", ("Debunker Pattern",)),
+        ("The Wild Child (Toddler Archetype)", ("Wild Child",)),
+        ("The Loyal Companion Pushed to the Margins", ("Loyal Companion Pushed to the Margins",)),
+        ("The Woman Behind the Man / Hidden Genius", ("Hidden Genius", "Woman Behind the Man")),
+        # A one-word part is a weak search: the multi-word part goes first.
+        ("Game as Metaphor for Life/Redemption", ("Game as Metaphor for Life", "Redemption")),
+        ("Voice for the Voiceless/Social Activism", ("Social Activism", "Voice for the Voiceless")),
+        ("Cryo-Sleep", ("Cryo-Sleep",)),
+        ("What Happens in Vegas...", ("What Happens in Vegas...",)),
+        ("Creepy Children's Show", ("Creepy Children's Show",)),
+        ("Found Family / found family", ("Found Family",)),
+        ("(Untitled)", ("(Untitled)",)),
+    ],
+)
+def test_search_parts_split_on_slashes_drop_parentheticals_and_a_leading_the(name, parts):
+    assert tdisc.search_parts(name) == parts
+
+
+@pytest.mark.parametrize(
+    ("name", "plan"),
+    [
+        (
+            "Dying God / Gods Need Prayer Badly",
+            ('"Dying God" trope', '"Gods Need Prayer Badly" trope', "Dying God Gods Need Prayer trope"),
+        ),
+        (
+            "The Loyal Companion Pushed to the Margins",
+            (
+                '"Loyal Companion Pushed to the Margins" trope',
+                "Loyal Companion Pushed Margins trope",
+                '"Loyal Companion Pushed to the Margins" book review',
+            ),
+        ),
+        ("Cryo-Sleep", ('"Cryo-Sleep" trope', "Cryo-Sleep trope", '"Cryo-Sleep" book review')),
+    ],
+)
+def test_the_search_plan_quotes_each_part_then_falls_back_to_the_key_words_unquoted(name, plan):
+    assert tdisc.search_plan(name) == plan
+    assert len(set(plan)) == len(plan) == disc.WORST_CASE_GROUNDED_CALLS
+
+
+def test_a_compound_name_searches_its_parts_first_and_on_each_retry():
+    name = "Dying God / Gods Need Prayer Badly"
+    plan = tdisc.search_plan(name)
+    outcome, llm = run(
+        proposal(name),
+        [no_search(name), no_search(name), searched(name, queries=(plan[2],))],
+        [decision("accept", definition="A god weakens as worship fades.")],
+    )
+    research = tdisc.build_research_prompt(name)
+    assert research.startswith(f"Run this web search first: {plan[0]}\n")
+    assert f'"{name}"' in research  # the catalog's full name is given as context
+    assert '"Dying God" or "Gods Need Prayer Badly"' in research
+    sent = [prompt for _kind, prompt in llm.prompts[:3]]
+    assert sent == [
+        research,
+        tdisc.build_retry_instruction(plan[1]) + research,
+        tdisc.build_retry_instruction(plan[2]) + research,
+    ]
+    assert isinstance(outcome.result, Verdict) and outcome.result.decision == "accept"
+    assert outcome.result.evidence["search_parts"] == ["Dying God", "Gods Need Prayer Badly"]
+
+
+@pytest.mark.parametrize(
+    ("queries", "passes"),
+    [
+        pytest.param(('"Gods Need Prayer Badly" book reviews',), True, id="one-part-quoted"),
+        pytest.param(('"Voice for the Voiceless" trope books',), False, id="a-part-of-another-name"),
+        pytest.param(("dying GOD trope",), True, id="case-and-quotes-insensitive"),
+        pytest.param(("Dying God Gods Need Prayer trope",), True, id="the-key-word-fallback"),
+        pytest.param(("gods prayer",), False, id="some-words-of-a-part-are-not-enough"),
+    ],
+)
+def test_the_echo_guard_accepts_a_query_naming_any_part(queries, passes):
+    name = "Dying God / Gods Need Prayer Badly"
+    outcome, _llm = run(proposal(name), [searched(name, queries=queries)], [decision("reject")])
+    if passes:
+        assert isinstance(outcome.result, Verdict)
+    else:
+        assert isinstance(outcome.result, Deferral) and outcome.result.reason == disc.SEARCH_MISSED_TERM
+
+
+def test_the_decision_sees_the_full_name_its_parts_and_can_alias_on_a_part():
+    name = "The Innocent Facade/Benevolent Betrayer"
+    p = proposal(name, approved_names=("Benevolent-Betrayer", "Mentor Dies"))
+    assert "Benevolent-Betrayer" in [n for n, _d in p.approved]
+    outcome, llm = run(
+        p, [searched(name, queries=('"Innocent Facade" trope',))], [decision("alias", alias_to="Benevolent-Betrayer")]
+    )
+    prompt = llm.prompts[-1][1]
+    assert f'Proposed trope: "{name}"' in prompt
+    assert '- It was searched by its parts: "Innocent Facade", "Benevolent Betrayer"' in prompt
+    assert (
+        '- An approved trope differs only in spelling from its part "Benevolent Betrayer": Benevolent-Betrayer'
+        in prompt
+    )
+    assert (outcome.result.decision, outcome.result.alias_to) == ("alias", "Benevolent-Betrayer")

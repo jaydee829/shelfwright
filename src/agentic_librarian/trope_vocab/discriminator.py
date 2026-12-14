@@ -18,10 +18,21 @@ What the decide call is shown: the proposal and the scout's description of it, t
 (approved tropes that differ only in spelling, spellings already ruled aliases), and the
 approved tropes nearest to it by embedding with their descriptions. Those are the ONLY alias
 targets (``Proposal.approved``): the trope list has thousands of rows and cannot be listed.
+
+COMPOUND NAMES (research v2, after the 2026-12-14 prod trial: the search fired on 10 of 46
+calls). Scout trope names are often long compound descriptions ("Dying God / Gods Need Prayer
+Badly", "The Wild Child (Toddler Archetype)"); asked to run the whole name as an exact quoted
+search, the model ran none. ``search_parts`` splits a name on "/", drops parentheticals and a
+leading "The"; ``search_plan`` quotes the parts (multi-word first, shortest first) on the first
+call and the retries, with one fallback of the key words unquoted. The echo guard accepts a
+query that holds every content word of any part. The decide call sees the full name, the
+parts it was searched by, and approved tropes that differ only in spelling from a part (which
+are alias targets too).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -29,6 +40,8 @@ from agentic_librarian.style_vocab import prompt_store
 from agentic_librarian.style_vocab.discriminator import (
     ALIAS,
     REASON_MAX,
+    SEARCH_MISSED_TERM,
+    WORST_CASE_GROUNDED_CALLS,
     DecisionAnswer,
     Discriminator,
     Neighbour,
@@ -36,6 +49,7 @@ from agentic_librarian.style_vocab.discriminator import (
     Verdict,
     check_answer,
     loose_key,
+    research_shortfall,
 )
 from agentic_librarian.style_vocab.research import ResearchNote
 
@@ -51,15 +65,78 @@ DESCRIPTION_SHOWN = 200
 NO_DESCRIPTION = "(none given)"
 
 
-def build_research_prompt(term: str) -> str:
-    """The grounded question about how ``term`` is used, opening with the exact search."""
-    return prompt_store.load(RESEARCH_PROMPT).render(term=term)
+_PARENTHETICAL = re.compile(r"\([^)]*\)|\[[^\]]*\]")
+_SLASH = re.compile(r"\s*/\s*")
+_LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
+_EDGE = " ,;:-\u2013\u2014"
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*")
+STOPWORDS = frozenset(
+    ["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with"]
+)
+KEYWORDS_MAX = 5
 
 
-def build_retry_instruction(term: str, retry: int) -> str:
-    """What is prepended on retry number ``retry`` (1-based): a different exact search."""
-    prompt = prompt_store.load(RETRY_PROMPT)
-    return prompt.render(search=f'"{term}" {prompt.value(f"retry.{retry}")}')
+def _clean_part(text: str) -> str:
+    part = " ".join(text.split()).strip(_EDGE)
+    return _LEADING_THE.sub("", part).strip(_EDGE)
+
+
+def search_parts(name: str) -> tuple[str, ...]:
+    """The search terms in a trope name: split on "/", parentheticals and a leading "The"
+    dropped, duplicates (any case) dropped; multi-word parts first, then shortest first. A
+    name that leaves nothing is its own single part."""
+    parts: list[str] = []
+    for raw in _SLASH.split(_PARENTHETICAL.sub(" ", name)):
+        part = _clean_part(raw)
+        if part and part.lower() not in {p.lower() for p in parts}:
+            parts.append(part)
+    if not parts:
+        return (" ".join(name.split()),)
+    return tuple(sorted(parts, key=lambda p: (len(p.split()) < 2, len(p.split()), len(p))))
+
+
+def content_words(text: str) -> frozenset[str]:
+    """Lower-case words of ``text`` without punctuation or filler words."""
+    return frozenset(re.findall(r"[a-z0-9]+", text.lower())) - STOPWORDS
+
+
+def key_words(name: str) -> str:
+    """Up to ``KEYWORDS_MAX`` words of the parts, filler words dropped, for an unquoted search."""
+    words: list[str] = []
+    for part in search_parts(name):
+        for token in _TOKEN.findall(part):
+            if token.lower() not in STOPWORDS and token.lower() not in {w.lower() for w in words}:
+                words.append(token)
+    return " ".join(words[:KEYWORDS_MAX])
+
+
+def search_plan(name: str) -> tuple[str, ...]:
+    """The exact search for each research call: the first two parts quoted, then the key words
+    unquoted, then the first part quoted with "book review" when there are calls to spare."""
+    parts = search_parts(name)
+    plan: list[str] = []
+    for query in (
+        *(f'"{part}" trope' for part in parts[:2]),
+        f"{key_words(name)} trope",
+        f'"{parts[0]}" book review',
+    ):
+        if query not in plan:
+            plan.append(query)
+    return tuple(plan[:WORST_CASE_GROUNDED_CALLS])
+
+
+def build_research_prompt(name: str) -> str:
+    """The grounded question about how ``name``'s parts are used, opening with the exact search."""
+    return prompt_store.load(RESEARCH_PROMPT).render(
+        query=search_plan(name)[0],
+        name=name,
+        terms=" or ".join(f'"{part}"' for part in search_parts(name)),
+    )
+
+
+def build_retry_instruction(search: str) -> str:
+    """What is prepended on a retry: the exact search to run now."""
+    return prompt_store.load(RETRY_PROMPT).render(search=search)
 
 
 def _short(text: str | None) -> str:
@@ -69,13 +146,36 @@ def _short(text: str | None) -> str:
     return line or NO_DESCRIPTION
 
 
+def part_spelling_matches(proposal: Proposal) -> list[tuple[str, str]]:
+    """(part, approved trope) for each shown trope that differs only in spelling from a part of
+    the name that is not the whole name."""
+    whole = loose_key(proposal.name)
+    out = []
+    for part in search_parts(proposal.name):
+        key = loose_key(part)
+        if key == whole:
+            continue
+        out += [(part, name) for name, _d in proposal.approved if name != proposal.name and loose_key(name) == key]
+    return out
+
+
 def _lookups(proposal: Proposal) -> str:
+    parts = search_parts(proposal.name)
+    searched = (
+        ["- It was searched by its parts: " + ", ".join(f'"{part}"' for part in parts)]
+        if parts != (proposal.name,)
+        else []
+    )
     lines = [f"- An approved trope differs only in spelling: {name}" for name in proposal.spelling_matches()]
+    lines += [
+        f'- An approved trope differs only in spelling from its part "{part}": {name}'
+        for part, name in part_spelling_matches(proposal)
+    ]
     lines += [
         f"- {spelling!r} was already ruled a variant of the approved trope {target}"
         for spelling, target in proposal.aliases
     ]
-    return "\n".join(lines) or "- No approved trope has this name or a variant spelling of it."
+    return "\n".join(searched + (lines or ["- No approved trope has this name or a variant spelling of it."]))
 
 
 def _candidates(proposal: Proposal) -> str:
@@ -124,10 +224,11 @@ def trope_proposal(
         trope_id: The trope row; None in a trial of a name.
     """
     key = loose_key(name)
+    keys = {key} | {loose_key(part) for part in search_parts(name)}
     descriptions = descriptions or {}
     candidates: dict[str, str | None] = {n: d for n, d, _distance in nearest}
     for other in approved_names:
-        if loose_key(other) == key and other != name:
+        if loose_key(other) in keys and other != name:
             candidates.setdefault(other, descriptions.get(other))
     shown_aliases = tuple((s, t) for s, t in aliases if loose_key(s) == key and s != name)
     for _spelling, target in shown_aliases:
@@ -156,13 +257,32 @@ class TropeDiscriminator(Discriminator):
         return build_research_prompt(proposal.name)
 
     def retry_instruction(self, proposal: Proposal, retry: int) -> str:
-        return build_retry_instruction(proposal.name, retry)
+        plan = search_plan(proposal.name)
+        return build_retry_instruction(plan[min(retry, len(plan) - 1)])
+
+    def shortfall(self, proposal: Proposal, note: ResearchNote) -> str | None:
+        """``research_shortfall``, with the echo guard met by a query that holds every content
+        word of any part of the name (case and punctuation aside), not the whole compound."""
+        reason = research_shortfall(note, proposal.name)
+        if reason != SEARCH_MISSED_TERM:
+            return reason
+        queries = [content_words(query) for query in note.search_queries or ()]
+        for part in search_parts(proposal.name):
+            words = content_words(part)
+            if words and any(words <= query for query in queries):
+                return None
+        return reason
 
     def decide_prompt(self, proposal: Proposal, note: ResearchNote) -> str:
         return build_decide_prompt(proposal, note)
 
     def lookup_evidence(self, proposal: Proposal) -> dict:
-        return {"spelling_matches": proposal.spelling_matches(), "aliases": [list(a) for a in proposal.aliases]}
+        return {
+            "spelling_matches": proposal.spelling_matches(),
+            "aliases": [list(a) for a in proposal.aliases],
+            "search_parts": list(search_parts(proposal.name)),
+            "part_spelling_matches": [list(m) for m in part_spelling_matches(proposal)],
+        }
 
     def check(self, proposal: Proposal, note: ResearchNote, answer: DecisionAnswer) -> str | Verdict:
         """``check_answer``, except that an alias naming a shown trope by its exact name (any

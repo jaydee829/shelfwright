@@ -55,6 +55,7 @@ schema.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -74,7 +75,7 @@ from agentic_librarian.style_vocab import discriminator as disc
 from agentic_librarian.style_vocab.discriminator import Deferral, Outcome, Proposal, Verdict, loose_key
 from agentic_librarian.style_vocab.outage import ProviderOutageError
 from agentic_librarian.trope_vocab import service
-from agentic_librarian.trope_vocab.discriminator import NEIGHBOURS, TropeDiscriminator, trope_proposal
+from agentic_librarian.trope_vocab.discriminator import NEIGHBOURS, TropeDiscriminator, search_parts, trope_proposal
 
 Embedder = Callable[[str], Sequence[float]]
 
@@ -155,9 +156,14 @@ def read_context(
         else ()
     )
     aliases = tuple(service.aliased_spellings(session, reviewed=reviewed))
-    wanted = set(spelling_matches(name, names)) | {
-        target for spelling, target in aliases if loose_key(spelling) == loose_key(name)
-    }
+    # Approved tropes that differ only in spelling from the name or one of its search parts
+    # are shown (with their descriptions) as alias targets.
+    part_keys = {loose_key(part) for part in search_parts(name)} - {loose_key(name)}
+    wanted = (
+        set(spelling_matches(name, names))
+        | {other for other in names if loose_key(other) in part_keys}
+        | {target for spelling, target in aliases if loose_key(spelling) == loose_key(name)}
+    )
     descriptions = (
         dict(session.execute(select(Trope.name, Trope.description).where(Trope.name.in_(sorted(wanted)))).all())
         if wanted
@@ -773,6 +779,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def utf8_output(stream=None) -> None:
+    """Print UTF-8 whatever the console's code page: trope names hold arrows and dashes, and a
+    Windows console (cp1252) raised UnicodeEncodeError on the first one, ending the run. A
+    character the terminal cannot show is replaced, never fatal."""
+    stream = stream if stream is not None else sys.stdout
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        # A stream already read from, or a closed one, keeps its encoding.
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def _default_embedder() -> Embedder:
     # The same embedding standardize_trope stores: the name alone, on the shared cache.
     from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
@@ -788,6 +806,7 @@ def main(
     embed: Embedder | None = None,
 ) -> int:
     """Run one subcommand. Returns the process exit status."""
+    utf8_output()
     args = build_parser().parse_args(argv)
     db_manager = db_manager or DatabaseManager()
     if args.command == "trial":

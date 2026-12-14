@@ -3899,6 +3899,19 @@ retry existed):
   accept without the provider's search record, a query containing the term, `VERIFIED: true`
   and sources; any failed check or call is a deferral retried after 3 days; an outage stops
   the run.
+- **Research v2: compound names (after the 2026-12-14 pre-migration prod trial).** v1 ran
+  the whole name as the exact search; on 20 existing tropes the search fired on 10 of 46
+  calls (record absent 36) and 12 were deferred, nearly all long compound names ("Dying God /
+  Gods Need Prayer Badly", "The Wild Child (Toddler Archetype)"), while short names
+  (Cryo-Sleep, Creepy Children's Show) searched and decided. v2 derives search terms
+  (`search_parts`: split on "/", parentheticals and a leading "The" dropped, multi-word parts
+  first, shortest first), quotes them on the first call and the retries, and keeps one
+  fallback of the key words unquoted (`search_plan`). The echo guard is met by a query that
+  holds every content word of any part (case, punctuation and filler words aside), through a
+  new `shortfall` hook whose style default is unchanged. The decide call (prompt v1
+  unchanged) sees the full name, the parts it was searched by, and approved tropes that differ
+  only in spelling from a part, which are alias targets too. Research and retry v1 are kept
+  in `prompt_files/history` and their golden cases render them.
 - **Service** (`trope_vocab/service.py`, the only writer of trope status, the decisions log
   and the digest record): `decide` (accept / alias / reject; the owner may re-approve a
   rejected trope), `remove` (owner; approved -> rejected, optionally with an alias that moves

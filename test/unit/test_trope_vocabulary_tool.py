@@ -173,3 +173,15 @@ def test_the_digest_has_a_section_per_decision_and_names_no_reader():
     assert "scripts/trope_vocabulary.py remove" in body
     assert digest.SUBJECT == "Shelfwright tropes: weekly digest"
     assert digest.SOURCE.lock_key != "style-vocabulary-digest"
+
+
+def test_the_cli_output_survives_a_cp1252_console():
+    """The 2026-12-14 prod trial crashed printing 'Claim → Exposure' on a Windows console."""
+    import io
+
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252")
+    tool.utf8_output(console)
+    print("The Debunker Pattern (Claim → Exposure → Resolution)", file=console)
+    console.flush()
+    assert raw.getvalue().decode("utf-8").strip() == "The Debunker Pattern (Claim → Exposure → Resolution)"

@@ -457,6 +457,10 @@ class Discriminator:
         """The lookups shown to the decide call, as the evidence records them."""
         return {"spelling_matches": proposal.spelling_matches(), "other_fields": list(proposal.other_fields)}
 
+    def shortfall(self, proposal: Proposal, note: ResearchNote) -> str | None:
+        """Why the research note may not be used as evidence (``research_shortfall``)."""
+        return research_shortfall(note, proposal.name)
+
     def check(self, proposal: Proposal, note: ResearchNote, answer: DecisionAnswer) -> str | Verdict:
         """The verdict, or the reason the answer may not be applied (``check_answer``)."""
         return check_answer(proposal, note, answer)
@@ -517,7 +521,7 @@ class Discriminator:
         note: ResearchNote | None = None
         try:
             note, sent = self._research(proposal, calls)
-            shortfall = research_shortfall(note, proposal.name)
+            shortfall = self.shortfall(proposal, note)
             if shortfall is not None:
                 detail = describe_misses(note.missed_attempts) if note.missed_attempts else None
                 return Outcome(proposal, Deferral(shortfall, detail, self._evidence(proposal, note, sent)), calls)
