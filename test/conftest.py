@@ -98,6 +98,7 @@ def _clean_db_tables(request):
         yield
         return
 
+    from agentic_librarian.db.legacy_styles import ARCHIVE_SCHEMA, LEGACY_STYLE_TABLES
     from agentic_librarian.db.models import Base
 
     sorted_tables = Base.metadata.sorted_tables
@@ -109,6 +110,15 @@ def _clean_db_tables(request):
     tables = ", ".join(f'"{t.name}"' for t in sorted_tables)
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+        # The archived legacy style tables (7178d520873c, ADR-086) have no model, so the
+        # metadata above does not list them; tests that write archived rows must not leak them.
+        archived = [
+            f"{ARCHIVE_SCHEMA}.{t}"
+            for t in LEGACY_STYLE_TABLES
+            if conn.execute(text("SELECT to_regclass(:t)"), {"t": f"{ARCHIVE_SCHEMA}.{t}"}).scalar() is not None
+        ]
+        if archived:
+            conn.execute(text(f"TRUNCATE {', '.join(archived)} CASCADE"))
         # Reseed the default user (Migration 0002 inserts it; TRUNCATE removed it).
         from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 
