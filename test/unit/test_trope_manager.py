@@ -119,10 +119,14 @@ def test_the_semantic_match_never_lands_on_a_rejected_trope(trope_manager):
         pytest.param("rejected", False, False, id="rejected-without-alias-keeps-the-row-unread"),
         pytest.param("proposed", False, False, id="proposed-is-linked-as-is"),
         pytest.param("approved", False, False, id="approved-is-linked-as-is"),
+        # The owner removed the target after the alias: a spelling of a removed trope is that
+        # removed trope, unread, and re-approving the target makes it visible (ADR-088).
+        pytest.param("rejected", True, True, id="alias-to-a-removed-target-stays-with-it"),
     ],
 )
-def test_an_exact_name_hit_follows_an_alias_and_nothing_else(trope_manager, status, alias, expect_target):
-    target = Trope(name="Found Family", status="approved")
+def test_an_exact_name_hit_follows_an_alias_and_nothing_else(trope_manager, status, alias, expect_target, request):
+    removed = request.node.callspec.id == "alias-to-a-removed-target-stays-with-it"
+    target = Trope(name="Found Family", status="rejected" if removed else "approved")
     target_id = uuid4()
     existing = Trope(name="Found Familys", status=status, alias_to=target_id if alias else None)
     mock_query = trope_manager.session.query.return_value

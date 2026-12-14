@@ -48,6 +48,9 @@ class TropeManager:
         # 1. Exact Name Match
         existing = self.session.query(Trope).filter(Trope.name == raw_tag).first()
         if existing:
+            # The target is followed whatever its status: if the owner later removed it, a
+            # spelling of it is removed too (unread until a re-approval), never re-routed to a
+            # neighbour by the semantic step.
             if existing.status == TROPE_REJECTED and existing.alias_to is not None:
                 target = self.session.get(Trope, existing.alias_to)
                 if target is not None:

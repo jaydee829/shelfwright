@@ -3947,6 +3947,10 @@ retry existed):
   the next run's sweep moves it.
 - A genre/mood-named trope the owner removed (or one rejected before any work carried that
   genre or mood) still receives fallback links by exact name; they stay unread.
+- An alias is followed whatever its target's status: after the owner removes a target T with
+  no alias, a later exact hit on a spelling S that aliased T links T, unread (a spelling of a
+  removed trope is removed too; re-approving T restores both). `remove` without an alias
+  keeps such aliases, so the sweep never moves those links (review of PR #229).
 - `trope_backfill`'s canonicalisation creates new canonical rows through the server default
   (approved); it no longer touches a trope under review (above).
 - The name check at accept uses the linked works' author names (titles share words with real
