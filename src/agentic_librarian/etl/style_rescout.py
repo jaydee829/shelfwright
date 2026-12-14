@@ -30,8 +30,10 @@ sweep):
     thin_older_prompt  its record says `thin` and the version of its research prompt that
                    produced it (`prompt_versions`, ADR-079) is below this checkout's, or was
                    not recorded. For a re-scout after a research prompt changes (GH #214):
-                   it ignores the thin interval, and an entity re-scouted with the new
-                   prompt no longer qualifies, so a second plan does not pay for it again.
+                   it ignores the thin interval but keeps the failed-search backoff (an
+                   entity whose latest attempt failed outright within the failed-search
+                   interval is not listed), and an entity re-scouted with the new prompt no
+                   longer qualifies, so a second plan does not pay for it again.
                    Residual: an entity that held tags and whose new-prompt attempt found too
                    little evidence keeps its old record (the service keeps the previous
                    tags and notes only the failure), so it still names the older version
@@ -287,10 +289,20 @@ def due_reason(
     return None
 
 
-def thin_with_older_prompt(record: RecordState | None, current_version: int) -> bool:
+def thin_with_older_prompt(
+    record: RecordState | None, current_version: int, *, now: datetime, intervals: settings.Intervals
+) -> bool:
     """Thin, and produced by a research prompt older than ``current_version`` (or by an
-    unrecorded one). Never scouted is not this: it has no prompt to be older."""
+    unrecorded one). Never scouted is not this: it has no prompt to be older.
+
+    The thin interval is ignored, but the failed-search backoff is not: an entity whose
+    latest attempt failed outright (a search that did not fire, or a scout that raised) less
+    than ``search_failed_days`` ago is not listed, so a prompt change does not override the
+    pause after a provider outage or a missed search.
+    """
     if record is None or not record.thin:
+        return False
+    if record.latest_failed and now - record.last_attempt < timedelta(days=intervals.search_failed_days):
         return False
     return record.research_version is None or record.research_version < current_version
 
@@ -385,7 +397,7 @@ def select_entities(
             if (
                 reason not in reasons
                 and THIN_OLDER_PROMPT in reasons
-                and thin_with_older_prompt(candidate.record, current[candidate.kind])
+                and thin_with_older_prompt(candidate.record, current[candidate.kind], now=now, intervals=intervals)
             ):
                 reason = THIN_OLDER_PROMPT
             if reason in reasons:

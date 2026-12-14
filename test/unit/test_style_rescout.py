@@ -194,6 +194,44 @@ def test_thin_older_prompt_selects_thin_entities_whose_research_prompt_is_older_
     ]
 
 
+@pytest.mark.parametrize(
+    ("record", "listed"),
+    [
+        # Its latest attempt failed outright 2 days ago: inside the 7-day failed backoff.
+        (_record(days_ago=300, thin=True, failed_days_ago=2, failure="search did not fire", research_version=1), False),
+        (
+            _record(days_ago=300, thin=True, failed_days_ago=2, failure="provider outage: 503", research_version=1),
+            False,
+        ),
+        (
+            _record(
+                days_ago=2, thin=True, outcome="not_enough_evidence", reason="search did not fire", research_version=1
+            ),
+            False,
+        ),
+        # The backoff has elapsed: listed, though the 180-day thin interval has not.
+        (_record(days_ago=300, thin=True, failed_days_ago=8, failure="search did not fire", research_version=1), True),
+        (
+            _record(
+                days_ago=8, thin=True, outcome="not_enough_evidence", reason="search did not fire", research_version=1
+            ),
+            True,
+        ),
+        # Too little evidence is not a failure: no backoff applies, listed the next day.
+        (_record(days_ago=300, thin=True, failed_days_ago=1, failure="not verified", research_version=1), True),
+    ],
+)
+def test_thin_older_prompt_respects_the_failed_search_backoff(record, listed):
+    selected = sr.select_entities(
+        [sr.Candidate("narrators", _uuid(10), "Narrator", record)],
+        now=NOW,
+        intervals=INTERVALS,
+        reasons=[sr.THIN_OLDER_PROMPT],
+        research_versions=_CURRENT,
+    )
+    assert [e.reason for e in selected] == (["thin_older_prompt"] if listed else [])
+
+
 def test_a_structural_reason_asked_for_wins_over_thin_older_prompt():
     candidates = [sr.Candidate("editions", _uuid(9), "Long thin", _record(days_ago=200, thin=True, research_version=1))]
     both = sr.select_entities(

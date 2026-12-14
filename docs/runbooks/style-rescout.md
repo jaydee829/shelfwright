@@ -414,7 +414,9 @@ dry run print the prompt versions the run will use.
 For the commonest case, thin entities after their research prompt changed, the plan has a
 reason of its own, with no SQL and no ids file: `--reasons thin_older_prompt` selects every
 entity whose record is `thin` and whose `prompt_versions` names an older research prompt
-version than the checkout's (or none). It ignores the thin interval. It is never in the
+version than the checkout's (or none). It ignores the thin interval, but not the
+failed-search backoff: an entity whose latest attempt failed outright (search did not fire,
+or the scout raised) less than `STYLE_RESCOUT_SEARCH_FAILED_DAYS` ago waits. It is never in the
 default plan or the sweep, and an entity re-scouted with the new prompt drops out of the next
 plan. One case stays in: an entity that held tags and whose new-prompt attempt found too
 little evidence keeps its old record and old version, so the next plan lists it again (the

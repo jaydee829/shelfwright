@@ -3379,7 +3379,8 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   provider's search record, `VERIFIED`, sources) is untouched.
 - The re-scout plan gains an opt-in reason, `thin_older_prompt`: thin, and the record's
   research prompt version is below the checkout's or unrecorded. With `--only narrators
-  editions` it targets exactly the thin audio entities, ignoring the thin interval. It is not
+  editions` it targets exactly the thin audio entities, ignoring the thin interval but not the
+  failed-search backoff (a latest attempt that failed outright waits its interval). It is not
   in the default plan or the unattended sweep. A structural reason that was asked for wins.
 
 **Consequences / residuals:**
