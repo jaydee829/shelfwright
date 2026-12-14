@@ -33,6 +33,11 @@ affected author's blended profile in a transaction of its own. Rules:
   spends nothing.
 * Links a concurrent scout stored to a tag just aliased are moved at the start and the end
   of each run (``service.repoint_aliased_links``).
+* Every approved tag gets an embedding (ADR-085 amendment). An accept, by the run or by the
+  owner's ``decide``, embeds the tag from its stored row once the decision has committed; a
+  failed embedding leaves the tag approved, prints a WARNING naming it, and never undoes the
+  decision. Each run first embeds every approved tag still without one (a failed embedding,
+  or tags a migration inserted), and reports the count.
 
 What is compared: only the vocabulary. Legacy free-text styles are never read here; the
 trial can take them as sample inputs ("what if this were proposed?").
@@ -60,7 +65,7 @@ from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.discriminator import Deferral, Discriminator, Outcome, Proposal, Verdict
 from agentic_librarian.style_vocab.outage import ProviderOutageError
 from agentic_librarian.style_vocab.service import ProposedTag, VocabularyTagRow
-from agentic_librarian.style_vocab.tag_embeddings import embedding_text
+from agentic_librarian.style_vocab.tag_embeddings import BACKFILL_COMMAND, FillResult, embedding_text, fill_missing
 from agentic_librarian.style_vocab.validation import (
     KnownNames,
     canonical_form,
@@ -227,6 +232,12 @@ class RunResult:
     calls: int = 0
     links_repointed_by_sweep: int = 0
     outage: str | None = None
+    # The safety net at the start of the run: approved tags it embedded, and those it could
+    # not (on a dry run: every approved tag without an embedding).
+    tags_embedded: int = 0
+    tags_left: tuple[str, ...] = ()
+    # Tags this run accepted whose embedding failed; the next run's safety net retries them.
+    accepted_without_embedding: list[str] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -273,7 +284,69 @@ def _note_deferred(db_manager: DatabaseManager, proposal: Proposal, reason: str,
         return False
 
 
-def _decide_with_retry(db_manager: DatabaseManager, proposal: Proposal, verdict: Verdict, vector):
+def _embed_accepted(db_manager: DatabaseManager, vocabulary_id: UUID, embed: Embedder | None, label: str) -> FillResult:
+    """Embed a tag just accepted, from its stored row, after the decision committed.
+
+    After, not inside: `service` never calls an embedder and no embedding call is made with a
+    session open (GH #123). Building the text from the stored row (the canonical name, the
+    definition as `decide` cleaned it) gives the exact vector the backfill command would. A
+    re-approved tag whose embedding still matches its definition is not embedded again.
+    """
+    if embed is not None:
+        filled = fill_missing(db_manager, embed, ids=[vocabulary_id])
+        # A failed read leaves `left` empty: whether the tag has an embedding is unknown.
+        return FillResult(left=(label,), error=filled.error) if filled.error and not filled.left else filled
+    try:
+        with db_manager.get_session() as session:
+            missing = service.tags_without_embedding(session, ids=[vocabulary_id])
+    except DBAPIError:
+        missing = True
+    return FillResult(left=(label,), error="no embedder") if missing else FillResult()
+
+
+def _some(labels: Sequence[str], limit: int = 10) -> str:
+    shown = ", ".join(labels[:limit])
+    return shown if len(labels) <= limit else f"{shown} and {len(labels) - limit} more"
+
+
+def _embedding_warning(labels: Sequence[str], error: str | None) -> str:
+    return (
+        f"WARNING: {len(labels)} approved tag(s) still have no embedding ({error}): {_some(labels)}. "
+        f"A free-text style request cannot reach them until `{BACKFILL_COMMAND}` runs; "
+        "the next discriminator run retries them."
+    )
+
+
+def _fill_before_run(db_manager: DatabaseManager, embed: Embedder | None, dry_run: bool, result: RunResult) -> None:
+    """The safety net: embed every approved tag that has none, before deciding anything.
+
+    Catches whatever another path left unembedded: an accept whose embedding failed, or tags
+    a migration inserted (a migration cannot call the embedder). Usually nothing; a handful
+    of embedding calls when it is not.
+    """
+    if dry_run or embed is None:
+        try:
+            with db_manager.get_session() as session:
+                pending = service.tags_without_embedding(session)
+        except DBAPIError as error:
+            print(f"  could not count tags without an embedding: {type(error).__name__}: {error}")
+            return
+        result.tags_left = tuple(f"{t.entity}/{t.field}: {t.name}" for t in pending)
+        if pending:
+            verb = "would embed" if dry_run else "no embedder: cannot embed"
+            print(f"{verb} {len(pending)} approved tag(s) that have no embedding: {_some(result.tags_left)}")
+        return
+    filled = fill_missing(db_manager, embed)
+    result.tags_embedded, result.tags_left = filled.embedded, filled.left
+    if filled.embedded:
+        print(f"embedded {filled.embedded} approved tag(s) that had no embedding")
+    if filled.left:
+        print(_embedding_warning(filled.left, filled.error))
+    elif filled.error:
+        print(f"WARNING: could not check for approved tags without an embedding ({filled.error})")
+
+
+def _decide_with_retry(db_manager: DatabaseManager, proposal: Proposal, verdict: Verdict):
     """Apply a verdict; a transient database error (a deadlock, a dropped connection) is
     retried once with the verdict already in hand, so its model calls are not wasted."""
     for attempt in (1, 2):
@@ -291,7 +364,6 @@ def _decide_with_retry(db_manager: DatabaseManager, proposal: Proposal, verdict:
                     reason=verdict.reason,
                     alias_to=alias_id,
                     definition=verdict.definition,
-                    embedding=vector,
                     evidence=verdict.evidence,
                 )
         except DBAPIError:
@@ -309,14 +381,8 @@ def _apply(db_manager: DatabaseManager, outcome: Outcome, embed: Embedder | None
         result.deferred.append((proposal, verdict))
         print(f"DEFERRED {label} - {verdict.reason}" + ("" if noted else " (nothing noted)"))
         return
-    vector = None
-    if verdict.decision == disc.ACCEPT and embed is not None:
-        try:
-            vector = embed(embedding_text(proposal.field, proposal.name, verdict.definition))
-        except Exception:  # noqa: BLE001 - the embedding command fills it later
-            vector = None
     try:
-        decided = _decide_with_retry(db_manager, proposal, verdict, vector)
+        decided = _decide_with_retry(db_manager, proposal, verdict)
     except (service.DecisionError, DBAPIError) as error:
         # Logged as deferred, so a verdict the service refuses is not re-bought every day.
         result.refused.append((label, str(error)))
@@ -330,6 +396,11 @@ def _apply(db_manager: DatabaseManager, outcome: Outcome, embed: Embedder | None
         f"{verdict.decision.upper()} {label}{target} - {verdict.reason} "
         f"(links moved {decided.links_repointed}, merged {decided.links_merged}, authors {len(decided.affected_authors)})"
     )
+    if decided.status == service.APPROVED:
+        embedded = _embed_accepted(db_manager, decided.vocabulary_id, embed, label)
+        if embedded.left:
+            result.accepted_without_embedding.extend(embedded.left)
+            print(_embedding_warning(embedded.left, embedded.error))
 
 
 def run(
@@ -356,6 +427,7 @@ def run(
             raise RunRefusedError("another style discriminator run holds the lock; nothing was tried")
         if not dry_run:
             result.links_repointed_by_sweep += _sweep(db_manager)
+        _fill_before_run(db_manager, embed, dry_run, result)
         with db_manager.get_session() as session:
             proposed = service.list_proposed(session)
         cutoff = now - timedelta(days=retry_after_days)
@@ -401,6 +473,8 @@ def run(
         f"decided {len(result.decided)}, deferred {len(result.deferred)}, refused {len(result.refused)}, "
         f"not started {result.not_started}; grounded calls {result.grounded_calls}, calls {result.calls}"
         + (" (dry run: worst case, no call made)" if dry_run else "")
+        + f"; tags embedded before the run {result.tags_embedded}, left without one {len(result.tags_left)}"
+        + f", accepted without one {len(result.accepted_without_embedding)}"
     )
     return result
 
@@ -598,6 +672,14 @@ def _find(session, scope: str, field_name: str, name: str) -> VocabularyTagRow:
     return row
 
 
+@dataclass(frozen=True)
+class OwnerDecision:
+    """What `owner_decide` did: the decision, and for an accept what became of the embedding."""
+
+    decided: service.DecisionResult
+    embedding: FillResult | None = None
+
+
 def owner_decide(
     db_manager: DatabaseManager,
     *,
@@ -609,11 +691,10 @@ def owner_decide(
     alias_to: str | None = None,
     definition: str | None = None,
     embed: Embedder | None = None,
-) -> service.DecisionResult:
-    """Decide one tag by hand, then recompute the affected authors."""
-    vector = None
-    if decision == service.ACCEPT and embed is not None and definition:
-        vector = embed(embedding_text(field_name, canonical_form(name), definition))
+) -> OwnerDecision:
+    """Decide one tag by hand, then recompute the affected authors and, for an accept, embed
+    the tag from its stored row (approve-and-warn: a failed embedding is reported in
+    ``embedding``, never raised; the decision stands)."""
     with db_manager.get_session() as session:
         row = _find(session, scope, field_name, name)
         target = _find(session, scope, field_name, alias_to).id if alias_to else None
@@ -625,10 +706,12 @@ def owner_decide(
             reason=reason,
             alias_to=target,
             definition=definition,
-            embedding=vector,
         )
     recompute_authors(db_manager, decided.affected_authors)
-    return decided
+    embedding = None
+    if decided.status == service.APPROVED:
+        embedding = _embed_accepted(db_manager, decided.vocabulary_id, embed, f"{scope}/{field_name}: {row.name}")
+    return OwnerDecision(decided, embedding)
 
 
 def owner_remove(
@@ -730,22 +813,34 @@ def main(
             return EXIT_REFUSED
         return result.exit_code
     if args.command == "decide":
+        from agentic_librarian.style_vocab.trial import capture_usage
+
+        if args.decision == service.ACCEPT:
+            embed = embed or _default_embedder()
         try:
-            decided = owner_decide(
-                db_manager,
-                scope=args.scope,
-                field_name=args.field,
-                name=args.name,
-                decision=args.decision,
-                reason=args.reason,
-                alias_to=args.alias_to,
-                definition=args.definition,
-                embed=embed,
-            )
+            # An operator run has no signed-in user: usage rows cannot be written (see the embed command).
+            with capture_usage():
+                outcome = owner_decide(
+                    db_manager,
+                    scope=args.scope,
+                    field_name=args.field,
+                    name=args.name,
+                    decision=args.decision,
+                    reason=args.reason,
+                    alias_to=args.alias_to,
+                    definition=args.definition,
+                    embed=embed,
+                )
         except service.DecisionError as error:
             print(f"REFUSED: {error}")
             return EXIT_REFUSED
+        decided = outcome.decided
         print(f"{decided.decision}: now {decided.status}; links moved {decided.links_repointed}")
+        if outcome.embedding is not None:
+            if outcome.embedding.left:
+                print(_embedding_warning(outcome.embedding.left, outcome.embedding.error))
+            else:
+                print("embedding stored" if outcome.embedding.embedded else "embedding already stored")
         return EXIT_OK
     if args.command == "remove":
         try:

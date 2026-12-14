@@ -3639,6 +3639,56 @@ retry existed):
   could get it accepted. The checks bound what can be accepted (in use per the search, not a
   name, a one-line definition); the weekly digest and `remove` are the backstop.
 
+**Amendment (2026-12-14): every approved tag gets an embedding.**
+- **Found on prod** after #218 went live: 7 approved tags had no `style_vocabulary.embedding`.
+  Cozy, Gothic and Whimsical were accepted by hand with `decide accept`: the command line
+  passed no embedder, so `owner_decide` never embedded (and with one it embedded before the
+  decision, from the typed name, raising on failure). The four `performance_type` tags were
+  inserted `approved` by migration `d0e1f2a3b4c5`, which cannot call an embedder. The
+  discriminator's own accepts were embedded (it embedded before `decide` and passed the vector
+  in) but a failed embedding was swallowed silently. One unembedded approved BOOK tag makes
+  `reads.book_tag_embeddings_complete` false, so every free-text style request goes unmapped
+  until something fills it. The owner backfilled the 7 by hand.
+- **Decision: embed after the accept commits, from the stored row; approve and warn on
+  failure.** Both accept paths (the run's `_apply`, the owner's `owner_decide`) call
+  `tag_embeddings.fill_missing(ids=[tag])` once `service.decide` has committed. It builds the
+  text from the stored row (canonical name, the definition as `decide` cleaned it), so the
+  vector is byte-for-byte what `scripts/embed_style_vocabulary.py` would store, and writes
+  through the same `store_tag_embeddings`. Not inside `decide`: `service` never calls an
+  embedder, and no embedding call is made with a session open (GH #123). The `decide` CLI now
+  builds the default embedder for an accept (metering captured, as the embed command does).
+- **Why approve-and-warn, not fail the decide.** The decision is the expensive,
+  non-reproducible part (two to four model calls for the discriminator, the owner's judgement
+  for a hand decision); the embedding is a derived cache that three idempotent paths can fill
+  later (the next run's safety net, the embed command, the search tools' first-use fill for
+  book tags). Failing the decide would re-buy the model calls three days later (a refused
+  verdict is logged as deferred) or block the owner on an embedding outage. A failure is never
+  silent: `fill_missing` logs a warning naming each tag; the run prints a `WARNING` line,
+  counts it in `accepted_without_embedding` and its summary; `decide` prints a `WARNING` with
+  `python scripts/embed_style_vocabulary.py --apply`; the exit status is unchanged (the
+  decision stands). After the first failed call the embedder is not called again in that fill.
+- **Safety net.** Each discriminator run, after the alias sweep and before any proposal,
+  embeds every approved tag still without one (`fill_missing` over all tags) and reports the
+  count (`tags_embedded`, `tags_left`; a dry run reports what it would embed, making no call).
+  This catches a failed accept-time embedding and tags a migration inserted, within a day,
+  at the cost of a handful of embedding calls when there is anything to fill (none otherwise).
+- **Re-approval with a new definition.** `decide accept` that stores a definition different
+  from the row's, with no embedding given, clears the stored vector: it described the old
+  text, and `store_tag_embeddings` never overwrites. The post-commit fill then embeds the new
+  text. Re-approval with the same (or no new) definition keeps the vector and makes no call.
+- **Migrations.** A migration that inserts or approves tags must be followed by
+  `python scripts/embed_style_vocabulary.py --apply` (runbook `style-rescout.md` §9); the next
+  daily run fills them anyway. A migration that rewrites a definition must also set that row's
+  `embedding` to NULL, or the backfill keeps the old vector.
+- **Residuals.** Between the accept's commit and its fill (well under a second; a day if the
+  embedder is down) an approved tag has no embedding; for a book tag that is the window in
+  which free-text style requests go unmapped, as before. `d0e1f2a3b4c5` rewrote Dual
+  Narration's definition without clearing its embedding; if the tag was embedded at the PR B
+  deploy (the 151-tag backfill, before that migration), prod's vector describes the old
+  definition. Not verified against prod. Impact is small (an `edition` tag: read only by the
+  discriminator's neighbour distances on a closed field). Refreshing it is a prod write: NULL
+  the embedding with the owner's approval and the next run fills it.
+
 ### ADR-086: Narrator and edition research opens with an exact Kirkus search, retries name an exact search, and the re-scout can target thin entities scouted with an older research prompt (2026-12-13)
 
 **Context:**

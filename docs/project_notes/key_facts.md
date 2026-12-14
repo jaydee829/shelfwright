@@ -332,7 +332,11 @@ This file tracks important project configuration, constants, and environment det
 - **Matching weights**: evidence 1.0, memory 0.6, author profile 0.3 (constants in
   `reads.py`).
 - **Tag embeddings**: `python scripts/embed_style_vocabulary.py [--apply]` (dry run by
-  default; idempotent). Needed for free-text style requests once works are tagged.
+  default; idempotent). Needed for free-text style requests once works are tagged: ONE
+  approved book tag without an embedding leaves every free-text style request unmapped.
+  Every accept (owner `decide`, discriminator) embeds the tag after commit; a failure warns
+  and keeps the approval; each discriminator run first embeds any approved tag still without
+  one. Run the command after any migration that inserts or approves tags (ADR-085 amendment).
 - **Readers see `approved` tags only**; a `proposed` tag is linked but invisible. Every link
   carries `evidence` or `memory`. There is no "disputed" state.
 - **Changing the seed** (`style_vocab/vocabulary.py`) needs a migration:

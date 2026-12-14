@@ -268,3 +268,22 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   first; each new connection waits for that to time out. The suites create many engines.
 - **Solution**: `POSTGRES_HOST=127.0.0.1` for local runs.
 - **Prevention**: recorded in key_facts.md under Local Development.
+
+### 2026-12-14 - Approved style tags with no embedding: hand accepts and a migration's inserts (#72 follow-up)
+- **Issue**: on prod after #218, 7 approved `style_vocabulary` rows had `embedding IS NULL`:
+  Cozy, Gothic and Whimsical (accepted with `scripts/style_vocabulary.py decide ... accept`) and
+  the four `performance_type` tags migration `d0e1f2a3b4c5` inserted. One unembedded approved
+  book tag makes `reads.book_tag_embeddings_complete` false, so free-text style requests go
+  unmapped. The owner backfilled them with `embed_style_vocabulary.py --apply`.
+- **Root Cause**: embedding was the caller's optional extra. The `decide` command passed no
+  embedder (`main(embed=None)`), so `owner_decide` skipped it; a migration cannot embed; the
+  discriminator swallowed a failed embedding silently. Nothing checked "approved implies
+  embedded" afterwards.
+- **Solution**: every accept embeds the tag from its stored row after commit
+  (`tag_embeddings.fill_missing`), warning (never raising) on failure; each discriminator run
+  first embeds any approved tag still without one and reports the count; a re-approval that
+  changes the definition clears the stale vector. ADR-085 amendment.
+- **Prevention**: runbook `style-rescout.md` §9 "Every approved tag gets an embedding": run the
+  embed command after any migration that inserts or approves tags, and NULL the embedding in a
+  migration that rewrites a definition. db_integration tests drive the owner CLI and the run
+  through both a working and a failing embedder.

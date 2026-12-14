@@ -550,6 +550,14 @@ $RUN alembic upgrade head        # from a checkout of the PR branch
 $RUN python -c 'from sqlalchemy import create_engine, text; from agentic_librarian.db.session import resolve_database_url; c = create_engine(resolve_database_url()).connect(); print(c.execute(text("SELECT version_num FROM alembic_version")).scalar()); print(c.execute(text("SELECT name, status FROM style_vocabulary WHERE field = '"'"'performance_type'"'"' ORDER BY name")).all()); c.close()'   # d0e1f2a3b4c5; ten approved
 ```
 
+Then embed the four new tags (a migration cannot call the embedder; the next discriminator
+run would also fill them, see "Every approved tag gets an embedding" below):
+
+```bash
+$RUN python scripts/embed_style_vocabulary.py           # expect: approved tags without an embedding: 4 (edition: 4)
+$RUN python scripts/embed_style_vocabulary.py --apply   # expect: embedded and stored: 4; still without an embedding: 0
+```
+
 Between the migration and the deploy the old code keeps serving: it reads the four new tags
 as approved (readers) and does not offer them to the scout yet (its prompt uses the seed).
 Undo before the merge: `$RUN alembic downgrade b8c9d0e1f2a3` (refuses while a link or a
@@ -596,6 +604,39 @@ A run tries proposals never tried first, then the least recently deferred; one d
 than three days ago waits (`--retry-after-days`). It stops at the cap (each proposal reserves
 three grounded calls), on a provider outage (exit 2), or refuses if another run holds the lock
 (exit 1). Decisions land one per transaction; affected authors' blends are recomputed after.
+
+### Every approved tag gets an embedding (ADR-085 amendment, 2026-12-14)
+
+A free-text style request ("something cozy") reaches tags through each approved tag's
+embedding, and one approved book tag without one leaves every such request unmapped. On
+2026-12-14 prod had 7 (three hand accepts, the four `performance_type` tags of
+`d0e1f2a3b4c5`), backfilled by hand. Now:
+
+- **Accept embeds.** `decide ... accept` and the run's accepts embed the tag from its stored
+  row once the decision has committed. `decide` prints `embedding stored` (or `embedding
+  already stored` for a re-approval that kept its definition). A re-approval with a NEW
+  `--definition` re-embeds it.
+- **A failed embedding does not undo the decision.** The tag is approved and live; the output
+  has a line `WARNING: N approved tag(s) still have no embedding (<error>): <scope/field:
+  Name>...`, the exit status is unchanged. Fill it now with
+  `$RUN python scripts/embed_style_vocabulary.py --apply`, or leave it to the next run.
+- **Each run embeds first.** Before trying any proposal, `run` embeds every approved tag that
+  has none and prints `embedded N approved tag(s) that had no embedding` (a `WARNING` line for
+  any it could not). `run --dry-run` prints `would embed N ...` and makes no call. The summary
+  line ends with `tags embedded before the run N, left without one M, accepted without one K`.
+  Normally all three are 0.
+- **After any migration that inserts or approves tags**, run the embed command (dry run, then
+  `--apply`), as for `d0e1f2a3b4c5` above. A migration that rewrites a definition must also set
+  that row's `embedding` to NULL, or the backfill keeps the old vector.
+
+Check (read-only; expect 0; `$RUNI` and `$Q` are defined under "Retiring the legacy style
+tables" below):
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+SELECT count(*) FROM style_vocabulary WHERE status = 'approved' AND embedding IS NULL
+SQL
+```
 
 ### Remove a tag, and undo a removal
 

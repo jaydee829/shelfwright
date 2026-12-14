@@ -10,14 +10,18 @@ The run, decide and remove paths are executed in test/integration/test_style_voc
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
 from agentic_librarian.etl import style_vocabulary as tool
 from agentic_librarian.style_vocab import discriminator as disc
+from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.discriminator import Calls, Deferral, Outcome, Verdict
 from agentic_librarian.style_vocab.outage import ProviderOutageError
+from agentic_librarian.style_vocab.service import UnembeddedTag
 
 REPO = Path(__file__).resolve().parents[2]
 INPUTS = REPO / "test" / "data" / "style_discriminator_inputs.json"
@@ -207,3 +211,123 @@ def test_the_trial_counts_research_calls_and_each_miss_by_its_grounding_record()
         "fired": 1,
         "missed": {"absent": 3, "empty": 1, "unreported": 0},
     }
+
+
+# --- the owner's accept embeds the tag (prod gap of 2026-12-14) -----------------------------------------------
+# The decision's database side is executed in test_style_vocabulary_decisions_db.py; these pin
+# the order (decide commits, THEN embed with no session open) and approve-and-warn.
+
+COZY_ID = UUID(int=11)
+
+
+class _CountingManager:
+    def __init__(self):
+        self.open_sessions = 0
+        self.commits = 0
+
+    @contextmanager
+    def get_session(self):
+        self.open_sessions += 1
+        try:
+            yield object()
+            self.commits += 1
+        finally:
+            self.open_sessions -= 1
+
+
+@pytest.fixture
+def owner_accept(monkeypatch):
+    """`service` faked around one proposed tag, Cozy; `state` records the calls."""
+    manager = _CountingManager()
+    state = {"decide_kwargs": None, "stored": [], "embedded_with": []}
+    row = service.VocabularyTagRow(COZY_ID, "book", "tone", "tags", "Cozy", None, "proposed", None, None)
+    monkeypatch.setattr(service, "find_tag", lambda session, scope, field_name, name: row)
+
+    def decide(session, vocabulary_id, decision, **kwargs):
+        state["decide_kwargs"] = kwargs
+        state["commits_before_decide"] = manager.commits
+        return service.DecisionResult(vocabulary_id, decision, "approved")
+
+    def pending(session, scope=None, ids=None):
+        assert ids == [COZY_ID]
+        if state["stored"]:
+            return []
+        return [UnembeddedTag(COZY_ID, "book", "tone", "Cozy", "Comfortable, safe and gentle.")]
+
+    def store(session, vectors):
+        state["stored"].append(dict(vectors))
+        return len(vectors)
+
+    monkeypatch.setattr(service, "decide", decide)
+    monkeypatch.setattr(service, "tags_without_embedding", pending)
+    monkeypatch.setattr(service, "store_tag_embeddings", store)
+    return manager, state
+
+
+ACCEPT_COZY = ["decide", "--scope", "book", "--field", "tone", "--name", "cozy", "accept"]
+ACCEPT_COZY += ["--definition", "Comfortable, safe and gentle.", "--reason", "In common use."]
+
+
+def test_an_owner_accept_embeds_the_stored_row_after_the_decision_commits(owner_accept, capsys):
+    manager, state = owner_accept
+
+    def embed(text):
+        state["embedded_with"].append((text, manager.open_sessions, manager.commits))
+        return [0.5] * 3
+
+    assert tool.main(ACCEPT_COZY, db_manager=manager, embed=embed) == 0
+
+    assert "embedding" not in state["decide_kwargs"]  # the service never embeds
+    assert state["decide_kwargs"]["decided_by"] == service.OWNER
+    # Embedded once, from the stored row, with no session open, after the decision committed.
+    ((text, open_sessions, commits),) = state["embedded_with"]
+    assert text == "tone: Cozy — Comfortable, safe and gentle."
+    assert open_sessions == 0 and commits > state["commits_before_decide"]
+    assert state["stored"] == [{COZY_ID: [0.5] * 3}]
+    out = capsys.readouterr().out
+    assert "accept: now approved" in out and "embedding stored" in out and "WARNING" not in out
+
+
+def test_an_owner_accept_whose_embedding_fails_stands_and_warns(owner_accept, capsys):
+    manager, state = owner_accept
+
+    def embed(text):
+        raise RuntimeError("quota exhausted")
+
+    assert tool.main(ACCEPT_COZY, db_manager=manager, embed=embed) == 0
+
+    assert state["decide_kwargs"] is not None and state["stored"] == []
+    out = capsys.readouterr().out
+    assert "accept: now approved" in out
+    assert "WARNING: 1 approved tag(s) still have no embedding (RuntimeError: quota exhausted): book/tone: Cozy" in out
+    assert "python scripts/embed_style_vocabulary.py --apply" in out
+
+
+def test_an_owner_accept_that_cannot_read_the_tag_back_warns_instead_of_claiming_it_is_embedded(
+    owner_accept, capsys, monkeypatch
+):
+    manager, _state = owner_accept
+
+    def boom(session, scope=None, ids=None):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(service, "tags_without_embedding", boom)
+
+    assert tool.main(ACCEPT_COZY, db_manager=manager, embed=lambda text: pytest.fail("must not embed")) == 0
+
+    out = capsys.readouterr().out
+    assert "WARNING: 1 approved tag(s) still have no embedding (RuntimeError: connection reset): book/tone: Cozy" in out
+    assert "already stored" not in out
+
+
+def test_an_owner_reject_makes_no_embedding_call(owner_accept, capsys, monkeypatch):
+    manager, state = owner_accept
+    monkeypatch.setattr(
+        service,
+        "decide",
+        lambda session, vocabulary_id, decision, **kwargs: service.DecisionResult(vocabulary_id, decision, "rejected"),
+    )
+    args = ["decide", "--scope", "book", "--field", "tone", "--name", "cozy", "reject", "--reason", "Vague."]
+
+    assert tool.main(args, db_manager=manager, embed=lambda text: pytest.fail("must not embed")) == 0
+    assert "embedding" not in capsys.readouterr().out
