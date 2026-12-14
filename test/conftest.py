@@ -1,6 +1,7 @@
 import os
 
 import pytest
+import requests
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
@@ -187,6 +188,32 @@ def _no_real_email(monkeypatch):
     mailer.reset_breaker()
     yield
     mailer.reset_breaker()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_catalog_lookups(request, monkeypatch):
+    """GH #201: the Open Library scout and every ISBN lookup reach the network through one seam,
+    `APIScout._send`. Outside `live` / `api_dependent` tests it fails like a refused connection,
+    so neither ever calls a real source. Not covered: the Hardcover and Google Books SEARCHES
+    (`_make_request`), as before. A refused call reads as "source unavailable", so a test that
+    leans on the network by accident passes quietly rather than failing.
+
+    Scouts built during the test get a fresh Open Library gate (process-global state): un-paced
+    for unit tests, paced as in production for live ones. A scout built at import time
+    (`orchestration.definitions.defs`) keeps the module's own gate."""
+    from agentic_librarian.scouts import open_library
+    from agentic_librarian.scouts.metadata_scout import APIScout
+
+    if request.node.get_closest_marker("live") or request.node.get_closest_marker("api_dependent"):
+        monkeypatch.setattr(open_library, "_GATE", open_library._Gate())  # identity and pace from the env
+        return
+    unidentified = open_library.identity({})
+    monkeypatch.setattr(open_library, "_GATE", open_library._Gate(who=unidentified, min_interval=0.0))
+
+    def _refuse(self, method, url, **kwargs):
+        raise requests.ConnectionError(f"tests must not reach {url}")
+
+    monkeypatch.setattr(APIScout, "_send", _refuse)
 
 
 def pytest_collection_modifyitems(config, items):

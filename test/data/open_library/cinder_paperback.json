@@ -1,0 +1,496 @@
+{
+ "recorded": "2026-12-13",
+ "asked": {
+  "title": "Cinder (The Lunar Chronicles, #1)",
+  "author": "Marissa Meyer",
+  "format": "paperback"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "Cinder",
+    "fields": "key,title,subtitle,author_name,first_publish_year",
+    "limit": 10,
+    "author": "Marissa Meyer"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 4,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 4,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": [
+     {
+      "author_name": [
+       "Marissa Meyer"
+      ],
+      "first_publish_year": 2011,
+      "key": "/works/OL16282945W",
+      "title": "Cinder"
+     },
+     {
+      "author_name": [
+       "Marissa Meyer"
+      ],
+      "first_publish_year": 2016,
+      "key": "/works/OL20117132W",
+      "title": "Cinder / Scarlet / Cress / Fairest / Winter"
+     },
+     {
+      "author_name": [
+       "Marissa Meyer"
+      ],
+      "first_publish_year": 2018,
+      "key": "/works/OL19802722W",
+      "title": "Cinder / Scarlet / Cress / Fairest / Stars Above / Winter"
+     },
+     {
+      "author_name": [
+       "Marissa Meyer"
+      ],
+      "first_publish_year": 2021,
+      "key": "/works/OL25916041W",
+      "title": "Cinder / Scarlet / Cress / Winter"
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL16282945W/editions.json",
+   "params": {
+    "limit": 50
+   },
+   "status": 200,
+   "body": {
+    "entries": [
+     {
+      "key": "/books/OL59553718M",
+      "title": "סינדר",
+      "isbn_13": [
+       "9789655660791"
+      ],
+      "languages": [
+       {
+        "key": "/languages/heb"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 335,
+      "publish_date": "2015",
+      "description": {
+       "type": "/type/text",
+       "value": "היה היה פעם, בעתיד הלא רחוק...\r\nהרחובות של ניו־בייג'ין רוחשים סכנה. מגפה קטלנית מתפשטת ברחבי הארץ. הרחק מלמעלה צופים במתרחש בני הלבנה, אורבים לרגע של חולשה.\r\nבלב העיר גרה סינדר בת השש־עשרה — מכונאית מ"
+      }
+     },
+     {
+      "key": "/books/OL28272327M",
+      "title": "Yue zu",
+      "subtitle": "An yue zhi ying",
+      "isbn_13": [
+       "9787550278905"
+      ],
+      "languages": [
+       {
+        "key": "/languages/chi"
+       }
+      ],
+      "number_of_pages": 347,
+      "publish_date": "2016"
+     },
+     {
+      "key": "/books/OL26847092M",
+      "title": "Cinder",
+      "subtitle": "Chroniques lunaires, Tome 1",
+      "isbn_13": [
+       "9782266218177"
+      ],
+      "languages": [
+       {
+        "key": "/languages/fre"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 412,
+      "publish_date": "2013-03-07",
+      "description": {
+       "type": "/type/text",
+       "value": "Humains et androïdes cohabitent tant bien que mal dans la ville de New Beijing.\r\nUne terrible épidémie ravage la population.\r\nDepuis l'Espace, un peuple sans pitié attend son heure...\r\n\r\nPersonne n'im"
+      }
+     },
+     {
+      "key": "/books/OL57610212M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9798897120093"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2025"
+     },
+     {
+      "key": "/books/OL39587224M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9789876129275"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "publish_date": "2015"
+     },
+     {
+      "key": "/books/OL39630316M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781536417197"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2013"
+     },
+     {
+      "key": "/books/OL38797401M",
+      "title": "Cinder (the Lunar Chronicles Book 1)",
+      "isbn_13": [
+       "9780141971742"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2012"
+     },
+     {
+      "key": "/books/OL34273849M",
+      "title": "Cinder Collector's Edition",
+      "subtitle": "Book One of the Lunar Chronicles",
+      "isbn_13": [
+       "9781250851031"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 448,
+      "publish_date": "2022"
+     },
+     {
+      "key": "/books/OL32280416M",
+      "title": "Cinder. Saga KsiÄĹzycowa  - Marissa Meyer [KSIÄĹťKA]",
+      "isbn_13": [
+       "9788365830944"
+      ],
+      "physical_format": "hardcover",
+      "publish_date": "Jan 01, 2021"
+     },
+     {
+      "key": "/books/OL28194979M",
+      "title": "Cinder 6-Copy Floor Display",
+      "isbn_13": [
+       "9781250014566"
+      ],
+      "physical_format": "paperback"
+     },
+     {
+      "key": "/books/OL57793668M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9788484418696"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 432,
+      "publish_date": "2012-03-22",
+      "description": "Cuando Cinder conoce a Kai, el príncipe de Nueva Pekín, el mundo está patas arriba.\r\nUna plaga mortal está causando estragos entre la población del reino, y los científicos trabajan contrarreloj para "
+     },
+     {
+      "key": "/books/OL37798565M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9788418359224"
+      ],
+      "publish_date": "2021"
+     },
+     {
+      "key": "/books/OL38354351M",
+      "title": "Cinder",
+      "subtitle": "Chapters 1-5",
+      "isbn_13": [
+       "9781466805880"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2011"
+     },
+     {
+      "key": "/books/OL28209379M",
+      "title": "Cinder",
+      "subtitle": "Book One of the Lunar Chronicles",
+      "isbn_13": [
+       "9781250768889"
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 448,
+      "publish_date": "Feb 04, 2020"
+     },
+     {
+      "key": "/books/OL29609875M",
+      "title": "Cinder",
+      "subtitle": "Book One of the Lunar Chronicles",
+      "isbn_13": [
+       "9781466800113"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 400,
+      "publish_date": "2012"
+     },
+     {
+      "key": "/books/OL30627823M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9789896573270"
+      ],
+      "physical_format": "paperback",
+      "publish_date": "Oct 16, 2014"
+     },
+     {
+      "key": "/books/OL32174048M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781432875855"
+      ],
+      "physical_format": "library binding",
+      "number_of_pages": 497,
+      "publish_date": "Mar 11, 2020"
+     },
+     {
+      "key": "/books/OL32174056M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781613836569"
+      ],
+      "physical_format": "library binding",
+      "number_of_pages": 390,
+      "publish_date": "Jan 08, 2013"
+     },
+     {
+      "key": "/books/OL32174060M",
+      "title": "Cinder",
+      "subtitle": "1",
+      "isbn_13": [
+       "9781489384607"
+      ],
+      "physical_format": "audio cd",
+      "publish_date": "Mar 28, 2017"
+     },
+     {
+      "key": "/books/OL32174062M",
+      "title": "Cinder",
+      "subtitle": "1",
+      "isbn_13": [
+       "9781489384591"
+      ],
+      "physical_format": "audio cd",
+      "publish_date": "Mar 28, 2017"
+     },
+     {
+      "key": "/books/OL32174072M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781432875862"
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 495,
+      "publish_date": "Mar 11, 2020"
+     },
+     {
+      "key": "/books/OL32199791M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9786051425528"
+      ],
+      "languages": [
+       {
+        "key": "/languages/tur"
+       }
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 312,
+      "publish_date": "2014-04-13",
+      "description": {
+       "type": "/type/text",
+       "value": "Gelecekte bile, hikâye \"bir varmış bir yokmuş\" dİye başlıyor… İnsanlarla androidlerin yan yana dolaştığı Yeni Pekin'e hoş geldiniz. Her ne kadar birlikte yaşamayı başarsalar da türlerin dostluğu sanıl"
+      }
+     },
+     {
+      "key": "/books/OL33999704M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9788484418696"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "number_of_pages": 432,
+      "publish_date": "2013"
+     },
+     {
+      "key": "/books/OL25150151M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781410446077"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2012",
+      "description": {
+       "type": "/type/text",
+       "value": "As plague ravages the overcrowded Earth, observed by a ruthless lunar people, Cinder, a gifted mechanic and cyborg, becomes involved with handsome Prince Kai and must uncover secrets about her past in"
+      }
+     },
+     {
+      "key": "/books/OL28197414M",
+      "title": "Cinder",
+      "isbn_13": [
+       "978125076889"
+      ],
+      "publish_date": "2012"
+     },
+     {
+      "key": "/books/OL26408653M",
+      "title": "Cinder",
+      "subtitle": "Saga księżycowa. Tom 1",
+      "isbn_13": [
+       "9788365830241"
+      ],
+      "languages": [
+       {
+        "key": "/languages/pol"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 416,
+      "publish_date": "2017"
+     },
+     {
+      "key": "/books/OL27297074M",
+      "title": "Cinder (Turtleback School & Library Binding Edition) (Lunar Chronicles)",
+      "isbn_13": [
+       "9780606286336"
+      ],
+      "physical_format": "library binding",
+      "number_of_pages": 448,
+      "publish_date": "Jan 08, 2013"
+     },
+     {
+      "key": "/books/OL26872093M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9780545567473"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "Apr 30, 2012"
+     },
+     {
+      "key": "/books/OL26156721M",
+      "title": "Cinder\r\n            \r\n                Lunar Chronicles",
+      "isbn_13": [
+       "9781250007209"
+      ],
+      "publish_date": "2013"
+     },
+     {
+      "key": "/books/OL26141195M",
+      "title": "Cinder Marissa Meyer",
+      "isbn_13": [
+       "9780141340135"
+      ],
+      "publish_date": "2012"
+     },
+     {
+      "key": "/books/OL25150150M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781410446077"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2012",
+      "description": {
+       "type": "/type/text",
+       "value": "As plague ravages the overcrowded Earth, observed by a ruthless lunar people, Cinder, a gifted mechanic and cyborg, becomes involved with handsome Prince Kai and must uncover secrets about her past in"
+      }
+     },
+     {
+      "key": "/books/OL25101572M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9780312641894"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 390,
+      "publish_date": "2012",
+      "description": "As plague ravages the overcrowded Earth, observed by a ruthless lunar people, Cinder, a gifted mechanic and cyborg, becomes involved with handsome Prince Kai and must uncover secrets about her past in"
+     },
+     {
+      "key": "/books/OL25191754M",
+      "title": "Cinder",
+      "isbn_13": [
+       "9781427215000"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Audio book",
+      "publish_date": "2012"
+     }
+    ],
+    "size": 33
+   }
+  }
+ ]
+}

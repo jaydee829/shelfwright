@@ -419,7 +419,10 @@ def test_the_decide_prompt_allows_dual_use_terms_and_aliases_only_interchangeabl
     prompt = disc.build_decide_prompt(
         proposal("Gothic", "tone"), research.parse_research_note(NOTE.format(meaning="m", verified="true"))
     )
-    assert "Terms with two uses: a term that is also a genre name, or that names a feeling, may still be accepted" in prompt
+    assert (
+        "Terms with two uses: a term that is also a genre name, or that names a feeling, may still be accepted"
+        in prompt
+    )
     assert "only when the evidence shows it used solely as a genre label, a plot element, or praise" in prompt
     assert (
         "Alias only when reviewers use the two terms interchangeably: the same quality at the same strength" in prompt

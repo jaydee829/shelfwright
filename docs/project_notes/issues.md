@@ -835,6 +835,17 @@ This file tracks work history and ticket references.
   near-duplicate pair (re-run the audit until clean); deleted style rows are only in the
   backup.
 
+### 2026-12-13 - Open Library scout and ISBN cross-check (GH #201 parts 1-2; ADR-083)
+- **Status**: PR open (refs #201; part 3, the web-search fallback, is a separate PR).
+- **Description**: Open Library as the third catalog source behind the record guard, paced
+  at 1 request/s per process with pauses on failure; every ISBN about to be stored is
+  checked at a second source (agreed / confirmed stored, refuted dropped, unconfirmed kept).
+  No migration, no new dependency.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/201
+- **Notes**: Owner questions: a contact email in the Open Library User-Agent (3/s instead of
+  1/s); whether unconfirmed ISBNs should ever be dropped. Follow-up not built: an operator
+  tool that re-checks existing catalog ISBNs with the same lookup (plan -> report -> apply).
+
 ### 2026-12-13 - Style vocabulary PR D: the discriminator, decisions log and weekly digest (GH #72; ADR-085)
 - **Status**: PR open. Migrations `c9d0e1f2a3b4` and `d0e1f2a3b4c5` must reach prod before the
   merge; nothing changes in GCP until the owner runs `infra/12-style-vocabulary-jobs.sh`; both

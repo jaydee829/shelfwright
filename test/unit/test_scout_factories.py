@@ -11,12 +11,13 @@ from agentic_librarian.scouts.metadata_scout import (
     LLMTropeScout,
     StyleScout,
 )
+from agentic_librarian.scouts.open_library import OpenLibraryScout
 
 
 def test_fast_manager_has_only_api_scouts_in_priority_order():
     mgr = create_fast_scout_manager()
     types = [type(s) for s, _ in mgr.scouts]
-    assert types == [HardcoverScout, GoogleBooksScout]
+    assert types == [HardcoverScout, GoogleBooksScout, OpenLibraryScout]
 
 
 def test_deep_manager_has_only_llm_scouts_in_priority_order(monkeypatch):
@@ -37,6 +38,19 @@ def test_completion_manager_composition(monkeypatch):
     assert [type(s) for s, _priority in manager.scouts] == [
         HardcoverScout,
         GoogleBooksScout,
+        OpenLibraryScout,
         AudiobookScout,
         DirectKnowledgeScout,
     ]
+
+
+def test_every_catalog_manager_asks_open_library_after_hardcover_and_google_books(monkeypatch):
+    """GH #201: Open Library is the third catalog source wherever the first two run (the
+    fast pass, the format-completion pass and the Flow-1 ETL), never in the deep pass."""
+    from agentic_librarian.orchestration.definitions import create_scout_manager
+
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    for factory in (create_fast_scout_manager, create_completion_scout_manager, create_scout_manager):
+        types = [type(s) for s, _ in factory().scouts]
+        assert types[:3] == [HardcoverScout, GoogleBooksScout, OpenLibraryScout], factory.__name__
+    assert OpenLibraryScout not in [type(s) for s, _ in create_deep_scout_manager().scouts]

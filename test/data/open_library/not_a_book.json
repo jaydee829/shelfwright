@@ -1,0 +1,30 @@
+{
+ "recorded": "2026-12-13",
+ "asked": {
+  "title": "Zqxv Florbinate Wumple",
+  "author": "Nobody Atall",
+  "format": "paperback"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "Zqxv Florbinate Wumple",
+    "fields": "key,title,subtitle,author_name,first_publish_year",
+    "limit": 10,
+    "author": "Nobody Atall"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 0,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 0,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": []
+   }
+  }
+ ]
+}

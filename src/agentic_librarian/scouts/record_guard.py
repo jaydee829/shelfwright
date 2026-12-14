@@ -241,6 +241,12 @@ def _name_tokens(name: object) -> frozenset[str]:
     return frozenset(re.sub(r"[^\w]+", " ", plain.casefold()).split())
 
 
+def person_key(name: object) -> frozenset[str] | object:
+    """One key per person for de-duplicating contributors: the name's words (`_name_tokens`),
+    or the name itself when it has none."""
+    return _name_tokens(name) or name
+
+
 def author_listed(author: str, names: list) -> bool | None:
     """Whether `names` include `author`: one name's words contain the other's ("Dennis
     Taylor" / "Dennis E. Taylor", "R.F. Kuang" / "R. F Kuang").
