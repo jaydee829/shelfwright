@@ -187,3 +187,30 @@ def test_the_provider_keeps_each_chunks_raw_title_and_domain():
     (source,) = wi.sources_of([chunk])
 
     assert source == wi.WebSource(REDIRECT + "x", "isfdb.org", title="Goodreads.com", sdk_domain="isfdb.org")
+
+
+def test_the_trial_records_the_attempts_and_counts_the_retry_against_the_stop(trial, tmp_path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", SECRET)
+    unrecorded = wi.WebEvidence(text="From memory.", queries=(), sources=(), record="absent")
+
+    class MissThenHit(Searcher):
+        def search(self, prompt):
+            self.calls = getattr(self, "calls", 0) + 1
+            if self.calls % 2 == 1:
+                self.searches += 1
+                return unrecorded
+            return super().search(prompt)  # counts the search itself
+
+    searcher = MissThenHit()
+    out = tmp_path / "result.json"
+    trial.main(
+        ["--input", str(_write(tmp_path, CASES[:2])), "--out", str(out), "--max-searches", "3"],
+        searcher_factory=lambda: searcher,
+    )
+
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    first, second = payload["results"]
+    assert first["attempts"] == 2 and first["identified"] is True
+    # The second title gets its first search (the 3rd of 3) but no retry: the stop holds.
+    assert second["attempts"] == 1 and second["grounding_record"] == "absent"
+    assert payload["searches_used"] == 3 == searcher.searches

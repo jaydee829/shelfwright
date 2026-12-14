@@ -26,8 +26,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Protocol
 from urllib.parse import urlparse
@@ -218,6 +218,17 @@ def research_prompt(title: str, author: str) -> str:
     )
 
 
+def retry_prompt(title: str, author: str) -> str:
+    """The research question again, naming the exact search to run: for a second try when the
+    provider recorded no search the first time (live trial 2026-12-13: asked about an invented
+    book, the model answered from memory with no search at all; a real obscure book would be
+    lost the same way)."""
+    return (
+        research_prompt(title, author) + "\n\nIMPORTANT: do not answer from memory. Before answering, run this exact "
+        f'web search: "{title}" {author} book\nThen answer from what that search finds.'
+    )
+
+
 def extraction_prompt(note: str) -> str:
     """The extraction, without search: only what the research note says."""
     return (
@@ -325,6 +336,7 @@ class Identification:
     not_verified_because: tuple[str, ...] = ()
     domains: tuple[str, ...] = field(default_factory=tuple)
     book_domains: tuple[str, ...] = field(default_factory=tuple)
+    attempts: int = 1
 
 
 def judge(typed_title: str, typed_author: str, evidence: WebEvidence, record: WebRecord) -> Identification:
@@ -389,15 +401,39 @@ def _author_named(author: str, note: str) -> bool:
     return bool(words) and (f" {' '.join(words)} " in folded or (len(words) > 1 and f" {words[-1]} " in folded))
 
 
-def identify(typed_title: str, typed_author: str, searcher: WebSearcher) -> Identification:
-    """Research, extract, judge. Raises whatever the searcher raises (the caller records it)."""
+def searched(evidence: WebEvidence) -> bool:
+    """Whether the provider records that a search ran."""
+    return evidence.record == RECORD_PRESENT and bool(evidence.queries)
+
+
+def identify(
+    typed_title: str,
+    typed_author: str,
+    searcher: WebSearcher,
+    retry_allowed: Callable[[], bool] | None = None,
+) -> Identification:
+    """Research, extract, judge. Raises whatever the searcher raises (the caller records it).
+
+    Args:
+        typed_title: The title the reader typed.
+        typed_author: The author the reader typed.
+        searcher: The provider.
+        retry_allowed: Asked once, only when the provider recorded no search for the first
+            question; True permits ONE more grounded call with `retry_prompt` (the caller
+            reserves its budget for it). None: no retry.
+    """
     evidence = searcher.search(research_prompt(typed_title, typed_author))
+    attempts = 1
+    if not searched(evidence) and retry_allowed is not None and retry_allowed():
+        evidence = searcher.search(retry_prompt(typed_title, typed_author))
+        attempts = 2
     record = parse_record(searcher.extract(extraction_prompt(evidence.text))) if evidence.text else WebRecord(False)
-    found = judge(typed_title, typed_author, evidence, record)
+    found = replace(judge(typed_title, typed_author, evidence, record), attempts=attempts)
     logger.info(
-        "web search for %r by %r: identified=%s verified=%s domains=%s book_domains=%s (%s) (GH #201)",
+        "web search for %r by %r: attempts=%d identified=%s verified=%s domains=%s book_domains=%s (%s) (GH #201)",
         typed_title,
         typed_author,
+        attempts,
         found.identified,
         found.verified,
         list(found.domains),

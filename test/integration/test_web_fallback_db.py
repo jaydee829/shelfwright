@@ -277,6 +277,61 @@ def test_a_catalog_hit_never_reaches_the_web(db, engine, monkeypatch):
     assert _state(engine)["searches"] == []
 
 
+# --- one retry when the provider records no search (live trial 2026-12-13) -----------------------------
+
+UNRECORDED = wi.WebEvidence(text="From memory: a novel.\nVERIFIED: true", queries=(), sources=(), record="absent")
+
+
+class SequenceSearcher(Searcher):
+    def __init__(self, *evidence: wi.WebEvidence):
+        super().__init__()
+        self.queue = list(evidence)
+
+    def search(self, prompt):
+        self.calls += 1
+        return self.queue.pop(0)
+
+
+def test_miss_then_hit_creates_the_book_on_the_retrys_slot(db, engine, monkeypatch):
+    searcher = SequenceSearcher(UNRECORDED, _evidence())
+    _wire(monkeypatch, Catalog(), searcher)
+
+    work_id, created = two_phase.enrich_fast(*TYPED, "ebook")
+
+    assert created is True and searcher.calls == 2
+    state = _state(engine)
+    assert state["searches"] == [("retried", None), ("created", work_id)]
+    assert [w[5] for w in state["works"]] == ["web_search"]
+
+
+def test_miss_then_miss_is_not_found_and_uses_two_cap_slots(db, engine, monkeypatch):
+    searcher = SequenceSearcher(UNRECORDED, UNRECORDED)
+    _wire(monkeypatch, Catalog(), searcher)
+
+    assert two_phase.enrich_fast(*TYPED, "ebook") is None
+
+    assert searcher.calls == 2
+    assert _state(engine) == {
+        "works": [],
+        "editions": [],
+        "authors": [],
+        "contributors": [],
+        "searches": [("retried", None), ("not_identified", None)],
+    }
+
+
+def test_no_retry_on_the_last_slot_of_the_day(db, engine, monkeypatch):
+    monkeypatch.setenv(wf.CAP_ENV, "3")
+    _log_searches(engine, 2, datetime.now(UTC))
+    searcher = SequenceSearcher(UNRECORDED, _evidence())
+    _wire(monkeypatch, Catalog(), searcher)
+
+    assert two_phase.enrich_fast(*TYPED, "ebook") is None
+
+    assert searcher.calls == 1
+    assert _state(engine)["searches"] == [("not_identified", None)] * 3
+
+
 # --- the deep pass ------------------------------------------------------------------------------------
 
 

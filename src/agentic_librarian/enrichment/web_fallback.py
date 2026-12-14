@@ -20,7 +20,9 @@ Sessions: the cap is reserved in a short session, the model calls run with no se
 (GH #94), and the outcome is written in the caller's write session (`mark`), or in a short one
 when nothing is written (`finish`). Every search, whatever its outcome, is a row of
 `web_fallback_searches`; the cap counts them by UTC day, and a search that died mid-way stays
-`pending` and still counts.
+`pending` and still counts. A row is one grounded call: when the provider records no search
+for the first question, ONE retry with an exact query takes a second slot, and the first row
+is marked `retried`.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ DEFAULT_DAILY_CAP = 25
 WEB_SEARCH = "web_search"  # works.metadata_source
 SOURCE_NAME = "WebSearch"
 
-PENDING, NOT_IDENTIFIED, EXISTING, CORRECTED, CREATED, INSUFFICIENT, ERROR = (
+PENDING, NOT_IDENTIFIED, EXISTING, CORRECTED, CREATED, INSUFFICIENT, ERROR, RETRIED = (
     "pending",
     "not_identified",
     "existing",
@@ -56,8 +58,9 @@ PENDING, NOT_IDENTIFIED, EXISTING, CORRECTED, CREATED, INSUFFICIENT, ERROR = (
     "created",
     "insufficient",
     "error",
+    "retried",
 )
-OUTCOMES = (PENDING, NOT_IDENTIFIED, EXISTING, CORRECTED, CREATED, INSUFFICIENT, ERROR)
+OUTCOMES = (PENDING, NOT_IDENTIFIED, EXISTING, CORRECTED, CREATED, INSUFFICIENT, ERROR, RETRIED)
 
 
 def enabled() -> bool:
@@ -205,12 +208,33 @@ def rescue(
         logger.info("web search skipped for %r: today's cap of %d is reached (GH #201)", title, daily_cap())
         return None
 
+    slots = [search_id]
+
+    def retry_allowed() -> bool:
+        # The retry is a second grounded call, so it takes a second cap slot (the cap counts
+        # searches); no slot, or the slot cannot be read, means no retry.
+        try:
+            extra = reserve(db_manager)
+        except Exception:  # noqa: BLE001 - fail closed: no retry, never a 500
+            logger.exception("web search retry skipped for %r: the daily cap could not be read (GH #201)", title)
+            return False
+        if extra is None:
+            return False
+        slots.append(extra)
+        return True
+
     try:
-        found = web_identify.identify(title, author, searcher)
+        found = web_identify.identify(title, author, searcher, retry_allowed=retry_allowed)
     except Exception:  # noqa: BLE001 - a failed search is "not found", recorded, never a 500
         logger.exception("web search failed for %r by %r (GH #201)", title, author)
-        finish(db_manager, search_id, ERROR)
+        for slot in slots:
+            finish(db_manager, slot, ERROR)
         return None
+    if len(slots) == 2:
+        # The first search was never recorded by the provider: its row says so, and the
+        # retry's row carries the outcome from here on.
+        finish(db_manager, slots[0], RETRIED)
+        search_id = slots[1]
     if not found.identified:
         finish(db_manager, search_id, NOT_IDENTIFIED)
         return None

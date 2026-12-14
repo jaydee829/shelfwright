@@ -254,3 +254,81 @@ def test_the_default_provider_needs_one_that_reports_its_searches(monkeypatch, b
 def test_the_outcomes_are_the_ones_the_database_allows():
     assert wf.OUTCOMES == models.WEB_FALLBACK_OUTCOMES
     assert wf.WEB_SEARCH in models.WORK_METADATA_SOURCE_CHECK_SQL
+
+
+# --- the retry takes its own cap slot (live trial 2026-12-13) -------------------------------------------
+
+UNRECORDED = wi.WebEvidence(text="From memory.\nVERIFIED: true", queries=(), sources=(), record="absent")
+
+
+class SequenceSearcher(Searcher):
+    def __init__(self, *evidence):
+        super().__init__()
+        self.queue = list(evidence)
+
+    def search(self, prompt):
+        self.calls += 1
+        return self.queue.pop(0)
+
+
+def _two_slots(world, monkeypatch, slots):
+    ids = iter(slots)
+
+    def reserve(db_manager):
+        world["reserved"] += 1
+        return next(ids)
+
+    monkeypatch.setattr(wf, "reserve", reserve)
+
+
+def test_miss_then_hit_proceeds_on_the_second_slot(world, monkeypatch):
+    first, second = uuid4(), uuid4()
+    _two_slots(world, monkeypatch, [first, second])
+    searcher = SequenceSearcher(UNRECORDED, _evidence())
+
+    rescued = _rescue(world, searcher)
+
+    assert (searcher.calls, world["reserved"]) == (2, 2)
+    assert world["finished"] == [(first, wf.RETRIED, None)]
+    assert (rescued.outcome, rescued.search_id) == (wf.CREATED, second)
+
+
+def test_miss_then_miss_is_not_found_with_two_cap_units_used(world, monkeypatch):
+    first, second = uuid4(), uuid4()
+    _two_slots(world, monkeypatch, [first, second])
+    searcher = SequenceSearcher(UNRECORDED, UNRECORDED)
+
+    assert _rescue(world, searcher) is None
+
+    assert (searcher.calls, world["reserved"]) == (2, 2)
+    assert world["finished"] == [(first, wf.RETRIED, None), (second, wf.NOT_IDENTIFIED, None)]
+    assert world["scouted"] == []
+
+
+def test_no_retry_when_the_cap_has_no_second_slot(world, monkeypatch):
+    first = uuid4()
+    _two_slots(world, monkeypatch, [first, None])
+    searcher = SequenceSearcher(UNRECORDED, _evidence())
+
+    assert _rescue(world, searcher) is None
+
+    assert (searcher.calls, world["reserved"]) == (1, 2)
+    assert world["finished"] == [(first, wf.NOT_IDENTIFIED, None)]
+
+
+def test_a_failure_reserving_the_retry_slot_is_no_retry(world, monkeypatch):
+    first = uuid4()
+    calls = []
+
+    def reserve(db_manager):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("database went away")
+        return first
+
+    monkeypatch.setattr(wf, "reserve", reserve)
+    searcher = SequenceSearcher(UNRECORDED, _evidence())
+
+    assert _rescue(world, searcher) is None
+    assert searcher.calls == 1
+    assert world["finished"] == [(first, wf.NOT_IDENTIFIED, None)]

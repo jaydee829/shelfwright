@@ -8,8 +8,9 @@ corrected title and author, the search queries, every grounding source AS THE SD
 book-specific sites, the research note and the extraction.
 
 No database, no daily cap, no catalog retry, no writes beyond --out. Each title costs one
-grounded search and, when the search answered, one ungrounded extraction; the run stops hard
-after --max-searches searches (default 6).
+grounded search (two when the provider records no search for the first question and the
+retry fits under the stop) and, when the search answered, one ungrounded extraction; the run
+stops hard after --max-searches searches (default 6), retries included.
 
   python scripts/web_fallback_trial.py --input titles.json --out result.json [--max-searches N]
 
@@ -53,6 +54,7 @@ def _row(case: dict, found: web_identify.Identification, extraction: str | None)
     evidence, record = found.evidence, found.record
     return {
         "typed": {key: case.get(key) for key in ("title", "author", "kind")},
+        "attempts": found.attempts,
         "identified": found.identified,
         "not_identified_because": list(found.not_identified_because),
         "verified": found.verified,
@@ -85,7 +87,7 @@ def _print(row: dict) -> None:
     if "skipped" in row or "error" in row:
         print(f"  {row.get('skipped') or row.get('error')}")
         return
-    print(f"  identified={row['identified']} {row['not_identified_because'] or ''}")
+    print(f"  attempts={row['attempts']} identified={row['identified']} {row['not_identified_because'] or ''}")
     print(f"  verified={row['verified']} {row['not_verified_because'] or ''}")
     print(f"  corrected: {row['corrected']['title']!r} by {row['corrected']['author']!r}")
     print(f"  grounding record: {row['grounding_record']}; queries: {row['queries']}")
@@ -109,7 +111,13 @@ def run(cases: list[dict], searcher: web_identify.WebSearcher, max_searches: int
             continue
         recording.extraction = None
         try:
-            found = web_identify.identify(str(case.get("title") or ""), str(case.get("author") or ""), recording)
+            found = web_identify.identify(
+                str(case.get("title") or ""),
+                str(case.get("author") or ""),
+                recording,
+                # The retry is a search too: it is allowed only within --max-searches.
+                retry_allowed=lambda: recording.searches < max_searches,
+            )
         except Exception as error:  # noqa: BLE001 - a trial reports a failed call and goes on
             rows.append({"typed": typed, "error": f"{type(error).__name__}: {error}"})
             continue

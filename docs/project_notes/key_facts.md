@@ -379,7 +379,8 @@ This file tracks important project configuration, constants, and environment det
   Variable plus a redeploy. Turn on only after migration `6878bf489d84` is applied.
 - **Runs** in the fast pass only, when every catalog source missed. Order: switch, shared
   grounded budget (`enrichment_allowed`), a provider that reports its searches (Gemini only),
-  daily cap; then 1 grounded research call + 1 ungrounded extraction.
+  daily cap; then 1 grounded research call (+1 retry with an exact query when the provider
+  records no search; the retry takes its own cap slot) + 1 ungrounded extraction.
 - **Outcomes**: corrected names already in the catalog -> that work; catalog retry with the
   corrected names hits -> a normal book; else a verified web record -> a book with
   `works.metadata_source = 'web_search'`; else "not found".

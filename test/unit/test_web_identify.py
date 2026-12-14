@@ -354,3 +354,89 @@ def test_the_extraction_call_offers_no_search_and_is_metered(monkeypatch):
     assert provider.extract("extract this") == '{"found": false}'
     assert calls == [("gemini-2.5-flash", "extract this", {"tools": []})]
     assert metered == ["gemini-2.5-flash"]
+
+
+# --- one retry when the provider records no search (live trial 2026-12-13) ----------------------------
+
+
+class SequenceSearcher:
+    """Answers each search with the next evidence in line."""
+
+    def __init__(
+        self,
+        *evidence: wi.WebEvidence,
+        extraction: str = '{"found": true, "title": "The Clockmaker\'s Daughter", "author": "Jane Indie"}',
+    ):
+        self.queue = list(evidence)
+        self.extraction = extraction
+        self.search_prompts: list[str] = []
+        self.extract_prompts: list[str] = []
+
+    def search(self, prompt):
+        self.search_prompts.append(prompt)
+        return self.queue.pop(0)
+
+    def extract(self, prompt):
+        self.extract_prompts.append(prompt)
+        return self.extraction
+
+
+NO_SEARCH = wi.WebEvidence(text="From memory: it is a novel.\nVERIFIED: true", queries=(), sources=(), record="absent")
+
+
+@pytest.mark.parametrize(
+    "miss",
+    [
+        pytest.param(NO_SEARCH, id="record_absent"),
+        pytest.param(wi.WebEvidence(text="x", queries=(), sources=(), record="empty"), id="record_empty"),
+        pytest.param(wi.WebEvidence(text="x", queries=(), sources=(), record="present"), id="no_queries"),
+    ],
+)
+def test_a_search_the_provider_does_not_record_is_retried_once_with_an_exact_query(miss):
+    searcher = SequenceSearcher(miss, _evidence())
+    gate = []
+
+    found = wi.identify(TYPED_TITLE, TYPED_AUTHOR, searcher, retry_allowed=lambda: gate.append(1) or True)
+
+    assert (found.identified, found.verified, found.attempts) == (True, True, 2)
+    assert gate == [1]
+    assert searcher.search_prompts == [
+        wi.research_prompt(TYPED_TITLE, TYPED_AUTHOR),
+        wi.retry_prompt(TYPED_TITLE, TYPED_AUTHOR),
+    ]
+    assert f'"{TYPED_TITLE}" {TYPED_AUTHOR} book' in searcher.search_prompts[1]
+    assert len(searcher.extract_prompts) == 1 and NOTE in searcher.extract_prompts[0]  # only the answer used
+
+
+def test_two_searches_the_provider_does_not_record_are_not_found():
+    searcher = SequenceSearcher(NO_SEARCH, NO_SEARCH)
+
+    found = wi.identify(TYPED_TITLE, TYPED_AUTHOR, searcher, retry_allowed=lambda: True)
+
+    assert (found.identified, found.attempts) == (False, 2)
+    assert "the provider records no search" in found.not_identified_because
+
+
+def test_no_retry_when_the_gate_refuses_it():
+    searcher = SequenceSearcher(NO_SEARCH, _evidence())
+
+    found = wi.identify(TYPED_TITLE, TYPED_AUTHOR, searcher, retry_allowed=lambda: False)
+
+    assert (found.identified, found.attempts, len(searcher.search_prompts)) == (False, 1, 1)
+
+
+def test_no_retry_without_a_gate_or_after_a_recorded_search():
+    unrecorded = SequenceSearcher(NO_SEARCH, _evidence())
+    recorded = SequenceSearcher(_evidence(), _evidence())
+    asked = []
+
+    assert wi.identify(TYPED_TITLE, TYPED_AUTHOR, unrecorded).attempts == 1
+    assert wi.identify(TYPED_TITLE, TYPED_AUTHOR, recorded, retry_allowed=lambda: asked.append(1) or True).attempts == 1
+    assert (len(unrecorded.search_prompts), len(recorded.search_prompts), asked) == (1, 1, [])
+
+
+def test_the_retry_question_still_asks_no_isbn_or_page_count():
+    prompt = wi.retry_prompt(TYPED_TITLE, TYPED_AUTHOR)
+
+    assert "isbn" not in prompt.lower() and "page" not in prompt.lower()
+    assert prompt.startswith(wi.research_prompt(TYPED_TITLE, TYPED_AUTHOR))

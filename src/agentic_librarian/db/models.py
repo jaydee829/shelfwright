@@ -39,7 +39,16 @@ FORMAT_CHECK_SQL = "format IS NULL OR format IN ({})".format(", ".join(f"'{value
 # GH #201 / ADR-084: the CHECKs migration 6878bf489d84 adds (pinned to its text by
 # test_web_fallback_migration.py, for the same reason as above).
 WORK_METADATA_SOURCE_CHECK_SQL = "metadata_source IS NULL OR metadata_source IN ('web_search')"
-WEB_FALLBACK_OUTCOMES = ("pending", "not_identified", "existing", "corrected", "created", "insufficient", "error")
+WEB_FALLBACK_OUTCOMES = (
+    "pending",
+    "not_identified",
+    "existing",
+    "corrected",
+    "created",
+    "insufficient",
+    "error",
+    "retried",
+)
 WEB_FALLBACK_OUTCOME_CHECK_SQL = "outcome IN ({})".format(", ".join(f"'{value}'" for value in WEB_FALLBACK_OUTCOMES))
 
 

@@ -19,7 +19,7 @@ ADDITIVE. No existing row is read, updated or deleted.
   imports). A nullable column with no default is a catalogue-only change (no rewrite); the
   CHECK scans `works` (under 1,000 rows in prod) while the ALTER's ACCESS EXCLUSIVE lock is
   held, and taking that lock is bounded by the five-second lock timeout.
-- `web_fallback_searches` (new): one row per web search (id, searched_at, outcome, work_id),
+- `web_fallback_searches` (new): one row per grounded web search (id, searched_at, outcome, work_id),
   outcome CHECK `ck_web_fallback_searches_outcome`, index on searched_at. No foreign key to
   works, so merging or deleting a work never fails on it. No title or author is stored.
 
@@ -52,7 +52,7 @@ WORK_CHECK = "ck_works_metadata_source"
 WORK_CHECK_SQL = "metadata_source IS NULL OR metadata_source IN ('web_search')"
 
 TABLE = "web_fallback_searches"
-OUTCOMES = ("pending", "not_identified", "existing", "corrected", "created", "insufficient", "error")
+OUTCOMES = ("pending", "not_identified", "existing", "corrected", "created", "insufficient", "error", "retried")
 OUTCOME_CHECK = "ck_web_fallback_searches_outcome"
 OUTCOME_CHECK_SQL = "outcome IN ({})".format(", ".join(f"'{value}'" for value in OUTCOMES))
 INDEX = "ix_web_fallback_searches_searched_at"

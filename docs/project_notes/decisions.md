@@ -3385,6 +3385,14 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   only) cannot give domains; `GeminiWebSearch` makes its own call and reuses grounded_llm's
   helpers, including usage metering, without changing that module. 1 grounded + 1 ungrounded
   call per search.
+- **One retry when the provider records no search** (grounding record absent or empty, or no
+  query): the same question again with the exact search to run named in it
+  (`"{typed title}" {typed author} book`, `web_identify.retry_prompt`), the discriminator's
+  pattern. The retry is a second grounded call, so it takes a second cap slot: the cap counts
+  SEARCHES (one `web_fallback_searches` row per grounded call), the first row is marked
+  `retried`, and the retry's row carries the outcome. No slot left, or the cap unreadable:
+  no retry. Only the answer that was searched is extracted. At most 2 grounded calls per
+  lookup.
 - **IDENTIFIED** (may the found names be used): the provider records a search (grounding
   record present, at least one query); the extraction found one book with a title and an
   author; it is not a derivative (the guard's list); and the found names are a plausible
@@ -3415,8 +3423,8 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   (through the usual genre cleaning) and the first year, where found; never an ISBN or page
   count. The work gets `works.metadata_source = 'web_search'` (migration `6878bf489d84`).
 - **Every search is a row** of `web_fallback_searches` (searched_at, outcome, work_id; no
-  title or author), outcome one of `pending | not_identified | existing | corrected | created
-  | insufficient | error`. The outcome is written in the same transaction as the book
+  title or author; one row per grounded call), outcome one of `pending | not_identified |
+  existing | corrected | created | insufficient | error | retried`. The outcome is written in the same transaction as the book
   (corrected/created/existing) or in a short session (the others). A search that died
   mid-way stays `pending` and still counts against the cap.
 - **The deep pass knows**: an empty deep pass on a work with the marker is final (200
@@ -3432,10 +3440,11 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   still applied BEFORE merge (ADR-058). Its id is random (`6878bf489d84`); RE-POINT BEFORE MERGE: #218 adds `c9d0e1f2a3b4` -> `d0e1f2a3b4c5` on the same parent (`b8c9d0e1f2a3`) and merges first; once it is on main, this revision's down_revision becomes `d0e1f2a3b4c5` (with DOWN_REVISION in test_web_fallback_migration.py and PRE in test_web_fallback_db.py), so history stays one line.
 
 **Cost and latency:**
-- Per affected work: 1 grounded call (counted in the 1,500/day free allowance and in
+- Per affected work: 1 grounded call, 2 when the first is not recorded as a search (counted
+  in the 1,500/day free allowance and in
   `enrichment_allowed`'s usage rows) + 1 ungrounded extraction, and on a spelling fix one
   more catalog tier run (2-4 HTTP requests, no model call). At most 25 searches a day by
-  default, so at most 25 grounded calls a day.
+  default, retries included, so at most 25 grounded calls a day.
 - Added time, by estimate (no live call was made): a grounded call is typically several
   seconds and can be 10-20 s, the extraction a few seconds, a catalog retry about 2-3 s.
   The interactive POST /books waits for it; Cloud Run's request timeout is 300 s.
@@ -3466,9 +3475,24 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
 - **The model can still be wrong about details** of a created book (year, genres,
   description); those come from its note, not a catalog. The marker says so. Names are
   checked against the note and the sources' sites, not against each page's content.
-- **Page titles as domains is the Gemini API's documented shape, not verified live here**
-  (no live model call was allowed); a provider change that puts real page titles there makes
-  `source_domain` fall back to the URI host, which is the redirect, so clause 2 fails closed
-  (not found, never a wrong creation).
+- **Page titles as domains** was confirmed live (below). A provider change that puts real page
+  titles there would make `source_domain` fall back to the URI host, which is the redirect,
+  so clause 2 fails closed (not found, never a wrong creation).
 - A search the process loses mid-way (a killed request) stays `pending` and costs a slot.
 - The fallback runs only in the fast pass; a work already created is never re-identified.
+
+**Live trial 2026-12-13** (owner-approved; run by the coordinator with
+`scripts/web_fallback_trial.py`, 5 titles, 5 grounded searches + extractions, before the
+retry existed):
+- Confirmed: on the Gemini API every grounding chunk's `web.title` is the source's hostname
+  and `web.domain` is None, so domains are read from the title as built.
+- Misspelled famous book ("The Wey of Kings" by "Brandon Sandersen"): identified, verified,
+  corrected to The Way of Kings by Brandon Sanderson; its first query was the typed spelling,
+  so the echo guard passed.
+- A very old book (Clara Vaughan, R. D. Blackmore, 1864) and the control (Project Hail Mary):
+  verified.
+- A web serial (Worm, Wildbow): identified, not verified; the model wrote VERIFIED: false
+  because it is a web serial, not a published book. Accepted.
+- An invented title: not identified, but because the grounding record was ABSENT (the model
+  never searched), not because a search found nothing. A real obscure book would have been
+  lost the same way, so the one retry with an exact query was added (above).
