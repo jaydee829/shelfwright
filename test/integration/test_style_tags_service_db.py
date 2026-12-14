@@ -209,7 +209,7 @@ def test_storing_a_works_scout_writes_links_the_record_and_the_authors_profile_a
             "narrator_style_tags": 0,
             "edition_style_tags": 0,
             "style_scout_records": 1,
-            "style_vocabulary": 151,
+            "style_vocabulary": 155,
             # The archived legacy tables are not this module's: nothing is written to them.
             "styles": 0,
             "work_styles": 0,
@@ -608,7 +608,7 @@ def test_a_proposed_tag_is_created_linked_and_invisible_until_it_is_accepted(man
             None,
         )
         assert row.created_at == T0
-        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 153
+        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 157
         # Linked from the moment it is proposed...
         assert [r[1:3] for r in _links(session, WorkStyleTag)] == [
             ("style", "Clockwork Prose"),
@@ -635,7 +635,7 @@ def test_a_proposed_tag_is_created_linked_and_invisible_until_it_is_accepted(man
         )
     assert again.created_proposals == ()
     with manager.get_session() as session:
-        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 153
+        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 157
         assert service.entity_tags(session, Entity.WORK, second) == {}
 
     # Accepted (what the discriminator will do): both books show it at once, with no re-scout.
@@ -703,7 +703,7 @@ def test_names_resolve_through_aliases_and_removed_tags_are_dropped(manager):
             ("pacing", "Fast-Paced"),
             ("tone", "Foreboding"),
         ]
-        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 153
+        assert session.execute(select(func.count()).select_from(StyleVocabularyTag)).scalar_one() == 157
 
 
 def test_a_tag_removed_after_it_was_stored_stops_being_read_at_once(manager):

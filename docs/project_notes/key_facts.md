@@ -338,7 +338,24 @@ This file tracks important project configuration, constants, and environment det
 - **Changing the seed** (`style_vocab/vocabulary.py`) needs a migration:
   `test/unit/test_style_tags_migration.py` fails until the two agree.
 - **Tests**: the per-test database reset truncates the vocabulary and re-inserts the seed
-  with the migration's `insert_seed`.
+  with the migrations' own inserts (a7b8c9d0e1f2 `insert_seed`, then d0e1f2a3b4c5 `apply_seed`):
+  155 tags at head.
+- **Vocabulary decisions (ADR-085)**: `scripts/style_vocabulary.py list | run [--dry-run] |
+  trial --input F [--estimate] [--from-db] | decide | remove | digest [--dry-run]`
+  (`python -m agentic_librarian.etl.style_vocabulary` in the image). Only `service.decide` /
+  `service.remove` change a tag's status; each appends to `style_vocabulary_decisions`
+  (append-only, trigger-enforced). Accepted tags are live at once; the classify and memory
+  prompts read the database's vocabulary. `performance_type` is a closed list (10 tags, max 4).
+  Decision lock and discriminator-run lock: advisory namespace 85. Run cap 50 grounded calls;
+  a deferred proposal waits 3 days.
+- **Vocabulary Cloud Run jobs (ADR-085)**: `infra/12-style-vocabulary-jobs.sh`. Jobs
+  `style-vocab-discriminator` (daily 03:00 America/Los_Angeles, 2 h) and `style-vocab-digest`
+  (Mondays 08:00, 10 min), triggers `style-vocab-discriminator-daily` and
+  `style-vocab-digest-weekly` created PAUSED. SAs `style-vocab-job@` (Cloud SQL client;
+  `librarian-db-url`, `librarian-google-search-key`), `style-digest-job@` (Cloud SQL client;
+  `librarian-db-url`, `librarian-smtp-password`), `style-vocab-scheduler@`
+  (`roles/run.jobsExecutor` on the two jobs). The digest job's mail settings are copied from
+  the live service by the setup script; the digest goes to `ACCESS_REQUEST_NOTIFY_TO`.
 - **Deleting a work, author, narrator or edition that has tags fails** on a foreign key by
   design. The works merge, contributor dedup and constraint dedup gate carry or drop tags
   first (`etl/style_tag_merge.py`: the survivor keeps its own; with none it takes the
@@ -378,6 +395,27 @@ This file tracks important project configuration, constants, and environment det
   through `APIScout._send` (test/conftest.py).
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
+
+## Web-search fallback (ADR-084, GH #201 part 3)
+- **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
+  `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the
+  Variable plus a redeploy. Turn on only after migration `6878bf489d84` is applied.
+- **Runs** in the fast pass only, when every catalog source missed. Order: switch, shared
+  grounded budget (`enrichment_allowed`), a provider that reports its searches (Gemini only),
+  daily cap; then 1 grounded research call (+1 retry with an exact query when the provider
+  records no search; the retry takes its own cap slot) + 1 ungrounded extraction.
+- **Outcomes**: corrected names already in the catalog -> that work; catalog retry with the
+  corrected names hits -> a normal book; else a verified web record -> a book with
+  `works.metadata_source = 'web_search'`; else "not found".
+- **Verification bar** (`scouts/web_identify.judge`): search recorded, plausible correction,
+  a query contains the typed title, >= 2 distinct sites, >= 1 in `BOOK_DOMAINS`, the note
+  names the title and author, the note ends `VERIFIED: true`.
+- **Tables/columns** (migration `6878bf489d84`, down `d0e1f2a3b4c5`, the repository's head): `works.metadata_source`
+  (NULL or 'web_search'; deferred in the model) and `web_fallback_searches` (searched_at,
+  outcome, work_id; no title or author). Count today's searches:
+  `SELECT outcome, count(*) FROM web_fallback_searches WHERE searched_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' GROUP BY 1`.
+- **Deep pass**: an empty pass on a `web_search` work is final (`empty_web_identified`), not
+  retried.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

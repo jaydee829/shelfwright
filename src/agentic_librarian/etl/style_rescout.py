@@ -24,7 +24,23 @@ each a fact stored in a NOT NULL column or the absence of a row, never a guess:
                    not appear within a week
     explicit       it is named in an `--ids` file
 
-An entity that is tagged and not thin is never due, whatever its latest attempt did.
+and, only when asked for with `--reasons thin_older_prompt` (never by default, never in the
+sweep):
+
+    thin_older_prompt  its record says `thin` and the version of its research prompt that
+                   produced it (`prompt_versions`, ADR-079) is below this checkout's, or was
+                   not recorded. For a re-scout after a research prompt changes (GH #214):
+                   it ignores the thin interval but keeps the failed-search backoff (an
+                   entity whose latest attempt failed outright within the failed-search
+                   interval is not listed), and an entity re-scouted with the new prompt no
+                   longer qualifies, so a second plan does not pay for it again.
+                   Residual: an entity that held tags and whose new-prompt attempt found too
+                   little evidence keeps its old record (the service keeps the previous
+                   tags and notes only the failure), so it still names the older version
+                   and a later plan lists it again; the plan is reviewed before any call.
+
+A structural reason that was asked for wins over `thin_older_prompt`. An entity that is
+tagged and not thin is never due, whatever its latest attempt did.
 
 Works with no author, authors with no book, narrators with no recording and editions that
 are not audiobooks are never selected: there is nothing to scout them by. The report lists
@@ -93,7 +109,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -152,9 +168,12 @@ NEVER_SCOUTED = "never_scouted"
 FAILED_DUE = "failed_due"
 THIN_DUE = "thin_due"
 EXPLICIT = "explicit"
+THIN_OLDER_PROMPT = "thin_older_prompt"
 STRUCTURAL_REASONS = (NEVER_SCOUTED, FAILED_DUE, THIN_DUE)
 SWEEP_REASONS = (FAILED_DUE, THIN_DUE)
-REASONS = (*STRUCTURAL_REASONS, EXPLICIT)
+# What `--reasons` accepts; its default stays STRUCTURAL_REASONS.
+PLAN_REASONS = (*STRUCTURAL_REASONS, THIN_OLDER_PROMPT)
+REASONS = (*PLAN_REASONS, EXPLICIT)
 
 _RECORD_COLUMN = {
     Entity.WORK: StyleScoutRecord.work_id,
@@ -205,6 +224,8 @@ class RecordState:
     thin: bool
     last_failed_at: datetime | None
     last_failure_reason: str | None = None
+    # The version of the kind's research prompt the stored scout used; None when unrecorded.
+    research_version: int | None = None
 
     @property
     def last_attempt(self) -> datetime:
@@ -268,6 +289,29 @@ def due_reason(
     return None
 
 
+def thin_with_older_prompt(
+    record: RecordState | None, current_version: int, *, now: datetime, intervals: settings.Intervals
+) -> bool:
+    """Thin, and produced by a research prompt older than ``current_version`` (or by an
+    unrecorded one). Never scouted is not this: it has no prompt to be older.
+
+    The thin interval is ignored, but the failed-search backoff is not: an entity whose
+    latest attempt failed outright (a search that did not fire, or a scout that raised) less
+    than ``search_failed_days`` ago is not listed, so a prompt change does not override the
+    pause after a provider outage or a missed search.
+    """
+    if record is None or not record.thin:
+        return False
+    if record.latest_failed and now - record.last_attempt < timedelta(days=intervals.search_failed_days):
+        return False
+    return record.research_version is None or record.research_version < current_version
+
+
+def current_research_versions() -> dict[str, int]:
+    """This checkout's research prompt version for each kind."""
+    return {kind: prompt_store.load(research.RESEARCH_PROMPTS[entity]).version for kind, entity in KINDS.items()}
+
+
 @dataclass(frozen=True)
 class PlannedEntity:
     """One entity the report names."""
@@ -308,8 +352,9 @@ def select_entities(
     reasons: Sequence[str] = STRUCTURAL_REASONS,
     explicit: Sequence[tuple[str, UUID]] | None = None,
     limit: int | None = None,
+    research_versions: Mapping[str, int] | None = None,
 ) -> list[PlannedEntity]:
-    """Decide what a plan lists. No database access.
+    """Decide what a plan lists. No database access (beyond reading the prompt files).
 
     Args:
         candidates: Every scoutable entity.
@@ -320,6 +365,8 @@ def select_entities(
         explicit: When given, exactly these (kind, id) pairs are selected, whatever their
             record says.
         limit: At most this many in all, taken round-robin across kinds in id order.
+        research_versions: The current research prompt version per kind, for
+            ``thin_older_prompt``; defaults to this checkout's files.
 
     Returns:
         The selected entities, in the order apply will take them.
@@ -342,10 +389,17 @@ def select_entities(
                 candidate = by_key[(kind, entity_id)]
                 by_kind[kind].append(PlannedEntity(kind, str(entity_id), EXPLICIT, candidate.label))
     else:
+        current = research_versions if research_versions is not None else current_research_versions()
         for candidate in by_key.values():
             if candidate.kind not in only:
                 continue
             reason = due_reason(candidate.record, now=now, intervals=intervals, recent=candidate.recent)
+            if (
+                reason not in reasons
+                and THIN_OLDER_PROMPT in reasons
+                and thin_with_older_prompt(candidate.record, current[candidate.kind], now=now, intervals=intervals)
+            ):
+                reason = THIN_OLDER_PROMPT
             if reason in reasons:
                 by_kind[candidate.kind].append(
                     PlannedEntity(candidate.kind, str(candidate.id), reason, candidate.label)
@@ -598,11 +652,26 @@ _RECORD_COLUMNS = (
 )
 
 
+def parse_research_version(value: str | None) -> int | None:
+    """A stored ``prompt_versions`` value as a positive integer; None when absent or not one."""
+    return int(value) if value is not None and value.isdigit() and int(value) > 0 else None
+
+
+def _research_version_column(entity: Entity):
+    return StyleScoutRecord.prompt_versions[research.RESEARCH_PROMPTS[entity]].astext.label("research_version")
+
+
 def _record_state(row) -> RecordState | None:
     if row.scouted_at is None:
         return None
     return RecordState(
-        row.scouted_at, row.outcome, row.outcome_reason, row.thin, row.last_failed_at, row.last_failure_reason
+        row.scouted_at,
+        row.outcome,
+        row.outcome_reason,
+        row.thin,
+        row.last_failed_at,
+        row.last_failure_reason,
+        parse_research_version(row.research_version),
     )
 
 
@@ -614,20 +683,32 @@ def candidate_statements() -> dict[str, Any]:
     """One statement per kind: every scoutable entity with its scout record's state."""
     return {
         "works": select(
-            Work.id, Work.title.label("label"), Work.original_publication_year.label("year"), *_RECORD_COLUMNS
+            Work.id,
+            Work.title.label("label"),
+            Work.original_publication_year.label("year"),
+            *_RECORD_COLUMNS,
+            _research_version_column(Entity.WORK),
         )
         .outerjoin(StyleScoutRecord, StyleScoutRecord.work_id == Work.id)
         .where(_has_author()),
-        "authors": select(Author.id, Author.name.label("label"), *_RECORD_COLUMNS)
+        "authors": select(
+            Author.id, Author.name.label("label"), *_RECORD_COLUMNS, _research_version_column(Entity.AUTHOR)
+        )
         .outerjoin(StyleScoutRecord, StyleScoutRecord.author_id == Author.id)
         .where(exists().where(WorkContributor.author_id == Author.id, WorkContributor.role == AUTHOR_ROLE)),
         "editions": select(
-            Edition.id, Work.title.label("label"), Work.original_publication_year.label("year"), *_RECORD_COLUMNS
+            Edition.id,
+            Work.title.label("label"),
+            Work.original_publication_year.label("year"),
+            *_RECORD_COLUMNS,
+            _research_version_column(Entity.EDITION),
         )
         .join(Work, Work.id == Edition.work_id)
         .outerjoin(StyleScoutRecord, StyleScoutRecord.edition_id == Edition.id)
         .where(Edition.format == AUDIOBOOK, _has_author()),
-        "narrators": select(Narrator.id, Narrator.name.label("label"), *_RECORD_COLUMNS)
+        "narrators": select(
+            Narrator.id, Narrator.name.label("label"), *_RECORD_COLUMNS, _research_version_column(Entity.NARRATOR)
+        )
         .outerjoin(StyleScoutRecord, StyleScoutRecord.narrator_id == Narrator.id)
         .where(exists().where(edition_narrators.c.narrator_id == Narrator.id)),
     }
@@ -869,9 +950,14 @@ def scout_entity(
             # Live enrichment, or an earlier run of this report, may have got here first.
             if _attempted_since(session, entity, entity_id, since):
                 return EntityOutcome(planned, ALREADY_DONE)
-        result = pipeline.scout_subject(scout, subject, calls=calls)
+            # Read per entity, so a tag accepted or removed during a long run applies to the
+            # next entity (ADR-085). With the seeded tags only it equals the seed.
+            vocabulary = service.load_vocabulary(session)
+        result = pipeline.scout_subject(scout, subject, vocabulary=vocabulary, calls=calls)
         with db_manager.get_session() as session:
-            stored = service.store_scout(session, entity, entity_id, result.merged, result.evidence)
+            stored = service.store_scout(
+                session, entity, entity_id, result.merged, result.evidence, vocabulary=vocabulary
+            )
             authors = _authors_touched(session, entity, entity_id)
         return EntityOutcome(
             planned, SCOUTED, stored.outcome, calls, stored, authors=authors, missed_attempts=result.missed_attempts
@@ -1429,9 +1515,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reasons",
         nargs="+",
-        choices=list(STRUCTURAL_REASONS),
+        choices=list(PLAN_REASONS),
         default=list(STRUCTURAL_REASONS),
-        help="Plan: reasons to include (default: all three).",
+        help=f"Plan: reasons to include (default: {', '.join(STRUCTURAL_REASONS)}). {THIN_OLDER_PROMPT}: thin "
+        "entities whose research prompt is older than this checkout's, whatever the thin interval (opt-in).",
     )
     parser.add_argument(
         "--ids", help="Plan: a file (local path or gs:// URI) of kind:uuid lines; exactly these are selected."

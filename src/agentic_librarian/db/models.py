@@ -9,6 +9,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -34,6 +35,21 @@ from agentic_librarian.core.formats import CANONICAL_FORMATS
 # test cannot see a mismatch here: test_format_check_constraint.py pins this text to the
 # migration's, and test_format_check_constraint_db.py compares constraint names per table.
 FORMAT_CHECK_SQL = "format IS NULL OR format IN ({})".format(", ".join(f"'{value}'" for value in CANONICAL_FORMATS))
+
+# GH #201 / ADR-084: the CHECKs migration 6878bf489d84 adds (pinned to its text by
+# test_web_fallback_migration.py, for the same reason as above).
+WORK_METADATA_SOURCE_CHECK_SQL = "metadata_source IS NULL OR metadata_source IN ('web_search')"
+WEB_FALLBACK_OUTCOMES = (
+    "pending",
+    "not_identified",
+    "existing",
+    "corrected",
+    "created",
+    "insufficient",
+    "error",
+    "retried",
+)
+WEB_FALLBACK_OUTCOME_CHECK_SQL = "outcome IN ({})".format(", ".join(f"'{value}'" for value in WEB_FALLBACK_OUTCOMES))
 
 
 class Base(DeclarativeBase):
@@ -90,10 +106,46 @@ class Work(Base):
     # NULL means never deep-enriched. See etl/enrichment_sweep.py's requeue predicate.
     deep_enriched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # GH #201 (ADR-084, migration 6878bf489d84): 'web_search' for a work created from a
+    # verified web-search record because no catalog source had it; NULL for every other work.
+    # Deferred on purpose (CLAUDE.md rule 11): an entity load of Work never names the column,
+    # so every path but the one that writes it works against a database that has not run the
+    # migration yet.
+    # FetchedValue (no DDL default) so an INSERT leaves the column out when it is unset: the ORM
+    # renders NULL for every other unset column, and naming this one would fail before the
+    # migration (test_web_fallback_db.py drives that case).
+    metadata_source: Mapped[str | None] = mapped_column(
+        String, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+
     contributors: Mapped[list["WorkContributor"]] = relationship(back_populates="work", cascade="all, delete-orphan")
     editions: Mapped[list["Edition"]] = relationship(back_populates="work")
     tropes: Mapped[list["WorkTrope"]] = relationship(back_populates="work")
     suggestions: Mapped[list["Suggestions"]] = relationship(back_populates="work")
+
+    __table_args__ = (CheckConstraint(WORK_METADATA_SOURCE_CHECK_SQL, name="ck_works_metadata_source"),)
+    # Not 'auto': with RETURNING available it would fetch metadata_source after every INSERT,
+    # naming the column again (rule 11). Work has no other server-side default.
+    __mapper_args__ = {"eager_defaults": False}
+
+
+class WebFallbackSearch(Base):
+    """One web search of the fast pass's fallback (GH #201, ADR-084), whatever came of it. The
+    daily cap counts these rows by UTC day. Holds no title or author: what the reader typed is
+    in the logs, not here. `work_id` is the work it found or created; no foreign key, so
+    deleting or merging a work never fails on this log."""
+
+    __tablename__ = "web_fallback_searches"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    searched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+    work_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(WEB_FALLBACK_OUTCOME_CHECK_SQL, name="ck_web_fallback_searches_outcome"),
+        Index("ix_web_fallback_searches_searched_at", "searched_at"),
+    )
 
 
 class Narrator(Base):
@@ -806,4 +858,69 @@ class StyleScoutRecord(Base):
             "AND memory_fields >= 0 AND empty_fields >= 0 AND attempts >= 1",
             name="ck_style_scout_records_counts",
         ),
+    )
+
+
+STYLE_DECISIONS = ("accept", "alias", "reject", "remove", "deferred")
+STYLE_LOGGED_DECIDERS = ("discriminator", "owner")
+
+
+class StyleVocabularyDecision(Base):
+    """One decision on a style vocabulary row (migration c9d0e1f2a3b4, ADR-085). APPEND-ONLY:
+    a database trigger refuses UPDATE and DELETE. Written only by `style_vocab/service.py`, in
+    the transaction that changes the row's status. `deferred` records a discriminator attempt
+    that decided nothing (the tag stayed `proposed`)."""
+
+    __tablename__ = "style_vocabulary_decisions"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    vocabulary_id: Mapped[UUID] = mapped_column(
+        ForeignKey("style_vocabulary.id", name="fk_style_vocabulary_decisions_vocabulary_id"), nullable=False
+    )
+    decision: Mapped[str] = mapped_column(String, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String, nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    alias_to: Mapped[UUID | None] = mapped_column(
+        ForeignKey("style_vocabulary.id", name="fk_style_vocabulary_decisions_alias_to"), nullable=True
+    )
+    # The one-line definition an accept wrote; NULL for every other decision.
+    definition: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous_status: Mapped[str] = mapped_column(String, nullable=False)
+    # For the discriminator: model, nearest tags and distances shown, the provider's search
+    # queries and source count, prompt versions. Catalog and web data only.
+    evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_style_vocabulary_decisions_vocabulary_id", "vocabulary_id", "decided_at"),
+        Index("ix_style_vocabulary_decisions_decided_at", "decided_at"),
+        CheckConstraint(_sql_in("decision", STYLE_DECISIONS), name="ck_style_vocabulary_decisions_decision"),
+        CheckConstraint(_sql_in("decided_by", STYLE_LOGGED_DECIDERS), name="ck_style_vocabulary_decisions_decided_by"),
+        CheckConstraint(
+            _sql_in("previous_status", STYLE_STATUSES), name="ck_style_vocabulary_decisions_previous_status"
+        ),
+        CheckConstraint("char_length(reason) BETWEEN 1 AND 500", name="ck_style_vocabulary_decisions_reason"),
+        CheckConstraint(
+            "(decision <> 'alias' OR alias_to IS NOT NULL) AND (alias_to IS NULL OR decision IN ('alias', 'remove'))",
+            name="ck_style_vocabulary_decisions_alias",
+        ),
+    )
+
+
+class StyleVocabularyDigest(Base):
+    """One style vocabulary digest email that was sent, and the window of decisions it covered
+    (migration c9d0e1f2a3b4). The next digest starts at the latest `period_end`."""
+
+    __tablename__ = "style_vocabulary_digests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decisions: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        Index("ix_style_vocabulary_digests_period_end", "period_end"),
+        CheckConstraint("period_end > period_start", name="ck_style_vocabulary_digests_period"),
+        CheckConstraint("decisions >= 0", name="ck_style_vocabulary_digests_decisions"),
     )

@@ -2,7 +2,7 @@
 intact, for a fixed retention period (GH #72, #82, #178; ADR-087).
 
 Revision ID: 7178d520873c
-Revises: b8c9d0e1f2a3
+Revises: 6878bf489d84
 Create Date: 2026-12-13 00:00:00.000000
 
 MOVES, NEVER DROPS. `styles`, `author_styles`, `narrator_styles` and `work_styles` are
@@ -46,7 +46,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "7178d520873c"
-down_revision: str | None = "b8c9d0e1f2a3"
+down_revision: str | None = "6878bf489d84"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -134,26 +134,37 @@ def _clean_db_tables(request):
         # migration leaves. A LATER migration that changes style_fields or style_vocabulary
         # must be added here too, or tests run against a vocabulary that is not head's.
         style_tags_migration().insert_seed(conn)
+        # d0e1f2a3b4c5: four performance_type tags and Dual Narration's definition.
+        performance_type_migration().apply_seed(conn)
     engine.dispose()
     yield
 
 
-_STYLE_TAGS_MIGRATION = None
+_MIGRATION_MODULES: dict[str, object] = {}
 
 
-def style_tags_migration():
-    """The style-tags migration module (alembic/versions is not a package, so by path)."""
-    global _STYLE_TAGS_MIGRATION
-    if _STYLE_TAGS_MIGRATION is None:
+def _migration_module(file_name: str):
+    """A migration module by file name (alembic/versions is not a package, so by path)."""
+    if file_name not in _MIGRATION_MODULES:
         import importlib.util
         from pathlib import Path
 
-        path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "a7b8c9d0e1f2_style_tags.py"
-        spec = importlib.util.spec_from_file_location("style_tags_migration", path)
+        path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / file_name
+        spec = importlib.util.spec_from_file_location(f"migration_{path.stem}", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        _STYLE_TAGS_MIGRATION = module
-    return _STYLE_TAGS_MIGRATION
+        _MIGRATION_MODULES[file_name] = module
+    return _MIGRATION_MODULES[file_name]
+
+
+def style_tags_migration():
+    """The style-tags migration module (a7b8c9d0e1f2)."""
+    return _migration_module("a7b8c9d0e1f2_style_tags.py")
+
+
+def performance_type_migration():
+    """The performance_type tags migration module (d0e1f2a3b4c5)."""
+    return _migration_module("d0e1f2a3b4c5_performance_type_tags.py")
 
 
 def pytest_configure(config):

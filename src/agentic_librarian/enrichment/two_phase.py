@@ -39,6 +39,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.enrichment import web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
 from agentic_librarian.orchestration.definitions import (
     create_completion_scout_manager,
@@ -137,7 +138,7 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
-    def _find_existing(session):
+    def _find_existing(session, title: str = title, author: str = author):
         return (
             session.query(Work)
             .join(WorkContributor)
@@ -153,8 +154,31 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
             return existing.id, False  # UUID scalar — safe after close
 
     row = _run_scouts(create_fast_scout_manager(), title=title, author=author, fmt=fmt, write_fallback_tropes=False)
+    search_id, search_outcome = None, None
     if row is None:
-        return None
+        # GH #201: every catalog source missed. The web search may identify the book (and
+        # its real spelling), with NO session held while it runs (#94).
+        def find_existing_id(found_title: str, found_author: str):
+            with db_manager.get_session() as lookup:
+                found = _find_existing(lookup, found_title, found_author)
+                return found.id if found else None
+
+        rescued = web_fallback.rescue(
+            title,
+            author,
+            fmt,
+            db_manager=db_manager,
+            find_existing=find_existing_id,
+            run_scouts=lambda t, a: _run_scouts(
+                create_fast_scout_manager(), title=t, author=a, fmt=fmt, write_fallback_tropes=False
+            ),
+        )
+        if rescued is None:
+            return None
+        if rescued.existing_id is not None:
+            return rescued.existing_id, False
+        row, title, author = rescued.row, rescued.title, rescued.author
+        search_id, search_outcome = rescued.search_id, rescued.outcome
 
     _warm_embeddings(row)
 
@@ -166,13 +190,18 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
                 sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                 {"k": f"{_normalize(title)}|{_normalize(author)}"},
             )
-        existing = _find_existing(session)  # dedup re-check (#94/#95)
+        existing = _find_existing(session, title, author)  # dedup re-check (#94/#95)
         if existing:
+            web_fallback.mark(session, search_id, web_fallback.EXISTING, existing.id)
             return existing.id, False
         work = _persist_row(session, row)
         if work is None:
+            web_fallback.mark(session, search_id, web_fallback.ERROR)
             return None
+        if row.get("metadata_source") == web_fallback.WEB_SEARCH:
+            work.metadata_source = web_fallback.WEB_SEARCH
         session.flush()
+        web_fallback.mark(session, search_id, search_outcome, work.id)
         return work.id, True
 
 

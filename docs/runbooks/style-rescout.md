@@ -34,6 +34,8 @@ Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--re
 8. Later, separate approvals: `tags` mode, the fallback removal, the legacy retirement
    (build plan, PR C cut-over steps 5 and 6). All three are one procedure since ADR-087:
    "Retiring the legacy style tables" at the end of this runbook.
+9. PR D (ADR-085): proposed tags decided by the discriminator, a weekly digest, removal by the
+   owner: §9. Its two migrations go in before its merge.
 
 ## §1 Prerequisites
 
@@ -350,13 +352,15 @@ In the console: Cloud Run → Jobs → the job → Executions → Logs.
 
 ## Prompt files and versions (GH #14, ADR-079)
 
-The style scout's twelve prompts are files in `src/agentic_librarian/style_vocab/prompt_files/`,
+The style scout's thirteen prompts, and the discriminator's three (§9), are files in `src/agentic_librarian/style_vocab/prompt_files/`,
 each with `version: N` in its front matter. Four more, `research_*_json`, are kept there but
 not sent (see "Active and preserved research prompts" below). Every scout record stores the
 versions its scout sent, in `style_scout_records.prompt_versions` (for example
 `{"research_work": 1, "classify": 1, "probe_work": 1, "memory_classify": 1}`). NULL means the
 record was written before versioning, or by a scout that raised before producing a result.
-Superseded versions are kept in `prompt_files/history/<name>.v<N>.md` (none yet).
+Superseded versions are kept in `prompt_files/history/<name>.v<N>.md`: today
+`discriminator_decide` v1, `discriminator_research` v1 (ADR-085), and `research_narrator` v1,
+`research_edition` v1 and `research_edition_json` v1 (GH #214, ADR-086).
 
 ### Migrate before merging the prompt-versions PR (ADR-058)
 
@@ -414,6 +418,54 @@ WHERE work_id IS NOT NULL AND (prompt_versions->>'classify')::int < 2;
 `--ids` takes the `kind:id` lines (§6's tool, `--dry-run --ids <file>`); the report and the
 dry run print the prompt versions the run will use.
 
+For the commonest case, thin entities after their research prompt changed, the plan has a
+reason of its own, with no SQL and no ids file: `--reasons thin_older_prompt` selects every
+entity whose record is `thin` and whose `prompt_versions` names an older research prompt
+version than the checkout's (or none). It ignores the thin interval, but not the
+failed-search backoff: an entity whose latest attempt failed outright (search did not fire,
+or the scout raised) less than `STYLE_RESCOUT_SEARCH_FAILED_DAYS` ago waits. It is never in the
+default plan or the sweep, and an entity re-scouted with the new prompt drops out of the next
+plan. One case stays in: an entity that held tags and whose new-prompt attempt found too
+little evidence keeps its old record and old version, so the next plan lists it again (the
+plan is reviewed, so it is visible).
+
+### Thin narrators and editions on the GH #214 prompts
+
+`research_narrator` v2 and `research_edition` v2 open with an exact search aimed at the Kirkus
+audiobook reviews (AudioFile's archive moved there in January 2026: `audiofilemagazine.com`
+review URLs now 301 to a generic Kirkus page, and the reviews live at
+`kirkusreviews.com/audiobook-reviews/<author>/<title>/`, titled "by <author> ; read by
+<narrator>"). They also run a general review search, and quote the pages. `research_edition` v2
+also asks about three or more narrators, an audio drama, an AI voice and an abridged recording,
+the `performance_type` tags PR #218 adds. A narrator's or edition's retry
+(`research_retry_narration` v1) names an exact search. Run this after #218's migration is in
+prod, so those four tags are approved rather than proposed:
+
+```bash
+# Plan (free, read-only): the thin narrators and editions scouted with research v1
+$RUN python scripts/rescout_styles.py --dry-run --only narrators editions --reasons thin_older_prompt \
+  --report data/reports/style-rescout/thin-audio-$(date -u +%Y%m%dT%H%M%SZ).json
+# A trial first: the same with --limit 20 (round-robin, so about 10 narrators and 10 editions)
+# owner approves the report; then
+$RUN python scripts/rescout_styles.py --apply --report data/reports/style-rescout/thin-audio-<stamp>.json \
+  --max-calls <8 x entities> --max-grounded-calls <3 x entities> --concurrency 2
+```
+
+In Google Cloud, plan with the apply job's `--args` override (§8 step 1) adding
+`--only,narrators,editions,--reasons,thin_older_prompt`, then approve and apply as §8 says.
+Measure it against v1 by research prompt version, from the apply summary or:
+
+```sql
+SELECT CASE WHEN narrator_id IS NOT NULL THEN 'narrator' ELSE 'edition' END AS kind,
+       prompt_versions->>CASE WHEN narrator_id IS NOT NULL THEN 'research_narrator' ELSE 'research_edition' END AS version,
+       count(*), sum(CASE WHEN thin THEN 1 ELSE 0 END) AS thin, sum(evidence_fields) AS evidence,
+       sum(CASE WHEN search_queries::text ILIKE '%kirkus%' THEN 1 ELSE 0 END) AS kirkus_search
+FROM style_scout_records WHERE narrator_id IS NOT NULL OR edition_id IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+The records keep the queries, not which pages grounded the answer, so whether a Kirkus page
+was cited is not measured yet (#214 item 1).
+
 ### Active and preserved research prompts (ADR-080)
 
 - **Active:** `research_work`, `research_author`, `research_narrator`, `research_edition`
@@ -453,6 +505,143 @@ Deep enrichment logs the same thing, one WARNING line per miss:
 `style research missed search {"subject": ..., "entity": ..., "attempt": ..., "grounding_record": ..., "answer_format": ..., "redirect_links": ..., "other_urls": ..., "answer_chars": ...}`.
 To find them in Cloud Logging, search for `"style research missed search"`. Nothing is stored
 in the database; a run's console output and the logs are the whole record.
+
+## §9 The vocabulary: the discriminator, the weekly digest and removal (ADR-085)
+
+PR D of the build plan. Proposed tags (a scout's new tag for a pick-several field) are linked
+at once and invisible until decided. The discriminator decides them; an accepted tag is live
+at once (readers see it, the next classify prompt offers it); the owner reads a weekly digest
+and can remove any tag afterwards. Each step below needs the owner's approval.
+
+**What the discriminator compares.** Only the vocabulary: the approved tags of the proposal's
+field (with definitions and embedding distances within that field), and exact, spelling and
+alias lookups. Legacy free-text styles are never a comparison target; they are only sample
+inputs for the trial ("what if this were proposed?").
+
+**Per proposal:** one grounded research call (up to three when the search does not fire),
+one ungrounded decision call, and two embeddings at most. Estimate, not measured, on
+gemini-2.5-flash ($0.30 / $2.50 per 1M input / output tokens, thinking billed as output):
+research about 2,000 input (with search results) and 1,500 output tokens, about $0.004;
+decision about 1,500 in and 600 out, about $0.002; embeddings under $0.0001. **About $0.006
+per proposal ($0.01-$0.015 when the research is retried)** while the 1,500 free grounded
+prompts a day last; past them add $0.035 per grounded call.
+
+**First prod trial (2026-12-13, research v1, one generic retry):** 43 proposals, 67 research
+calls, the search fired on 24 (36%); 24 decided (9 accept, 4 alias, 11 reject), 19 deferred
+"search did not fire", almost all short common adjectives (Warm, Cozy, Spooky...). Research v2
+opens with the exact search to run and asks for quotes from the pages; each of two retries
+names a different exact query (`discriminator_retry_search`). The trial now prints, and its
+`--out` JSON stores (`searches`, and `missed_attempts` per item), every miss with its grounding
+record: `absent` (no grounding metadata) or `empty` (metadata, no query). v1 did not record it. The 43 proposals waiting on 2026-12-13:
+about $0.25-$0.45. A tag is decided once, however many works suggested it.
+
+### Migrate before merging PR D (ADR-058)
+
+Two migrations: `c9d0e1f2a3b4` (the decisions log and the digest record: two new tables) and
+`d0e1f2a3b4c5` (four `performance_type` tags, Dual Narration's definition). No existing row is
+deleted; a scout proposal with the same key as a new tag (say "Abridged") is approved in place.
+The startup guard refuses code whose head is ahead of the database, and the nightly re-scout
+job moves to every deployed image, so: back up, migrate, check, then merge.
+
+```bash
+gcloud sql backups create --instance=librarian-sql --description="pre style vocabulary decisions (#72)"
+$RUN python -c 'from sqlalchemy import create_engine, text; from agentic_librarian.db.session import resolve_database_url; c = create_engine(resolve_database_url()).connect(); print(c.execute(text("SELECT version_num FROM alembic_version")).scalar()); c.close()'   # expect b8c9d0e1f2a3
+$RUN alembic upgrade head        # from a checkout of the PR branch
+$RUN python -c 'from sqlalchemy import create_engine, text; from agentic_librarian.db.session import resolve_database_url; c = create_engine(resolve_database_url()).connect(); print(c.execute(text("SELECT version_num FROM alembic_version")).scalar()); print(c.execute(text("SELECT name, status FROM style_vocabulary WHERE field = '"'"'performance_type'"'"' ORDER BY name")).all()); c.close()'   # d0e1f2a3b4c5; ten approved
+```
+
+Between the migration and the deploy the old code keeps serving: it reads the four new tags
+as approved (readers) and does not offer them to the scout yet (its prompt uses the seed).
+Undo before the merge: `$RUN alembic downgrade b8c9d0e1f2a3` (refuses while a link or a
+decision points at a new tag).
+
+### What changes for the scout at deploy
+
+The classify and memory prompts are built from the database's approved tags, read for each
+subject (deep enrichment) or entity (re-scout). With the seeded tags they are byte-identical
+to before for works, authors and narrators (golden tests). The edition prompt changes only in
+its `performance_type` block: four more tags, "choose up to 4; a closed list: never add a tag
+of your own", and Dual Narration's new definition. A new `performance_type` value is refused
+(`closed_field`) instead of proposed.
+
+### The trial (no database writes)
+
+```bash
+# Screen only: what the validator and the vocabulary settle, and what would reach the model. Free.
+$RUN python scripts/style_vocabulary.py trial --input data/reports/proposed_tags.json --estimate
+# Decide them (paid: grounded calls, under the cap), reading the live vocabulary read-only:
+$RUN python scripts/style_vocabulary.py trial --input data/reports/proposed_tags.json --from-db \
+  --max-grounded-calls 100 --out data/reports/trial-proposed.json
+# Legacy styles as "what if this were proposed?" inputs; they name no field, so give one:
+$RUN python scripts/style_vocabulary.py trial --input data/reports/legacy_styles_sample.json --legacy-field tone --estimate
+```
+
+Without `--from-db` the trial uses the seed vocabulary and opens no session at all. Each line
+prints the outcome: `already_a_tag`, `refused_by_validator` (the rule), `needs_a_field`,
+`accept` / `alias` / `reject` with the reason, or `deferred` with why.
+
+### Run, list, decide by hand
+
+```bash
+$RUN python scripts/style_vocabulary.py list
+$RUN python scripts/style_vocabulary.py run --dry-run                 # what would be tried; no call
+$RUN python scripts/style_vocabulary.py run --max-grounded-calls 50   # paid
+$RUN python scripts/style_vocabulary.py decide --scope book --field tone --name Cozy accept \
+  --definition "Comfortable, safe and gentle." --reason "..."
+$RUN python scripts/style_vocabulary.py decide --scope book --field tone --name "Emotional Intense" alias \
+  --alias-to "Emotionally Intense" --reason "..."
+```
+
+A run tries proposals never tried first, then the least recently deferred; one deferred less
+than three days ago waits (`--retry-after-days`). It stops at the cap (each proposal reserves
+three grounded calls), on a provider outage (exit 2), or refuses if another run holds the lock
+(exit 1). Decisions land one per transaction; affected authors' blends are recomputed after.
+
+### Remove a tag, and undo a removal
+
+```bash
+$RUN python scripts/style_vocabulary.py remove --scope book --field tone --name Cozy --reason "Too vague."
+$RUN python scripts/style_vocabulary.py remove --scope book --field tone --name Gritty --alias-to Grim --reason "..."
+$RUN python scripts/style_vocabulary.py decide --scope book --field tone --name Cozy accept --reason "Removed by mistake."
+```
+
+Without an alias the links are kept and stop being read at once; `decide accept` re-approves
+and they are read again. With an alias the links move to the target (and cannot move back).
+Scale steps cannot be removed. Seeded tags are removed the same way.
+
+### The jobs (infra/12)
+
+`bash infra/12-style-vocabulary-jobs.sh` from the WSL shell, after infra/11 (which enabled
+Cloud Scheduler), when no deploy is in flight. It refuses unless the live service has its mail
+settings and mounts `librarian-smtp-password`, which it copies to the digest job (no address
+is written anywhere in the repository).
+
+| | `style-vocab-discriminator` | `style-vocab-digest` |
+|---|---|---|
+| Runs | `run --max-grounded-calls 50` | `digest` |
+| Service account | `style-vocab-job@`: Cloud SQL client; `librarian-db-url`, `librarian-google-search-key` | `style-digest-job@`: Cloud SQL client; `librarian-db-url`, `librarian-smtp-password` |
+| Trigger (created PAUSED) | `style-vocab-discriminator-daily`, 03:00 America/Los_Angeles | `style-vocab-digest-weekly`, Mondays 08:00 |
+| Timeout | 2 h | 10 min |
+
+Both: one task, `--max-retries 0`, 1 vCPU, 1 GiB, unbuffered. The scheduler SA
+`style-vocab-scheduler@` holds `roles/run.jobsExecutor` on these two jobs only; the deployer
+can act as both job SAs so deploy.yml moves them to each verified image.
+
+```bash
+gcloud run jobs execute style-vocab-discriminator --region=us-central1 --wait \
+  --args=-u,-m,agentic_librarian.etl.style_vocabulary,run,--dry-run
+gcloud run jobs execute style-vocab-digest --region=us-central1 --wait \
+  --args=-u,-m,agentic_librarian.etl.style_vocabulary,digest,--dry-run
+gcloud scheduler jobs resume style-vocab-discriminator-daily --location=us-central1
+gcloud scheduler jobs resume style-vocab-digest-weekly --location=us-central1
+```
+
+**Digest windows.** Each digest covers decisions since the end of the last digest that was
+sent; a failed send (exit 1) records nothing, so the next one covers both weeks. A week with no
+decision sends nothing.
+
+**Rollback.** Pause both triggers. Proposed tags stay invisible, as before PR D. To undo
+accepted tags, remove them (above); the decisions log keeps the history.
 
 ## Rollback
 

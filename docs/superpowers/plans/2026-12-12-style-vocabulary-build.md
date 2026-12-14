@@ -285,11 +285,33 @@ request to the nearest tag (`reads.py`), to be set from real requests once works
 
 **Rollback.** Turn the schedulers off; proposed tags stay invisible, which is the state before this PR.
 
-- [ ] Decisions log migration
-- [ ] `decide` and `remove` in the service
-- [ ] Discriminator agent
-- [ ] Operator command
-- [ ] Digest and schedulers
+**As built (ADR-085).** Where this differs from the text above, this is what the code does.
+
+- **Two migrations.** `c9d0e1f2a3b4`: `style_vocabulary_decisions` (append-only by trigger;
+  decision `accept` / `alias` / `reject` / `remove` / `deferred`, decided_by, decided_at,
+  reason, alias_to, the accepted definition, the previous status, evidence JSON) and
+  `style_vocabulary_digests` (each digest sent and its window). `d0e1f2a3b4c5`: the four
+  `performance_type` tags (owner, 2026-12-13) and Dual Narration's "Two narrators..." wording.
+- **The discriminator** makes a grounded research call (line format, no tag list) and an
+  ungrounded decision call (JSON), because one call can have neither the field's context nor a
+  provable search on 2.5 Flash. Its answer is checked in code; any failed check is a
+  `deferred` log row and the tag stays proposed.
+- **`decide`** recomputes only the affected authors, after commit, each in its own
+  transaction (not `recompute_all_author_profiles` inside the decision), and refreshes the
+  affected scout records' coverage. The owner's `decide accept` on a rejected tag re-approves it.
+- **The classify and memory prompts read the database's vocabulary** (owner: an accepted tag
+  is live at once). Byte-identical to the seed's with the seeded tags (golden tests).
+- **Schedulers**: Cloud Run jobs and paused Cloud Scheduler triggers in
+  `infra/12-style-vocabulary-jobs.sh` (discriminator daily 03:00, digest Mondays 08:00 Pacific).
+- **Trial**: `scripts/style_vocabulary.py trial --input <json>` decides proposals from a file
+  and writes nothing; legacy styles can be its inputs (never comparison targets).
+
+- [x] Decisions log migration
+- [x] `decide` and `remove` in the service
+- [x] Discriminator agent
+- [x] Operator command
+- [x] Digest and schedulers (created paused)
+- [ ] Owner: migrate prod, merge, trial on the waiting proposals, run infra/12, resume triggers
 
 ---
 
@@ -309,5 +331,7 @@ request to the nearest tag (`reads.py`), to be set from real requests once works
 9. How long the legacy tables are kept after the switch (proposed: 30 days).
 
 **Before PR D**
-10. Digest frequency, and whether an accepted tag waits for a digest before entering classify prompts.
-11. Whether `performance_type` is open to proposals.
+10. ~~Digest frequency, and whether an accepted tag waits for a digest before entering classify prompts.~~
+    Decided 2026-12-13: weekly; an accepted tag is live at once and the owner removes afterwards (ADR-085).
+11. ~~Whether `performance_type` is open to proposals.~~ Decided 2026-12-13: closed, like a scale,
+    completed with Multicast, Dramatized, AI Narration and Abridged, maximum 4 (ADR-085).

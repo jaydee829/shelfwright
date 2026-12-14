@@ -244,6 +244,18 @@ def build_operator_notice(
     )
 
 
+def build_operator_message(cfg: MailConfig, *, subject: str, body: str) -> EmailMessage:
+    """Build a plain-text message for the operator inbox (``ACCESS_REQUEST_NOTIFY_TO``).
+
+    For the operator's own reports (the weekly style vocabulary digest, ADR-085). The body is
+    built by the caller from catalog data only; nothing in it reaches a header.
+
+    Raises:
+        ValueError: ``subject`` contains CR/LF.
+    """
+    return _new_message(cfg, to=cfg.notify_to, subject=subject, body=body)
+
+
 def build_approved_notice(cfg: MailConfig, *, to_email: str) -> EmailMessage:
     """Build the short "you're in" note for an approved requester.
 

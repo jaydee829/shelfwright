@@ -60,7 +60,7 @@ def test_memory_is_asked_only_about_fields_the_evidence_left_empty_plus_perspect
     asked = {}
 
     class Scout(FakeScout):
-        def classify_style_from_memory(self, entity, subject, only=None):
+        def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
             asked["only"] = set(only)
             return super().classify_style_from_memory(entity, subject, only)
 
@@ -100,10 +100,10 @@ def test_the_missed_searches_of_a_tagged_subject_reach_the_result_too():
 
 def test_verified_research_that_yields_no_tag_is_not_enough_evidence():
     class Empty(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             return {}
 
-        def classify_style_from_memory(self, entity, subject, only=None):
+        def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
             return {}
 
     result = scout_subject(Empty(), _work())
@@ -113,10 +113,10 @@ def test_verified_research_that_yields_no_tag_is_not_enough_evidence():
 
 def test_unparseable_classify_runs_do_not_become_tags():
     class Garbled(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             return None
 
-        def classify_style_from_memory(self, entity, subject, only=None):
+        def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
             return {}
 
     result = scout_subject(Garbled(), _work())
@@ -196,7 +196,7 @@ def test_a_research_failure_that_is_not_an_outage_is_a_scout_failure():
 
 def test_an_outage_in_a_classify_call_abandons_the_subject_instead_of_storing_a_partial_result():
     class Down(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             raise ApiError(503)
 
     calls = CallCounts()
@@ -209,7 +209,7 @@ def test_one_failed_classify_run_leaves_the_other_two_to_agree():
     class Flaky(FakeScout):
         seen = 0
 
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             Flaky.seen += 1
             if Flaky.seen == 1:
                 raise ValueError("garbled")
@@ -236,7 +236,7 @@ def test_no_call_starts_after_the_deadline():
     deadline = Deadline(10, clock=lambda: now[0])
 
     class Slow(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             now[0] += 6
             return super().classify_style_evidence(entity, note)
 
@@ -419,10 +419,10 @@ def test_the_research_retries_the_scout_sent_are_recorded_too():
 
 def test_a_scout_whose_evidence_gave_no_tags_still_records_what_it_sent():
     class Empty(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             return {}
 
-        def classify_style_from_memory(self, entity, subject, only=None):
+        def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
             return {}
 
     result = scout_subject(Empty(), _work())

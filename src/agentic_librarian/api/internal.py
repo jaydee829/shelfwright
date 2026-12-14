@@ -76,6 +76,29 @@ def _has_real_trope(work_id: UUID) -> bool:
         return any(is_fallback_trope_name(name, work.genres, work.moods) is False for (name,) in names)
 
 
+def _is_web_identified(work_id: UUID) -> bool:
+    """GH #201: whether the work was created from a verified web-search record
+    (`works.metadata_source`), read column-explicitly.
+
+    Against a database that has not run migration 6878bf489d84 the column does not exist, and
+    no work there can carry the marker: an undefined column (SQLSTATE 42703) reads as "not
+    web-identified", so an empty pass still reaches its bounded retry handling (rule 11).
+    Every other database error propagates."""
+    from sqlalchemy import select
+    from sqlalchemy.exc import ProgrammingError
+
+    from agentic_librarian.db.models import Work
+    from agentic_librarian.enrichment.web_fallback import WEB_SEARCH
+
+    try:
+        with two_phase.db_manager.get_session() as session:
+            return session.execute(select(Work.metadata_source).where(Work.id == work_id)).scalar() == WEB_SEARCH
+    except ProgrammingError as error:
+        if getattr(error.orig, "pgcode", None) == "42703":
+            return False
+        raise
+
+
 # Cloud Tasks' own retry-count header (set by the queue on every redelivery, 0 on the first
 # attempt) — https://cloud.google.com/tasks/docs/creating-http-target-tasks#handler. Cloud
 # Tasks' default maxAttempts is 100 with backoff maxing out around an hour between attempts, so
@@ -131,6 +154,12 @@ def enrich(
             # The work already has a real fingerprint from a prior pass; this empty pass
             # added nothing new but isn't a failure — don't make Cloud Tasks retry forever.
             return {"work_id": str(work_id), "status": "already_enriched"}
+        if _is_web_identified(work_id):
+            # GH #201: a book no catalog source has (small indie, very old) is exactly the one
+            # the trope scout cannot place; retrying would buy up to GIVE_UP_AFTER_RETRIES more
+            # paid deep passes for the same empty answer. Final, not retried.
+            logger.info("empty deep pass on a web-identified work is final: work_id=%s", work_id)
+            return {"work_id": str(work_id), "status": "empty_web_identified"}
         try:
             retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0
         except ValueError:

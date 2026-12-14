@@ -4,7 +4,9 @@
 `test/data/style_prompt_golden.json`, which holds what the builders produced when the
 prompts still lived in Python strings (captured from the code at the commit before the move).
 The `*_json` cases (the preserved, inactive JSON research prompts, ADR-080) were captured
-when those files were added, from the files themselves.
+when those files were added, from the files themselves, and so were the `*_v2` research
+cases and the `research_retry_narration` cases (GH #214: narrator and edition research
+aimed at the Kirkus / AudioFile reviews, and retries that name an exact search).
 Each case names the prompt files it renders, so a case is compared only while those files
 are still at the version the golden text was captured for.
 
@@ -18,8 +20,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from agentic_librarian.style_vocab import memory, research
+from agentic_librarian.style_vocab import discriminator, memory, research
+from agentic_librarian.style_vocab.discriminator import Neighbour, Proposal
 from agentic_librarian.style_vocab.prompts import build_classify_prompt
+from agentic_librarian.style_vocab.research import parse_research_note
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 Case = tuple[Callable[[], str], tuple[str, ...]]
@@ -95,6 +99,60 @@ def _research_cases() -> dict[str, Case]:
         ),
         "research_retry_search": (lambda: research.FIRMER_INSTRUCTION, ("research_retry_search",)),
         "research_retry_reviews": (lambda: research.REVIEWS_INSTRUCTION, ("research_retry_reviews",)),
+        "research_narrator_v2/plain": (
+            lambda: research.build_narrator_research_prompt("Kate Reading"),
+            ("research_narrator",),
+        ),
+        "research_narrator_v2/braces": (
+            lambda: research.build_narrator_research_prompt("{name} Émile"),
+            ("research_narrator",),
+        ),
+        "research_edition_v2/two_narrators": (
+            lambda: research.build_edition_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"]
+            ),
+            ("research_edition",),
+        ),
+        "research_edition_v2/no_names": (
+            lambda: research.build_edition_research_prompt(_WEIRD_TITLE, [], []),
+            ("research_edition",),
+        ),
+        "research_edition_json_v2/two_narrators": (
+            lambda: research.build_edition_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"], as_json=True
+            ),
+            ("research_edition_json",),
+        ),
+        "research_retry_narration/narrator_missed_2": (
+            lambda: research.build_narration_retry(
+                Entity.NARRATOR, research.narrator_retry_values("Kate Reading"), missed=True, reviews=False, call=2
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/narrator_missed_after_reviews_3": (
+            lambda: research.build_narration_retry(
+                Entity.NARRATOR, research.narrator_retry_values("{search}"), missed=True, reviews=True, call=3
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/edition_reviews_2": (
+            lambda: research.build_narration_retry(
+                Entity.EDITION,
+                research.edition_retry_values(
+                    "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"]
+                ),
+                missed=False,
+                reviews=True,
+                call=2,
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/edition_missed_3_no_names": (
+            lambda: research.build_narration_retry(
+                Entity.EDITION, research.edition_retry_values(_WEIRD_TITLE, [], []), missed=True, reviews=False, call=3
+            ),
+            ("research_retry_narration",),
+        ),
     }
 
 
@@ -156,4 +214,93 @@ def _memory_cases() -> dict[str, Case]:
     return cases
 
 
-CASES: dict[str, Case] = {**_research_cases(), **_classify_cases(), **_probe_cases(), **_memory_cases()}
+def _discriminator_cases() -> dict[str, Case]:
+    """The discriminator's prompts (ADR-085), captured from their files when they were added."""
+    note = parse_research_note(
+        "- Meaning: a {term} feeling of comfort\n- Usage: common in reviews\nVERIFIED: true\nSOURCES: 3\n",
+        ("cozy book review writing style",),
+        ("u1", "u2"),
+    )
+    open_field = Proposal(
+        name="Cozy",
+        scope="book",
+        field="tone",
+        description="The attitude of the writing. Not the reader's mood, and not the genre.",
+        approved=(("Hopeful", "Expects good outcomes."), ("Playful", "Light and teasing.")),
+        neighbours=(Neighbour("Playful", 0.1834), Neighbour("Hopeful", 0.2411)),
+        other_fields=("humor_style",),
+        aliases=(("Cosy", "Hopeful"),),
+    )
+    closed_field = Proposal(
+        name="Multi-Cast",
+        scope="edition",
+        field="performance_type",
+        description="How this recording is cast and produced.",
+        approved=(("Multicast", "Three or more narrators share the book."),),
+        closed=True,
+    )
+    current = {
+        "discriminator_decide_v2/open_field": (
+            lambda: discriminator.build_decide_prompt(open_field, note),
+            ("discriminator_decide",),
+        ),
+        "discriminator_decide_v2/closed_field_no_neighbours": (
+            lambda: discriminator.build_decide_prompt(closed_field, note),
+            ("discriminator_decide",),
+        ),
+        "discriminator_research_v2/book": (
+            lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research_v2/narrator_braces": (
+            lambda: discriminator.build_research_prompt("{term} Voice", "narrator"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research_v2/edition": (
+            lambda: discriminator.build_research_prompt("Dramatized", "edition"),
+            ("discriminator_research",),
+        ),
+        "discriminator_retry_search/book_1": (
+            lambda: discriminator.build_retry_instruction("Cozy", "book", 1),
+            ("discriminator_retry_search",),
+        ),
+        "discriminator_retry_search/narrator_2": (
+            lambda: discriminator.build_retry_instruction("{search}", "narrator", 2),
+            ("discriminator_retry_search",),
+        ),
+        "discriminator_retry_search/edition_2": (
+            lambda: discriminator.build_retry_instruction("Multicast", "edition", 2),
+            ("discriminator_retry_search",),
+        ),
+    }
+    return current | {
+        "discriminator_research/book": (
+            lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research/narrator_braces": (
+            lambda: discriminator.build_research_prompt("{term} Voice", "narrator"),
+            ("discriminator_research",),
+        ),
+        "discriminator_research/edition": (
+            lambda: discriminator.build_research_prompt("Dramatized", "edition"),
+            ("discriminator_research",),
+        ),
+        "discriminator_decide/open_field": (
+            lambda: discriminator.build_decide_prompt(open_field, note),
+            ("discriminator_decide",),
+        ),
+        "discriminator_decide/closed_field_no_neighbours": (
+            lambda: discriminator.build_decide_prompt(closed_field, note),
+            ("discriminator_decide",),
+        ),
+    }
+
+
+CASES: dict[str, Case] = {
+    **_research_cases(),
+    **_classify_cases(),
+    **_probe_cases(),
+    **_memory_cases(),
+    **_discriminator_cases(),
+}

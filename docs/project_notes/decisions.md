@@ -3342,6 +3342,358 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   such an operator tool; it needs a plan -> report -> apply workflow (CLAUDE.md rules 6-7).
 - The web-search fallback (part 3 of #201) is not part of this decision.
 
+### ADR-084: The web-search fallback identifies a book the catalog sources missed, retries them with the corrected names, and creates a book from the web record only past a structural verification bar (2026-12-13)
+
+**Context:**
+- GH #201 part 3. After ADR-075 (#145/#197) a book that every catalog source misses, or whose
+  every record the guard throws out, is "not found": a misspelled title, a small indie book,
+  a very old one. ADR-083 added Open Library as a third source; this is what happens when all
+  three miss.
+- Evidence from 2026-12-11 (#201): asked a plain factual question, the grounded model
+  searched and answered correctly for books released after its training; asked to fill a
+  form, it did not search at all. Risks named in #197: invented numbers, the model echoing
+  the title it was given.
+- Grounded calls share gemini-2.5-flash's 1,500-a-day free allowance with production
+  enrichment and the catalog style re-scout (~1,200 a day until about 2026-12-15).
+- Owner decisions (2026-12-13, #216 follow-up): (a) a switch, off by default, with its own
+  daily cap of about 25 searches, also counted in the shared grounded budget; (b) a marker
+  column on the work; (c) NEVER create a book from what the reader typed alone: the search
+  identifies the book and corrects its names, the catalog sources are retried with them, and
+  only a confident web identification ever creates a book.
+
+**Decision:**
+- **When it runs**: in the fast pass (`two_phase.enrich_fast`, so every entry point: add
+  book, To Read save, import row, the Librarian's tool), only after the catalog tier returned
+  nothing, whether it found nothing or the record guard discarded everything. Never in the
+  completion pass, the deep pass or the Flow-1 ETL.
+- **Gates, in order** (`enrichment/web_fallback.rescue`): `WEB_FALLBACK_MODE=on` (repo
+  Variable via deploy.yml, `|| 'off'`); `budgets.enrichment_allowed` (the shared per-user and
+  global grounded budget); a provider that reports its searches (Gemini; the Claude backend
+  leaves no grounding record, so the fallback does not run there); the daily cap
+  (`WEB_FALLBACK_DAILY_CAP`, default 25): `reserve` counts today's (UTC) rows of
+  `web_fallback_searches` under a transaction-scoped advisory lock and inserts a `pending`
+  row, so concurrent passes cannot overrun it. Failing any gate: "not found", as before.
+- **The search** (`scouts/web_identify.py`): one grounded RESEARCH call, a plain question
+  about the typed title and author that says they may be misspelled, asks for the exact
+  title and author as published, the first year, genres, a short description and which kinds
+  of sites list it, and ends with a `VERIFIED: true|false` line. It never asks for an ISBN or
+  a page count. Then one EXTRACT call without search turns the note into JSON (found, title,
+  author, year, up to 5 genres, description). The queries and sources are read from the
+  provider's grounding record, never from the model: on the Gemini API each source's page
+  `title` is its domain (the API docs' example; `GroundingChunkWeb.domain` is documented as
+  not supported there), and the URI is a redirect, so `grounded_llm.GroundedAnswer` (URIs
+  only) cannot give domains; `GeminiWebSearch` makes its own call and reuses grounded_llm's
+  helpers, including usage metering, without changing that module. 1 grounded + 1 ungrounded
+  call per search.
+- **One retry when the provider records no search** (grounding record absent or empty, or no
+  query): the same question again with the exact search to run named in it
+  (`"{typed title}" {typed author} book`, `web_identify.retry_prompt`), the discriminator's
+  pattern. The retry is a second grounded call, so it takes a second cap slot: the cap counts
+  SEARCHES (one `web_fallback_searches` row per grounded call), the first row is marked
+  `retried`, and the retry's row carries the outcome. No slot left, or the cap unreadable:
+  no retry. Only the answer that was searched is extracted. At most 2 grounded calls per
+  lookup.
+- **IDENTIFIED** (may the found names be used): the provider records a search (grounding
+  record present, at least one query); the extraction found one book with a title and an
+  author; it is not a derivative (the guard's list); and the found names are a plausible
+  correction of the typed ones: each title matches by the guard's title rule or is within a
+  0.75 similarity ratio of the typed one (folded), and the author matches by the guard's
+  author rule or within 0.75. "The Hobbit" for a typed "The Wumple", or "Children of Dune"
+  for "Dune", is another book and is not used. Neither is another volume: when the typed
+  title holds numbers (spelled-out ones to twelve included), the found title must hold the
+  same, checked before the similarity ("Dungeon Crawler Carl Book 4" is never "... Book 3",
+  "Beware of Chicken 2" never "Beware of Chicken"; Codex review, PR #221). Without it the
+  catalog retry would run under the wrong volume's names, past the guard, which compares
+  against the corrected request.
+- **A failure after the search is "not found" or a miss, never a 500** (Claude review, PR
+  #221): the catalog lookup by the corrected names raising records `error` and returns not
+  found; the catalog retry raising counts as a miss, so the verification bar decides.
+- **Identified, then** (in order): the found names are looked up in the catalog (the book may
+  already be there under its real spelling: returned, nothing written); else the catalog tier
+  is RETRIED with them (skipped when they equal the typed names, which just missed); a record
+  it accepts is persisted as a normal book under the found names, through the same record
+  guard and ISBN cross-check (ADR-075/083 untouched). This is the spelling-fix path.
+- **VERIFIED** (may a book be created from the web record alone, when the retry missed too):
+  identified, and every one of:
+  1. the echo guard: a search query contains the typed title (folded, without a series
+     parenthetical): the model searched for what the reader typed;
+  2. at least 2 distinct web SITES among the provider's sources (subdomains and `www.` count
+     once; `amazon.co.uk` is one site);
+  3. at least one is a book-specific source (`web_identify.BOOK_DOMAINS`: retailers, library
+     and union catalogues, reader databases and review sites, the large publishers). A forum
+     or social post never is; an indie book's own author or publisher site counts toward the
+     two sites but not as this source;
+  4. the research note names the found title and the found author;
+  5. the note's last `VERIFIED:` line says true.
+  The bar is checked from the provider's record and fixed text, so each clause is a unit
+  test that takes it away from an otherwise passing case.
+- **What a verified record stores**: the found title and author, description, up to 5 genres
+  (through the usual genre cleaning) and the first year, where found; never an ISBN or page
+  count. The work gets `works.metadata_source = 'web_search'` (migration `6878bf489d84`).
+- **Every search is a row** of `web_fallback_searches` (searched_at, outcome, work_id; no
+  title or author; one row per grounded call), outcome one of `pending | not_identified |
+  existing | corrected | created | insufficient | error | retried`. The outcome is written in the same transaction as the book
+  (corrected/created/existing) or in a short session (the others). A search that died
+  mid-way stays `pending` and still counts against the cap.
+- **The deep pass knows**: an empty deep pass on a work with the marker is final (200
+  `empty_web_identified`), not retried. A book no catalog source has is exactly the one the
+  trope scout cannot place, and the normal empty-pass path would buy up to 8 more paid deep
+  passes for the same empty answer.
+- **Rule 11**: `Work.metadata_source` is `deferred`, has a `FetchedValue` server default (no
+  DDL default; the ORM leaves it out of an INSERT when unset) and the Work mapper has
+  `eager_defaults=False` (otherwise an INSERT would `RETURNING` it). So every load and insert
+  of Work works against a database that has not run the migration;
+  `test_web_fallback_db.py` drives the fast pass, an entity load and an empty deep pass at
+  `d0e1f2a3b4c5`. Only the fallback writes the column or the table, and it is off by default.
+  The deep pass's marker read (`api/internal._is_web_identified`) treats an undefined column
+  (SQLSTATE 42703: no migration, so no marked work) as unmarked, so an empty pass still reaches
+  its bounded retry handling; any other database error propagates (Claude and Codex review,
+  PR #221). The migration is
+  still applied BEFORE merge (ADR-058). Its id is random (`6878bf489d84`); it sits on #218's
+  `d0e1f2a3b4c5` (re-pointed from `b8c9d0e1f2a3` after #218 merged), so history is one line.
+
+**Cost and latency:**
+- Per affected work: 1 grounded call, 2 when the first is not recorded as a search (counted
+  in the 1,500/day free allowance and in
+  `enrichment_allowed`'s usage rows) + 1 ungrounded extraction, and on a spelling fix one
+  more catalog tier run (2-4 HTTP requests, no model call). At most 25 searches a day by
+  default, retries included, so at most 25 grounded calls a day.
+- Added time, by estimate (no live call was made): a grounded call is typically several
+  seconds and can be 10-20 s, the extraction a few seconds, a catalog retry about 2-3 s.
+  The interactive POST /books waits for it; Cloud Run's request timeout is 300 s.
+
+**Alternatives considered:**
+- Create the book from the typed names when the search is unsure -> rejected (owner): a typo
+  would become a catalog entry.
+- Read domains from `GroundedAnswer.source_uris` -> impossible on the Gemini API (redirect
+  URIs). Resolving each redirect -> one more HTTP request per source, for what the grounding
+  record already says.
+- Count the cap from `usage` rows -> they do not say which feature made the call. Count it
+  in-process -> two instances double it and a deploy resets it. A small table it is; it also
+  answers "how often does the fallback help" from its outcomes.
+- Ask the model for structured JSON while searching -> on 2.5 Flash a schema-bound answer
+  comes back without the grounding record (ADR-080), so the research is prose and the JSON a
+  second, unsearched call.
+- Fire only when every record was discarded, not when nothing was found (#201's first
+  wording) -> changed by the owner: the spelling-fix path is the main value, and a typo is
+  exactly the "nothing found" case. The verification bar, not the trigger, keeps typos out.
+
+**Consequences / residuals:**
+- **Off until the owner turns it on** (after the re-scout). Setting `WEB_FALLBACK_MODE=on`
+  needs the migration applied first.
+- **Heuristic bounds**: the 0.75 similarity can refuse a heavily misspelled title (the book
+  stays "not found") and accept a near-twin title by the same author (a sequel named almost
+  alike; the catalog retry and its guard then decide, or the bar does). The book-domain list
+  is a list: a legitimate small-press listing elsewhere does not satisfy clause 3.
+- **The model can still be wrong about details** of a created book (year, genres,
+  description); those come from its note, not a catalog. The marker says so. Names are
+  checked against the note and the sources' sites, not against each page's content.
+- **Page titles as domains** was confirmed live (below). A provider change that puts real page
+  titles there would make `source_domain` fall back to the URI host, which is the redirect,
+  so clause 2 fails closed (not found, never a wrong creation).
+- A search the process loses mid-way (a killed request) stays `pending` and costs a slot.
+- The fallback runs only in the fast pass; a work already created is never re-identified.
+
+**Live trial 2026-12-13** (owner-approved; run by the coordinator with
+`scripts/web_fallback_trial.py`, 5 titles, 5 grounded searches + extractions, before the
+retry existed):
+- Confirmed: on the Gemini API every grounding chunk's `web.title` is the source's hostname
+  and `web.domain` is None, so domains are read from the title as built.
+- Misspelled famous book ("The Wey of Kings" by "Brandon Sandersen"): identified, verified,
+  corrected to The Way of Kings by Brandon Sanderson; its first query was the typed spelling,
+  so the echo guard passed.
+- A very old book (Clara Vaughan, R. D. Blackmore, 1864) and the control (Project Hail Mary):
+  verified.
+- A web serial (Worm, Wildbow): identified, not verified; the model wrote VERIFIED: false
+  because it is a web serial, not a published book. Accepted.
+- An invented title: not identified, but because the grounding record was ABSENT (the model
+  never searched), not because a search found nothing. A real obscure book would have been
+  lost the same way, so the one retry with an exact query was added (above).
+
+### ADR-085: Proposed style tags are decided by a grounded-research + ungrounded-decision discriminator, logged append-only, live at once and reported weekly; `performance_type` is closed (2026-12-13)
+
+**Context:**
+- Scouts propose a new tag for a pick-several field when no approved tag fits; a proposal is
+  linked at once and invisible until accepted (ADR-076). 43 proposals were waiting on
+  2026-12-13 (e.g. tone "Serious", "Cozy", "Emotional Intense"; style "Atmospheric", which is
+  an approved TONE tag; narrative_structure "Ensemble Cast", an approved PERSPECTIVE tag).
+- Owner decisions of 2026-12-13: the digest is weekly; an accepted tag goes live right away
+  (readers see it, the next classify prompt offers it) and the owner removes afterwards;
+  `performance_type` is closed to proposals, completed with Multicast, Dramatized, AI
+  Narration and Abridged, maximum 4.
+- The discriminator compares a proposal ONLY with the vocabulary (the approved tags of its
+  field, plus exact, spelling and alias lookups). Legacy free-text styles are never a
+  comparison target; they are sample inputs for tests and the trial.
+
+**Decision:**
+- **Two calls per proposal** (`style_vocab/discriminator.py`): a GROUNDED factual question
+  ("how do reviewers use the term X about how books are written?"), line format, no tag list,
+  no field, no JSON; then an UNGROUNDED decision call that sees the field, its approved tags
+  and definitions, the lookups, the nearest approved tags of the same field by embedding
+  distance, and the research note, and answers one JSON object (accept / alias / reject,
+  reason, definition or alias target). Why not one call: the first style trial found that a
+  prompt that looks like classification stops the search firing, and ADR-080 found that on
+  gemini-2.5-flash a JSON answer comes back with no grounding record, so a single call could
+  have neither the full field context nor a provable search. Prompts are versioned files
+  (`discriminator_research`, `discriminator_decide`, ADR-079).
+- **Evidence from the provider, checked in code.** The research answer is read with the
+  scout's own `generate_with_grounding` and `parse_research_note`, unchanged. Deferred (tag
+  stays proposed, logged `deferred`, retried after 3 days): no search reported, search did not
+  fire after one firmer retry, no query containing the term (a note that only restates the
+  proposal is not evidence), no verdict line, verified with no sources, an unparseable answer,
+  an alias to anything but an approved tag of the same field, an accept on a closed field, an
+  accept of a value that looks like a name (the validator's heuristic with the names of the
+  entities that suggested it), an accept without `VERIFIED: true`, a call failure. A provider
+  outage stops the run. `VERIFIED: false` with a search that ran is evidence of absence:
+  enough to alias or reject, never to accept.
+- **`service.decide` / `service.remove`** are the only writers of status changes, each in
+  one transaction with an append-only log row (`style_vocabulary_decisions`, migration
+  `c9d0e1f2a3b4`; a trigger refuses UPDATE/DELETE). Scales are never decided or removed; a
+  closed list never gains a tag by decision; an alias target must be an approved tag of the
+  same entity and field. Accept makes existing links visible with no re-scout and stores the
+  definition (and the embedding when given). Alias re-points links (INSERT ... ON CONFLICT,
+  merging a duplicate, evidence winning). Reject and remove without alias keep the links
+  unread; the owner's `decide accept` on a rejected tag re-approves it. Remove with alias also
+  re-points rows that aliased the removed tag (no chains). The scout records of affected
+  entities get their coverage and `thin` recomputed. Affected authors are returned and
+  recomputed by the caller, each in its own transaction after commit.
+- **Concurrency.** One transaction-scoped advisory lock (namespace 85) serializes every
+  decision. Before writing, a decision also takes the entity lock (namespace 72) of every
+  entity that links the tag, in one order (works, authors, narrators, editions, by id): the
+  lock a scout store holds while it rewrites an entity's links, so a decision and a store on
+  one entity run one after the other. Links move in one statement per table (DELETE ...
+  RETURNING feeding INSERT ... ON CONFLICT), so a link committed meanwhile is never deleted
+  uncopied. (The adversarial review of PR #218 found that the first version, with neither,
+  could deadlock with a store, lose a just-committed link, or make a store's insert fail.)
+  An entity that did not link the tag when the decision started, whose store planned before
+  an alias committed, can still link the old row: `repoint_aliased_links` runs at the start
+  and end of each discriminator run. A verdict the service refuses, or a database error
+  after one retry, is logged as `deferred` and the run goes on. One discriminator run at a
+  time (session advisory lock).
+- **Research v2 (after the 2026-12-13 prod trial).** v1 ("report how reviewers use the term")
+  fired a search on 24 of 67 calls; 19 of 43 proposals, mostly short common adjectives, were
+  answered "not found" without searching, even after one generic retry. v2 opens with the exact
+  query ("Run this web search first: \"{term}\" book review writing style"), asks for quotes
+  from the pages, and states VERIFIED as "true only if your searches returned a page". Up to
+  two retries (`RESEARCH_RETRIES = 2`), each prepending `discriminator_retry_search` with a
+  different exact query. Every miss is kept in the evidence with its grounding record (absent /
+  empty), which v1 coerced to `search_queries == []` either way. Safety rules unchanged.
+- **Decide v2 (owner, after the v2 re-trial).** A term that is also a genre name or names a
+  feeling may be accepted in a tone-like field when the evidence shows reviewers using it for
+  how the book is written or its tone; it is rejected only when used solely as a genre label,
+  a plot element or praise (Gothic is a tone; Cozy and Heartwarming were wrongly rejected as
+  moods; Engaging and Bold rightly rejected as praise). Alias only when reviewers use the two
+  terms interchangeably, same quality and strength ("related", "close", "a kind of" is not
+  enough): Ornate Prose -> Flowery Prose and Spare -> Minimalist stay aliases; Whimsical ->
+  Playful and Serious -> Earnest were wrong. v1 kept in `prompt_files/history`.
+- **The classify and memory prompts read the database's vocabulary** (`load_vocabulary`, read
+  per subject by deep enrichment and per entity by the re-scout). With the seeded tags they
+  render byte-identically to the seed constant (golden tests, unit and db_integration).
+- **`performance_type` closed** (`StyleField.closed`): the prompt says "a closed list: never
+  add a tag of your own", the validator refuses a new value (`closed_field`), `store_scout`
+  drops a stale proposed row there, `decide` refuses accept. Migration `d0e1f2a3b4c5` adds the
+  four tags (approving in place a proposed row with the same key) and rewrites Dual Narration
+  to "Two narrators split sections by viewpoint." "AI" joins the validator's acronyms.
+- **Weekly digest** (`style_vocab/digest.py`) to `ACCESS_REQUEST_NOTIFY_TO` through
+  `access/mailer.py`: accepted (with definition, reason, entity count), aliased, rejected,
+  removed, re-approved, deferred counts by reason, proposals waiting. Window = from the end of
+  the last digest that was SENT (`style_vocabulary_digests`) to now; a failed send records
+  nothing; no decisions, no email. The digest holds the decision lock while it reads, sends and records,
+  and every decision takes its time from the DATABASE clock after that lock, so a decision
+  can never commit into a window already sent (found in review of PR #218).
+- **Jobs** (`infra/12-style-vocabulary-jobs.sh`): `style-vocab-discriminator` (daily 03:00
+  Pacific, `run --max-grounded-calls 50`) and `style-vocab-digest` (Mondays 08:00 Pacific),
+  triggers created paused, no retries, own least-privilege SAs, mail settings copied from the
+  live service at setup time; deploy.yml moves both to each verified image.
+
+**Alternatives considered:**
+- One grounded call with a line-format decision: rejected for the trial-1 finding above.
+- Recompute every author inside `decide` (the plan's wording): rejected; holding every
+  author's lock in the decision's transaction widens the lock set for no gain. Only the
+  affected authors are recomputed, after commit.
+- An accept waiting for the digest: rejected by the owner (live at once, remove afterwards).
+
+**Consequences / residuals:**
+- A scout record does not record the vocabulary its prompt offered; the decisions log's
+  timestamps reconstruct it.
+- Between an alias and the next run's sweep, a link a concurrent store wrote to the old row
+  is not read on that one entity.
+- A digest whose send succeeded but whose record did not commit is sent again next week (a
+  duplicate preferred to a lost week). The digest holds its session open during the SMTP send
+  (bounded by a 60 s wait).
+- The name check at accept is a heuristic over at most five linked entities' names.
+- The cost per proposal is an estimate (runbook §9) until the first run's token counts.
+- A decision holds one advisory lock per entity linking the tag until it commits; removing a
+  seeded tag carried by thousands of entities needs that many lock slots
+  (`max_locks_per_transaction`). Fine for proposals, which have a handful of links.
+- Migration d0e1f2a3b4c5's approve-in-place of a proposed row with a new category's key
+  writes no decisions-log row and does not refresh those editions' coverage (few rows; the
+  next scout fixes coverage).
+- The Analyst's prompt (`agents/prompts.py`, PR B) still lists the SEED's book tags: it is a
+  module constant built at agent construction, and making it read the database touches the
+  recommendation mesh. An accepted tag is still reachable from a reader's request through the
+  search tools' nearest-tag mapping. Follow-up, not in this PR.
+- A proposal the model can never settle is retried every three days (about two grounded
+  calls each time) until the owner decides it by hand.
+- Web pages reach the decision call through the research note; a page written to push a term
+  could get it accepted. The checks bound what can be accepted (in use per the search, not a
+  name, a one-line definition); the weekly digest and `remove` are the backstop.
+
+### ADR-086: Narrator and edition research opens with an exact Kirkus search, retries name an exact search, and the re-scout can target thin entities scouted with an older research prompt (2026-12-13)
+
+**Context:**
+- GH #214. Narrator and edition style profiles come back thin far more often than books:
+  after the catalog re-scout so far, 64 of 82 narrators and 106 of 130 audiobook editions
+  with records are thin, and no narrator or edition record's queries or note mention
+  AudioFile or Kirkus. `research_narrator` v1 only lists AudioFile among places to look.
+- AudioFile Magazine reviews the performance, not the story. Kirkus Reviews bought it in
+  January 2026. Checked 2026-12-13: `audiofilemagazine.com` review and narrator URLs return
+  301 to a generic `kirkusreviews.com/discover-audiobooks/` page, and the reviews live at
+  `kirkusreviews.com/audiobook-reviews/<author-slug>/<title-slug>/`, titled
+  "by <author> ; read by <narrator> ‧ RELEASE DATE: ..." with a body about the narration.
+  Google still indexes old AudioFile URLs with snippets. Narrator names link to
+  `/author/<slug>/` pages on Kirkus; no narrator page or search URL was found.
+- On 2.5 Flash a prompt that opens with the exact search fires it far more often (the
+  discriminator trial, PR #218: about 36% to 64% of calls), and a retry naming an exact query
+  recovered most misses. The generic review retry's example is a book's writing.
+- 2.5 Flash cannot combine an enforced JSON schema with search (ADR-080): the line format stays.
+
+**Decision:**
+- `research_narrator` v2 and `research_edition` v2 open with `Run this web search first:`
+  `"read by {name}" Kirkus audiobook review` (narrator) or
+  `Kirkus audiobook review "{title}" {authors} read by {narrators}` (edition), then ask for
+  at least one general listener-review search, say where AudioFile's reviews now live, and
+  ask for short quotes from the pages beside the findings. For narrators the style points,
+  the identity line, the verdict footer and its rules are unchanged. For editions the
+  casting point also names two narrators, three or more narrators, an audio drama and a
+  synthetic or AI voice, and an `Abridged` point reports only an abridged recording (nearly
+  every listing says "Unabridged"; as a finding it would stop the review retry). The JSON
+  twin `research_edition_json` v2 lists the same points.
+- `research_retry_narration` v1 replaces the two generic retries for narrators and editions:
+  one instruction naming an exact search, a different one on each missed call
+  (`search.<entity>.<call>`), and a review search after a verified note with no findings
+  (`reviews.<entity>`). Books and authors keep the generic retries. The evidence gate (the
+  provider's search record, `VERIFIED`, sources) is untouched.
+- The re-scout plan gains an opt-in reason, `thin_older_prompt`: thin, and the record's
+  research prompt version is below the checkout's or unrecorded. With `--only narrators
+  editions` it targets exactly the thin audio entities, ignoring the thin interval but not the
+  failed-search backoff (a latest attempt that failed outright waits its interval). It is not
+  in the default plan or the unattended sweep. A structural reason that was asked for wins.
+
+**Consequences / residuals:**
+- The queries are hypotheses until a live trial: whether grounding keeps the quoted phrase,
+  whether it reaches Kirkus pages at all, whether `site:` would do better (not used: the
+  trials found plain exact queries reliable, and no `site:` behaviour is documented for
+  grounding). Records keep queries, not cited domains, so a Kirkus citation is not yet
+  measured (#214 item 1).
+- An entity that held tags and whose new-prompt attempt found too little evidence keeps its
+  old record and version, so a later `thin_older_prompt` plan lists it again.
+- An edition with no narrator on record searches "read by unknown", as v1 said
+  "narrated by unknown".
+- Run the thin re-scout after PR #218's migration: before it, the classifier would propose
+  the four new performance types instead of linking approved ones (the migration approves
+  such proposed rows in place).
+
 ### ADR-087: The legacy style tables are archived, not dropped, until 2027-06-15; tags are the only style data; `legacy` and `both` modes are refused; the archive is a post-deploy migration (2026-12-13)
 
 **Context:**

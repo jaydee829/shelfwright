@@ -43,9 +43,13 @@ def test_field_shape(style_field):
         assert style_field.max_tags == 1
         assert len(names) >= 2
     else:
-        # perspective alone goes to five: two grammatical persons, one viewpoint count and
-        # the two modifiers.
-        assert 1 <= style_field.max_tags <= (5 if style_field.name == "perspective" else 3)
+        # perspective goes to five: two grammatical persons, one viewpoint count and the two
+        # modifiers; performance_type to four (Dramatized + Full Cast + Sound Design + Abridged).
+        limit = {"perspective": 5, "performance_type": 4}.get(style_field.name, 3)
+        assert 1 <= style_field.max_tags <= limit
+        # Only performance_type is a closed list (owner, 2026-12-13).
+        assert style_field.closed is (style_field.name == "performance_type")
+        assert style_field.accepts_proposals is not style_field.closed
         assert style_field.radar_axis is None
 
 
@@ -191,9 +195,10 @@ def test_tag_counts_are_the_documented_ones():
         "narrator:pitch_tone": 8,
         "narrator:emotional_range": 8,
         "edition:production_quality": 3,
-        "edition:performance_type": 6,
+        "edition:performance_type": 10,
     }
-    assert sum(counts.values()) == 151
+    # 151 seeded by a7b8c9d0e1f2, four performance_type tags by d0e1f2a3b4c5.
+    assert sum(counts.values()) == 155
 
 
 def test_vocabulary_is_immutable():

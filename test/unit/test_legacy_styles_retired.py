@@ -146,3 +146,20 @@ def test_the_archive_comment_names_the_retention_date_and_the_adr():
         "Legacy free-text style data (GH #72), archived 2026-12-15, retention until 2027-06-15; "
         "drop only with the owner's approval (ADR-087)."
     )
+
+
+def test_the_archive_is_the_single_head_on_top_of_the_web_fallback_migration():
+    """Re-pointed onto #221's head when #218, #221 and #222 merged (prod was at 6878bf489d84)."""
+    import importlib.util
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    path = SRC.parents[1] / "alembic" / "versions" / "7178d520873c_archive_legacy_styles.py"
+    spec = importlib.util.spec_from_file_location("archive_legacy_styles", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    config = Config(str(SRC.parents[1] / "alembic.ini"))
+    config.set_main_option("script_location", str(SRC.parents[1] / "alembic"))
+    assert ScriptDirectory.from_config(config).get_heads() == ["7178d520873c"]
+    assert (migration.revision, migration.down_revision) == ("7178d520873c", "6878bf489d84")

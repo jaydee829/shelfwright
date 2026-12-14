@@ -29,15 +29,15 @@ def migration():
     return module
 
 
-def test_migration_sits_on_the_style_tags_on_the_single_line_of_history(migration):
-    """It was the head until the legacy style archive (7178d520873c, ADR-087) and later
-    migrations were added on top."""
+def test_migration_is_on_the_single_line_of_history_on_top_of_the_style_tags(migration):
+    """It was the head until the decisions-log migration (test_style_vocabulary_decisions_migration.py
+    pins the head now); it must stay an ancestor of whatever the one head is."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
     script = ScriptDirectory.from_config(config)
 
-    assert len(script.get_heads()) == 1
-    assert REVISION in {r.revision for r in script.walk_revisions()}
+    (head,) = script.get_heads()
+    assert REVISION in {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert (migration.revision, migration.down_revision) == (REVISION, DOWN_REVISION)
 
 

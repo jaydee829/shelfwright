@@ -45,6 +45,19 @@ export STYLE_SWEEP_SCHEDULE_NAME="style-thin-sweep-weekly"
 # The fixed object the apply job reads; the owner copies an approved report here.
 export STYLE_APPROVED_REPORT="${STYLE_REPORTS_BUCKET}/style-rescout/approved/catalog.json"
 
+# --- Style vocabulary: the discriminator and the weekly digest (GH #72, ADR-085; infra/12) ---
+export SECRET_SMTP_PASSWORD="librarian-smtp-password"
+export STYLE_VOCAB_JOB_SA_NAME="style-vocab-job"
+export STYLE_VOCAB_JOB_SA="${STYLE_VOCAB_JOB_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export STYLE_DIGEST_JOB_SA_NAME="style-digest-job"
+export STYLE_DIGEST_JOB_SA="${STYLE_DIGEST_JOB_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export STYLE_VOCAB_SCHEDULER_SA_NAME="style-vocab-scheduler"
+export STYLE_VOCAB_SCHEDULER_SA="${STYLE_VOCAB_SCHEDULER_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export STYLE_DISCRIMINATOR_JOB="style-vocab-discriminator"
+export STYLE_DIGEST_JOB="style-vocab-digest"
+export STYLE_DISCRIMINATOR_SCHEDULE_NAME="style-vocab-discriminator-daily"
+export STYLE_DIGEST_SCHEDULE_NAME="style-vocab-digest-weekly"
+
 # Re-assert the target project in every script — prevents a fresh shell from silently
 # operating on whatever project the global gcloud config last pointed at.
 # (config set does not validate existence, so this is safe before 01 creates it.)
