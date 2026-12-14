@@ -3928,9 +3928,12 @@ retry existed):
 - A proposed trope is invisible until decided: a new book whose tropes are all new shows none
   until the run reaches them (16+ a day). The queue's length is in the digest.
 - Persist links a work to a trope with an ORM insert after its own lookup: if an alias moves
-  the same (work, target) link in between, persist's insert fails on the primary key and its
-  task retries (nothing half-written). A store that read the trope before an alias committed
-  can link the now-rejected row; the next run's sweep moves it.
+  the same (work, target) link in between, persist's insert fails on the primary key, or the
+  two deadlock (persist also backfills the proposed trope's description) and Postgres aborts
+  one; either way nothing is half-written, the persist task retries and a decision is retried
+  once. Unlike the style service there is no per-work lock to serialize them: persist takes
+  none. A store that read the trope before an alias committed can link the now-rejected row;
+  the next run's sweep moves it.
 - `trope_backfill`'s canonicalisation creates rows through the server default (approved),
   even when the source was proposed (operator tool, run rarely).
 - The name check at accept uses the linked works' author names (titles share words with real
