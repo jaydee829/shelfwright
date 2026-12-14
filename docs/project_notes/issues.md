@@ -971,3 +971,15 @@ This file tracks work history and ticket references.
   audio query retried without the audio fields. DirectKnowledgeScout's memory answers stay for
   part B.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-14 - Audiobook edition choice skips dramatisations; narrator spellings resolve to one row (GH #236, #193)
+- **Status**: PR open. The repair of existing rows is the follow-up narrator repair tool (PR 2).
+- **Description**: With no ISBN match, `HardcoverScout._pick_edition` no longer selects a
+  dramatisation, full-cast or radio production or an abridgement for an audiobook (the narrator
+  fallback's test, `is_other_production`) unless nothing else exists; an edition with the ISBN
+  asked for (new `isbn=` search argument) still wins outright. Live: Good Omens now selects
+  Martin Jarvis's reading (ISBN 9781481525497, 752 min) over the BBC Radio 4 dramatisation.
+  Persist resolves an incoming narrator to the existing row with the same `person_key`
+  (`persist.find_person`, `narrators.same_person_id`), so "Kobna Holdbrook Smith" reuses
+  "Kobna Holdbrook-Smith"; authors keep case-only matching.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/236

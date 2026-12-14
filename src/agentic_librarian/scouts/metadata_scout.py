@@ -94,6 +94,22 @@ _OTHER_PRODUCTION = re.compile(
 _ADAPTER_ROLE = re.compile(r"\badapt|\bdramati[sz]", re.IGNORECASE)
 
 
+def is_other_production(edition: dict, asked: str) -> bool:
+    """Whether a Hardcover audio edition is a production other than a reading of the book: a
+    dramatisation, full-cast or radio production, or an abridgement (ADR-090).
+
+    Its title or format names one (unless the title asked for names it too), or it credits an
+    adapter. A dramatisation often keeps the plain title and only the credit shows it (seen
+    live: Good Omens, BBC Radio 4, "Dirk Maggs: Adapter").
+    """
+    for text in (edition.get("title"), edition.get("edition_format")):
+        found = _OTHER_PRODUCTION.search(text) if isinstance(text, str) else None
+        if found and found.group(0).casefold() not in (asked or "").casefold():
+            return True
+    credits = edition.get("contributions") if isinstance(edition.get("contributions"), list) else []
+    return any(isinstance(c, dict) and _ADAPTER_ROLE.search(str(c.get("contribution") or "")) for c in credits)
+
+
 class BaseScout(ABC):
     """Abstract base class for all metadata scouts."""
 
@@ -388,7 +404,9 @@ class HardcoverScout(APIScout):
         # search hit. Its `subtitle` is left out on purpose: live it holds edition text
         # ("Chapters 1-5" on Cinder, "The Illustrated Edition" on Harry Potter).
         return {
-            **self._book_to_metadata(book, format_val, asked=title),
+            # isbn: the edition the caller already holds (the narrator repair passes it), so
+            # that exact edition is selected when Hardcover lists it.
+            **self._book_to_metadata(book, format_val, asked=title, isbn=kwargs.get("isbn")),
             # Not defaulted: a hit that carries no series data must not read as "in no series".
             "series_names": hit.get("series_names"),
             "series_position": hit.get("featured_series_position"),
@@ -531,12 +549,18 @@ class HardcoverScout(APIScout):
         return books[0] if books else None
 
     @staticmethod
-    def _pick_edition(book: dict, format_val: str, asked: str) -> dict:
+    def _pick_edition(book: dict, format_val: str, asked: str, *, isbn: str | None = None) -> dict:
         """The English edition in the medium asked for (audio, ebook or print), or {}.
 
-        Among those: one that has an ISBN first, then the exact format ("Paperback" over
-        "Hardcover"), then a US edition, then the most used. No fallback to another medium or
-        language: its ISBN, pages-as-printed and date would describe a different edition.
+        An edition with the ISBN asked for wins outright: a reader who has that exact edition
+        keeps it, even a dramatisation. Otherwise, for an audiobook, a reading of the book is
+        preferred: a dramatisation, full-cast or radio production or an abridgement
+        (`is_other_production`) is chosen only when no other audio edition exists, since its
+        length, ISBN and cast describe another recording (GH #236 follow-up to ADR-090; live,
+        Good Omens' most-used audio edition is the BBC Radio 4 dramatisation). Then: one that
+        has an ISBN first, then the exact format ("Paperback" over "Hardcover"), then a US
+        edition, then the most used. No fallback to another medium or language: its ISBN,
+        pages-as-printed and date would describe a different edition.
         """
         want = medium(format_val)
 
@@ -566,6 +590,11 @@ class HardcoverScout(APIScout):
             )
 
         candidates = [e for e in (book.get("editions") or []) if want and fits(e)]
+        wanted_isbn = english_isbn(isbn)
+        if matched := [e for e in candidates if wanted_isbn and english_isbn(e.get("isbn_13")) == wanted_isbn]:
+            return max(matched, key=rank)
+        if want == AUDIO:
+            candidates = [e for e in candidates if not is_other_production(e, asked)] or candidates
         return max(candidates, key=rank) if candidates else {}
 
     @staticmethod
@@ -590,16 +619,6 @@ class HardcoverScout(APIScout):
         if names := cls._narrator_credits(selected.get("contributions")):
             return names
 
-        def another_production(edition: dict) -> bool:
-            for text in (edition.get("title"), edition.get("edition_format")):
-                found = _OTHER_PRODUCTION.search(text) if isinstance(text, str) else None
-                if found and found.group(0).casefold() not in asked.casefold():
-                    return True
-            # A dramatisation often keeps the plain title but credits its adapter (seen live:
-            # Good Omens, BBC Radio 4, "Dirk Maggs: Adapter").
-            credits = edition.get("contributions") if isinstance(edition.get("contributions"), list) else []
-            return any(isinstance(c, dict) and _ADAPTER_ROLE.search(str(c.get("contribution") or "")) for c in credits)
-
         def usable(edition: dict) -> bool:
             language = edition.get("language")
             if isinstance(language, dict) and language.get("code2") not in (None, "en"):
@@ -607,7 +626,7 @@ class HardcoverScout(APIScout):
             reading_format = (edition.get("reading_format") or {}).get("format")
             if medium(edition.get("edition_format"), reading_format) != AUDIO:
                 return False
-            return not is_derivative(edition.get("title"), asked) and not another_production(edition)
+            return not is_derivative(edition.get("title"), asked) and not is_other_production(edition, asked)
 
         audio_editions = [e for e in book.get("audio_editions") or [] if isinstance(e, dict) and usable(e)]
         for edition in sorted(audio_editions, key=lambda e: e.get("users_count") or 0, reverse=True):
@@ -615,9 +634,11 @@ class HardcoverScout(APIScout):
                 return names
         return cls._narrator_credits(book.get("contributions"))
 
-    def _book_to_metadata(self, book: dict, format_val: str, *, asked: str | None = None) -> dict:
+    def _book_to_metadata(
+        self, book: dict, format_val: str, *, asked: str | None = None, isbn: str | None = None
+    ) -> dict:
         asked_title = asked if asked is not None else (book.get("title") or "")
-        selected = self._pick_edition(book, format_val, asked_title)
+        selected = self._pick_edition(book, format_val, asked_title, isbn=isbn)
 
         audio_seconds = selected.get("audio_seconds")
         # A narrator credit ("Narrator", "Reader", "Performer") is never a work credit: persist

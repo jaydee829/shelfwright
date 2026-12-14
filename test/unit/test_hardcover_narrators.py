@@ -495,6 +495,110 @@ def test_the_fallback_skips_an_abridged_edition_format(monkeypatch):
     assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
 
 
+# --- which edition an audiobook request selects (GH #236 follow-up to ADR-090) ----------------------
+#
+# Shaped on Hardcover's answer for "Good Omens" (live, 2026-12-14): its most-used audio edition
+# is the BBC Radio 4 dramatisation, which keeps the plain title and credits "Dirk Maggs: Adapter".
+GO_TITLE = "Good Omens"
+GO_AUTHOR = "Neil Gaiman"
+GO_DRAMA = _edition(
+    "Audio CD",
+    users=60,
+    isbn="9781910281918",
+    title=GO_TITLE,
+    credits=[
+        _credit("Dirk Maggs", "Adapter"),
+        _credit("Peter Serafinowicz", "Narrator"),
+        _credit("Mark Heap", "Narrator"),
+        _credit(GO_AUTHOR),
+    ],
+)
+GO_FULL_CAST = _edition(
+    "Audiobook",
+    users=30,
+    isbn="9780062896957",
+    audio_seconds=44040,
+    title="Good Omens: The Nice and Accurate Prophecies of Agnes Nutter, Witch: A Full Cast Production",
+    credits=[_credit(GO_AUTHOR), _credit("Michael Sheen", "Narrator"), _credit("David Tennant", "Narrator")],
+)
+GO_READING = _edition(
+    "Audio CD",
+    users=16,
+    isbn="9781481525497",
+    audio_seconds=45120,
+    title="Good Omens: The Nice and Accurate Prophecies of Agnes Nutter, Witch",
+    credits=[_credit(GO_AUTHOR), _credit("Martin Jarvis", "Narrator")],
+)
+GO_RADIO = _edition(
+    "Audio CD",
+    users=3,
+    isbn="9781787535909",
+    audio_seconds=15540,
+    title="Good Omens: The BBC Radio 4 Dramatisation",
+    credits=[_credit(GO_AUTHOR), _credit("Dirk Maggs", "Adapter")],
+)
+GO_EDITIONS = [GO_DRAMA, GO_FULL_CAST, GO_READING, GO_RADIO]
+
+
+def _good_omens(monkeypatch, editions: list[dict]) -> md_scout.HardcoverScout:
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(title=GO_TITLE, author=GO_AUTHOR),
+        _book_response(title=GO_TITLE, editions=editions, audio_editions=editions, book_credits=[_credit(GO_AUTHOR)]),
+    )
+    return scout
+
+
+def test_an_audiobook_request_selects_a_reading_over_more_used_dramatisations(monkeypatch):
+    record = _good_omens(monkeypatch, GO_EDITIONS).search(GO_TITLE, GO_AUTHOR, format="audiobook")
+
+    # Everything stored with the edition comes from the reading, not from the productions.
+    assert record["isbn_13"] == "9781481525497"
+    assert record["audio_minutes"] == 752
+    assert record["edition_format"] == "Audio CD"
+    assert record["narrator_names"] == ["Martin Jarvis"]
+    assert record["contributors"] == [{"name": GO_AUTHOR, "role": "Author"}]
+
+
+@pytest.mark.parametrize("edition", [GO_DRAMA, GO_FULL_CAST, GO_RADIO], ids=["adapter", "full_cast", "bbc_radio"])
+def test_an_isbn_match_keeps_even_a_dramatisation(monkeypatch, edition):
+    # A reader who has that exact edition keeps it: the ISBN asked for wins outright.
+    scout = _good_omens(monkeypatch, GO_EDITIONS)
+
+    record = scout.search(GO_TITLE, GO_AUTHOR, format="audiobook", isbn=edition["isbn_13"])
+
+    assert record["isbn_13"] == edition["isbn_13"]
+    secs = edition["audio_seconds"]
+    assert record["audio_minutes"] == (secs // 60 if secs else None)
+    # The matched edition's own credits, even its cast: they describe the recording stored.
+    own = md_scout.HardcoverScout._narrator_credits(edition["contributions"])
+    if own:
+        assert record["narrator_names"] == own
+
+
+def test_an_isbn_no_edition_has_falls_back_to_the_usual_choice(monkeypatch):
+    record = _good_omens(monkeypatch, GO_EDITIONS).search(GO_TITLE, GO_AUTHOR, format="audiobook", isbn="9780000000002")
+
+    assert record["isbn_13"] == "9781481525497"
+
+
+def test_only_dramatisations_still_select_one(monkeypatch):
+    # Nothing else exists: a production is better than no edition at all.
+    record = _good_omens(monkeypatch, [GO_RADIO, GO_DRAMA]).search(GO_TITLE, GO_AUTHOR, format="audiobook")
+
+    assert record["isbn_13"] == "9781910281918"  # the most used of them, as before
+    assert record["narrator_names"] == ["Peter Serafinowicz", "Mark Heap"]
+
+
+def test_a_print_request_is_not_filtered_for_productions(monkeypatch):
+    abridged = _edition(
+        "Paperback", users=50, isbn="9780000000019", title="Whispers Under Ground (Abridged)", reading_format="Read"
+    )
+    scout, _recorder = _scout(monkeypatch, _search_response(), _book_response(editions=[abridged]))
+
+    assert scout.search(TITLE, AUTHOR, format="Paperback")["isbn_13"] == "9780000000019"
+
+
 GRAPHQL_ERROR = {"errors": [{"message": "field 'audio_editions' not found in type: 'books'"}]}
 
 

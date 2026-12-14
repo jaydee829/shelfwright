@@ -4243,3 +4243,15 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
 - Persist matches narrators on exact `lower(name)`, so two passes spelling one person
   differently ("Kobna Holdbrook-Smith" / "Kobna Holdbrook Smith") still make two Narrator
   rows. A separate follow-up.
+- **2026-12-14, fixed (GH #236):** with no ISBN match, the SELECTED audio edition now skips
+  dramatisations, full-cast and radio productions and abridgements by the fallback's own test
+  (`is_other_production`: title or format markers, or an adapter credit), taking one only when
+  no other audio edition exists; an edition with the ISBN asked for (`search(..., isbn=)`)
+  still wins outright. Good Omens now stores Martin Jarvis's reading, its ISBN and length.
+  Persist resolves an incoming narrator to the row with the same `person_key` (exact
+  case-insensitive name first; `persist.find_person`), so a spelling variant reuses the row;
+  the `lower(name)` unique index stays and authors keep case-only matching. Existing variant
+  rows are merged by the narrator repair tool, not here. Still open: no enrichment path has an
+  ISBN to pass today; two concurrent first inserts of two spellings of one new narrator can
+  still make two rows (the unique index is on `lower(name)`); `person_key` is a set of words,
+  so "R. R. Smith" and "R. Smith" are one person to it.
