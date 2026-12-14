@@ -1,11 +1,13 @@
-"""Monitoring wiring (GH #114, ADR-067).
+"""Monitoring wiring (GH #114, ADR-067; log metrics and Gemini alerts GH #193, ADR-089).
 
 Nothing here talks to GCP. The probes cover what can be checked offline: the alert-policy
 templates have the structure the Monitoring API documents, every placeholder they use is one
-`infra/10-monitoring.sh` renders, and the script's plan -> apply round trip (driven against a
-recording stub `gcloud`) creates on a clean project, updates in place on a re-run, and mutates
-nothing in the print modes. Whether Cloud Monitoring *accepts* a filter or metric type is only
-known at apply time - see docs/runbooks/monitoring-alerts.md, "What was not validated".
+`infra/10-monitoring.sh` renders, every log-based metric a policy queries is one the script
+creates (from lines the app really writes), and the script's plan -> apply round trip (driven
+against a recording stub `gcloud`) creates on a clean project, updates in place on a re-run,
+and mutates nothing in the print modes. Whether Cloud Monitoring *accepts* a filter or metric
+type is only known at apply time - see docs/runbooks/monitoring-alerts.md, "What was not
+validated".
 """
 
 import json
@@ -17,12 +19,17 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
+
+from agentic_librarian.core import search_log
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INFRA = REPO_ROOT / "infra"
 SCRIPT = INFRA / "10-monitoring.sh"
 POLICY_DIR = INFRA / "monitoring" / "policies"
 POLICY_FILES = sorted(POLICY_DIR.glob("*.json"))
+METRIC_DIR = INFRA / "monitoring" / "log-metrics"
+METRIC_FILES = sorted(METRIC_DIR.glob("*.yaml"))
 RUNBOOK = REPO_ROOT / "docs" / "runbooks" / "monitoring-alerts.md"
 
 CHANNEL_PLACEHOLDER = "${NOTIFICATION_CHANNEL}"
@@ -53,7 +60,56 @@ EXPECTED_POLICY_KEYS = {
     "sql-disk",
     "sql-connections",
     "sql-cpu",
+    "gemini-search-queries-daily",
+    "gemini-model-rerouted",
 }
+
+# The two metrics as they were created by hand in prod on 2026-12-14 (`gcloud logging metrics
+# describe`). The files must converge to exactly these, or the first apply would silently
+# change a live metric (and a metricKind/valueType change is refused outright).
+_LOG_FILTER = 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="{}"'
+EXPECTED_LOG_METRICS = {
+    "gemini_search_queries": {
+        "description": (
+            "Gemini Google Search grounding: searches run per grounded call (GH #193, ADR-089). "
+            "Sum = billed search queries (lower bound)."
+        ),
+        "filter": _LOG_FILTER.format("grounded_search"),
+        "valueExtractor": "EXTRACT(jsonPayload.search_queries)",
+        "labelExtractors": {"caller": "EXTRACT(jsonPayload.caller)"},
+        "bucketOptions": {"explicitBuckets": {"bounds": [0.5, 1.5, 2.5, 3.5, 4.5, 6.5, 10.5, 20.5]}},
+        "metricDescriptor": {
+            "metricKind": "DELTA",
+            "valueType": "DISTRIBUTION",
+            "unit": "1",
+            "labels": [{"key": "caller", "valueType": "STRING"}],
+        },
+    },
+    "gemini_model_rerouted": {
+        "description": "A Gemini response named a different model from the one requested (GH #193, ADR-089).",
+        "filter": _LOG_FILTER.format("gemini_model_rerouted"),
+        "labelExtractors": {
+            "requested_model": "EXTRACT(jsonPayload.requested_model)",
+            "model_version": "EXTRACT(jsonPayload.model_version)",
+        },
+        "metricDescriptor": {
+            "metricKind": "DELTA",
+            "valueType": "INT64",
+            "unit": "1",
+            "labels": [
+                {"key": "requested_model", "valueType": "STRING"},
+                {"key": "model_version", "valueType": "STRING"},
+            ],
+        },
+    },
+}
+# Log-based metrics are written against the log entry's resource; the filters above admit both.
+LOG_METRIC_RESOURCES = {"cloud_run_revision", "cloud_run_job"}
+PROMQL_LOG_METRIC = re.compile(r"logging_googleapis_com:user_([a-z0-9_]+)")
+DISTRIBUTION_SUFFIX = re.compile(r"_(sum|count|bucket)$")
+# Alerts on user-defined log-based metrics may only look back 25 hours
+# (https://docs.cloud.google.com/monitoring/alerts/using-promql).
+LOG_METRIC_MAX_LOOKBACK_S = 25 * 3600
 
 
 def _load(path: Path) -> dict:
@@ -115,6 +171,15 @@ def test_policy_conditions_have_documented_shape(path):
     assert 1 <= len(conditions) <= 6
     kinds = {key for c in conditions for key in c if key.startswith("condition")}
     assert len(kinds) == 1, "do not mix log-match and metric conditions in one policy"
+
+    if kinds == {"conditionPrometheusQueryLanguage"}:
+        # A PromQL policy has exactly one condition, and its incidents ignore autoClose (they
+        # close after max(270 s, 2 x evaluationInterval)), so a strategy here would mislead.
+        assert len(conditions) == 1
+        assert policy["combiner"] == "OR"
+        assert "alertStrategy" not in policy
+        return
+
     strategy = policy["alertStrategy"]
     assert _seconds(strategy["autoClose"]) >= 1800
 
@@ -190,6 +255,160 @@ def test_task_failure_alert_tolerates_two_books_failing_by_design():
     assert condition["conditionThreshold"]["thresholdValue"] >= 2 * _deliberate_503s_per_book()
 
 
+# --- log-based metrics and the PromQL policies on them (GH #193, ADR-089) ------------------
+
+
+def _metric_files() -> dict[str, dict]:
+    return {p.stem: yaml.safe_load(p.read_text(encoding="utf-8")) for p in METRIC_FILES}
+
+
+def _range_seconds(text: str) -> int:
+    value, unit = int(text[:-1]), text[-1]
+    return value * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+
+
+PROMQL_POLICY_FILES = [p for p in POLICY_FILES if "conditionPrometheusQueryLanguage" in p.read_text(encoding="utf-8")]
+promql_param = pytest.mark.parametrize("path", PROMQL_POLICY_FILES, ids=lambda p: p.stem)
+
+
+def _promql(path: Path) -> dict:
+    (condition,) = _load(path)["conditions"]
+    return condition["conditionPrometheusQueryLanguage"]
+
+
+def test_log_metric_files_converge_to_the_live_definitions():
+    # Both metrics already exist in prod; any drift here would be applied to them.
+    assert _metric_files() == EXPECTED_LOG_METRICS
+
+
+def test_log_metric_files_need_no_rendering():
+    for path in METRIC_FILES:
+        text = path.read_text(encoding="utf-8")
+        assert "${" not in text and "@" not in text, path.name
+        assert "name" not in yaml.safe_load(text), "the name comes from the file name, as for policies"
+
+
+def test_log_metric_labels_are_declared_and_extracted_alike():
+    for stem, metric in _metric_files().items():
+        declared = {label["key"] for label in metric["metricDescriptor"]["labels"]}
+        assert declared == set(metric["labelExtractors"]), stem
+        is_distribution = metric["metricDescriptor"]["valueType"] == "DISTRIBUTION"
+        assert ("valueExtractor" in metric) == is_distribution == ("bucketOptions" in metric), stem
+
+
+def test_log_metrics_match_the_lines_the_app_actually_writes(capsys):
+    # A renamed message or field in core/search_log would leave the metric (and its alert)
+    # silently at zero; drive the real writers and check every filter and extractor against them.
+    search_log.log_grounded_search(
+        requested_model="gemini-3.5-flash-lite",
+        model_version="gemini-3.5-flash-lite",
+        search_queries=3,
+        grounding_record="present",
+        caller="grounded_llm.generate",
+    )
+    search_log.warn_if_rerouted(
+        "gemini-2.5-flash", type("Response", (), {"model_version": "gemini-3.5-flash-lite"})(), "grounded_llm.generate"
+    )
+    lines = {line["message"]: line for line in map(json.loads, capsys.readouterr().out.splitlines())}
+    assert set(lines) == {search_log.GROUNDED_SEARCH, search_log.MODEL_REROUTED}
+
+    for stem, metric in _metric_files().items():
+        (message,) = re.findall(r'jsonPayload\.message="([^"]+)"', metric["filter"])
+        assert message in lines, f"{stem} counts a line nothing writes"
+        resources = set(re.findall(r'"(cloud_run_[a-z_]+)"', metric["filter"]))
+        assert resources == LOG_METRIC_RESOURCES, stem
+        extractors = [metric.get("valueExtractor", ""), *metric["labelExtractors"].values()]
+        for field in re.findall(r"EXTRACT\(jsonPayload\.(\w+)\)", " ".join(extractors)):
+            assert field in lines[message], f"{stem} extracts {field}, which the line does not carry"
+    assert isinstance(lines[search_log.GROUNDED_SEARCH]["search_queries"], int)
+
+
+@promql_param
+def test_promql_condition_stays_within_the_documented_limits(path):
+    promql = _promql(path)
+    # No migration-only fields, and never disableMetricValidation: the create-time check that
+    # the metric exists is what catches a misspelled metric name.
+    assert set(promql) <= {"query", "duration", "evaluationInterval", "labels"}
+    assert promql["query"].strip()
+    assert _seconds(promql["duration"]) >= 0
+    interval = _seconds(promql["evaluationInterval"])
+    assert interval > 0 and interval % 30 == 0
+    ranges = [_range_seconds(r) for r in re.findall(r"\[(\d+[smhd])\]", promql["query"])]
+    assert ranges
+    for lookback in ranges:
+        # Shorter than the interval would skip data between evaluations.
+        assert interval <= lookback <= LOG_METRIC_MAX_LOOKBACK_S
+
+
+@promql_param
+def test_promql_queries_only_log_metrics_the_script_creates_on_every_resource(path):
+    query = _promql(path)["query"]
+    metrics = _metric_files()
+    selectors = re.findall(r"logging_googleapis_com:user_([a-z0-9_]+)\{([^}]*)\}", query)
+    assert selectors and len(selectors) == len(PROMQL_LOG_METRIC.findall(query)), "every selector needs matchers"
+    resources_by_metric: dict[str, set[str]] = {}
+    for name, matchers in selectors:
+        base = name if name in metrics else DISTRIBUTION_SUFFIX.sub("", name)
+        assert base in metrics, f"{name} is not a metric infra/monitoring/log-metrics creates"
+        is_distribution = metrics[base]["metricDescriptor"]["valueType"] == "DISTRIBUTION"
+        # A distribution is only queryable through _sum/_count/_bucket; a counter has no suffix.
+        assert (name != base) == is_distribution, name
+        # Cloud Monitoring refuses a log-based metric selector without an EXACT
+        # monitored_resource matcher (checked against the prod query API on 2026-12-14).
+        (resource,) = re.findall(r'monitored_resource="([a-z_]+)"', matchers)
+        assert "monitored_resource=~" not in matchers
+        resources_by_metric.setdefault(name, set()).add(resource)
+    for name, resources in resources_by_metric.items():
+        assert resources == LOG_METRIC_RESOURCES, f"{name}: a resource the metric is written on is not alerted on"
+
+
+@promql_param
+def test_promql_sums_delta_points_instead_of_extrapolating(path):
+    # On DELTA metrics sum_over_time() equals the v3 API's ALIGN_SUM; increase() extrapolated to
+    # the window edges and over-counted by ~11% on prod request_count (runbook section 1).
+    query = _promql(path)["query"]
+    assert "sum_over_time(" in query
+    assert "increase(" not in query and "rate(" not in query
+
+
+def test_search_alert_counts_both_resources_and_documents_the_billing():
+    policy = _load(POLICY_DIR / "gemini-search-queries-daily.json")
+    query = _promql(POLICY_DIR / "gemini-search-queries-daily.json")["query"]
+    assert re.search(r"\[24h\]\)\) or vector\(0\)\) > 500$", query)
+    # Without `or vector(0)` one resource with no searches would empty the whole sum.
+    assert query.count("or vector(0)") == 2
+    content = policy["documentation"]["content"]
+    for fact in (
+        "5,000 searches a month",
+        "$14 per 1,000",
+        "1,500 per day per model per project",
+        "Billing > Reports",
+        "Gemini API",
+        "group by SKU",
+        '"Generate content search query gemini 3 free"',
+        "paid",
+    ):
+        assert fact in content, fact
+
+
+def test_reroute_alert_fires_on_any_line_and_names_real_pins():
+    query = _promql(POLICY_DIR / "gemini-model-rerouted.json")["query"]
+    assert query.count("[1h])) > 0") == 2
+    assert query.count("sum by (requested_model, model_version)") == 2
+    content = _load(POLICY_DIR / "gemini-model-rerouted.json")["documentation"]["content"]
+    assert "https://ai.google.dev/gemini-api/docs/deprecations" in content
+    assert "2026-12-01" in content
+    # The pins the email tells the operator to change must exist where it says they are.
+    assert "core/tiers.DEFAULT_GROUNDING_MODEL" in content
+    assert re.search(
+        r"^DEFAULT_GROUNDING_MODEL = ",
+        (REPO_ROOT / "src" / "agentic_librarian" / "core" / "tiers.py").read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert "GEMINI_MODEL (set in deploy.yml)" in content
+    assert "GEMINI_MODEL=" in (REPO_ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+
+
 # --- the script, driven against a recording stub gcloud ------------------------------------
 
 STUB_GCLOUD = r"""#!/usr/bin/env bash
@@ -209,6 +428,13 @@ case "${args}" in
     for a in "$@"; do
       case "${a}" in --policy-from-file=*) cp "${a#--policy-from-file=}" "${STUB_DIR}/sent/" ;; esac
     done ;;
+  *" metrics list "*) cat "${STUB_DIR}/metrics.tsv" 2>/dev/null || true ;;
+  *" metrics create "* | *" metrics update "*)
+    for a in "$@"; do
+      case "${a}" in --config-from-file=*) cp "${a#--config-from-file=}" "${STUB_DIR}/sent_metrics/" ;; esac
+    done
+    # `logging metrics create NAME ...`: NAME is the fourth word.
+    case "${args}" in *" metrics create "*) printf '%s\n' "$4" >>"${STUB_DIR}/metrics.tsv" ;; esac ;;
 esac
 """
 EMAIL = "ops-alerts@example.org"
@@ -233,6 +459,7 @@ class Stub:
     def __init__(self, root: Path):
         self.dir = root / "stub"
         (self.dir / "sent").mkdir(parents=True)
+        (self.dir / "sent_metrics").mkdir()
         gcloud = self.dir / "gcloud"
         gcloud.write_bytes(STUB_GCLOUD.encode("utf-8"))
         gcloud.chmod(0o755)
@@ -266,8 +493,14 @@ class Stub:
     def sent(self) -> dict[str, dict]:
         return {p.stem: _load(p) for p in (self.dir / "sent").glob("*.json")}
 
+    def sent_metrics(self) -> dict[str, str]:
+        return {p.stem: p.read_text(encoding="utf-8") for p in (self.dir / "sent_metrics").glob("*.yaml")}
+
     def seed_policies(self, rows: list[tuple[str, str]]) -> None:
         (self.dir / "policies.tsv").write_text("".join(f"{n}\t{k}\n" for n, k in rows), encoding="utf-8")
+
+    def seed_metrics(self, names: list[str]) -> None:
+        (self.dir / "metrics.tsv").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
 
 
 @pytest.fixture
@@ -286,9 +519,12 @@ def test_render_only_never_calls_gcloud_and_leaves_no_placeholder(stub):
     result = stub.run("--render-only", email=None)
     assert result.returncode == 0, result.stderr
     assert stub.calls() == []
-    assert result.stdout.count("### ") == len(POLICY_FILES)
+    assert result.stdout.count("### ") == len(POLICY_FILES) + len(METRIC_FILES)
+    for path in METRIC_FILES:
+        assert f"### log metric {path.stem}\n" in result.stdout
     assert "${" not in result.stdout
     assert 'resource.label.service_name=\\"librarian-api\\"' in result.stdout
+    assert "logging_googleapis_com:user_gemini_search_queries_sum" in result.stdout
 
 
 @needs_bash
@@ -298,7 +534,9 @@ def test_dry_run_reads_but_changes_nothing(stub):
     assert stub.calls(), "dry-run should look up what exists"
     assert stub.mutating_calls() == []
     assert stub.sent() == {}
+    assert stub.sent_metrics() == {}
     assert result.stdout.count("WOULD RUN: gcloud monitoring policies create") == len(POLICY_FILES)
+    assert result.stdout.count("WOULD RUN: gcloud logging metrics create") == len(METRIC_FILES)
     assert "WOULD RUN: gcloud beta monitoring channels create" in result.stdout
     assert "WOULD RUN: gcloud monitoring uptime create" in result.stdout
     assert "nothing was changed" in result.stdout
@@ -330,6 +568,14 @@ def test_apply_on_a_clean_project_creates_everything_fully_rendered(stub):
     # Every call names the project, so the operator's ambient gcloud project never matters.
     assert all("--project=agentic-librarian-prod" in c for c in calls if not c.startswith("config set"))
 
+    metric_creates = [i for i, c in enumerate(calls) if c.startswith("logging metrics create ")]
+    assert len(metric_creates) == len(METRIC_FILES)
+    assert not any(c.startswith("logging metrics update ") for c in calls)
+    # The PromQL policies are refused at create time unless their metrics already exist.
+    first_policy = min(i for i, c in enumerate(calls) if "monitoring policies create" in c)
+    assert max(metric_creates) < first_policy
+    assert stub.sent_metrics() == {p.stem: p.read_text(encoding="utf-8") for p in METRIC_FILES}
+
 
 @needs_bash
 def test_second_apply_updates_in_place_instead_of_duplicating(stub):
@@ -342,11 +588,27 @@ def test_second_apply_updates_in_place_instead_of_duplicating(stub):
     result = stub.run()
     assert result.returncode == 0, result.stderr
     calls = stub.calls()
-    assert not any(re.search(r"monitoring (channels|uptime|policies) create", c) for c in calls)
+    assert not any(re.search(r"(monitoring (channels|uptime|policies)|logging metrics) create", c) for c in calls)
     updates = [c for c in calls if "monitoring policies update" in c]
     assert len(updates) == len(POLICY_FILES)
     assert all(re.search(r"policies update projects/stub/alertPolicies/\d+ ", c) for c in updates)
     assert sum("monitoring uptime update shelfwright-health-abc123" in c for c in calls) == 1
+    assert sum(c.startswith("logging metrics update ") for c in calls) == len(METRIC_FILES)
+
+
+@needs_bash
+def test_apply_updates_the_log_metrics_already_created_by_hand(stub):
+    # Prod has both metrics from 2026-12-14 (created in the console/CLI); the first scripted
+    # apply must converge them, not fail on ALREADY_EXISTS halfway through.
+    stub.seed_metrics(["some_other_metric", *(p.stem for p in METRIC_FILES)])
+    result = stub.run()
+    assert result.returncode == 0, result.stderr
+    calls = stub.calls()
+    assert not any(c.startswith("logging metrics create ") for c in calls)
+    updated = {c.split()[3] for c in calls if c.startswith("logging metrics update ")}
+    assert updated == {p.stem for p in METRIC_FILES}
+    assert "some_other_metric" not in " ".join(calls), "the script only touches its own metrics"
+    assert stub.sent_metrics() == {p.stem: p.read_text(encoding="utf-8") for p in METRIC_FILES}
 
 
 @needs_bash

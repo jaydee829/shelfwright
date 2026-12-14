@@ -1,0 +1,18 @@
+# Log-based metric (GH #193, ADR-089), applied by infra/10-monitoring.sh. The metric's name is
+# this file's basename. One point per `grounded_search` line (core/search_log), valued at the
+# number of searches that call ran; the sum is what Google bills on Gemini 3+.
+description: "Gemini Google Search grounding: searches run per grounded call (GH #193, ADR-089). Sum = billed search queries (lower bound)."
+filter: 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="grounded_search"'
+valueExtractor: "EXTRACT(jsonPayload.search_queries)"
+labelExtractors:
+  caller: "EXTRACT(jsonPayload.caller)"
+bucketOptions:
+  explicitBuckets:
+    bounds: [0.5, 1.5, 2.5, 3.5, 4.5, 6.5, 10.5, 20.5]
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: "1"
+  labels:
+    - key: caller
+      valueType: STRING

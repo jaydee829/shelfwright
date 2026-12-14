@@ -460,6 +460,15 @@ This file tracks important project configuration, constants, and environment det
   `grounding_record`, `caller`. Metric: filter
   `resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="grounded_search"`;
   sum `EXTRACT(jsonPayload.search_queries)` (a lower bound on billed queries).
+- **Search and reroute alerts (2026-12-14)**: log metrics `gemini_search_queries` (DELTA
+  DISTRIBUTION, label `caller`) and `gemini_model_rerouted` (DELTA INT64, labels
+  `requested_model`, `model_version`), codified in `infra/monitoring/log-metrics/` and applied
+  by `infra/10-monitoring.sh` before the policies. PromQL alerts `gemini-search-queries-daily`
+  (`sum_over_time(..._sum[24h])` over both resources > 500) and `gemini-model-rerouted` (any
+  line in 1 h). PromQL needs an exact `monitored_resource` per selector (regex refused), and
+  `sum_over_time`, not `increase`, is exact on DELTA metrics (runbook `monitoring-alerts.md`
+  §1). Month-to-date searches: Billing > Reports, Service Gemini API, group by SKU
+  ("Generate content search query gemini 3 free" / "... paid").
 - **Keys**: `GEMINI_API_KEY` (secret `librarian-gemini-key`) for every Gemini call;
   `GOOGLE_SEARCH_API_KEY` (secret `librarian-google-search-key`) for Custom Search only.
   Gemini falls back to `GOOGLE_SEARCH_API_KEY` while the split rolls out

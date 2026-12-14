@@ -1,0 +1,16 @@
+# Log-based metric (GH #193, ADR-089), applied by infra/10-monitoring.sh. The metric's name is
+# this file's basename. Counts the `gemini_model_rerouted` WARNING lines (core/search_log).
+description: "A Gemini response named a different model from the one requested (GH #193, ADR-089)."
+filter: 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="gemini_model_rerouted"'
+labelExtractors:
+  requested_model: "EXTRACT(jsonPayload.requested_model)"
+  model_version: "EXTRACT(jsonPayload.model_version)"
+metricDescriptor:
+  metricKind: DELTA
+  valueType: INT64
+  unit: "1"
+  labels:
+    - key: requested_model
+      valueType: STRING
+    - key: model_version
+      valueType: STRING
