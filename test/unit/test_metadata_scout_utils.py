@@ -10,7 +10,7 @@ def mock_search_api_key(request):
     if "api_dependent" in request.keywords:
         yield
     else:
-        with patch.dict("os.environ", {"GOOGLE_SEARCH_API_KEY": "mock_key"}):
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "mock_key"}):
             yield
 
 

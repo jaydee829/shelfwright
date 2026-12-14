@@ -4137,3 +4137,70 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   model); this ADR is about Gemini.
 - ADR-080's JSON + search observation was made on 3.5 Flash-Lite (corrected in place there);
   the re-test with an enforced schema is #193 part B.
+
+### ADR-090: Custom Search is dropped (Google shuts it down 2027-01-01); Hardcover's audio edition credits supply audiobook narrators; the GOOGLE_SEARCH_API_KEY fallback is deprecated (2026-12-14)
+
+**Context:**
+- GH #193 part A. Google shuts the Custom Search JSON API down on 2027-01-01 and has closed it
+  to new customers. Its only caller was `AudiobookScout`: Custom Search found an Audible page,
+  the scout downloaded it (from Cloud Run that mostly failed: Audible blocks it) and Gemini
+  extracted narrators and length. It ran in the ETL, deep and format-completion managers.
+- `HardcoverScout` read only BOOK-level `contributions`, but Hardcover credits narrators on
+  the audiobook EDITION. A book-level "Narrator" credit went into `contributors` and was
+  persisted as a WORK credit; `ScoutManager` fills edition narrators only from
+  `narrator_names`, which Hardcover never set.
+- Operator trial on 25 prod audiobook editions (2026-12-14, read-only; catalog data only):
+  without `AudiobookScout`, Hardcover plus `DirectKnowledgeScout` matched or filled narrators
+  for all 25 (16 exact, 7 filled a gap, 2 found more than stored, none contradicted) and
+  length for all 25 (19 within 3%, 1 within 10%, 5 filled a gap). The scout as it was found
+  narrators for 1 of 25 (book-level); reading the book's audio editions' credits found them
+  for 19 of 25 (14 exact, 4 new, 1 subset), with no contradiction of stored data.
+
+**Decision:**
+- **Remove `AudiobookScout`**, its registrations, the Custom Search call, the Audible page
+  download (`_page_session`), `SEARCH_ENGINE_ID`, and the now-unused `google-api-python-client`
+  and `beautifulsoup4` dependencies (the lock only lost packages). `scratch/scraping_agent.py`,
+  an unreferenced Custom Search prototype, is deleted.
+- **HardcoverScout returns `narrator_names` for an audiobook request**, in this order: the
+  credits of the edition it already selects for the format (`_pick_edition`, which also gives
+  `audio_minutes` and the ISBN as before); else the most-used English or unlabeled audio
+  edition of the same book that credits a narrator (not a boxed set or other derivative, as
+  in `_pick_edition`); else a narrator the book itself credits. A role is a narrator when it
+  contains "narrat" (any case). A narrator credit is never a work contributor, whatever the
+  format; a print or ebook request returns no narrators.
+- **No extra request.** For an audiobook request the existing book query also asks for each
+  edition's `contributions` and, aliased as `audio_editions`, the book's 10 most-used
+  `reading_format_id: 2` ("Listened") editions with theirs. Other formats send the query
+  unchanged. Checked live against Hardcover on 2026-12-14 (schema accepted; two requests per
+  title as before).
+- The record guard is unchanged: the narrators are part of Hardcover's record, so a record
+  `judge_record` refuses contributes none of them.
+- **ScoutManager merges narrators one per person** (`person_key`, as for contributors) and
+  takes a single name given as a string as one name. Two sources now answer for most
+  audiobooks; a spelling difference must not create two narrators.
+- **Deployment:** the service's `--set-secrets` no longer lists `GOOGLE_SEARCH_API_KEY`
+  (`--set-secrets` replaces the whole set, so its mount goes); the deploy's job update adds
+  `--remove-secrets=GOOGLE_SEARCH_API_KEY` for the four Gemini jobs (gcloud applies it before
+  `--update-secrets`; removing an absent key is a no-op). infra/00, 08, 09, 11, 12, 13 and
+  `.env.example` no longer create, grant or mount the search key or set the engine id. CI's
+  dummy construction key is now `GEMINI_API_KEY`.
+- **`core/api_keys`**: `custom_search_api_key` is gone; the `GEMINI_API_KEY` →
+  `GOOGLE_SEARCH_API_KEY` fallback stays, deprecated, for old local `.env` files only.
+  Guard tests assert nothing deployed mounts or sets it.
+
+**Rollout:** merge and deploy. After the deploy, disable the secret
+`librarian-google-search-key`; disable the old key `aglib_search` and retire the old project
+`agenticlibrarian` once logs show no Gemini traffic on it.
+
+**Consequences / residuals:**
+- `DirectKnowledgeScout` is unchanged. Its grounded call answers from the model's memory and
+  in the trial never searched; that is GH #193 part B.
+- When the narrators come from another audio edition than the selected one, they may belong
+  to a different recording than the length and ISBN stored with them (an abridged or
+  re-recorded edition). The trial saw no contradiction; Hardcover lists few such editions.
+- Only the 10 most-used audio editions are read for the fallback, and the selected edition
+  still comes from the 40 most-used English editions.
+- About 6 of 25 audiobooks in the trial had no narrator credit on Hardcover at all; for those,
+  narrators now come from `DirectKnowledgeScout` alone (part B).
+- Many test files still set `GOOGLE_SEARCH_API_KEY` as a dummy construction key; they work
+  through the deprecated fallback and should move to `GEMINI_API_KEY` when it is removed.

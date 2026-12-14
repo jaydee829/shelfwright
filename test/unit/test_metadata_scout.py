@@ -7,12 +7,12 @@ import agentic_librarian.scouts.metadata_scout as md_scout
 
 
 @pytest.fixture(autouse=True)
-def mock_search_api_key(request):
-    """Mock the search API key ONLY for non-live tests."""
+def mock_gemini_api_key(request):
+    """Mock the Gemini key ONLY for non-live tests."""
     if "api_dependent" in request.keywords:
         yield
     else:
-        with patch.dict("os.environ", {"GOOGLE_SEARCH_API_KEY": "mock_key"}):
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "mock_key"}):
             yield
 
 
@@ -143,7 +143,9 @@ def test_create_scout_manager_registers_the_trope_scout_and_no_style_scout():
     assert "StyleScout" not in registered
     assert "LLMTropeScout" in registered
     # The previously-registered scouts must remain.
-    assert {"HardcoverScout", "GoogleBooksScout", "AudiobookScout", "DirectKnowledgeScout"} <= registered
+    assert {"HardcoverScout", "GoogleBooksScout", "DirectKnowledgeScout"} <= registered
+    # GH #193: the Custom Search JSON API shuts down on 2027-01-01.
+    assert "AudiobookScout" not in registered
 
 
 def test_safe_extract_json_handles_fences_prose_and_none():

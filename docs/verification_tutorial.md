@@ -7,8 +7,7 @@ This tutorial guides you through verifying the Infrastructure (Phase 1), the ETL
 ### Prerequisites
 - Docker and Docker Compose installed.
 - Valid API Keys for enrichment (stored in `.env`):
-  - `GOOGLE_SEARCH_API_KEY` (for Metadata/Audiobook scouting)
-  - `SEARCH_ENGINE_ID` (for Google Custom Search)
+  - `GEMINI_API_KEY` (for the LLM scouts and embeddings)
   - `HARDCOVER_API_KEY` (optional, but recommended)
 
 ### Initialize Configuration

@@ -56,7 +56,6 @@ jobs:
           GCP_RUN_BASE_URL: ${{ vars.GCP_RUN_BASE_URL }}
           GCP_ENRICH_INVOKER_SA: ${{ vars.GCP_ENRICH_INVOKER_SA }}
           GCP_IMPORT_TASKS_QUEUE: ${{ vars.GCP_IMPORT_TASKS_QUEUE }}
-          GCP_SEARCH_ENGINE_ID: ${{ vars.GCP_SEARCH_ENGINE_ID }}
           # Firebase WEB config — baked into the SPA at build time (gitignored .env.local isn't
           # in CI). Client-embeddable (not secret); required or the prod SPA can't sign in.
           VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
@@ -72,7 +71,6 @@ jobs:
           : "${GCP_RUN_BASE_URL:?set repo Variable GCP_RUN_BASE_URL (the Cloud Run service base URL)}"
           : "${GCP_ENRICH_INVOKER_SA:?set repo Variable GCP_ENRICH_INVOKER_SA (infra/08-cloud-tasks.sh prints it)}"
           : "${GCP_IMPORT_TASKS_QUEUE:?set repo Variable GCP_IMPORT_TASKS_QUEUE (infra/08-cloud-tasks.sh prints it)}"
-          : "${GCP_SEARCH_ENGINE_ID:?set repo Variable GCP_SEARCH_ENGINE_ID (the Programmable Search Engine id)}"
           : "${VITE_FIREBASE_API_KEY:?set repo Variable VITE_FIREBASE_API_KEY (from frontend/.env.local)}"
           : "${VITE_FIREBASE_AUTH_DOMAIN:?set repo Variable VITE_FIREBASE_AUTH_DOMAIN (from frontend/.env.local)}"
           : "${VITE_FIREBASE_PROJECT_ID:?set repo Variable VITE_FIREBASE_PROJECT_ID (from frontend/.env.local)}"
@@ -110,7 +108,7 @@ jobs:
           POSTGRES_USER: librarian
           POSTGRES_PASSWORD: librarian_secret_password
           POSTGRES_DB: agentic_librarian
-          GOOGLE_SEARCH_API_KEY: dummy-key-for-construction
+          GEMINI_API_KEY: dummy-key-for-construction
         run: |
           pytest -m "not api_dependent and not slow and not live"
 
@@ -125,7 +123,7 @@ jobs:
 
       - name: Smoke-test image in runner (broken images never reach the registry)
         run: |
-          docker run --rm -d -p 8080:8080 -e DATABASE_URL=postgresql://x:x@nohost:5432/x -e GOOGLE_SEARCH_API_KEY=dummy-key-for-construction --name api-smoke "$IMAGE"
+          docker run --rm -d -p 8080:8080 -e DATABASE_URL=postgresql://x:x@nohost:5432/x -e GEMINI_API_KEY=dummy-key-for-construction --name api-smoke "$IMAGE"
           ok=""
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8080/health; then ok=1; break; fi
@@ -203,10 +201,12 @@ jobs:
       # (Variable WEB_FALLBACK_DAILY_CAP). Each search is one grounded call plus one
       # ungrounded extraction, metered like every other grounded call.
       #
-      # GH #193 (ADR-089): GEMINI_API_KEY (secret librarian-gemini-key) is the Gemini-only key;
-      # GOOGLE_SEARCH_API_KEY then serves Custom Search only. The secret must exist and be
-      # readable by the runtime SA BEFORE this deploys, or the deploy fails. The grounding model
-      # is pinned in code (core/tiers.DEFAULT_GROUNDING_MODEL), so no GROUNDING_MODEL here.
+      # GH #193 (ADR-089): GEMINI_API_KEY (secret librarian-gemini-key) is the Gemini-only key.
+      # The secret must exist and be readable by the runtime SA BEFORE this deploys, or the
+      # deploy fails. The grounding model is pinned in code (core/tiers.DEFAULT_GROUNDING_MODEL),
+      # so no GROUNDING_MODEL here. ADR-090: the Custom Search JSON API (shut down 2027-01-01)
+      # is no longer called, so neither its key nor its search engine id is set; leaving
+      # GOOGLE_SEARCH_API_KEY out of --set-secrets removes its old mount.
       #
       # --min-instances=0 is a decision, not a default (ADR-067): one always-on instance at
       # 1 vCPU / 2Gi is $19.71/month at published idle rates against a $25 budget, and the
@@ -223,8 +223,8 @@ jobs:
             --allow-unauthenticated
             --service-account=librarian-api-runtime@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ vars.GCP_CLOUDSQL_CONNECTION }}
-            --set-secrets=DATABASE_URL=librarian-db-url:latest,GOOGLE_SEARCH_API_KEY=librarian-google-search-key:latest,GEMINI_API_KEY=librarian-gemini-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
-            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},SEARCH_ENGINE_ID=${{ vars.GCP_SEARCH_ENGINE_ID }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com,STYLE_SCOUT_MODE=${{ vars.STYLE_SCOUT_MODE || 'tags' }},OPEN_LIBRARY_CONTACT=${{ vars.OPEN_LIBRARY_CONTACT || '' }},WEB_FALLBACK_MODE=${{ vars.WEB_FALLBACK_MODE || 'off' }},WEB_FALLBACK_DAILY_CAP=${{ vars.WEB_FALLBACK_DAILY_CAP || '25' }}
+            --set-secrets=DATABASE_URL=librarian-db-url:latest,GEMINI_API_KEY=librarian-gemini-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
+            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com,STYLE_SCOUT_MODE=${{ vars.STYLE_SCOUT_MODE || 'tags' }},OPEN_LIBRARY_CONTACT=${{ vars.OPEN_LIBRARY_CONTACT || '' }},WEB_FALLBACK_MODE=${{ vars.WEB_FALLBACK_MODE || 'off' }},WEB_FALLBACK_DAILY_CAP=${{ vars.WEB_FALLBACK_DAILY_CAP || '25' }}
             --max-instances=2
             --min-instances=0
             --memory=2Gi
@@ -334,7 +334,10 @@ jobs:
           # The jobs that call Gemini also get GEMINI_API_KEY (GH #193, ADR-089): the infra
           # scripts that created them are one-shot, so the deploy keeps the mount in place.
           # --update-secrets adds or replaces this one entry and leaves the others. The digest
-          # jobs make no model call.
+          # jobs make no model call. The same scripts mounted GOOGLE_SEARCH_API_KEY on these
+          # jobs, for Custom Search and as Gemini's pre-split fallback; Custom Search is gone
+          # (ADR-090), so --remove-secrets takes it off (gcloud applies it before
+          # --update-secrets; removing a key a job no longer has changes nothing).
           GEMINI_JOBS: >-
             style-rescout-apply style-thin-sweep style-vocab-discriminator trope-vocab-discriminator
         run: |
@@ -348,7 +351,7 @@ jobs:
             fi
             secrets=()
             case " ${GEMINI_JOBS} " in
-              *" ${job} "*) secrets=(--update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest) ;;
+              *" ${job} "*) secrets=(--remove-secrets=GOOGLE_SEARCH_API_KEY --update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest) ;;
             esac
             gcloud run jobs update "${job}" --region=us-central1 --project="${GCP_PROJECT_ID}" \
               --image="${IMAGE}" "${secrets[@]}" --quiet

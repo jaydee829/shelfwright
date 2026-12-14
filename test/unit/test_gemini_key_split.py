@@ -1,6 +1,7 @@
-"""GH #193: Gemini reads GEMINI_API_KEY (falling back to the pre-split GOOGLE_SEARCH_API_KEY);
-Custom Search reads GOOGLE_SEARCH_API_KEY only. Every Gemini client is checked, because one
-missed call site keeps sending the Custom Search key to Gemini, which a restricted key refuses."""
+"""GH #193: Gemini reads GEMINI_API_KEY, falling back (deprecated, for old local .env files) to
+the pre-split GOOGLE_SEARCH_API_KEY. Every Gemini client is checked, because one missed call
+site keeps reading the old key. Custom Search is gone (ADR-090): nothing calls it and nothing
+deployed mounts GOOGLE_SEARCH_API_KEY."""
 
 import os
 import re
@@ -13,7 +14,7 @@ from agentic_librarian.core import api_keys
 
 REPO = Path(__file__).resolve().parents[2]
 GEMINI = "gemini-only-key"
-SEARCH = "custom-search-key"
+SEARCH = "pre-split-key"
 
 
 @pytest.fixture
@@ -57,12 +58,6 @@ def built_clients(monkeypatch):
 def test_gemini_key_order(keys, gemini, search, expected):
     keys(gemini, search)
     assert api_keys.gemini_api_key() == expected
-
-
-@pytest.mark.parametrize(("gemini", "search", "expected"), [(GEMINI, SEARCH, SEARCH), (GEMINI, None, None)])
-def test_the_custom_search_key_never_falls_back_to_the_gemini_key(keys, gemini, search, expected):
-    keys(gemini, search)
-    assert api_keys.custom_search_api_key() == expected
 
 
 def _grounded_llm():
@@ -199,55 +194,20 @@ def test_two_different_adk_keys_warn_once_without_the_values(monkeypatch, keys, 
     assert os.environ["GOOGLE_API_KEY"] == google
 
 
-class _FakeCse:
-    def __init__(self):
-        self.list_calls = []
-
-    def cse(self):
-        return self
-
-    def list(self, **kwargs):
-        self.list_calls.append(kwargs)
-        return self
-
-    def execute(self):
-        return {"items": [{"link": "https://www.audible.com/pd/x"}]}
-
-
-def _audible_scout(monkeypatch, built_clients):
-    from agentic_librarian.scouts import metadata_scout
-
-    monkeypatch.setenv("AGENT_BACKEND", "adk")
-    monkeypatch.setenv("SEARCH_ENGINE_ID", "cx-id")
-    builds = []
-    service = _FakeCse()
-
-    def fake_build(name, version, **kwargs):
-        builds.append((name, version, kwargs["developerKey"]))
-        return service
-
-    monkeypatch.setattr(metadata_scout, "build", fake_build)
-    return metadata_scout.AudiobookScout(), builds
-
-
-def test_custom_search_uses_its_own_key_and_never_the_gemini_key(monkeypatch, keys, built_clients):
-    keys(GEMINI, SEARCH)
-    scout, builds = _audible_scout(monkeypatch, built_clients)
-
-    assert scout.search_audible_link("Piranesi") == "https://www.audible.com/pd/x"
-
-    assert builds == [("customsearch", "v1", SEARCH)]
-    assert built_clients == [GEMINI]  # its Gemini extraction client still gets the Gemini key
-
-
-def test_custom_search_refuses_without_its_key_even_when_the_gemini_key_is_set(monkeypatch, keys, built_clients):
-    keys(GEMINI, None)
-    scout, builds = _audible_scout(monkeypatch, built_clients)
-
-    with pytest.raises(ValueError, match="GOOGLE_SEARCH_API_KEY"):
-        scout.search_audible_link("Piranesi")
-
-    assert builds == []
+def test_no_code_calls_the_custom_search_api():
+    """Google shuts the Custom Search JSON API down on 2027-01-01 (ADR-090)."""
+    sources = [
+        path
+        for folder in ("src", "scripts")
+        for path in (REPO / folder).rglob("*.py")
+        if "__pycache__" not in path.parts
+    ]
+    offenders = [
+        str(path.relative_to(REPO))
+        for path in sources
+        if re.search(r"customsearch|googleapiclient|SEARCH_ENGINE_ID|AudiobookScout", path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
 
 
 # --- deployment wiring: the secret is mounted under the name the code reads --------------------------
@@ -263,7 +223,8 @@ def test_the_service_mounts_the_gemini_secret_unconditionally():
     (secrets_flag,) = [p for p in deploy["with"]["flags"].split("--") if p.startswith("set-secrets=")]
     unconditional = re.sub(r"\$\{\{.*?\}\}", "", secrets_flag)
     assert f"{api_keys.GEMINI_KEY_ENV}={SECRET}:latest" in unconditional.split("=", 1)[1].split(",")
-    assert f"{api_keys.CUSTOM_SEARCH_KEY_ENV}=librarian-google-search-key:latest" in unconditional
+    # --set-secrets replaces the whole set, so leaving the old key out removes its mount.
+    assert api_keys.LEGACY_KEY_ENV not in secrets_flag
 
 
 def test_the_secret_is_named_once_and_created_like_the_others():
@@ -279,11 +240,37 @@ def test_the_secret_is_named_once_and_created_like_the_others():
 @pytest.mark.parametrize(
     "script", ["11-style-rescout-jobs.sh", "12-style-vocabulary-jobs.sh", "13-trope-vocabulary-jobs.sh"]
 )
-def test_each_grounded_job_mounts_the_gemini_key(script):
+def test_each_grounded_job_mounts_the_gemini_key_and_not_the_old_key(script):
     code = (REPO / "infra" / script).read_text(encoding="utf-8")
     mounts = re.findall(r'--set-secrets="([^"]+)"', code)
-    grounded = [m for m in mounts if "GOOGLE_SEARCH_API_KEY=" in m]
-    assert grounded and all(f"{api_keys.GEMINI_KEY_ENV}=${{SECRET_GEMINI}}:latest" in m for m in grounded)
+    assert any(f"{api_keys.GEMINI_KEY_ENV}=${{SECRET_GEMINI}}:latest" in m for m in mounts)
+    assert not any(api_keys.LEGACY_KEY_ENV in m for m in mounts)
+    # Nor is the job's account granted the old secret.
+    assert "SECRET_GOOGLE_SEARCH" not in code
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/deploy.yml",
+        ".github/workflows/lint.yml",
+        ".github/workflows/images.yml",
+        ".env.example",
+        "infra/00-config.sh",
+        "infra/08-cloud-tasks.sh",
+        "infra/09-prod-secrets.sh",
+        "infra/11-style-rescout-jobs.sh",
+        "infra/12-style-vocabulary-jobs.sh",
+        "infra/13-trope-vocabulary-jobs.sh",
+    ],
+)
+def test_nothing_deployed_uses_the_old_key_or_the_search_engine(path):
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    assert "SEARCH_ENGINE_ID" not in code
+    assert "librarian-google-search-key" not in code
+    # The one remaining use is the deploy taking the old mount off the jobs.
+    assert code.count(api_keys.LEGACY_KEY_ENV) == code.count(f"--remove-secrets={api_keys.LEGACY_KEY_ENV}")
 
 
 @pytest.mark.parametrize(

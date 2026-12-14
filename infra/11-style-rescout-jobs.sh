@@ -108,11 +108,11 @@ for sa in "${STYLE_JOB_SA}" "${STYLE_SCHEDULER_SA}"; do
   done
 done
 
-# 3) The job SA: Cloud SQL client, the database URL, the search key and the Gemini key (no
-#    other secret), and the reports bucket only.
+# 3) The job SA: Cloud SQL client, the database URL and the Gemini key (no other secret), and
+#    the reports bucket only.
 _retry gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${STYLE_JOB_SA}" --role="roles/cloudsql.client" --condition=None
-for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}" "${SECRET_GEMINI}"; do
+for secret in "${SECRET_NAME}" "${SECRET_GEMINI}"; do
   _retry gcloud secrets add-iam-policy-binding "${secret}" \
     --member="serviceAccount:${STYLE_JOB_SA}" --role="roles/secretmanager.secretAccessor"
 done
@@ -131,7 +131,7 @@ COMMON_JOB_FLAGS=(
   --image="${IMAGE}"
   --service-account="${STYLE_JOB_SA}"
   --set-cloudsql-instances="${CONNECTION_NAME}"
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest"
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest"
   --tasks=1
   --parallelism=1
   --max-retries=0

@@ -27,10 +27,10 @@ export TASKS_QUEUE_NAME="librarian-enrich"
 export TASKS_QUEUE_PATH="projects/${PROJECT_ID}/locations/${REGION}/queues/${TASKS_QUEUE_NAME}"
 export ENRICH_INVOKER_SA_NAME="librarian-enrich-invoker"
 export ENRICH_INVOKER_SA="${ENRICH_INVOKER_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
-export SECRET_GOOGLE_SEARCH="librarian-google-search-key"
 export SECRET_GOOGLE_BOOKS="librarian-google-books-key"
 export SECRET_HARDCOVER="librarian-hardcover-key"
-# GH #193 (ADR-089): Gemini needs its own key; GOOGLE_SEARCH_API_KEY keeps Custom Search only.
+# GH #193 (ADR-089): Gemini's own key. The Custom Search key secret it replaced is no longer
+# created or mounted: Custom Search is gone (ADR-090).
 export SECRET_GEMINI="librarian-gemini-key"
 
 # --- Style re-scout as Cloud Run jobs (GH #72, ADR-081; infra/11-style-rescout-jobs.sh) ---

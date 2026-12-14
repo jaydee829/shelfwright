@@ -54,7 +54,6 @@ def test_new_secrets_are_referenced_only_behind_the_opt_in_variable():
     # ...and the pre-existing ones are still unconditional (the gate did not swallow them).
     for required in (
         "DATABASE_URL=",
-        "GOOGLE_SEARCH_API_KEY=",
         "GEMINI_API_KEY=",
         "GOOGLE_BOOKS_API_KEY=",
         "HARDCOVER_API_KEY=",

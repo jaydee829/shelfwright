@@ -14,7 +14,7 @@ from agentic_librarian.api import internal as internal_mod
 from agentic_librarian.api.main import app
 from agentic_librarian.enrichment import style_scout, tasks, two_phase
 from agentic_librarian.orchestration import definitions
-from agentic_librarian.scouts.metadata_scout import AudiobookScout, DirectKnowledgeScout, LLMTropeScout
+from agentic_librarian.scouts.metadata_scout import DirectKnowledgeScout, LLMTropeScout
 from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.pipeline import Deadline, Subject
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
@@ -322,7 +322,7 @@ def _deep_pass(monkeypatch, mode: str | None, row=None):
     if mode is not None:
         monkeypatch.setenv("STYLE_SCOUT_MODE", mode)
     # The LLM scouts need a key at construction; none of them is called.
-    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
     work_id = uuid4()
     work = MagicMock()
     work.id = work_id
@@ -367,7 +367,7 @@ def _deep_pass(monkeypatch, mode: str | None, row=None):
 
 
 # The deep tier after GH #72: no legacy free-text style scout in any mode.
-DEEP_SCOUTS = [AudiobookScout, DirectKnowledgeScout, LLMTropeScout]
+DEEP_SCOUTS = [DirectKnowledgeScout, LLMTropeScout]
 
 
 @pytest.mark.parametrize(
@@ -427,7 +427,7 @@ def test_a_retired_or_unknown_mode_does_not_fail_a_committed_pass(monkeypatch, m
     ],
 )
 def test_no_scout_manager_carries_a_legacy_style_scout(monkeypatch, factory):
-    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
     names = {type(scout).__name__ for scout, _priority in factory().scouts}
     assert "StyleScout" not in names
 

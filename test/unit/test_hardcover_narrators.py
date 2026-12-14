@@ -1,0 +1,375 @@
+"""GH #193: HardcoverScout supplies audiobook narrators from the audiobook EDITION's credits.
+
+Hardcover credits narrators on the audio edition, not on the book. A trial on 25 prod
+audiobook editions (2026-12-14) found book-level narrator credits for 1 of 25 and edition-level
+ones for 19 of 25. The response shapes below follow what that trial recorded for "Whispers Under
+Ground" and "A Half-Built Garden" (field names and roles as Hardcover sends them)."""
+
+from __future__ import annotations
+
+import pytest
+
+from agentic_librarian.scouts import metadata_scout as md_scout
+
+TITLE = "Whispers Under Ground"
+AUTHOR = "Ben Aaronovitch"
+NARRATOR = "Kobna Holdbrook-Smith"
+
+
+def _credit(name: str, role: str | None = "Author") -> dict:
+    return {"author": {"name": name}, "contribution": role}
+
+
+def _edition(
+    edition_format: str | None,
+    *,
+    users: int,
+    credits: list[dict] | None = None,
+    isbn: str | None = None,
+    audio_seconds: int | None = None,
+    title: str = TITLE,
+    language: str | None = "en",
+    reading_format: str | None = "Listened",
+) -> dict:
+    return {
+        "title": title,
+        "isbn_13": isbn,
+        "edition_format": edition_format,
+        "pages": None,
+        "audio_seconds": audio_seconds,
+        "release_date": "2012-07-26",
+        "users_count": users,
+        "country": None,
+        "language": {"code2": language} if language else None,
+        "reading_format": {"format": reading_format} if reading_format else None,
+        "contributions": credits if credits is not None else [_credit(AUTHOR)],
+    }
+
+
+def _search_response(title: str = TITLE, author: str = AUTHOR, book_id: str = "432534") -> dict:
+    hit = {"document": {"id": book_id, "title": title, "author_names": [author], "users_read_count": 120}}
+    return {"data": {"search": {"results": {"hits": [hit]}}}}
+
+
+def _book_response(
+    *,
+    editions: list[dict],
+    audio_editions: list[dict] | None = None,
+    book_credits: list[dict] | None = None,
+    title: str = TITLE,
+) -> dict:
+    book = {
+        "title": title,
+        "description": "The third Rivers of London novel.",
+        "pages": 432,
+        "release_date": "2012-07-26",
+        "contributions": book_credits if book_credits is not None else [_credit(AUTHOR)],
+        "moods": [],
+        "genres": [],
+        "editions": editions,
+    }
+    if audio_editions is not None:
+        book["audio_editions"] = audio_editions
+    return {"data": {"books": [book]}}
+
+
+class _Recorder:
+    """Replays Hardcover responses in order and records each GraphQL request."""
+
+    def __init__(self, *responses: dict) -> None:
+        self._responses = list(responses)
+        self.requests: list[dict] = []
+
+    def __call__(self, method: str, url: str, **kwargs) -> dict:
+        self.requests.append(kwargs.get("json") or {})
+        return self._responses.pop(0)
+
+
+def _scout(monkeypatch, *responses: dict) -> tuple[md_scout.HardcoverScout, _Recorder]:
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    recorder = _Recorder(*responses)
+    monkeypatch.setattr(scout, "_make_request", recorder)
+    return scout, recorder
+
+
+# The selected edition (the Audible one, which has an ISBN) credits the narrator.
+SELECTED_AUDIBLE = _edition(
+    "Audible",
+    users=3,
+    isbn="9781780628493",
+    audio_seconds=36720,
+    credits=[_credit(AUTHOR), _credit(NARRATOR, "Narrator")],
+)
+
+
+def test_the_selected_audio_editions_narrators_win(monkeypatch):
+    # A more-read audio edition credits someone else (another recording): the selected
+    # edition's own credit is the one that describes the length and ISBN stored with it.
+    other_recording = _edition("Audiobook", users=40, credits=[_credit(AUTHOR), _credit("A Full Cast", "Narrator")])
+    scout, recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            editions=[_edition("Audiobook", users=8, audio_seconds=36840), SELECTED_AUDIBLE],
+            audio_editions=[other_recording, SELECTED_AUDIBLE],
+        ),
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == [NARRATOR]
+    assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+    assert record["audio_minutes"] == 612  # from the selected edition, as before
+    assert record["isbn_13"] == "9781780628493"
+    assert record["edition_format"] == "Audible"
+    assert len(recorder.requests) == 2  # search + book: the edition credits ride in the book query
+
+
+def test_falls_back_to_the_most_read_english_audio_edition_that_credits_a_narrator(monkeypatch):
+    selected = _edition("Audiobook", users=84, isbn="9781250210357", audio_seconds=50400)
+    scout, recorder = _scout(
+        monkeypatch,
+        _search_response("A Half-Built Garden", "Ruthanna Emrys"),
+        _book_response(
+            title="A Half-Built Garden",
+            book_credits=[_credit("Ruthanna Emrys")],
+            editions=[selected],
+            audio_editions=[
+                # Most read, but a boxed set that holds the book: another record's credit.
+                _edition(
+                    "Audible",
+                    users=500,
+                    title="A Half-Built Garden Boxed Set",
+                    credits=[_credit("Box Set Reader", "Narrator")],
+                ),
+                # A German recording.
+                _edition("Hörbuch", users=200, language="de", credits=[_credit("Ein Sprecher", "Narrator")]),
+                selected,
+                _edition(
+                    "Audible",
+                    users=12,
+                    title="A Half-Built Garden",
+                    credits=[_credit("Kate Handford", "Narrator"), _credit("Ruthanna Emrys")],
+                ),
+                _edition("Audiobook", users=0, language=None, credits=[_credit("Less Read Reader", "Narrator")]),
+            ],
+        ),
+    )
+
+    record = scout.search("A Half-Built Garden", "Ruthanna Emrys", format="audiobook")
+
+    assert record["narrator_names"] == ["Kate Handford"]
+    assert record["contributors"] == [{"name": "Ruthanna Emrys", "role": "Author"}]
+    assert record["audio_minutes"] == 840  # still the selected edition's length
+    assert record["isbn_13"] == "9781250210357"
+    assert len(recorder.requests) == 2
+
+
+def test_an_audio_edition_with_no_language_may_supply_the_narrator(monkeypatch):
+    # Hardcover leaves `language` empty on many audio editions; the trial counted those.
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            editions=[_edition("Audiobook", users=8, isbn="9781780628493")],
+            audio_editions=[_edition(None, users=5, language=None, credits=[_credit(NARRATOR, "Narrator")])],
+        ),
+    )
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+def test_no_narrator_credit_anywhere_gives_no_narrators(monkeypatch):
+    scout, recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            editions=[_edition("Audiobook", users=8, isbn="9781780628493", audio_seconds=36840)],
+            audio_editions=[_edition("Audible", users=3), _edition("Audiobook", users=1, credits=[])],
+        ),
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == []
+    assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+    assert record["audio_minutes"] == 614
+    assert len(recorder.requests) == 2
+
+
+@pytest.mark.parametrize("role", ["Narrator", "narrator", "Narrated by", "NARRATION"])
+def test_a_book_level_narrator_credit_is_a_narrator_not_a_work_credit(monkeypatch, role):
+    # Seen once in the trial ("Impact Winter: Season 2"): the book itself credits the narrator.
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            book_credits=[_credit(AUTHOR), _credit(NARRATOR, role), _credit("Cover Person", "Cover Artist")],
+            editions=[_edition("Audiobook", users=8, isbn="9781780628493")],
+            audio_editions=[_edition("Audiobook", users=8)],
+        ),
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == [NARRATOR]
+    assert record["contributors"] == [
+        {"name": AUTHOR, "role": "Author"},
+        {"name": "Cover Person", "role": "Cover Artist"},
+    ]
+
+
+def test_an_edition_credit_wins_over_a_book_level_narrator_credit(monkeypatch):
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            book_credits=[_credit(AUTHOR), _credit("Book Level Reader", "Narrator")],
+            editions=[SELECTED_AUDIBLE],
+            audio_editions=[SELECTED_AUDIBLE],
+        ),
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == [NARRATOR]
+    assert [c["name"] for c in record["contributors"]] == [AUTHOR]
+
+
+def test_one_edition_naming_a_narrator_twice_gives_one_name(monkeypatch):
+    twice = _edition(
+        "Audible",
+        users=3,
+        isbn="9781780628493",
+        credits=[_credit(NARRATOR, "Narrator"), _credit("kobna holdbrook-smith", "narrator"), _credit(AUTHOR)],
+    )
+    scout, _recorder = _scout(monkeypatch, _search_response(), _book_response(editions=[twice], audio_editions=[twice]))
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+@pytest.mark.parametrize("fmt", ["Paperback", "hardcover", "ebook"])
+def test_a_non_audiobook_request_asks_for_no_edition_credits_and_returns_no_narrator(monkeypatch, fmt):
+    scout, recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            book_credits=[_credit(AUTHOR), _credit(NARRATOR, "Narrator")],
+            editions=[
+                _edition("Paperback", users=50, isbn="9780575097643", reading_format="Read", credits=[]),
+                _edition("Kindle", users=20, isbn="9780575097650", reading_format="Ebook", credits=[]),
+            ],
+        ),
+    )
+
+    record = scout.search(TITLE, AUTHOR, format=fmt)
+
+    assert len(recorder.requests) == 2
+    book_query = recorder.requests[1]["query"]
+    assert "audio_editions" not in book_query
+    assert "reading_format_id" not in book_query
+    # A print or ebook edition has no narrator, and a narrator is never a work credit.
+    assert record["narrator_names"] == []
+    assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+
+
+def test_an_audiobook_request_folds_the_audio_editions_into_the_book_query(monkeypatch):
+    scout, recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(editions=[SELECTED_AUDIBLE], audio_editions=[]),
+    )
+
+    scout.search(TITLE, AUTHOR, format="Audiobook")
+
+    book_query = recorder.requests[1]["query"]
+    assert "audio_editions: editions(" in book_query
+    assert "reading_format_id: {_eq: 2}" in book_query
+    assert recorder.requests[1]["variables"] == {"id": 432534}
+
+
+# --- through ScoutManager: the record guard and the merge ---------------------------------------
+
+
+class _GenreScout(md_scout.BaseScout):
+    """A second source so the merged record is not empty when Hardcover's is refused."""
+
+    def search(self, title: str, author: str, **kwargs) -> dict:
+        return {"genres": ["Fantasy"]}
+
+
+def test_scout_manager_merges_hardcover_narrators_as_narrators(monkeypatch):
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[SELECTED_AUDIBLE], audio_editions=[SELECTED_AUDIBLE])
+    )
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+
+    merged = manager.enrich(TITLE, AUTHOR, format="audiobook")
+
+    assert merged["narrator_names"] == [NARRATOR]
+    assert merged["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+    assert merged["audio_minutes"] == 612
+    assert merged["isbn_13"] == "9781780628493"
+    assert merged["source_priority"] == ["HardcoverScout"]
+
+
+class _ModelNarrators(md_scout.BaseScout):
+    """Stands in for DirectKnowledgeScout: a model writes the names its own way."""
+
+    def search(self, title: str, author: str, **kwargs) -> dict:
+        return {"title": title, "narrator_names": ["kobna holdbrook smith", "Second Voice"]}
+
+
+def test_two_sources_naming_one_narrator_merge_to_one_name(monkeypatch):
+    # Hardcover and the model now both answer for most audiobooks (the trial: 16 of 25 exact
+    # for each); a spelling difference must not become two narrators.
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[SELECTED_AUDIBLE], audio_editions=[SELECTED_AUDIBLE])
+    )
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+    manager.register_scout(_ModelNarrators(), priority=2)
+
+    merged = manager.enrich(TITLE, AUTHOR, format="audiobook")
+
+    assert merged["narrator_names"] == [NARRATOR, "Second Voice"]
+
+
+def test_a_single_narrator_given_as_a_string_is_one_name():
+    class OneName(md_scout.BaseScout):
+        def search(self, title: str, author: str, **kwargs) -> dict:
+            return {"narrator_names": NARRATOR}
+
+    manager = md_scout.ScoutManager()
+    manager.register_scout(OneName(), priority=1)
+
+    assert manager.enrich(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+def test_a_narrator_from_another_books_record_never_reaches_the_merge(monkeypatch):
+    # Hardcover's only hit is another book by the same author: the record guard refuses the
+    # whole record, its narrator credit included.
+    foxglove_edition = _edition(
+        "Audible",
+        users=30,
+        title="Foxglove Summer",
+        isbn="9781409155164",
+        audio_seconds=40000,
+        credits=[_credit(AUTHOR), _credit(NARRATOR, "Narrator")],
+    )
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response("Foxglove Summer", AUTHOR, book_id="2938358"),
+        _book_response(title="Foxglove Summer", editions=[foxglove_edition], audio_editions=[foxglove_edition]),
+    )
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+    manager.register_scout(_GenreScout(), priority=2)
+
+    merged = manager.enrich(TITLE, AUTHOR, format="audiobook")
+
+    assert merged["narrator_names"] == []
+    assert merged["source_priority"] == ["_GenreScout"]
+    assert merged["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+    assert "audio_minutes" not in merged and "isbn_13" not in merged

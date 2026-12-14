@@ -34,7 +34,7 @@ guard expects. This calls Hardcover and Google Books only; it does not touch the
 
 ```bash
 docker run --rm -v "$PWD":/app -w /app \
-  -e HARDCOVER_API_KEY -e GOOGLE_BOOKS_API_KEY -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY \
+  -e HARDCOVER_API_KEY -e GOOGLE_BOOKS_API_KEY -e GEMINI_API_KEY \
   agentic_librarian-app:latest python scripts/scout_smoke.py
 ```
 

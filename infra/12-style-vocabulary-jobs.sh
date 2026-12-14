@@ -4,10 +4,10 @@
 #
 # Creates:
 #   - two job service accounts, each with only what its job reads:
-#       style-vocab-job   (the discriminator): Cloud SQL client; the database URL, search key
-#                         and Gemini key secrets. No bucket: it reads and writes the database only.
+#       style-vocab-job   (the discriminator): Cloud SQL client; the database URL and Gemini
+#                         key secrets. No bucket: it reads and writes the database only.
 #       style-digest-job  (the digest): Cloud SQL client; the database URL and the SMTP password
-#                         secrets. No search key: it makes no model call.
+#                         secrets. No Gemini key: it makes no model call.
 #     (infra/11's style-rescout-job also holds object admin on the reports bucket and no SMTP
 #     secret, so it is not reused.)
 #   - two Cloud Run jobs on the image the service runs now: style-vocab-discriminator (a daily
@@ -108,12 +108,10 @@ for sa in "${STYLE_VOCAB_JOB_SA}" "${STYLE_DIGEST_JOB_SA}" "${STYLE_VOCAB_SCHEDU
 done
 
 # 2) Grants, each named.
-#    discriminator: Cloud SQL client; secrets: database URL, search key, Gemini key.
+#    discriminator: Cloud SQL client; secrets: database URL, Gemini key.
 _retry gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/cloudsql.client" --condition=None
 _retry gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
-  --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
-_retry gcloud secrets add-iam-policy-binding "${SECRET_GOOGLE_SEARCH}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
 _retry gcloud secrets add-iam-policy-binding "${SECRET_GEMINI}" \
   --member="serviceAccount:${STYLE_VOCAB_JOB_SA}" --role="roles/secretmanager.secretAccessor"
@@ -146,7 +144,7 @@ COMMON_JOB_FLAGS=(
 )
 _retry gcloud run jobs create "${STYLE_DISCRIMINATOR_JOB}" "${COMMON_JOB_FLAGS[@]}" \
   --service-account="${STYLE_VOCAB_JOB_SA}" \
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest" \
   --task-timeout="${DISCRIMINATOR_TASK_TIMEOUT}" \
   --set-env-vars="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},AGENT_BACKEND=adk,PYTHONUNBUFFERED=1" \
   --args="${DISCRIMINATOR_ARGS}"

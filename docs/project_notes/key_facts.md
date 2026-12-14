@@ -356,7 +356,7 @@ This file tracks important project configuration, constants, and environment det
   `style-vocab-discriminator` (daily 03:00 America/Los_Angeles, 2 h) and `style-vocab-digest`
   (Mondays 08:00, 10 min), triggers `style-vocab-discriminator-daily` and
   `style-vocab-digest-weekly` created PAUSED. SAs `style-vocab-job@` (Cloud SQL client;
-  `librarian-db-url`, `librarian-google-search-key`), `style-digest-job@` (Cloud SQL client;
+  `librarian-db-url`, `librarian-gemini-key`), `style-digest-job@` (Cloud SQL client;
   `librarian-db-url`, `librarian-smtp-password`), `style-vocab-scheduler@`
   (`roles/run.jobsExecutor` on the two jobs). The digest job's mail settings are copied from
   the live service by the setup script; the digest goes to `ACCESS_REQUEST_NOTIFY_TO`.
@@ -469,28 +469,31 @@ This file tracks important project configuration, constants, and environment det
   `sum_over_time`, not `increase`, is exact on DELTA metrics (runbook `monitoring-alerts.md`
   §1). Month-to-date searches: Billing > Reports, Service Gemini API, group by SKU
   ("Generate content search query gemini 3 free" / "... paid").
-- **Keys**: `GEMINI_API_KEY` (secret `librarian-gemini-key`) for every Gemini call;
-  `GOOGLE_SEARCH_API_KEY` (secret `librarian-google-search-key`) for Custom Search only.
-  Gemini falls back to `GOOGLE_SEARCH_API_KEY` while the split rolls out
-  (`core/api_keys.gemini_api_key`). Mounted on `librarian-api` and the jobs
-  `style-rescout-apply`, `style-thin-sweep`, `style-vocab-discriminator`,
-  `trope-vocab-discriminator` (deploy.yml re-asserts the jobs' mount on every deploy; digest
-  jobs need neither key). ADK: `GOOGLE_API_KEY` is filled only when neither it nor
+- **Keys**: `GEMINI_API_KEY` (secret `librarian-gemini-key`) for every Gemini call.
+  Mounted on `librarian-api` and the jobs `style-rescout-apply`, `style-thin-sweep`,
+  `style-vocab-discriminator`, `trope-vocab-discriminator` (deploy.yml re-asserts the jobs'
+  mount on every deploy and removes their old `GOOGLE_SEARCH_API_KEY` mount; digest jobs need
+  no key). Custom Search is gone (ADR-090, 2026-12-14): nothing mounts
+  `GOOGLE_SEARCH_API_KEY` after that PR deploys. Gemini's fallback to it
+  (`core/api_keys.gemini_api_key`) is deprecated and kept for old local `.env` files only. ADK: `GOOGLE_API_KEY` is filled only when neither it nor
   `GEMINI_API_KEY` is set (google-genai reads `GEMINI_API_KEY` itself).
 
 ## API keys and GCP projects (2026-12-14)
 - **Books**: secret `librarian-google-books-key` v2 = a key in agentic-librarian-prod,
   restricted to `books.googleapis.com` ("Shelfwright prod - Google Books"). Live.
-- **Gemini + Custom Search**: secret `librarian-google-search-key` latest = v3, a copy of the
-  OLD project's key `aglib_search` (project `agenticlibrarian`). **It can't move yet**:
+- **Gemini + Custom Search (retiring, ADR-090)**: secret `librarian-google-search-key`
+  latest = v3, a copy of the OLD project's key `aglib_search` (project `agenticlibrarian`).
+  Unmounted everywhere once the ADR-090 PR deploys; disable the secret after that deploy, and
+  disable `aglib_search` / retire the old project once logs show no Gemini traffic on it. **It can't move yet**:
   `gemini-2.5-flash` and `-lite` answer 404 "no longer available to new users" for keys from a
   project that never used them. v2 (a prod key) is DISABLED and waits for GH #193.
 - **Key types**: the Cloud Console refuses to restrict one key to both the Gemini API and
-  Custom Search (they need different key types, "auth keys" and "standard keys"). #193 should
-  use a Gemini-only key with its own secret and a separate Custom Search key.
+  Custom Search (they need different key types, "auth keys" and "standard keys"). #193 gave
+  Gemini its own key (ADR-089); Custom Search was then dropped (ADR-090).
 - **Dev key**: "Shelfwright dev - local .env" in agentic-librarian-prod; both local `.env`
-  files use it for `GOOGLE_BOOKS_API_KEY` only. `GOOGLE_SEARCH_API_KEY` stays `aglib_search`
-  until #193.
+  files use it for `GOOGLE_BOOKS_API_KEY` only. A local `.env` still holding
+  `GOOGLE_SEARCH_API_KEY` (`aglib_search`) should move to `GEMINI_API_KEY` before that key is
+  disabled.
 - **Old project `agenticlibrarian`**: only `aglib_search` remains (`aglib_books` and
   `aglib_all` deleted 2026-12-14, restorable for 30 days; service account `aglib-341`
   disabled). Retire the project after #193.

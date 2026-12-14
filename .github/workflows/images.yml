@@ -40,7 +40,7 @@ jobs:
       # Mirrors deploy.yml's in-runner smoke so a PR exercises what the deploy will.
       - name: Smoke-test image
         run: |
-          docker run --rm -d -p 8080:8080 -e DATABASE_URL=postgresql://x:x@nohost:5432/x -e GOOGLE_SEARCH_API_KEY=dummy-key-for-construction --name api-smoke librarian-api:pr
+          docker run --rm -d -p 8080:8080 -e DATABASE_URL=postgresql://x:x@nohost:5432/x -e GEMINI_API_KEY=dummy-key-for-construction --name api-smoke librarian-api:pr
           ok=""
           for _ in $(seq 1 30); do
             if curl -fsS http://localhost:8080/health; then ok=1; break; fi
