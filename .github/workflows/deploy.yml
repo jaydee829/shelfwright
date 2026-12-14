@@ -331,6 +331,12 @@ jobs:
           STYLE_JOBS: >-
             style-rescout-apply style-thin-sweep style-vocab-discriminator style-vocab-digest
             trope-vocab-discriminator trope-vocab-digest
+          # The jobs that call Gemini also get GEMINI_API_KEY (GH #193, ADR-089): the infra
+          # scripts that created them are one-shot, so the deploy keeps the mount in place.
+          # --update-secrets adds or replaces this one entry and leaves the others. The digest
+          # jobs make no model call.
+          GEMINI_JOBS: >-
+            style-rescout-apply style-thin-sweep style-vocab-discriminator trope-vocab-discriminator
         run: |
           set -o pipefail
           existing="$(gcloud run jobs list --region=us-central1 --project="${GCP_PROJECT_ID}" --format=json \
@@ -340,7 +346,11 @@ jobs:
               echo "Cloud Run job ${job} does not exist yet (its infra/11, infra/12 or infra/13 setup script has not run): skipped."
               continue
             fi
+            secrets=()
+            case " ${GEMINI_JOBS} " in
+              *" ${job} "*) secrets=(--update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest) ;;
+            esac
             gcloud run jobs update "${job}" --region=us-central1 --project="${GCP_PROJECT_ID}" \
-              --image="${IMAGE}" --quiet
+              --image="${IMAGE}" "${secrets[@]}" --quiet
             echo "Cloud Run job ${job} now runs ${IMAGE}."
           done

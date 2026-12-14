@@ -10,12 +10,13 @@ owner's approval of that step.
 WSL shell at `~/agentic_librarian`, the tools docker-wrapped, with this prefix written `$RUN`:
 
 ```bash
-RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
 ```
 
 The trope discriminator uses the style discriminator's models (`STYLE_RESEARCH_MODEL` for the
 grounded research, `STYLE_CLASSIFY_MODEL` for the decision; both default to the grounding
-model, gemini-2.5-flash) and the production search key.
+model, gemini-3.5-flash-lite since ADR-089) and the production Gemini key (`GEMINI_API_KEY`,
+falling back to `GOOGLE_SEARCH_API_KEY` until that key is restricted to Custom Search).
 
 ## §1 What changes, and what does not
 
@@ -60,16 +61,17 @@ decision history); `-e TROPE_DOWNGRADE_DISCARD_DECISIONS=1` overrides it knowing
 Per proposal: 1 to 3 grounded research calls (3 when the search does not fire twice), 1
 ungrounded decision call, at most 1 embedding. Estimate, not measured, at the style
 discriminator's token counts (`style-rescout.md` §9): about $0.006 per proposal, $0.01-$0.015
-with retries, while the free grounded prompts last; past them add $0.035 per grounded call.
+with retries, while the free grounding lasts; past it add $0.014 per search query (Gemini 3+,
+ADR-089; a research call runs about 2 queries).
 The structural screens (a spelling variant of one approved trope; a genre/mood fallback) cost
 nothing.
 
-The trope job runs `--max-grounded-calls 50` (at least 16 proposals a day; at most $1.75 a
-day if every call were past the free tier). The 1,500 grounded prompts a day on
-gemini-2.5-flash are shared: style discriminator 50, trope discriminator 50, the style
-re-scout (owner cap 1,300 while it runs), and enrichment. Each job's cap is its own; nothing
-enforces the sum. While the re-scout runs at 1,300, resume the trope trigger only if the
-remaining margin covers the day's enrichment.
+The trope job runs `--max-grounded-calls 50` (at least 16 proposals a day; roughly $1.40 a
+day at 2 queries a call if every query were past the free tier). On Gemini 3+ the free
+grounding is 5,000 search queries a month across the account, shared: style discriminator
+50 calls a day, trope discriminator 50, the style re-scout while it runs, and enrichment.
+Each job's cap is its own; nothing enforces the sum. Watch the month's total with the
+`grounded_search` log metric (`docs/project_notes/key_facts.md`).
 
 How many proposals to expect (read-only, pre-approved): tropes linked by exactly one work
 approximate what new books propose, and `created_at` (set from the migration on) gives the

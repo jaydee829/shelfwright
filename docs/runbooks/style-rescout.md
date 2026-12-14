@@ -12,12 +12,13 @@ a plain WSL shell at `~/agentic_librarian`, the tools docker-wrapped. With the p
 has this prefix, written `$RUN` below:
 
 ```bash
-RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY -e GOOGLE_SEARCH_API_KEY -e STYLE_RESEARCH_MODEL -e STYLE_CLASSIFY_MODEL agentic_librarian-app:latest'
 ```
 
-`GOOGLE_SEARCH_API_KEY` must be the production key (Secret Manager
-`librarian-google-search-key`): the grounding allowance is per Google Cloud project, and
-the estimates below assume the re-scout shares it with production. A dry run needs no key.
+`GEMINI_API_KEY` must be the production Gemini key (Secret Manager `librarian-gemini-key`,
+ADR-089); without it the tools fall back to `GOOGLE_SEARCH_API_KEY` (`librarian-google-search-key`),
+which works only until that key is restricted to Custom Search. The estimates below assume
+the re-scout shares the grounding allowance with production. A dry run needs no key.
 Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--report` and
 `--ids` also takes `gs://bucket/object` (§8), with the same never-overwrite rule.
 
@@ -61,7 +62,9 @@ gcloud sql backups list --instance=librarian-sql --limit=3   # the new one is SU
 Two settings, both optional: `STYLE_RESEARCH_MODEL` (the one grounded call per entity)
 and `STYLE_CLASSIFY_MODEL` (three classify calls, the memory probe and the memory classify,
 all ungrounded). Unset, both are the grounding model (`GROUNDING_MODEL`, default
-`gemini-2.5-flash`), which is what the 2026-12 trials ran on.
+`gemini-3.5-flash-lite` since ADR-089). The 2026-12 trials asked for `gemini-2.5-flash`, but
+Google had retired it on 2026-12-01 and was answering with `gemini-3.5-flash-lite`, so that
+is what they really ran on. The 2.5 columns below are kept as the record of that analysis.
 
 **Pricing, checked 2026-12-12** on the Gemini API pricing page
 (https://aistudio.google.com/docs/pricing, which `ai.google.dev/gemini-api/docs/pricing`
@@ -108,6 +111,11 @@ through 2026-12-31, then $1.50 / $7.50. These are in `style_vocab/settings.py`
 Worst case (every research call retried twice because the search did not fire) is about
 3 times the grounding figure, but a call whose search did not fire cites no source and on
 2.5 is not billed as a grounded prompt. A 50-entity pilot is about $1 to $3.
+
+> **Superseded 2026-12-14 (ADR-089):** both models are pinned to `gemini-3.5-flash-lite`
+> (the model that was answering anyway). Grounding is billed per search query: 5,000 a month
+> free across the account, then $14 per 1,000. Count queries with the `grounded_search` log
+> metric (`docs/project_notes/key_facts.md`). The recommendation below is the 2026-12-12 one.
 
 **Recommendation.**
 - Research: keep **`gemini-2.5-flash`** (leave `STYLE_RESEARCH_MODEL` unset). Its per-prompt
@@ -233,9 +241,9 @@ $RUN python scripts/rescout_styles.py --apply --report data/reports/style-rescou
   --max-calls 8000 --max-grounded-calls 1000 --concurrency 2
 ```
 
-`--max-grounded-calls 1000` a day leaves about 500 of 2.5 Flash's 1,500 free grounded
-prompts for production enrichment. On a Gemini 3+ research model, set it from the monthly
-budget instead (5,000 queries free a month at about 3 queries a call: about 1,600 calls a
+`--max-grounded-calls 1000` a day was sized to leave about 500 of 2.5 Flash's 1,500 free
+grounded prompts for production enrichment. The research model is Gemini 3+ now (ADR-089),
+so set it from the monthly budget instead (5,000 queries free a month at about 3 queries a call: about 1,600 calls a
 month before paid queries). `--only works authors` etc. narrows a plan.
 
 Each run ends with coverage per kind. The catalog is covered when the plan's
@@ -333,7 +341,7 @@ of the same report continues (entities with a scout attempt since the report's
 `generated_at` are skipped; progress lives in the scout records, not the report). When a
 run's summary says "Nothing remains in this report", pause the daily trigger. Resume the
 weekly sweep only after that: with both enabled the Monday runs would contend for the apply
-lock (the later one refuses, spending nothing) and could use the whole 1,500 free allowance.
+lock (the later one refuses, spending nothing) and could use much of the free grounding allowance.
 
 **Stop, pause, logs:**
 
@@ -472,9 +480,10 @@ was cited is not measured yet (#214 item 1).
   (the line format: `- Point: finding` bullets ending in `VERIFIED:` / `SOURCES:` / identity
   lines). These are what the scout sends and what `prompt_versions` names.
 - **Preserved, inactive:** `research_*_json` (one JSON object per answer, no URLs requested).
-  These are pinned and tested but never sent: on gemini-2.5-flash a JSON answer comes back with
-  no `grounding_metadata`, so it cannot pass the evidence gate. GH #193 tests them on Gemini
-  3/4 with an enforced schema (issues.md has the exact test). Render one with
+  These are pinned and tested but never sent: in the ADR-080 trials a JSON answer came back with
+  no `grounding_metadata`, so it cannot pass the evidence gate (those calls asked for
+  gemini-2.5-flash and were answered by 3.5 Flash-Lite, ADR-089). GH #193 part B tests them
+  with an enforced schema (issues.md has the exact test). Render one with
   `research.build_work_research_prompt(..., as_json=True)` (and the author, narrator and
   edition builders).
 - Either kind of answer reads back with `research.parse_research_note` (JSON first, the line
@@ -519,12 +528,13 @@ alias lookups. Legacy free-text styles are never a comparison target; they are o
 inputs for the trial ("what if this were proposed?").
 
 **Per proposal:** one grounded research call (up to three when the search does not fire),
-one ungrounded decision call, and two embeddings at most. Estimate, not measured, on
-gemini-2.5-flash ($0.30 / $2.50 per 1M input / output tokens, thinking billed as output):
-research about 2,000 input (with search results) and 1,500 output tokens, about $0.004;
-decision about 1,500 in and 600 out, about $0.002; embeddings under $0.0001. **About $0.006
-per proposal ($0.01-$0.015 when the research is retried)** while the 1,500 free grounded
-prompts a day last; past them add $0.035 per grounded call.
+one ungrounded decision call, and two embeddings at most. Estimate, not measured, at
+$0.30 / $2.50 per 1M input / output tokens (thinking billed as output; 2.5 Flash's price,
+which the pinned 3.5 Flash-Lite shares): research about 2,000 input (with search results)
+and 1,500 output tokens, about $0.004; decision about 1,500 in and 600 out, about $0.002;
+embeddings under $0.0001. **About $0.006 per proposal ($0.01-$0.015 when the research is
+retried)** while the free grounding lasts. On Gemini 3+ (ADR-089) that is 5,000 search
+queries a month across the account; past it add $0.014 per query.
 
 **First prod trial (2026-12-13, research v1, one generic retry):** 43 proposals, 67 research
 calls, the search fired on 24 (36%); 24 decided (9 accept, 4 alias, 11 reject), 19 deferred
