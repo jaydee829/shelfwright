@@ -3241,6 +3241,14 @@ next quota day.
   two retries (`RESEARCH_RETRIES = 2`), each prepending `discriminator_retry_search` with a
   different exact query. Every miss is kept in the evidence with its grounding record (absent /
   empty), which v1 coerced to `search_queries == []` either way. Safety rules unchanged.
+- **Decide v2 (owner, after the v2 re-trial).** A term that is also a genre name or names a
+  feeling may be accepted in a tone-like field when the evidence shows reviewers using it for
+  how the book is written or its tone; it is rejected only when used solely as a genre label,
+  a plot element or praise (Gothic is a tone; Cozy and Heartwarming were wrongly rejected as
+  moods; Engaging and Bold rightly rejected as praise). Alias only when reviewers use the two
+  terms interchangeably, same quality and strength ("related", "close", "a kind of" is not
+  enough): Ornate Prose -> Flowery Prose and Spare -> Minimalist stay aliases; Whimsical ->
+  Playful and Serious -> Earnest were wrong. v1 kept in `prompt_files/history`.
 - **The classify and memory prompts read the database's vocabulary** (`load_vocabulary`, read
   per subject by deep enrichment and per entity by the re-scout). With the seeded tags they
   render byte-identically to the seed constant (golden tests, unit and db_integration).

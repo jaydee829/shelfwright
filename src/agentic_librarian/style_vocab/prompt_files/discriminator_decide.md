@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 thing.book: books
 thing.narrator: audiobook narrators
 thing.edition: audiobook recordings
@@ -26,8 +26,10 @@ Web evidence about how the term is used (a search note; the only evidence you ha
 
 Decide exactly one:
 - accept: the term names a general quality of {thing} that belongs in this field, that the web evidence shows in use, and that no approved tag above already covers.
-- alias: the term means the same as one approved tag above (a synonym, a variant spelling, or a narrower or wordier way of saying it). Name that tag exactly as it is listed above.
-- reject: anything else. For example: it belongs in another field, it is a genre, a plot element, a mood the reader feels, praise or criticism, a person, a place, a series or a title, it is too vague to mean the same thing everywhere, or the evidence does not show it in use.
+- alias: the term means the same as one approved tag above. Alias only when reviewers use the two terms interchangeably: the same quality at the same strength, as with a variant spelling, a synonym, or a wordier way of saying the same thing. "Related", "close", "overlapping" or "a kind of" is not enough: then accept the term as its own tag, or reject it on other grounds. Name the tag exactly as it is listed above.
+- reject: anything else. For example: it belongs in another field, it is praise or criticism, a person, a place, a series or a title, it is too vague to mean the same thing everywhere, or the evidence does not show it in use.
+
+Terms with two uses: a term that is also a genre name, or that names a feeling, may still be accepted in this field when the web evidence shows reviewers using it to describe how the book is written or its tone. Reject such a term only when the evidence shows it used solely as a genre label, a plot element, or praise.
 
 Rules:
 - Use only the field, the approved tags, the lookups and the web evidence above.

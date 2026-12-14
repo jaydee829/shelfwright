@@ -410,3 +410,20 @@ def test_every_proposed_fixture_names_a_list_field_of_its_scope():
         entity = Entity.WORK if item["entity"] == "book" else Entity(item["entity"])
         style_field = SEED_VOCABULARY.get(entity, item["field"])
         assert style_field is not None and style_field.accepts_proposals, item
+
+
+def test_the_decide_prompt_allows_dual_use_terms_and_aliases_only_interchangeable_terms():
+    """Owner, 2026-12-13, after the v2 re-trial: Gothic is a tone as well as a genre; Cozy and
+    Heartwarming were wrongly rejected as "a reader's mood"; Whimsical is not Playful and
+    Serious is not Earnest. Praise stays a reason to reject (Engaging, Bold)."""
+    prompt = disc.build_decide_prompt(
+        proposal("Gothic", "tone"), research.parse_research_note(NOTE.format(meaning="m", verified="true"))
+    )
+    assert "Terms with two uses: a term that is also a genre name, or that names a feeling, may still be accepted" in prompt
+    assert "only when the evidence shows it used solely as a genre label, a plot element, or praise" in prompt
+    assert (
+        "Alias only when reviewers use the two terms interchangeably: the same quality at the same strength" in prompt
+    )
+    assert '"Related", "close", "overlapping" or "a kind of" is not enough' in prompt
+    assert "praise or criticism" in prompt  # still a reason to reject
+    assert "it is a genre, a plot element, a mood the reader feels" not in prompt  # v1's blanket rule

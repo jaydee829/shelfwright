@@ -184,6 +184,14 @@ def _discriminator_cases() -> dict[str, Case]:
         closed=True,
     )
     current = {
+        "discriminator_decide_v2/open_field": (
+            lambda: discriminator.build_decide_prompt(open_field, note),
+            ("discriminator_decide",),
+        ),
+        "discriminator_decide_v2/closed_field_no_neighbours": (
+            lambda: discriminator.build_decide_prompt(closed_field, note),
+            ("discriminator_decide",),
+        ),
         "discriminator_research_v2/book": (
             lambda: discriminator.build_research_prompt("Stream of Consciousness", "book"),
             ("discriminator_research",),
