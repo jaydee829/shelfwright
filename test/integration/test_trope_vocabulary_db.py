@@ -417,21 +417,27 @@ def test_the_name_cleaner_leaves_tropes_under_review_alone_and_applies_without_a
         target = _trope(session, "Mentor Dies", _vec((2, 1.0)))
         aliased = _trope(session, "mentor-dies", _vec((2, 1.0)), status="proposed")
         dirty_plain = _trope(session, "slow burn ", _vec((3, 1.0)))
-        for trope in (dirty_proposed, dirty_decided, target, dirty_plain):
+        # Codex review of PR #229: an approved trope whose cleaned name IS a rejected trope must
+        # not have its links moved onto that unread row.
+        rejected = _trope(session, "Heist Crew", _vec((4, 1.0)), status="proposed")
+        approved_variant = _trope(session, "heist crew", _vec((4, 1.0)))
+        for trope in (dirty_proposed, dirty_decided, target, dirty_plain, approved_variant):
             _link(session, work, trope)
         service.decide(session, dirty_decided, service.ACCEPT, decided_by=service.OWNER, reason="A trope.")
         service.decide(session, aliased, service.ALIAS, decided_by=service.OWNER, reason="Same.", alias_to=target)
+        service.decide(session, rejected, service.REJECT, decided_by=service.OWNER, reason="Not a trope.")
         held = service.cleanup_held_trope_ids(session)
-        assert held == {dirty_proposed, dirty_decided, target, aliased}
+        assert held == {dirty_proposed, dirty_decided, target, aliased, rejected}
         planned = {c.trope_id for c in trope_backfill.plan_trope_changes(session)}
-        assert planned & held == set()
+        assert planned & held == set() and approved_variant not in planned and dirty_plain in planned
         trope_backfill.apply_trope_changes(session, trope_manager=None)
     with manager.get_session() as session:
         names = set(session.execute(select(Trope.name)).scalars())
-        assert {"found family!", "chosen one.", "Mentor Dies", "mentor-dies"} <= names
+        assert {"found family!", "chosen one.", "Mentor Dies", "mentor-dies", "Heist Crew", "heist crew"} <= names
         # An ordinary approved trope is still cleaned (a cosmetic rename keeps its row).
         assert session.get(Trope, dirty_plain).name == "Slow Burn" and "slow burn " not in names
-        assert len(_log(session)) == 2
+        assert "heist crew" in _visible(session, work)
+        assert len(_log(session)) == 3
 
 
 # --- the run --------------------------------------------------------------------------------------------

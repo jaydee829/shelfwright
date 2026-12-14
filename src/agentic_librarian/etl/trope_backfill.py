@@ -47,15 +47,19 @@ def _safe_embed(trope_manager, name: str):
 def plan_trope_changes(session: Session) -> list[TropeChange]:
     """Every trope whose name the cleaner would change. Tropes under review (GH #204) are left
     alone: a proposed or rejected trope belongs to the trope discriminator, and a trope the
-    decisions log or an alias references cannot be deleted (`cleanup_held_trope_ids`)."""
+    decisions log or an alias references cannot be deleted (`cleanup_held_trope_ids`). A trope
+    whose cleaned name IS such a trope is left alone too: its links would move onto a row
+    readers cannot see, or one whose fate is not this tool's to decide."""
     held = cleanup_held_trope_ids(session)
-    existing = {t.name for t in session.query(Trope).all()}
+    tropes = session.query(Trope).all()
+    existing = {t.name for t in tropes}
+    held_names = {t.name for t in tropes if t.id in held}
     out: list[TropeChange] = []
-    for t in session.query(Trope).all():
+    for t in tropes:
         if t.id in held:
             continue
         cleaned = clean_trope_name(t.name)
-        if cleaned == [t.name]:
+        if cleaned == [t.name] or held_names.intersection(cleaned):
             continue
         works = session.query(WorkTrope).filter_by(trope_id=t.id).count()
         new = [] if _is_cosmetic(t.name, cleaned) else [c for c in cleaned if c not in existing]
