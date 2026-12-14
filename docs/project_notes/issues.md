@@ -965,6 +965,9 @@ This file tracks work history and ticket references.
   Google's 2027-01-01 shutdown; `google-api-python-client` and `beautifulsoup4` dropped.
   HardcoverScout reads narrators from the audiobook edition's credits (no extra request) and
   never stores a narrator as a work credit. Service and jobs stop mounting
-  `GOOGLE_SEARCH_API_KEY`; the Gemini fallback to it is deprecated. DirectKnowledgeScout's
-  memory answers stay for part B.
+  `GOOGLE_SEARCH_API_KEY`; the Gemini fallback to it is deprecated. Review fixes: catalog
+  narrators win over the model's within and across passes (`narrator_source`), Reader /
+  Performer roles, placeholder names dropped, dramatisations skipped in the fallback, a refused
+  audio query retried without the audio fields. DirectKnowledgeScout's memory answers stay for
+  part B.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193

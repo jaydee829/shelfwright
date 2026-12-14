@@ -483,8 +483,11 @@ This file tracks important project configuration, constants, and environment det
   restricted to `books.googleapis.com` ("Shelfwright prod - Google Books"). Live.
 - **Gemini + Custom Search (retiring, ADR-090)**: secret `librarian-google-search-key`
   latest = v3, a copy of the OLD project's key `aglib_search` (project `agenticlibrarian`).
-  Unmounted everywhere once the ADR-090 PR deploys; disable the secret after that deploy, and
-  disable `aglib_search` / retire the old project once logs show no Gemini traffic on it. **It can't move yet**:
+  Unmounted everywhere once the ADR-090 PR deploys. Disable it only after confirming the
+  deploy's job-update step ran (the jobs no longer mount it) and logs show no Gemini traffic on
+  the old key. Once disabled, a rollback to a pre-ADR-090 revision cannot start (those revisions
+  mount it): wait until the release has been stable for a few days, or re-enable it before
+  rolling back. `aglib_search` is the same key: same rule; then retire the old project. **It can't move yet**:
   `gemini-2.5-flash` and `-lite` answer 404 "no longer available to new users" for keys from a
   project that never used them. v2 (a prod key) is DISABLED and waits for GH #193.
 - **Key types**: the Cloud Console refuses to restrict one key to both the Gemini API and
