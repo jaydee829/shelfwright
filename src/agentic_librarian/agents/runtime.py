@@ -13,6 +13,7 @@ from google.genai import types
 
 from agentic_librarian.agents.backends import get_backend
 from agentic_librarian.agents.services import create_agent_mesh
+from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.scouts.grounded_llm import gemini_token_counts
 
@@ -29,11 +30,11 @@ logger = logging.getLogger(__name__)
 
 
 def _ensure_adk_credentials() -> None:
-    """ADK's Gemini model authenticates via GOOGLE_API_KEY. Populate it from the
-    project's existing keys if it isn't set (GOOGLE_SEARCH_API_KEY has access to both
-    Custom Search and the Gemini API in this GCP project)."""
+    """ADK's Gemini model authenticates via GOOGLE_API_KEY. Populate it from the Gemini key
+    (core/api_keys: GEMINI_API_KEY, else GOOGLE_SEARCH_API_KEY during the key split) if it
+    isn't set."""
     if not os.environ.get("GOOGLE_API_KEY"):
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_SEARCH_API_KEY")
+        key = gemini_api_key()
         if key:
             os.environ["GOOGLE_API_KEY"] = key
 

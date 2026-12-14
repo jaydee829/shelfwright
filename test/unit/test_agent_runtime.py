@@ -130,11 +130,11 @@ def test_explorer_uses_explorer_model_env(monkeypatch):
     assert mesh["explorer"].model.model == "gemini-test-explorer"
 
 
-def test_explorer_model_defaults_to_flash(monkeypatch):
+def test_explorer_model_defaults_to_flash_lite_3_5(monkeypatch):
     monkeypatch.delenv("GROUNDING_MODEL", raising=False)
     monkeypatch.delenv("EXPLORER_MODEL", raising=False)
     mesh = create_agent_mesh()
-    assert mesh["explorer"].model.model == "gemini-2.5-flash"
+    assert mesh["explorer"].model.model == "gemini-3.5-flash-lite"
 
 
 def test_grounding_model_env_overrides_explorer_model(monkeypatch):
@@ -146,14 +146,14 @@ def test_grounding_model_env_overrides_explorer_model(monkeypatch):
 
 def test_nongrounding_agents_default_to_flash_lite_3_1(monkeypatch):
     # Analyst/Critic/Librarian don't ground -> high-throughput gemini-3.1-flash-lite by default,
-    # off the squeezed gemini-2.5 capacity. The grounding Explorer stays on a grounding model.
+    # off the grounding model's capacity. The grounding Explorer stays on the grounding model.
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("GROUNDING_MODEL", raising=False)
     monkeypatch.delenv("EXPLORER_MODEL", raising=False)
     mesh = create_agent_mesh()
     for role in ("analyst", "critic", "librarian"):
         assert mesh[role].model.model == "gemini-3.1-flash-lite", role
-    assert mesh["explorer"].model.model == "gemini-2.5-flash"
+    assert mesh["explorer"].model.model == "gemini-3.5-flash-lite"
 
 
 def test_every_agent_model_carries_transient_retry(monkeypatch):

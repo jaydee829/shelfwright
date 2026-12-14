@@ -38,6 +38,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy import text as sa_text
 
 from agentic_librarian.core import budgets
+from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.db.models import WebFallbackSearch
 from agentic_librarian.scouts import web_identify
@@ -125,7 +126,7 @@ def default_searcher() -> web_identify.WebSearcher | None:
     Claude backend's search leaves no grounding record) or no key is configured."""
     if (os.environ.get("AGENT_BACKEND") or "adk").strip().lower() not in ("adk", ""):
         return None
-    if not os.environ.get("GOOGLE_SEARCH_API_KEY"):
+    if not gemini_api_key():
         return None
     return web_identify.GeminiWebSearch()
 

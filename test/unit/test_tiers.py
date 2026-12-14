@@ -62,7 +62,7 @@ def test_chat_message_max_chars_default(monkeypatch):
 def test_grounding_model_name_default(monkeypatch):
     monkeypatch.delenv("GROUNDING_MODEL", raising=False)
     monkeypatch.delenv("EXPLORER_MODEL", raising=False)
-    assert tiers.grounding_model_name() == "gemini-2.5-flash"
+    assert tiers.grounding_model_name() == "gemini-3.5-flash-lite"
 
 
 def test_next_utc_day_start_is_next_midnight_plus_jitter():

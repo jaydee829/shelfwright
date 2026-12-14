@@ -33,8 +33,9 @@ Rules (as the style job, ADR-085):
 * A trope deferred less than ``--retry-after-days`` ago (3) is not tried again yet.
 * ``--max-grounded-calls`` (50) is the cap; each proposal reserves its worst case
   (``WORST_CASE_GROUNDED_CALLS``) before it starts. Screens cost nothing and run past the
-  cap. The 1,500 grounded prompts a day on gemini-2.5-flash are shared with the style
-  discriminator (50), the style re-scout and enrichment (ADR-088).
+  cap. Grounding on Gemini 3+ is billed per search query, 5,000 a month free across the
+  account, shared with the style discriminator (50), the style re-scout and enrichment
+  (ADR-088, ADR-089).
 * An accept needs an embedding: the trope's own (``standardize_trope`` stores one) or the
   name embedded now, as ``standardize_trope`` embeds it.
 * A provider outage stops the run (exit 2) without recording anything for that proposal.

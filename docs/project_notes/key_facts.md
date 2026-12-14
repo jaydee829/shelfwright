@@ -304,7 +304,7 @@ This file tracks important project configuration, constants, and environment det
   enqueues `POST /internal/style-scout/{work_id}` on the enrich queue: scouts the work, its
   audiobook editions, authors and narrators that have no scout record. Models:
   `STYLE_RESEARCH_MODEL` (grounded), `STYLE_CLASSIFY_MODEL` (ungrounded); both default to
-  `GROUNDING_MODEL` (`gemini-2.5-flash`); not set by deploy.yml. Time budget `STYLE_SCOUT_TIME_BUDGET_SECONDS` (150).
+  `GROUNDING_MODEL` (`gemini-3.5-flash-lite` since ADR-089); not set by deploy.yml. Time budget `STYLE_SCOUT_TIME_BUDGET_SECONDS` (150).
 - **Re-scout / sweep / rollback**: `scripts/rescout_styles.py` (`--dry-run` | `--apply
   --report` with `--max-calls` and `--max-grounded-calls` | `--sweep`) and
   `scripts/rollback_style_tags.py`; procedure, pricing (checked 2026-12-12) and estimates in
@@ -326,9 +326,9 @@ This file tracks important project configuration, constants, and environment det
   Gemini 3+ per search query (5,000/month free, then $14/1,000).
 - **Enforced schema + search is Gemini 3/4 only**: `response_json_schema` combined with the
   `google_search` tool is supported only on Gemini 3 and 4 series models (Gemini API
-  structured-output docs, checked 2026-12-12). On 2.5 Flash the research note's format can
-  only be requested in the prompt. Scout models stay on 2.5 Flash through the catalog
-  re-scout; the upgrade is evaluated under GH #193 (`docs/runbooks/style-rescout.md` §3).
+  structured-output docs, checked 2026-12-12). The research note's format is still requested
+  in the prompt only; the scouts asked for 2.5 Flash but were answered by 3.5 Flash-Lite
+  from 2026-12-01 (ADR-089). Enforced schema + search is re-tested under GH #193 part B.
 - **Matching weights**: evidence 1.0, memory 0.6, author profile 0.3 (constants in
   `reads.py`).
 - **Tag embeddings**: `python scripts/embed_style_vocabulary.py [--apply]` (dry run by
@@ -442,6 +442,27 @@ This file tracks important project configuration, constants, and environment det
   `1797268943436` (pre #229).
 - **Repair reports**: `gs://agentic-librarian-prod-style-reports/author-credit-203/` (plans,
   verifies and apply logs, each with a full `style_archive` of deleted style rows).
+
+## Gemini model, keys and search metering (ADR-089, GH #193 part A)
+- **Grounded model**: `gemini-3.5-flash-lite`, pinned in `core/tiers.DEFAULT_GROUNDING_MODEL`
+  (Explorer, scouts, style/trope research and decide). `gemini-2.5-flash` was shut down
+  2026-12-01: old projects asking for it are answered by 3.5 Flash-Lite, new projects get 404.
+  Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`); embeddings `gemini-embedding-001`.
+- **Grounding billing (Gemini 3+)**: per search query, 5,000 a month free account-wide, then
+  $14 per 1,000. Tokens for 3.5 Flash-Lite: $0.30 in / $2.50 out per 1M.
+- **Usage rows name the model that answered** (`response.model_version`, else the requested
+  name). Budgets still match rows by the configured names (ADR-089 residual).
+- **Search log line**: every grounded Gemini call logs one JSON line, `jsonPayload.message =
+  "grounded_search"`, with `requested_model`, `model_version`, `search_queries` (int),
+  `grounding_record`, `caller`. Metric: filter
+  `resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="grounded_search"`;
+  sum `EXTRACT(jsonPayload.search_queries)` (a lower bound on billed queries).
+- **Keys**: `GEMINI_API_KEY` (secret `librarian-gemini-key`) for every Gemini call;
+  `GOOGLE_SEARCH_API_KEY` (secret `librarian-google-search-key`) for Custom Search only.
+  Gemini falls back to `GOOGLE_SEARCH_API_KEY` while the split rolls out
+  (`core/api_keys.gemini_api_key`). Mounted on `librarian-api` and the jobs
+  `style-rescout-apply`, `style-thin-sweep`, `style-vocab-discriminator`,
+  `trope-vocab-discriminator` (digest jobs need neither key).
 
 ## API keys and GCP projects (2026-12-14)
 - **Books**: secret `librarian-google-books-key` v2 = a key in agentic-librarian-prod,

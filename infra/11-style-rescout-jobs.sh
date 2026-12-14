@@ -5,7 +5,7 @@
 #
 # Creates:
 #   - the reports bucket (uniform access, public access prevented);
-#   - the job service account: Cloud SQL client, read access to exactly two secrets, object
+#   - the job service account: Cloud SQL client, read access to exactly three secrets, object
 #     admin on the reports bucket only;
 #   - two Cloud Run jobs on the image the service runs now: style-rescout-apply (applies the
 #     approved report at a fixed path, a daily grounded-call cap) and style-thin-sweep (the
@@ -23,8 +23,9 @@
 set -euo pipefail
 source "$(dirname "$0")/00-config.sh"
 
-# The apply job's daily grounded-call cap. The free allowance on gemini-2.5-flash is 1,500
-# grounded prompts a day, shared with production enrichment (runbook §3/§6).
+# The apply job's daily grounded-call cap. It was sized for 2.5 Flash's 1,500 free grounded
+# prompts a day; on Gemini 3+ grounding is billed per search query, 5,000 a month free across
+# the account, shared with production enrichment (ADR-089; runbook §3/§6).
 DAILY_GROUNDED_CALLS="${STYLE_DAILY_GROUNDED_CALLS:-1200}"
 # Worst case per entity is 8 calls of which 3 grounded (pipeline.WORST_CASE_*): 8 calls per
 # grounded call keeps the grounded cap, not the call cap, the one that binds.
@@ -42,7 +43,7 @@ APPLY_TASK_TIMEOUT="72000s"
 # The sweep: at most 200 entities and 300 grounded calls (runbook §7), ~1.7 h at 60 s each.
 SWEEP_TASK_TIMEOUT="14400s"
 
-# Pacific time: the 2.5 Flash daily allowance resets at midnight Pacific.
+# Pacific time: the 2.5 Flash daily allowance it was sized for reset at midnight Pacific.
 SCHEDULE_TIME_ZONE="America/Los_Angeles"
 APPLY_SCHEDULE="30 0 * * *"   # daily 00:30, after the reset
 SWEEP_SCHEDULE="30 1 * * 1"   # Mondays 01:30; resumed only after the catalog batches finish
@@ -107,11 +108,11 @@ for sa in "${STYLE_JOB_SA}" "${STYLE_SCHEDULER_SA}"; do
   done
 done
 
-# 3) The job SA: Cloud SQL client, the database URL and the search key (no other secret), and
-#    the reports bucket only.
+# 3) The job SA: Cloud SQL client, the database URL, the search key and the Gemini key (no
+#    other secret), and the reports bucket only.
 _retry gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${STYLE_JOB_SA}" --role="roles/cloudsql.client" --condition=None
-for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}"; do
+for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}" "${SECRET_GEMINI}"; do
   _retry gcloud secrets add-iam-policy-binding "${secret}" \
     --member="serviceAccount:${STYLE_JOB_SA}" --role="roles/secretmanager.secretAccessor"
 done
@@ -130,7 +131,7 @@ COMMON_JOB_FLAGS=(
   --image="${IMAGE}"
   --service-account="${STYLE_JOB_SA}"
   --set-cloudsql-instances="${CONNECTION_NAME}"
-  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest"
+  --set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,GEMINI_API_KEY=${SECRET_GEMINI}:latest"
   --tasks=1
   --parallelism=1
   --max-retries=0

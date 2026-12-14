@@ -34,7 +34,7 @@ def test_what_an_unset_variable_deploys_writes_tags_with_the_grounding_model(mon
     monkeypatch.delenv("EXPLORER_MODEL", raising=False)
     assert settings.style_scout_mode() == settings.TAGS
     assert settings.writes_tags()
-    assert settings.research_model() == settings.classify_model() == "gemini-2.5-flash"
+    assert settings.research_model() == settings.classify_model() == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.parametrize(

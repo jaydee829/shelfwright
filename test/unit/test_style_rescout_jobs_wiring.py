@@ -136,13 +136,13 @@ def test_jobs_never_retry_and_triggers_are_created_paused():
     assert "projects add-iam-policy-binding" not in setup.split("STYLE_SCHEDULER_SA}")[-1]
 
 
-def test_the_job_sa_reads_exactly_two_secrets():
+def test_the_job_sa_reads_exactly_three_secrets():
     setup = SETUP.read_text(encoding="utf-8")
-    assert 'for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}"; do' in setup
+    assert 'for secret in "${SECRET_NAME}" "${SECRET_GOOGLE_SEARCH}" "${SECRET_GEMINI}"; do' in setup
     assert setup.count("secretmanager.secretAccessor") == 1
     assert (
-        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest"'
-        in setup
+        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,'
+        'GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in setup
     )
 
 

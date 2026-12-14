@@ -89,10 +89,15 @@ def grounded_calls_per_day_global() -> int:
     return _env_int("GROUNDED_CALLS_PER_DAY_GLOBAL")
 
 
+# Pinned by name because Google retired gemini-2.5-flash on 2026-12-01: older projects asking
+# for it are answered by this model anyway, newer ones get a 404 (GH #193, ADR-089).
+DEFAULT_GROUNDING_MODEL = "gemini-3.5-flash-lite"
+
+
 def grounding_model_name() -> str:
     """Single source of truth for the grounded-scout model id — budgets count usage rows
     by this name, and scouts/grounded_llm.py resolves its model from it."""
-    return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or "gemini-2.5-flash"
+    return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or DEFAULT_GROUNDING_MODEL
 
 
 def grounded_model_names() -> tuple[str, ...]:

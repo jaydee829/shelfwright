@@ -1,7 +1,6 @@
-import os
-
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.db.get_or_create import insert_or_requery
 from agentic_librarian.db.models import TROPE_APPROVED, TROPE_PROPOSED, TROPE_REJECTED, Trope
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
@@ -12,9 +11,9 @@ class TropeManager:
 
     def __init__(self, session: Session, api_key: str = None):
         self.session = session
-        self._api_key = api_key or os.environ.get("GOOGLE_SEARCH_API_KEY")
+        self._api_key = api_key or gemini_api_key()
         if not self._api_key:
-            raise ValueError("Google API key not set for TropeManager.")
+            raise ValueError("Gemini API key (GEMINI_API_KEY) not set for TropeManager.")
         self.model_name = EMBED_MODEL
 
     def _get_embedding(self, text: str) -> list[float]:

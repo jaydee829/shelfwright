@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import inspect
+import logging
 import os
 
 from google.adk.agents import LlmAgent
@@ -11,6 +12,8 @@ from pydantic import BaseModel
 
 from agentic_librarian.agents import prompts
 from agentic_librarian.agents.schemas import Targets
+from agentic_librarian.core.search_log import log_grounded_search
+from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
 from agentic_librarian.mcp.server import (
     add_book_to_history,
@@ -49,14 +52,34 @@ def make_async_tool(fn):
 def _model_name() -> str:
     """Generative model for the NON-grounding mesh agents (Analyst, Critic, Librarian).
     Defaults to gemini-3.1-flash-lite: stable, high free-tier throughput, no grounding needed here,
-    and it offloads these agents from the squeezed gemini-2.5 capacity (REC-020)."""
+    and it keeps these agents off the grounding model's capacity (REC-020)."""
     return os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 
 def _grounding_model() -> str:
-    """Generative model for grounded web discovery (the Explorer). Kept on gemini-2.5-flash because
-    Search grounding on the free tier is reliable there; honours EXPLORER_MODEL for back-compat."""
-    return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or "gemini-2.5-flash"
+    """Generative model for grounded web discovery (the Explorer): the same model as the grounded
+    scouts (core/tiers.grounding_model_name; GROUNDING_MODEL, then EXPLORER_MODEL for back-compat)."""
+    return grounding_model_name()
+
+
+def _log_explorer_search(callback_context, llm_response) -> None:
+    """ADK ``after_model_callback``: the Explorer's searches are billed like the scouts', so
+    each of its model responses logs the same ``grounded_search`` line. Returns None, which
+    leaves the response unchanged; never raises, since an exception here would fail the turn."""
+    try:
+        meta = getattr(llm_response, "grounding_metadata", None)
+        queries = [q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q]
+        version = getattr(llm_response, "model_version", None)
+        log_grounded_search(
+            requested_model=_grounding_model(),
+            model_version=version if isinstance(version, str) and version else None,
+            search_queries=len(queries),
+            grounding_record="absent" if meta is None else ("present" if queries else "empty"),
+            caller="adk.explorer",
+        )
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("could not log grounded_search for the Explorer", exc_info=True)
+    return None
 
 
 def _gemini(model_name: str) -> Gemini:
@@ -98,6 +121,7 @@ class ExplorerAgent(LlmAgent):
             # Enrichment step parses it (coerce_schema_value -> json.loads). See ADR-040.
             tools=[GoogleSearchTool(bypass_multi_tools_limit=True)],
             output_key="discoveries",
+            after_model_callback=_log_explorer_search,
         )
 
 

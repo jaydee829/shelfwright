@@ -78,8 +78,8 @@ def test_the_jobs_reuse_infra_12s_accounts_and_add_only_the_schedulers_run_grant
     assert '--service-account="${STYLE_DIGEST_JOB_SA}"' in code.split('create "${TROPE_DIGEST_JOB}"')[1]
     # The same secrets the style jobs mount, each on the job that needs it.
     assert (
-        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest"'
-        in code
+        '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,GOOGLE_SEARCH_API_KEY=${SECRET_GOOGLE_SEARCH}:latest,'
+        'GEMINI_API_KEY=${SECRET_GEMINI}:latest"' in code
     )
     assert '--set-secrets="DATABASE_URL=${SECRET_NAME}:latest,SMTP_PASSWORD=${SECRET_SMTP_PASSWORD}:latest"' in code
     assert "storage" not in code

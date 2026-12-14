@@ -237,15 +237,21 @@ def test_the_daily_cap(monkeypatch, value, cap):
 
 
 @pytest.mark.parametrize(
-    ("backend", "key", "provider"),
-    [("adk", "k", True), ("", "k", True), ("claude", "k", False), ("adk", None, False)],
+    ("backend", "key_env", "provider"),
+    [
+        ("adk", "GEMINI_API_KEY", True),
+        ("adk", "GOOGLE_SEARCH_API_KEY", True),  # the pre-split key still works during rollout
+        ("", "GEMINI_API_KEY", True),
+        ("claude", "GEMINI_API_KEY", False),
+        ("adk", None, False),
+    ],
 )
-def test_the_default_provider_needs_one_that_reports_its_searches(monkeypatch, backend, key, provider):
+def test_the_default_provider_needs_one_that_reports_its_searches(monkeypatch, backend, key_env, provider):
     monkeypatch.setenv("AGENT_BACKEND", backend)
-    if key:
-        monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", key)
-    else:
-        monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
+    if key_env:
+        monkeypatch.setenv(key_env, "k")
     monkeypatch.setattr(wi, "GeminiWebSearch", lambda: "gemini")
 
     assert (wf.default_searcher() == "gemini") is provider

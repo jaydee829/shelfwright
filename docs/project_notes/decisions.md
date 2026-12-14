@@ -2890,6 +2890,15 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
   came back with no search record. Only the retry's answer is stored, so whether those misses
   were real (no search) or a missing record (searched, no metadata) is unknown.
 
+> **Correction (2026-12-14, ADR-089):** these trials asked for `gemini-2.5-flash`, but Google
+> retired that model on 2026-12-01 and was already answering this project's requests with
+> `gemini-3.5-flash-lite` (a probe with the prod key returns `modelVersion:
+> gemini-3.5-flash-lite`). So "a JSON answer comes back with no grounding record" was observed
+> on 3.5 Flash-Lite, not 2.5 Flash, with the JSON format requested in the prompt only. Gemini
+> 3+ documents an enforced JSON schema (`response_json_schema`) together with the Google
+> Search tool. The two-call split (line-format research, then a separate step) stays until
+> that combination is re-tested on the pinned model: GH #193 part B.
+
 **Live trials (gemini-2.5-flash with grounding; no database):**
 - Trial 1 (15 grounded calls, the cap): a JSON version of the research prompts on five
   subjects. All 5 final answers parsed as JSON (each in a ```json fence; the 9 retry answers
@@ -4033,3 +4042,75 @@ retry existed):
 - Web pages reach the decide call through the research note (as ADR-085); the checks bound
   what can be accepted and the digest plus `remove` are the backstop. The discriminator is
   not fully deterministic on borderline terms; the owner corrects through the digest.
+
+### ADR-089: The grounded model is pinned to gemini-3.5-flash-lite, usage rows name the model that answered, every grounded call logs a countable `grounded_search` line, and Gemini gets its own key (2026-12-14)
+
+**Context:**
+- GH #193. Google shut down `gemini-2.5-flash` on 2026-12-01. A project that had used it is
+  silently answered by `gemini-3.5-flash-lite` (a probe with the prod key asking for 2.5
+  Flash returns `modelVersion: gemini-3.5-flash-lite`); a new project gets HTTP 404 "no
+  longer available to new users". So every grounded call in prod has run on 3.5 Flash-Lite
+  since 2026-12-01, and the key could not move to the prod project.
+- Nobody noticed because usage rows recorded the model the code ASKED for; only the chat
+  mesh (`agents/runtime.py`) recorded `event.model_version`.
+- Grounding billing on Gemini 3+ is per search QUERY, 5,000 a month free across the whole
+  account (shared by every Gemini 3+ model), then $14 per 1,000. The code's comments assumed
+  2.5's 1,500 grounded prompts a day. Usage rows count calls, not queries.
+- One key served Gemini and the Custom Search JSON API (`GOOGLE_SEARCH_API_KEY`). The Cloud
+  Console refuses to restrict one key to both (they need different key types). Custom Search
+  is used in one place: `AudiobookScout.search_audible_link`.
+
+**Decision:**
+- **Pin `gemini-3.5-flash-lite`** as the default grounded model:
+  `core/tiers.DEFAULT_GROUNDING_MODEL`, used by `grounding_model_name()`, the Explorer
+  (`agents/services._grounding_model`), `LLMScout` and `style_vocab/settings._FALLBACK_MODEL`.
+  `GROUNDING_MODEL` / `EXPLORER_MODEL` / `STYLE_*_MODEL` still override. Asking for the model
+  that answers anyway changes no behaviour in prod and makes new projects work.
+  `TOKEN_PRICES` has its row ($0.30 in / $2.50 out per 1M, aistudio model page 2026-12-14);
+  unknown models are priced as the fallback model (same numbers as before). The style cost
+  dry run now uses per-query billing for the default model.
+- **Record the model that answered.** `core/usage.answered_model(requested, response)` returns
+  `response.model_version` when it is a non-empty string, else the requested name. Used by
+  `grounded_llm._record_gemini_usage` (the grounded scouts, the style scout and discriminators,
+  the web fallback) and the embedding recorder (`scouts/utils`; embed responses carry no
+  version today, so it falls back).
+- **One `grounded_search` log line per grounded Gemini call** (`core/search_log`): a JSON
+  object on stdout, parsed by Cloud Run into `jsonPayload`, with `message: "grounded_search"`,
+  `severity`, `requested_model`, `model_version`, `search_queries` (queries in the grounding
+  record; 0 when it lists none), `grounding_record` (absent/empty/present) and `caller`
+  (`grounded_llm.generate`, `grounded_llm.generate_with_grounding`, `web_identify.search`,
+  `adk.explorer`). Never prompt or query text. The Explorer logs through an ADK
+  `after_model_callback`, so the chat mesh's AgentTool and the one-shot pipeline both count.
+  The logger carries its own handler because the app configures no logging (uvicorn sets up
+  only its own loggers). Log-based metric: filter `jsonPayload.message="grounded_search"`;
+  a counter for calls and a distribution on `EXTRACT(jsonPayload.search_queries)` summed for
+  queries; alert well before 5,000 a month.
+- **Split the key.** `core/api_keys`: Gemini reads `GEMINI_API_KEY`, then (during rollout)
+  `GOOGLE_SEARCH_API_KEY`; Custom Search reads `GOOGLE_SEARCH_API_KEY` only and never falls
+  back to the Gemini key. Every genai client and `_ensure_adk_credentials` use it. Secret
+  `librarian-gemini-key` (`SECRET_GEMINI`) is mounted as `GEMINI_API_KEY` on the service
+  (deploy.yml, unconditional) and on the three grounded jobs (infra/11, 12, 13; the job SAs
+  get read access in 11 and 12). infra/09 creates it like the other key secrets.
+
+**Rollout order:** create `librarian-gemini-key` with a Gemini-only key and grant the runtime
+SA, `style-rescout-job@` and `style-vocab-job@` read access BEFORE the merge (deploy.yml
+mounts it unconditionally; a missing secret fails every deploy). Deploy. Then add the mount to
+the existing jobs (`gcloud run jobs update <job> --update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest`
+for `style-rescout-apply`, `style-thin-sweep`, `style-vocab-discriminator`,
+`trope-vocab-discriminator`): the setup scripts are one-shot and the deploy only moves the
+image. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom Search.
+
+**Consequences / residuals:**
+- The grounded budgets (`core/budgets`) count usage rows whose model is one of the configured
+  names. A response that names another model (a versioned suffix, or an override to a retired
+  model that Google reroutes) is recorded under that name and escapes the budgets; the
+  `grounded_search` line still counts it. On deploy day the earlier rows (recorded as
+  `gemini-2.5-flash`) stop counting, so the budgets restart for the rest of that UTC day.
+- `search_queries` is a lower bound on billed queries: Google can bill searches the response
+  record leaves out.
+- Until the jobs are updated by hand they read the pre-split key through the fallback; that
+  stops working once `GOOGLE_SEARCH_API_KEY` is restricted to Custom Search.
+- The Claude backend still records the configured `CLAUDE_MODEL` (its result message names no
+  model); this ADR is about Gemini.
+- ADR-080's JSON + search observation was made on 3.5 Flash-Lite (corrected in place there);
+  the re-test with an enforced schema is #193 part B.

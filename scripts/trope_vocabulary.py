@@ -16,7 +16,7 @@
 a removed trope re-approves it. The production image has no scripts/ directory: the Cloud Run
 jobs run `python -m agentic_librarian.etl.trope_vocabulary` (infra/13-trope-vocabulary-jobs.sh).
 
-Reads DATABASE_URL and GOOGLE_SEARCH_API_KEY; the models are the style discriminator's
+Reads DATABASE_URL and GEMINI_API_KEY (else GOOGLE_SEARCH_API_KEY); the models are the style discriminator's
 (STYLE_RESEARCH_MODEL and STYLE_CLASSIFY_MODEL). See agentic_librarian/etl/trope_vocabulary.py
 and docs/runbooks/trope-vocabulary.md.
 """

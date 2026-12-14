@@ -185,7 +185,7 @@ def test_a_new_fallback_trope_is_approved_never_proposed(trope_manager, mock_gen
 def test_trope_manager_missing_api_key():
     with (
         patch.dict("os.environ", {}, clear=True),
-        pytest.raises(ValueError, match="Google API key not set for TropeManager."),
+        pytest.raises(ValueError, match="Gemini API key \\(GEMINI_API_KEY\\) not set for TropeManager."),
     ):
         TropeManager(session=MagicMock())
 

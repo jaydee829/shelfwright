@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from agentic_librarian.core.tiers import DEFAULT_GROUNDING_MODEL
+
 TAGS = "tags"
 OFF = "off"
 MODES = (TAGS, OFF)
@@ -26,7 +28,7 @@ class StyleScoutModeError(ValueError):
 
 # The model used when neither a style setting nor GROUNDING_MODEL / EXPLORER_MODEL is set:
 # the same fallback every other grounded scout has (core/tiers.grounding_model_name).
-_FALLBACK_MODEL = "gemini-2.5-flash"
+_FALLBACK_MODEL = DEFAULT_GROUNDING_MODEL
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -134,7 +136,9 @@ def time_budget_seconds() -> int:
 # Published prices per 1M tokens (input, output), paid Standard tier, text. Checked
 # 2026-12-12 on https://aistudio.google.com/docs/pricing. gemini-2.5-flash's own row could
 # not be read there; its figure is from a secondary listing of that page and is marked
-# unverified in docs/runbooks/style-rescout.md. An unknown model is priced as 2.5 Flash.
+# unverified in docs/runbooks/style-rescout.md. gemini-3.5-flash-lite's row matches
+# https://aistudio.google.com/docs/models/gemini-3.5-flash-lite (2026-12-14). An unknown model
+# is priced as the fallback model. The 2.5 rows stay for reports on older usage rows.
 TOKEN_PRICES: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
@@ -144,7 +148,7 @@ TOKEN_PRICES: dict[str, tuple[float, float]] = {
     "gemini-3.6-flash": (0.75, 3.75),
     "gemini-3.8-flash": (0.75, 3.75),
 }
-_DEFAULT_TOKEN_PRICE = TOKEN_PRICES["gemini-2.5-flash"]
+_DEFAULT_TOKEN_PRICE = TOKEN_PRICES[_FALLBACK_MODEL]
 
 # Grounding with Google Search, by model generation (same page and date):
 #   Gemini 2.5: billed per grounded PROMPT; 1,500 a day free (shared by 2.5 Flash and

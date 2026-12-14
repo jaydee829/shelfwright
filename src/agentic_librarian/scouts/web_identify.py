@@ -472,17 +472,14 @@ class GeminiWebSearch:
     the shared grounded budget like every other grounded call."""
 
     def __init__(self, api_key: str | None = None, model_name: str | None = None):
-        import os
-
         from google import genai
 
+        from agentic_librarian.core.api_keys import gemini_api_key
         from agentic_librarian.core.tiers import grounding_model_name
         from agentic_librarian.llm_retry import genai_http_options
 
         self.model_name = model_name or grounding_model_name()
-        self._client = genai.Client(
-            api_key=api_key or os.environ.get("GOOGLE_SEARCH_API_KEY"), http_options=genai_http_options()
-        )
+        self._client = genai.Client(api_key=api_key or gemini_api_key(), http_options=genai_http_options())
 
     def search(self, prompt: str) -> WebEvidence:
         from agentic_librarian.scouts import grounded_llm
@@ -491,6 +488,7 @@ class GeminiWebSearch:
             model=self.model_name, contents=prompt, config={"tools": [{"google_search": {}}]}
         )
         grounded_llm._record_gemini_usage(self.model_name, response)
+        grounded_llm._log_grounded_search(self.model_name, response, "web_identify.search")
         meta = grounded_llm._grounding_metadata(response)
         queries = tuple(q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q)
         return WebEvidence(
