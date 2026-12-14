@@ -175,6 +175,54 @@ def test_the_evidence_records_models_neighbours_queries_sources_and_prompt_versi
     assert outcome.result.definition == "A trapped, closed-in feeling."
 
 
+def test_the_style_flow_sends_and_records_exactly_what_it_did_before_the_trope_hooks():
+    """GH #204 golden: the trope discriminator subclasses `Discriminator`. For a style proposal
+    every prompt sent (two missed searches, the firing retry, the decide call), in order and
+    byte for byte, and the evidence's keys in order, are what the pre-#204 code produced."""
+    p = proposal("Ornate Prose", "style", neighbours=(Neighbour("Flowery Prose", 0.0912),))
+    outcome, llm = run(
+        p,
+        [no_search("Ornate Prose"), no_search("Ornate Prose"), searched("Ornate Prose")],
+        [decision("alias", alias_to="Flowery Prose")],
+    )
+    research_prompt = disc.build_research_prompt("Ornate Prose", "book")
+    note = research.parse_research_note(
+        NOTE.format(meaning="how reviewers use Ornate Prose", verified="true"),
+        ('"Ornate Prose" book review writing style',),
+        ("https://example.org/a", "https://example.org/b"),
+        3,
+    )
+    assert llm.prompts == [
+        ("grounded", research_prompt),
+        ("grounded", disc.build_retry_instruction("Ornate Prose", "book", 1) + research_prompt),
+        ("grounded", disc.build_retry_instruction("Ornate Prose", "book", 2) + research_prompt),
+        ("ungrounded", disc.build_decide_prompt(p, note)),
+    ]
+    evidence = outcome.result.evidence
+    assert list(evidence) == [
+        "research_model",
+        "decide_model",
+        "neighbours",
+        "spelling_matches",
+        "other_fields",
+        "prompt_versions",
+        "search_queries",
+        "source_count",
+        "verified",
+        "research_attempts",
+        "missed_attempts",
+        "research_note",
+    ]
+    assert evidence["prompt_versions"] == prompt_store.versions(
+        [disc.RESEARCH_PROMPT, disc.RETRY_PROMPT, disc.DECIDE_PROMPT]
+    )
+    assert list(evidence["prompt_versions"]) == [disc.RESEARCH_PROMPT, disc.RETRY_PROMPT, disc.DECIDE_PROMPT]
+    assert (evidence["spelling_matches"], evidence["other_fields"]) == ([], [])
+    assert [m["attempt"] for m in evidence["missed_attempts"]] == [1, 2]
+    assert (outcome.result.decision, outcome.result.alias_to) == ("alias", "Flowery Prose")
+    assert (outcome.calls.grounded, outcome.calls.ungrounded, outcome.calls.search_queries) == (3, 1, 1)
+
+
 # --- what the model is told -----------------------------------------------------------------------------
 
 

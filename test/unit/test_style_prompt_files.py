@@ -22,6 +22,7 @@ import pytest
 from agentic_librarian.style_vocab import discriminator, memory, prompt_store, prompts, research
 from agentic_librarian.style_vocab.prompt_store import PromptFile, PromptFileError
 from agentic_librarian.style_vocab.vocabulary import Entity
+from agentic_librarian.trope_vocab import discriminator as trope_discriminator
 from test.unit.style_prompt_cases import CASES
 
 REPO = Path(__file__).resolve().parents[2]
@@ -61,7 +62,7 @@ def test_every_prompt_file_loads_through_importlib_resources():
     folder = resources.files("agentic_librarian.style_vocab").joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
     assert on_disk == sorted(prompt_store.names())
-    assert len(on_disk) == 20
+    assert len(on_disk) == 23
     for name in on_disk:
         prompt = prompt_store.load(name)
         assert prompt.name == name
@@ -81,6 +82,7 @@ def test_the_names_the_code_records_are_the_files_it_renders():
         *memory.PROBE_PROMPTS.values(),
         memory.MEMORY_CLASSIFY_PROMPT,
         *discriminator.PROMPTS,
+        *trope_discriminator.PROMPTS,
     }
     assert expected == set(prompt_store.names())
     assert set(research.RESEARCH_PROMPTS) == set(research.RESEARCH_JSON_PROMPTS) == set(Entity)

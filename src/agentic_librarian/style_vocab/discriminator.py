@@ -42,11 +42,12 @@ Embedding distance is evidence only. It is computed within one field ("field: Ta
 definition" against "field: Tag"), shown with the numbers, and nothing is decided by a
 threshold.
 
-Reuse for tropes (#204, not built): ``Proposal`` carries a scope and an optional field, the
-prompts pick their wording by scope from front matter, and the checks above do not depend on
-style fields beyond ``closed``. A trope version adds a ``trope`` scope to both prompt files,
-builds ``Proposal`` from the trope vocabulary, and writes through its own service's
-``decide``.
+Reuse for tropes (#204, ADR-088): ``trope_vocab/discriminator.TropeDiscriminator`` subclasses
+``Discriminator`` and overrides only the prompt hooks (which files, how they are rendered,
+which lookups the evidence records). The research loop, the retries, the outage handling, the
+evidence gate and ``check_answer`` are this module's, unchanged; the style defaults of the
+hooks are the module functions below, so a style proposal sends and records exactly what it
+did before (golden test in test_style_discriminator.py).
 """
 
 from __future__ import annotations
@@ -376,7 +377,17 @@ def check_answer(proposal: Proposal, note: ResearchNote, answer: DecisionAnswer)
 
 
 class Discriminator:
-    """Decides proposals with a grounded research call and an ungrounded decide call."""
+    """Decides proposals with a grounded research call and an ungrounded decide call.
+
+    A subclass for another vocabulary (tropes, ADR-088) overrides the prompt names and the
+    hooks ``research_prompt``, ``retry_instruction``, ``decide_prompt`` and
+    ``lookup_evidence``; everything that turns a model's answer into a verdict or a deferral
+    stays here.
+    """
+
+    research_prompt_name = RESEARCH_PROMPT
+    retry_prompt_name = RETRY_PROMPT
+    decide_prompt_name = DECIDE_PROMPT
 
     def __init__(
         self,
@@ -428,18 +439,42 @@ class Discriminator:
                 raise ProviderOutageError(f"discriminator call failed: {type(error).__name__}: {error}") from error
             raise
 
+    # --- hooks (style defaults) ---
+
+    def research_prompt(self, proposal: Proposal) -> str:
+        """The grounded research prompt for ``proposal``."""
+        return build_research_prompt(proposal.name, proposal.scope)
+
+    def retry_instruction(self, proposal: Proposal, retry: int) -> str:
+        """What is prepended on retry number ``retry`` (1-based)."""
+        return build_retry_instruction(proposal.name, proposal.scope, retry)
+
+    def decide_prompt(self, proposal: Proposal, note: ResearchNote) -> str:
+        """The ungrounded decide prompt."""
+        return build_decide_prompt(proposal, note)
+
+    def lookup_evidence(self, proposal: Proposal) -> dict:
+        """The lookups shown to the decide call, as the evidence records them."""
+        return {"spelling_matches": proposal.spelling_matches(), "other_fields": list(proposal.other_fields)}
+
+    def check(self, proposal: Proposal, note: ResearchNote, answer: DecisionAnswer) -> str | Verdict:
+        """The verdict, or the reason the answer may not be applied (``check_answer``)."""
+        return check_answer(proposal, note, answer)
+
+    # --- the agent ---
+
     def _research(self, proposal: Proposal, calls: Calls) -> tuple[ResearchNote, list[str]]:
-        prompt = build_research_prompt(proposal.name, proposal.scope)
-        sent = [RESEARCH_PROMPT]
+        prompt = self.research_prompt(proposal)
+        sent = [self.research_prompt_name]
         note = ResearchNote("")
         # Every attempt whose search did not fire, with what the provider's record looked like:
         # "absent" (no grounding metadata) and "empty" (metadata, no query) both arrive as
         # search_queries == (), and only this tells them apart.
         missed: list[MissedSearch] = []
         for attempt in range(RESEARCH_RETRIES + 1):
-            prefix = build_retry_instruction(proposal.name, proposal.scope, attempt) if attempt else ""
-            if attempt and RETRY_PROMPT not in sent:
-                sent.append(RETRY_PROMPT)
+            prefix = self.retry_instruction(proposal, attempt) if attempt else ""
+            if attempt and self.retry_prompt_name not in sent:
+                sent.append(self.retry_prompt_name)
             answer = self._call(lambda p=prefix + prompt: generate_with_grounding(self._research_llm, p), calls, True)
             note = parse_research_note(answer.text, answer.search_queries, answer.source_uris, attempt + 1)
             if note.search_fired is not False:
@@ -453,8 +488,7 @@ class Discriminator:
             "research_model": self.research_model,
             "decide_model": self.decide_model,
             "neighbours": [{"name": n.name, "distance": n.distance} for n in proposal.neighbours],
-            "spelling_matches": proposal.spelling_matches(),
-            "other_fields": list(proposal.other_fields),
+            **self.lookup_evidence(proposal),
             "prompt_versions": prompt_store.versions(sent),
         }
         if note is not None:
@@ -487,9 +521,9 @@ class Discriminator:
             if shortfall is not None:
                 detail = describe_misses(note.missed_attempts) if note.missed_attempts else None
                 return Outcome(proposal, Deferral(shortfall, detail, self._evidence(proposal, note, sent)), calls)
-            sent.append(DECIDE_PROMPT)
+            sent.append(self.decide_prompt_name)
             text = self._call(
-                lambda: self._decide_llm.generate(build_decide_prompt(proposal, note), grounded=False), calls, False
+                lambda: self._decide_llm.generate(self.decide_prompt(proposal, note), grounded=False), calls, False
             )
         except ProviderOutageError:
             raise
@@ -500,7 +534,7 @@ class Discriminator:
         answer = parse_decision(text)
         if answer is None:
             return Outcome(proposal, Deferral(UNPARSEABLE, evidence=evidence), calls)
-        checked = check_answer(proposal, note, answer)
+        checked = self.check(proposal, note, answer)
         if isinstance(checked, str):
             return Outcome(proposal, Deferral(checked, answer.reason[:REASON_MAX] or None, evidence), calls)
         return Outcome(

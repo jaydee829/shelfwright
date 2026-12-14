@@ -165,6 +165,28 @@ class Narrator(Base):
 # one place that knows their names. test_legacy_styles_retired.py keeps it that way.
 
 
+# GH #204 / ADR-088: a trope's review status (migration a4ff97e8b8da). Readers see `approved`
+# tropes only; a `proposed` trope is linked at once and invisible until the trope
+# discriminator (trope_vocab/) decides it; a `rejected` one may carry `alias_to`, the approved
+# trope its links moved to. The CHECK texts are pinned to the migration's by
+# test_trope_vocabulary_migration.py (autogenerate does not compare CHECKs).
+TROPE_APPROVED, TROPE_PROPOSED, TROPE_REJECTED = "approved", "proposed", "rejected"
+TROPE_STATUSES = (TROPE_APPROVED, TROPE_PROPOSED, TROPE_REJECTED)
+TROPE_DECIDERS = ("discriminator", "owner")
+TROPE_DECISIONS = ("accept", "alias", "reject", "remove", "deferred")
+
+
+def _in_sql(column: str, values: tuple[str, ...]) -> str:
+    return "{} IN ({})".format(column, ", ".join(f"'{value}'" for value in values))
+
+
+TROPE_CHECKS = {
+    "ck_tropes_status": _in_sql("status", TROPE_STATUSES),
+    "ck_tropes_decided_by": "decided_by IS NULL OR " + _in_sql("decided_by", TROPE_DECIDERS),
+    "ck_tropes_alias": "alias_to IS NULL OR (status = 'rejected' AND alias_to <> id)",
+}
+
+
 class Trope(Base):
     __tablename__ = "tropes"
 
@@ -172,8 +194,24 @@ class Trope(Base):
     name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     embedding: Mapped[Vector | None] = mapped_column(Vector(1536), nullable=True)
+    # The server default is what makes an insert that names no status approved: the
+    # fallback writer, trope_backfill, and the revision before a4ff97e8b8da while it still
+    # serves. standardize_trope names `proposed` explicitly.
+    status: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'approved'"))
+    alias_to: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tropes.id", name="fk_tropes_alias_to"), nullable=True
+    )
+    decided_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     works: Mapped[list["WorkTrope"]] = relationship(back_populates="trope")
+
+    __table_args__ = (
+        *(CheckConstraint(sql, name=name) for name, sql in TROPE_CHECKS.items()),
+        Index("ix_tropes_not_approved", "status", postgresql_where=text("status <> 'approved'")),
+    )
 
 
 class WorkTrope(Base):
@@ -923,4 +961,68 @@ class StyleVocabularyDigest(Base):
         Index("ix_style_vocabulary_digests_period_end", "period_end"),
         CheckConstraint("period_end > period_start", name="ck_style_vocabulary_digests_period"),
         CheckConstraint("decisions >= 0", name="ck_style_vocabulary_digests_decisions"),
+    )
+
+
+TROPE_DECISION_CHECKS = {
+    "ck_trope_decisions_decision": _in_sql("decision", TROPE_DECISIONS),
+    "ck_trope_decisions_decided_by": _in_sql("decided_by", TROPE_DECIDERS),
+    "ck_trope_decisions_previous_status": _in_sql("previous_status", TROPE_STATUSES),
+    "ck_trope_decisions_reason": "char_length(reason) BETWEEN 1 AND 500",
+    "ck_trope_decisions_alias": (
+        "(decision <> 'alias' OR alias_to IS NOT NULL) AND (alias_to IS NULL OR decision IN ('alias', 'remove'))"
+    ),
+}
+TROPE_DIGEST_CHECKS = {
+    "ck_trope_digests_period": "period_end > period_start",
+    "ck_trope_digests_decisions": "decisions >= 0",
+}
+
+
+class TropeDecision(Base):
+    """One decision on a trope (migration a4ff97e8b8da, ADR-088). APPEND-ONLY: a database
+    trigger refuses UPDATE and DELETE. Written only by `trope_vocab/service.py`, in the
+    transaction that changes the trope's status. `deferred` records a discriminator attempt
+    that decided nothing (the trope stayed `proposed`)."""
+
+    __tablename__ = "trope_decisions"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    trope_id: Mapped[UUID] = mapped_column(ForeignKey("tropes.id", name="fk_trope_decisions_trope_id"), nullable=False)
+    decision: Mapped[str] = mapped_column(String, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String, nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    alias_to: Mapped[UUID | None] = mapped_column(
+        ForeignKey("tropes.id", name="fk_trope_decisions_alias_to"), nullable=True
+    )
+    # The one-line definition an accept wrote; NULL for every other decision.
+    definition: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous_status: Mapped[str] = mapped_column(String, nullable=False)
+    # For the discriminator: models, nearest tropes and distances shown, the provider's search
+    # queries and source count, prompt versions. Catalog and web data only.
+    evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_trope_decisions_trope_id", "trope_id", "decided_at"),
+        Index("ix_trope_decisions_decided_at", "decided_at"),
+        *(CheckConstraint(sql, name=name) for name, sql in TROPE_DECISION_CHECKS.items()),
+    )
+
+
+class TropeDigest(Base):
+    """One trope digest email that was sent, and the window of decisions it covered
+    (migration a4ff97e8b8da). The next digest starts at the latest `period_end`."""
+
+    __tablename__ = "trope_digests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decisions: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        Index("ix_trope_digests_period_end", "period_end"),
+        *(CheckConstraint(sql, name=name) for name, sql in TROPE_DIGEST_CHECKS.items()),
     )

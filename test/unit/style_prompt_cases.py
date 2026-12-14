@@ -297,10 +297,57 @@ def _discriminator_cases() -> dict[str, Case]:
     }
 
 
+def _trope_discriminator_cases() -> dict[str, Case]:
+    """The trope discriminator's prompts (GH #204, ADR-088), captured from their files when
+    they were added."""
+    from agentic_librarian.trope_vocab import discriminator as trope_discriminator
+
+    note = parse_research_note(
+        "- Quotes: {term} again\n- Meaning: strangers who become kin\nVERIFIED: true\nSOURCES: 2\n",
+        ('"Chosen Family" trope',),
+        ("u1", "u2"),
+    )
+    with_lookups = trope_discriminator.trope_proposal(
+        "Found-Family",
+        "A group of {outsiders} who become a family. " * 8,
+        (("Found Family", "Strangers become a chosen family.", 0.0412), ("Ragtag Crew", None, 0.2311)),
+        approved_names=("Found Family", "Ragtag Crew", "Mentor Dies"),
+        aliases=(("Found Familys", "Found Family"),),
+    )
+    bare = trope_discriminator.trope_proposal("Chosen Family", None, ())
+    return {
+        "trope_discriminator_research/plain": (
+            lambda: trope_discriminator.build_research_prompt("Enemies to Lovers"),
+            ("trope_discriminator_research",),
+        ),
+        "trope_discriminator_research/braces": (
+            lambda: trope_discriminator.build_research_prompt("{term}'s Journey"),
+            ("trope_discriminator_research",),
+        ),
+        "trope_discriminator_retry_search/1": (
+            lambda: trope_discriminator.build_retry_instruction("Found Family", 1),
+            ("trope_discriminator_retry_search",),
+        ),
+        "trope_discriminator_retry_search/2": (
+            lambda: trope_discriminator.build_retry_instruction("{search}", 2),
+            ("trope_discriminator_retry_search",),
+        ),
+        "trope_discriminator_decide/lookups_and_neighbours": (
+            lambda: trope_discriminator.build_decide_prompt(with_lookups, note),
+            ("trope_discriminator_decide",),
+        ),
+        "trope_discriminator_decide/nothing_near": (
+            lambda: trope_discriminator.build_decide_prompt(bare, note),
+            ("trope_discriminator_decide",),
+        ),
+    }
+
+
 CASES: dict[str, Case] = {
     **_research_cases(),
     **_classify_cases(),
     **_probe_cases(),
     **_memory_cases(),
     **_discriminator_cases(),
+    **_trope_discriminator_cases(),
 }
