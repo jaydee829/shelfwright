@@ -58,6 +58,27 @@ def migration():
     return module
 
 
+@pytest.fixture(scope="module")
+def performance_type():
+    """d0e1f2a3b4c5: the later vocabulary migration (four performance_type tags, one definition)."""
+    path = REPO / "alembic" / "versions" / "d0e1f2a3b4c5_performance_type_tags.py"
+    spec = importlib.util.spec_from_file_location("performance_type_migration_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _seed_at_head(migration, performance_type) -> list[tuple[str, str, str, tuple[tuple[str, str], ...]]]:
+    """a7b8c9d0e1f2's seed with every later vocabulary migration applied, in its shape."""
+    out = []
+    changes = {name: new for name, _old, new in performance_type.DEFINITION_CHANGES}
+    for entity, field, kind, tags in migration.SEED:
+        if (entity, field) == (performance_type.ENTITY, performance_type.FIELD):
+            tags = tuple((name, changes.get(name, definition)) for name, definition in tags) + performance_type.TAGS
+        out.append((entity, field, kind, tags))
+    return out
+
+
 def _seed_from_module() -> list[tuple[str, str, str, tuple[tuple[str, str], ...]]]:
     """The application's seed in the migration's shape: one entry per field, per scope."""
     out = []
@@ -78,11 +99,31 @@ def _seed_from_module() -> list[tuple[str, str, str, tuple[tuple[str, str], ...]
 # --- the seed ---------------------------------------------------------------------------------------
 
 
-def test_migration_seed_is_exactly_the_vocabulary_module(migration):
+def test_migration_seed_with_later_vocabulary_migrations_is_exactly_the_vocabulary_module(migration, performance_type):
     """Fails when `vocabulary.py` gains, loses, renames, reorders or redefines a tag or a
     field: the database still holds the old vocabulary until a new migration changes it.
-    Order matters for a scale, where it is the stored position."""
-    assert list(migration.SEED) == _seed_from_module()
+    Order matters for a scale, where it is the stored position. The later migrations so far:
+    d0e1f2a3b4c5 (performance_type)."""
+    assert _seed_at_head(migration, performance_type) == _seed_from_module()
+
+
+def test_the_performance_type_migration_only_appends_list_tags_and_rewrites_definitions(migration, performance_type):
+    seeded = {
+        name: definition for e, f, _k, tags in migration.SEED for name, definition in tags if f == "performance_type"
+    }
+    assert ("edition", "performance_type", "tags") in {(e, f, k) for e, f, k, _t in migration.SEED}
+    assert not set(seeded) & {name for name, _d in performance_type.TAGS}
+    for name, old, new in performance_type.DEFINITION_CHANGES:
+        assert seeded[name] == old and new != old
+    for name, _definition in performance_type.TAGS:
+        assert service.storable_name(name), name
+        assert re.fullmatch(service._NAME_SHAPE.pattern, name)
+        assert performance_type.match_key(name) == match_key(name)
+    # Same deterministic ids a7b8c9d0e1f2 would give them.
+    assert performance_type.SEED_NAMESPACE == migration.SEED_NAMESPACE
+    assert performance_type.tag_id("Multicast") == migration.uuid.uuid5(
+        migration.SEED_NAMESPACE, "edition|performance_type|multicast"
+    )
 
 
 def test_seed_counts(migration):
@@ -100,13 +141,23 @@ def test_seed_counts(migration):
     ]
 
 
-def test_seed_rows_are_approved_and_positioned_like_the_vocabulary(migration):
+def test_seed_rows_are_approved_and_positioned_like_the_vocabulary(migration, performance_type):
     rows = {(row["entity"], row["field"], row["name"]): row for row in migration.seed_tag_rows()}
+    changes = {name: new for name, _old, new in performance_type.DEFINITION_CHANGES}
+    for name, definition in performance_type.TAGS:
+        rows[("edition", "performance_type", name)] = {
+            "scale_position": None,
+            "status": "approved",
+            "decided_by": "seed",
+            "definition": definition,
+            "kind": "tags",
+        }
     for entity in Entity:
         scope = service.SCOPES[entity]
         for style_field in SEED_VOCABULARY.fields_for(entity):
             for tag in style_field.tags:
-                row = rows[(scope, style_field.name, tag.name)]
+                row = dict(rows[(scope, style_field.name, tag.name)])
+                row["definition"] = changes.get(tag.name, row["definition"])
                 assert row["scale_position"] == style_field.position(tag.name)
                 assert row["status"] == "approved"
                 assert row["decided_by"] == "seed"

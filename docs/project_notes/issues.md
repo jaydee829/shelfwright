@@ -857,3 +857,17 @@ This file tracks work history and ticket references.
 - **Notes**: Prod is unaffected (the owner row is matched by `firebase_uid`, and the
   migration does not re-run there). Git history still contains the address; the owner
   decided against a history rewrite. See key_facts.md, Security Guidelines.
+
+### 2026-12-13 - Style vocabulary PR D: the discriminator, decisions log and weekly digest (GH #72; ADR-085)
+- **Status**: PR open. Migrations `c9d0e1f2a3b4` and `d0e1f2a3b4c5` must reach prod before the
+  merge; nothing changes in GCP until the owner runs `infra/12-style-vocabulary-jobs.sh`; both
+  triggers are created paused.
+- **Description**: `service.decide` / `remove` with an append-only decisions log;
+  `style_vocab/discriminator.py` (grounded research + ungrounded decision, checked in code);
+  operator tool `scripts/style_vocabulary.py` (list, run, trial, decide, remove, digest); the
+  weekly digest; classify and memory prompts read the database's vocabulary;
+  `performance_type` closed and completed (Multicast, Dramatized, AI Narration, Abridged;
+  max 4). Runbook `docs/runbooks/style-rescout.md` §9.
+- **Notes**: Owner approvals still needed: the migration, the merge, the first trial run on
+  the 43 proposals, running infra/12, resuming each trigger. Trope reuse (#204) is designed
+  for, not built.

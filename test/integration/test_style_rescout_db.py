@@ -564,7 +564,7 @@ def test_a_failed_search_is_due_after_the_short_interval_and_a_rescout_keeps_ear
 
 def test_a_new_proposed_tag_is_created_and_counted(tmp_path, manager, catalog, capsys):
     class Proposing(FakeScout):
-        def classify_style_evidence(self, entity, note):
+        def classify_style_evidence(self, entity, note, vocabulary=None):
             tags = super().classify_style_evidence(entity, note)
             if entity is Entity.WORK:
                 tags = {**tags, "tone": ["Dark", "Windswept"]}
