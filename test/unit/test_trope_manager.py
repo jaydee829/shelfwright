@@ -1,4 +1,5 @@
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -87,9 +88,69 @@ def test_standardize_trope_new(trope_manager, mock_genai_client):
     # Return None for both exact name match check and semantic match check
     mock_query.first.side_effect = [None, None]
 
-    standardized = trope_manager.standardize_trope("Shiny New Trope")
+    standardized = trope_manager.standardize_trope("Shiny New Trope", description="What it is.")
     assert standardized.name == "Shiny New Trope"
-    trope_manager.session.add.assert_called_once()
+    # GH #204: a new scout trope waits for the trope discriminator, invisible to readers.
+    assert standardized.status == "proposed"
+    assert standardized.description == "What it is."
+    assert list(standardized.embedding) == [0.5] * 1536
+    trope_manager.session.add.assert_called_once_with(standardized)
+
+
+def test_the_semantic_match_never_lands_on_a_rejected_trope(trope_manager):
+    """GH #204: a rejected trope (removed, or rejected by the discriminator) must not attract
+    links through the 0.85 match; approved and proposed ones may."""
+    mock_query = trope_manager.session.query.return_value
+    mock_query.filter.return_value = mock_query
+    mock_query.order_by.return_value = mock_query
+    mock_query.first.return_value = None
+
+    trope_manager.find_similar_trope([0.1] * 3)
+
+    (args, _kwargs) = mock_query.filter.call_args
+    clauses = [str(clause.compile(compile_kwargs={"literal_binds": True})) for clause in args[1:]]
+    assert clauses == ["tropes.status != 'rejected'"]
+
+
+@pytest.mark.parametrize(
+    ("status", "alias", "expect_target"),
+    [
+        pytest.param("rejected", True, True, id="rejected-with-alias-resolves-to-the-target"),
+        pytest.param("rejected", False, False, id="rejected-without-alias-keeps-the-row-unread"),
+        pytest.param("proposed", False, False, id="proposed-is-linked-as-is"),
+        pytest.param("approved", False, False, id="approved-is-linked-as-is"),
+    ],
+)
+def test_an_exact_name_hit_follows_an_alias_and_nothing_else(trope_manager, status, alias, expect_target):
+    target = Trope(name="Found Family", status="approved")
+    target_id = uuid4()
+    existing = Trope(name="Found Familys", status=status, alias_to=target_id if alias else None)
+    mock_query = trope_manager.session.query.return_value
+    mock_query.filter.return_value = mock_query
+    mock_query.first.return_value = existing
+    trope_manager.session.get.return_value = target
+
+    result = trope_manager.standardize_trope("Found Familys")
+
+    assert result is (target if expect_target else existing)
+    if alias:
+        trope_manager.session.get.assert_called_once_with(Trope, target_id)
+    else:
+        trope_manager.session.get.assert_not_called()
+    trope_manager.session.add.assert_not_called()
+
+
+def test_a_new_fallback_trope_is_approved_never_proposed(trope_manager, mock_genai_client):
+    mock_response = MagicMock()
+    mock_response.embeddings = [MagicMock(values=[0.5] * 1536)]
+    mock_genai_client.models.embed_content.return_value = mock_response
+    mock_query = trope_manager.session.query.return_value
+    mock_query.filter.return_value = mock_query
+    mock_query.first.return_value = None
+
+    result = trope_manager.get_or_create_fallback_trope("Dark")
+
+    assert (result.name, result.status) == ("Dark", "approved")
 
 
 def test_trope_manager_missing_api_key():

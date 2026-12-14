@@ -3,7 +3,7 @@ import os
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.get_or_create import insert_or_requery
-from agentic_librarian.db.models import Trope
+from agentic_librarian.db.models import TROPE_APPROVED, TROPE_PROPOSED, TROPE_REJECTED, Trope
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 
 
@@ -22,12 +22,13 @@ class TropeManager:
         return get_cached_embedding(self.model_name, text)
 
     def find_similar_trope(self, embedding: list[float], threshold: float = 0.85) -> Trope | None:
-        """Find an existing trope with cosine similarity above threshold using SQL-level search."""
+        """Find an approved or proposed trope with cosine similarity above threshold (SQL-level
+        search). A rejected trope never attracts a link (GH #204)."""
         max_distance = 1.0 - threshold
 
         similar_trope = (
             self.session.query(Trope)
-            .filter(Trope.embedding.cosine_distance(embedding) <= max_distance)
+            .filter(Trope.embedding.cosine_distance(embedding) <= max_distance, Trope.status != TROPE_REJECTED)
             .order_by(Trope.embedding.cosine_distance(embedding))
             .first()
         )
@@ -35,14 +36,22 @@ class TropeManager:
         return similar_trope
 
     def standardize_trope(self, raw_tag: str, threshold: float = 0.85, description: str = None) -> Trope:
-        """
-        Maps a raw tag to a standardized Trope.
-        Checks for exact name match first, then semantic similarity.
-        Creates a new Trope if no match is found.
+        """Map a scout's trope name to a Trope row.
+
+        1. Exact name: that row, except that a rejected row with an alias resolves to its
+           (approved) alias target. A rejected row without one is returned: the link is kept
+           and never read, so an owner's re-approval makes it visible again.
+        2. Within the semantic threshold of an approved or proposed trope: that trope.
+        3. Otherwise a NEW row, `proposed` (GH #204, ADR-088): linked at once and invisible to
+           readers until the trope discriminator accepts, aliases or rejects it.
         """
         # 1. Exact Name Match
         existing = self.session.query(Trope).filter(Trope.name == raw_tag).first()
         if existing:
+            if existing.status == TROPE_REJECTED and existing.alias_to is not None:
+                target = self.session.get(Trope, existing.alias_to)
+                if target is not None:
+                    return target
             if description and not existing.description:
                 existing.description = description
             return existing
@@ -56,8 +65,10 @@ class TropeManager:
                 similar.description = description
             return similar
 
-        # 3. Create New (flushed so the caller gets a populated id; the caller commits)
-        trope, created = self._insert_or_adopt(Trope(name=raw_tag, embedding=embedding, description=description))
+        # 3. Create New, proposed (flushed so the caller gets a populated id; the caller commits)
+        trope, created = self._insert_or_adopt(
+            Trope(name=raw_tag, embedding=embedding, description=description, status=TROPE_PROPOSED)
+        )
         if not created and description and not trope.description:
             trope.description = description
         return trope
@@ -83,7 +94,9 @@ class TropeManager:
         """Exact-name-only get-or-create for genre/mood fallback tags (#70): NEVER a semantic
         match — the 0.85 redirect is how mood tags like 'Dark' polluted real tropes
         ('The Dark Night of the Soul'). The slug trope still gets an embedding so
-        genre/mood-as-trope matching keeps working; it just cannot land on a real trope."""
+        genre/mood-as-trope matching keeps working; it just cannot land on a real trope.
+        A new slug trope is `approved`, never `proposed` (GH #204): fallback tags stay out of
+        the trope discriminator, and genre-as-trope matching must read them at once."""
         # 1. Exact Name Match (do NOT update description — this is a slug tag, not a scout trope)
         existing = self.session.query(Trope).filter(Trope.name == name).first()
         if existing:
@@ -92,5 +105,5 @@ class TropeManager:
         # 2. Create New — no semantic-similarity step, mirrors standardize_trope's creation
         # branch's flush discipline so the caller gets a populated id.
         embedding = self._get_embedding(name)
-        trope, _created = self._insert_or_adopt(Trope(name=name, embedding=embedding))
+        trope, _created = self._insert_or_adopt(Trope(name=name, embedding=embedding, status=TROPE_APPROVED))
         return trope

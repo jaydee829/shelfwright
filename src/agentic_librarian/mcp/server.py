@@ -17,6 +17,7 @@ from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
+    TROPE_APPROVED,
     Author,
     Edition,
     ReadingHistory,
@@ -129,7 +130,7 @@ def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_id
     stmt = (
         select(WorkTrope.work_id, score)
         .join(Trope, Trope.id == WorkTrope.trope_id)
-        .where(WorkTrope.trope_id.in_(trope_ids), Trope.embedding.isnot(None))
+        .where(WorkTrope.trope_id.in_(trope_ids), Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
     )
     if exclude_work_ids:
         stmt = stmt.where(WorkTrope.work_id.notin_(exclude_work_ids))
@@ -142,7 +143,7 @@ def _neg_trope_distance_select(query_vector, work_ids):
     return (
         select(WorkTrope.work_id, func.min(Trope.embedding.cosine_distance(query_vector)))
         .join(Trope, Trope.id == WorkTrope.trope_id)
-        .where(WorkTrope.work_id.in_(work_ids), Trope.embedding.isnot(None))
+        .where(WorkTrope.work_id.in_(work_ids), Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
         .group_by(WorkTrope.work_id)
     )
 
@@ -265,7 +266,7 @@ def search_internal_database(
             trope_ids = [
                 t.id
                 for t in session.query(Trope)
-                .filter(Trope.embedding.isnot(None))
+                .filter(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
                 .order_by(Trope.embedding.cosine_distance(avg_vector))
                 .limit(_POOL_NEAREST_TAGS)
                 .all()
@@ -388,7 +389,11 @@ def _vibe_score(work, trope_vec, style_vec, tag_vecs=None) -> float:
     a work that is not in it has no style (GH #72, ADR-087)."""
     score = 0.0
     if trope_vec is not None:
-        trope_vecs = [np.array(wt.trope.embedding) for wt in work.tropes if wt.trope.embedding is not None]
+        trope_vecs = [
+            np.array(wt.trope.embedding)
+            for wt in work.tropes
+            if wt.trope.embedding is not None and wt.trope.status == TROPE_APPROVED
+        ]
         if trope_vecs:
             score += float(np.dot(trope_vec, np.mean(trope_vecs, axis=0)))
     if style_vec is not None and tag_vecs:
@@ -1550,6 +1555,7 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         justified = WorkTrope.justification.isnot(None)
+        approved = Trope.status == TROPE_APPROVED  # GH #204: proposed/rejected tropes are not read
 
         # Tropes present in books the user has read, and how many DISTINCT works link
         # each one (a work read twice must not double-count).
@@ -1559,7 +1565,7 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
             .join(Work, Work.id == WorkTrope.work_id)
             .join(Edition, Edition.work_id == Work.id)
             .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
-            .filter(ReadingHistory.user_id == user_id, justified)
+            .filter(ReadingHistory.user_id == user_id, justified, approved)
             .group_by(Trope.name)
             .all()
         )
@@ -1577,12 +1583,18 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
         catalog_counts = dict(
             session.query(Trope.name, func.count(func.distinct(WorkTrope.work_id)))
             .join(WorkTrope, WorkTrope.trope_id == Trope.id)
-            .filter(justified, Trope.name.in_(user_counts.keys()))
+            .filter(justified, approved, Trope.name.in_(user_counts.keys()))
             .group_by(Trope.name)
             .all()
         )
 
-        catalog_works = session.query(func.count(func.distinct(WorkTrope.work_id))).filter(justified).scalar() or 0
+        catalog_works = (
+            session.query(func.count(func.distinct(WorkTrope.work_id)))
+            .join(Trope, Trope.id == WorkTrope.trope_id)
+            .filter(justified, approved)
+            .scalar()
+            or 0
+        )
 
         return _lift_ranked(user_counts, catalog_counts, user_works, catalog_works, limit)
 
@@ -1616,6 +1628,7 @@ def get_work_details(work_id: str) -> dict:
                 "justification": wt.justification,
             }
             for wt in work.tropes
+            if wt.trope.status == TROPE_APPROVED  # GH #204: proposed/rejected tropes are not read
         ]
 
         # The work's own tags per field, with no author overlay (GH #72); none when untagged.

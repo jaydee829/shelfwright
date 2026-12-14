@@ -18,7 +18,9 @@ def _work(tropes, genres=None, moods=None):
         genres=genres,
         moods=moods,
         tropes=[
-            SimpleNamespace(trope=SimpleNamespace(name=name), relevance_score=score, justification=why)
+            SimpleNamespace(
+                trope=SimpleNamespace(name=name, status="approved"), relevance_score=score, justification=why
+            )
             for name, score, why in tropes
         ],
     )

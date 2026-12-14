@@ -343,7 +343,9 @@ def test_add_with_a_malformed_reference_is_422_before_any_lookup(client, monkeyp
 
 
 def _trope(name, relevance, justification):
-    return SimpleNamespace(trope=SimpleNamespace(name=name), relevance_score=relevance, justification=justification)
+    return SimpleNamespace(
+        trope=SimpleNamespace(name=name, status="approved"), relevance_score=relevance, justification=justification
+    )
 
 
 def _fake_entry(**overrides):
