@@ -3693,3 +3693,117 @@ retry existed):
 - Run the thin re-scout after PR #218's migration: before it, the classifier would propose
   the four new performance types instead of linking approved ones (the migration approves
   such proposed rows in place).
+
+### ADR-087: The legacy style tables are archived, not dropped, until 2027-06-15; tags are the only style data; `legacy` and `both` modes are refused; the archive is a post-deploy migration (2026-12-13)
+
+**Context:**
+- GH #72, #82, #178. ADR-076 to ADR-085 built the style vocabulary, its readers, the evidence
+  scout, the catalog re-scout and the discriminator. Prod runs `STYLE_SCOUT_MODE=both`, so
+  new books still get legacy free-text rows; the readers fall back to legacy rows for any
+  work without a `tagged` scout record (ADR-077). The catalog re-scout finishes about
+  2026-12-15; the owner then switches to `tags` and the legacy tables retire.
+- Owner rules (2026-12-13): never drop the legacy data outright (it is test material for the
+  discriminator); archive it with an expiration date, default six months (2027-06-15), one
+  constant, recorded in this ADR, a Postgres COMMENT on each table and a GitHub issue;
+  nothing drops automatically.
+- The four legacy tables: `styles` (free text + a 1536-d embedding), `author_styles`,
+  `narrator_styles`, `work_styles` (link tables with foreign keys into `works`, `authors`,
+  `narrators` and `styles`). No live table references them. The inventory of every reader
+  and writer, before and after, is in the PR description.
+
+**Decision:**
+- **Archive by `ALTER TABLE ... SET SCHEMA archive`** (migration `7178d520873c`), not by
+  renaming to `archived_*` in the live schema. Names, rows, columns, primary keys, indexes
+  and the link tables' keys to `archive.styles` all move unchanged, and downgrade is the
+  same statement back. The archive is out of `public`, so the app's metadata, Alembic's
+  autogenerate and the schema drift test (which compare the default schema only) never see
+  it; renamed tables in `public` would show up as drift and need an exclusion filter. One
+  schema is also one obvious thing to drop or export later, and `\dt` stops listing it.
+- **The three foreign keys into live tables are dropped**; the archive must not block a merge
+  or delete of a live work, author or narrator. Archived rows keep the id they had.
+  Downgrade restores them under their original names, adds a key NOT VALID when an archived
+  row's owner was deleted meanwhile (the row is kept; new rows are checked) and validates it
+  otherwise.
+- **Retention**: `RETENTION_UNTIL = date(2027, 6, 15)` in the migration, the one place the
+  date is set. Upgrade writes `Legacy free-text style data (GH #72), archived <day>,
+  retention until 2027-06-15; drop only with the owner's approval (ADR-087).` as each table's
+  COMMENT. GH #223 (milestone "5. Platform upkeep") tracks the drop. No code, job or
+  migration drops the tables.
+- **Tags are the only style data.** The fallback rule of ADR-077 becomes the tagged rule: a
+  work with a `tagged` scout record is read from its tags; any other work has no style. It
+  scores nothing on a style request (a style exclusion cannot remove it), lists no style
+  tags in `/api/works`, has every field empty in `get_work_details`, and adds nothing to the
+  Analysis radar or cloud. The legacy search arms, the legacy exclusion statements, the
+  legacy To Read vector, the legacy `get_work_details` shape (and its description in the
+  Critic prompt and the Claude tool schema) and the Analysis embedding projection are
+  deleted. The Analysis radar no longer embeds anything; the projection's anchors stay in
+  `style_vocab/radar.py` for the trial's old-against-new column only.
+- **The legacy write path is removed**: the free-text `StyleScout` (deep and Dagster
+  managers), `StyleManager`, persist's legacy writes, the legacy narrator-style scout in
+  `two_phase`, and the Dagster "informed scouting" read of `Author.styles`. Persist ignores
+  legacy style keys in an incoming row.
+- **The ORM models go**: `Style`, `AuthorStyle`, `NarratorStyle`, `WorkStyle` and the
+  `styles` relationships on `Author`, `Work`, `Narrator`. Nothing needs them: the archive's
+  own tests use raw SQL. `test_legacy_styles_retired.py` fails when application code
+  imports them, names a legacy table in SQL, or brings back `StyleManager` / `StyleScout`.
+- **Maintenance tools** (works merge, contributor dedup, the constraint dedup gate,
+  author-credit repair, the concurrent-create audit) no longer read, move or delete legacy
+  rows. Between this code's deploy and the migration the legacy link tables are still live
+  with their foreign keys, so every apply that deletes a work, author or narrator first calls
+  `db/legacy_styles.refuse_if_referenced` and refuses, changing nothing, while a live legacy
+  row references one of them. Once archived the check finds nothing. A report written by the
+  previous code is refused, not half-applied: works-merge reports holding `copy_link:style:`
+  / `drop_link:style:` tokens, dedup-gate reports holding legacy `repoint:`/`delete:` style
+  tokens, and author-credit reports of format version 2 (now 3). An orphan author is now one
+  with no contributions (a legacy row no longer keeps it), and the gate's survivor choice no
+  longer counts legacy links, so a new dry run can differ from an old one.
+- **Modes**: `STYLE_SCOUT_MODE` is `tags` (default, also unset or blank) or `off` (the paid
+  scout's stop lever, replacing `legacy` in the rollback runbook). `legacy`, `both` and any
+  other value raise `StyleScoutModeError`; the API lifespan checks it after the migration
+  guard, so a revision deployed with a stale Variable never becomes ready and traffic stays
+  on the previous one. deploy.yml's default is now `tags`.
+- **Post-deploy migrations (amends ADR-058).** A migration module may set
+  `POST_DEPLOY = True`: the code shipped with it does not need it. The guard accepts a
+  database behind the head by post-deploy migrations only (a warning names them). The
+  archive is the first: its code is deployed on the schema before it, then it is applied.
+  The reverse order (ADR-058's usual migrate-then-merge) would leave the old revision, which
+  queries the legacy tables on every works list and Analysis page, serving against a schema
+  that no longer has them until the new revision is ready.
+- **#178 is moot.** There is no live `styles` table to constrain; the vocabulary's
+  `uq_style_vocabulary_entity_field_match_key` (ADR-076) is the uniqueness rule for style
+  names.
+
+**Alternatives considered:**
+- Rename to `archived_*` in `public`: rejected (above: drift, no clean boundary).
+- Drop the tables: refused by the owner.
+- Keep the models for the archive's tests: unneeded (raw SQL), and a model is an invitation
+  to read the archive.
+- Migrate before merging, as usual: breaks the old revision during the window (above).
+- Deploy with `MIGRATION_GUARD=off`: switches off every check for that revision, not just
+  this one; the marker tolerates exactly the named post-deploy revisions.
+- Keep legacy handling in the maintenance tools until the migration: dead code a day later,
+  and it would keep writing (deleting) legacy rows; the refusal is one statement per tool.
+- An unknown mode quietly meaning `tags`: rejected, a typo would start paid scouts; it was
+  `legacy` before for the same reason.
+
+**Consequences / residuals:**
+- Works with no `tagged` record lose their style on deploy: the coverage check in the
+  runbook (`docs/runbooks/style-rescout.md`, "Retiring the legacy style tables") must show
+  the catalog covered first. Thin works (not enough evidence) have no style until a sweep
+  finds evidence.
+- Every reader's radar changes at the switch for readers with untagged works (their legacy
+  share disappears).
+- Rolling the app back to an image older than this PR after the migration breaks that image
+  (it reads the legacy tables): downgrade the migration first (runbook).
+- `CREATE SCHEMA` needs the migrating role to hold CREATE on the database; the runbook checks
+  it before the migration.
+- The COMMENT is written at upgrade time: changing `RETENTION_UNTIL` afterwards changes
+  nothing in the database until `COMMENT ON TABLE` is re-run (runbook).
+- A post-deploy migration must really be unneeded by its code; nothing enforces that except
+  its tests against the pre-state (`test_legacy_styles_archive_db.py` here).
+- The style re-scout Cloud Run jobs run whatever image they were last updated to; re-point
+  them to this release before the migration if they still run.
+- Between the deploy and the migration the dedup gate refuses whole runs whose orphan
+  authors or merge losers still have legacy rows, and #217's apply refuses likewise; #217
+  therefore runs on the previous image first (runbook step 3).
+- **Executed**: see the PR description.

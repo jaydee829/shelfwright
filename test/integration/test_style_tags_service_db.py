@@ -14,22 +14,19 @@ import pytest
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
+from agentic_librarian.db.legacy_styles import ARCHIVE_SCHEMA, LEGACY_STYLE_TABLES
 from agentic_librarian.db.models import (
     Author,
     AuthorScoutedStyleTag,
-    AuthorStyle,
     AuthorStyleTag,
     Edition,
     EditionStyleTag,
     Narrator,
-    NarratorStyle,
     NarratorStyleTag,
-    Style,
     StyleScoutRecord,
     StyleVocabularyTag,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkStyleTag,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -124,8 +121,13 @@ def _links(session: Session, model) -> list[tuple]:
 
 
 def _counts(session: Session) -> dict[str, int]:
-    models = (*LINK_MODELS, StyleScoutRecord, StyleVocabularyTag, Style, WorkStyle, AuthorStyle, NarratorStyle)
-    return {m.__tablename__: session.execute(select(func.count()).select_from(m)).scalar_one() for m in models}
+    """Rows of every style table, the archived legacy ones included (by raw SQL: they have no
+    model since ADR-087)."""
+    models = (*LINK_MODELS, StyleScoutRecord, StyleVocabularyTag)
+    counts = {m.__tablename__: session.execute(select(func.count()).select_from(m)).scalar_one() for m in models}
+    for table in LEGACY_STYLE_TABLES:
+        counts[table] = session.execute(text(f"SELECT count(*) FROM {ARCHIVE_SCHEMA}.{table}")).scalar_one()
+    return counts
 
 
 def _record(session: Session, column: str, owner_id: UUID) -> dict:
@@ -208,7 +210,7 @@ def test_storing_a_works_scout_writes_links_the_record_and_the_authors_profile_a
             "edition_style_tags": 0,
             "style_scout_records": 1,
             "style_vocabulary": 155,
-            # The legacy tables are not this module's: nothing is written to them.
+            # The archived legacy tables are not this module's: nothing is written to them.
             "styles": 0,
             "work_styles": 0,
             "author_styles": 0,

@@ -10,13 +10,13 @@ Nothing here calls a model, the network or an embedder. Functions take an open S
 and never commit: the caller owns the transaction, so an entity's tags, its scout record
 and the author profiles that depend on it land together or not at all.
 
-Writers: deep enrichment (`enrichment/style_scout.py`, when `STYLE_SCOUT_MODE` is `both` or
-`tags`), the re-scout tool (`etl/style_rescout.py`), and the maintenance tools that merge
+Writers: deep enrichment (`enrichment/style_scout.py`, when `STYLE_SCOUT_MODE` is `tags`),
+the re-scout tool (`etl/style_rescout.py`), and the maintenance tools that merge
 or delete works, editions, authors and narrators (`merge_style_tags`, `delete_style_tags`).
 The build plan is docs/superpowers/plans/2026-12-12-style-vocabulary-build.md.
 
-Readers go through `style_vocab/reads.py`, which reads a work's tags when it has them and
-the legacy `styles` rows when it does not. The one write the read side needs, a tag's
+Readers go through `style_vocab/reads.py`; tags are the only style data (the legacy
+`styles` tables were archived, ADR-087). The one write the read side needs, a tag's
 embedding, is `store_tag_embeddings` here; the vectors are computed by
 `style_vocab/tag_embeddings.py`.
 

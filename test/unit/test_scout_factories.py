@@ -9,7 +9,6 @@ from agentic_librarian.scouts.metadata_scout import (
     GoogleBooksScout,
     HardcoverScout,
     LLMTropeScout,
-    StyleScout,
 )
 from agentic_librarian.scouts.open_library import OpenLibraryScout
 
@@ -25,13 +24,12 @@ def test_deep_manager_has_only_llm_scouts_in_priority_order(monkeypatch):
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     mgr = create_deep_scout_manager()
     types = [type(s) for s, _ in mgr.scouts]
-    assert types == [AudiobookScout, DirectKnowledgeScout, StyleScout, LLMTropeScout]
+    assert types == [AudiobookScout, DirectKnowledgeScout, LLMTropeScout]
 
 
 def test_completion_manager_composition(monkeypatch):
     """Format-completion pass (history-format-edit spec): fast API scouts + audiobook
-    scouts ONLY — never LLMTropeScout (paid trope pass) or StyleScout (author/work
-    styles); narrator styles are scouted directly by two_phase.complete_edition."""
+    scouts ONLY — never LLMTropeScout (paid trope pass)."""
     # AudiobookScout/DirectKnowledgeScout are LLMScouts — the base raises without a key.
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     manager = create_completion_scout_manager()

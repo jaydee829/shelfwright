@@ -2,10 +2,9 @@
 
   python scripts/audit_concurrent_create.py
 
-Prints duplicate (category, name) style rows with their link counts, and the import rows
-whose recorded error is the trope-creation race. Runs in a READ ONLY transaction and has no
-apply mode — see agentic_librarian/etl/concurrent_create_audit.py for what is and is not
-detectable, and why a style merge needs its own plan -> report -> apply tool.
+Prints the import rows whose recorded error is the trope-creation race. Runs in a READ ONLY
+transaction and has no apply mode — see agentic_librarian/etl/concurrent_create_audit.py for
+what is and is not detectable.
 """
 
 from agentic_librarian.db.session import DatabaseManager

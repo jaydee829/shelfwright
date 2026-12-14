@@ -2,8 +2,9 @@
 
 Deletes, for every work, author, narrator and audiobook edition whose scout record was
 written inside ``[since, until)``, its tag links and its scout record, then recomputes the
-blended profile of every author those entities touch. A work with no `tagged` record goes
-back to the legacy read path at once (ADR-077), so this is how a bad batch is taken back.
+blended profile of every author those entities touch. A work with no `tagged` record has no
+style from then on (ADR-087 retired the legacy read path) until it is scouted again, so this
+is how a bad batch is taken back.
 
 Destructive, so it follows plan -> report -> apply (CLAUDE.md rules 6 and 7):
 
@@ -22,7 +23,7 @@ Every delete goes through `service.delete_style_tags`, the service being the onl
 these tables. Vocabulary rows proposed during the window are left: they are invisible to
 readers (`proposed`), and another entity may link them.
 
-Run it after switching ``STYLE_SCOUT_MODE`` back to ``legacy`` (docs/runbooks/style-rescout.md),
+Run it after switching ``STYLE_SCOUT_MODE`` to ``off`` (docs/runbooks/style-rescout.md),
 so live enrichment does not scout into the window while it runs. It takes every entity's
 lock in one transaction; a concurrent store can make Postgres abort one of the two, which
 for this tool means a refusal with nothing changed.

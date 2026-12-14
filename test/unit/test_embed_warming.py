@@ -2,34 +2,38 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agentic_librarian.etl.persist import collect_embedding_texts
 
+# Keys a row from before GH #72 may still carry. Their style strings are no longer
+# standardized by persist, so warming must not embed them either.
+LEGACY_STYLE_KEYS = {
+    "author_style": {"pacing": "leisurely"},
+    "work_style": {"tone": "wry"},
+    "narrator_styles": {"Sam": {"accent": "Irish"}},
+}
+WITH_AND_WITHOUT_LEGACY_KEYS = pytest.mark.parametrize(
+    "legacy", [{}, LEGACY_STYLE_KEYS], ids=["no-style-keys", "legacy-style-keys"]
+)
 
-def test_collects_trope_and_style_texts():
+
+@WITH_AND_WITHOUT_LEGACY_KEYS
+def test_collects_only_trope_texts(legacy):
     row = {
         "enriched_tropes": [{"trope_name": "Found Family"}, {"trope_name": "Slow Burn"}],
-        "author_style": {"pacing": "leisurely"},
-        "work_style": {"tone": "wry"},
-        "narrator_styles": {"Sam": {"accent": "Irish"}},
         "genres": ["Fantasy"],
         "moods": ["Cozy"],
+        **legacy,
     }
-    texts = collect_embedding_texts(row)
-    assert {"Found Family", "Slow Burn", "leisurely", "wry", "Irish"} <= set(texts)
-    assert "Fantasy" not in texts  # real tropes present -> no fallback tags
+    # Real tropes present, so no fallback tags; and never a style string.
+    assert collect_embedding_texts(row) == ["Found Family", "Slow Burn"]
 
 
-def test_collects_fallback_tags_when_no_real_tropes():
-    row = {
-        "enriched_tropes": [],
-        "genres": ["Fantasy"],
-        "moods": ["Cozy"],
-        "author_style": {},
-        "work_style": {},
-        "narrator_styles": {},
-    }
-    texts = collect_embedding_texts(row)
-    assert set(texts) & {"Fantasy", "Cozy"}  # cleaned fallback tags included
+@WITH_AND_WITHOUT_LEGACY_KEYS
+def test_collects_fallback_tags_when_no_real_tropes(legacy):
+    row = {"enriched_tropes": [], "genres": ["Fantasy"], "moods": ["Cozy"], **legacy}
+    assert sorted(collect_embedding_texts(row)) == ["Cozy", "Fantasy"]
 
 
 def test_no_fallback_tags_when_write_fallback_tropes_false():
@@ -39,9 +43,6 @@ def test_no_fallback_tags_when_write_fallback_tropes_false():
         "enriched_tropes": [],
         "genres": ["Fantasy"],
         "moods": ["Cozy"],
-        "author_style": {},
-        "work_style": {},
-        "narrator_styles": {},
         "write_fallback_tropes": False,
     }
     texts = collect_embedding_texts(row)
@@ -75,9 +76,6 @@ def test_persist_row_warms_before_session(monkeypatch):
         "Author_1": "New Author",
         "format": "ebook",
         "enriched_tropes": [{"trope_name": "Found Family"}],
-        "author_style": {},
-        "work_style": {},
-        "narrator_styles": {},
         "genres": [],
         "moods": [],
         "write_fallback_tropes": False,

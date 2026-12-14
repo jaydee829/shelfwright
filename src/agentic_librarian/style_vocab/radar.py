@@ -4,19 +4,49 @@ The design is B: a scale tag's score is its index divided by (steps - 1), evenly
 with no embedding anywhere. The trial measured option C (calibrating each tag by embedding
 projection) and it put steps out of order on three of the eight axes, so C was dropped.
 
-A, today's method (project the embedding of the stored free text onto the axis's anchor
-pair in ``api/analysis_style.py``), is kept here only so the trial can show old against new.
+A, the method the Analysis radar used for legacy free-text styles until ADR-087 (project the
+embedding of the stored text onto the axis's anchor pair), is kept here only so the trial can
+show old against new from the stored text in its sample file. Nothing in the application
+calls it.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 
-from agentic_librarian.api.analysis_style import ANCHORS, score_axis
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, StyleField, Vocabulary
 
 Embedder = Callable[[str], list[float]]
 AnchorVectors = dict[str, tuple[list[float], list[float]]]
+
+# Option A's bipolar anchor phrases per axis: (low pole, high pole). High = the "more" end.
+ANCHORS: dict[str, tuple[str, str]] = {
+    "pace": ("slow-burn, languid, meandering pace", "breakneck, fast-paced, propulsive pace"),
+    "density": ("spare, minimalist, sparse prose", "dense, ornate, flowery prose"),
+    "depth": ("light, breezy entertainment", "heavy, philosophical, weighty themes"),
+    "inner_focus": ("external, plot-driven, action-focused", "deeply introspective, interior character thoughts"),
+    "humor": ("serious, humorless, grave", "constantly comedic, funny, humorous"),
+    "warmth": ("clinical, detached, emotionally cold", "intimate, warm, emotionally close"),
+    "lexicon": ("plain, simple, accessible vocabulary", "archaic, academic, specialized vocabulary"),
+    "world_building": ("minimal, sparse world-building", "immersive, richly detailed world-building"),
+}
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return math.fsum(x * y for x, y in zip(a, b, strict=False))
+
+
+def score_axis(value_vec: list[float], low_vec: list[float], high_vec: list[float]) -> float | None:
+    """Project ``value_vec`` onto the low->high direction: low -> 0, high -> 1, clamped.
+    None when the anchors are identical (the axis is undefined)."""
+    direction = [h - lo for h, lo in zip(high_vec, low_vec, strict=False)]
+    denom = _dot(direction, direction)
+    if denom == 0.0:
+        return None
+    offset = [v - lo for v, lo in zip(value_vec, low_vec, strict=False)]
+    t = _dot(offset, direction) / denom
+    return max(0.0, min(1.0, t))
 
 
 def radar_fields(vocabulary: Vocabulary = SEED_VOCABULARY) -> tuple[StyleField, ...]:

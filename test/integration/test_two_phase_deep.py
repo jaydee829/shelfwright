@@ -35,11 +35,10 @@ def _seed_work(manager, *, title, author, fmt="ebook"):
 
 def test_enrich_deep_updates_same_work_idempotently(db_url, monkeypatch):
     from agentic_librarian.enrichment import two_phase
-    from agentic_librarian.scouts import style_manager, trope_manager
+    from agentic_librarian.scouts import trope_manager
 
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     monkeypatch.setattr(trope_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
-    monkeypatch.setattr(style_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
 
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(two_phase, "db_manager", manager)
@@ -51,7 +50,7 @@ def test_enrich_deep_updates_same_work_idempotently(db_url, monkeypatch):
             {"name": "Kevin J. Anderson", "role": "Author"},  # deep pass discovers a co-author
         ],
     }
-    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda legacy_style=True: _FakeManager(deep))
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: _FakeManager(deep))
 
     work_id = _seed_work(manager, title="Dune", author="Frank Herbert")
 
@@ -101,7 +100,7 @@ def test_enrich_deep_returns_missing_not_done_when_nothing_was_persisted(db_url,
         "narrator_names": [],
         "contributors": [{"name": None, "role": "Author"}],
     }
-    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda legacy_style=True: _FakeManager(deep))
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: _FakeManager(deep))
 
     work_id = _seed_work(manager, title="Vanishing Work", author="Some Author")
 
@@ -151,11 +150,10 @@ def test_enrich_deep_redirect_pins_invoked_work_and_records_detection(db_url, mo
     and return "redirected"."""
     from agentic_librarian.db.models import DetectedDuplicate
     from agentic_librarian.enrichment import two_phase
-    from agentic_librarian.scouts import style_manager, trope_manager
+    from agentic_librarian.scouts import trope_manager
 
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     monkeypatch.setattr(trope_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
-    monkeypatch.setattr(style_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
 
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(two_phase, "db_manager", manager)
@@ -164,7 +162,7 @@ def test_enrich_deep_redirect_pins_invoked_work_and_records_detection(db_url, mo
         "narrator_names": [],
         "contributors": [{"name": "Casualfarmer, CasualFarmer", "role": "Author"}],
     }
-    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda legacy_style=True: _FakeManager(deep))
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: _FakeManager(deep))
 
     twin_id, invoked_id = _seed_duplicate_identity_pair(
         manager, title="Beware of Chicken", author="Casualfarmer, CasualFarmer"
@@ -232,11 +230,10 @@ def test_enrich_deep_redirect_missing_invoked_row_leaves_twin_data_intact_no_det
     never have been attempted, or it would have aborted the transaction)."""
     from agentic_librarian.db.models import DetectedDuplicate
     from agentic_librarian.enrichment import two_phase
-    from agentic_librarian.scouts import style_manager, trope_manager
+    from agentic_librarian.scouts import trope_manager
 
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     monkeypatch.setattr(trope_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
-    monkeypatch.setattr(style_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
 
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(two_phase, "db_manager", manager)
@@ -253,7 +250,7 @@ def test_enrich_deep_redirect_missing_invoked_row_leaves_twin_data_intact_no_det
     monkeypatch.setattr(
         two_phase,
         "create_deep_scout_manager",
-        lambda legacy_style=True: _DeletingFakeManager(deep, manager=manager, invoked_id=invoked_id),
+        lambda: _DeletingFakeManager(deep, manager=manager, invoked_id=invoked_id),
     )
 
     assert two_phase.enrich_deep(invoked_id) == "missing"
@@ -278,11 +275,10 @@ def test_enrich_deep_redirect_is_idempotent_on_redelivery(db_url, monkeypatch):
     (work_id_a, work_id_b) pair (ON CONFLICT DO NOTHING on the composite PK)."""
     from agentic_librarian.db.models import DetectedDuplicate
     from agentic_librarian.enrichment import two_phase
-    from agentic_librarian.scouts import style_manager, trope_manager
+    from agentic_librarian.scouts import trope_manager
 
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     monkeypatch.setattr(trope_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
-    monkeypatch.setattr(style_manager, "get_cached_embedding", lambda *a, **k: [0.1] * 1536)
 
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(two_phase, "db_manager", manager)
@@ -291,7 +287,7 @@ def test_enrich_deep_redirect_is_idempotent_on_redelivery(db_url, monkeypatch):
         "narrator_names": [],
         "contributors": [{"name": "Casualfarmer, CasualFarmer", "role": "Author"}],
     }
-    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda legacy_style=True: _FakeManager(deep))
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: _FakeManager(deep))
 
     twin_id, invoked_id = _seed_duplicate_identity_pair(
         manager, title="Beware of Chicken", author="Casualfarmer, CasualFarmer"
@@ -321,7 +317,7 @@ def test_enrich_deep_empty_pass_still_stamps_deep_enriched_at(db_url, monkeypatc
     treat this work as never-attempted."""
     from agentic_librarian.enrichment import two_phase
 
-    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda legacy_style=True: _FakeManager(None))
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: _FakeManager(None))
 
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(two_phase, "db_manager", manager)

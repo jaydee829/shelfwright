@@ -53,15 +53,7 @@ def mock_trope_manager():
         yield tm_inst
 
 
-@pytest.fixture
-def mock_style_manager():
-    with patch("agentic_librarian.mcp.server.StyleManager") as mock:
-        sm_inst = mock.return_value
-        sm_inst._get_embedding.return_value = [0.2] * 1536
-        yield sm_inst
-
-
-def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock_style_manager, standard_books):
+def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, standard_books):
     session = mock_db_manager.get_session.return_value.__enter__.return_value
 
     # Setup mock return data using WorkContributor
@@ -77,9 +69,8 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock
     mock_query = MagicMock()
     session.query.return_value = mock_query
 
-    # 1. Trope/Style search: return some mock objects with IDs
+    # 1. Trope search: return a mock object with an ID
     mock_trope = MagicMock(id=uuid4())
-    mock_style = MagicMock(id=uuid4())
 
     # We'll make most chain methods return the same mock_query
     mock_query.order_by.return_value = mock_query
@@ -89,35 +80,28 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, mock
     mock_query.distinct.return_value = mock_query
     mock_query.options.return_value = mock_query  # Support .options()
 
-    # session.query(...).all() calls, in order: trope prefilter, style prefilter, final Work
-    # retrieval (#125 rewrite — the ranked pool itself comes from
-    # session.execute(<select>).all(), mocked separately below). The exclusion set comes
-    # from pitches.excluded_work_ids (#163), stubbed empty by the fixture.
+    # session.query(...).all() calls, in order: trope prefilter, final Work retrieval (#125
+    # rewrite — the ranked pool itself comes from session.execute(<select>).all(), mocked
+    # separately below). The exclusion set comes from pitches.excluded_work_ids (#163),
+    # stubbed empty by the fixture.
     mock_query.all.side_effect = [
         [mock_trope],  # nearest-tag trope prefilter
-        [mock_style],  # nearest-tag style prefilter
         mock_works,  # final Work retrieval
     ]
 
     # session.execute(<select>) calls, in order: "is any work style-tagged?" (GH #72, asked
     # before the session to decide whether tag embeddings are needed: no), trope-rank, the
-    # same question again in the style arm (no, so the arm is the legacy one),
-    # work-style-rank, author-style-rank. The rank selects return (work_id, score) rows
-    # from .all().
-    mock_execute_results = [
-        [(mock_works[0].id, 0.1)],  # trope-rank
-        [(mock_works[1].id, 0.2)],  # work-style-rank
-        [],  # author-style-rank
-    ]
-    rank_results = [MagicMock(all=MagicMock(return_value=rows)) for rows in mock_execute_results]
+    # same question again in the style arm. No work is tagged, so the style arm adds
+    # nothing: style is read from tags only (ADR-087) and no legacy statement runs.
+    trope_rank = MagicMock(all=MagicMock(return_value=[(mock_works[0].id, 0.1)]))
     no_tagged_work = MagicMock(scalar=MagicMock(return_value=False))
-    session.execute.side_effect = [no_tagged_work, rank_results[0], no_tagged_work, *rank_results[1:]]
+    session.execute.side_effect = [no_tagged_work, trope_rank, no_tagged_work]
 
     results = search_internal_database(target_tropes=["fantasy"], target_styles=["grimdark"])
-    assert len(results) == 2
-    assert results[0]["id"] == str(mock_works[0].id)  # lower (better) score ranks first
-    assert results[1]["id"] == str(mock_works[1].id)
-    for row, work in zip(results, [mock_works[0], mock_works[1]], strict=True):
+    assert session.execute.call_count == 3
+    assert len(results) == 1
+    assert results[0]["id"] == str(mock_works[0].id)
+    for row, work in zip(results, [mock_works[0]], strict=True):
         assert row["title"] == work.title
         assert row["authors"] == [c.author.name for c in work.contributors]
         assert row["genres"] == work.genres
@@ -326,22 +310,9 @@ def test_get_work_details_mock(mock_db_manager):
     mock_wt = MagicMock(trope=mock_trope, relevance_score=0.8, justification="manifests in test")
     mock_work.tropes = [mock_wt]
 
-    # Mock Style relationship (Work Style)
-    mock_style = MagicMock()
-    mock_style.name = "Cinematic"
-    mock_ws = MagicMock(style=mock_style, attribute_type="pacing")
-    mock_work.styles = [mock_ws]
-
-    # Mock Contributors (Author Style)
-    mock_author = MagicMock()
-    mock_style_author = MagicMock()
-    mock_style_author.name = "Cynical"
-    mock_ads = MagicMock(style=mock_style_author, attribute_type="tone")
-    mock_author.styles = [mock_ads]
-    mock_contributor = MagicMock(author=mock_author, role="Author")
-    mock_work.contributors = [mock_contributor]
-
     session.query.return_value.filter_by.return_value.first.return_value = mock_work
+    # Not style-tagged: no scout record says so.
+    session.execute.return_value.scalars.return_value = iter([])
 
     details = get_work_details(work_id)
 
@@ -349,8 +320,10 @@ def test_get_work_details_mock(mock_db_manager):
     assert len(details["tropes"]) == 1
     assert details["tropes"][0]["name"] == "Test Trope"
     assert details["tropes"][0]["justification"] == "manifests in test"
-    assert details["styles"]["pacing"] == "Cinematic"
-    assert details["styles"]["tone"] == "Cynical"
+    # ADR-087: an untagged work has every style field, all empty; there is no free-text
+    # fallback from legacy rows or the author.
+    assert len(details["styles"]) == 14
+    assert all(value == [] for value in details["styles"].values())
 
 
 def test_get_work_details_returns_empty_on_non_uuid():
@@ -512,7 +485,7 @@ def test_enrich_and_persist_work_refuses_an_unrecognised_format_and_writes_nothi
 
 
 def test_get_work_details_reports_a_tagged_works_own_tags_and_no_author_overlay(mock_db_manager, monkeypatch):
-    """GH #72: a tagged work lists tags per field; nothing comes from its legacy rows or its author."""
+    """GH #72: a tagged work lists tags per field; nothing comes from its author."""
     from agentic_librarian.mcp import server
     from agentic_librarian.style_vocab.service import TagView
 
@@ -520,12 +493,6 @@ def test_get_work_details_reports_a_tagged_works_own_tags_and_no_author_overlay(
     work_id = uuid4()
     work = Work(id=work_id, title="Test Work", description="A test book", genres=["Drama"])
     work.tropes = []
-    legacy = MagicMock(attribute_type="pacing")
-    legacy.style.name = "a long paragraph about some other book"
-    work.styles = [legacy]
-    author_style = MagicMock(attribute_type="lexicon")
-    author_style.style.name = "the author's general vocabulary"
-    work.contributors = [MagicMock(author=MagicMock(styles=[author_style]), role="Author")]
     session.query.return_value.filter_by.return_value.first.return_value = work
     tags = {
         "pacing": [TagView("Brisk", "evidence", 2)],

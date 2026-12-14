@@ -29,36 +29,21 @@ def test_trope_rank_select_orders_by_score_before_limiting():
     assert sql.index("ORDER BY") < sql.index("LIMIT")  # ranked INTO the pool, not after it
 
 
-def test_work_style_rank_select_orders_by_score_before_limiting():
-    sql = _compiled(server._work_style_rank_select(VEC, IDS, pool_limit=30))
-    assert "GROUP BY work_styles.work_id" in sql
-    assert "<=>" in sql
-    assert sql.index("ORDER BY") < sql.index("LIMIT")
-
-
-def test_author_style_rank_select_reaches_works_through_contributors():
-    sql = _compiled(server._author_style_rank_select(VEC, IDS, pool_limit=30))
-    assert "work_contributors" in sql and "author_styles" in sql
-    assert "GROUP BY work_contributors.work_id" in sql
-    assert sql.index("ORDER BY") < sql.index("LIMIT")
-
-
-@pytest.mark.parametrize(
-    "builder",
-    [server._trope_rank_select, server._work_style_rank_select, server._author_style_rank_select],
-)
-def test_rank_select_excludes_work_ids_when_given(builder):
-    sql = _compiled(builder(VEC, IDS, pool_limit=30, exclude_work_ids=IDS))
+def test_rank_select_excludes_work_ids_when_given():
+    sql = _compiled(server._trope_rank_select(VEC, IDS, pool_limit=30, exclude_work_ids=IDS))
     assert "NOT IN" in sql
 
 
-@pytest.mark.parametrize(
-    "builder",
-    [server._trope_rank_select, server._work_style_rank_select, server._author_style_rank_select],
-)
-def test_rank_select_omits_exclusion_by_default(builder):
-    sql = _compiled(builder(VEC, IDS, pool_limit=30))
+def test_rank_select_omits_exclusion_by_default():
+    sql = _compiled(server._trope_rank_select(VEC, IDS, pool_limit=30))
     assert "NOT IN" not in sql
+
+
+def test_the_legacy_style_arms_are_gone():
+    """ADR-087: style is matched by tags only (`style_vocab/reads.py`); no statement of the
+    search reaches the archived legacy tables."""
+    for name in ("_work_style_rank_select", "_author_style_rank_select", "_neg_style_distance_selects"):
+        assert not hasattr(server, name)
 
 
 def test_neg_trope_distance_select_returns_min_distance_per_work():
@@ -72,12 +57,9 @@ def test_neg_trope_distance_select_returns_min_distance_per_work():
     "stmt",
     [
         server._trope_rank_select(VEC, IDS, pool_limit=30),
-        server._work_style_rank_select(VEC, IDS, pool_limit=30),
-        server._author_style_rank_select(VEC, IDS, pool_limit=30),
         server._neg_trope_distance_select(VEC, IDS),
-        *server._neg_style_distance_selects(VEC, IDS),
     ],
-    ids=["trope_rank", "work_style_rank", "author_style_rank", "neg_trope", "neg_work_style", "neg_author_style"],
+    ids=["trope_rank", "neg_trope"],
 )
 def test_every_distance_aggregate_excludes_null_embeddings(stmt):
     """A NULL embedding must never reach a distance aggregate: SQL min() over all-NULL

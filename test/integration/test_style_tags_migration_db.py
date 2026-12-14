@@ -80,10 +80,9 @@ def scratch():
     admin.dispose()
 
 
-def _seed_legacy(conn) -> dict[str, UUID]:
-    """A work, an author, a narrator, an audiobook edition, and legacy free-text styles on
-    the first three: the rows production holds today."""
-    ids = {name: uuid4() for name in ("work", "author", "narrator", "edition", "s_work", "s_author", "s_narrator")}
+def _seed_owners(conn, ids: dict[str, UUID] | None = None) -> dict[str, UUID]:
+    """A work, an author, a narrator and an audiobook edition."""
+    ids = ids if ids is not None else {name: uuid4() for name in ("work", "author", "narrator", "edition")}
     conn.execute(text("INSERT INTO works (id, title) VALUES (:id, 'Invented Title')"), {"id": ids["work"]})
     conn.execute(text("INSERT INTO authors (id, name) VALUES (:id, 'Invented Author')"), {"id": ids["author"]})
     conn.execute(text("INSERT INTO narrators (id, name) VALUES (:id, 'Invented Narrator')"), {"id": ids["narrator"]})
@@ -91,6 +90,14 @@ def _seed_legacy(conn) -> dict[str, UUID]:
         text("INSERT INTO editions (id, work_id, format) VALUES (:id, :w, 'audiobook')"),
         {"id": ids["edition"], "w": ids["work"]},
     )
+    return ids
+
+
+def _seed_legacy(conn) -> dict[str, UUID]:
+    """`_seed_owners`, and legacy free-text styles on the work, author and narrator: the rows
+    production held when the style tags were added."""
+    ids = {name: uuid4() for name in ("work", "author", "narrator", "edition", "s_work", "s_author", "s_narrator")}
+    _seed_owners(conn, ids)
     for key, category, name in (
         ("s_work", "Work", "darker than baseline, with five rotating points of view (invented)"),
         ("s_author", "Author", "cinematic, vivid, immersive"),
@@ -330,9 +337,10 @@ def engine(db_url):
 
 @pytest.fixture
 def owners(engine):
-    """Ids of one work, author, narrator and audiobook edition."""
+    """Ids of one work, author, narrator and audiobook edition. No legacy style rows: at head
+    the legacy tables are archived (7178d520873c, ADR-087)."""
     with engine.begin() as conn:
-        return _seed_legacy(conn)
+        return _seed_owners(conn)
 
 
 def _tag(conn, entity: str, field: str, name: str):

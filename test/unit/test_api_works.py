@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.main import app
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
+from agentic_librarian.style_vocab.service import TagView
 
 client = TestClient(app)
 
@@ -45,11 +46,12 @@ def _mock_work():
     work_trope = MagicMock()
     work_trope.trope.name = "Chosen One"
     work.tropes = [work_trope]
-    work_style = MagicMock()
-    work_style.attribute_type = "perspective"
-    work_style.style.name = "Third Person Limited"
-    work.styles = [work_style]
     return work
+
+
+def _tagged(work_id, tags):
+    """`style_reads.work_style_tags` as it answers for one tagged work (GH #72)."""
+    return lambda _session, _ids: {work_id: tags}
 
 
 def test_get_works_empty():
@@ -69,8 +71,10 @@ def test_get_works_shape():
         mock_db.get_session.return_value.__enter__.return_value = mock_session
         work = _mock_work()
         _mock_chain(mock_session, [work])
+        tags = {"perspective": [TagView("Third-Person Limited", "evidence")]}
 
-        response = client.get("/api/works")
+        with patch("agentic_librarian.api.main.style_reads.work_style_tags", _tagged(work.id, tags)):
+            response = client.get("/api/works")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
@@ -82,7 +86,19 @@ def test_get_works_shape():
         assert entry["genres"] == ["Science Fiction"]
         assert entry["moods"] == ["epic"]
         assert entry["tropes"] == ["Chosen One"]
-        assert entry["styles"] == [{"attribute": "perspective", "name": "Third Person Limited"}]
+        assert entry["styles"] == [{"attribute": "perspective", "name": "Third-Person Limited"}]
+
+
+def test_get_works_untagged_work_lists_no_styles():
+    """ADR-087: tags are the only style data; an untagged work lists none."""
+    with patch("agentic_librarian.api.main.db_manager") as mock_db:
+        mock_session = MagicMock()
+        mock_db.get_session.return_value.__enter__.return_value = mock_session
+        _mock_chain(mock_session, [_mock_work()])
+
+        with patch("agentic_librarian.api.main.style_reads.work_style_tags", lambda _s, _ids: {}):
+            entry = client.get("/api/works").json()[0]
+        assert entry["styles"] == []
 
 
 def test_get_works_null_arrays_become_empty_lists():

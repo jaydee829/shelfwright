@@ -1,15 +1,15 @@
 """complete_edition (history-format-edit): targeted format-completion pass.
 
-Session discipline (#94), status contract, and scout composition — narrator styles are
-scouted ONLY for audiobook formats, and only via scout_narrator_style (never
-StyleScout.search, which would re-scout author/work styles)."""
+Session discipline (#94), status contract, and what is merged. No style is scouted in the
+pass itself (GH #72): for an audiobook the evidence style scout is requested afterwards."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import style_scout, two_phase
+from agentic_librarian.scouts import metadata_scout
 
 
 class _FakeSession:
@@ -78,59 +78,82 @@ def test_empty_scouts_is_final(monkeypatch):
     assert two_phase.complete_edition(uuid4(), "audiobook") == "empty"
 
 
-def test_done_merges_scouted_values_for_audiobook(monkeypatch):
+@pytest.fixture
+def merged(monkeypatch):
+    """Every merge_edition_and_narrators call's keyword arguments."""
+    calls = []
+    monkeypatch.setattr(two_phase, "merge_edition_and_narrators", lambda session, **kw: calls.append(kw) or MagicMock())
+    return calls
+
+
+@pytest.fixture
+def side_calls(monkeypatch):
+    """Embedding calls and style-scout requests the pass makes."""
+    calls = {"embedded": [], "requested": []}
+    monkeypatch.setattr(two_phase, "get_cached_embedding", lambda model, text: calls["embedded"].append(text))
+    monkeypatch.setattr(
+        style_scout, "request", lambda work_id, *, db_manager, user_id=None: calls["requested"].append(work_id)
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("mode", "requested"),
+    [pytest.param("tags", True, id="tags"), pytest.param("off", False, id="off")],
+)
+def test_done_merges_scouted_values_for_audiobook(monkeypatch, merged, side_calls, mode, requested):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", mode)
     enriched = {
         "isbn_13": "9780000000000",
         "page_count": 300,
         "audio_minutes": 600,
         "publication_date": "2020-01-01",
-        "narrator_names": ["Ray Porter"],
+        "narrator_names": ["Ray Porter", "", None],
         "source_priority": ["Hardcover"],
     }
     _wire(monkeypatch, work=_work_double(), edition=MagicMock(), enriched=enriched)
-    monkeypatch.setattr(two_phase, "get_cached_embedding", lambda *a, **k: [0.0])
-    style_scout = MagicMock()
-    style_scout.scout_narrator_style.return_value = {"pacing": "brisk"}
-    monkeypatch.setattr(two_phase, "StyleScout", lambda: style_scout)
-    merged = {}
+    work_id = uuid4()
 
-    def fake_merge(session, **kwargs):
-        merged.update(kwargs)
-        return MagicMock()
-
-    monkeypatch.setattr(two_phase, "merge_edition_and_narrators", fake_merge)
-
-    assert two_phase.complete_edition(uuid4(), "audiobook") == "done"
-    style_scout.scout_narrator_style.assert_called_once_with("Ray Porter")
-    assert merged["fmt"] == "audiobook"
-    assert merged["isbn_13"] == "9780000000000"
-    assert merged["audio_minutes"] == 600
-    assert merged["narrator_names"] == ["Ray Porter"]
-    assert merged["narrator_styles"] == {"Ray Porter": {"pacing": "brisk"}}
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+    # Exactly the edition's values and its narrators: no narrator style is scouted or merged.
+    assert merged == [
+        {
+            "work_id": work_id,
+            "fmt": "audiobook",
+            "isbn_13": "9780000000000",
+            "page_count": 300,
+            "audio_minutes": 600,
+            "publication_date": "2020-01-01",
+            "narrator_names": ["Ray Porter"],
+        }
+    ]
+    assert side_calls["embedded"] == []  # nothing left to warm: persist standardizes no style
+    assert side_calls["requested"] == ([work_id] if requested else [])
 
 
-def test_non_audiobook_never_scouts_narrator_styles(monkeypatch):
+def test_the_legacy_narrator_style_scout_is_gone():
+    assert not hasattr(metadata_scout, "StyleScout")
+    assert not hasattr(two_phase, "StyleScout")
+
+
+def test_non_audiobook_requests_no_style_scout(monkeypatch, merged, side_calls):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
     enriched = {"isbn_13": "9780000000001", "narrator_names": [], "source_priority": ["Hardcover"]}
     _wire(monkeypatch, work=_work_double(), edition=MagicMock(), enriched=enriched)
-    monkeypatch.setattr(two_phase, "merge_edition_and_narrators", lambda session, **kw: MagicMock())
-    with patch.object(two_phase, "StyleScout") as style_cls:
-        assert two_phase.complete_edition(uuid4(), "paperback") == "done"
-    style_cls.assert_not_called()
-
-
-def test_style_scout_failure_degrades_to_no_styles(monkeypatch):
-    enriched = {"narrator_names": ["Ray Porter"], "source_priority": ["Audible"]}
-    _wire(monkeypatch, work=_work_double(), edition=MagicMock(), enriched=enriched)
-    monkeypatch.setattr(two_phase, "get_cached_embedding", lambda *a, **k: [0.0])
-    broken = MagicMock()
-    broken.scout_narrator_style.side_effect = RuntimeError("LLM down")
-    monkeypatch.setattr(two_phase, "StyleScout", lambda: broken)
-    merged = {}
-    monkeypatch.setattr(
-        two_phase, "merge_edition_and_narrators", lambda session, **kw: merged.update(kw) or MagicMock()
-    )
-    assert two_phase.complete_edition(uuid4(), "audiobook") == "done"
-    assert merged["narrator_styles"] == {}  # narrators still merge; styles degrade
+    work_id = uuid4()
+    assert two_phase.complete_edition(work_id, "paperback") == "done"
+    assert merged == [
+        {
+            "work_id": work_id,
+            "fmt": "paperback",
+            "isbn_13": "9780000000001",
+            "page_count": None,
+            "audio_minutes": None,
+            "publication_date": None,
+            "narrator_names": [],
+        }
+    ]
+    assert side_calls == {"embedded": [], "requested": []}
 
 
 def test_work_deleted_mid_pass_returns_missing(monkeypatch):

@@ -110,5 +110,5 @@ run in NEITHER these CI jobs NOR a bare local run — deploy.yml / lint.yml pass
 string on the CLI, so they are deselected there too; they execute only in operator/live
 contexts (`live` = "operator-run, never CI"). To run them yourself: override the marker
 filter, e.g. `-m api_dependent` (needs real Gemini/Hardcover keys, and an authenticated
-`claude` CLI for `test_claude_grounded_scouts_produce_styles_and_tropes`), plus
+`claude` CLI for `test_claude_grounded_scouts_produce_tropes`), plus
 `uv sync --locked --extra dev --extra claude` for the `claude_agent_sdk` tests.

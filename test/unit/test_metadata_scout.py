@@ -99,8 +99,10 @@ def test_scout_manager_merging():
     assert "FakeScout" in result["source_priority"]
 
 
-def test_scout_manager_merges_styles_and_tropes():
-    """enrich() must surface StyleScout/LLMTropeScout outputs into the merged record."""
+def test_scout_manager_merges_tropes_and_narrators_and_drops_legacy_style_keys():
+    """enrich() surfaces LLMTropeScout tropes and audiobook narrators into the merged record.
+    Free-text style keys a scout might still return are not merged (GH #72): nothing
+    downstream stores them any more."""
     manager = md_scout.ScoutManager()
 
     class FakeScout(md_scout.BaseScout):
@@ -111,26 +113,34 @@ def test_scout_manager_merges_styles_and_tropes():
         def search(self, t, a, **k):
             return self.data
 
-    style_scout = FakeScout({"author_style": {"pacing": "fast"}, "work_style": {"perspective": "1st person"}})
+    legacy_style_scout = FakeScout(
+        {
+            "author_style": {"pacing": "fast"},
+            "work_style": {"perspective": "1st person"},
+            "narrator_styles": {"Ray Porter": {"pacing": "brisk"}},
+            "narrator_names": ["Ray Porter"],
+        }
+    )
     trope_scout = FakeScout({"tropes": [{"trope_name": "The Chosen One", "relevance_score": 0.9}]})
-    manager.register_scout(style_scout, priority=1)
+    manager.register_scout(legacy_style_scout, priority=1)
     manager.register_scout(trope_scout, priority=2)
 
     result = manager.enrich("Title", "Author")
 
-    assert result["author_style"] == {"pacing": "fast"}
-    assert result["work_style"] == {"perspective": "1st person"}
     assert result["enriched_tropes"] == [{"trope_name": "The Chosen One", "relevance_score": 0.9}]
+    assert result["narrator_names"] == ["Ray Porter"]
+    assert {"author_style", "work_style", "narrator_styles"}.isdisjoint(result)
 
 
-def test_create_scout_manager_registers_style_and_trope_scouts():
-    """ENV-015: the StyleScout and LLMTropeScout must be wired into the live ScoutManager."""
+def test_create_scout_manager_registers_the_trope_scout_and_no_style_scout():
+    """ENV-015: LLMTropeScout must be wired into the live ScoutManager. The legacy
+    StyleScout is retired (GH #72)."""
     from agentic_librarian.orchestration.definitions import create_scout_manager
 
     manager = create_scout_manager()
     registered = {type(scout).__name__ for scout, _ in manager.scouts}
 
-    assert "StyleScout" in registered
+    assert "StyleScout" not in registered
     assert "LLMTropeScout" in registered
     # The previously-registered scouts must remain.
     assert {"HardcoverScout", "GoogleBooksScout", "AudiobookScout", "DirectKnowledgeScout"} <= registered
@@ -163,14 +173,13 @@ def test_extract_text_falls_back_to_candidate_parts():
 
 
 @pytest.mark.api_dependent
-def test_enrich_with_real_scouts_produces_styles_and_tropes():
-    """Live: the wired scouts actually produce styles and tropes via Gemini (grounding on)."""
+def test_enrich_with_real_scouts_produces_tropes():
+    """Live: the wired scouts actually produce tropes via Gemini (grounding on)."""
     from agentic_librarian.orchestration.definitions import create_scout_manager
 
     manager = create_scout_manager()
     result = manager.enrich("The Way of Kings", "Brandon Sanderson", format="hardcover")
 
-    assert result["author_style"], "expected non-empty author_style from StyleScout"
     assert result["enriched_tropes"], "expected non-empty enriched_tropes from LLMTropeScout"
 
 
@@ -347,33 +356,14 @@ def test_enrich_isolates_a_failing_scout(capsys):
     assert "BoomScout scout failed" in capsys.readouterr().out
 
 
-def test_flatten_style_map_hoists_nested_and_drops_nonstrings():
-    from agentic_librarian.scouts.metadata_scout import _flatten_style_map
-
-    raw = {
-        "perspective": "1st person",
-        "pacing": "",  # empty -> dropped
-        "differences": {"prose_density": "denser", "tone": "darker"},  # nested -> hoisted
-        "junk": ["a", "b"],  # list -> dropped
-    }
-    assert _flatten_style_map(raw) == {
-        "perspective": "1st person",
-        "prose_density": "denser",
-        "tone": "darker",
-    }
-    assert _flatten_style_map("not a dict") == {}
-
-
 @pytest.mark.api_dependent
-def test_claude_grounded_scouts_produce_styles_and_tropes(monkeypatch):
-    """Live (needs an authenticated claude CLI): AGENT_BACKEND=claude yields usable style/trope JSON."""
+def test_claude_grounded_scouts_produce_tropes(monkeypatch):
+    """Live (needs an authenticated claude CLI): AGENT_BACKEND=claude yields usable trope JSON."""
     monkeypatch.setenv("AGENT_BACKEND", "claude")
-    from agentic_librarian.scouts.metadata_scout import LLMTropeScout, StyleScout
+    from agentic_librarian.scouts.metadata_scout import LLMTropeScout
 
     tropes = LLMTropeScout(api_key="x").search("The Way of Kings", "Brandon Sanderson")
     assert tropes.get("tropes"), "expected non-empty tropes from the Claude LLMTropeScout"
-    style = StyleScout(api_key="x").scout_author_style("Brandon Sanderson")
-    assert style, "expected non-empty author style from the Claude StyleScout"
 
 
 def test_enrich_returns_empty_when_no_scout_contributes():

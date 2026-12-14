@@ -87,6 +87,11 @@ def test_enhance_job_integration_all_new(mock_scout_manager, mock_trope_manager,
     history_entries = [obj for obj in added_objects if isinstance(obj, ReadingHistory)]
     assert len(history_entries) == 2
     assert mock_scout_manager.enrich.call_count == 2
+    # No legacy author-style baseline is read or passed (GH #72).
+    assert [set(call.kwargs) for call in mock_scout_manager.enrich.call_args_list] == [
+        {"title", "author", "format"},
+        {"title", "author", "format"},
+    ]
 
 
 @pytest.mark.slow

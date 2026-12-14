@@ -1,8 +1,8 @@
 """The evidence-based style scout: research, classify, and memory for the gaps.
 
 Driven by ``style_vocab/pipeline.py``, which sequences the steps for deep enrichment and
-for the re-scout tool. ``StyleScout`` in ``scouts/metadata_scout.py`` (the free-text
-prompts) stays until the legacy tables are retired; ``STYLE_SCOUT_MODE`` picks between them.
+for the re-scout tool. It replaced the free-text ``StyleScout``, retired with the legacy
+style tables (ADR-087); ``STYLE_SCOUT_MODE`` (``tags`` or ``off``) switches it.
 
 Two models, set separately (``style_vocab/settings.py``): the research call is the only
 grounded one and carries the search cost; classification, the probe and memory are

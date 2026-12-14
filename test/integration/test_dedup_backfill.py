@@ -13,14 +13,12 @@ import pytest
 from sqlalchemy import create_engine, delete, text
 
 from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Edition,
     Narrator,
-    NarratorStyle,
     ReadingHistory,
-    Style,
     Suggestions,
     Work,
     WorkContributor,
@@ -34,6 +32,7 @@ from test.integration.constraint_helpers import (
     readd_work_deep_enriched_at,
     recreate_unique_indexes,
 )
+from test.integration.legacy_style_tables import live_legacy_style_tables
 
 # scripts/clean_catalog.py is not a package module (it's an operator CLI script) — load it the
 # same way test/unit/test_clean_catalog_cli.py does, so these tests exercise the REAL report
@@ -123,11 +122,10 @@ def test_duplicate_authors_repoint_and_collision_delete(db_url):
         w2 = Work(title="Farming Life")
         w3 = Work(title="A Practical Guide to Sorcery")
         w4 = Work(title="Cursed Wife")
-        style = Style(name="Wry", category="Author")
-        session.add_all([a1, a2, w1, w2, w3, w4, style])
+        session.add_all([a1, a2, w1, w2, w3, w4])
         session.flush()
 
-        # a1 gets 4 links (most-linked -> survivor); a2 gets 3 (1 clean repoint + 1 collision + 1 style)
+        # a1 gets 4 links (most-linked -> survivor); a2 gets 2 (1 clean repoint + 1 collision)
         session.add(WorkContributor(work_id=w1.id, author_id=a1.id, role="Author"))
         session.add(WorkContributor(work_id=w2.id, author_id=a1.id, role="Author"))
         session.add(WorkContributor(work_id=w3.id, author_id=a1.id, role="Author"))
@@ -135,7 +133,6 @@ def test_duplicate_authors_repoint_and_collision_delete(db_url):
         session.add(WorkContributor(work_id=w2.id, author_id=a2.id, role="Editor"))
         # collision case: a2 has the SAME (work, role) that a1 already has on w1 too
         session.add(WorkContributor(work_id=w1.id, author_id=a2.id, role="Author"))
-        session.add(AuthorStyle(author_id=a2.id, style_id=style.id, attribute_type="tone"))
         session.flush()
 
         plan = db_.plan_dedup(session)
@@ -157,21 +154,19 @@ def test_duplicate_authors_repoint_and_collision_delete(db_url):
         assert roles_w2 == ["Author", "Editor"]
         editor_link = session.query(WorkContributor).filter_by(work_id=w2.id, role="Editor").one()
         assert editor_link.author_id == a1.id
-        # author_styles repointed onto survivor
-        assert session.query(AuthorStyle).filter_by(author_id=a1.id, style_id=style.id).count() == 1
+        assert session.query(WorkContributor).count() == 5  # 4 survivor links + the repointed Editor
 
         # re-plan converges to empty
         assert db_.plan_dedup(session).summary()["duplicate_authors"] == 0
 
 
-def test_duplicate_narrators_repoint_edition_and_style(db_url):
+def test_duplicate_narrators_repoint_edition(db_url):
     manager = DatabaseManager(db_url)
     with manager.get_session() as session:
         n1 = Narrator(name="Travis Baldree")
         n2 = Narrator(name="travis baldree")
         w = Work(title="Narr Test")
-        style = Style(name="Gravelly", category="Narrator")
-        session.add_all([n1, n2, w, style])
+        session.add_all([n1, n2, w])
         session.flush()
 
         e1 = Edition(work_id=w.id, format="audiobook")
@@ -183,9 +178,8 @@ def test_duplicate_narrators_repoint_edition_and_style(db_url):
         session.execute(edition_narrators.insert().values(edition_id=e1.id, narrator_id=n1.id))
         session.execute(edition_narrators.insert().values(edition_id=e2.id, narrator_id=n1.id))
         session.execute(edition_narrators.insert().values(edition_id=e3.id, narrator_id=n1.id))
-        # n2 collides on e1 (same edition already has n1) and also carries a style link
+        # n2 collides on e1 (same edition already has n1)
         session.execute(edition_narrators.insert().values(edition_id=e1.id, narrator_id=n2.id))
-        session.add(NarratorStyle(narrator_id=n2.id, style_id=style.id, attribute_type="voice_differentiation"))
         session.flush()
 
         plan = db_.plan_dedup(session)
@@ -203,7 +197,8 @@ def test_duplicate_narrators_repoint_edition_and_style(db_url):
             edition_narrators.select().where(edition_narrators.c.edition_id == e1.id)
         ).fetchall()
         assert [r.narrator_id for r in e1_narrators] == [n1.id]  # collision deleted, not duplicated
-        assert session.query(NarratorStyle).filter_by(narrator_id=n1.id, style_id=style.id).count() == 1
+        all_links = {(r.edition_id, r.narrator_id) for r in session.execute(edition_narrators.select()).fetchall()}
+        assert all_links == {(e1.id, n1.id), (e2.id, n1.id), (e3.id, n1.id)}
 
         assert db_.plan_dedup(session).summary()["duplicate_narrators"] == 0
 
@@ -357,20 +352,6 @@ def test_orphan_authors_deleted(db_url):
         assert db_.plan_dedup(session).summary()["orphan_authors"] == 0
 
 
-def test_orphan_author_with_style_link_not_orphaned(db_url):
-    manager = DatabaseManager(db_url)
-    with manager.get_session() as session:
-        a = Author(name="Styled Only")
-        style = Style(name="Wry", category="Author")
-        session.add_all([a, style])
-        session.flush()
-        session.add(AuthorStyle(author_id=a.id, style_id=style.id, attribute_type="tone"))
-        session.flush()
-
-        plan = db_.plan_dedup(session)
-        assert plan.summary()["orphan_authors"] == 0
-
-
 def test_duplicate_works_report_only_never_applied(db_url):
     manager = DatabaseManager(db_url)
     with manager.get_session() as session:
@@ -467,12 +448,15 @@ def test_narrator_edition_intersection_is_deferred_not_applied(db_url):
         # e1 gets 2 reading_history links (survivor by link count)
         session.add(ReadingHistory(edition_id=e1.id, user_id=DEFAULT_USER_ID, date_completed=date(2024, 1, 1)))
         session.add(ReadingHistory(edition_id=e1.id, user_id=DEFAULT_USER_ID, date_completed=date(2024, 2, 1)))
-        # n1 gets 2 links total (e1 + a style) so it out-links n2's single link
+        # n1 gets 2 links total (e1 + an edition of an unrelated work) so it out-links n2's single link
         session.execute(edition_narrators.insert().values(edition_id=e1.id, narrator_id=n1.id))
-        style = Style(name="Gravelly", category="Narrator")
-        session.add(style)
+        other_work = Work(title="Unrelated Narrated Work")
+        session.add(other_work)
         session.flush()
-        session.add(NarratorStyle(narrator_id=n1.id, style_id=style.id, attribute_type="voice_differentiation"))
+        other_edition = Edition(work_id=other_work.id, format="audiobook")
+        session.add(other_edition)
+        session.flush()
+        session.execute(edition_narrators.insert().values(edition_id=other_edition.id, narrator_id=n1.id))
         # n2 (the narrator-merge LOSER) is linked only on e2 (the edition-merge LOSER) — this is
         # the intersecting row: narrator-merge will repoint it (e2, n2) -> (e2, n1); edition-merge
         # independently plans to repoint/delete the SAME (e2, n2) pk.
@@ -680,114 +664,6 @@ def test_apply_edition_group_refuses_when_loser_has_unplanned_narrator_link(db_u
         # test_apply_gate_refuses_on_new_duplicate_in_the_gap for the same reason.
         session.execute(delete(edition_narrators).where(edition_narrators.c.edition_id == e2.id))
         session.delete(session.get(Edition, e2.id))
-        session.flush()
-
-
-def test_apply_contributor_group_refuses_when_loser_author_has_unplanned_style(db_url):
-    """Adversarial-pass finding (GH #95 #97 follow-up): the contributor-delete path lacked the
-    skipped_unsafe guard the edition path has. Author.styles cascades `all, delete-orphan` — a
-    bare `session.delete(loser)` would silently cascade away ANY AuthorStyle row still attached
-    to that loser at delete time, including one a concurrent write attached AFTER this group was
-    planned (the group's own plan is silent about it, mirroring the edition-narrator case).
-    Force-feed a hand-built ContributorMergeGroup whose plan is silent about a style link that
-    exists on the loser author at apply time and assert the delete is refused, not applied."""
-    manager = DatabaseManager(db_url)
-    with manager.get_session() as session:
-        survivor = Author(name="Style Survivor")
-        loser = Author(name="style survivor")
-        style = Style(name="Untracked Pacing Style", category="Author")
-        session.add_all([survivor, loser, style])
-        session.flush()
-
-        # loser (about to be force-fed as the loser) carries a style link the plan below is
-        # deliberately silent about — the unsafe state the belt-and-braces check must catch.
-        session.add(AuthorStyle(author_id=loser.id, style_id=style.id, attribute_type="pacing"))
-        session.flush()
-
-        unsafe_group = db_.ContributorMergeGroup(
-            survivor_id=survivor.id,
-            survivor_name=survivor.name,
-            loser_ids=[loser.id],
-            loser_names=[loser.name],
-            repoint_links=[],
-            delete_links=[],
-            repoint_styles=[],  # silent about (loser, style) — the unsafe condition
-            delete_styles=[],
-        )
-
-        stats = db_._apply_contributor_group(session, unsafe_group, kind="author")
-        session.flush()
-
-        # skipped_unsafe fires (distinct from skipped_stale — the row didn't vanish, it was
-        # unaccounted-for); the binding assertion is that the loser author survives with its
-        # unplanned style link intact, not deleted out from under it.
-        # Note: stats["merged"] is unconditionally 1 here too — mirrors _apply_edition_group's
-        # existing convention (see test_apply_edition_group_refuses_when_loser_has_unplanned_
-        # narrator_link above, which likewise doesn't assert merged == 0); "merged" means "this
-        # group was processed", not "every planned row was applied". skipped_unsafe is the
-        # signal that actually distinguishes the refused delete.
-        assert stats.get("skipped_unsafe", 0) == 1
-        assert session.get(Author, loser.id) is not None
-        remaining = session.query(AuthorStyle).filter_by(author_id=loser.id, style_id=style.id).all()
-        assert len(remaining) == 1
-
-        # Cleanup: the refused delete deliberately LEAVES a duplicate lower(name) pair in place
-        # (that's the point of the test), which would violate uq_authors_name_lower when the
-        # module's autouse _pre_constraint_schema fixture recreates it at teardown. Clear the
-        # style link (its being unplanned was the test condition, now proven) and delete the
-        # loser author directly so the schema is clean for the index recreate, mirroring the
-        # edition test's cleanup above.
-        session.delete(
-            session.get(AuthorStyle, {"author_id": loser.id, "style_id": style.id, "attribute_type": "pacing"})
-        )
-        session.delete(session.get(Author, loser.id))
-        session.flush()
-
-
-def test_apply_contributor_group_refuses_when_loser_narrator_has_unplanned_style(db_url):
-    """Narrator-side mirror of the author test above — NarratorStyle also cascades
-    `all, delete-orphan` off Narrator.styles, so the same guard must apply on that branch of
-    _apply_contributor_group (kind="narrator"), which has its own separate code path."""
-    manager = DatabaseManager(db_url)
-    with manager.get_session() as session:
-        survivor = Narrator(name="Voice Survivor")
-        loser = Narrator(name="voice survivor")
-        style = Style(name="Untracked Voice Style", category="Narrator")
-        session.add_all([survivor, loser, style])
-        session.flush()
-
-        session.add(NarratorStyle(narrator_id=loser.id, style_id=style.id, attribute_type="voice_differentiation"))
-        session.flush()
-
-        unsafe_group = db_.ContributorMergeGroup(
-            survivor_id=survivor.id,
-            survivor_name=survivor.name,
-            loser_ids=[loser.id],
-            loser_names=[loser.name],
-            repoint_links=[],
-            delete_links=[],
-            repoint_styles=[],  # silent about (loser, style) — the unsafe condition
-            delete_styles=[],
-        )
-
-        stats = db_._apply_contributor_group(session, unsafe_group, kind="narrator")
-        session.flush()
-
-        # Note: stats["merged"] is unconditionally 1 — see the author test's comment above for
-        # why that's not the relevant signal here.
-        assert stats.get("skipped_unsafe", 0) == 1
-        assert session.get(Narrator, loser.id) is not None
-        remaining = session.query(NarratorStyle).filter_by(narrator_id=loser.id, style_id=style.id).all()
-        assert len(remaining) == 1
-
-        # Cleanup: same reasoning as the author test's cleanup above.
-        session.delete(
-            session.get(
-                NarratorStyle,
-                {"narrator_id": loser.id, "style_id": style.id, "attribute_type": "voice_differentiation"},
-            )
-        )
-        session.delete(session.get(Narrator, loser.id))
         session.flush()
 
 
@@ -1067,3 +943,191 @@ def test_dedup_dry_run_cli_runs_against_pre_migration_schema(db_url, _drop_deep_
     monkeypatch.chdir(tmp_path)
     rc = clean_catalog.main(["--dedup-for-constraints", "--dry-run"])
     assert rc == 0
+
+
+# --------------------------------------------------------------------------------------------
+# Retired legacy style tables (ADR-087): the tool no longer reads or writes them, but it ships
+# before migration 7178d520873c archives them. In that window a live legacy row still holds a
+# foreign key to the author/narrator a merge or the orphan sweep deletes, so apply_dedup must
+# refuse up front — inside the apply's transaction, before its first write — instead of failing
+# on the foreign key halfway through. These tests build that PRE-migration shape explicitly.
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def legacy(db_url):
+    with live_legacy_style_tables(db_url) as tables:
+        yield tables
+
+
+def _guard_snapshot(connection, legacy) -> dict[str, set]:
+    """Every row of every table apply_dedup may touch, read on `connection` (a session reads
+    its own uncommitted transaction)."""
+
+    def rows(sql: str) -> set:
+        return {tuple(r) for r in connection.execute(text(sql))}
+
+    return {
+        "authors": rows("SELECT id, name FROM authors"),
+        "narrators": rows("SELECT id, name FROM narrators"),
+        "works": rows("SELECT id, title FROM works"),
+        "editions": rows("SELECT id, work_id, format FROM editions"),
+        "work_contributors": rows("SELECT work_id, author_id, role FROM work_contributors"),
+        "edition_narrators": rows("SELECT edition_id, narrator_id FROM edition_narrators"),
+        "reading_history": rows("SELECT id, edition_id, user_id, date_completed FROM reading_history"),
+        "author_scouted_style_tags": rows("SELECT author_id, vocabulary_id FROM author_scouted_style_tags"),
+        "author_style_tags": rows("SELECT author_id, vocabulary_id FROM author_style_tags"),
+        "narrator_style_tags": rows("SELECT narrator_id, vocabulary_id FROM narrator_style_tags"),
+        "style_scout_records": rows("SELECT id, author_id, narrator_id, outcome FROM style_scout_records"),
+        **legacy.rows(connection),
+    }
+
+
+def _tag_author(manager, author_id) -> None:
+    """Scouted style tags + a scout record on an author, through their only writer."""
+    from agentic_librarian.style_vocab import merge, service
+    from agentic_librarian.style_vocab.service import ScoutEvidence
+    from agentic_librarian.style_vocab.vocabulary import Entity
+
+    tags = {"pacing": ["Brisk"], "tone": ["Dark"]}
+    evidence = ScoutEvidence(
+        search_fired=True,
+        search_queries=("invented query",),
+        research_attempts=1,
+        source_count=3,
+        verified=True,
+        shortfall=None,
+        research_note="An invented note.",
+        prompt_versions={"research_work": 1, "classify": 1},
+    )
+    with manager.get_session() as session:
+        service.store_scout(session, Entity.AUTHOR, author_id, merge.combine(tags, {}, None, Entity.AUTHOR), evidence)
+
+
+def _seed_author_merge(manager, legacy, *, legacy_on: str) -> dict:
+    """Casualfarmer (2 works, survivor) and casualfarmer (1 Editor credit, loser); the loser
+    holds scouted style tags, and one of the two a live legacy author_styles row."""
+    with manager.get_session() as session:
+        survivor, loser = Author(name="Casualfarmer"), Author(name="casualfarmer")
+        w1, w2, w3 = Work(title="Beware of Chicken"), Work(title="Farming Life"), Work(title="Cursed Wife")
+        session.add_all([survivor, loser, w1, w2, w3])
+        session.flush()
+        session.add_all(
+            [
+                WorkContributor(work_id=w1.id, author_id=survivor.id, role="Author"),
+                WorkContributor(work_id=w2.id, author_id=survivor.id, role="Author"),
+                WorkContributor(work_id=w3.id, author_id=loser.id, role="Editor"),
+            ]
+        )
+        session.flush()
+        ids = {"survivor": survivor.id, "loser": loser.id, "w3": w3.id}
+        legacy.add(session, "author_styles", ids[legacy_on])
+    _tag_author(manager, ids["loser"])
+    return {**ids, "table": "author_styles", "model": Author}
+
+
+def _seed_narrator_merge(manager, legacy, *, legacy_on: str) -> dict:
+    """Travis Baldree (2 editions, survivor) and travis baldree (1 edition, loser); one of the
+    two holds a live legacy narrator_styles row."""
+    with manager.get_session() as session:
+        survivor, loser = Narrator(name="Travis Baldree"), Narrator(name="travis baldree")
+        w = Work(title="Legends & Lattes")
+        session.add_all([survivor, loser, w])
+        session.flush()
+        e1, e2, e3 = (Edition(work_id=w.id, format=f) for f in ("audiobook", "ebook", "paperback"))
+        session.add_all([e1, e2, e3])
+        session.flush()
+        for edition_id, narrator_id in ((e1.id, survivor.id), (e2.id, survivor.id), (e3.id, loser.id)):
+            session.execute(edition_narrators.insert().values(edition_id=edition_id, narrator_id=narrator_id))
+        ids = {"survivor": survivor.id, "loser": loser.id, "e3": e3.id}
+        legacy.add(session, "narrator_styles", ids[legacy_on])
+    return {**ids, "table": "narrator_styles", "model": Narrator}
+
+
+def _seed_orphan_author(manager, legacy, *, legacy_on: str) -> dict:
+    """An author with no work (an orphan, whatever style rows it holds) beside a linked one."""
+    with manager.get_session() as session:
+        linked, orphan = Author(name="Linked Author"), Author(name="Orphan With Legacy Style")
+        w = Work(title="Some Work")
+        session.add_all([linked, orphan, w])
+        session.flush()
+        session.add(WorkContributor(work_id=w.id, author_id=linked.id, role="Author"))
+        session.flush()
+        ids = {"survivor": linked.id, "loser": orphan.id}
+        legacy.add(session, "author_styles", ids[legacy_on])
+    return {**ids, "table": "author_styles", "model": Author}
+
+
+_GUARD_SEEDS = {
+    "duplicate_author_loser": _seed_author_merge,
+    "duplicate_narrator_loser": _seed_narrator_merge,
+    "orphan_author": _seed_orphan_author,
+}
+
+
+@pytest.mark.parametrize("case", list(_GUARD_SEEDS))
+def test_apply_refuses_before_any_write_when_a_deleted_row_has_a_live_legacy_style_row(db_url, legacy, case):
+    manager = DatabaseManager(db_url)
+    seeded = _GUARD_SEEDS[case](manager, legacy, legacy_on="loser")
+    table, loser = seeded["table"], seeded["loser"]
+
+    with manager.get_session() as session:
+        before = _guard_snapshot(session, legacy)
+        plan = db_.plan_dedup(session)
+        # The plan still deletes the row: the tool no longer looks at the legacy tables, so a
+        # legacy row neither keeps an author from being an orphan nor moves with a loser.
+        deleted = {
+            *(lid for g in plan.duplicate_authors + plan.duplicate_narrators for lid in g.loser_ids),
+            *plan.orphan_authors,
+        }
+        assert loser in deleted
+
+        with pytest.raises(LegacyStyleRowsError, match=f"{table}: 1"):
+            db_.apply_dedup(session, plan)
+        # Same transaction, before any rollback: nothing pending, nothing flushed.
+        assert not (session.new or session.dirty or session.deleted)
+        assert _guard_snapshot(session, legacy) == before
+        session.rollback()
+
+    with manager.get_session() as session:
+        assert _guard_snapshot(session, legacy) == before
+
+    # With the legacy row gone (as once the migration archives the tables) the same apply goes
+    # through — and leaves no case duplicate behind for the autouse index recreate.
+    with manager.get_session() as session:
+        legacy.remove(session, table, loser)
+    with manager.get_session() as session:
+        result = db_.apply_dedup(session, db_.plan_dedup(session))
+    assert result["skipped_stale"] == 0 and result["skipped_unsafe"] == 0
+    with manager.get_session() as session:
+        assert session.get(seeded["model"], loser) is None
+        assert session.get(seeded["model"], seeded["survivor"]) is not None
+
+
+@pytest.mark.parametrize("seed", [_seed_author_merge, _seed_narrator_merge], ids=["author", "narrator"])
+def test_apply_merges_when_only_the_survivor_has_a_legacy_style_row(db_url, legacy, seed):
+    manager = DatabaseManager(db_url)
+    seeded = seed(manager, legacy, legacy_on="survivor")
+    table = seeded["table"]
+    legacy_before = legacy.rows()
+
+    with manager.get_session() as session:
+        result = db_.apply_dedup(session, db_.plan_dedup(session))
+
+    assert result["skipped_stale"] == 0 and result["skipped_unsafe"] == 0
+    assert result["duplicate_authors" if table == "author_styles" else "duplicate_narrators"] == 1
+    with manager.get_session() as session:
+        assert session.get(seeded["model"], seeded["loser"]) is None
+        if table == "author_styles":
+            links = {(wc.work_id, wc.author_id, wc.role) for wc in session.query(WorkContributor).all()}
+            assert (seeded["w3"], seeded["survivor"], "Editor") in links
+            assert all(author_id != seeded["loser"] for _w, author_id, _r in links)
+            # The survivor had no tags: it took the loser's (house rule, etl/style_tag_merge.py).
+            tag_owners = {r[0] for r in session.execute(text("SELECT author_id FROM author_scouted_style_tags"))}
+            assert tag_owners == {seeded["survivor"]}
+        else:
+            links = {(r.edition_id, r.narrator_id) for r in session.execute(edition_narrators.select()).fetchall()}
+            assert (seeded["e3"], seeded["survivor"]) in links
+            assert all(narrator_id != seeded["loser"] for _e, narrator_id in links)
+    # The tool never writes the legacy tables: the survivor's row is exactly as it was.
+    assert legacy.rows() == legacy_before

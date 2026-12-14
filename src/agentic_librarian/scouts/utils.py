@@ -12,8 +12,8 @@ from agentic_librarian.core.usage import record_llm_call
 # and the #123 warm-before-session callers all reference this instead of copying the string).
 EMBED_MODEL = "gemini-embedding-001"
 
-# Match the pgvector column dimension (Vector(1536) on Style/Trope). gemini-embedding-001
-# defaults to 3072, so we must request 1536 explicitly.
+# Match the pgvector column dimension (Vector(1536) on tropes and the style vocabulary).
+# gemini-embedding-001 defaults to 3072, so we must request 1536 explicitly.
 EMBEDDING_DIMENSIONS = 1536
 
 # Optional client-side pacing for the embedding endpoint, controlled by EMBED_MIN_INTERVAL (seconds
@@ -44,7 +44,7 @@ def _throttle_embedding() -> None:
 
 # Process-wide genai client (GH #101). One client per process means the lru_cache below
 # keys purely on (model_name, text) and actually hits across manager instances / tool
-# calls — previously each TropeManager/StyleManager built its own client and the client
+# calls — previously each embedding manager built its own client and the client
 # identity in the cache key defeated the cache. Double-checked lock: build at most one
 # client under concurrency (same pattern api/analysis_style.py pioneered).
 _shared_client: genai.Client | None = None

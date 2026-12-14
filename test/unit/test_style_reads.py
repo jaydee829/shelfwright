@@ -170,33 +170,27 @@ def test_weighted_mean_vector():
 # --- _vibe_score ------------------------------------------------------------------------------------
 
 
-class _Style:
-    def __init__(self, embedding):
-        self.style = type("S", (), {"embedding": embedding})()
-
-
 class _Work:
-    def __init__(self, work_id, style_embeddings):
+    def __init__(self, work_id):
         self.id = work_id
         self.tropes = []
-        self.styles = [_Style(e) for e in style_embeddings]
         self.contributors = []
 
 
 @pytest.mark.parametrize(
     ("tag_vecs", "expected"),
     [
-        pytest.param(None, 1.0, id="no-tag-vectors-legacy"),
-        pytest.param({}, 1.0, id="untagged-work-legacy"),
-        pytest.param({W2: np.array([0.0, 1.0])}, 1.0, id="another-work-is-tagged-legacy"),
-        pytest.param({W1: np.array([0.0, 1.0])}, 0.0, id="tagged-work-uses-its-tag-vector-not-its-legacy-rows"),
+        pytest.param(None, 0.0, id="no-tag-vectors-no-style"),
+        pytest.param({}, 0.0, id="untagged-work-has-no-style"),
+        pytest.param({W2: np.array([0.0, 1.0])}, 0.0, id="another-work-is-tagged"),
+        pytest.param({W1: np.array([0.0, 1.0])}, 0.0, id="tagged-work-orthogonal-to-the-request"),
         pytest.param({W1: np.array([0.5, 0.5])}, 0.5, id="tagged-work-scored-by-its-tag-vector"),
         pytest.param({W1: None}, 0.0, id="tagged-work-with-no-visible-tag-has-no-style"),
     ],
 )
-def test_vibe_score_reads_a_tagged_work_from_its_tags(tag_vecs, expected):
-    work = _Work(W1, [[1.0, 0.0]])
-    assert server._vibe_score(work, None, np.array([1.0, 0.0]), tag_vecs) == pytest.approx(expected)
+def test_vibe_score_reads_style_from_tag_vectors_only(tag_vecs, expected):
+    """ADR-087: there is no legacy vector to fall back to; a work not in `tag_vecs` scores 0."""
+    assert server._vibe_score(_Work(W1), None, np.array([1.0, 0.0]), tag_vecs) == pytest.approx(expected)
 
 
 # --- shapes -----------------------------------------------------------------------------------------
@@ -377,12 +371,12 @@ class _FlagSession:
         return _Result(scalar=self.any_tagged)
 
 
-def test_no_tagged_work_means_the_legacy_arm_and_no_mapping(monkeypatch):
+def test_no_tagged_work_means_no_style_matching_and_no_mapping(monkeypatch):
     monkeypatch.setattr(reads, "map_targets", lambda *a, **k: pytest.fail("must not map while nothing is tagged"))
     assert server._map_style_requests(_FlagSession(False), _never_embed, ["wry"], ["grim"]) is None
 
 
-def test_a_request_that_cannot_be_mapped_means_the_legacy_arm(monkeypatch):
+def test_a_request_that_cannot_be_mapped_leaves_styles_out(monkeypatch):
     def unavailable(session, targets, embed):
         raise TagMappingError("not every approved book tag is embedded")
 
@@ -454,21 +448,6 @@ def test_author_profile_rows_reach_works_through_author_credits_only():
     sql = _compiled(reads.author_profile_rows_select())
     assert "JOIN author_style_tags ON author_style_tags.author_id = work_contributors.author_id" in sql
     assert "work_contributors.role = " in sql
-
-
-@pytest.mark.parametrize("builder", [server._work_style_rank_select, server._author_style_rank_select])
-def test_legacy_style_arms_are_unchanged_while_nothing_is_tagged(builder):
-    sql = _compiled(builder([0.1, 0.2], [W1], 30))
-    assert "style_scout_records" not in sql
-    assert sql == _compiled(builder([0.1, 0.2], [W1], 30, None, False))
-
-
-@pytest.mark.parametrize("builder", [server._work_style_rank_select, server._author_style_rank_select])
-def test_legacy_style_arms_leave_tagged_works_out_when_the_tag_arm_runs(builder):
-    sql = _compiled(builder([0.1, 0.2], [W1], 30, None, True))
-    assert "NOT (EXISTS (SELECT *" in sql
-    assert "style_scout_records.outcome = " in sql
-    assert sql.index("NOT (EXISTS") < sql.index("GROUP BY") < sql.index("ORDER BY score") < sql.index("LIMIT")
 
 
 def test_a_tag_embedding_is_only_written_while_the_tag_has_none():

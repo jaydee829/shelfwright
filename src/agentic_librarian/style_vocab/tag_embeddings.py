@@ -33,12 +33,12 @@ logger = logging.getLogger(__name__)
 Embedder = Callable[[str], Sequence[float]]
 
 # One fill per process at a time. A request that finds a fill running does not wait for it:
-# it maps its styles on the legacy arm this once.
+# its styles take no part in that one search.
 _fill_lock = threading.Lock()
 
 # The fill on first use runs inside a reader's request, so it may not take long: when the
-# budget runs out before every tag is embedded, nothing is stored and the request uses the
-# legacy arm. The embedder caches by text, so the next request starts where this one
+# budget runs out before every tag is embedded, nothing is stored and the request's styles
+# take no part in it. The embedder caches by text, so the next request starts where this one
 # stopped and the fill completes over a few requests. The budget is checked between calls:
 # it cannot cut short one call that hangs, which is bounded by the embedder's own timeout.
 FILL_BUDGET_SECONDS = 15.0
@@ -90,8 +90,8 @@ def ensure_book_tag_embeddings(
     """Fill missing book-tag embeddings, if any work is tagged. Never raises.
 
     A missing key, a quota error, a database error or running out of `budget_seconds` is
-    logged and swallowed: the caller's style request then cannot be mapped to tags and is
-    answered by the legacy arm.
+    logged and swallowed: the caller's style request then cannot be mapped to tags and its
+    styles take no part in that search.
 
     Returns:
         How many tags were embedded and stored by this call.
@@ -115,8 +115,8 @@ def ensure_book_tag_embeddings(
         written = embed_and_store(db_manager, tags, embed_within_budget)
         logger.info("embedded %d style tag(s) on first use", written)
         return written
-    except Exception:  # noqa: BLE001 - search must degrade to the legacy arm, not fail
-        logger.warning("could not embed the style tags; style requests use the legacy arm", exc_info=True)
+    except Exception:  # noqa: BLE001 - search must degrade (styles unmatched), not fail
+        logger.warning("could not embed the style tags; style requests go unmatched", exc_info=True)
         return 0
     finally:
         _fill_lock.release()

@@ -2,7 +2,8 @@
 
 Operator-run. PR C of the style vocabulary (`docs/superpowers/plans/2026-12-12-style-vocabulary-build.md`).
 After it merges nothing changes in production: `STYLE_SCOUT_MODE` is `legacy` until the
-owner sets the repo Variable. Every step below that makes a paid model call or writes to
+owner sets the repo Variable. **Since ADR-087 the only modes are `tags` (default) and `off`;
+`legacy` and `both` are refused at startup.** §4 below is history. Every step below that makes a paid model call or writes to
 prod needs the owner's approval of that step.
 
 **Where each step runs:** as in `style-tags-rollout.md`: gcloud and the Cloud SQL proxy in
@@ -31,7 +32,8 @@ Reports go under `data/reports/` (git-ignored), or in Cloud Storage: every `--re
 7. §7 The thin-book sweep (manual; a schedule only with approval).
    §6 and §7 can run as Cloud Run jobs instead of from this shell: §8 (ADR-081).
 8. Later, separate approvals: `tags` mode, the fallback removal, the legacy retirement
-   (build plan, PR C cut-over steps 5 and 6).
+   (build plan, PR C cut-over steps 5 and 6). All three are one procedure since ADR-087:
+   "Retiring the legacy style tables" at the end of this runbook.
 9. PR D (ADR-085): proposed tags decided by the discriminator, a weekly digest, removal by the
    owner: §9. Its two migrations go in before its merge.
 
@@ -146,6 +148,7 @@ only the work's subjects with no scout record (an author once, not per book).
 
 `tags` (no legacy style rows for new books) is a later decision: once a book with no
 evidence has no legacy rows, readers show it no style at all (build plan, open question 8).
+Taken with the legacy retirement: "Retiring the legacy style tables" below.
 
 ## §5 Pilot (about 50 entities)
 
@@ -642,9 +645,11 @@ accepted tags, remove them (above); the decisions log keeps the history.
 
 ## Rollback
 
-1. **Stop new tags:** set the repo Variable `STYLE_SCOUT_MODE = legacy` and redeploy
-   (§4). Queued style-scout tasks then answer `mode_off` and do nothing.
-2. **Take back a window of scouts** (the readers fall back to legacy rows per work at once):
+1. **Stop new tags:** set the repo Variable `STYLE_SCOUT_MODE = off` and redeploy
+   (§4). Queued style-scout tasks then answer `mode_off` and do nothing. (`legacy` was the
+   stop lever until ADR-087; it is now refused at startup.)
+2. **Take back a window of scouts** (a rolled-back work has no style until it is scouted
+   again; before ADR-087 it fell back to its legacy rows):
 
 ```bash
 $RUN python scripts/rollback_style_tags.py \
@@ -660,9 +665,9 @@ every author they touch, in one transaction. It refuses, changing nothing, when 
 no longer holds exactly the reviewed entities or while a re-scout apply runs. Proposed
 vocabulary rows created in the window stay (invisible to readers).
 
-In `both` mode the legacy style rows were written as before, so rolled-back works read
-exactly as they did. In `tags` mode new books got no legacy rows; after a rollback they
-show no style until re-enriched. The whole-database fallback is the §2 backup.
+Since ADR-087 no reader falls back to legacy rows: every rolled-back work shows no style
+until it is scouted again (`scripts/rescout_styles.py --ids`). The whole-database fallback is
+the §2 backup.
 
 ## What the maintenance tools now do with tags
 
@@ -686,3 +691,165 @@ so a delete that forgot them fails on a foreign key instead of losing rows silen
   tables (the format CHECK constraints came first), so teaching it the move would be dead
   code.
 - **ISBN repair** (`scripts/repair_shared_isbns.py`): only blanks `isbn_13`; deletes nothing.
+
+## Retiring the legacy style tables (ADR-087, GH #72/#82/#178; Tuesday 2026-12-15)
+
+The PR that retires the legacy free-text style system ships code that reads and writes tags
+only, refuses `STYLE_SCOUT_MODE=legacy`/`both` at startup, and migration `7178d520873c`, which
+moves `styles`, `author_styles`, `narrator_styles` and `work_styles` to the `archive` schema
+(data intact; nothing is dropped; retention until **2027-06-15**, GH #223). The migration is
+**post-deploy**: the code is deployed FIRST, on the schema before it, and the migration runs
+after (the startup guard tolerates exactly this one pending revision). Every step that
+writes to prod needs the owner's go-ahead for that step; the read-only checks are
+pre-approved (SELECT only, read-only transaction, through the proxy).
+
+Read-only query runner (one statement per run, SQL on stdin):
+
+```bash
+RUNI="${RUN/docker run --rm/docker run --rm -i}"
+Q='import sys, sqlalchemy as s; from agentic_librarian.db.session import resolve_database_url as u; c = s.create_engine(u()).connect(); c.exec_driver_sql("SET TRANSACTION READ ONLY"); [print(*r, sep=" | ") for r in c.exec_driver_sql(sys.stdin.read())]'
+# usage: $RUNI python -c "$Q" <<'SQL' ... SQL
+```
+
+### Order (do not reorder)
+
+1. **Catalog finished.** The last catalog apply (§6/§8) ends with `never_scouted` 0, and a
+   fresh `--dry-run` plans no `never_scouted` entity. Stop the re-scout jobs' schedules if
+   any were created.
+2. **Coverage check** (read-only). Every kind must have `never_scouted = 0`; the owner reads
+   `no_evidence` (those works will show no style until a sweep finds evidence):
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+WITH subjects AS (
+  SELECT 'work' AS kind, w.id, r.outcome FROM works w LEFT JOIN style_scout_records r ON r.work_id = w.id
+  UNION ALL SELECT 'author', a.id, r.outcome FROM authors a LEFT JOIN style_scout_records r ON r.author_id = a.id
+  UNION ALL SELECT 'narrator', n.id, r.outcome FROM narrators n LEFT JOIN style_scout_records r ON r.narrator_id = n.id
+  UNION ALL SELECT 'audiobook edition', e.id, r.outcome FROM editions e
+            LEFT JOIN style_scout_records r ON r.edition_id = e.id WHERE e.format = 'audiobook'
+)
+SELECT kind, count(*) AS total,
+       count(*) FILTER (WHERE outcome = 'tagged') AS tagged,
+       count(*) FILTER (WHERE outcome = 'not_enough_evidence') AS no_evidence,
+       count(*) FILTER (WHERE outcome IS NULL) AS never_scouted
+FROM subjects GROUP BY kind ORDER BY kind
+SQL
+```
+
+   Then: works that read a legacy style today and will read none after the switch (no
+   `tagged` record, but a legacy row of their own or of an author). Expect about the
+   `no_evidence` work count:
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+SELECT count(*) FROM works w
+WHERE NOT EXISTS (SELECT 1 FROM style_scout_records r WHERE r.work_id = w.id AND r.outcome = 'tagged')
+  AND (EXISTS (SELECT 1 FROM work_styles x WHERE x.work_id = w.id)
+       OR EXISTS (SELECT 1 FROM work_contributors c JOIN author_styles x ON x.author_id = c.author_id
+                  WHERE c.work_id = w.id AND c.role = 'Author'))
+SQL
+```
+
+   Free-text style requests need every approved book tag embedded (expect 0):
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+SELECT count(*) FROM style_vocabulary WHERE entity = 'book' AND status = 'approved' AND embedding IS NULL
+SQL
+```
+
+   Record the legacy row counts; step 7 compares the archive against them:
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+SELECT 'styles', count(*) FROM styles UNION ALL SELECT 'author_styles', count(*) FROM author_styles
+UNION ALL SELECT 'narrator_styles', count(*) FROM narrator_styles UNION ALL SELECT 'work_styles', count(*) FROM work_styles
+SQL
+```
+
+3. **#217 apply, BEFORE the deploy.** The author-credit repair (`author-credit-repair-203.md`)
+   moves and deletes legacy `author_styles` rows of the authors it merges or deletes. Run its
+   reviewed dry run and apply from the CURRENT image (main before this PR). The new code no
+   longer handles legacy rows: its apply refuses (changing nothing) while a live legacy row
+   references an author it would delete, so after step 4 the repair can only run once the
+   migration is in.
+4. **Switch to `tags`, merge, deploy.**
+   - GitHub repo Settings → Variables → `STYLE_SCOUT_MODE = tags`.
+   - Merge this PR (it merges after #218 and #221, re-pointed onto #221's head; its
+     `down_revision` must equal prod's `alembic_version`). The deploy runs with the Variable.
+     A revision started with `legacy` or `both` exits at startup (`StyleScoutModeError`) and
+     traffic stays on the previous revision: fix the Variable and redeploy.
+   - Check: `gcloud run services describe librarian-api --region=us-central1 --format=yaml | grep -A1 STYLE_SCOUT_MODE`
+     shows `tags`, and the new revision's log has `post-deploy migration(s) 7178d520873c only`.
+   - If the style re-scout Cloud Run jobs (§8) will run again, update them to this release's
+     image before the migration.
+   - From here until step 6 is done, run no maintenance tool that deletes works, authors or
+     narrators (works merge, contributor dedup, dedup gate, author-credit repair): each
+     refuses if legacy rows are involved, so it is safe, just not useful.
+5. **Back up.**
+
+```bash
+gcloud sql backups create --instance=librarian-sql --description="pre legacy style archive (#72)"
+gcloud sql backups list --instance=librarian-sql --limit=3   # the new one is SUCCESSFUL
+```
+
+6. **Apply the migration** from a checkout of `main` after the merge (`$RUN` mounts it).
+   First, the migrating role must be able to create the `archive` schema (expect `t`):
+
+```bash
+$RUNI python -c "$Q" <<'SQL'
+SELECT current_user, has_database_privilege(current_user, current_database(), 'CREATE')
+SQL
+$RUN alembic upgrade head        # expect: Running upgrade <#221 head> -> 7178d520873c
+```
+
+7. **Verify.**
+
+```bash
+# revision is 7178d520873c
+$RUNI python -c "$Q" <<'SQL'
+SELECT version_num FROM alembic_version
+SQL
+# no legacy table left in the live schema (expect four NULLs)
+$RUNI python -c "$Q" <<'SQL'
+SELECT to_regclass('public.styles'), to_regclass('public.author_styles'), to_regclass('public.narrator_styles'), to_regclass('public.work_styles')
+SQL
+# the archive holds exactly step 2's counts
+$RUNI python -c "$Q" <<'SQL'
+SELECT 'styles', count(*) FROM archive.styles UNION ALL SELECT 'author_styles', count(*) FROM archive.author_styles
+UNION ALL SELECT 'narrator_styles', count(*) FROM archive.narrator_styles UNION ALL SELECT 'work_styles', count(*) FROM archive.work_styles
+SQL
+# each table names its archive day and the retention date
+$RUNI python -c "$Q" <<'SQL'
+SELECT c.relname, obj_description(c.oid, 'pg_class') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'archive' AND c.relkind = 'r' ORDER BY 1
+SQL
+```
+
+   Then in the app: the library list shows style tags for a tagged book, the Analysis page
+   loads (radar and cloud from tags), and a chat request with a style ("something
+   fast-paced") returns books. The service's 5xx alert stays quiet.
+
+### Undo
+
+- Before step 6: nothing to undo in the database. To go back to the old code, set the
+  Variable to `both` and roll back to the previous revision (the old code needs the live
+  legacy tables, which are still there).
+- After step 6: `$RUN alembic downgrade <#221 head>` moves the tables back with their rows and
+  restores the foreign keys (NOT VALID where an archived row's work, author or narrator was
+  deleted meanwhile). Only then can an image older than this PR serve again; it also needs
+  the Variable back at `both`. A running image of this PR is unaffected by the downgrade.
+- The whole-database fallback is step 5's backup.
+
+### Changing the retention date
+
+The date lives in the migration (`RETENTION_UNTIL`), ADR-087 and GH #223. After the
+migration has run, the database copy is the table comment; to extend it (owner decision),
+for each of the four tables:
+
+```sql
+COMMENT ON TABLE archive.styles IS 'Legacy free-text style data (GH #72), archived <day>, retention until <new date>; drop only with the owner''s approval (ADR-087).';
+```
+
+and update the ADR and the issue title. Nothing drops the tables on that date; dropping them
+is its own reviewed migration with the owner's approval (GH #223).

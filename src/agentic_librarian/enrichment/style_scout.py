@@ -1,6 +1,6 @@
 """Style tags for a newly enriched book (GH #72, #82; ADR-078).
 
-When ``STYLE_SCOUT_MODE`` is ``both`` or ``tags``, a completed deep pass asks for the
+When ``STYLE_SCOUT_MODE`` is ``tags`` (the default; ``off`` stops it), a completed deep pass asks for the
 evidence scout to run for the work, its audiobook edition, each of its authors and each of
 its narrators, but ONLY for those that have no scout record yet. An author is therefore
 scouted once, not once per book, and a redelivered task re-scouts nothing that an earlier

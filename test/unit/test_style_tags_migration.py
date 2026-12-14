@@ -313,8 +313,9 @@ def test_vocabulary_ddl_carries_the_structural_constraints():
         "REFERENCES style_vocabulary (id, entity, field, kind)"
     ) in ddl
     assert "embedding VECTOR(1536)" in ddl
-    # Same type and size as the legacy styles.embedding it will replace.
-    assert models.StyleVocabularyTag.__table__.c.embedding.type.dim == models.Style.__table__.c.embedding.type.dim
+    # Same type and size as the legacy styles.embedding it replaced (Vector(1536); ADR-087
+    # archived that table and removed its model).
+    assert models.StyleVocabularyTag.__table__.c.embedding.type.dim == 1536
 
 
 def test_scout_record_belongs_to_exactly_one_entity(migration):

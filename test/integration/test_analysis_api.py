@@ -11,19 +11,18 @@ from agentic_librarian.api import main as api_main
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 from agentic_librarian.db.models import (
     Author,
-    AuthorStyle,
     Edition,
     Narrator,
     ReadingHistory,
-    Style,
     Trope,
     User,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.style_vocab.vocabulary import Entity
+from test.integration.tag_seed import tag
 
 pytestmark = pytest.mark.db_integration
 
@@ -69,15 +68,7 @@ def _seed_read(
             s.add(t)
             s.flush()
             s.add(WorkTrope(work_id=work.id, trope_id=t.id, relevance_score=1.0))
-        if styles:
-            for attr, (sname, category) in styles.items():
-                st = Style(name=sname, category=category)
-                s.add(st)
-                s.flush()
-                if category == "Author":
-                    s.add(AuthorStyle(author_id=a.id, style_id=st.id, attribute_type=attr))
-                else:  # "Work"
-                    s.add(WorkStyle(work_id=work.id, style_id=st.id, attribute_type=attr))
+        work_id = work.id
         edition = Edition(work_id=work.id, format=fmt)
         if narrator:
             # uq_narrators_name_lower (GH #95): reuse an existing narrator by
@@ -101,6 +92,8 @@ def _seed_read(
             )
         )
         s.flush()
+    if styles:
+        tag(manager, Entity.WORK, work_id, styles)
 
 
 def test_analysis_aggregates_the_users_reading(client, db_url):
@@ -188,26 +181,22 @@ def test_analysis_includes_style_radar_and_cloud_keys(client, db_url):
         genres=["Sci-Fi"],
         moods=["epic"],
         tropes=["chosen-one"],
-        styles={
-            "pacing": ("measured", "Author"),
-            "tone": ("atmospheric", "Author"),
-            "perspective": ("third person omniscient", "Work"),
-        },
+        styles={"pacing": ["Measured"], "tone": ["Atmospheric"], "perspective": ["Third-Person Omniscient"]},
     )
     body = client.get("/api/analysis").json()
 
-    assert set(body["style_radar"].keys()) == {
-        "pace",
-        "density",
-        "depth",
-        "inner_focus",
-        "humor",
-        "warmth",
-        "lexicon",
-        "world_building",
+    assert body["style_radar"] == {
+        "pace": pytest.approx(1 / 3),  # Measured: step 1 of 0..3
+        "density": None,
+        "depth": None,
+        "inner_focus": None,
+        "humor": None,
+        "warmth": None,
+        "lexicon": None,
+        "world_building": None,
     }
     cloud = {row["name"]: row["count"] for row in body["style_cloud"]}
-    assert cloud == {"Atmospheric": 1, "Third Person Omniscient": 1}
+    assert cloud == {"Atmospheric": 1, "Third-Person Omniscient": 1}
 
 
 def test_analysis_empty_user_has_empty_style_fields(client):

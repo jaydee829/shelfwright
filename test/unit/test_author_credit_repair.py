@@ -93,15 +93,12 @@ def test_a_combined_credits_style_data_is_deleted_never_moved():
     cat = catalog(
         {PATTERSON: "James Patterson", FOX: "Candice Fox", COMBINED: "James Patterson & Candice Fox"},
         {(W_BLACK, COMBINED, "Author")},
-        legacy_styles={COMBINED: ((uid(500), "pacing"),)},
         holdings={COMBINED: StyleHolding(5, "tagged", 4)},
     )
     plan = plan_repair(cat, PlanInputs())
-    assert ops(plan, acr.DELETE_LEGACY_STYLE) == [(acr.DELETE_LEGACY_STYLE, COMBINED, uid(500), "pacing")]
     assert ops(plan, acr.DROP_STYLE_TAGS) == [(acr.DROP_STYLE_TAGS, COMBINED, "")]
     assert ops(plan, acr.STYLE_ROWS) == [(acr.STYLE_ROWS, COMBINED, "5", "tagged", "4", "")]
     assert ops(plan, acr.MOVE_STYLE_TAGS) == []
-    assert ops(plan, acr.MOVE_LEGACY_STYLE) == []
 
 
 def test_a_duplicated_credit_with_no_row_for_its_name_creates_one():
@@ -208,7 +205,6 @@ def test_near_duplicates_on_one_work_merge_onto_the_better_linked_row():
             (W_OTHER, ROBERTSON_W, "Author"),
             (W_SOLO, ROBERTSON, "Narrator"),
         },
-        legacy_styles={ROBERTSON: ((uid(500), "pacing"), (uid(501), "tone")), ROBERTSON_W: ((uid(500), "pacing"),)},
     )
     plan = plan_repair(cat, PlanInputs())
     # Equal links (2 each): the longer name survives.
@@ -216,8 +212,6 @@ def test_near_duplicates_on_one_work_merge_onto_the_better_linked_row():
         [
             (acr.DROP_LINK, W_BEYOND, ROBERTSON, "Author"),
             (acr.REPOINT_LINK, W_SOLO, ROBERTSON, ROBERTSON_W, "Narrator"),
-            (acr.DROP_LEGACY_STYLE, ROBERTSON, uid(500), "pacing"),
-            (acr.MOVE_LEGACY_STYLE, ROBERTSON, ROBERTSON_W, uid(501), "tone"),
             (acr.MERGE_AUTHOR, ROBERTSON, ROBERTSON_W),
             (acr.RECOMPUTE_PROFILE, ROBERTSON_W),
         ]
@@ -318,13 +312,11 @@ def test_a_removed_link_whose_author_has_no_other_work_retires_the_author():
         {ZEVIN: "Gabrielle Zevin", AZZARELLO: "Brian Azzarello"},
         {(W_TOMORROW, ZEVIN, "Author"), (W_TOMORROW, AZZARELLO, "Author")},
         holdings={AZZARELLO: StyleHolding(0, "not_enough_evidence")},
-        legacy_styles={AZZARELLO: ((uid(500), "tone"),)},
     )
     plan = plan_repair(cat, PlanInputs(remove_links=((W_TOMORROW, AZZARELLO, "Author"),)))
     assert plan.operations() == sorted(
         [
             (acr.REMOVE_LINK, W_TOMORROW, AZZARELLO, "Author"),
-            (acr.DELETE_LEGACY_STYLE, AZZARELLO, uid(500), "tone"),
             (acr.STYLE_ROWS, AZZARELLO, "0", "not_enough_evidence", "0", ""),
             (acr.DROP_STYLE_TAGS, AZZARELLO, ""),
             (acr.RETIRE_ORPHAN, AZZARELLO),
@@ -584,11 +576,6 @@ def test_the_archive_scope_names_every_style_row_the_apply_deletes():
             (W_OTHER, ROBERTSON_W, "Author"),
             (W_BLACK, COMBINED, "Author"),
         },
-        legacy_styles={
-            ROBERTSON: ((uid(500), "pacing"), (uid(501), "tone")),
-            ROBERTSON_W: ((uid(500), "pacing"),),
-            COMBINED: ((uid(502), "humor"),),
-        },
         holdings={
             ROBERTSON: StyleHolding(3, "tagged", 2),  # moves to the survivor
             ROBERTSON_W: StyleHolding(0, "not_enough_evidence"),  # its record is replaced by the move
@@ -597,8 +584,6 @@ def test_the_archive_scope_names_every_style_row_the_apply_deletes():
     )
     scope = plan_repair(cat, PlanInputs()).archive_scope()
     assert scope == {
-        # The moved legacy row (uid 501) is kept; the duplicate and the combined row's are deleted.
-        "legacy_author_styles": sorted([(ROBERTSON, uid(500), "pacing"), (COMBINED, uid(502), "humor")]),
         "scouted_style_tags": [COMBINED],
         "scout_records": sorted([COMBINED, ROBERTSON_W]),
         "blended_profiles": sorted([COMBINED, ROBERTSON]),
@@ -705,6 +690,7 @@ def test_the_report_round_trips_and_states_its_counts():
         lambda p: p["operations"].__setitem__(0, ["repoint_link", *p["operations"][0][1:]]),
         lambda p: p.__setitem__("tool", "isbn-repair-145"),
         lambda p: p.__setitem__("format_version", 1),  # a report from before the survivors input
+        lambda p: p.__setitem__("format_version", 2),  # a report from before the legacy styles were retired
         lambda p: p["inputs"].__setitem__("create_missing_authors", "yes"),
         # Inputs are hashed with the operations: an edited input is an edited report.
         lambda p: p["inputs"]["exclude_authors"].clear(),
@@ -717,6 +703,23 @@ def test_an_edited_report_is_refused(edit):
     payload = json.loads(_report(_sample_plan()))
     edit(payload)
     with pytest.raises(acr.ReportError):
+        acr.parse_report(json.dumps(payload))
+
+
+def test_a_report_from_before_the_legacy_retirement_is_refused_by_name():
+    # Version 2 carried move/drop/delete_legacy_style operations and a legacy archive.
+    payload = json.loads(_report(_sample_plan()))
+    payload["format_version"] = 2
+    with pytest.raises(acr.ReportError, match="before the legacy style tables were retired"):
+        acr.parse_report(json.dumps(payload))
+
+
+@pytest.mark.parametrize("operation", ["move_legacy_style", "drop_legacy_style", "delete_legacy_style"])
+def test_a_legacy_style_operation_is_not_an_operation_any_more(operation):
+    assert operation not in acr.OPERATIONS
+    payload = json.loads(_report(_sample_plan()))
+    payload["operations"].append([operation, AZZARELLO, uid(500), "tone"])
+    with pytest.raises(acr.ReportError, match="malformed"):
         acr.parse_report(json.dumps(payload))
 
 
@@ -789,7 +792,7 @@ def test_report_pin(expected, ok):
 
 
 def test_lock_statements():
-    assert acr.LOCK_TABLES.text == "LOCK TABLE authors, work_contributors, author_styles IN SHARE ROW EXCLUSIVE MODE"
+    assert acr.LOCK_TABLES.text == "LOCK TABLE authors, work_contributors IN SHARE ROW EXCLUSIVE MODE"
     assert acr.TOOL_LOCK.text == "SELECT pg_try_advisory_xact_lock(:namespace, hashtext('author-credit-repair-apply'))"
     # The same key the style re-scout apply holds as a session lock, so the two exclude each other.
     from agentic_librarian.etl import style_rescout
@@ -810,15 +813,20 @@ def test_lock_statements():
             "SELECT work_contributors.work_id, work_contributors.author_id, work_contributors.role \nFROM work_contributors",
         ),
         ("titles", "SELECT works.id, works.title \nFROM works"),
-        (
-            "legacy_styles",
-            "SELECT author_styles.author_id, author_styles.style_id, author_styles.attribute_type \nFROM author_styles",
-        ),
     ],
 )
 def test_catalog_reads_name_their_columns(name, sql):
     compiled = acr.catalog_statements()[name].compile(dialect=postgresql.dialect())
     assert str(compiled) == sql
+
+
+def test_no_read_touches_a_legacy_style_table():
+    statements = [*acr.catalog_statements().values(), *acr.archive_statements([uid(1)]).values()]
+    sql = " ".join(str(s.compile(dialect=postgresql.dialect())) for s in statements)
+    for table in ("author_styles", "work_styles", "narrator_styles", " styles"):
+        assert table not in sql
+    assert set(acr.catalog_statements()) == {"authors", "links", "titles"}
+    assert set(acr.archive_statements([uid(1)])) == {"scouted_style_tags", "scout_records", "blended_profiles"}
 
 
 @pytest.mark.parametrize(
@@ -846,7 +854,6 @@ def test_style_fingerprint_reads_name_their_columns(name, sql):
 @pytest.mark.parametrize(
     ("name", "columns"),
     [
-        ("legacy_author_styles", ["author_styles.attribute_type", "styles.name AS style_name", "styles.category"]),
         ("scouted_style_tags", ["style_vocabulary.status", "author_scouted_style_tags.provenance"]),
         ("scout_records", ["style_scout_records.research_note", "style_scout_records.search_queries"]),
         ("blended_profiles", ["author_style_tags.computed_at", "style_vocabulary.name AS tag_name"]),

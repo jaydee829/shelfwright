@@ -50,7 +50,7 @@ def _seed_work(session, title, author_name, trope_names):
 
 @pytest.mark.db_integration
 def test_search_ranks_semantically_near_work_first(db_url, monkeypatch):
-    # TropeManager/StyleManager read GOOGLE_SEARCH_API_KEY to construct a genai.Client in
+    # TropeManager reads GOOGLE_SEARCH_API_KEY to construct a genai.Client in
     # __init__ (no network call at construction); set a dummy so the tool can be called.
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "dummy-key-for-construction")
     test_db_manager = DatabaseManager(db_url)

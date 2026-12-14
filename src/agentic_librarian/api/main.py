@@ -44,7 +44,6 @@ from agentic_librarian.db.models import (
     ReadingHistory,
     Work,
     WorkContributor,
-    WorkStyle,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -53,6 +52,7 @@ from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.style_vocab import reads as style_reads
+from agentic_librarian.style_vocab import settings as style_settings
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,9 @@ async def lifespan(app: FastAPI):
     # head — the failed revision keeps traffic on the previous one. Unreachable DB only
     # warns (cold-start protection); MIGRATION_GUARD=off is the emergency bypass.
     check_migrations(shared)
+    # ADR-087: STYLE_SCOUT_MODE=legacy/both wrote tables that are archived; refuse to serve
+    # with either (or any unknown value) so the revision fails instead of every enrichment.
+    style_settings.check_style_scout_mode()
     app.state.db_manager = shared
     set_db_manager(shared)
     auth.set_db_manager(shared)
@@ -398,7 +401,6 @@ def get_works(
             .options(
                 selectinload(Work.contributors).joinedload(WorkContributor.author),
                 selectinload(Work.tropes).joinedload(WorkTrope.trope),
-                selectinload(Work.styles).joinedload(WorkStyle.style),
             )
             .order_by(Work.title, Work.id)  # id tiebreaker: stable pages when titles collide
             .offset(offset)
@@ -406,8 +408,8 @@ def get_works(
             .all()
         )
 
-        # GH #72: a tagged work lists its tags (one entry per tag, a field's tags
-        # together); any other work lists its legacy styles.
+        # GH #72: a work lists its tags, one entry per tag, a field's tags together. An
+        # untagged work lists none (ADR-087: tags are the only style data).
         tagged = style_reads.work_style_tags(session, [w.id for w in works])
 
         return [
@@ -421,9 +423,7 @@ def get_works(
                 "genres": w.genres or [],
                 "moods": w.moods or [],
                 "tropes": [wt.trope.name for wt in _ranked_tropes(w.tropes)],
-                "styles": style_reads.style_entries(tagged[w.id])
-                if w.id in tagged
-                else [{"attribute": ws.attribute_type, "name": ws.style.name} for ws in w.styles],
+                "styles": style_reads.style_entries(tagged.get(w.id, {})),
             }
             for w in works
         ]

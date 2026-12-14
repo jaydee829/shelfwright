@@ -54,14 +54,26 @@ def test_field_shape(style_field):
 
 
 def test_radar_scales_match_the_analysis_axes():
+    """Each radar axis the chart draws is fed by exactly one work scale field (the mapping the
+    legacy radar used, pinned by value since ADR-087 removed the legacy table)."""
     radar = {f.name: f.radar_axis for f in SEED_VOCABULARY.fields_for(Entity.WORK) if f.radar_axis}
-    assert radar == analysis_style.RADAR_ATTR_TO_AXIS
+    assert radar == {
+        "pacing": "pace",
+        "prose_density": "density",
+        "thematic_depth": "depth",
+        "interiority": "inner_focus",
+        "humor": "humor",
+        "emotional_distance": "warmth",
+        "lexicon": "lexicon",
+        "world_building": "world_building",
+    }
+    assert sorted(radar.values()) == sorted(analysis_style.AXES)
     assert all(SEED_VOCABULARY.get(Entity.WORK, name).is_scale for name in radar)
 
 
-def test_cloud_fields_are_todays_plus_narrative_structure():
+def test_cloud_fields_are_the_legacy_four_plus_narrative_structure():
     cloud = {f.name for f in SEED_VOCABULARY.fields_for(Entity.WORK) if f.cloud}
-    assert cloud == analysis_style.CLOUD_ATTRS | {"narrative_structure"}
+    assert cloud == {"tone", "style", "dialogue_style", "perspective", "narrative_structure"}
 
 
 def test_work_and_author_share_one_field_set_and_narrator_has_its_own():
