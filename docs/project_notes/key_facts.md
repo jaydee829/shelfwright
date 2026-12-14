@@ -420,6 +420,50 @@ This file tracks important project configuration, constants, and environment det
   `SELECT outcome, count(*) FROM web_fallback_searches WHERE searched_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' GROUP BY 1`.
 - **Deep pass**: an empty pass on a `web_search` work is final (`empty_web_identified`), not
   retried.
+- **State (2026-12-14)**: migration applied and merged; still OFF (`WEB_FALLBACK_MODE` unset).
+
+## Prod state after milestone 3 (2026-12-14)
+- **Alembic head on prod**: `a4ff97e8b8da` (trope review status; ADR-088). Chain this week:
+  `b8c9d0e1f2a3` -> `c9d0e1f2a3b4` -> `d0e1f2a3b4c5` (#218) -> `6878bf489d84` (#221) ->
+  `7178d520873c` (#225, post-deploy) -> `a4ff97e8b8da` (#229).
+- **Scheduled jobs (Cloud Scheduler, America/Los_Angeles)**:
+  - `style-vocab-discriminator-daily` 03:00, ENABLED (cap 50 grounded calls/run)
+  - `trope-vocab-discriminator-daily` 03:30, ENABLED (cap 50)
+  - `style-vocab-digest-weekly` Mon 08:00, `trope-vocab-digest-weekly` Mon 08:15, ENABLED
+    (mail to ACCESS_REQUEST_NOTIFY_TO)
+  - `style-thin-sweep-weekly` Mon 01:30, ENABLED (idle until thin items come due: 30 days for
+    recent works, 180 for older, 7 for failed)
+  - `style-rescout-apply-daily` 00:30, PAUSED (the catalog re-scout finished 2026-12-14)
+- **Catalog coverage after the re-scout**: works 1,186 (350 thin, 57 with no tagged record),
+  authors ~631 scouted, audiobook editions 130 (106 thin), narrators 82 (64 thin). Thin
+  narration is a source limit, not a prompt one (GH #214 trial, follow-up #226).
+- **Backups taken 2026-12-14** (on demand): `1797247701269` (pre #203/#218),
+  `1797256246424` (pre #221/#225), `1797257933570` (pre legacy archive),
+  `1797268943436` (pre #229).
+- **Repair reports**: `gs://agentic-librarian-prod-style-reports/author-credit-203/` (plans,
+  verifies and apply logs, each with a full `style_archive` of deleted style rows).
+
+## API keys and GCP projects (2026-12-14)
+- **Books**: secret `librarian-google-books-key` v2 = a key in agentic-librarian-prod,
+  restricted to `books.googleapis.com` ("Shelfwright prod - Google Books"). Live.
+- **Gemini + Custom Search**: secret `librarian-google-search-key` latest = v3, a copy of the
+  OLD project's key `aglib_search` (project `agenticlibrarian`). **It can't move yet**:
+  `gemini-2.5-flash` and `-lite` answer 404 "no longer available to new users" for keys from a
+  project that never used them. v2 (a prod key) is DISABLED and waits for GH #193.
+- **Key types**: the Cloud Console refuses to restrict one key to both the Gemini API and
+  Custom Search (they need different key types, "auth keys" and "standard keys"). #193 should
+  use a Gemini-only key with its own secret and a separate Custom Search key.
+- **Dev key**: "Shelfwright dev - local .env" in agentic-librarian-prod; both local `.env`
+  files use it for `GOOGLE_BOOKS_API_KEY` only. `GOOGLE_SEARCH_API_KEY` stays `aglib_search`
+  until #193.
+- **Old project `agenticlibrarian`**: only `aglib_search` remains (`aglib_books` and
+  `aglib_all` deleted 2026-12-14, restorable for 30 days; service account `aglib-341`
+  disabled). Retire the project after #193.
+- **Identify a key without printing it**:
+  `gcloud services api-keys lookup "$(gcloud secrets versions access latest --secret=<name>)" --format='value(name)'`.
+- **Budgets** (billing account, email to billing admins): `agentic-librarian-prod-monthly`
+  $25 (prod project, all services; 50/90/100%) and `$50 Monthly Budget Alert` (whole account).
+  They warn; they do not cap spending.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

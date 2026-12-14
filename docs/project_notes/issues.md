@@ -885,7 +885,9 @@ This file tracks work history and ticket references.
   for, not built.
 
 ### 2026-12-13 - Narration sources for narrator and edition research (GH #214; ADR-086)
-- **Status**: PR open (part of #214: no live trial yet; recording grounding sources not built).
+- **Status**: Merged as #222 (2026-12-14). #214 CLOSED: a 20-entity live trial left every
+  entity thin (thin 20/20 before and after); the full thin re-scout was skipped (owner).
+  Follow-ups parked in #226.
 - **Description**: `research_narrator` / `research_edition` v2 open with an exact Kirkus
   search (AudioFile's archive moved to kirkusreviews.com) plus a general review search, and
   ask for quotes; narrator and edition retries name an exact search
@@ -897,8 +899,10 @@ This file tracks work history and ticket references.
   prompts").
 
 ### 2026-12-13 - Web-search fallback (GH #201 part 3; ADR-084)
-- **Status**: PR open; closes #201. Needs migration `6878bf489d84` applied on prod BEFORE
-  merge (owner); ships switched off (`WEB_FALLBACK_MODE`).
+- **Status**: Merged as #221 (2026-12-14) after migration `6878bf489d84` on prod; #201
+  CLOSED. Ships switched off (`WEB_FALLBACK_MODE`). Live trial 2026-12-13 (5 searches):
+  misspelled, old and control titles verified; a made-up title failed only for lack of a
+  search, so one retry was added.
 - **Description**: when every catalog source misses, one grounded search identifies the book
   and corrects its names; the catalog sources are retried with them; only a record passing a
   structural verification bar creates a book (marked `metadata_source = 'web_search'`).
@@ -908,11 +912,49 @@ This file tracks work history and ticket references.
   search plus 1 ungrounded call per title tried).
 
 ### 2026-12-14 - Trope discriminator (GH #204; ADR-088)
-- **Status**: PR open; closes #204. Needs migration `a4ff97e8b8da` applied on prod BEFORE merge
-  (owner); the infra/13 triggers are created paused.
+- **Status**: Merged as #229 (2026-12-14) after migration `a4ff97e8b8da` (879 tropes
+  approved); infra/13 run; both trope schedules ENABLED; #204 CLOSED. Trials on 20 existing
+  tropes: v1 decided 8 (search fired 10/46); research v2 searches compound names by their
+  parts and decided 16 (17/29).
 - **Description**: new scout tropes are `proposed` (invisible to readers and matching) until a
   sibling of the style discriminator (`trope_vocab/`) accepts, aliases or rejects them;
   structural screens (spelling variant, genre/mood fallback) decide without a model call;
   append-only `trope_decisions`, weekly trope digest, owner `decide`/`remove`, read-only trial.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/204
 - **Notes**: no live model call was made; runbook `docs/runbooks/trope-vocabulary.md`.
+
+### 2026-12-14 - Milestone 3 (Catalog data quality) rollout and close
+- **Status**: Completed; milestone closed on GitHub (11 of 11 issues).
+- **Description**: the catalog style re-scout finished (daily trigger paused). In order, each
+  step owner-approved:
+  - #217 author-credit repair applied: 51 combined credits split, 46 duplicate merges, plus an
+    M. J. Rose follow-up; final audit clean; #203 closed;
+  - #218 migrated and merged, infra/12, schedules on;
+  - tags mode on;
+  - #222, #221 and #227 merged;
+  - #225 legacy archive (archive row counts matched exactly);
+  - #229 trope discriminator.
+- **Owner decisions**: Whimsical, Gothic and Cozy approved by hand; about 29% thin works and
+  57 works with no style accepted at the switch; weekly thin sweep on.
+- **URL**: https://github.com/jaydee829/shelfwright/milestone/4?closed=1
+- **Notes**: parked in "Later: after the mobile app": #224 content-health admin dashboard,
+  #226 thin rule for narration and cited domains, #230 catalog-wide ISBN audit. Next is
+  milestone 4, starting with #193 (model upgrade: 2.5 Flash is closed to new users, which
+  also blocks moving the Gemini key to prod; see key_facts "API keys and GCP projects").
+
+### 2026-12-14 - Works with no tropes re-enriched (GH #187 symptom)
+- **Status**: Completed; 0 works without tropes.
+- **Description**: 10 works had a deep pass marked done with no tropes. Flowbreaker's pass ran
+  during the 2026-12-10 credit outage (#187, which stays in milestone 5). Re-queued with
+  `gcloud tasks create-http-task`, using the live service's queue settings: the Windows venv
+  has no Google credentials for `clean_catalog --requeue-unenriched --apply`. 8 recovered.
+  The other 2 had wrong-record pollution (see bugs.md 2026-12-14), were fixed and recovered.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/187
+
+### 2026-12-14 - Books API key moved to agentic-librarian-prod
+- **Status**: Books done; Gemini blocked until #193.
+- **Description**: Books key re-created in prod (restricted) as `librarian-google-books-key`
+  v2 and redeployed; the old project's leaked/unused keys deleted, its service account
+  disabled. The Gemini key could not move (2.5 Flash 404 for new users), and was rolled back
+  within about 40 s with no instance affected.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193#issuecomment-7710723248

@@ -287,3 +287,33 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   embed command after any migration that inserts or approves tags, and NULL the embedding in a
   migration that rewrites a definition. db_integration tests drive the owner CLI and the run
   through both a working and a failing embedder.
+
+### 2026-12-14 - Two works carried another book's ISBN, year and co-author (wrong-record pollution)
+- **Issue**: "God Storm" (Solitaire Townsend) and "The Goblin Horde" (Ivan Kal) had no tropes.
+  Re-queued deep passes failed fast and gave up after 8 retries.
+- **Root Cause**: added before the second-source ISBN check (#216) and the author-credit repair
+  (#217). Each work's only edition had another book's ISBN, and that book's author was linked
+  as a co-author: Max Lucado's *A Gentle Thunder* (with year 1995), and *Goblins and
+  Gunslingers* (Ivan K. Conway). With no description and a mixed identity, the trope scout
+  found nothing.
+- **Solution**: the #217 tool's `--remove-links` (plan `dae01c53…`, applied by hash; both
+  strays had no other work and were retired); guarded one-row updates cleared both ISBNs and
+  the wrong year; "God Storm" renamed "Godstorm" (owner); deep passes re-queued. Both now have
+  tropes.
+- **Prevention**: new adds go through #216's ISBN cross-check. Older works may carry the same
+  pollution with no symptom: catalog-wide audit parked as #230. A work whose re-queued deep
+  pass stays empty is a metadata problem; read its record before re-queuing again (each
+  re-queue costs up to 9 paid passes).
+
+### 2026-12-14 - Gemini 2.5 Flash returns 404 for a key from a new project
+- **Issue**: a Gemini key created in agentic-librarian-prod listed models but answered
+  `generateContent` on `gemini-2.5-flash` with 404 "no longer available to new users".
+- **Root Cause**: Google withdrew 2.5 Flash and 2.5 Flash-Lite from projects that had not
+  used them. The old `agenticlibrarian` project keeps access only because it already used them.
+- **Solution**: the secret was put back to the old key as a new version (copied inside Secret
+  Manager, never printed), and the new version disabled, about 40 s after the change. Logs
+  showed no instance started and no 404 in that window.
+- **Prevention**: before swapping a model key, test a `generateContent` on the exact model
+  the app uses, not just a model listing. The real fix is #193 (move off 2.5 Flash). Cloud
+  Run resolves a `:latest` secret when an instance starts, so a bad latest version can reach
+  new instances and jobs before any redeploy.
