@@ -3399,7 +3399,15 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   correction of the typed ones: each title matches by the guard's title rule or is within a
   0.75 similarity ratio of the typed one (folded), and the author matches by the guard's
   author rule or within 0.75. "The Hobbit" for a typed "The Wumple", or "Children of Dune"
-  for "Dune", is another book and is not used.
+  for "Dune", is another book and is not used. Neither is another volume: when the typed
+  title holds numbers (spelled-out ones to twelve included), the found title must hold the
+  same, checked before the similarity ("Dungeon Crawler Carl Book 4" is never "... Book 3",
+  "Beware of Chicken 2" never "Beware of Chicken"; Codex review, PR #221). Without it the
+  catalog retry would run under the wrong volume's names, past the guard, which compares
+  against the corrected request.
+- **A failure after the search is "not found" or a miss, never a 500** (Claude review, PR
+  #221): the catalog lookup by the corrected names raising records `error` and returns not
+  found; the catalog retry raising counts as a miss, so the verification bar decides.
 - **Identified, then** (in order): the found names are looked up in the catalog (the book may
   already be there under its real spelling: returned, nothing written); else the catalog tier
   is RETRIED with them (skipped when they equal the typed names, which just missed); a record

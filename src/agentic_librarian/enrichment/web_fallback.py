@@ -240,13 +240,23 @@ def rescue(
         return None
 
     corrected_title, corrected_author = found.record.title, found.record.author
-    existing = find_existing(corrected_title, corrected_author)
+    try:
+        existing = find_existing(corrected_title, corrected_author)
+    except Exception:  # noqa: BLE001 - the search is spent; a lookup failure is "not found", never a 500
+        logger.exception("catalog lookup failed after the web search for %r (GH #201)", title)
+        finish(db_manager, search_id, ERROR)
+        return None
     if existing is not None:
         finish(db_manager, search_id, EXISTING, existing)
         return Rescue(corrected_title, corrected_author, search_id, EXISTING, existing_id=existing)
 
     unchanged = (_key(corrected_title), _key(corrected_author)) == (_key(title), _key(author))
-    row = None if unchanged else run_scouts(corrected_title, corrected_author)
+    row = None
+    if not unchanged:
+        try:
+            row = run_scouts(corrected_title, corrected_author)
+        except Exception:  # noqa: BLE001 - a failed retry is a miss: the verification bar decides
+            logger.exception("catalog retry failed for %r by %r (GH #201)", corrected_title, corrected_author)
     if row is not None:
         return Rescue(corrected_title, corrected_author, search_id, CORRECTED, row=row)
     if found.verified:

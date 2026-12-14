@@ -440,3 +440,40 @@ def test_the_retry_question_still_asks_no_isbn_or_page_count():
 
     assert "isbn" not in prompt.lower() and "page" not in prompt.lower()
     assert prompt.startswith(wi.research_prompt(TYPED_TITLE, TYPED_AUTHOR))
+
+
+# --- a different volume is not a spelling fix (Codex review, PR #221) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [
+        (("The Wandering Inn: Volume 1", "pirateaba"), ("The Wandering Inn: Volume 2", "pirateaba")),
+        (("Dungeon Crawler Carl Book 4", "Matt Dinniman"), ("Dungeon Crawler Carl Book 3", "Matt Dinniman")),
+        (("Beware of Chicken 2", "Casualfarmer"), ("Beware of Chicken", "Casualfarmer")),
+        (("Saga Volume Two", "Brian K. Vaughan"), ("Saga Volume 3", "Brian K. Vaughan")),
+    ],
+)
+def test_another_volume_is_not_a_correction(typed, found):
+    reasons = wi.plausible_correction(*typed, *found)
+
+    assert any("volume" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [
+        (("Dungeon Crawler Carl Book Four", "Matt Dinniman"), ("Dungeon Crawler Carl Book 4", "Matt Dinniman")),
+        (("Beware of Chiken 2", "Casualfarmer"), ("Beware of Chicken 2", "Casualfarmer")),
+        (("Dungeon Crawler Carl", "Matt Dinniman"), ("Dungeon Crawler Carl", "Matt Dinniman")),
+    ],
+)
+def test_the_same_volume_spelled_differently_is_a_correction(typed, found):
+    assert wi.plausible_correction(*typed, *found) == []
+
+
+def test_a_found_different_volume_is_not_identified_so_neither_retried_nor_created():
+    record = _record(title="The Clockmakers Daughter 2")
+    found = wi.judge("The Clockmakers Daughter 1", TYPED_AUTHOR, _evidence(), record)
+
+    assert found.identified is False and found.verified is False

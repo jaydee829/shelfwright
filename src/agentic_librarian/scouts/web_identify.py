@@ -309,12 +309,32 @@ def _similar(a: str, b: str) -> bool:
     return bool(fa and fb) and SequenceMatcher(None, fa, fb).ratio() >= MIN_NAME_SIMILARITY
 
 
+_NUMBER_WORDS = {
+    word: str(value)
+    for value, word in enumerate(
+        ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+    )
+}
+
+
+def _volume_numbers(title: str) -> frozenset[str]:
+    """The numbers a title holds, spelled-out ones up to twelve included ("Book Four" = 4)."""
+    words = _fold(title).split()
+    return frozenset(_NUMBER_WORDS.get(word, word) for word in words if word.isdigit() or word in _NUMBER_WORDS)
+
+
 def plausible_correction(typed_title: str, typed_author: str, title: str, author: str) -> list[str]:
     """Why the found names are NOT a correction of the typed ones ([] when they are).
 
     A spelling fix keeps the book: the titles match by the guard's rule or are close, and so do
-    the authors. "The Wumple" for "The Hobbit" is another book, not a fix."""
+    the authors. "The Wumple" for "The Hobbit" is another book, not a fix. So is another volume:
+    when the typed title holds numbers, the found title must hold the same ones ("Dungeon
+    Crawler Carl Book 4" is never "... Book 3", "Beware of Chicken 2" never "Beware of
+    Chicken"), checked before the similarity, which would call them close (Codex review)."""
     reasons = []
+    typed_numbers = _volume_numbers(search_title(typed_title))
+    if typed_numbers and typed_numbers != _volume_numbers(search_title(title)):
+        reasons.append("the found title is another volume (its numbers differ from the typed title's)")
     title_ok = title_tier(title, typed_title)[0] != 0 or title_tier(title, search_title(typed_title))[0] != 0
     if not (title_ok or _similar(search_title(typed_title), title)):
         reasons.append("the found title is not a spelling of the typed one")

@@ -332,3 +332,45 @@ def test_a_failure_reserving_the_retry_slot_is_no_retry(world, monkeypatch):
     assert _rescue(world, searcher) is None
     assert searcher.calls == 1
     assert world["finished"] == [(first, wf.NOT_IDENTIFIED, None)]
+
+
+# --- a failure after the search is "not found", recorded (Claude review, PR #221) ----------------------
+
+
+def test_a_catalog_lookup_that_raises_is_recorded_and_not_found(world):
+    def boom(title, author):
+        raise RuntimeError("could not connect to server")
+
+    rescued = wf.rescue(
+        *TYPED,
+        "ebook",
+        db_manager=object(),
+        find_existing=boom,
+        run_scouts=lambda t, a: world["scouted"].append((t, a)),
+        searcher=Searcher(),
+    )
+
+    assert rescued is None
+    assert world["finished"] == [(SEARCH_ID, wf.ERROR, None)]
+    assert world["scouted"] == []
+
+
+def test_a_catalog_retry_that_raises_counts_as_a_miss_and_the_bar_decides(world):
+    def boom(title, author):
+        raise RuntimeError("Hardcover 503")
+
+    verified = wf.rescue(
+        *TYPED, "ebook", db_manager=object(), find_existing=lambda t, a: None, run_scouts=boom, searcher=Searcher()
+    )
+    thin = wf.rescue(
+        *TYPED,
+        "ebook",
+        db_manager=object(),
+        find_existing=lambda t, a: None,
+        run_scouts=boom,
+        searcher=Searcher(evidence=_evidence(sources=(wi.WebSource(None, "reddit.com"),))),
+    )
+
+    assert verified.outcome == wf.CREATED
+    assert thin is None
+    assert world["finished"] == [(SEARCH_ID, wf.INSUFFICIENT, None)]
