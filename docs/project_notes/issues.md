@@ -857,3 +857,15 @@ This file tracks work history and ticket references.
 - **Notes**: Prod is unaffected (the owner row is matched by `firebase_uid`, and the
   migration does not re-run there). Git history still contains the address; the owner
   decided against a history rewrite. See key_facts.md, Security Guidelines.
+
+### 2026-12-13 - Narration sources for narrator and edition research (GH #214; ADR-086)
+- **Status**: PR open (part of #214: no live trial yet; recording grounding sources not built).
+- **Description**: `research_narrator` / `research_edition` v2 open with an exact Kirkus
+  search (AudioFile's archive moved to kirkusreviews.com) plus a general review search, and
+  ask for quotes; narrator and edition retries name an exact search
+  (`research_retry_narration` v1); re-scout reason `thin_older_prompt` targets thin entities
+  scouted with an older research prompt. No migration.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/214
+- **Notes**: Run after #218's migration. The live trial and the full thin re-scout need the
+  owner's approval (runbook `style-rescout.md`, "Thin narrators and editions on the GH #214
+  prompts").

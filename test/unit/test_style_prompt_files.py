@@ -61,7 +61,7 @@ def test_every_prompt_file_loads_through_importlib_resources():
     folder = resources.files("agentic_librarian.style_vocab").joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
     assert on_disk == sorted(prompt_store.names())
-    assert len(on_disk) == 16
+    assert len(on_disk) == 17
     for name in on_disk:
         prompt = prompt_store.load(name)
         assert prompt.name == name
@@ -76,6 +76,7 @@ def test_the_names_the_code_records_are_the_files_it_renders():
         *research.RESEARCH_JSON_PROMPTS.values(),
         research.RETRY_SEARCH_PROMPT,
         research.RETRY_REVIEWS_PROMPT,
+        research.NARRATION_RETRY_PROMPT,
         prompts.CLASSIFY_PROMPT,
         *memory.PROBE_PROMPTS.values(),
         memory.MEMORY_CLASSIFY_PROMPT,

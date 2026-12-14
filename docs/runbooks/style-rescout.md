@@ -411,6 +411,52 @@ WHERE work_id IS NOT NULL AND (prompt_versions->>'classify')::int < 2;
 `--ids` takes the `kind:id` lines (§6's tool, `--dry-run --ids <file>`); the report and the
 dry run print the prompt versions the run will use.
 
+For the commonest case, thin entities after their research prompt changed, the plan has a
+reason of its own, with no SQL and no ids file: `--reasons thin_older_prompt` selects every
+entity whose record is `thin` and whose `prompt_versions` names an older research prompt
+version than the checkout's (or none). It ignores the thin interval. It is never in the
+default plan or the sweep, and an entity re-scouted with the new prompt drops out of the next
+plan. One case stays in: an entity that held tags and whose new-prompt attempt found too
+little evidence keeps its old record and old version, so the next plan lists it again (the
+plan is reviewed, so it is visible).
+
+### Thin narrators and editions on the GH #214 prompts
+
+`research_narrator` v2 and `research_edition` v2 open with an exact search aimed at the Kirkus
+audiobook reviews (AudioFile's archive moved there in January 2026: `audiofilemagazine.com`
+review URLs now 301 to a generic Kirkus page, and the reviews live at
+`kirkusreviews.com/audiobook-reviews/<author>/<title>/`, titled "by <author> ; read by
+<narrator>"). They also run a general review search, and quote the pages. `research_edition` v2
+also asks about three or more narrators, an audio drama, an AI voice and an abridged recording,
+the `performance_type` tags PR #218 adds. A narrator's or edition's retry
+(`research_retry_narration` v1) names an exact search. Run this after #218's migration is in
+prod, so those four tags are approved rather than proposed:
+
+```bash
+# Plan (free, read-only): the thin narrators and editions scouted with research v1
+$RUN python scripts/rescout_styles.py --dry-run --only narrators editions --reasons thin_older_prompt \
+  --report data/reports/style-rescout/thin-audio-$(date -u +%Y%m%dT%H%M%SZ).json
+# A trial first: the same with --limit 20 (round-robin, so about 10 narrators and 10 editions)
+# owner approves the report; then
+$RUN python scripts/rescout_styles.py --apply --report data/reports/style-rescout/thin-audio-<stamp>.json \
+  --max-calls <8 x entities> --max-grounded-calls <3 x entities> --concurrency 2
+```
+
+In Google Cloud, plan with the apply job's `--args` override (§8 step 1) adding
+`--only,narrators,editions,--reasons,thin_older_prompt`, then approve and apply as §8 says.
+Measure it against v1 by research prompt version, from the apply summary or:
+
+```sql
+SELECT CASE WHEN narrator_id IS NOT NULL THEN 'narrator' ELSE 'edition' END AS kind,
+       prompt_versions->>CASE WHEN narrator_id IS NOT NULL THEN 'research_narrator' ELSE 'research_edition' END AS version,
+       count(*), sum(CASE WHEN thin THEN 1 ELSE 0 END) AS thin, sum(evidence_fields) AS evidence,
+       sum(CASE WHEN search_queries::text ILIKE '%kirkus%' THEN 1 ELSE 0 END) AS kirkus_search
+FROM style_scout_records WHERE narrator_id IS NOT NULL OR edition_id IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+The records keep the queries, not which pages grounded the answer, so whether a Kirkus page
+was cited is not measured yet (#214 item 1).
+
 ### Active and preserved research prompts (ADR-080)
 
 - **Active:** `research_work`, `research_author`, `research_narrator`, `research_edition`

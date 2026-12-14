@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -89,6 +89,12 @@ RETRY_SEARCH_PROMPT = "research_retry_search"
 # the 2026-12 pilot every such note came from a single identity search ("<title> <author>
 # publication date series"); notes whose searches also asked for reviews found evidence.
 RETRY_REVIEWS_PROMPT = "research_retry_reviews"
+
+# The retry for narrators and editions, in place of the two above (GH #214). It names an exact
+# search built from the subject's names: in the discriminator trial a retry naming an exact
+# query recovered most missed searches on 2.5 Flash, and the generic review retry's example
+# is a book's writing, which misdirects a narrator search.
+NARRATION_RETRY_PROMPT = "research_retry_narration"
 
 FIRMER_INSTRUCTION = prompt_store.load(RETRY_SEARCH_PROMPT).render()
 REVIEWS_INSTRUCTION = prompt_store.load(RETRY_REVIEWS_PROMPT).render()
@@ -642,3 +648,36 @@ def build_edition_research_prompt(
     return prompt_store.load(_research_prompts(as_json)[Entity.EDITION]).render(
         title=title, authors=_people(authors), narrators=_people(narrators)
     )
+
+
+def narrator_retry_values(name: str) -> dict[str, str]:
+    """The names a narrator's retry search is built from."""
+    return {"name": name}
+
+
+def edition_retry_values(title: str, authors: Sequence[str], narrators: Sequence[str]) -> dict[str, str]:
+    """The names an edition's retry search is built from, joined as the research prompt joins them."""
+    return {"title": title, "authors": _people(authors), "narrators": _people(narrators)}
+
+
+def build_narration_retry(entity: Entity, values: Mapping[str, str], *, missed: bool, reviews: bool, call: int) -> str:
+    """The instruction prepended to a narrator or edition research call that is a retry.
+
+    Args:
+        entity: ``Entity.NARRATOR`` or ``Entity.EDITION``.
+        values: From ``narrator_retry_values`` or ``edition_retry_values``.
+        missed: The previous call's search did not fire (else it found no style findings).
+        reviews: Name the review search, because an earlier call was verified but found nothing.
+        call: The number of the call this instruction goes out with (2 or 3). A missed
+            search is retried with a different exact search on each call.
+
+    Raises:
+        PromptFileError: No search is written for this entity and call.
+    """
+    prompt = prompt_store.load(NARRATION_RETRY_PROMPT)
+    key = f"reviews.{entity.value}" if reviews else f"search.{entity.value}.{call}"
+    # The search is front-matter text with the subject's placeholders, filled in one pass
+    # like a body, so a name that contains "{title}" is never expanded.
+    search = prompt_store.PromptFile(prompt.name, prompt.version, prompt.value(key))
+    filled = search.render(**{name: values[name] for name in search.placeholders() if name in values})
+    return prompt.render(problem=prompt.value("problem.missed" if missed else "problem.reviews"), search=filled)

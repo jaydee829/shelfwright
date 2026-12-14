@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.etl import style_rescout as sr
-from agentic_librarian.style_vocab import prompt_store, settings
+from agentic_librarian.style_vocab import prompt_store, research, settings
 from agentic_librarian.style_vocab.pipeline import WORST_CASE_CALLS, WORST_CASE_GROUNDED_CALLS, CallCounts
 
 NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
@@ -23,7 +23,14 @@ INTERVALS = settings.Intervals(thin_recent_days=30, thin_older_days=180, search_
 
 
 def _record(
-    *, days_ago: float, thin=False, outcome="tagged", reason=None, failed_days_ago=None, failure=None
+    *,
+    days_ago: float,
+    thin=False,
+    outcome="tagged",
+    reason=None,
+    failed_days_ago=None,
+    failure=None,
+    research_version=None,
 ) -> sr.RecordState:
     return sr.RecordState(
         scouted_at=NOW - timedelta(days=days_ago),
@@ -32,6 +39,7 @@ def _record(
         thin=thin,
         last_failed_at=None if failed_days_ago is None else NOW - timedelta(days=failed_days_ago),
         last_failure_reason=failure,
+        research_version=research_version,
     )
 
 
@@ -140,6 +148,98 @@ def test_an_explicit_id_that_is_not_a_scoutable_entity_is_refused():
         sr.select_entities(_candidates(), now=NOW, intervals=INTERVALS, explicit=[("works", uuid4())])
 
 
+# --- thin entities scouted with an older research prompt (GH #214) ---------------------------------
+
+_CURRENT = {"works": 1, "authors": 1, "narrators": 2, "editions": 2}
+
+
+def _uuid(n: int) -> UUID:
+    return UUID(f"e0000000-0000-4000-8000-{n:012d}")
+
+
+def _prompt_candidates() -> list[sr.Candidate]:
+    return [
+        # Thin, scouted yesterday with research v1: due for the new prompt, whatever the interval.
+        sr.Candidate("narrators", _uuid(1), "Older prompt", _record(days_ago=1, thin=True, research_version=1)),
+        sr.Candidate("narrators", _uuid(2), "Current prompt", _record(days_ago=1, thin=True, research_version=2)),
+        sr.Candidate("narrators", _uuid(3), "Not thin", _record(days_ago=1, research_version=1)),
+        sr.Candidate("narrators", _uuid(4), "Never scouted", None),
+        # No version recorded (written before ADR-079): older than any version.
+        sr.Candidate("editions", _uuid(5), "Unrecorded", _record(days_ago=1, thin=True)),
+        sr.Candidate(
+            "editions",
+            _uuid(6),
+            "No evidence",
+            _record(days_ago=1, thin=True, outcome="not_enough_evidence", reason="not verified", research_version=1),
+        ),
+        # A record from a newer checkout than this one is not older.
+        sr.Candidate("editions", _uuid(7), "Newer prompt", _record(days_ago=1, thin=True, research_version=3)),
+        sr.Candidate("works", _uuid(8), "A thin work", _record(days_ago=1, thin=True, research_version=0)),
+    ]
+
+
+def test_thin_older_prompt_selects_thin_entities_whose_research_prompt_is_older_than_the_checkouts():
+    selected = sr.select_entities(
+        _prompt_candidates(),
+        now=NOW,
+        intervals=INTERVALS,
+        only=["narrators", "editions"],
+        reasons=[sr.THIN_OLDER_PROMPT],
+        research_versions=_CURRENT,
+    )
+    assert [(e.kind, e.label, e.reason) for e in selected] == [
+        ("editions", "Unrecorded", "thin_older_prompt"),
+        ("narrators", "Older prompt", "thin_older_prompt"),
+        ("editions", "No evidence", "thin_older_prompt"),
+    ]
+
+
+def test_a_structural_reason_asked_for_wins_over_thin_older_prompt():
+    candidates = [sr.Candidate("editions", _uuid(9), "Long thin", _record(days_ago=200, thin=True, research_version=1))]
+    both = sr.select_entities(
+        candidates,
+        now=NOW,
+        intervals=INTERVALS,
+        reasons=[sr.THIN_DUE, sr.THIN_OLDER_PROMPT],
+        research_versions=_CURRENT,
+    )
+    assert [e.reason for e in both] == ["thin_due"]
+    only_prompt = sr.select_entities(
+        candidates, now=NOW, intervals=INTERVALS, reasons=[sr.THIN_OLDER_PROMPT], research_versions=_CURRENT
+    )
+    assert [e.reason for e in only_prompt] == ["thin_older_prompt"]
+
+
+def test_thin_older_prompt_is_opt_in_and_never_part_of_the_sweep():
+    """A default plan and the unattended sweep select exactly what they did before."""
+    default = sr.select_entities(_prompt_candidates(), now=NOW, intervals=INTERVALS, research_versions=_CURRENT)
+    assert {e.reason for e in default} == {"never_scouted"}
+    assert sr.THIN_OLDER_PROMPT not in sr.STRUCTURAL_REASONS + sr.SWEEP_REASONS
+    args = sr.build_parser().parse_args(["--report", "r.json"])
+    assert args.reasons == list(sr.STRUCTURAL_REASONS)
+    args = sr.build_parser().parse_args(
+        ["--report", "r.json", "--only", "narrators", "editions", "--reasons", "thin_older_prompt"]
+    )
+    assert (args.only, args.reasons) == (["narrators", "editions"], ["thin_older_prompt"])
+
+
+def test_the_default_research_versions_are_the_checkouts_prompt_files():
+    assert sr.current_research_versions() == {
+        kind: prompt_store.load(research.RESEARCH_PROMPTS[entity]).version for kind, entity in sr.KINDS.items()
+    }
+
+
+@pytest.mark.parametrize(("stored", "expected"), [("2", 2), (None, None), ("x", None), ("0", None)])
+def test_a_stored_research_version_is_read_as_a_positive_integer_or_none(stored, expected):
+    assert sr.parse_research_version(stored) == expected
+
+
+def test_a_report_with_thin_older_prompt_entities_round_trips():
+    entities = (sr.PlannedEntity("narrators", str(uuid4()), sr.THIN_OLDER_PROMPT, "A Narrator"),)
+    report = sr.Report(NOW.isoformat(), "localhost:5432/test", entities, {"only": ["narrators"]})
+    assert sr.parse_report(sr.serialize_report(report)) == report
+
+
 def test_ids_file_parsing():
     a, b = uuid4(), uuid4()
     text = f"# pilot\nwork:{a}\n\n  narrators: {b}  # second\n"
@@ -166,7 +266,7 @@ def test_a_report_round_trips():
     assert payload["summary"] == {
         "entities": 3,
         "by_kind": {"works": 3, "authors": 0, "editions": 0, "narrators": 0},
-        "by_reason": {"never_scouted": 3, "failed_due": 0, "thin_due": 0, "explicit": 0},
+        "by_reason": {"never_scouted": 3, "failed_due": 0, "thin_due": 0, "thin_older_prompt": 0, "explicit": 0},
     }
     assert payload["estimate"]["worst_case"]["calls"] == 3 * WORST_CASE_CALLS
     assert payload["estimate"]["worst_case"]["grounded_calls"] == 3 * WORST_CASE_GROUNDED_CALLS
@@ -286,6 +386,9 @@ def test_candidate_statements_name_their_columns_and_exclude_what_cannot_be_scou
     assert "editions.format = 'audiobook'" in sql["editions"]
     assert "edition_narrators.narrator_id = narrators.id" in sql["narrators"]
     assert "work_contributors.author_id = authors.id" in sql["authors"]
+    # Each kind reads its own research prompt's version, by name (GH #214).
+    for kind, entity in sr.KINDS.items():
+        assert f"style_scout_records.prompt_versions ->> '{research.RESEARCH_PROMPTS[entity]}'" in sql[kind]
 
 
 # --- prompt versions (ADR-079) ----------------------------------------------------------------------
