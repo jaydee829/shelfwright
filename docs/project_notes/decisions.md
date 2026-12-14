@@ -3682,7 +3682,12 @@ retry existed):
   `embedding` to NULL, or the backfill keeps the old vector.
 - **Residuals.** Between the accept's commit and its fill (well under a second; a day if the
   embedder is down) an approved tag has no embedding; for a book tag that is the window in
-  which free-text style requests go unmapped, as before. `d0e1f2a3b4c5` rewrote Dual
+  which free-text style requests go unmapped, as before. A store is guarded only by
+  `embedding IS NULL`, not by the definition the vector was built from: if a fill reads a tag,
+  and while it embeds the owner removes it and re-approves it with a NEW definition, the
+  fill's vector of the old text lands and the owner's own fill then finds nothing to do. It
+  needs two owner commands inside one embedding call; `decide` prints `embedding already
+  stored` in that case, and NULLing the row lets the next run re-embed it. `d0e1f2a3b4c5` rewrote Dual
   Narration's definition without clearing its embedding; if the tag was embedded at the PR B
   deploy (the 151-tag backfill, before that migration), prod's vector describes the old
   definition. Not verified against prod. Impact is small (an `edition` tag: read only by the
