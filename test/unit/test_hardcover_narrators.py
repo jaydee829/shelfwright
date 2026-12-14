@@ -321,9 +321,9 @@ class _ModelNarrators(md_scout.BaseScout):
         return {"title": title, "narrator_names": ["kobna holdbrook smith", "Second Voice"]}
 
 
-def test_two_sources_naming_one_narrator_merge_to_one_name(monkeypatch):
-    # Hardcover and the model now both answer for most audiobooks (the trial: 16 of 25 exact
-    # for each); a spelling difference must not become two narrators.
+def test_hardcovers_narrators_beat_a_models(monkeypatch):
+    # The model's answer comes from memory; Hardcover's is the edition's own credit. A union
+    # would store the model's wrong names beside the right ones.
     scout, _recorder = _scout(
         monkeypatch, _search_response(), _book_response(editions=[SELECTED_AUDIBLE], audio_editions=[SELECTED_AUDIBLE])
     )
@@ -333,7 +333,8 @@ def test_two_sources_naming_one_narrator_merge_to_one_name(monkeypatch):
 
     merged = manager.enrich(TITLE, AUTHOR, format="audiobook")
 
-    assert merged["narrator_names"] == [NARRATOR, "Second Voice"]
+    assert merged["narrator_names"] == [NARRATOR]
+    assert merged["narrator_source"] == "catalog"
 
 
 def test_a_single_narrator_given_as_a_string_is_one_name():
@@ -373,3 +374,170 @@ def test_a_narrator_from_another_books_record_never_reaches_the_merge(monkeypatc
     assert merged["source_priority"] == ["_GenreScout"]
     assert merged["contributors"] == [{"name": AUTHOR, "role": "Author"}]
     assert "audio_minutes" not in merged and "isbn_13" not in merged
+
+
+# --- review fixes: roles, placeholders, the fallback filter, GraphQL errors -------------------------
+
+
+@pytest.mark.parametrize("role", ["Reader", "Read by", "Performer", "performed by"])
+def test_reader_and_performer_credits_on_the_edition_are_narrators(monkeypatch, role):
+    # Live: Hardcover credits Jim Dale as "Reader" on the Sorcerer's Stone CD edition.
+    edition = _edition("Audio CD", users=9, isbn="9780807281956", credits=[_credit(AUTHOR), _credit("Jim Dale", role)])
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[edition], audio_editions=[edition])
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == ["Jim Dale"]
+    assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+
+
+@pytest.mark.parametrize("role", ["Reader", "Performer", "Read by"])
+def test_a_book_level_reader_or_performer_is_a_narrator_never_a_work_credit(monkeypatch, role):
+    book_credits = [_credit(AUTHOR), _credit("Jim Dale", role)]
+    audio, _ = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            book_credits=book_credits,
+            editions=[_edition("Audiobook", users=8, isbn="9781780628493")],
+            audio_editions=[],
+        ),
+    )
+    paper, _ = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            book_credits=book_credits,
+            editions=[_edition("Paperback", users=50, isbn="9780575097643", reading_format="Read", credits=[])],
+        ),
+    )
+
+    audio_record = audio.search(TITLE, AUTHOR, format="audiobook")
+    paper_record = paper.search(TITLE, AUTHOR, format="paperback")
+
+    assert audio_record["narrator_names"] == ["Jim Dale"]
+    assert paper_record["narrator_names"] == []
+    for record in (audio_record, paper_record):
+        assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+
+
+@pytest.mark.parametrize("placeholder", ["Various", "Full Cast", "Various Narrators", "Unknown"])
+def test_a_placeholder_credit_is_never_a_narrator(monkeypatch, placeholder):
+    # The selected edition credits only a placeholder: the next edition's real name is used.
+    selected = _edition(
+        "Audible", users=30, isbn="9781780628493", credits=[_credit(AUTHOR), _credit(placeholder, "Narrator")]
+    )
+    other = _edition("Audiobook", users=4, credits=[_credit(placeholder, "Narrator"), _credit(NARRATOR, "Narrator")])
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[selected], audio_editions=[selected, other])
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert record["narrator_names"] == [NARRATOR]
+    assert [c["name"] for c in record["contributors"]] == [AUTHOR]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Whispers Under Ground (BBC Radio 4 Full-Cast Dramatisation)",
+        "Whispers Under Ground: A Dramatization",
+        "Whispers Under Ground (Full Cast)",
+        "Whispers Under Ground - BBC Radio",
+        "Whispers Under Ground: A Radio Play",
+        "Whispers Under Ground (Abridged)",
+    ],
+)
+def test_the_fallback_skips_dramatisations_and_abridgements(monkeypatch, title):
+    selected = _edition("Audiobook", users=8, isbn="9781780628493")
+    dramatised = _edition("Audiobook", users=500, title=title, credits=[_credit("Radio Cast Member", "Narrator")])
+    unabridged = _edition(
+        "Audible", users=3, title="Whispers Under Ground (Unabridged)", credits=[_credit(NARRATOR, "Narrator")]
+    )
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(editions=[selected], audio_editions=[dramatised, selected, unabridged]),
+    )
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+@pytest.mark.parametrize("role", ["Adapter", "Adapted by", "Dramatised by"])
+def test_the_fallback_skips_an_edition_that_credits_an_adapter(monkeypatch, role):
+    # Live: Good Omens' BBC Radio 4 dramatisation keeps the plain title and credits
+    # "Dirk Maggs: Adapter" beside its cast.
+    selected = _edition("Audiobook", users=8, isbn="9781780628493")
+    drama = _edition(
+        "Audio CD",
+        users=60,
+        credits=[_credit("Dirk Maggs", role), _credit("Cast Member", "Narrator"), _credit(AUTHOR)],
+    )
+    reading = _edition("Audio CD", users=16, credits=[_credit(AUTHOR), _credit(NARRATOR, "Narrator")])
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[selected], audio_editions=[drama, reading])
+    )
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+def test_the_fallback_skips_an_abridged_edition_format(monkeypatch):
+    selected = _edition("Audiobook", users=8, isbn="9781780628493")
+    abridged = _edition("Abridged Audiobook", users=60, credits=[_credit("Abridged Reader", "Narrator")])
+    unabridged = _edition("Unabridged Audiobook", users=4, credits=[_credit(NARRATOR, "Narrator")])
+    scout, _recorder = _scout(
+        monkeypatch, _search_response(), _book_response(editions=[selected], audio_editions=[abridged, unabridged])
+    )
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["narrator_names"] == [NARRATOR]
+
+
+GRAPHQL_ERROR = {"errors": [{"message": "field 'audio_editions' not found in type: 'books'"}]}
+
+
+def test_a_rejected_audio_query_is_retried_without_its_audio_parts(monkeypatch, caplog):
+    plain_book = _book_response(editions=[_edition("Audiobook", users=8, isbn="9781780628493", audio_seconds=36840)])
+    scout, recorder = _scout(monkeypatch, _search_response(), GRAPHQL_ERROR, plain_book)
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    # The record survives: ISBN, length, description; only the edition narrators are lost.
+    assert record["isbn_13"] == "9781780628493"
+    assert record["audio_minutes"] == 614
+    assert record["description"] == "The third Rivers of London novel."
+    assert record["narrator_names"] == []
+    assert len(recorder.requests) == 3
+    assert "audio_editions" in recorder.requests[1]["query"]
+    assert "audio_editions" not in recorder.requests[2]["query"]
+    assert recorder.requests[2]["query"].count("contributions") == 1  # the book's own credits only
+    messages = " ".join(r.getMessage() for r in caplog.records)
+    assert "field 'audio_editions' not found" in messages
+    assert "replayed" not in messages  # the API key never reaches the log
+
+
+def test_an_audio_query_answered_with_no_data_is_retried_once(monkeypatch):
+    plain_book = _book_response(editions=[_edition("Audiobook", users=8, isbn="9781780628493")])
+    scout, recorder = _scout(monkeypatch, _search_response(), {"data": None}, plain_book)
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook")["isbn_13"] == "9781780628493"
+    assert len(recorder.requests) == 3
+
+
+def test_a_failing_plain_query_is_logged_and_not_retried(monkeypatch, caplog):
+    scout, recorder = _scout(monkeypatch, _search_response(), {"errors": [{"message": "rate limited"}]})
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    assert scout.search(TITLE, AUTHOR, format="paperback") == {}
+    assert len(recorder.requests) == 2
+    assert "rate limited" in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_a_book_that_does_not_exist_is_not_retried(monkeypatch):
+    scout, recorder = _scout(monkeypatch, _search_response(), {"data": {"books": []}})
+
+    assert scout.search(TITLE, AUTHOR, format="audiobook") == {}
+    assert len(recorder.requests) == 2

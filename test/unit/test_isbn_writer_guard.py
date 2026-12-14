@@ -91,6 +91,7 @@ def _merged_from_the_book(source: str) -> dict:
         "moods": ["shadow-mood"],
         "source_priority": [source],
         "narrator_names": [],
+        "narrator_source": None,
         "enriched_tropes": [],
         "isbn_13": OTHER_ISBN,
         "page_count": 379,
@@ -671,4 +672,5 @@ def test_complete_edition_merges_only_the_agreeing_sources_record(monkeypatch):
         "publication_date": "1999-09-01",
     }
     assert merged["narrator_names"] == []
-    assert set(merged) == {*scouted, "work_id", "narrator_names"}
+    assert merged["narrator_source"] is None
+    assert set(merged) == {*scouted, "work_id", "narrator_names", "narrator_source"}

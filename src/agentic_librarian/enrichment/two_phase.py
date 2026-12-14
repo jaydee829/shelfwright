@@ -356,6 +356,7 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
             audio_minutes=enriched.get("audio_minutes"),
             publication_date=enriched.get("publication_date"),
             narrator_names=narrator_names,
+            narrator_source=enriched.get("narrator_source"),
         )
         session.flush()
     if "audiobook" in fmt.lower():

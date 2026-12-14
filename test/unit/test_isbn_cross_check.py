@@ -409,6 +409,7 @@ def _merged(isbn: str | None, sources: list[str]) -> dict:
         "moods": ["adventurous"],
         "source_priority": sources,
         "narrator_names": [],
+        "narrator_source": None,
         "enriched_tropes": [],
         "page_count": 400,
         "description": "A cyborg.",

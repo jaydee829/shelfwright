@@ -109,6 +109,7 @@ def test_done_merges_scouted_values_for_audiobook(monkeypatch, merged, side_call
         "audio_minutes": 600,
         "publication_date": "2020-01-01",
         "narrator_names": ["Ray Porter", "", None],
+        "narrator_source": "catalog",
         "source_priority": ["Hardcover"],
     }
     _wire(monkeypatch, work=_work_double(), edition=MagicMock(), enriched=enriched)
@@ -125,6 +126,8 @@ def test_done_merges_scouted_values_for_audiobook(monkeypatch, merged, side_call
             "audio_minutes": 600,
             "publication_date": "2020-01-01",
             "narrator_names": ["Ray Porter"],
+            # GH #193: persist adds a model's narrators only to an edition that has none.
+            "narrator_source": "catalog",
         }
     ]
     assert side_calls["embedded"] == []  # nothing left to warm: persist standardizes no style
@@ -151,6 +154,7 @@ def test_non_audiobook_requests_no_style_scout(monkeypatch, merged, side_calls):
             "audio_minutes": None,
             "publication_date": None,
             "narrator_names": [],
+            "narrator_source": None,
         }
     ]
     assert side_calls == {"embedded": [], "requested": []}
