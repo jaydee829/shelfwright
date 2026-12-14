@@ -906,3 +906,13 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/201
 - **Notes**: no live model call was made; a live trial needs owner approval (1 grounded
   search plus 1 ungrounded call per title tried).
+
+### 2026-12-14 - Trope discriminator (GH #204; ADR-088)
+- **Status**: PR open; closes #204. Needs migration `a4ff97e8b8da` applied on prod BEFORE merge
+  (owner); the infra/13 triggers are created paused.
+- **Description**: new scout tropes are `proposed` (invisible to readers and matching) until a
+  sibling of the style discriminator (`trope_vocab/`) accepts, aliases or rejects them;
+  structural screens (spelling variant, genre/mood fallback) decide without a model call;
+  append-only `trope_decisions`, weekly trope digest, owner `decide`/`remove`, read-only trial.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/204
+- **Notes**: no live model call was made; runbook `docs/runbooks/trope-vocabulary.md`.
