@@ -7,7 +7,9 @@ all read this module. Two kinds of field exist:
   A scout may not propose a new scale tag.
 * ``tags`` fields hold up to ``max_tags`` tags from a SEEDED list. A scout may propose a new
   tag; a proposal that passes the shape rules is recorded as ``proposed`` and stays invisible
-  to consumers until a human approves it.
+  to consumers until the discriminator accepts it (``discriminator.py``). A ``closed`` list
+  (``performance_type``) takes no proposals, like a scale: its tags change only through a
+  migration the owner approves.
 
 The seed holds approved tags only. ``TagStatus`` and ``Tag.alias_to`` exist so the same types
 can describe the database vocabulary once it has proposed, rejected and aliased rows.
@@ -77,6 +79,8 @@ class StyleField:
         description: What the field measures, shown in the prompt.
         radar_axis: Analysis radar axis this scale feeds, if any.
         cloud: Whether the Analysis style cloud counts this field.
+        closed: A list field that takes no proposals (owner decision 2026-12-13 for
+            ``performance_type``): the prompt does not invite one and the validator refuses one.
     """
 
     name: str
@@ -87,10 +91,16 @@ class StyleField:
     description: str
     radar_axis: str | None = None
     cloud: bool = False
+    closed: bool = False
 
     @property
     def is_scale(self) -> bool:
         return self.kind is FieldKind.SCALE
+
+    @property
+    def accepts_proposals(self) -> bool:
+        """Whether a scout may propose a new tag here: a list field that is not closed."""
+        return not self.is_scale and not self.closed
 
     @property
     def approved_tags(self) -> tuple[Tag, ...]:
@@ -184,8 +194,9 @@ def _multi(
     description: str,
     pairs: Iterable[tuple[str, str]],
     cloud: bool = False,
+    closed: bool = False,
 ) -> StyleField:
-    return StyleField(name, entities, FieldKind.TAGS, max_tags, _tags(pairs), description, cloud=cloud)
+    return StyleField(name, entities, FieldKind.TAGS, max_tags, _tags(pairs), description, cloud=cloud, closed=closed)
 
 
 SEED_FIELDS: tuple[StyleField, ...] = (
@@ -517,19 +528,28 @@ SEED_FIELDS: tuple[StyleField, ...] = (
             ("Studio Polish", "High-end recording and mastering."),
         ],
     ),
+    # Closed (owner, 2026-12-13): the industry's production categories are all listed, so a
+    # proposal here could only be a misspelling or a non-category. Four tags fit at once
+    # (Dramatized + Full Cast + Sound Design + Abridged is a real combination). The last four
+    # tags, and "Two" in Dual Narration, came with migration d0e1f2a3b4c5 (ADR-085).
     _multi(
         "performance_type",
         _EDITION,
-        3,
+        4,
         "How this recording is cast and produced.",
         [
             ("Solo Narration", "One narrator for the whole book."),
-            ("Dual Narration", "Narrators split sections by viewpoint."),
+            ("Dual Narration", "Two narrators split sections by viewpoint."),
             ("Duet Narration", "Each narrator voices their own character throughout."),
             ("Full Cast", "A voice actor for each character."),
             ("Read by Author", "The author narrates."),
             ("Sound Design", "Music or sound effects."),
+            ("Multicast", "Three or more narrators share the book, without a voice for each character."),
+            ("Dramatized", "The book adapted into a script and performed as an audio drama."),
+            ("AI Narration", "A synthetic or AI-generated voice."),
+            ("Abridged", "A shortened version of the text."),
         ],
+        closed=True,
     ),
 )
 

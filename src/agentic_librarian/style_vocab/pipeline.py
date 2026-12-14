@@ -109,14 +109,20 @@ class VocabScout(Protocol):
         self, title: str, authors: list[str], narrators: list[str], *, before_retry: Callable[[], None] | None = None
     ) -> ResearchNote: ...
 
-    def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None: ...
+    def classify_style_evidence(
+        self, entity: Entity, note: ResearchNote, vocabulary: Vocabulary = SEED_VOCABULARY
+    ) -> dict | None: ...
 
     def probe_style_memory(
         self, entity: Entity, title: str | None = None, authors: Sequence[str] = (), name: str | None = None
     ) -> MemoryProbe: ...
 
     def classify_style_from_memory(
-        self, entity: Entity, subject: str, only: Sequence[str] | None = None
+        self,
+        entity: Entity,
+        subject: str,
+        only: Sequence[str] | None = None,
+        vocabulary: Vocabulary = SEED_VOCABULARY,
     ) -> dict | None: ...
 
 
@@ -258,7 +264,9 @@ def scout_subject(
     Args:
         scout: The scout (or a fake).
         subject: What to scout.
-        vocabulary: Fields and tags to validate against.
+        vocabulary: Fields and tags to offer in the classify and memory prompts and to
+            validate against. Production passes the database's (``service.load_vocabulary``,
+            read fresh for each subject), so a tag accepted or removed since applies at once.
         deadline: No model call starts after it.
         calls: A tally to add this subject's calls to as they are made, so a caller sees
             what was spent even when this raises. A fresh one is used when omitted.
@@ -300,7 +308,9 @@ def scout_subject(
     used.append(prompts.CLASSIFY_PROMPT)
     validations = []
     for _run in range(merge.CLASSIFY_RUNS):
-        raw, failed = _guarded(lambda: scout.classify_style_evidence(entity, note), calls, CLASSIFY, deadline)
+        raw, failed = _guarded(
+            lambda: scout.classify_style_evidence(entity, note, vocabulary), calls, CLASSIFY, deadline
+        )
         if failed or not isinstance(raw, dict):
             continue
         validations.append(validate_scout_output(raw, entity, subject.known_names, vocabulary, merge.EVIDENCE))
@@ -322,7 +332,7 @@ def scout_subject(
             line = memory.subject_line(entity, subject.title, subject.authors, subject.name, subject.narrators)
             used.append(memory.MEMORY_CLASSIFY_PROMPT)
             raw, failed = _guarded(
-                lambda: scout.classify_style_from_memory(entity, line, empty), calls, MEMORY, deadline
+                lambda: scout.classify_style_from_memory(entity, line, empty, vocabulary), calls, MEMORY, deadline
             )
             if not failed and isinstance(raw, dict):
                 from_memory = validate_scout_output(raw, entity, subject.known_names, vocabulary, merge.MEMORY).accepted

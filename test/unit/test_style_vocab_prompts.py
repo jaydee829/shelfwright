@@ -67,7 +67,12 @@ def test_work_classify_prompt_offers_no_narrator_only_tag(tag):
 
 @pytest.mark.parametrize("style_field", SEED_FIELDS, ids=lambda f: f"{f.entities[0].value}:{f.name}")
 def test_each_field_states_how_many_tags_it_takes(style_field):
-    choice = "choose one; listed from low to high" if style_field.is_scale else f"choose up to {style_field.max_tags}"
+    if style_field.is_scale:
+        choice = "choose one; listed from low to high"
+    elif style_field.closed:
+        choice = f"choose up to {style_field.max_tags}; a closed list: never add a tag of your own"
+    else:
+        choice = f"choose up to {style_field.max_tags}"
     assert f"{style_field.name} ({choice}):" in CLASSIFY[style_field.entities[0]]
 
 

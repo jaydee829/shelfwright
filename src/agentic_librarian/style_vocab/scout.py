@@ -41,7 +41,7 @@ from agentic_librarian.style_vocab.research import (
     describe_missed_search,
     parse_research_note,
 )
-from agentic_librarian.style_vocab.vocabulary import Entity
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,9 @@ class EvidenceStyleScout(LLMScout):
             research.build_edition_research_prompt(title, authors, narrators), before_retry, Entity.EDITION, subject
         )
 
-    def classify_style_evidence(self, entity: Entity, note: ResearchNote) -> dict | None:
+    def classify_style_evidence(
+        self, entity: Entity, note: ResearchNote, vocabulary: Vocabulary = SEED_VOCABULARY
+    ) -> dict | None:
         """Maps an evidence note onto the vocabulary, without web search.
 
         Returns the model's parsed JSON untouched (no flattening, no hoisting) for
@@ -217,10 +219,15 @@ class EvidenceStyleScout(LLMScout):
         The classifier reads ``note.evidence_text``: a line-format note exactly as stored, a
         JSON answer rendered in that same line format, so one classify prompt version serves
         either answer format (ADR-080).
+
+        ``vocabulary`` is what the prompt offers: production passes the database's
+        (``service.load_vocabulary``), so accepted tags are offered and removed ones are not.
         """
         if not note.enough_evidence:
             return None
-        text = self._classify_llm.generate(prompts.build_classify_prompt(entity, note.evidence_text), grounded=False)
+        text = self._classify_llm.generate(
+            prompts.build_classify_prompt(entity, note.evidence_text, vocabulary), grounded=False
+        )
         return self._safe_extract_json(text, "Style Classify", entity.value)
 
     def probe_style_memory(
@@ -249,13 +256,16 @@ class EvidenceStyleScout(LLMScout):
         entity: Entity,
         subject: str,
         only: Sequence[str] | None = None,
+        vocabulary: Vocabulary = SEED_VOCABULARY,
     ) -> dict | None:
         """Tags a subject from the model's memory, without search. Call only after
         ``memory.memory_gate`` passed. ``only`` restricts the fields asked about; production
         passes the fields the evidence left empty. Returns raw JSON, or None if unparseable
         or no field may be asked.
         """
-        if not memory.memory_fields(entity, only):
+        if not memory.memory_fields(entity, only, vocabulary):
             return None
-        text = self._classify_llm.generate(memory.build_memory_classify_prompt(entity, subject, only), grounded=False)
+        text = self._classify_llm.generate(
+            memory.build_memory_classify_prompt(entity, subject, only, vocabulary), grounded=False
+        )
         return self._safe_extract_json(text, "Style Memory", entity.value)

@@ -149,7 +149,7 @@ class FakeScout:
     def research_edition_style(self, title, authors, narrators):
         return self._research("edition", f"{title} (audiobook)")
 
-    def classify_style_evidence(self, entity, note):
+    def classify_style_evidence(self, entity, note, vocabulary=None):
         self.classify_calls.append((entity.value, note.text))
         index = self._classify_seen.get(note.text, 0)
         self._classify_seen[note.text] = index + 1
@@ -166,7 +166,7 @@ class FakeScout:
             raise answer
         return answer
 
-    def classify_style_from_memory(self, entity, subject, only=None):
+    def classify_style_from_memory(self, entity, subject, only=None, vocabulary=None):
         self.memory_calls.append((entity.value, subject, only))
         return MEMORY[subject]
 

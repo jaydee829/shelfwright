@@ -367,7 +367,7 @@ def test_an_empty_deep_pass_on_a_catalog_work_is_still_retried(db, engine, monke
 
 # --- the migration, and the code before it (rule 11) -------------------------------------------------
 
-PRE, POST = "b8c9d0e1f2a3", "6878bf489d84"
+PRE, POST = "d0e1f2a3b4c5", "6878bf489d84"
 SCRATCH_DB = "alembic_web_fallback_test"
 
 

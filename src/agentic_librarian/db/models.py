@@ -906,3 +906,68 @@ class StyleScoutRecord(Base):
             name="ck_style_scout_records_counts",
         ),
     )
+
+
+STYLE_DECISIONS = ("accept", "alias", "reject", "remove", "deferred")
+STYLE_LOGGED_DECIDERS = ("discriminator", "owner")
+
+
+class StyleVocabularyDecision(Base):
+    """One decision on a style vocabulary row (migration c9d0e1f2a3b4, ADR-085). APPEND-ONLY:
+    a database trigger refuses UPDATE and DELETE. Written only by `style_vocab/service.py`, in
+    the transaction that changes the row's status. `deferred` records a discriminator attempt
+    that decided nothing (the tag stayed `proposed`)."""
+
+    __tablename__ = "style_vocabulary_decisions"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    vocabulary_id: Mapped[UUID] = mapped_column(
+        ForeignKey("style_vocabulary.id", name="fk_style_vocabulary_decisions_vocabulary_id"), nullable=False
+    )
+    decision: Mapped[str] = mapped_column(String, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String, nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    alias_to: Mapped[UUID | None] = mapped_column(
+        ForeignKey("style_vocabulary.id", name="fk_style_vocabulary_decisions_alias_to"), nullable=True
+    )
+    # The one-line definition an accept wrote; NULL for every other decision.
+    definition: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous_status: Mapped[str] = mapped_column(String, nullable=False)
+    # For the discriminator: model, nearest tags and distances shown, the provider's search
+    # queries and source count, prompt versions. Catalog and web data only.
+    evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_style_vocabulary_decisions_vocabulary_id", "vocabulary_id", "decided_at"),
+        Index("ix_style_vocabulary_decisions_decided_at", "decided_at"),
+        CheckConstraint(_sql_in("decision", STYLE_DECISIONS), name="ck_style_vocabulary_decisions_decision"),
+        CheckConstraint(_sql_in("decided_by", STYLE_LOGGED_DECIDERS), name="ck_style_vocabulary_decisions_decided_by"),
+        CheckConstraint(
+            _sql_in("previous_status", STYLE_STATUSES), name="ck_style_vocabulary_decisions_previous_status"
+        ),
+        CheckConstraint("char_length(reason) BETWEEN 1 AND 500", name="ck_style_vocabulary_decisions_reason"),
+        CheckConstraint(
+            "(decision <> 'alias' OR alias_to IS NOT NULL) AND (alias_to IS NULL OR decision IN ('alias', 'remove'))",
+            name="ck_style_vocabulary_decisions_alias",
+        ),
+    )
+
+
+class StyleVocabularyDigest(Base):
+    """One style vocabulary digest email that was sent, and the window of decisions it covered
+    (migration c9d0e1f2a3b4). The next digest starts at the latest `period_end`."""
+
+    __tablename__ = "style_vocabulary_digests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decisions: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        Index("ix_style_vocabulary_digests_period_end", "period_end"),
+        CheckConstraint("period_end > period_start", name="ck_style_vocabulary_digests_period"),
+        CheckConstraint("decisions >= 0", name="ck_style_vocabulary_digests_decisions"),
+    )

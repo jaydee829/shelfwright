@@ -2,14 +2,12 @@
 fallback's daily cap counts (GH #201, ADR-084).
 
 Revision ID: 6878bf489d84
-Revises: b8c9d0e1f2a3
+Revises: d0e1f2a3b4c5
 Create Date: 2026-12-13 00:00:00.000000
 
-RE-POINT BEFORE MERGE: #218 adds `c9d0e1f2a3b4` -> `d0e1f2a3b4c5` on the same parent
-(`b8c9d0e1f2a3`) and merges first; once it is on main, down_revision below becomes
-`d0e1f2a3b4c5` (with DOWN_REVISION in test_web_fallback_migration.py and PRE in
-test_web_fallback_db.py), so history stays one line. The id is random, not the next in
-the c9d0.../d0e1... sequence #218 uses.
+Sits on #218's `d0e1f2a3b4c5` (re-pointed from `b8c9d0e1f2a3` after #218 merged), so
+history stays one line. The id is random, not the next in the c9d0.../d0e1... sequence #218
+uses.
 
 ADDITIVE. No existing row is read, updated or deleted.
 
@@ -28,7 +26,7 @@ insert of Work never names it, and every operator tool and app path that predate
 revision keeps working against a database that has not run it (the works merge, contributor
 dedup, the dedup gate, the ISBN and author-credit repairs, the fast and deep passes).
 test/integration/test_web_fallback_db.py drives the fast pass and an entity load against the
-schema at `b8c9d0e1f2a3`. Only the fallback writes the column or the table, and it is off by
+schema at `d0e1f2a3b4c5`. Only the fallback writes the column or the table, and it is off by
 default (WEB_FALLBACK_MODE); the deep pass reads the marker column-explicitly.
 
 Downgrade drops the table and the column; works created by the fallback stay, unmarked.
@@ -42,7 +40,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "6878bf489d84"
-down_revision: str | None = "b8c9d0e1f2a3"
+down_revision: str | None = "d0e1f2a3b4c5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

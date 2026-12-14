@@ -17,7 +17,7 @@ from agentic_librarian.orchestration import definitions
 from agentic_librarian.scouts.metadata_scout import StyleScout
 from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.pipeline import Deadline, Subject
-from agentic_librarian.style_vocab.vocabulary import Entity
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
 from test.style_fakes import ApiError, FakeScout
 
 client = TestClient(app)
@@ -71,7 +71,8 @@ def wired(monkeypatch):
     monkeypatch.setattr(style_scout, "unscouted_subjects", lambda session, work_id: list(subjects))
     monkeypatch.setattr(style_scout, "_scouted_ids", lambda session, entity, ids: set())
 
-    def fake_store(session, entity, entity_id, merged, evidence):
+    def fake_store(session, entity, entity_id, merged, evidence, *, vocabulary):
+        assert vocabulary is SEED_VOCABULARY  # the vocabulary read for this subject
         stored.append((entity, merged))
         return service.StoreResult(service.TAGGED if merged is not None else service.NOT_ENOUGH_EVIDENCE)
 
@@ -81,6 +82,7 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(service, "store_scout", fake_store)
     monkeypatch.setattr(service, "record_scout_failure", fake_failure)
+    monkeypatch.setattr(service, "load_vocabulary", lambda session: SEED_VOCABULARY)
     return subjects, stored, failures
 
 
@@ -203,13 +205,14 @@ def test_a_subject_started_before_the_budget_may_finish_inside_the_grace(wired):
 def test_the_default_call_deadline_is_the_budget_plus_the_grace(monkeypatch):
     seen = {}
 
-    def fake_scout_subject(scout, subject, *, deadline):
+    def fake_scout_subject(scout, subject, *, vocabulary, deadline):
         seen["deadline"] = deadline
         raise style_scout.TimeBudgetExceededError("stop")
 
     monkeypatch.setattr(style_scout, "unscouted_subjects", lambda session, work_id: _subjects()[:1])
     monkeypatch.setattr(style_scout, "_scouted_ids", lambda session, entity, ids: set())
     monkeypatch.setattr(style_scout.pipeline, "scout_subject", fake_scout_subject)
+    monkeypatch.setattr(service, "load_vocabulary", lambda session: SEED_VOCABULARY)
     monkeypatch.setenv("STYLE_SCOUT_TIME_BUDGET_SECONDS", "100")
     clock = {"now": 0.0}
     monkeypatch.setattr(style_scout, "Deadline", lambda seconds: Deadline(seconds, clock=lambda: clock["now"]))
@@ -232,7 +235,7 @@ def test_run_for_work_never_raises_even_when_the_database_is_down():
 
 
 def test_a_store_that_refuses_is_not_a_failure_of_the_request(wired, monkeypatch):
-    def refuse(session, entity, entity_id, merged, evidence):
+    def refuse(session, entity, entity_id, merged, evidence, **_):
         raise service.StyleStoreError("no work")
 
     monkeypatch.setattr(service, "store_scout", refuse)

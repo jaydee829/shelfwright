@@ -20,7 +20,7 @@ from test.unit.test_access_deploy_wiring import _flag
 
 REPO = Path(__file__).resolve().parents[2]
 REVISION = "6878bf489d84"
-DOWN_REVISION = "b8c9d0e1f2a3"
+DOWN_REVISION = "d0e1f2a3b4c5"
 PATH = REPO / "alembic" / "versions" / f"{REVISION}_web_fallback.py"
 
 
@@ -32,7 +32,7 @@ def migration():
     return module
 
 
-def test_migration_is_the_single_head_on_top_of_the_prompt_versions(migration):
+def test_migration_is_the_single_head_on_top_of_the_performance_type_migration(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
 

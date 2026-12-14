@@ -57,7 +57,7 @@ def _job_args(name: str) -> list[str]:
 
 def _style_jobs_step() -> dict:
     steps = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))["jobs"]["deploy"]["steps"]
-    (step,) = [s for s in steps if s.get("name") == "Point the style re-scout jobs at the new image"]
+    (step,) = [s for s in steps if s.get("name") == "Point the style jobs at the new image"]
     return step
 
 
@@ -65,7 +65,8 @@ def test_the_config_setup_script_and_deploy_name_the_same_two_jobs():
     v = _variables()
     jobs = [v["STYLE_APPLY_JOB"], v["STYLE_SWEEP_JOB"]]
     assert jobs == ["style-rescout-apply", "style-thin-sweep"]
-    assert _style_jobs_step()["env"]["STYLE_JOBS"].split() == jobs
+    # The style vocabulary jobs (infra/12) follow them; test_style_vocabulary_jobs_wiring.py.
+    assert _style_jobs_step()["env"]["STYLE_JOBS"].split()[:2] == jobs
     setup = SETUP.read_text(encoding="utf-8")
     # The setup script's commands name the jobs only through the config's variables.
     code = "\n".join(line for line in setup.splitlines() if not line.lstrip().startswith("#"))
@@ -211,7 +212,7 @@ def test_the_deploy_step_updates_exactly_the_jobs_that_exist(tmp_path, listing, 
     assert [call.split()[3] for call in updates] == updated
     for call in updates:
         assert "--image=us-central1-docker.pkg.dev/stub/librarian/librarian-api:abc123" in call
-    for job in {"style-rescout-apply", "style-thin-sweep"} - set(updated):
+    for job in set(_style_jobs_step()["env"]["STYLE_JOBS"].split()) - set(updated):
         assert f"Cloud Run job {job} does not exist yet" in result.stdout
 
 
