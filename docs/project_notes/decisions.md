@@ -4264,3 +4264,73 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   are merged by the narrator repair tool, not here. Still open: no enrichment path has an ISBN
   to pass today; two concurrent first inserts of two spellings of one new narrator can still
   make two rows (the unique index is on `lower(name)`).
+
+### ADR-091: Narrators are repaired by plan → report → apply on the author repair's shared machinery: name variants merged, Hardcover's narrators and length backfilled onto audiobook editions, disagreements applied only with the owner's approval (2026-12-14)
+
+**Context:**
+- GH #193 part A (ADR-090) made Hardcover the catalog source of audiobook narrators, and GH
+  #236 (PR 1) made persist resolve a narrator by `person_key`. Neither touched existing rows:
+  about 130 prod audiobook editions carry narrators from the removed Custom Search scout or
+  the model's memory (or none), and spelling variants of one narrator are separate rows.
+- The author repair (`etl/author_credit_repair.py`, ADR-082) already had the reviewed merge:
+  near-duplicate groups, survivor choice, style-row rules, archive, tagged tokens, drift gate.
+  The owner asked for that machinery to be reused, not copied.
+
+**Decision:**
+- **Shared machinery** (`etl/merge_repair.py`): the refusals, the gate's statements, the
+  report hash and SHA-256 pin, `merge_groups` (ADR-082's grouping and survivor rules), and the
+  style-row plan, fingerprint, archive and apply, parametrised by entity. The author repair now
+  calls them; its behaviour, operation names, report format and tests are unchanged.
+- **One tool, two parts** (`etl/narrator_repair.py`, `scripts/repair_narrators.py`, runbook
+  `docs/runbooks/narrator-repair.md`):
+  - **Merge.** Rows whose names share a `person_key` are one person catalog-wide (the rule
+    persist now resolves with, so it cannot be stricter than what a new credit would get);
+    rows that are `near_duplicate` (initials, word order, one spelling edit) only when both are
+    on the SAME audiobook edition: ADR-082's shared-work condition, since a work has one
+    audiobook edition. Survivor: more editions, then ADR-082's rank; a tied spelling pair or a
+    conflicting group is left for `--survivor` / `--exclude-narrators`. Edition links
+    repointed or dropped; `narrator_style_tags` and the scout record follow the house merge
+    rule; merged rows deleted.
+  - **Backfill.** HardcoverScout per audiobook edition (`format ILIKE '%audio%'`): the work's
+    title, its alphabetically first Author credit, audiobook format, the edition's ISBN (that
+    exact edition then wins, PR 1). Only a record the guard accepts counts. Names compared by
+    `person_key`: none stored → `fill` (planned); none of the stored names in Hardcover's
+    list → `replace`, Hardcover has extras → `add`, each planned only for an edition the
+    owner lists in `--approve` (with its class); otherwise nothing. Length only where NULL.
+    ISBN and edition choice never touched. A narrator a replace leaves on nothing is deleted
+    only with no style tags and no scout record.
+- **The gate.** Dry run: REPEATABLE READ, READ ONLY snapshot, closed before Hardcover is
+  called; requests at least 1 s apart (`--request-interval`), counted in the report. Hardcover's
+  answers (with what was asked) are inputs, hashed with the tagged operations; the apply
+  re-plans from them and never calls Hardcover. `add_narrator` and `remove_narrator` tokens
+  carry their class, so a fill that became an add is drift. Apply needs
+  `--require-report-sha256`; one transaction: tool lock (namespace 236), refuses beside a
+  style re-scout apply, `LOCK TABLE narrators, edition_narrators, editions`, each listed
+  narrator's style lock, re-plan, refuse unless equal both ways; refuses before writing when a
+  narrator it deletes has a live legacy `narrator_styles` row.
+
+**Alternatives considered:**
+- Extending `clean_catalog --contributors` (`contributor_dedup`): it merges case and
+  whitespace variants with no reviewed report; widening its key would make a destructive
+  merge with no gate.
+- Requiring a shared edition for `person_key` variants too: rejected; persist already treats
+  them as one person catalog-wide, so the repair would leave rows a new credit never creates.
+- Replacing stored narrators whenever Hardcover disagrees: rejected (owner's instruction);
+  Hardcover's selected edition can be another recording, and `stored_names_hardcover_lacks` is
+  only reported.
+
+**Consequences / residuals:**
+- The merge moves every edition of a merged row: two people with one `person_key` on
+  different books would be merged; the report lists every edition of every row for that check,
+  and `--exclude-narrators` is the escape.
+- Hardcover is asked again by each dry run (about 260 requests at 130 editions), so a second
+  plan can see a different answer; an approval that no longer matches refuses the plan.
+- The author named to Hardcover is the alphabetically first Author credit, not the primary
+  one (no credit order is stored); the record guard accepts any listed author.
+- Hardcover's documented rate limit could not be fetched while building this (the docs site
+  answered 403 to an automated fetch); 1 request a second is a conservative pace, and the
+  scout's adapter retries a 429.
+- **Executed**: unit tests for planning, the report, approvals, pacing and the Hardcover pass;
+  the author repair's unit tests unchanged and green. The db_integration suite (CLI dry run →
+  approve → dry run → apply, drift and operation flips, pin, edited report) runs in CI only:
+  no local Postgres. Not run against prod.
