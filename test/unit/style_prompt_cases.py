@@ -4,7 +4,9 @@
 `test/data/style_prompt_golden.json`, which holds what the builders produced when the
 prompts still lived in Python strings (captured from the code at the commit before the move).
 The `*_json` cases (the preserved, inactive JSON research prompts, ADR-080) were captured
-when those files were added, from the files themselves.
+when those files were added, from the files themselves, and so were the `*_v2` research
+cases and the `research_retry_narration` cases (GH #214: narrator and edition research
+aimed at the Kirkus / AudioFile reviews, and retries that name an exact search).
 Each case names the prompt files it renders, so a case is compared only while those files
 are still at the version the golden text was captured for.
 
@@ -97,6 +99,60 @@ def _research_cases() -> dict[str, Case]:
         ),
         "research_retry_search": (lambda: research.FIRMER_INSTRUCTION, ("research_retry_search",)),
         "research_retry_reviews": (lambda: research.REVIEWS_INSTRUCTION, ("research_retry_reviews",)),
+        "research_narrator_v2/plain": (
+            lambda: research.build_narrator_research_prompt("Kate Reading"),
+            ("research_narrator",),
+        ),
+        "research_narrator_v2/braces": (
+            lambda: research.build_narrator_research_prompt("{name} Émile"),
+            ("research_narrator",),
+        ),
+        "research_edition_v2/two_narrators": (
+            lambda: research.build_edition_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"]
+            ),
+            ("research_edition",),
+        ),
+        "research_edition_v2/no_names": (
+            lambda: research.build_edition_research_prompt(_WEIRD_TITLE, [], []),
+            ("research_edition",),
+        ),
+        "research_edition_json_v2/two_narrators": (
+            lambda: research.build_edition_research_prompt(
+                "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"], as_json=True
+            ),
+            ("research_edition_json",),
+        ),
+        "research_retry_narration/narrator_missed_2": (
+            lambda: research.build_narration_retry(
+                Entity.NARRATOR, research.narrator_retry_values("Kate Reading"), missed=True, reviews=False, call=2
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/narrator_missed_after_reviews_3": (
+            lambda: research.build_narration_retry(
+                Entity.NARRATOR, research.narrator_retry_values("{search}"), missed=True, reviews=True, call=3
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/edition_reviews_2": (
+            lambda: research.build_narration_retry(
+                Entity.EDITION,
+                research.edition_retry_values(
+                    "The Way of Kings", ["Brandon Sanderson"], ["Michael Kramer", "Kate Reading"]
+                ),
+                missed=False,
+                reviews=True,
+                call=2,
+            ),
+            ("research_retry_narration",),
+        ),
+        "research_retry_narration/edition_missed_3_no_names": (
+            lambda: research.build_narration_retry(
+                Entity.EDITION, research.edition_retry_values(_WEIRD_TITLE, [], []), missed=True, reviews=False, call=3
+            ),
+            ("research_retry_narration",),
+        ),
     }
 
 

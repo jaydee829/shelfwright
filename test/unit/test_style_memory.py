@@ -520,7 +520,11 @@ def test_the_research_prompts_ask_for_a_separate_review_search():
         research.build_narrator_research_prompt("A Narrator"),
         research.build_edition_research_prompt("A Book", ["An Author"], ["A Narrator"]),
     ]
-    assert all("Run at least two separate web searches" in p for p in prompts)
+    assert all("Run at least two separate web searches" in p for p in prompts[:2])
+    # Narrator and edition research (GH #214) names its first search exactly, then asks for more.
+    for prompt in prompts[2:]:
+        assert prompt.startswith("Run this web search first: ")
+        assert "\n\nThen run at least one more web search for listener reviews" in prompt
     assert '"A Book An Author review writing style"' in prompts[0]
 
 

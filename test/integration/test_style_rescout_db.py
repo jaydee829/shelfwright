@@ -416,6 +416,64 @@ def test_the_sweep_takes_only_what_is_due(tmp_path, manager, catalog, capsys, ex
     assert "--sweep selects only what is due" in capsys.readouterr().out
 
 
+def _set_record(manager, column: str, owner: UUID, *, thin: bool, prompt_versions: dict | None) -> None:
+    with manager.get_session() as session:
+        session.execute(
+            text(
+                f"UPDATE style_scout_records SET thin = :thin, prompt_versions = CAST(:versions AS jsonb) "
+                f"WHERE {column} = :owner"
+            ),
+            {
+                "thin": thin,
+                "versions": None if prompt_versions is None else json.dumps(prompt_versions),
+                "owner": owner,
+            },
+        )
+
+
+def test_thin_older_prompt_plans_only_thin_narrators_and_editions_scouted_with_an_older_prompt(
+    tmp_path, manager, catalog
+):
+    """The targeting for a re-scout after the narrator and edition prompts change (GH #214):
+    `--only narrators editions --reasons thin_older_prompt`. Everything was scouted moments
+    ago, so no thin interval has passed. The edition is thin with research v1: planned. The
+    narrator is thin but already on this checkout's version: not planned. A thin work on v1
+    is outside --only. After the apply the edition names the current version, so a second
+    plan lists nothing."""
+    first = _plan(tmp_path, name="first.json")
+    _apply(first, FakeScout())
+    current = sr.current_research_versions()
+    _set_record(
+        manager, "edition_id", catalog["editions:First Book"], thin=True, prompt_versions={"research_edition": 1}
+    )
+    _set_record(
+        manager,
+        "narrator_id",
+        catalog["narrators:Ned Narrator"],
+        thin=True,
+        prompt_versions={"research_narrator": current["narrators"]},
+    )
+    _set_record(manager, "work_id", catalog["works:Third Book"], thin=True, prompt_versions=None)
+
+    args = ("--only", "narrators", "editions", "--reasons", "thin_older_prompt")
+    report = json.loads(_plan(tmp_path, *args, name="targeted.json").read_text(encoding="utf-8"))
+    assert [(e["kind"], e["id"], e["reason"]) for e in report["entities"]] == [
+        ("editions", str(catalog["editions:First Book"]), "thin_older_prompt")
+    ]
+    assert report["selection"]["reasons"] == ["thin_older_prompt"]
+    assert report["summary"]["by_reason"]["thin_older_prompt"] == 1
+
+    scout = FakeScout()
+    assert _apply(tmp_path / "targeted.json", scout) == 0
+    assert scout.researched() == ["First Book"]
+    edition = _records(manager)[f"editions:{catalog['editions:First Book']}"]
+    assert edition["prompts"]["research_edition"] == current["editions"]
+    assert edition["attempts"] == 2
+
+    again = json.loads(_plan(tmp_path, *args, name="again.json").read_text(encoding="utf-8"))
+    assert again["entities"] == []
+
+
 def test_a_report_is_never_overwritten(tmp_path, manager, catalog, capsys):
     path = _plan(tmp_path)
     before = path.read_text(encoding="utf-8")

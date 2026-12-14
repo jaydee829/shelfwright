@@ -24,6 +24,7 @@ ALL_RESEARCH = {
     "narrator": NARRATOR_RESEARCH,
     "edition": EDITION_RESEARCH,
 }
+AUDIO_RESEARCH = {"narrator": NARRATOR_RESEARCH, "edition": EDITION_RESEARCH}
 
 _TAGS = [(f.entities[0], f.name, t.name, t.definition) for f in SEED_FIELDS for t in f.tags]
 _NARRATOR_ONLY = sorted(
@@ -115,7 +116,8 @@ def test_classify_prompt_names_no_book_so_reputation_cannot_leak_in():
 @pytest.mark.parametrize("kind", list(ALL_RESEARCH))
 def test_research_prompt_is_a_factual_search_question_with_a_verdict_footer(kind):
     prompt = ALL_RESEARCH[kind]
-    assert prompt.startswith("Search the web and report what")
+    opening = "Run this web search first: " if kind in AUDIO_RESEARCH else "Search the web and report what"
+    assert prompt.startswith(opening)
     assert "VERIFIED: true or false" in prompt
     assert "SOURCES: the number of distinct web pages you actually drew on" in prompt
     assert "Do not fill gaps from memory" in prompt
@@ -135,6 +137,139 @@ def test_work_research_prompt_identifies_the_book_and_asks_for_identity_facts():
 def test_audio_research_prompts_name_listener_review_sources(source):
     assert source in NARRATOR_RESEARCH
     assert source in EDITION_RESEARCH
+
+
+@pytest.mark.parametrize(
+    ("kind", "first_search", "second_search"),
+    [
+        ("narrator", '"read by Kate Reading" Kirkus audiobook review', '"Kate Reading" narrator audiobook review'),
+        (
+            "edition",
+            'Kirkus audiobook review "The Way of Kings" Brandon Sanderson read by Kate Reading, Michael Kramer',
+            '"The Way of Kings" audiobook Kate Reading, Michael Kramer review',
+        ),
+    ],
+)
+def test_audio_research_opens_with_the_exact_kirkus_search_then_a_general_review_search(
+    kind, first_search, second_search
+):
+    """On 2.5 Flash a prompt that opens with the exact search fires it far more often (the
+    discriminator trial: about 36% to 64% of calls). AudioFile's review archive now lives on
+    kirkusreviews.com, whose audiobook review pages are titled "by <author> ; read by
+    <narrator>", so the first search names Kirkus and "read by" (GH #214)."""
+    prompt = AUDIO_RESEARCH[kind]
+    first_line, rest = prompt.split("\n", 1)
+    assert first_line == f"Run this web search first: {first_search}"
+    assert "\n\nThen run at least one more web search for listener reviews or discussion of " in f"\n{rest}"
+    assert f"for example: {second_search}\n" in rest
+    assert "Kirkus Reviews now publishes AudioFile Magazine's audiobook reviews" in rest
+
+
+@pytest.mark.parametrize("kind", list(AUDIO_RESEARCH))
+def test_audio_research_asks_for_short_quotes_from_the_pages(kind):
+    assert "quote its words in quotation marks (a few words, at most one sentence)" in AUDIO_RESEARCH[kind]
+
+
+def test_edition_research_asks_about_every_casting_the_performance_types_name():
+    """The classifier can only tag what the note reports: Multicast, Dramatized, AI Narration
+    and Abridged (PR #218) need the research to look for them."""
+    for phrase in (
+        "two narrators splitting sections",
+        "three or more narrators sharing the book",
+        "a full cast",
+        "an audio drama adapted from the book",
+        "a synthetic or AI voice",
+        "read by the author",
+    ):
+        assert phrase in EDITION_RESEARCH
+    # Nearly every listing says "Unabridged"; reported as a finding it would count as a
+    # style finding and stop the review retry, so only an abridged recording is reported.
+    assert (
+        '- Abridged: whether this recording is a shortened version. Report this only if a source says it is abridged; "not found" otherwise.'
+        in EDITION_RESEARCH
+    )
+
+
+@pytest.mark.parametrize(
+    ("entity", "missed", "reviews", "call", "problem", "search"),
+    [
+        (
+            Entity.NARRATOR,
+            True,
+            False,
+            2,
+            "did not run a web search, so it cannot be used",
+            '"read by Kate Reading" audiobook review',
+        ),
+        (
+            Entity.NARRATOR,
+            True,
+            False,
+            3,
+            "did not run a web search, so it cannot be used",
+            '"Kate Reading" audiobook narrator',
+        ),
+        (
+            Entity.NARRATOR,
+            False,
+            True,
+            2,
+            "found nothing about the narration or production",
+            '"Kate Reading" narrator review voices',
+        ),
+        (
+            Entity.NARRATOR,
+            True,
+            True,
+            3,
+            "did not run a web search, so it cannot be used",
+            '"Kate Reading" narrator review voices',
+        ),
+        (
+            Entity.EDITION,
+            True,
+            False,
+            2,
+            "did not run a web search, so it cannot be used",
+            '"Dune" audiobook read by Scott Brick, Euan Morton review',
+        ),
+        (
+            Entity.EDITION,
+            True,
+            False,
+            3,
+            "did not run a web search, so it cannot be used",
+            '"Dune" Frank Herbert audiobook',
+        ),
+        (
+            Entity.EDITION,
+            False,
+            True,
+            2,
+            "found nothing about the narration or production",
+            '"Dune" audiobook Scott Brick, Euan Morton narration review',
+        ),
+    ],
+)
+def test_narration_retry_names_the_exact_search_to_run(entity, missed, reviews, call, problem, search):
+    """A retry that names an exact query recovered most missed searches in the discriminator
+    trial; the generic retries name none, and the review retry's example is a book's writing."""
+    values = (
+        research.narrator_retry_values("Kate Reading")
+        if entity is Entity.NARRATOR
+        else research.edition_retry_values("Dune", ["Frank Herbert"], ["Scott Brick", "Euan Morton"])
+    )
+    text = research.build_narration_retry(entity, values, missed=missed, reviews=reviews, call=call)
+    assert text == (
+        f"IMPORTANT: your previous answer {problem}. Run this exact web search now, before anything else: {search}\n"
+        "Answer the request below from the pages your searches return.\n\n"
+    )
+
+
+def test_narration_retry_substitutes_a_name_once():
+    values = research.narrator_retry_values("{title} {name}")
+    text = research.build_narration_retry(Entity.NARRATOR, values, missed=True, reviews=False, call=2)
+    assert '"read by {title} {name}" audiobook review' in text
 
 
 def test_audio_research_reports_quality_and_consistency_only_from_reviews():
@@ -193,6 +328,111 @@ def test_research_methods_send_their_prompt_and_carry_the_grounding_record():
     assert llm.classify_calls == []
     assert notes[0] == ResearchNote(NOTE, True, 4, ("way of kings review",), 2)
     assert all(note.enough_evidence for note in notes)
+
+
+class _SequenceLLM:
+    """Answers each research call with the next scripted answer (the last one repeats)."""
+
+    def __init__(self, answers: list[GroundedAnswer]):
+        self._answers = answers
+        self.research_prompts: list[str] = []
+
+    def generate_with_grounding(self, prompt: str) -> GroundedAnswer:
+        self.research_prompts.append(prompt)
+        return self._answers[min(len(self.research_prompts), len(self._answers)) - 1]
+
+    def generate(self, prompt: str, grounded: bool = True) -> str:
+        raise AssertionError("research only")
+
+
+_NOT_FIRED = GroundedAnswer("- Speed of delivery: brisk\nVERIFIED: true\nSOURCES: 2", (), ())
+_NOTHING = GroundedAnswer("- Speed of delivery: not found\nVERIFIED: true\nSOURCES: 2", ("q",), ("https://a",))
+_FOUND = GroundedAnswer('- Speed of delivery: "brisk"\nVERIFIED: true\nSOURCES: 2', ("q2",), ("https://a", "https://b"))
+_RETRY = research.NARRATION_RETRY_PROMPT
+
+
+def _narration_retry(entity: Entity, *, missed: bool, reviews: bool, call: int) -> str:
+    values = (
+        research.narrator_retry_values("Kate Reading")
+        if entity is Entity.NARRATOR
+        else research.edition_retry_values(
+            "The Way of Kings", ["Brandon Sanderson"], ["Kate Reading", "Michael Kramer"]
+        )
+    )
+    return research.build_narration_retry(entity, values, missed=missed, reviews=reviews, call=call)
+
+
+def _research_audio(scout: EvidenceStyleScout, entity: Entity) -> ResearchNote:
+    if entity is Entity.NARRATOR:
+        return scout.research_narrator_style("Kate Reading")
+    return scout.research_edition_style("The Way of Kings", ["Brandon Sanderson"], ["Kate Reading", "Michael Kramer"])
+
+
+@pytest.mark.parametrize("entity", [Entity.NARRATOR, Entity.EDITION])
+@pytest.mark.parametrize(
+    ("answers", "retries", "findings"),
+    [
+        ([_FOUND], [], 1),
+        (
+            [_NOT_FIRED, _NOT_FIRED, _FOUND],
+            [{"missed": True, "reviews": False, "call": 2}, {"missed": True, "reviews": False, "call": 3}],
+            1,
+        ),
+        ([_NOTHING, _FOUND], [{"missed": False, "reviews": True, "call": 2}], 1),
+        (
+            [_NOTHING, _NOT_FIRED, _FOUND],
+            [{"missed": False, "reviews": True, "call": 2}, {"missed": True, "reviews": True, "call": 3}],
+            1,
+        ),
+        # The retry found nothing either: the first verified note is kept.
+        ([_NOTHING, _NOTHING], [{"missed": False, "reviews": True, "call": 2}], 0),
+    ],
+)
+def test_narrator_and_edition_retries_name_an_exact_search_and_are_recorded(entity, answers, retries, findings):
+    llm = _SequenceLLM(answers)
+    note = _research_audio(EvidenceStyleScout(api_key="fake-key", llm=llm), entity)
+    first = NARRATOR_RESEARCH if entity is Entity.NARRATOR else EDITION_RESEARCH
+    assert llm.research_prompts == [first] + [_narration_retry(entity, **retry) + first for retry in retries]
+    assert note.attempts == len(llm.research_prompts)
+    assert note.retry_prompts == ((_RETRY,) if retries else ())
+    assert note.style_findings == findings
+    assert note.enough_evidence
+
+
+@pytest.mark.parametrize("entity", [Entity.NARRATOR, Entity.EDITION])
+@pytest.mark.parametrize(
+    ("answers", "enough", "shortfall"),
+    [
+        ([_NOT_FIRED, _NOT_FIRED, _NOT_FIRED], False, "search did not fire"),
+        ([_NOT_FIRED, _NOT_FIRED, _NOTHING], True, None),
+    ],
+)
+def test_the_last_call_builds_no_retry_for_a_call_that_will_not_be_made(entity, answers, enough, shortfall):
+    """After the third call nothing is retried, so no fourth search is asked for (there is
+    none written for a fourth call)."""
+    llm = _SequenceLLM(answers)
+    note = _research_audio(EvidenceStyleScout(api_key="fake-key", llm=llm), entity)
+    assert len(llm.research_prompts) == 3
+    assert (note.attempts, note.retry_prompts) == (3, (_RETRY,))
+    assert (note.enough_evidence, note.shortfall) == (enough, shortfall)
+
+
+@pytest.mark.parametrize("research_call", ["work", "author"])
+def test_books_and_authors_keep_the_generic_retries(research_call):
+    llm = _SequenceLLM([_NOT_FIRED, _NOTHING, _FOUND])
+    scout = EvidenceStyleScout(api_key="fake-key", llm=llm)
+    note = (
+        scout.research_work_style("The Way of Kings", ["Brandon Sanderson"], "The Stormlight Archive")
+        if research_call == "work"
+        else scout.research_author_style("Brandon Sanderson")
+    )
+    first = ALL_RESEARCH[research_call]
+    assert llm.research_prompts == [
+        first,
+        research.FIRMER_INSTRUCTION + first,
+        research.REVIEWS_INSTRUCTION + first,
+    ]
+    assert note.retry_prompts == (research.RETRY_SEARCH_PROMPT, research.RETRY_REVIEWS_PROMPT)
 
 
 def test_classify_sends_only_the_note_ungrounded_and_returns_raw_json():
