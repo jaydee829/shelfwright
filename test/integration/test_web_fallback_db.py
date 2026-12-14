@@ -448,3 +448,22 @@ def test_the_fast_pass_and_an_entity_load_work_before_the_migration(before_migra
     with db.get_session() as session:
         work = session.get(Work, work_id)
         assert (work.title, [c.author.name for c in work.contributors]) == ("Project Hail Mary", ["Andy Weir"])
+
+
+def test_an_empty_deep_pass_before_the_migration_reaches_its_retry_handling(before_migration, db, engine, monkeypatch):
+    """The deep pass's marker read must not turn an empty pass into a 500 against the schema
+    before the migration: it is answered 503 (the bounded retry path), as before this PR."""
+    monkeypatch.setenv(wf.MODE_ENV, "off")
+    _wire(monkeypatch, Catalog({FOUND: CATALOG_RECORD}), Searcher())
+    work_id, _created = two_phase.enrich_fast(*FOUND, "ebook")
+    monkeypatch.setattr(
+        internal_mod, "_verify_oidc", lambda token, audience: {"email": "q@x.example", "email_verified": True}
+    )
+    monkeypatch.setenv("ENRICH_INVOKER_SA", "q@x.example")
+    monkeypatch.setenv("ENRICH_OIDC_AUDIENCE", "https://x.example/internal/enrich/x")
+    monkeypatch.setattr(internal_mod.two_phase, "enrich_deep", lambda wid: "empty")
+
+    response = TestClient(api_main.app).post(f"/internal/enrich/{work_id}", headers={"Authorization": "Bearer t"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["status"] == "empty_deep_pass"

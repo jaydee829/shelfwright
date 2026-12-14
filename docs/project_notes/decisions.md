@@ -3443,8 +3443,12 @@ Librarian enriches in a chat turn, which runs the fast pass for 2-3 books one af
   DDL default; the ORM leaves it out of an INSERT when unset) and the Work mapper has
   `eager_defaults=False` (otherwise an INSERT would `RETURNING` it). So every load and insert
   of Work works against a database that has not run the migration;
-  `test_web_fallback_db.py` drives the fast pass and an entity load at `d0e1f2a3b4c5`. Only
-  the fallback writes the column or the table, and it is off by default. The migration is
+  `test_web_fallback_db.py` drives the fast pass, an entity load and an empty deep pass at
+  `d0e1f2a3b4c5`. Only the fallback writes the column or the table, and it is off by default.
+  The deep pass's marker read (`api/internal._is_web_identified`) treats an undefined column
+  (SQLSTATE 42703: no migration, so no marked work) as unmarked, so an empty pass still reaches
+  its bounded retry handling; any other database error propagates (Claude and Codex review,
+  PR #221). The migration is
   still applied BEFORE merge (ADR-058). Its id is random (`6878bf489d84`); it sits on #218's
   `d0e1f2a3b4c5` (re-pointed from `b8c9d0e1f2a3` after #218 merged), so history is one line.
 

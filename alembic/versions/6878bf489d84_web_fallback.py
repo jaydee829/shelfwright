@@ -27,7 +27,8 @@ revision keeps working against a database that has not run it (the works merge, 
 dedup, the dedup gate, the ISBN and author-credit repairs, the fast and deep passes).
 test/integration/test_web_fallback_db.py drives the fast pass and an entity load against the
 schema at `d0e1f2a3b4c5`. Only the fallback writes the column or the table, and it is off by
-default (WEB_FALLBACK_MODE); the deep pass reads the marker column-explicitly.
+default (WEB_FALLBACK_MODE); the deep pass reads the marker column-explicitly and treats an
+undefined column (no migration yet, so no marked work) as unmarked.
 
 Downgrade drops the table and the column; works created by the fallback stay, unmarked.
 """

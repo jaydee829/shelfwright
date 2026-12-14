@@ -78,14 +78,25 @@ def _has_real_trope(work_id: UUID) -> bool:
 
 def _is_web_identified(work_id: UUID) -> bool:
     """GH #201: whether the work was created from a verified web-search record
-    (`works.metadata_source`), read column-explicitly."""
+    (`works.metadata_source`), read column-explicitly.
+
+    Against a database that has not run migration 6878bf489d84 the column does not exist, and
+    no work there can carry the marker: an undefined column (SQLSTATE 42703) reads as "not
+    web-identified", so an empty pass still reaches its bounded retry handling (rule 11).
+    Every other database error propagates."""
     from sqlalchemy import select
+    from sqlalchemy.exc import ProgrammingError
 
     from agentic_librarian.db.models import Work
     from agentic_librarian.enrichment.web_fallback import WEB_SEARCH
 
-    with two_phase.db_manager.get_session() as session:
-        return session.execute(select(Work.metadata_source).where(Work.id == work_id)).scalar() == WEB_SEARCH
+    try:
+        with two_phase.db_manager.get_session() as session:
+            return session.execute(select(Work.metadata_source).where(Work.id == work_id)).scalar() == WEB_SEARCH
+    except ProgrammingError as error:
+        if getattr(error.orig, "pgcode", None) == "42703":
+            return False
+        raise
 
 
 # Cloud Tasks' own retry-count header (set by the queue on every redelivery, 0 on the first

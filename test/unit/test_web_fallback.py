@@ -374,3 +374,53 @@ def test_a_catalog_retry_that_raises_counts_as_a_miss_and_the_bar_decides(world)
     assert verified.outcome == wf.CREATED
     assert thin is None
     assert world["finished"] == [(SEARCH_ID, wf.INSUFFICIENT, None)]
+
+
+# --- the deep pass's marker read before the migration (Claude and Codex review, PR #221) ----------------
+
+
+class _PgError(Exception):
+    def __init__(self, pgcode):
+        super().__init__(f"pgcode {pgcode}")
+        self.pgcode = pgcode
+
+
+class _Manager:
+    def __init__(self, error):
+        self.error = error
+
+    def get_session(self):
+        manager = self
+
+        class _Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, *args, **kwargs):
+                raise manager.error
+
+        return _Session()
+
+
+def test_the_marker_read_treats_a_missing_column_as_not_web_identified(monkeypatch):
+    from sqlalchemy.exc import ProgrammingError
+
+    from agentic_librarian.api import internal
+
+    monkeypatch.setattr(internal.two_phase, "db_manager", _Manager(ProgrammingError("SELECT", {}, _PgError("42703"))))
+
+    assert internal._is_web_identified(uuid4()) is False
+
+
+def test_the_marker_read_never_hides_any_other_database_error(monkeypatch):
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    from agentic_librarian.api import internal
+
+    for error in (ProgrammingError("SELECT", {}, _PgError("42P01")), OperationalError("SELECT", {}, _PgError("08006"))):
+        monkeypatch.setattr(internal.two_phase, "db_manager", _Manager(error))
+        with pytest.raises(type(error)):
+            internal._is_web_identified(uuid4())
