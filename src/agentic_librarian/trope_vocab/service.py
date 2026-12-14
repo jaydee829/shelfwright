@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import String, func, insert, literal, null, select, text, update
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.get_or_create import advisory_xact_lock
@@ -141,6 +141,32 @@ _COLUMNS = (
     Trope.created_at,
     Trope.embedding.is_not(None),
 )
+# The same row on the schema BEFORE migration a4ff97e8b8da (no review columns): every trope
+# is approved and none has an alias (CLAUDE.md rule 11; the read-only trial runs there).
+_PRE_REVIEW_COLUMNS = (
+    Trope.id,
+    Trope.name,
+    Trope.description,
+    literal(APPROVED, String).label("status"),
+    null().label("alias_to"),
+    null().label("created_at"),
+    Trope.embedding.is_not(None),
+)
+MIGRATION = "a4ff97e8b8da"
+_REVIEW_COLUMN_PROBE = text(
+    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+    "WHERE table_schema = current_schema() AND table_name = 'tropes' AND column_name = 'status')"
+)
+
+
+def has_review_columns(session: Session) -> bool:
+    """Whether migration a4ff97e8b8da is applied (``tropes.status`` exists): a column probe,
+    so a caller can read the schema before it instead of failing on UndefinedColumn."""
+    return bool(session.execute(_REVIEW_COLUMN_PROBE).scalar())
+
+
+def _columns(reviewed: bool) -> tuple:
+    return _COLUMNS if reviewed else _PRE_REVIEW_COLUMNS
 
 
 def _row(values) -> TropeRow:
@@ -175,12 +201,14 @@ def get_trope(session: Session, trope_id: UUID) -> TropeRow | None:
     return _row(row) if row else None
 
 
-def find_trope(session: Session, name: str) -> TropeRow | None:
-    """A trope by its exact name, else by its name in any case when only one matches."""
-    row = session.execute(select(*_COLUMNS).where(Trope.name == name)).first()
+def find_trope(session: Session, name: str, *, reviewed: bool = True) -> TropeRow | None:
+    """A trope by its exact name, else by its name in any case when only one matches.
+    ``reviewed=False`` reads the schema before a4ff97e8b8da (every trope approved)."""
+    columns = _columns(reviewed)
+    row = session.execute(select(*columns).where(Trope.name == name)).first()
     if row:
         return _row(row)
-    rows = session.execute(select(*_COLUMNS).where(func.lower(Trope.name) == name.strip().lower())).all()
+    rows = session.execute(select(*columns).where(func.lower(Trope.name) == name.strip().lower())).all()
     return _row(rows[0]) if len(rows) == 1 else None
 
 
@@ -221,9 +249,13 @@ def list_proposed(session: Session) -> list[ProposedTrope]:
     return out
 
 
-def approved_names(session: Session) -> list[str]:
-    """Every approved trope's name (the spelling lookup compares against all of them)."""
-    return list(session.execute(select(Trope.name).where(Trope.status == APPROVED).order_by(Trope.name)).scalars())
+def approved_names(session: Session, *, reviewed: bool = True) -> list[str]:
+    """Every approved trope's name (the spelling lookup compares against all of them); every
+    trope's before a4ff97e8b8da."""
+    statement = select(Trope.name).order_by(Trope.name)
+    if reviewed:
+        statement = statement.where(Trope.status == APPROVED)
+    return list(session.execute(statement).scalars())
 
 
 def stored_embedding(session: Session, trope_id: UUID) -> list[float] | None:
@@ -233,24 +265,29 @@ def stored_embedding(session: Session, trope_id: UUID) -> list[float] | None:
 
 
 def nearest_approved(
-    session: Session, vector: Sequence[float], k: int, *, exclude: UUID | None = None
+    session: Session, vector: Sequence[float], k: int, *, exclude: UUID | None = None, reviewed: bool = True
 ) -> list[tuple[str, str | None, float]]:
     """The ``k`` approved tropes nearest to ``vector`` by cosine distance, nearest first:
-    (name, description, distance)."""
+    (name, description, distance). Every trope counts before a4ff97e8b8da."""
     distance = Trope.embedding.cosine_distance(list(vector))
     statement = (
         select(Trope.name, Trope.description, distance)
-        .where(Trope.status == APPROVED, Trope.embedding.is_not(None))
+        .where(Trope.embedding.is_not(None))
         .order_by(distance, Trope.name)
         .limit(k)
     )
+    if reviewed:
+        statement = statement.where(Trope.status == APPROVED)
     if exclude is not None:
         statement = statement.where(Trope.id != exclude)
     return [(name, description, round(float(d), 4)) for name, description, d in session.execute(statement)]
 
 
-def aliased_spellings(session: Session) -> list[tuple[str, str]]:
-    """(rejected trope, its approved alias target) for every alias on record."""
+def aliased_spellings(session: Session, *, reviewed: bool = True) -> list[tuple[str, str]]:
+    """(rejected trope, its approved alias target) for every alias on record; none before
+    a4ff97e8b8da."""
+    if not reviewed:
+        return []
     target = Trope.__table__.alias("alias_target")
     statement = (
         select(Trope.name, target.c.name)

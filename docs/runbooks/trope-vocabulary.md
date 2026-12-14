@@ -86,7 +86,10 @@ ROLLBACK;
 ## §4 The trial (READ-ONLY: writes nothing)
 
 Every session the trial opens is `READ ONLY`; model and embedding calls are made with no
-session open. It prints one line per input and, with `--out`, the evidence per item, the
+session open. **It runs before the migration too** (rule 11): when a column probe finds no
+`tropes.status`, every trope is read as approved with no alias, and it says so. Before the
+migration `--proposed` refuses (nothing can be proposed yet), `list` and `run` report an empty
+queue and change nothing, and `decide`, `remove` and `digest` refuse. It prints one line per input and, with `--out`, the evidence per item, the
 search summary (research calls, how many fired, misses by grounding record) and the token
 usage.
 

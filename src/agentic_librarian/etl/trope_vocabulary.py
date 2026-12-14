@@ -41,6 +41,15 @@ Rules (as the style job, ADR-085):
 * One run at a time: a session-level advisory lock; a second run refuses (exit 1).
 * Links a concurrent store wrote to a trope just aliased are moved at the start and the end
   of each run (``service.repoint_aliased_links``).
+
+SCHEMA (CLAUDE.md rule 11). The owner runs ``trial`` BEFORE migration a4ff97e8b8da is applied,
+and ``list`` / ``run --dry-run`` may be run then too. Every query those paths make is
+column-explicit (never an entity load of ``Trope``, whose model already has the review
+columns) and, when the column probe ``service.has_review_columns`` says ``tropes.status`` does
+not exist yet, reads every trope as approved with no alias. ``trial --proposed`` refuses there
+(nothing can be proposed yet); ``list`` and ``run`` report an empty queue and touch nothing;
+``decide``, ``remove`` and ``digest`` refuse. test_trope_vocabulary_db.py runs them on that
+schema.
 """
 
 from __future__ import annotations
@@ -134,14 +143,18 @@ def read_context(
     description: str | None,
     trope_id: UUID | None,
     vector: Sequence[float] | None,
+    reviewed: bool = True,
 ) -> Context:
     """What the screens and the discriminator need about one proposal (``trope_id`` None for
-    a name that has no row). The proposal's own row is never its own neighbour or lookup."""
-    names = tuple(n for n in service.approved_names(session) if n != name)
+    a name that has no row). The proposal's own row is never its own neighbour or lookup.
+    ``reviewed=False``: the schema before a4ff97e8b8da, every trope approved, no alias."""
+    names = tuple(n for n in service.approved_names(session, reviewed=reviewed) if n != name)
     nearest = (
-        tuple(service.nearest_approved(session, vector, NEIGHBOURS, exclude=trope_id)) if vector is not None else ()
+        tuple(service.nearest_approved(session, vector, NEIGHBOURS, exclude=trope_id, reviewed=reviewed))
+        if vector is not None
+        else ()
     )
-    aliases = tuple(service.aliased_spellings(session))
+    aliases = tuple(service.aliased_spellings(session, reviewed=reviewed))
     wanted = set(spelling_matches(name, names)) | {
         target for spelling, target in aliases if loose_key(spelling) == loose_key(name)
     }
@@ -541,18 +554,14 @@ def _read_only(session) -> None:
     session.execute(text("SET TRANSACTION READ ONLY"))
 
 
-def sample_existing(session, count: int) -> list[TrialInput]:
+def sample_existing(session, count: int, *, reviewed: bool = True) -> list[TrialInput]:
     """Up to ``count`` approved tropes linked by exactly one work and not a genre/mood fallback
     of it: what a new proposal usually looks like. A stable pseudo-random order (by a hash of
-    the id), so a re-run tries the same ones."""
-    single = (
-        select(WorkTrope.trope_id)
-        .join(Trope, Trope.id == WorkTrope.trope_id)
-        .where(Trope.status == service.APPROVED)
-        .group_by(WorkTrope.trope_id)
-        .having(func.count() == 1)
-        .subquery()
-    )
+    the id), so a re-run tries the same ones. Before a4ff97e8b8da every trope is approved."""
+    single = select(WorkTrope.trope_id).join(Trope, Trope.id == WorkTrope.trope_id)
+    if reviewed:
+        single = single.where(Trope.status == service.APPROVED)
+    single = single.group_by(WorkTrope.trope_id).having(func.count() == 1).subquery()
     rows = session.execute(
         select(Trope.id, Trope.name, Trope.description)
         .join(single, single.c.trope_id == Trope.id)
@@ -569,15 +578,13 @@ def sample_existing(session, count: int) -> list[TrialInput]:
     return out
 
 
-def _nearest_any(session, vector: Sequence[float]) -> tuple[str, float] | None:
+def _nearest_any(session, vector: Sequence[float], *, reviewed: bool = True) -> tuple[str, float] | None:
     """The approved or proposed trope nearest to ``vector`` (what standardize_trope matches)."""
     distance = Trope.embedding.cosine_distance(list(vector))
-    row = session.execute(
-        select(Trope.name, distance)
-        .where(Trope.embedding.is_not(None), Trope.status != service.REJECTED)
-        .order_by(distance)
-        .limit(1)
-    ).first()
+    statement = select(Trope.name, distance).where(Trope.embedding.is_not(None)).order_by(distance).limit(1)
+    if reviewed:
+        statement = statement.where(Trope.status != service.REJECTED)
+    row = session.execute(statement).first()
     return (row[0], round(float(row[1]), 4)) if row else None
 
 
@@ -589,9 +596,11 @@ def trial(
     embed: Embedder | None,
     max_grounded_calls: int = DEFAULT_MAX_GROUNDED_CALLS,
     estimate: bool = False,
+    reviewed: bool | None = None,
 ) -> list[TrialItem]:
     """Decide ``inputs`` as if each were proposed now. Every session is READ ONLY; model and
-    embedding calls are made with no session open; nothing is written.
+    embedding calls are made with no session open; nothing is written. Works on the schema
+    before a4ff97e8b8da too (``reviewed`` False, probed when None): every trope approved.
 
     A name with no row is first screened as ``standardize_trope`` would see it: an exact name
     on record, or a trope within its semantic distance, would be linked, not proposed. Then
@@ -600,12 +609,16 @@ def trial(
     """
     items: list[TrialItem] = []
     grounded = 0
+    if reviewed is None:
+        with db_manager.get_session() as session:
+            _read_only(session)
+            reviewed = service.has_review_columns(session)
     for entry in inputs:
         vector: list[float] | None = None
         with db_manager.get_session() as session:
             _read_only(session)
             if entry.trope_id is None:
-                existing = service.find_trope(session, entry.name)
+                existing = service.find_trope(session, entry.name, reviewed=reviewed)
                 if existing is not None and existing.name == entry.name:
                     items.append(TrialItem(entry.name, entry.source, "screened", "already_a_trope", existing.status))
                     continue
@@ -619,7 +632,7 @@ def trial(
         with db_manager.get_session() as session:
             _read_only(session)
             if entry.trope_id is None and vector is not None:
-                near = _nearest_any(session, vector)
+                near = _nearest_any(session, vector, reviewed=reviewed)
                 if near is not None and near[1] <= SEMANTIC_LINK_DISTANCE:
                     items.append(
                         TrialItem(
@@ -628,7 +641,12 @@ def trial(
                     )
                     continue
             context = read_context(
-                session, entry.name, description=entry.description, trope_id=entry.trope_id, vector=vector
+                session,
+                entry.name,
+                description=entry.description,
+                trope_id=entry.trope_id,
+                vector=vector,
+                reviewed=reviewed,
             )
         screened = screen(context)
         if screened is not None:
@@ -774,6 +792,16 @@ def main(
     db_manager = db_manager or DatabaseManager()
     if args.command == "trial":
         return _main_trial(args, db_manager, discriminator, embed)
+    with db_manager.get_session() as session:
+        _read_only(session)
+        reviewed = service.has_review_columns(session)
+    if not reviewed:
+        # The schema before a4ff97e8b8da: every trope is approved and nothing can be proposed.
+        if args.command in ("list", "run"):
+            print(f"0 proposed trope(s): migration {service.MIGRATION} is not applied; every trope is approved.")
+            return EXIT_OK
+        print(f"REFUSED: {args.command} needs migration {service.MIGRATION} (no trope review columns yet).")
+        return EXIT_REFUSED
     if args.command == "list":
         with db_manager.get_session() as session:
             proposed = service.list_proposed(session)
@@ -839,18 +867,22 @@ def _main_trial(args, db_manager: DatabaseManager, discriminator, embed) -> int:
     from agentic_librarian.etl.style_vocabulary import search_summary
     from agentic_librarian.style_vocab.trial import capture_usage
 
-    if args.input:
-        inputs = read_trial_input(args.input)
-    else:
-        with db_manager.get_session() as session:
-            _read_only(session)
-            if args.proposed:
-                inputs = [
-                    TrialInput(p.row.name, p.row.description, "proposed", p.row.id)
-                    for p in service.list_proposed(session)
-                ]
-            else:
-                inputs = sample_existing(session, args.existing)
+    with db_manager.get_session() as session:
+        _read_only(session)
+        reviewed = service.has_review_columns(session)
+        if args.proposed and not reviewed:
+            print(f"REFUSED: no proposed tropes before migration {service.MIGRATION}; try --existing or --input.")
+            return EXIT_REFUSED
+        if args.input:
+            inputs = read_trial_input(args.input)
+        elif args.proposed:
+            inputs = [
+                TrialInput(p.row.name, p.row.description, "proposed", p.row.id) for p in service.list_proposed(session)
+            ]
+        else:
+            inputs = sample_existing(session, args.existing, reviewed=reviewed)
+    if not reviewed:
+        print(f"migration {service.MIGRATION} is not applied: every trope is read as approved, with no alias.")
     if not args.estimate:
         discriminator = discriminator or TropeDiscriminator.from_settings()
         embed = embed or _default_embedder()
@@ -862,6 +894,7 @@ def _main_trial(args, db_manager: DatabaseManager, discriminator, embed) -> int:
             embed=None if args.estimate else embed,
             max_grounded_calls=args.max_grounded_calls,
             estimate=args.estimate,
+            reviewed=reviewed,
         )
     counts: dict[str, int] = {}
     for item in items:

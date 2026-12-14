@@ -7,6 +7,7 @@ No model, search or embedding call: the discriminator and the embedder are fakes
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -641,3 +642,138 @@ def test_the_trope_digest_covers_each_window_once_in_its_own_email_and_record(ma
         (T0 + timedelta(hours=1), T1 + timedelta(days=7)),
     ]
     assert style_digests == 0
+
+
+# --- the operator paths on the schema BEFORE a4ff97e8b8da (CLAUDE.md rule 11) ------------------------------
+#
+# The owner runs the read-only trial before the migration (as with the style trial of #218). Its
+# first prod attempt failed with UndefinedColumn tropes.status. Two fixtures mirror that schema:
+# the real revision before (alembic at 7178d520873c), and head with this migration's columns,
+# tables and trigger function dropped by hand.
+
+PRESTATE_DB = "trope_trial_prestate_test"
+DROP_REVIEW_SCHEMA = (
+    "ALTER TABLE tropes DROP COLUMN status, DROP COLUMN alias_to, DROP COLUMN decided_by, "
+    "DROP COLUMN decided_at, DROP COLUMN reason, DROP COLUMN created_at",
+    "DROP TABLE trope_decisions, trope_digests",
+    "DROP FUNCTION trope_decisions_append_only()",
+)
+
+
+def _vector_sql(index: int) -> str:
+    return "[" + ",".join("1" if i == index else "0" for i in range(DIM)) + "]"
+
+
+@pytest.fixture(params=["alembic-before", "columns-dropped"])
+def prestate(request):
+    admin = create_engine(_server_url("postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{PRESTATE_DB}" WITH (FORCE)'))
+        conn.execute(text(f'CREATE DATABASE "{PRESTATE_DB}"'))
+    url = _server_url(PRESTATE_DB)
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    engine = create_engine(url)
+    if request.param == "alembic-before":
+        command.upgrade(cfg, "7178d520873c")
+    else:
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            for statement in DROP_REVIEW_SCHEMA:
+                conn.execute(text(statement))
+    with engine.begin() as conn:
+        works = {
+            title: conn.execute(
+                text("INSERT INTO works (id, title, genres) VALUES (gen_random_uuid(), :t, :g) RETURNING id"),
+                {"t": title, "g": ["Fantasy"]},
+            ).scalar()
+            for title in ("One", "Two")
+        }
+        tropes = {
+            name: conn.execute(
+                text(
+                    "INSERT INTO tropes (id, name, embedding) VALUES (gen_random_uuid(), :n, CAST(:v AS vector)) RETURNING id"
+                ),
+                {"n": name, "v": _vector_sql(index)},
+            ).scalar()
+            for index, name in enumerate(("Found Family", "Mentor Dies", "Fantasy"))
+        }
+        for work, trope in (
+            ("One", "Found Family"),
+            ("Two", "Found Family"),
+            ("One", "Mentor Dies"),
+            ("Two", "Fantasy"),
+        ):
+            conn.execute(
+                text("INSERT INTO work_tropes (work_id, trope_id, relevance_score) VALUES (:w, :t, 1.0)"),
+                {"w": works[work], "t": tropes[trope]},
+            )
+    manager = DatabaseManager(url)
+    yield manager, engine
+    manager.engine.dispose()
+    engine.dispose()
+    with admin.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{PRESTATE_DB}" WITH (FORCE)'))
+    admin.dispose()
+
+
+def _prestate_snapshot(engine) -> tuple:
+    with engine.connect() as conn:
+        rows = tuple(
+            tuple(conn.execute(text(sql)).all())
+            for sql in (
+                "SELECT id, name, description FROM tropes ORDER BY name",
+                "SELECT work_id, trope_id, relevance_score, justification FROM work_tropes ORDER BY work_id, trope_id",
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'tropes' ORDER BY column_name",
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'trope%' ORDER BY 1",
+            )
+        )
+    return rows
+
+
+def test_the_trial_list_and_dry_run_work_on_the_pre_migration_schema_and_write_nothing(prestate, tmp_path, capsys):
+    manager, engine = prestate
+    before = _prestate_snapshot(engine)
+    assert "status" not in {c for (c,) in before[2]} and before[3] == (("tropes",),)
+    with manager.get_session() as session:
+        assert service.has_review_columns(session) is False
+
+    # --existing --estimate: Mentor Dies is the one-link, non-fallback trope; no model call.
+    assert tool.main(["trial", "--existing", "5", "--estimate"], db_manager=manager) == tool.EXIT_OK
+    printed = capsys.readouterr().out
+    assert "migration a4ff97e8b8da is not applied" in printed
+    assert "would_discriminate" in printed and "'Mentor Dies'" in printed
+    assert "'Fantasy'" not in printed and "'Found Family'" not in printed
+
+    # --input: decided with the (fake) discriminator, compared with every trope as approved.
+    names = tmp_path / "names.json"
+    names.write_text('["Found Family", "found family", "Heist Crew"]', encoding="utf-8")
+    out = tmp_path / "trial.json"
+    fake = FakeDiscriminator({"Heist Crew": Verdict("accept", "In use.", definition="A team plans a theft.")})
+    vectors = {"found family": _vec((5, 1.0)), "Heist Crew": _vec((6, 1.0))}
+    code = tool.main(
+        ["trial", "--input", str(names), "--out", str(out)], db_manager=manager, discriminator=fake, embed=vectors.get
+    )
+    assert code == tool.EXIT_OK
+    results = [(item["name"], item["result"]) for item in json.loads(out.read_text(encoding="utf-8"))["items"]]
+    assert results == [
+        ("Found Family", "already_a_trope"),
+        ("found family", "alias_spelling"),
+        ("Heist Crew", "accept"),
+    ]
+    (heist,) = fake.asked
+    assert {name for name, _d in heist.approved} == {"Found Family", "Mentor Dies", "Fantasy"}
+
+    # The paths that need the review columns: report or refuse, change nothing.
+    capsys.readouterr()
+    assert tool.main(["trial", "--proposed"], db_manager=manager) == tool.EXIT_REFUSED
+    assert tool.main(["list"], db_manager=manager) == tool.EXIT_OK
+    assert tool.main(["run", "--dry-run"], db_manager=manager) == tool.EXIT_OK
+    assert tool.main(["decide", "--name", "Mentor Dies", "reject", "--reason", "r"], db_manager=manager) == 1
+    assert tool.main(["remove", "--name", "Mentor Dies", "--reason", "r"], db_manager=manager) == 1
+    assert tool.main(["digest", "--dry-run"], db_manager=manager) == 1
+    printed = capsys.readouterr().out
+    assert "no proposed tropes before migration a4ff97e8b8da" in printed
+    assert printed.count("0 proposed trope(s): migration a4ff97e8b8da is not applied") == 2
+
+    assert _prestate_snapshot(engine) == before
