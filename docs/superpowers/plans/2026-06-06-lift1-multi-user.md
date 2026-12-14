@@ -29,7 +29,7 @@
   | Thing | Value |
   |---|---|
   | Default user UUID | `00000000-0000-4000-8000-000000000001` (`DEFAULT_USER_ID` in `core/user_context.py`) |
-  | Default user email | `jaydee829@gmail.com` |
+  | Default user email | the owner's Google account (`you@example.com`) |
   | Signup toggle env var | `SIGNUP_MODE` (`invite` \| `open`; anything else = `invite`) |
   | Context var | `current_user_id` in `src/agentic_librarian/core/user_context.py` |
   | New tables | `users`, `usage`, `user_credentials` |
@@ -626,7 +626,7 @@ from sqlalchemy.dialects import postgresql
 # Must match core/user_context.DEFAULT_USER_ID — pinned here as a literal because
 # migrations are frozen and must not import application code.
 DEFAULT_USER_ID = "00000000-0000-4000-8000-000000000001"
-DEFAULT_USER_EMAIL = "jaydee829@gmail.com"
+DEFAULT_USER_EMAIL = "you@example.com"
 
 
 def upgrade() -> None:
@@ -778,7 +778,7 @@ def test_migration_0002_backfills_existing_rows_onto_default_user(scratch_db_url
         email = conn.execute(
             text("SELECT email FROM users WHERE id = :i"), {"i": str(DEFAULT_USER_ID)}
         ).scalar()
-        assert email == "jaydee829@gmail.com"
+        assert email == "you@example.com"
     engine.dispose()
 ```
 
@@ -830,7 +830,7 @@ In `_clean_db_tables`, after the TRUNCATE, reseed the default user (TRUNCATE wip
         conn.execute(
             text(
                 "INSERT INTO users (id, email, display_name, created_at) "
-                "VALUES (:id, 'jaydee829@gmail.com', 'Justin', now())"
+                "VALUES (:id, 'you@example.com', 'Justin', now())"
             ),
             {"id": "00000000-0000-4000-8000-000000000001"},
         )
@@ -1318,7 +1318,7 @@ def test_known_firebase_uid_resolves_and_sets_context(_wire_db, fake_claims):
         user = session.query(User).filter(User.id == DEFAULT_USER_ID).one()
         user.firebase_uid = "fb-uid-justin"
         session.flush()
-    fake_claims({"uid": "fb-uid-justin", "email": "jaydee829@gmail.com", "email_verified": True})
+    fake_claims({"uid": "fb-uid-justin", "email": "you@example.com", "email_verified": True})
     result = _call("Bearer good")
     assert result.id == DEFAULT_USER_ID
     assert current_user_id.get() == DEFAULT_USER_ID
@@ -1327,7 +1327,7 @@ def test_known_firebase_uid_resolves_and_sets_context(_wire_db, fake_claims):
 def test_claim_by_email_links_invited_row(_wire_db, fake_claims):
     # the conftest-seeded default user has firebase_uid NULL — a verified matching
     # email claims it on first sign-in
-    fake_claims({"uid": "fb-uid-new", "email": "JayDee829@Gmail.com", "email_verified": True})
+    fake_claims({"uid": "fb-uid-new", "email": "You@Example.com", "email_verified": True})
     result = _call("Bearer good")
     assert result.id == DEFAULT_USER_ID
     with _wire_db.get_session() as session:
@@ -1336,7 +1336,7 @@ def test_claim_by_email_links_invited_row(_wire_db, fake_claims):
 
 def test_unverified_email_cannot_claim_invite(fake_claims, monkeypatch):
     monkeypatch.delenv("SIGNUP_MODE", raising=False)  # default: invite
-    fake_claims({"uid": "fb-uid-spoof", "email": "jaydee829@gmail.com", "email_verified": False})
+    fake_claims({"uid": "fb-uid-spoof", "email": "you@example.com", "email_verified": False})
     with pytest.raises(HTTPException) as exc:
         _call("Bearer good")
     assert exc.value.status_code == 403
@@ -1601,7 +1601,7 @@ def _authed(monkeypatch):
     """Endpoints are auth-gated (Lift 1) — these tests exercise the data layer, so
     inject a verified identity via FastAPI's dependency-override seam."""
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
-        id=DEFAULT_USER_ID, email="jaydee829@gmail.com"
+        id=DEFAULT_USER_ID, email="you@example.com"
     )
     yield
     app.dependency_overrides.clear()
@@ -1659,7 +1659,7 @@ def two_user_client(db_url, monkeypatch):
 
 
 def test_history_is_scoped_to_the_caller(two_user_client):
-    mine = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com").get("/history").json()
+    mine = two_user_client(DEFAULT_USER_ID, "you@example.com").get("/history").json()
     assert [h["date_completed"] for h in mine] == ["2021-01-01"]
     theirs = two_user_client(FRIEND_ID, "friend@example.com").get("/history").json()
     assert [h["date_completed"] for h in theirs] == ["2022-02-02"]
@@ -2252,7 +2252,7 @@ is a genuine Firebase ID token, so verifying it exercises the exact prod code pa
 
 Usage (from the WSL clone, routed through the app container like verify_restore.py):
   GOOGLE_CLOUD_PROJECT=agentic-librarian-prod FIREBASE_WEB_API_KEY=<key> \
-    python infra/get_firebase_token.py jaydee829@gmail.com
+    python infra/get_firebase_token.py you@example.com
 
 Requires: gcloud ADC (gcloud auth application-default login). The Web API key is in
 Firebase console → Project settings → General → Web API Key (an identifier, not a
@@ -2521,7 +2521,7 @@ AND 401-enforcement on `/history`.
     TOKEN=$(docker run --rm -v "$PWD":/app -w /app \
       -v "$HOME/.config/gcloud:/root/.config/gcloud" \
       -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e FIREBASE_WEB_API_KEY \
-      agentic_librarian-app:latest python infra/get_firebase_token.py jaydee829@gmail.com)
+      agentic_librarian-app:latest python infra/get_firebase_token.py you@example.com)
     IAM="$(gcloud auth print-identity-token)"
     URL="https://librarian-api-hnucndzntq-uc.a.run.app"
 

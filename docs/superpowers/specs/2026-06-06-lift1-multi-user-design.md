@@ -57,7 +57,7 @@ dev envs) build entirely via `alembic upgrade head`; existing databases (dev, pr
 
 **Migration 1 — multi-user** (single transaction):
 1. Create `users`; insert the default user with the fixed constant `DEFAULT_USER_ID`
-   (checked into code), email `jaydee829@gmail.com`, `firebase_uid` NULL
+   (checked into code), email = the owner's Google account (`you@example.com`), `firebase_uid` NULL
 2. Add `user_id` (nullable) to `reading_history` and `suggestions`
 3. Backfill: `UPDATE … SET user_id = DEFAULT_USER_ID` (the 331 history rows + all
    suggestions)

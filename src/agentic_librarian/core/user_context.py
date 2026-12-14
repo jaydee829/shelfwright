@@ -16,9 +16,11 @@ from uuid import UUID
 # entrypoints, and tests agree forever.
 DEFAULT_USER_ID = UUID("00000000-0000-4000-8000-000000000001")
 
-# The default user's email — the invite key Migration 0002 seeds and claim-by-email
-# matches. (The migration pins its own literal copy; migrations are frozen.)
-DEFAULT_USER_EMAIL = "jaydee829@gmail.com"
+# A reserved placeholder (RFC 2606 .invalid) — the email the test suite seeds the default
+# user with, and what Migration 0002 seeds on a fresh database when OWNER_EMAIL is unset.
+# No runtime code reads it: the deployed owner row was claimed long ago and is matched by
+# firebase_uid. The real address stays out of this public repo (only in a local .env).
+DEFAULT_USER_EMAIL = "owner@example.invalid"
 
 # FastAPI's per-request auth dependency calls .set() directly on this var.
 # Reset is unnecessary there — the asyncio Task context is discarded at response time.

@@ -483,7 +483,7 @@ def test_history_paginates_newest_first(two_user_client, db_url):
             session.add(_RH(edition_id=edition_id, user_id=DEFAULT_USER_ID, date_completed=d))
         session.flush()
 
-    c = two_user_client(DEFAULT_USER_ID, "jaydee829@gmail.com")
+    c = two_user_client(DEFAULT_USER_ID, "you@example.com")
     page1 = c.get("/history?limit=2&offset=0").json()
     page2 = c.get("/history?limit=2&offset=2").json()
     assert [h["date_completed"] for h in page1] == ["2025-05-05", "2024-04-04"]  # newest first
