@@ -162,6 +162,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import Trope, Work, WorkTrope
 from agentic_librarian.etl.tag_cleaning import clean_trope_name
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids
 
 logger = logging.getLogger(__name__)
 
@@ -393,6 +394,7 @@ def _plan_from_data(
     works_data: list[_WorkData],
     all_tropes_by_id: dict[UUID, str],  # trope_id -> trope_name, every Trope in the DB
     bogus_targets_by_work: dict[UUID, set[UUID]],  # work_id -> bogus_targets(work) result
+    held_trope_ids: frozenset[UUID] | set[UUID] = frozenset(),  # never pruned (GH #204)
 ) -> FallbackRepairPlan:
     """Pure classification core (no I/O): given every work's links + genres/moods and each
     work's precomputed bogus_targets set, produce the four-class plan. See the module docstring
@@ -528,6 +530,8 @@ def _plan_from_data(
     # prune_trope: a trope with ZERO links remaining after the planned deletes (recomputed
     # against current total link counts minus planned deletes — apply recomputes fresh again).
     for trope_id, deleted_count in deleted_link_count_by_trope.items():
+        if trope_id in held_trope_ids:  # GH #204: under review, or referenced by the decisions log
+            continue
         if deleted_count >= total_link_count.get(trope_id, 0):
             trope_name = all_tropes_by_id.get(trope_id)
             if trope_name is not None:
@@ -592,7 +596,7 @@ def plan_fallback_repair(session: Session) -> FallbackRepairPlan:
         for work in works
     }
 
-    return _plan_from_data(works_data, all_tropes_by_id, bogus_targets_by_work)
+    return _plan_from_data(works_data, all_tropes_by_id, bogus_targets_by_work, cleanup_held_trope_ids(session))
 
 
 # --------------------------------------------------------------------------------------------

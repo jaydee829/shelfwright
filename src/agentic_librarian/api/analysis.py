@@ -16,6 +16,7 @@ from sqlalchemy.orm import joinedload
 from agentic_librarian.api import analysis_style
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.db.models import (
+    TROPE_APPROVED,
     Edition,
     ReadingHistory,
     Work,
@@ -88,7 +89,8 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             for m in work.moods or []:
                 moods[m] += 1
             for wt in work.tropes:
-                tropes[wt.trope.name] += 1
+                if wt.trope.status == TROPE_APPROVED:  # GH #204: proposed/rejected tropes are not read
+                    tropes[wt.trope.name] += 1
             for c in work.contributors:
                 if c.role == "Author":
                     authors[c.author.name] += 1

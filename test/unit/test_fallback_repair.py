@@ -508,6 +508,19 @@ class TestPruneTrope:
 
         assert [p.trope_id for p in plan.prune_tropes] == [trope_id]
 
+    def test_a_trope_under_review_is_never_pruned_but_its_bogus_links_still_go(self):
+        """GH #204: a trope that is not approved, or that the append-only decisions log or an
+        alias references, is held: deleting it would fail on a foreign key (or take a trope
+        the discriminator owns). Its fallback-polluted links are still deleted."""
+        trope_id = uuid4()
+        w1 = _work(links=[(trope_id, "The Dark Night of the Soul", None)], genres=[], moods=["Dark"])
+        plan = _plan_from_data(
+            [w1], {trope_id: "The Dark Night of the Soul"}, {w1.work_id: {trope_id}}, held_trope_ids={trope_id}
+        )
+
+        assert plan.prune_tropes == []
+        assert [(d.work_id, d.trope_id) for d in plan.delete_links] == [(w1.work_id, trope_id)]
+
     def test_not_pruned_when_a_justified_link_survives(self):
         trope_id = uuid4()
         w1 = _work(links=[(trope_id, "The Dark Night of the Soul", None)], genres=[], moods=["Dark"])

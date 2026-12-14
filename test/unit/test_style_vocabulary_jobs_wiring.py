@@ -52,7 +52,7 @@ def test_config_script_and_deploy_name_the_same_two_jobs():
     v = _variables()
     jobs = [v["STYLE_DISCRIMINATOR_JOB"], v["STYLE_DIGEST_JOB"]]
     assert jobs == ["style-vocab-discriminator", "style-vocab-digest"]
-    assert _style_jobs_step()["env"]["STYLE_JOBS"].split()[2:] == jobs
+    assert _style_jobs_step()["env"]["STYLE_JOBS"].split()[2:4] == jobs
     for literal in jobs:
         assert literal not in _code()
     assert 'gcloud run jobs create "${STYLE_DISCRIMINATOR_JOB}"' in _code()

@@ -58,6 +58,13 @@ export STYLE_DIGEST_JOB="style-vocab-digest"
 export STYLE_DISCRIMINATOR_SCHEDULE_NAME="style-vocab-discriminator-daily"
 export STYLE_DIGEST_SCHEDULE_NAME="style-vocab-digest-weekly"
 
+# --- Tropes: the trope discriminator and its weekly digest (GH #204, ADR-088; infra/13) ---
+# The jobs run as infra/12's service accounts, which hold exactly the grants they need.
+export TROPE_DISCRIMINATOR_JOB="trope-vocab-discriminator"
+export TROPE_DIGEST_JOB="trope-vocab-digest"
+export TROPE_DISCRIMINATOR_SCHEDULE_NAME="trope-vocab-discriminator-daily"
+export TROPE_DIGEST_SCHEDULE_NAME="trope-vocab-digest-weekly"
+
 # Re-assert the target project in every script — prevents a fresh shell from silently
 # operating on whatever project the global gcloud config last pointed at.
 # (config set does not validate existence, so this is safe before 01 creates it.)

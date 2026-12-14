@@ -141,9 +141,10 @@ def test_get_history_limit_cap_enforced():
     assert client.get("/api/history?offset=-1").status_code == 422
 
 
-def _mock_work_trope(name, *, relevance, justification):
+def _mock_work_trope(name, *, relevance, justification, status="approved"):
     wt = MagicMock()
     wt.trope.name = name
+    wt.trope.status = status
     wt.relevance_score = relevance
     wt.justification = justification
     return wt

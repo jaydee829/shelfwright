@@ -307,8 +307,15 @@ def test_get_work_details_mock(mock_db_manager):
     mock_trope = MagicMock()
     mock_trope.name = "Test Trope"
     mock_trope.description = "A trope for testing"
+    mock_trope.status = "approved"
     mock_wt = MagicMock(trope=mock_trope, relevance_score=0.8, justification="manifests in test")
-    mock_work.tropes = [mock_wt]
+    # GH #204: a trope the discriminator has not decided (or rejected) is not shown.
+    hidden = []
+    for status in ("proposed", "rejected"):
+        trope = MagicMock()
+        trope.name, trope.status = f"Hidden {status}", status
+        hidden.append(MagicMock(trope=trope, relevance_score=1.0, justification="j"))
+    mock_work.tropes = [hidden[0], mock_wt, hidden[1]]
 
     session.query.return_value.filter_by.return_value.first.return_value = mock_work
     # Not style-tagged: no scout record says so.

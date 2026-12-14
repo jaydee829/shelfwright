@@ -64,6 +64,8 @@ def plan_requeue(session: Session) -> list[RequeueCandidate]:
     A work matching both never_deep_enriched and no_real_trope is impossible (no_real_trope
     requires deep_enriched_at to be set), but if logic ever changes, never_deep_enriched wins
     and the work appears exactly once. Read-only."""
+    # Every trope status counts, deliberately (ADR-088): a work whose real tropes wait for the
+    # trope discriminator, or were rejected, was enriched; a requeue would re-link the same rows.
     rows = session.query(WorkTrope.work_id, Trope.name).join(Trope, Trope.id == WorkTrope.trope_id).all()
     trope_names_by_work: dict[UUID, list[str]] = {}
     for work_id, name in rows:

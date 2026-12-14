@@ -418,6 +418,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                 .filter(WorkTrope.work_id == work.id)
                 .all()
             )
+            # Every trope status counts (ADR-088): a proposed or rejected scout trope is still the
+            # work's own trope, so no fallback is added beside it.
             has_real_trope = any(is_fallback_trope_name(name, work.genres, work.moods) is False for (name,) in linked)
             if row.get("write_fallback_tropes", True) and not has_real_trope:
                 fallback_names = {name for tag in all_fallback_tags for name in clean_trope_name(tag)}

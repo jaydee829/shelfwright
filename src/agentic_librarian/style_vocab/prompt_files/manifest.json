@@ -63,5 +63,16 @@
   },
   "research_work_json": {
     "1": "8531ccd558dffd7b6419888725e1d84e139aee0e17080ab9d67b5c0b9ab05977"
+  },
+  "trope_discriminator_decide": {
+    "1": "b690a55fbd1ac8f1dfe5ee7cbca0d3b3b11a7454321b35b861f076a187dce150"
+  },
+  "trope_discriminator_research": {
+    "1": "ab524a69b41e94cd4eb7f5a7f2cedaa570efaadab357b5da1540a3cd1c6af6c2",
+    "2": "f21b915de2ed87e10eb53e3bb9fa863435a38f45d9f776b9f29c8ff9e923f3d4"
+  },
+  "trope_discriminator_retry_search": {
+    "1": "a9f60770b57223173a3390450af44d4e5fe8fd8646764392270782534d6dee3d",
+    "2": "7f57cbb7eabc15dcc29a6a6f8b6addb107df36baeae5c35a81163fb1fa546fb2"
   }
 }

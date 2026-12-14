@@ -148,8 +148,10 @@ def test_the_archive_comment_names_the_retention_date_and_the_adr():
     )
 
 
-def test_the_archive_is_the_single_head_on_top_of_the_web_fallback_migration():
-    """Re-pointed onto #221's head when #218, #221 and #222 merged (prod was at 6878bf489d84)."""
+def test_the_archive_is_on_the_single_line_of_history_on_top_of_the_web_fallback_migration():
+    """Re-pointed onto #221's head when #218, #221 and #222 merged (prod was at 6878bf489d84).
+    It was the head until the trope review status (a4ff97e8b8da, GH #204), which
+    test_trope_vocabulary_migration.py pins now."""
     import importlib.util
 
     from alembic.config import Config
@@ -161,5 +163,7 @@ def test_the_archive_is_the_single_head_on_top_of_the_web_fallback_migration():
     spec.loader.exec_module(migration)
     config = Config(str(SRC.parents[1] / "alembic.ini"))
     config.set_main_option("script_location", str(SRC.parents[1] / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["7178d520873c"]
+    script = ScriptDirectory.from_config(config)
+    (head,) = script.get_heads()
+    assert "7178d520873c" in {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert (migration.revision, migration.down_revision) == ("7178d520873c", "6878bf489d84")

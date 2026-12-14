@@ -45,6 +45,7 @@ def _mock_work():
     work.contributors = [contributor]
     work_trope = MagicMock()
     work_trope.trope.name = "Chosen One"
+    work_trope.trope.status = "approved"
     work.tropes = [work_trope]
     return work
 
@@ -136,9 +137,10 @@ def test_get_works_limit_cap_enforced():
     assert client.get("/api/works?offset=-1").status_code == 422
 
 
-def _mock_work_trope(name, *, relevance, justification):
+def _mock_work_trope(name, *, relevance, justification, status="approved"):
     wt = MagicMock()
     wt.trope.name = name
+    wt.trope.status = status
     wt.relevance_score = relevance
     wt.justification = justification
     return wt
@@ -154,6 +156,9 @@ def test_get_works_tropes_ordered_justified_first():
             _mock_work_trope("Slow Burn", relevance=0.9, justification="found in scout summary"),
             _mock_work_trope("Fantasy", relevance=1.0, justification=None),
             _mock_work_trope("Found Family", relevance=0.7, justification="found in scout summary"),
+            # GH #204: a trope waiting for the discriminator, or rejected, is never listed.
+            _mock_work_trope("Secret Heir", relevance=1.0, justification="j", status="proposed"),
+            _mock_work_trope("Feelings", relevance=1.0, justification="j", status="rejected"),
         ]
         _mock_chain(mock_session, [work])
 

@@ -3862,3 +3862,174 @@ retry existed):
   authors or merge losers still have legacy rows, and #217's apply refuses likewise; #217
   therefore runs on the previous image first (runbook step 3).
 - **Executed**: see the PR description.
+
+### ADR-088: New tropes are proposed and decided by the style discriminator's machinery in a sibling `trope_vocab` package; existing tropes are approved by the migration; readers see approved tropes only (2026-12-14)
+
+**Context:**
+- GH #204 (milestone 3). A scout trope becomes a new `tropes` row in
+  `TropeManager.standardize_trope` (persist's enriched branch, called by deep enrichment and
+  the Dagster ETL) when no row has its exact name and no row is within cosine distance 0.15
+  (similarity 0.85). Nothing reviews it: it is linked and read at once.
+- #218 (ADR-085) built a second stage for style tags: a grounded research call plus an
+  ungrounded decide call, checked in code, logged append-only, live at once, a weekly digest,
+  owner removal. Prod lessons since (2026-12-13/14): research must open with the exact search
+  and retry with different exact queries; decide v2's rules on genre/feeling terms and on
+  alias strength; no accept without the provider's search record and `VERIFIED: true`; an
+  echo guard; a failed check defers for three days; anything approved needs an embedding.
+- Trope history (#70, memory "semantic-trope-overcollapse"): genre/mood fallback tags reached
+  real tropes through the 0.85 match. The fix routed the fallback writer to exact-name
+  `get_or_create_fallback_trope`, and pruned fallbacks identified by GENRE/MOOD MEMBERSHIP
+  (`etl/trope_predicate.is_fallback_trope_name`), never by `work_tropes.justification`, a
+  sometimes-populated column. Works have no embedding: matching runs on trope (and style)
+  vectors, and genre-as-trope fallback rows are a feature that must keep working.
+
+**Decision:**
+- **A sibling package, `trope_vocab/`, not a generalised `style_vocab`.** The style service
+  is built around fields, scopes, closed scales, five link tables, scout records, coverage
+  and author blends, and takes per-entity locks a trope decision never needs; a `kind`
+  switch through it would put trope branches in the live style writer. Tropes have one link
+  table (`work_tropes`), no fields, and an open list of thousands. What is SHARED, not
+  copied: the `Discriminator` class (research loop, retries, outage handling, evidence gate,
+  answer checks), now with overridable prompt hooks whose style defaults are the old code
+  paths (golden tests pin the style prompts and evidence byte for byte); `research`'s note
+  parser; `generate_with_grounding`; `prompt_store` (the trope prompts are versioned files in
+  the same folder, under the same manifest and history guard); `outage`; and the digest's
+  window/lock/send engine (`style_vocab/digest.run_window_digest`), which the style digest now
+  calls with its unchanged subject and body. NOT shared: the decisions log and digest record
+  tables (a foreign key cannot point at two tables), the service functions, the run loop.
+- **Where the proposed stage goes.** `standardize_trope` step 3 creates the row with
+  `status = 'proposed'` (with its embedding, as before). Exact match: an approved or proposed
+  row is returned; a rejected row with an alias returns the alias target; a rejected row
+  without one is returned (the link is kept and never read, so a re-approval restores it).
+  The 0.85 semantic match considers approved and proposed rows, never rejected ones, and
+  stays automatic: routing every near-match through a grounded call would multiply the cost
+  by the tropes per book, and the over-collapse it caused (#70) was the fallback path.
+- **Migration `a4ff97e8b8da`** (down `7178d520873c`): `tropes` gains `status` (NOT NULL,
+  server default `approved`), `alias_to` (self foreign key), `decided_by`, `decided_at`,
+  `reason`, `created_at` (NOT NULL, default now()); checks on status, decider and alias
+  shape; a partial index on non-approved rows. New tables `trope_decisions` (append-only by
+  trigger, as `style_vocabulary_decisions`) and `trope_digests`. **Every existing trope is
+  approved** by the default, with no log row (`decided_by` NULL = before #204, like a seed).
+  The server default stays: the previous revision, still serving between the migration and
+  the deploy (ADR-058), inserts tropes without a status and keeps today's behaviour. No
+  clean-up of existing tropes in this change (owner question; the trial's `--existing` mode
+  measures what one would do).
+- **Readers see approved tropes only, writers see all.** Filtered on `Trope.status =
+  'approved'`: the display ranking `api/tropes.ranked_tropes` (works list, work detail, To
+  Read cards, the Librarian's trope names), the Analysis trope counts, the trope search arm
+  (nearest tropes and the ranking select), the negative-trope exclusion, `_vibe_score`,
+  `get_work_details`, the trope lift ranking, and the pitch `because_tropes` check. NOT
+  filtered, by design: persist's and the enrichment queue's "has a real trope" checks and the
+  enrichment sweep (a deep pass that produced only proposed or rejected tropes did produce
+  tropes; re-enqueueing it would buy the same proposals again, and an exact hit links the
+  same rejected rows), and the merge/dedup tools, which move links whatever the status. A
+  work whose real tropes were all rejected therefore shows none and is not requeued; it
+  regains them through an owner's re-approval or a manual re-scout.
+- **The catalog clean-up tools hold reviewed tropes** (`service.cleanup_held_trope_ids`):
+  `trope_backfill` (clean_catalog `--tropes`) never renames, merges or deletes, and the #70
+  `fallback_repair` never prunes, a trope that is not approved, that the decisions log
+  references, or that another trope aliases. Deleting one would fail on the append-only
+  log's foreign key and abort the whole apply (found in this PR's adversarial pass and by
+  Codex), and a proposed trope's fate belongs to the discriminator. Nor does it clean an
+  approved trope whose cleaned name IS such a trope: its links would move onto an unread row.
+- **Fallback genre/mood tropes are kept out of the discriminator structurally.** The fallback
+  writer creates rows `approved`, exact name only (#70 unchanged), so they never enter the
+  queue. A scout-proposed trope that some linked work holds as a genre/mood fallback (the
+  shared #111 predicate over that work's own genres and moods, never `justification`), or
+  whose name is a genre or mood ANY work in the catalog carries (the same predicate over the
+  catalog's tag set), is approved by the run without a model call, because the fallback
+  writer links such names by exact name and a fallback must stay readable for
+  genre-as-trope matching. The fallback writer follows an alias on an exact hit, as
+  `standardize_trope` does (review of PR #229). A proposal whose letters-only key equals exactly
+  one approved trope's ("Found family" / "Found Family") is aliased to it without a model
+  call. Both screens are logged as discriminator decisions with their reason.
+- **The trope discriminator** (`trope_vocab/discriminator.py`): research v1 opens with
+  `Run this web search first: "{term}" trope` and asks for short quotes; retries name
+  `"{term}" trope in books` then `"{term}" book review`. Decide v1 shows the proposal and its
+  scout description, the spelling and prior-alias lookups, and the 8 nearest approved tropes
+  by embedding with their descriptions (the only alias targets), and carries decide v2's
+  rules: a term that is also a genre or names a feeling may be accepted when the evidence
+  shows it used as a story pattern; alias only when reviewers use the two interchangeably
+  ("related, close, overlapping, a kind of" is not enough). Safety unchanged from ADR-085: no
+  accept without the provider's search record, a query containing the term, `VERIFIED: true`
+  and sources; any failed check or call is a deferral retried after 3 days; an outage stops
+  the run.
+- **Research v2: compound names (after the 2026-12-14 pre-migration prod trial).** v1 ran
+  the whole name as the exact search; on 20 existing tropes the search fired on 10 of 46
+  calls (record absent 36) and 12 were deferred, nearly all long compound names ("Dying God /
+  Gods Need Prayer Badly", "The Wild Child (Toddler Archetype)"), while short names
+  (Cryo-Sleep, Creepy Children's Show) searched and decided. v2 derives search terms
+  (`search_parts`: split on "/", parentheticals and a leading "The" dropped, multi-word parts
+  first, shortest first), quotes them on the first call and the retries, and keeps one
+  fallback of the key words unquoted (`search_plan`). The echo guard is met by a query that
+  holds every content word of any part (case, punctuation and filler words aside), through a
+  new `shortfall` hook whose style default is unchanged. The decide call (prompt v1
+  unchanged) sees the full name, the parts it was searched by, and approved tropes that differ
+  only in spelling from a part, which are alias targets too. Research and retry v1 are kept
+  in `prompt_files/history` and their golden cases render them. Hardened after an
+  independent review: a "/" is a split only when every side keeps two content words
+  ("Teacher/Student Romance", "Him/Her" are searched whole), so no single generic word can
+  pass the echo guard or VERIFIED; the key-word retry keeps every content word of the first
+  part (a 5-word cap made it fail the guard); parts with no letters match nothing; quotes
+  and "and/or" connectors are stripped. The re-trial on the same 20 tropes (v2 before this
+  hardening): search fired on 17 of 29 calls, 16 decided, 4 deferred.
+- **Service** (`trope_vocab/service.py`, the only writer of trope status, the decisions log
+  and the digest record): `decide` (accept / alias / reject; the owner may re-approve a
+  rejected trope), `remove` (owner; approved -> rejected, optionally with an alias that moves
+  the links and flattens aliases), `record_deferred`, `repoint_aliased_links` (start and end
+  of each run). One advisory lock (namespace 204) serializes decisions; times come from the
+  database clock after it (the digest window rule of ADR-085). Links move in ONE statement
+  (DELETE ... RETURNING into INSERT ... ON CONFLICT on `(work_id, trope_id)`, keeping the
+  higher relevance and the target's justification, else the source's: `trope_backfill`'s
+  fold). **An accept needs an embedding**: the row's own or one passed in; otherwise refused
+  (the run embeds the name, as `standardize_trope` does, before applying an accept).
+- **Cost and cap.** Per proposal: 1 to 3 grounded research calls (3 worst case), 1 ungrounded
+  decide call, at most 1 embedding; screened proposals cost nothing. The trope job runs
+  `--max-grounded-calls 50` (at least 16 proposals a day). The 1,500 grounded prompts a day
+  on gemini-2.5-flash are shared: style discriminator 50 + trope discriminator 50 + the
+  style re-scout (owner cap 1,300 while it runs) + enrichment. Past the free tier a grounded
+  prompt is $35 per 1,000: a full trope run costs at most $1.75. Each job's cap is its own;
+  nothing enforces the sum (as for the style jobs).
+- **Jobs** (`infra/13-trope-vocabulary-jobs.sh`): `trope-vocab-discriminator` (daily 03:30
+  Pacific) and `trope-vocab-digest` (Mondays 08:15 Pacific, its own email "Shelfwright
+  tropes: weekly digest"), reusing infra/12's job and scheduler service accounts (same
+  grants needed), triggers created PAUSED, no retries; deploy.yml moves both to each verified
+  image. **Trial** (`trial --input` / `trial --existing N`): reads the live tropes in a READ
+  ONLY transaction, makes the model calls with no session open, writes nothing.
+
+**Alternatives considered:**
+- Generalise `style_vocabulary` with a `trope` scope (tropes as vocabulary rows): rejected;
+  a data migration of every trope and every reader, and `work_tropes` carries relevance and
+  justification the style links do not have.
+- One decisions table for both with nullable `vocabulary_id` / `trope_id`: rejected; changes
+  the live style table and its CHECKs, for a digest that is sent separately anyway.
+- One combined weekly email: rejected for now; it changes the live style digest. Two emails
+  with separate windows also fail independently.
+- Discriminate the 0.85 near-matches too (the 2026-12-11 spec's "the automatic link would
+  become a suggestion"): rejected for cost (above); owner question.
+- Drop a link to a rejected trope (as a rejected style tag without alias is dropped):
+  rejected; keeping it unread makes the owner's re-approval a full undo.
+
+**Consequences / residuals:**
+- A proposed trope is invisible until decided: a new book whose tropes are all new shows none
+  until the run reaches them (16+ a day). The queue's length is in the digest.
+- Persist links a work to a trope with an ORM insert after its own lookup: if an alias moves
+  the same (work, target) link in between, persist's insert fails on the primary key, or the
+  two deadlock (persist also backfills the proposed trope's description) and Postgres aborts
+  one; either way nothing is half-written, the persist task retries and a decision is retried
+  once. Unlike the style service there is no per-work lock to serialize them: persist takes
+  none. A store that read the trope before an alias committed can link the now-rejected row;
+  the next run's sweep moves it.
+- A genre/mood-named trope the owner removed (or one rejected before any work carried that
+  genre or mood) still receives fallback links by exact name; they stay unread.
+- An alias is followed whatever its target's status: after the owner removes a target T with
+  no alias, a later exact hit on a spelling S that aliased T links T, unread (a spelling of a
+  removed trope is removed too; re-approving T restores both). `remove` without an alias
+  keeps such aliases, so the sweep never moves those links (review of PR #229).
+- `trope_backfill`'s canonicalisation creates new canonical rows through the server default
+  (approved); it no longer touches a trope under review (above).
+- The name check at accept uses the linked works' author names (titles share words with real
+  tropes); a character or place name is left to the decide prompt's rule and the digest.
+- Web pages reach the decide call through the research note (as ADR-085); the checks bound
+  what can be accepted and the digest plus `remove` are the backstop. The discriminator is
+  not fully deterministic on borderline terms; the owner corrects through the digest.

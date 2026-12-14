@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from agentic_librarian.style_vocab import discriminator, memory, research
+from agentic_librarian.style_vocab import discriminator, memory, prompt_store, research
 from agentic_librarian.style_vocab.discriminator import Neighbour, Proposal
 from agentic_librarian.style_vocab.prompts import build_classify_prompt
 from agentic_librarian.style_vocab.research import parse_research_note
@@ -297,10 +297,87 @@ def _discriminator_cases() -> dict[str, Case]:
     }
 
 
+def _trope_discriminator_cases() -> dict[str, Case]:
+    """The trope discriminator's prompts (GH #204, ADR-088), captured from their files when
+    they were added."""
+    from agentic_librarian.trope_vocab import discriminator as trope_discriminator
+
+    note = parse_research_note(
+        "- Quotes: {term} again\n- Meaning: strangers who become kin\nVERIFIED: true\nSOURCES: 2\n",
+        ('"Chosen Family" trope',),
+        ("u1", "u2"),
+    )
+    with_lookups = trope_discriminator.trope_proposal(
+        "Found-Family",
+        "A group of {outsiders} who become a family. " * 8,
+        (("Found Family", "Strangers become a chosen family.", 0.0412), ("Ragtag Crew", None, 0.2311)),
+        approved_names=("Found Family", "Ragtag Crew", "Mentor Dies"),
+        aliases=(("Found Familys", "Found Family"),),
+    )
+    bare = trope_discriminator.trope_proposal("Chosen Family", None, ())
+    compound = trope_discriminator.trope_proposal(
+        "The Innocent Facade/Benevolent Betrayer",
+        "A kindly figure who turns out to be the villain.",
+        (("Wolf in Sheep's Clothing", "A villain hides behind a kind face.", 0.1702),),
+        approved_names=("Wolf in Sheep's Clothing", "Benevolent-Betrayer"),
+    )
+    research, retry = "trope_discriminator_research", "trope_discriminator_retry_search"
+
+    # Version 1 took the whole name as the term; its cases render the retired files exactly as
+    # the version 1 builders did (a single `term`, and `search` from the front matter).
+    def retry_v1(term: str, number: int) -> str:
+        prompt = prompt_store.load(retry)
+        return prompt.render(search=f'"{term}" {prompt.value(f"retry.{number}")}')
+
+    return {
+        "trope_discriminator_research/plain": (
+            lambda: prompt_store.load(research).render(term="Enemies to Lovers"),
+            (research,),
+        ),
+        "trope_discriminator_research/braces": (
+            lambda: prompt_store.load(research).render(term="{term}'s Journey"),
+            (research,),
+        ),
+        "trope_discriminator_retry_search/1": (lambda: retry_v1("Found Family", 1), (retry,)),
+        "trope_discriminator_retry_search/2": (lambda: retry_v1("{search}", 2), (retry,)),
+        "trope_discriminator_research_v2/compound_slash": (
+            lambda: trope_discriminator.build_research_prompt("Dying God / Gods Need Prayer Badly"),
+            (research,),
+        ),
+        "trope_discriminator_research_v2/parenthetical_arrows": (
+            lambda: trope_discriminator.build_research_prompt("The Debunker Pattern (Claim → Exposure → Resolution)"),
+            (research,),
+        ),
+        "trope_discriminator_research_v2/plain_braces": (
+            lambda: trope_discriminator.build_research_prompt("{query}'s Journey"),
+            (research,),
+        ),
+        "trope_discriminator_retry_search_v2/keyword_fallback": (
+            lambda: trope_discriminator.build_retry_instruction(
+                trope_discriminator.search_plan("The Loyal Companion Pushed to the Margins")[1]
+            ),
+            (retry,),
+        ),
+        "trope_discriminator_decide/compound_parts": (
+            lambda: trope_discriminator.build_decide_prompt(compound, note),
+            ("trope_discriminator_decide",),
+        ),
+        "trope_discriminator_decide/lookups_and_neighbours": (
+            lambda: trope_discriminator.build_decide_prompt(with_lookups, note),
+            ("trope_discriminator_decide",),
+        ),
+        "trope_discriminator_decide/nothing_near": (
+            lambda: trope_discriminator.build_decide_prompt(bare, note),
+            ("trope_discriminator_decide",),
+        ),
+    }
+
+
 CASES: dict[str, Case] = {
     **_research_cases(),
     **_classify_cases(),
     **_probe_cases(),
     **_memory_cases(),
     **_discriminator_cases(),
+    **_trope_discriminator_cases(),
 }

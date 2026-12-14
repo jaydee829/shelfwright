@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session, aliased
 from agentic_librarian.db.get_or_create import insert_or_requery
 from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
+    TROPE_APPROVED,
     Author,
     Conversation,
     Edition,
@@ -303,7 +304,9 @@ def validate_because(
     tropes = None
     if isinstance(because_tropes, list) and because_tropes:
         on_work = session.execute(
-            select(Trope.name).join(WorkTrope, WorkTrope.trope_id == Trope.id).where(WorkTrope.work_id == work_id)
+            select(Trope.name)
+            .join(WorkTrope, WorkTrope.trope_id == Trope.id)
+            .where(WorkTrope.work_id == work_id, Trope.status == TROPE_APPROVED)
         ).scalars()
         tropes = match_because_tropes(because_tropes, on_work)
     title = None
