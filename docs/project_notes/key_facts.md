@@ -450,8 +450,11 @@ This file tracks important project configuration, constants, and environment det
   Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`); embeddings `gemini-embedding-001`.
 - **Grounding billing (Gemini 3+)**: per search query, 5,000 a month free account-wide, then
   $14 per 1,000. Tokens for 3.5 Flash-Lite: $0.30 in / $2.50 out per 1M.
-- **Usage rows name the model that answered** (`response.model_version`, else the requested
-  name). Budgets still match rows by the configured names (ADR-089 residual).
+- **Usage rows keep the REQUESTED model** (the grounded budgets count rows by the configured
+  names). The answering model is logged: `model_version` in each `grounded_search` line, and a
+  WARNING line `jsonPayload.message="gemini_model_rerouted"` (requested_model, model_version,
+  caller) whenever a Gemini response names a model that does not start with the requested
+  one. Alert on that line.
 - **Search log line**: every grounded Gemini call logs one JSON line, `jsonPayload.message =
   "grounded_search"`, with `requested_model`, `model_version`, `search_queries` (int),
   `grounding_record`, `caller`. Metric: filter
@@ -462,7 +465,9 @@ This file tracks important project configuration, constants, and environment det
   Gemini falls back to `GOOGLE_SEARCH_API_KEY` while the split rolls out
   (`core/api_keys.gemini_api_key`). Mounted on `librarian-api` and the jobs
   `style-rescout-apply`, `style-thin-sweep`, `style-vocab-discriminator`,
-  `trope-vocab-discriminator` (digest jobs need neither key).
+  `trope-vocab-discriminator` (deploy.yml re-asserts the jobs' mount on every deploy; digest
+  jobs need neither key). ADK: `GOOGLE_API_KEY` is filled only when neither it nor
+  `GEMINI_API_KEY` is set (google-genai reads `GEMINI_API_KEY` itself).
 
 ## API keys and GCP projects (2026-12-14)
 - **Books**: secret `librarian-google-books-key` v2 = a key in agentic-librarian-prod,

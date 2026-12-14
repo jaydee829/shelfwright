@@ -1,6 +1,7 @@
 """#100: grounded-scout + embedding metering. Fake response objects — no network, no DB
 (record_llm_call is monkeypatched to a recorder)."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -51,32 +52,51 @@ def test_record_gemini_usage(monkeypatch, usage, expected):
 USAGE = SimpleNamespace(prompt_token_count=10, candidates_token_count=5)
 
 
+def _json_lines(capsys) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+
+
 @pytest.mark.parametrize(
-    ("model_version", "recorded"),
+    ("model_version", "rerouted"),
     [
-        # GH #193: Google answered gemini-2.5-flash requests with 3.5 Flash-Lite; the row must say so.
-        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
-        (None, "gemini-2.5-flash"),
-        ("", "gemini-2.5-flash"),
+        # GH #193: Google answered gemini-2.5-flash requests with 3.5 Flash-Lite.
+        ("gemini-3.5-flash-lite", True),
+        ("gemini-2.5-flash-001", False),  # a version suffix of the requested model
+        ("gemini-2.5-flash", False),
+        (None, False),
+        ("", False),
     ],
 )
-def test_the_row_names_the_model_that_answered(monkeypatch, model_version, recorded):
+def test_the_row_keeps_the_requested_model_and_a_reroute_is_logged(monkeypatch, capsys, model_version, rerouted):
+    """The budgets count rows by the requested name (core/budgets), so the row never takes the
+    answering model; the reroute goes to a WARNING line an alert can catch."""
     rec = _Recorder()
     monkeypatch.setattr(grounded_llm, "record_llm_call", rec)
     response = SimpleNamespace(text="ok", usage_metadata=USAGE, model_version=model_version)
 
-    grounded_llm._record_gemini_usage("gemini-2.5-flash", response)
+    grounded_llm._record_gemini_usage("gemini-2.5-flash", response, "grounded_llm.generate")
 
-    assert rec.calls == [("gemini", recorded, 10, 5)]
+    assert rec.calls == [("gemini", "gemini-2.5-flash", 10, 5)]
+    expected = [
+        {
+            "severity": "WARNING",
+            "message": "gemini_model_rerouted",
+            "requested_model": "gemini-2.5-flash",
+            "model_version": model_version,
+            "caller": "grounded_llm.generate",
+        }
+    ]
+    assert _json_lines(capsys) == (expected if rerouted else [])
 
 
-def test_a_response_without_the_attribute_records_the_requested_model(monkeypatch):
+def test_a_reroute_is_logged_even_without_usage_metadata(monkeypatch, capsys):
     rec = _Recorder()
     monkeypatch.setattr(grounded_llm, "record_llm_call", rec)
 
-    grounded_llm._record_gemini_usage("gemini-3.5-flash-lite", SimpleNamespace(usage_metadata=USAGE))
+    grounded_llm._record_gemini_usage("m-requested", SimpleNamespace(model_version="m-other"), "x")
 
-    assert rec.calls == [("gemini", "gemini-3.5-flash-lite", 10, 5)]
+    assert rec.calls == []
+    assert [line["message"] for line in _json_lines(capsys)] == ["gemini_model_rerouted"]
 
 
 def _embed_client(response):
@@ -98,7 +118,7 @@ def test_embed_metering_records_only_on_cache_miss(monkeypatch):
     assert rec.calls == [("gemini", "m", len("some tag text!!") // 4, 0)]
 
 
-def test_embed_metering_names_the_model_that_answered_when_the_response_says(monkeypatch):
+def test_embed_metering_keeps_the_requested_model_and_logs_a_reroute(monkeypatch, capsys):
     from agentic_librarian.scouts import utils
 
     rec = _Recorder()
@@ -107,7 +127,16 @@ def test_embed_metering_names_the_model_that_answered_when_the_response_says(mon
     monkeypatch.setattr(utils, "get_shared_genai_client", lambda: _embed_client(fake_resp))
 
     utils.get_cached_embedding.cache_clear()
-    utils.get_cached_embedding("m", "another text")
+    utils.get_cached_embedding("gemini-embedding-001", "another text")
     utils.get_cached_embedding.cache_clear()
 
-    assert rec.calls == [("gemini", "embed-v2", len("another text") // 4, 0)]
+    assert rec.calls == [("gemini", "gemini-embedding-001", len("another text") // 4, 0)]
+    assert _json_lines(capsys) == [
+        {
+            "severity": "WARNING",
+            "message": "gemini_model_rerouted",
+            "requested_model": "gemini-embedding-001",
+            "model_version": "embed-v2",
+            "caller": "embeddings",
+        }
+    ]

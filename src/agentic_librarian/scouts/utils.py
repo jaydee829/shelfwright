@@ -7,7 +7,8 @@ from google import genai
 from google.genai import types
 
 from agentic_librarian.core.api_keys import gemini_api_key
-from agentic_librarian.core.usage import answered_model, record_llm_call
+from agentic_librarian.core.search_log import warn_if_rerouted
+from agentic_librarian.core.usage import record_llm_call
 
 # Current GA Gemini embedding model — the single source of truth for the model name (managers
 # and the #123 warm-before-session callers all reference this instead of copying the string).
@@ -90,5 +91,6 @@ def get_cached_embedding(model_name: str, text: str) -> list[float]:
     # #100: embed responses expose no token counts and lru_cache means only MISSES reach
     # here — record per network call with a documented chars//4 estimate (visibility, not
     # billing-grade; embeddings are $0.15/M).
-    record_llm_call("gemini", answered_model(model_name, response), len(text) // 4, 0)
+    warn_if_rerouted(model_name, response, "embeddings")
+    record_llm_call("gemini", model_name, len(text) // 4, 0)
     return response.embeddings[0].values

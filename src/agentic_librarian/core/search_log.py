@@ -1,57 +1,44 @@
-"""One structured log line per grounded Gemini call, for a log-based metric (GH #193, ADR-089).
+"""Structured log lines for Gemini metering alerts (GH #193, ADR-089).
 
-On Gemini 3+ Google bills grounding per search QUERY, 5,000 a month free across the whole
-account, then $14 per 1,000. Usage rows count calls, not searches, so the search count is
-logged here and summed by a Cloud Logging metric that an alert can watch.
+Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
+``jsonPayload`` (``severity`` becomes the entry's severity):
 
-The app configures no logging (uvicorn sets up only its own loggers), so this logger carries
-its own handler: one JSON object per line on stdout, which Cloud Run and Cloud Run jobs parse
-into ``jsonPayload`` (``severity`` becomes the entry's severity). Metric filter:
-``jsonPayload.message="grounded_search"``; sum ``jsonPayload.search_queries``.
+* ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
+  grounding per search QUERY, 5,000 a month free across the whole account, then $14 per
+  1,000. Usage rows count calls, not searches, so the count is logged here and summed by a
+  log-based metric. ``search_queries`` is the number of queries in the response's grounding
+  record; Google can bill searches the record leaves out, so it is a lower bound.
+* ``gemini_model_rerouted`` (WARNING), when a response names a model that is not the one
+  requested. Usage rows keep the REQUESTED name because the grounded budgets count rows by it
+  (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
+  2026-12-01) gets noticed.
 
-``search_queries`` is the number of queries in the response's grounding record. Google can
-bill searches the record leaves out, so it is a lower bound on billed queries. Nothing here
-logs prompt text, query text, titles or reader data.
+The lines are written directly, not through ``logging``: the app configures no logging, and
+a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
+duplicate nor silence them. Nothing here logs prompt text, query text, titles or reader data.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import sys
+import threading
 
-EVENT = "grounded_search"
-LOGGER_NAME = "agentic_librarian.grounded_search"
+GROUNDED_SEARCH = "grounded_search"
+MODEL_REROUTED = "gemini_model_rerouted"
 
-
-class _CloudJsonFormatter(logging.Formatter):
-    def format(self, record: logging.LogRecord) -> str:
-        payload = {"severity": record.levelname, "message": record.getMessage()}
-        payload.update(getattr(record, "search_fields", {}))
-        return json.dumps(payload, sort_keys=True)
+_write_lock = threading.Lock()
 
 
-class _StdoutHandler(logging.StreamHandler):
-    """Writes to whatever ``sys.stdout`` is at emit time (pytest and uvicorn swap it)."""
-
-    def __init__(self) -> None:
-        super().__init__(sys.stdout)
-
-    @property
-    def stream(self):  # type: ignore[override]
-        return sys.stdout
-
-    @stream.setter
-    def stream(self, _value) -> None:
+def _emit(severity: str, message: str, fields: dict[str, object]) -> None:
+    line = json.dumps({"severity": severity, "message": message, **fields}, sort_keys=True)
+    try:
+        with _write_lock:
+            stream = sys.stdout
+            stream.write(line + "\n")
+            stream.flush()
+    except (OSError, ValueError):  # a closed or broken stdout must not fail the model call
         pass
-
-
-logger = logging.getLogger(LOGGER_NAME)
-logger.setLevel(logging.INFO)
-if not any(isinstance(handler, _StdoutHandler) for handler in logger.handlers):
-    _handler = _StdoutHandler()
-    _handler.setFormatter(_CloudJsonFormatter())
-    logger.addHandler(_handler)
 
 
 def log_grounded_search(
@@ -62,7 +49,7 @@ def log_grounded_search(
     grounding_record: str | None,
     caller: str,
 ) -> None:
-    """Log one grounded call.
+    """Write one ``grounded_search`` line.
 
     Args:
         requested_model: The model the call asked for.
@@ -80,4 +67,27 @@ def log_grounded_search(
     }
     if search_queries is not None:
         fields["search_queries"] = int(search_queries)
-    logger.info(EVENT, extra={"search_fields": fields})
+    _emit("INFO", GROUNDED_SEARCH, fields)
+
+
+def response_model_version(response) -> str | None:
+    """``response.model_version`` when it is a non-empty string, else None."""
+    version = getattr(response, "model_version", None)
+    return version if isinstance(version, str) and version else None
+
+
+def warn_if_rerouted(requested_model: str, response, caller: str) -> None:
+    """Write a ``gemini_model_rerouted`` WARNING line when the response names a model that
+    does not start with ``requested_model`` (a version suffix of the same model is not a
+    reroute). Silent when the response names no model. Never raises."""
+    try:
+        version = response_model_version(response)
+        if version is None or version.startswith(requested_model):
+            return
+        _emit(
+            "WARNING",
+            MODEL_REROUTED,
+            {"requested_model": requested_model, "model_version": version, "caller": caller},
+        )
+    except Exception:  # noqa: BLE001 - metering must not fail the call it describes
+        pass

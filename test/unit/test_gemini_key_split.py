@@ -137,27 +137,66 @@ def test_the_trope_manager_needs_only_the_gemini_key(keys):
         TropeManager(session=None)
 
 
-@pytest.mark.parametrize(("gemini", "search", "expected"), [(GEMINI, SEARCH, GEMINI), (None, SEARCH, SEARCH)])
-def test_adk_credentials_come_from_the_gemini_key(monkeypatch, keys, gemini, search, expected):
+@pytest.fixture
+def no_google_api_key(monkeypatch):
+    """Unset GOOGLE_API_KEY so that teardown restores it: a delenv of an unset variable records
+    nothing, and the code under test may write it."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "placeholder")
+    monkeypatch.delenv("GOOGLE_API_KEY")
+
+
+def test_adk_credentials_leave_the_gemini_key_to_google_genai(keys, no_google_api_key):
+    """google-genai reads GOOGLE_API_KEY, then GEMINI_API_KEY, and warns on every client when
+    both are set; copying GEMINI_API_KEY into GOOGLE_API_KEY would add that warning."""
+    from google.genai._api_client import get_env_api_key
+
     from agentic_librarian.agents import runtime
 
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    keys(gemini, search)
+    keys(GEMINI, SEARCH)
 
     runtime._ensure_adk_credentials()
 
-    assert os.environ["GOOGLE_API_KEY"] == expected
+    assert "GOOGLE_API_KEY" not in os.environ
+    assert get_env_api_key() == GEMINI  # what ADK's genai client will use
+
+
+def test_adk_credentials_fall_back_to_the_pre_split_key_when_no_gemini_key(keys, no_google_api_key):
+    from agentic_librarian.agents import runtime
+
+    keys(None, SEARCH)
+
+    runtime._ensure_adk_credentials()
+
+    assert os.environ["GOOGLE_API_KEY"] == SEARCH
 
 
 def test_adk_credentials_keep_an_explicit_google_api_key(monkeypatch, keys):
     from agentic_librarian.agents import runtime
 
     monkeypatch.setenv("GOOGLE_API_KEY", "explicit")
-    keys(GEMINI, SEARCH)
+    keys(None, SEARCH)
 
     runtime._ensure_adk_credentials()
 
     assert os.environ["GOOGLE_API_KEY"] == "explicit"
+
+
+@pytest.mark.parametrize(("google", "warned"), [("a-different-key", True), (GEMINI, False)])
+def test_two_different_adk_keys_warn_once_without_the_values(monkeypatch, keys, caplog, google, warned):
+    from agentic_librarian.agents import runtime
+
+    monkeypatch.setattr(runtime, "_warned_key_mismatch", False)
+    monkeypatch.setenv("GOOGLE_API_KEY", google)
+    keys(GEMINI, SEARCH)
+    caplog.set_level("WARNING", logger=runtime.__name__)
+
+    runtime._ensure_adk_credentials()
+    runtime._ensure_adk_credentials()
+
+    messages = [r.getMessage() for r in caplog.records if r.name == runtime.__name__]
+    assert len(messages) == (1 if warned else 0)
+    assert all(GEMINI not in m and google not in m for m in messages)
+    assert os.environ["GOOGLE_API_KEY"] == google
 
 
 class _FakeCse:

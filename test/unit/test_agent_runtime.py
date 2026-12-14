@@ -22,7 +22,9 @@ def test_all_mesh_agents_have_a_model():
 
 
 def test_ensure_adk_credentials_falls_back(monkeypatch):
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    # set-then-delete so teardown restores the unset state after the code writes the variable
+    monkeypatch.setenv("GOOGLE_API_KEY", "placeholder")
+    monkeypatch.delenv("GOOGLE_API_KEY")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", "fallback-key-123")
     runtime._ensure_adk_credentials()

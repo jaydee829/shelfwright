@@ -13,7 +13,7 @@ from google.genai import types
 
 from agentic_librarian.agents.backends import get_backend
 from agentic_librarian.agents.services import create_agent_mesh
-from agentic_librarian.core.api_keys import gemini_api_key
+from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.scouts.grounded_llm import gemini_token_counts
 
@@ -28,15 +28,25 @@ APP_NAME = "agentic_librarian"
 
 logger = logging.getLogger(__name__)
 
+_warned_key_mismatch = False
+
 
 def _ensure_adk_credentials() -> None:
-    """ADK's Gemini model authenticates via GOOGLE_API_KEY. Populate it from the Gemini key
-    (core/api_keys: GEMINI_API_KEY, else GOOGLE_SEARCH_API_KEY during the key split) if it
-    isn't set."""
-    if not os.environ.get("GOOGLE_API_KEY"):
-        key = gemini_api_key()
-        if key:
-            os.environ["GOOGLE_API_KEY"] = key
+    """Make sure ADK's Gemini model finds a key. ADK builds its genai client from the
+    environment, and google-genai reads GOOGLE_API_KEY, then GEMINI_API_KEY (warning on every
+    client when both are set). So GEMINI_API_KEY is left to google-genai, and GOOGLE_API_KEY is
+    filled from the pre-split GOOGLE_SEARCH_API_KEY only when neither is set (GH #193)."""
+    global _warned_key_mismatch
+    google_key = os.environ.get("GOOGLE_API_KEY")
+    gemini_key = os.environ.get(GEMINI_KEY_ENV)
+    if google_key and gemini_key and google_key != gemini_key and not _warned_key_mismatch:
+        _warned_key_mismatch = True
+        logger.warning("GOOGLE_API_KEY and GEMINI_API_KEY hold different keys; google-genai and ADK use GOOGLE_API_KEY")
+    if google_key or gemini_key:
+        return
+    fallback = gemini_api_key()
+    if fallback:
+        os.environ["GOOGLE_API_KEY"] = fallback
 
 
 def build_runner() -> Runner:

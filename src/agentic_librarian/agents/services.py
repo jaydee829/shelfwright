@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from agentic_librarian.agents import prompts
 from agentic_librarian.agents.schemas import Targets
-from agentic_librarian.core.search_log import log_grounded_search
+from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
 from agentic_librarian.mcp.server import (
@@ -67,12 +67,13 @@ def _log_explorer_search(callback_context, llm_response) -> None:
     each of its model responses logs the same ``grounded_search`` line. Returns None, which
     leaves the response unchanged; never raises, since an exception here would fail the turn."""
     try:
+        requested = _grounding_model()
+        warn_if_rerouted(requested, llm_response, "adk.explorer")
         meta = getattr(llm_response, "grounding_metadata", None)
         queries = [q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q]
-        version = getattr(llm_response, "model_version", None)
         log_grounded_search(
-            requested_model=_grounding_model(),
-            model_version=version if isinstance(version, str) and version else None,
+            requested_model=requested,
+            model_version=response_model_version(llm_response),
             search_queries=len(queries),
             grounding_record="absent" if meta is None else ("present" if queries else "empty"),
             caller="adk.explorer",

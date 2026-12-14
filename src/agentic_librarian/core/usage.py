@@ -28,17 +28,6 @@ def set_db_manager(new_manager: DatabaseManager):
     db_manager = new_manager
 
 
-def answered_model(requested: str, response) -> str:
-    """The model a Gemini response says answered (``model_version``), else ``requested``.
-
-    Google can serve a request from another model than the one named: since 2026-12-01 a
-    request for gemini-2.5-flash is answered by gemini-3.5-flash-lite (GH #193). Metering the
-    requested name hid that.
-    """
-    version = getattr(response, "model_version", None)
-    return version if isinstance(version, str) and version else requested
-
-
 def record_llm_call(
     vendor: str,
     model: str,

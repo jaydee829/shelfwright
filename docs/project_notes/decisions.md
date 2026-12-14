@@ -4043,7 +4043,7 @@ retry existed):
   what can be accepted and the digest plus `remove` are the backstop. The discriminator is
   not fully deterministic on borderline terms; the owner corrects through the digest.
 
-### ADR-089: The grounded model is pinned to gemini-3.5-flash-lite, usage rows name the model that answered, every grounded call logs a countable `grounded_search` line, and Gemini gets its own key (2026-12-14)
+### ADR-089: The grounded model is pinned to gemini-3.5-flash-lite, usage rows keep the requested model while the logs name the one that answered (with a reroute warning), every grounded call logs a countable `grounded_search` line, and Gemini gets its own key (2026-12-14)
 
 **Context:**
 - GH #193. Google shut down `gemini-2.5-flash` on 2026-12-01. A project that had used it is
@@ -4069,11 +4069,19 @@ retry existed):
   `TOKEN_PRICES` has its row ($0.30 in / $2.50 out per 1M, aistudio model page 2026-12-14);
   unknown models are priced as the fallback model (same numbers as before). The style cost
   dry run now uses per-query billing for the default model.
-- **Record the model that answered.** `core/usage.answered_model(requested, response)` returns
-  `response.model_version` when it is a non-empty string, else the requested name. Used by
-  `grounded_llm._record_gemini_usage` (the grounded scouts, the style scout and discriminators,
-  the web fallback) and the embedding recorder (`scouts/utils`; embed responses carry no
-  version today, so it falls back).
+- **Usage rows keep the REQUESTED model; the answering model goes to the logs.** The grounded
+  budgets (`core/budgets.grounded_calls_today`) count rows whose model is in
+  `tiers.grounded_model_names()`, the configured names. A row under the answering model (a
+  reroute, or a version suffix) would escape them and the per-user and global grounded limits
+  would silently read 0, so `Usage.model` stays the requested name everywhere (no migration).
+  The answering model is in every `grounded_search` line (`model_version`), and every Gemini
+  call that records usage (grounded and ungrounded scout calls, the decide/classify calls, the
+  web fallback, embeddings, the Explorer) writes a `gemini_model_rerouted` WARNING line when
+  the response's `model_version` does not start with the requested name: requested_model,
+  model_version, caller. A log-based alert on `jsonPayload.message="gemini_model_rerouted"`
+  catches the next silent reroute. The chat mesh is unchanged: `agents/runtime.py` records
+  `event.model_version` as before; chat is budgeted by message count
+  (`budgets.chat_turns_today`), not by usage rows.
 - **One `grounded_search` log line per grounded Gemini call** (`core/search_log`): a JSON
   object on stdout, parsed by Cloud Run into `jsonPayload`, with `message: "grounded_search"`,
   `severity`, `requested_model`, `model_version`, `search_queries` (queries in the grounding
@@ -4081,35 +4089,43 @@ retry existed):
   (`grounded_llm.generate`, `grounded_llm.generate_with_grounding`, `web_identify.search`,
   `adk.explorer`). Never prompt or query text. The Explorer logs through an ADK
   `after_model_callback`, so the chat mesh's AgentTool and the one-shot pipeline both count.
-  The logger carries its own handler because the app configures no logging (uvicorn sets up
-  only its own loggers). Log-based metric: filter `jsonPayload.message="grounded_search"`;
+  Both lines are written straight to stdout, not through `logging`: the app configures no
+  logging (uvicorn sets up only its own loggers), and a later `basicConfig` or a `dictConfig`
+  that disables existing loggers must neither duplicate nor silence them. Log-based metric:
+  filter `jsonPayload.message="grounded_search"`;
   a counter for calls and a distribution on `EXTRACT(jsonPayload.search_queries)` summed for
   queries; alert well before 5,000 a month.
 - **Split the key.** `core/api_keys`: Gemini reads `GEMINI_API_KEY`, then (during rollout)
   `GOOGLE_SEARCH_API_KEY`; Custom Search reads `GOOGLE_SEARCH_API_KEY` only and never falls
-  back to the Gemini key. Every genai client and `_ensure_adk_credentials` use it. Secret
-  `librarian-gemini-key` (`SECRET_GEMINI`) is mounted as `GEMINI_API_KEY` on the service
-  (deploy.yml, unconditional) and on the three grounded jobs (infra/11, 12, 13; the job SAs
-  get read access in 11 and 12). infra/09 creates it like the other key secrets.
+  back to the Gemini key. Every genai client uses it. ADK builds its genai client from the
+  environment, and google-genai reads `GOOGLE_API_KEY` then `GEMINI_API_KEY` (warning on every
+  client when both are set), so `_ensure_adk_credentials` leaves `GEMINI_API_KEY` to
+  google-genai and fills `GOOGLE_API_KEY` from `GOOGLE_SEARCH_API_KEY` only when neither is
+  set; two different keys in both get one warning. Secret `librarian-gemini-key`
+  (`SECRET_GEMINI`) is mounted as `GEMINI_API_KEY` on the service (deploy.yml, unconditional)
+  and on the four Gemini jobs: the infra/11, 12, 13 create commands, and deploy.yml's job
+  image update (`--update-secrets`, for `style-rescout-apply`, `style-thin-sweep`,
+  `style-vocab-discriminator`, `trope-vocab-discriminator`; not the digests), because the
+  setup scripts are one-shot and the jobs already exist. The job SAs get read access in 11
+  and 12. infra/09 creates it like the other key secrets.
 
 **Rollout order:** create `librarian-gemini-key` with a Gemini-only key and grant the runtime
 SA, `style-rescout-job@` and `style-vocab-job@` read access BEFORE the merge (deploy.yml
-mounts it unconditionally; a missing secret fails every deploy). Deploy. Then add the mount to
-the existing jobs (`gcloud run jobs update <job> --update-secrets=GEMINI_API_KEY=librarian-gemini-key:latest`
-for `style-rescout-apply`, `style-thin-sweep`, `style-vocab-discriminator`,
-`trope-vocab-discriminator`): the setup scripts are one-shot and the deploy only moves the
-image. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom Search.
+mounts it unconditionally on the service and the four jobs; a missing secret fails the
+deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom Search.
 
 **Consequences / residuals:**
-- The grounded budgets (`core/budgets`) count usage rows whose model is one of the configured
-  names. A response that names another model (a versioned suffix, or an override to a retired
-  model that Google reroutes) is recorded under that name and escapes the budgets; the
-  `grounded_search` line still counts it. On deploy day the earlier rows (recorded as
-  `gemini-2.5-flash`) stop counting, so the budgets restart for the rest of that UTC day.
+- Usage data does not say which model answered; the logs do (`grounded_search`,
+  `gemini_model_rerouted`). Cost reports priced from usage rows use the requested model's
+  price.
+- On deploy day the earlier rows (recorded as `gemini-2.5-flash`) stop counting against the
+  grounded budgets (now keyed on `gemini-3.5-flash-lite`), so they restart for the rest of
+  that UTC day.
 - `search_queries` is a lower bound on billed queries: Google can bill searches the response
   record leaves out.
-- Until the jobs are updated by hand they read the pre-split key through the fallback; that
-  stops working once `GOOGLE_SEARCH_API_KEY` is restricted to Custom Search.
+- If the chat model were ever rerouted onto a grounded model's name, chat rows (which record
+  `event.model_version`) would count against the grounded budgets: over-counting, the safe
+  direction.
 - The Claude backend still records the configured `CLAUDE_MODEL` (its result message names no
   model); this ADR is about Gemini.
 - ADR-080's JSON + search observation was made on 3.5 Flash-Lite (corrected in place there);

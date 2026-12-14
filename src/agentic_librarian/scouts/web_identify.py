@@ -487,7 +487,7 @@ class GeminiWebSearch:
         response = self._client.models.generate_content(
             model=self.model_name, contents=prompt, config={"tools": [{"google_search": {}}]}
         )
-        grounded_llm._record_gemini_usage(self.model_name, response)
+        grounded_llm._record_gemini_usage(self.model_name, response, "web_identify.search")
         grounded_llm._log_grounded_search(self.model_name, response, "web_identify.search")
         meta = grounded_llm._grounding_metadata(response)
         queries = tuple(q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q)
@@ -502,7 +502,7 @@ class GeminiWebSearch:
         from agentic_librarian.scouts import grounded_llm
 
         response = self._client.models.generate_content(model=self.model_name, contents=prompt, config={"tools": []})
-        grounded_llm._record_gemini_usage(self.model_name, response)
+        grounded_llm._record_gemini_usage(self.model_name, response, "web_identify.extract")
         return grounded_llm._extract_text(response) or ""
 
 

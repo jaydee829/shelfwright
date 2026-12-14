@@ -14,9 +14,9 @@ from typing import Protocol, runtime_checkable
 from google import genai
 
 from agentic_librarian.core.api_keys import gemini_api_key
-from agentic_librarian.core.search_log import log_grounded_search
+from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
-from agentic_librarian.core.usage import answered_model, record_llm_call
+from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.llm_retry import genai_http_options
 
 logger = logging.getLogger(__name__)
@@ -122,20 +122,22 @@ def gemini_token_counts(usage_metadata) -> tuple[int, int]:
     )
 
 
-def _record_gemini_usage(model_name: str, response) -> None:
+def _record_gemini_usage(model_name: str, response, caller: str = "gemini") -> None:
     """Meter at the RESPONSE object (#100): the SDK's HTTP-level 429/5xx retry must not
     double-count; scout-level retries are genuinely separate billable calls and each
     records via its own response. record_llm_call never raises (warns + drops when no
     user is in context, e.g. pre-#100 queued tasks).
 
-    The row names the model that answered (``model_version``), not ``model_name`` (GH #193).
-    The grounded budgets count rows by the configured names (core/budgets), so a call that
-    another model answers escapes them; the ``grounded_search`` log line still counts it."""
+    The row keeps the REQUESTED ``model_name`` even when another model answered: the grounded
+    budgets count rows by the configured names (core/budgets), so recording the answering
+    model would let rerouted calls escape them. A reroute is reported by the
+    ``gemini_model_rerouted`` log line instead (GH #193, ADR-089)."""
+    warn_if_rerouted(model_name, response, caller)
     um = getattr(response, "usage_metadata", None)
     if um is None:
         return
     input_tokens, output_tokens = gemini_token_counts(um)
-    record_llm_call("gemini", answered_model(model_name, response), input_tokens, output_tokens)
+    record_llm_call("gemini", model_name, input_tokens, output_tokens)
 
 
 def _log_grounded_search(model_name: str, response, caller: str) -> None:
@@ -143,10 +145,9 @@ def _log_grounded_search(model_name: str, response, caller: str) -> None:
     raises: the call is already paid for, and its answer matters more than the line."""
     try:
         queries, _uris = _extract_grounding(response)
-        version = getattr(response, "model_version", None)
         log_grounded_search(
             requested_model=model_name,
-            model_version=version if isinstance(version, str) and version else None,
+            model_version=response_model_version(response),
             search_queries=len(queries),
             grounding_record=_grounding_record(response),
             caller=caller,
@@ -170,7 +171,7 @@ class GeminiGroundedLLM:
             contents=prompt,
             config={"tools": [{"google_search": {}}] if use_grounding else []},
         )
-        _record_gemini_usage(self.model_name, response)
+        _record_gemini_usage(self.model_name, response, "grounded_llm.generate")
         if use_grounding:
             _log_grounded_search(self.model_name, response, "grounded_llm.generate")
         return _extract_text(response) or ""
@@ -188,7 +189,7 @@ class GeminiGroundedLLM:
             contents=prompt,
             config={"tools": [{"google_search": {}}]},
         )
-        _record_gemini_usage(self.model_name, response)
+        _record_gemini_usage(self.model_name, response, "grounded_llm.generate_with_grounding")
         _log_grounded_search(self.model_name, response, "grounded_llm.generate_with_grounding")
         queries, uris = _extract_grounding(response)
         return GroundedAnswer(_extract_text(response) or "", queries, uris, _grounding_record(response))
