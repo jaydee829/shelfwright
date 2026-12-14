@@ -125,10 +125,14 @@ _VERIFIED = re.compile(r"^\s*\**\s*VERIFIED\s*\**\s*:\s*\**\s*(true|false)\b", r
 
 @dataclass(frozen=True)
 class WebSource:
-    """One grounding source: the URI the provider gave and the site's domain, when known."""
+    """One grounding source: the URI the provider gave and the site's domain (derived, see
+    `source_domain`), plus the page `title` and `domain` exactly as the provider returned them,
+    for the operator's trial (scripts/web_fallback_trial.py)."""
 
     uri: str | None
     domain: str | None
+    title: str | None = None
+    sdk_domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -455,11 +459,13 @@ def sources_of(chunks: Sequence[object]) -> tuple[WebSource, ...]:
         web = getattr(chunk, "web", None)
         if web is None:
             continue
-        uri = getattr(web, "uri", None)
+        uri, title, domain = (getattr(web, name, None) for name in ("uri", "title", "domain"))
         out.append(
             WebSource(
                 uri if isinstance(uri, str) else None,
-                source_domain(uri, getattr(web, "title", None), getattr(web, "domain", None)),
+                source_domain(uri, title, domain),
+                title=title if isinstance(title, str) else None,
+                sdk_domain=domain if isinstance(domain, str) else None,
             )
         )
     return tuple(out)

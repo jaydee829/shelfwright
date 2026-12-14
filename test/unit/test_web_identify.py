@@ -330,7 +330,10 @@ def test_the_provider_reads_queries_and_source_domains_from_the_grounding_record
     assert evidence == wi.WebEvidence(
         text=NOTE,
         queries=("clockmakers daughter jane indie",),
-        sources=(wi.WebSource(redirect + "a", "goodreads.com"), wi.WebSource(redirect + "b", "janeindie.com")),
+        sources=(
+            wi.WebSource(redirect + "a", "goodreads.com", title="goodreads.com"),
+            wi.WebSource(redirect + "b", "janeindie.com", title="janeindie.com"),
+        ),
         record="present",
     )
     assert calls == [("gemini-2.5-flash", "the question", {"tools": [{"google_search": {}}]})]
