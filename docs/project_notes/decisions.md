@@ -4095,6 +4095,13 @@ retry existed):
   filter `jsonPayload.message="grounded_search"`;
   a counter for calls and a distribution on `EXTRACT(jsonPayload.search_queries)` summed for
   queries; alert well before 5,000 a month.
+- **Built (2026-12-14):** one distribution, `gemini_search_queries` (its `_count` is calls,
+  its `_sum` is searches; label `caller`), and one counter, `gemini_model_rerouted` (labels
+  `requested_model`, `model_version`), both filtered on `resource.type=("cloud_run_revision"
+  OR "cloud_run_job")`. They live in `infra/monitoring/log-metrics/` and are applied by
+  `infra/10-monitoring.sh`, with the PromQL alerts `gemini-search-queries-daily` (> 500
+  searches in 24 h) and `gemini-model-rerouted` (any line in an hour); runbook
+  `monitoring-alerts.md`.
 - **Split the key.** `core/api_keys`: Gemini reads `GEMINI_API_KEY`, then (during rollout)
   `GOOGLE_SEARCH_API_KEY`; Custom Search reads `GOOGLE_SEARCH_API_KEY` only and never falls
   back to the Gemini key. Every genai client uses it. ADK builds its genai client from the

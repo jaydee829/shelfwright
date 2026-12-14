@@ -1,11 +1,14 @@
 # Runbook: monitoring and alerts (GH #114, ADR-067)
 
-Operator-run. One email channel, one uptime check, eleven alert policies. Everything is
-defined in the repo and applied by `infra/10-monitoring.sh`; nothing is configured by hand
-in the console.
+Operator-run. One email channel, one uptime check, two log-based metrics, thirteen alert
+policies. Everything is defined in the repo and applied by `infra/10-monitoring.sh`; nothing
+is configured by hand in the console.
 
 - Policies: `infra/monitoring/policies/<key>.json` (one file per alert; `<key>` is also the
   policy's `policy_key` label and the anchor of its section below).
+- Log-based metrics: `infra/monitoring/log-metrics/<name>.yaml` (GH #193, ADR-089; the
+  metric's name is the file name). They are applied before the policies, because a PromQL
+  policy is refused when the metric it names does not exist yet.
 - Rollback and restore procedures: [`rollback.md`](rollback.md).
 
 **Where this runs:** a plain WSL shell at `~/agentic_librarian` with `gcloud` signed in as a
@@ -32,6 +35,65 @@ TS = <https://cloud.google.com/run/docs/troubleshooting>.
 | `sql-disk` | disk utilization > 80% for 10 min | `cloudsql.googleapis.com/database/disk/utilization` (GAUGE DOUBLE, fraction) | 10 GB disk; a full disk stops writes, and PITR logs share it. 80% leaves days, not hours. | M-C |
 | `sql-connections` | > 20 backends for 5 min | `cloudsql.googleapis.com/database/postgresql/num_backends` (GAUGE INT64, summed over databases) | The tier's default `max_connections` is 25 (<https://cloud.google.com/sql/docs/postgres/flags>, "tiny" row); the app is sized for 14 (2 instances x 7). | M-C |
 | `sql-cpu` | CPU utilization > 90% for 15 min | `cloudsql.googleapis.com/database/cpu/utilization` (GAUGE DOUBLE, fraction) | Shared-core tier: bursts during imports are normal, a 15-minute plateau is not. | M-C |
+| `gemini-search-queries-daily` | more than 500 Gemini web searches in the last 24 h | log metric `gemini_search_queries` (DELTA DISTRIBUTION, one point per `grounded_search` line valued at its `search_queries`), PromQL on `_sum` | Gemini 3 grounding is billed per search: 5,000 a month free, then $14 per 1,000 (ADR-089). 500 a day would use the month in ten days. A lower bound: Google can bill searches the response does not list. | PQ-A, PQ-M, PQ-C (below) |
+| `gemini-model-rerouted` | any `gemini_model_rerouted` line in the last hour | log metric `gemini_model_rerouted` (DELTA INT64, labels `requested_model`, `model_version`), PromQL | Google answering with another model is never expected: it is how the 2026-12-01 shutdown of gemini-2.5-flash went unnoticed for two weeks. | PQ-A, PQ-M, PQ-C |
+
+### PromQL on the two log-based metrics (GH #193)
+
+Docs read on 2026-12-14:
+PQ-A = <https://docs.cloud.google.com/monitoring/promql/create-promql-alerts> (the
+`conditionPrometheusQueryLanguage` fields; one condition per PromQL policy; incidents ignore
+`autoClose` and close after max(270 s, 2 x evaluation interval)),
+PQ-L = <https://docs.cloud.google.com/monitoring/alerts/using-promql> ("You can only alert on
+the most recent 25 hours of data" for custom and user-defined log-based metrics; `rate`
+ranges at least as long as the evaluation interval),
+PQ-M = <https://docs.cloud.google.com/monitoring/promql/promql-mapping> (name mapping: first
+`/` to `:`, the rest to `_`, so `logging.googleapis.com/user/X` is
+`logging_googleapis_com:user_X`; a distribution is queried through `_sum`, `_count` or
+`_bucket`; log-based metrics map to several resource types and need a `monitored_resource`
+matcher),
+PQ-C = <https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/promql-differences>
+("Monarch counter samples are stored with a time range"; interpolation and extrapolation in
+`rate`/`increase` differ from Prometheus),
+API = <https://docs.cloud.google.com/monitoring/api/ref_v3/rest/v3/projects.alertPolicies>
+(`evaluationInterval` "must be a positive multiple of 30 seconds"; `duration` defaults to 0).
+
+The docs do not say which function sums a DELTA metric over a window, so it was measured
+read-only against prod's PromQL query API on 2026-12-14, over the same 24 h, against the v3
+API's `ALIGN_SUM` as ground truth:
+
+| Metric (DELTA) | `sum_over_time(...[24h])` | `increase(...[24h])` | v3 ALIGN_SUM / ALIGN_DELTA |
+|---|---|---|---|
+| `run.googleapis.com/request_count` | 2030 | 2264 | 2030 |
+| `run.googleapis.com/request_latencies` `_count` (DISTRIBUTION) | 2030 | 2264 | 2030 |
+| `run.googleapis.com/request_latencies` `_sum` | 205,909 | 207,042 | 2030 x mean 101.43 = 205,909 |
+| `cloudtasks.googleapis.com/queue/task_attempt_count` | 42 | 42 | 42 |
+
+So the policies use **`sum_over_time`**, which is exact on DELTA points; `increase`
+extrapolates to the window edges and over-counted by up to 11%. The same session showed:
+
+- a selector without `monitored_resource` is refused ("must specify a label matcher on the
+  'monitored_resource' label because multiple monitored resource types [cloud_run_job
+  cloud_run_revision] are possible");
+- a regex matcher (`monitored_resource=~"a|b"`) is refused ("must specify an exact
+  monitored resource name");
+
+so each query sums the two resources separately. In the search alert each side ends in
+`or vector(0)`, because a sum over a resource with no points is empty and an empty side would
+empty the whole `+`. The reroute alert keeps `requested_model` and `model_version` as labels,
+so the incident names them.
+
+```promql
+# gemini-search-queries-daily (evaluated every hour; a 24 h total needs no faster check)
+(sum(sum_over_time(logging_googleapis_com:user_gemini_search_queries_sum{monitored_resource="cloud_run_revision"}[24h])) or vector(0))
+  + (sum(sum_over_time(logging_googleapis_com:user_gemini_search_queries_sum{monitored_resource="cloud_run_job"}[24h])) or vector(0)) > 500
+
+# gemini-model-rerouted (evaluated every 5 minutes)
+sum by (requested_model, model_version) (sum_over_time(logging_googleapis_com:user_gemini_model_rerouted{monitored_resource="cloud_run_revision"}[1h])) > 0
+  or sum by (requested_model, model_version) (sum_over_time(logging_googleapis_com:user_gemini_model_rerouted{monitored_resource="cloud_run_job"}[1h])) > 0
+```
+
+The 24 h window stays inside the 25 h limit for log-based metrics (PQ-L).
 
 Not built, and why:
 
@@ -61,9 +123,11 @@ ALERT_EMAIL='you@example.com' infra/10-monitoring.sh
 in the repo. Use an inbox you actually read on your phone.
 
 Re-running is safe and is how changes are rolled out: the script finds the channel by
-address, the uptime check by its display name `shelfwright-health`, and each policy by its
-`policy_key` label, then **updates in place**. It refuses to continue if two policies carry
-the same key.
+address, the uptime check by its display name `shelfwright-health`, each log metric by its
+name and each policy by its `policy_key` label, then **updates in place**. It refuses to
+continue if two policies carry the same key. The two log metrics were first created by hand
+on 2026-12-14 with exactly the definitions in the files, so the first scripted apply updates
+them to the same values (`test_log_metric_files_converge_to_the_live_definitions` pins this).
 
 If apply stops at one policy (the API rejected a filter, see section 6), fix that file and
 re-run: the ones already created are updated, not duplicated.
@@ -75,9 +139,11 @@ gcloud monitoring uptime list-configs --format='table(displayName,period,timeout
 gcloud monitoring policies list \
   --format='table(displayName,enabled,userLabels.policy_key,conditions.len())'
 gcloud beta monitoring channels list --format='table(displayName,type,verificationStatus)'
+gcloud logging metrics list --format='table(name,metricDescriptor.valueType,filter)'
 ```
 
-Expect 1 check, 11 policies, 1 channel. Then:
+Expect 1 check, 13 policies, 1 channel, and the 2 log metrics `gemini_search_queries` and
+`gemini_model_rerouted`. Then:
 
 1. Console > Monitoring > Uptime checks > `shelfwright-health`: all regions green within
    ~10 minutes.
@@ -103,6 +169,10 @@ Expect 1 check, 11 policies, 1 channel. Then:
 - **Add an alert**: add `infra/monitoring/policies/<new-key>.json` with
   `userLabels.policy_key` equal to the file name, an `<a id="<new-key>"></a>` section below,
   and the key in the test's `EXPECTED_POLICY_KEYS`.
+- **Add a log-based metric**: add `infra/monitoring/log-metrics/<name>.yaml` (a `LogMetric`
+  without `name`) and its definition in the test's `EXPECTED_LOG_METRICS`. Query it from a
+  PromQL policy as `logging_googleapis_com:user_<name>` (plus `_sum`/`_count` for a
+  distribution), one exact `monitored_resource` per resource its filter admits.
 - **Remove one**: delete the file **and** the policy
   (`gcloud monitoring policies list --format='value(name,userLabels.policy_key)'`, then
   `gcloud monitoring policies delete NAME`). The script never deletes.
@@ -207,6 +277,64 @@ to file, and restarting the revision clears it for now.
 A single runaway query: `SELECT pg_cancel_backend(pid);`. Sustained under normal use: the
 tier is too small - a larger shared-core tier roughly doubles the database bill.
 
+<a id="gemini-search-queries-daily"></a>
+### gemini-search-queries-daily - Gemini web searches over 500 in 24 hours
+
+Billing (ADR-089): on Gemini 3 models the free allowance is **5,000 searches a month**,
+shared by every Gemini 3 model on the account, then **$14 per 1,000**. Google caps paid
+searches at **1,500 per day per model per project**. The metric is a lower bound: Google can
+bill searches the response does not list.
+
+1. **Month to date.** Console > Billing > Reports. Set the time range to the current month,
+   filter Services = **Gemini API**, and group by **SKU**. "Generate content search query
+   gemini 3 free" counts the free searches used; the matching "... paid" SKU counts the
+   billed ones. Billing data is not real time, so the metric is the faster signal.
+2. **Who ran them** (last 24 h, by caller and resource):
+
+   ```bash
+   gcloud logging read 'jsonPayload.message="grounded_search"' --freshness=1d \
+     --format='value(jsonPayload.caller,resource.type,jsonPayload.search_queries)' \
+     | awk -F'\t' '{n[$1" "$2]+=$3} END {for (k in n) print n[k], k}' | sort -rn
+   ```
+
+   `cloud_run_job` rows are the scheduled style/trope jobs; `cloud_run_revision` rows are the
+   service (enrichment scouts, web identify, the Explorer in chat).
+3. **Why.** A bulk import draining `librarian-enrich` (see `tasks-queue-depth`) or a re-scout
+   run is expected spend; check it fits the month. A steady rise with no import is a loop or
+   a retry storm (see `tasks-attempt-failures`).
+4. **To stop spend now:** pause the enrich queue
+   (`gcloud tasks queues pause librarian-enrich --location us-central1`) and the scheduled
+   Gemini jobs (`gcloud scheduler jobs pause NAME --location us-central1` for
+   `style-rescout-apply-daily`, `style-thin-sweep-weekly`,
+   `style-vocab-discriminator-daily`, `trope-vocab-discriminator-daily`). Resume each with
+   `resume`.
+
+The threshold is a rate alarm, not a budget: it fires on any day above 500, even when the
+month has room. Change it in the JSON file if the normal daily pace moves.
+
+<a id="gemini-model-rerouted"></a>
+### gemini-model-rerouted - Google answered with a different model
+
+On 2026-12-01 Google shut down `gemini-2.5-flash` and silently answered our calls with
+`gemini-3.5-flash-lite`; nothing noticed for two weeks (ADR-089). This alert is that signal.
+
+1. Which model, from where:
+
+   ```bash
+   gcloud logging read 'jsonPayload.message="gemini_model_rerouted"' --freshness=1d --limit=20 \
+     --format='value(timestamp,jsonPayload.requested_model,jsonPayload.model_version,jsonPayload.caller)'
+   ```
+
+2. Look the requested model up on the Gemini API deprecations page
+   (<https://ai.google.dev/gemini-api/docs/deprecations>).
+3. Pin a model that is still served: grounded calls use `core/tiers.DEFAULT_GROUNDING_MODEL`
+   (overridable with `GROUNDING_MODEL`, `EXPLORER_MODEL`, `STYLE_*_MODEL`); chat uses
+   `GEMINI_MODEL`, set in deploy.yml. Check the new model's token price (`TOKEN_PRICES`) and
+   grounding billing first.
+
+The grounded budgets count usage rows by the **requested** model name, so they keep working
+during a reroute; what changes is cost and behaviour.
+
 ## 6. What was not validated
 
 Nothing in this change has been applied to GCP. Checked offline: the script passes
@@ -237,6 +365,14 @@ Only the first real apply can confirm:
    adjust `run-memory` and `sql-cpu` after the first weeks.
 7. **The diagnostic commands in section 5** are ordinary `gcloud` / SQL, written without
    running them. Correct them here the first time one is used in anger.
+8. **The two PromQL policies (GH #193)** have not been created yet. Their queries were run
+   read-only against prod's PromQL query API on 2026-12-14 and parsed and evaluated (to an
+   empty result and 0: no `grounded_search` line had reached the metric yet). Not yet
+   seen: a real incident, the email it sends, and the create-time metric-existence check
+   (both metrics exist in prod, so it should pass). `sum_over_time` was chosen by
+   measurement on other DELTA metrics (section 1), not on these two.
+9. **`logging metrics update --config-from-file`** with the same definition as the live
+   metric is expected to be a no-op; it was not run.
 
 ## 7. Cost
 
@@ -244,7 +380,12 @@ Only the first real apply can confirm:
   first 1,000,000 per project are free (<https://cloud.google.com/stackdriver/pricing>).
 - Alert policies: free today. The pricing page announces charging "no sooner than
   September 1, 2027": $0.35 per month per metric condition (log-match conditions are not
-  metric conditions) plus $0.50 per million points read. This set has ten metric
-  conditions, about $3.50 a month then.
+  metric conditions) plus $0.50 per million points read. This set has twelve metric
+  conditions (the two PromQL conditions assumed to count as metric conditions), about
+  $4.20 a month then. The search alert is evaluated hourly, not every 30 s, because each
+  evaluation reads a full 24 h of points.
+- The two log-based metrics are billed as Monitoring ingestion. They write at most one point
+  per minute per label combination, and only in minutes with a matching line; that volume
+  was not priced.
 - The probes also keep one instance warm most of the time (see ADR-067 on min-instances):
   about 52,560 billed requests a month of ~100 ms each, inside the Cloud Run free tier.

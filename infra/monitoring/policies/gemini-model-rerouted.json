@@ -1,0 +1,28 @@
+{
+  "displayName": "shelfwright: Gemini answered with a different model than requested",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "gemini-model-rerouted"
+  },
+  "severity": "WARNING",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Google answered a Shelfwright Gemini call with a different model than the one requested",
+    "content": "At least one Gemini response in the last hour named a different model from the one the code asked for (gemini_model_rerouted log line: requested_model, model_version, caller). This is how the 2026-12-01 change showed up: Google shut down gemini-2.5-flash and silently answered our calls with gemini-3.5-flash-lite.\n\n**What to do.** Read the log lines to see which model was asked for and which answered. Check the Gemini API deprecations page (https://ai.google.dev/gemini-api/docs/deprecations) for the requested model. Then pin a model that is still served: grounded calls use core/tiers.DEFAULT_GROUNDING_MODEL (or the GROUNDING_MODEL / STYLE_*_MODEL overrides), chat uses GEMINI_MODEL (set in deploy.yml). Check the new model's price and grounding billing before pinning it.\n\nThe grounded budgets count usage rows by the requested model name, so they keep working during a reroute; only cost and behaviour change.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#gemini-model-rerouted"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "conditions": [
+    {
+      "displayName": "Gemini model reroutes in the last hour above 0",
+      "conditionPrometheusQueryLanguage": {
+        "query": "sum by (requested_model, model_version) (sum_over_time(logging_googleapis_com:user_gemini_model_rerouted{monitored_resource=\"cloud_run_revision\"}[1h])) > 0 or sum by (requested_model, model_version) (sum_over_time(logging_googleapis_com:user_gemini_model_rerouted{monitored_resource=\"cloud_run_job\"}[1h])) > 0",
+        "duration": "0s",
+        "evaluationInterval": "300s"
+      }
+    }
+  ]
+}

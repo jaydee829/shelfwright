@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # GH #114: Cloud Monitoring for the prod service - one email notification channel, an HTTPS
-# uptime check on https://shelfwright.app/health, and the alert policies in
+# uptime check on https://shelfwright.app/health, the log-based metrics in
+# infra/monitoring/log-metrics/*.yaml (GH #193) and the alert policies in
 # infra/monitoring/policies/*.json (ADR-067; runbook docs/runbooks/monitoring-alerts.md,
 # which also cites the Google doc each metric type and flag was taken from).
 #
 # IDEMPOTENT (like 08, unlike the Lift 0 one-shots): every resource is looked up first and
 # then created or updated in place, so re-running after editing a policy file converges
 # prod to the repo instead of duplicating. Lookup keys:
-#   - channel:  type=email + labels.email_address == $ALERT_EMAIL
-#   - uptime:   displayName == $UPTIME_DISPLAY_NAME
-#   - policy:   userLabels.policy_key == the file's basename (also set inside the file)
+#   - channel:     type=email + labels.email_address == $ALERT_EMAIL
+#   - uptime:      displayName == $UPTIME_DISPLAY_NAME
+#   - log metric:  name == the file's basename (names are unique per project)
+#   - policy:      userLabels.policy_key == the file's basename (also set inside the file)
 #
 # Usage:
 #   ALERT_EMAIL=you@example.com infra/10-monitoring.sh --dry-run   # read-only: plan + rendered policies
@@ -41,6 +43,7 @@ if [ "${MODE}" != "apply" ]; then export INFRA_OFFLINE=1; fi
 source "${HERE}/00-config.sh"
 
 POLICY_DIR="${HERE}/monitoring/policies"
+METRIC_DIR="${HERE}/monitoring/log-metrics"
 UPTIME_DISPLAY_NAME="shelfwright-health"
 UPTIME_HOST="${UPTIME_HOST:-shelfwright.app}"
 UPTIME_PATH="/health"
@@ -86,6 +89,7 @@ render() {
 
 shopt -s nullglob
 POLICY_FILES=("${POLICY_DIR}"/*.json)
+METRIC_FILES=("${METRIC_DIR}"/*.yaml)
 shopt -u nullglob
 if [ "${#POLICY_FILES[@]}" -eq 0 ]; then
   echo "no policy files in ${POLICY_DIR}" >&2
@@ -94,7 +98,11 @@ fi
 
 if [ "${MODE}" = "render" ]; then
   # Offline: show exactly what would be sent, with the two ids only GCP can supply left as
-  # readable stand-ins.
+  # readable stand-ins. Log metrics carry no placeholders and are sent as they are.
+  for f in "${METRIC_FILES[@]}"; do
+    echo "### log metric $(basename "${f}" .yaml)"
+    cat "${f}"
+  done
   NOTIFICATION_CHANNEL="projects/${PROJECT_ID}/notificationChannels/CHANNEL_ID"
   UPTIME_CHECK_ID="UPTIME_CHECK_ID"
   TMP_DIR="$(mktemp -d)"
@@ -141,6 +149,10 @@ for f in "${POLICY_FILES[@]}"; do
   fi
   POLICY_TARGET["${key}"]="${matches}"
 done
+
+# Log metrics are planned the same way, from one list call: a failed `describe` cannot tell
+# "not found" from "could not ask", and reading it as "not found" would try to create.
+EXISTING_METRICS="$(gcloud logging metrics list --project="${PROJECT_ID}" --format='value(name)')"
 
 # 1) Notification channel. `channels` has only a beta reference page today, hence `beta`.
 # A failing `gcloud ... list` (expired login, API disabled) must abort the script: reading
@@ -209,7 +221,27 @@ fi
 # The metric label check_id is the last segment of the check's resource name.
 UPTIME_CHECK_ID="${UPTIME_NAME##*/}"
 
-# 3) Alert policies: create, or replace in place (`update --policy-from-file` without
+# 3) Log-based metrics, before the policies: a PromQL condition is rejected at create time
+#    when the metric it names does not exist yet. `update --config-from-file` changes only the
+#    top-level fields the file sets, and every file sets all of them.
+metrics_created=0
+metrics_updated=0
+for f in "${METRIC_FILES[@]}"; do
+  metric="$(basename "${f}" .yaml)"
+  if [ "${MODE}" != "apply" ]; then
+    echo "### log metric ${metric}"
+    cat "${f}"
+  fi
+  if grep -qxF "${metric}" <<<"${EXISTING_METRICS}"; then
+    run gcloud logging metrics update "${metric}" --project="${PROJECT_ID}" --config-from-file="${f}"
+    metrics_updated=$((metrics_updated + 1))
+  else
+    run gcloud logging metrics create "${metric}" --project="${PROJECT_ID}" --config-from-file="${f}"
+    metrics_created=$((metrics_created + 1))
+  fi
+done
+
+# 4) Alert policies: create, or replace in place (`update --policy-from-file` without
 #    --fields replaces the whole policy, so the file stays the single source of truth).
 created=0
 updated=0
@@ -232,10 +264,12 @@ for f in "${POLICY_FILES[@]}"; do
 done
 
 if [ "${MODE}" = "apply" ]; then
-  echo "Monitoring applied: ${created} policies created, ${updated} updated."
+  echo "Monitoring applied: ${created} policies created, ${updated} updated;" \
+    "${metrics_created} log metrics created, ${metrics_updated} updated."
   echo "  channel: ${NOTIFICATION_CHANNEL}"
   echo "  uptime:  ${UPTIME_NAME}"
   echo "Next: docs/runbooks/monitoring-alerts.md section 3 (verify, then send yourself a test alert)."
 else
-  echo "DRY RUN: nothing was changed. Would create ${created} and update ${updated} policies."
+  echo "DRY RUN: nothing was changed. Would create ${created} and update ${updated} policies;" \
+    "create ${metrics_created} and update ${metrics_updated} log metrics."
 fi
