@@ -578,7 +578,7 @@ def record_deferred(
 ) -> bool:
     """Log that the discriminator tried a proposed trope and decided nothing; it stays
     ``proposed`` and invisible. False, logging nothing, when it is no longer proposed."""
-    reason = _clean_line(reason[:REASON_MAX], "reason", REASON_MAX)
+    reason = _clean_line((reason or "")[:REASON_MAX], "reason", REASON_MAX)
     _decision_lock(session)
     now = now or decision_clock(session)
     row = get_trope(session, trope_id)

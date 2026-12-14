@@ -185,3 +185,10 @@ def test_the_cli_output_survives_a_cp1252_console():
     print("The Debunker Pattern (Claim → Exposure → Resolution)", file=console)
     console.flush()
     assert raw.getvalue().decode("utf-8").strip() == "The Debunker Pattern (Claim → Exposure → Resolution)"
+
+
+@pytest.mark.parametrize("reason", [None, "", "   "])
+def test_a_deferral_without_a_reason_is_refused_before_any_database_call(reason):
+    """Review of 3f8ad48: reason=None raised TypeError (it was sliced before validation)."""
+    with pytest.raises(service.DecisionError, match="a reason is required"):
+        service.record_deferred(None, uuid4(), reason=reason)
