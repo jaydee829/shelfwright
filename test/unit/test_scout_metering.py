@@ -89,6 +89,27 @@ def test_the_row_keeps_the_requested_model_and_a_reroute_is_logged(monkeypatch, 
     assert _json_lines(capsys) == (expected if rerouted else [])
 
 
+@pytest.mark.parametrize(
+    ("requested", "answered", "rerouted"),
+    [
+        ("gemini-3.5-flash", "gemini-3.5-flash-lite", True),  # a sibling model, not a version
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite-preview", True),  # a different build
+        ("gemini-2.5-flash", "gemini-3.5-flash-lite", True),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", False),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite-002", False),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite-09-2025", False),
+        ("gemini-3.5-flash-lite", "models/gemini-3.5-flash-lite", False),
+        ("models/gemini-3.5-flash-lite", "gemini-3.5-flash-lite-001", False),
+    ],
+)
+def test_only_another_model_counts_as_a_reroute(capsys, requested, answered, rerouted):
+    from agentic_librarian.core import search_log
+
+    assert search_log.is_rerouted(requested, answered) is rerouted
+    search_log.warn_if_rerouted(requested, SimpleNamespace(model_version=answered), "c")
+    assert len(_json_lines(capsys)) == (1 if rerouted else 0)
+
+
 def test_a_reroute_is_logged_even_without_usage_metadata(monkeypatch, capsys):
     rec = _Recorder()
     monkeypatch.setattr(grounded_llm, "record_llm_call", rec)

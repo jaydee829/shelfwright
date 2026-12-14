@@ -76,13 +76,32 @@ def response_model_version(response) -> str | None:
     return version if isinstance(version, str) and version else None
 
 
+def _bare(model: str) -> str:
+    return model.removeprefix("models/")
+
+
+def is_rerouted(requested_model: str, model_version: str) -> bool:
+    """Whether ``model_version`` names another model than ``requested_model``.
+
+    The same model is the exact name or the name plus a version suffix that starts with a
+    digit (``-002``, ``-09-2025``), ignoring a leading ``models/``. A prefix match is not
+    enough: ``gemini-3.5-flash`` answered by ``gemini-3.5-flash-lite`` (a sibling model) and
+    ``-preview`` builds are reroutes.
+    """
+    requested, version = _bare(requested_model), _bare(model_version)
+    if version == requested:
+        return False
+    suffix = version[len(requested) + 1 :] if version.startswith(requested + "-") else ""
+    return not suffix[:1].isdigit()
+
+
 def warn_if_rerouted(requested_model: str, response, caller: str) -> None:
-    """Write a ``gemini_model_rerouted`` WARNING line when the response names a model that
-    does not start with ``requested_model`` (a version suffix of the same model is not a
-    reroute). Silent when the response names no model. Never raises."""
+    """Write a ``gemini_model_rerouted`` WARNING line when the response names another model
+    than ``requested_model`` (`is_rerouted`). Silent when the response names no model. Never
+    raises."""
     try:
         version = response_model_version(response)
-        if version is None or version.startswith(requested_model):
+        if version is None or not is_rerouted(requested_model, version):
             return
         _emit(
             "WARNING",
