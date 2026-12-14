@@ -212,6 +212,127 @@ def test_the_default_budget_is_well_inside_a_request():
     assert 0 < tag_embeddings.FILL_BUDGET_SECONDS <= 30
 
 
+@pytest.fixture
+def pending_by_id(wired, monkeypatch):
+    """`wired`, with the pending read honouring the ids filter and recording what it was asked."""
+    manager, state = wired
+    state["asked"] = []
+
+    def pending(session, scope=None, ids=None):
+        state["asked"].append((scope, None if ids is None else list(ids)))
+        return [tag for tag in state["pending"] if ids is None or tag.id in ids]
+
+    monkeypatch.setattr(service, "tags_without_embedding", pending)
+    return manager, state
+
+
+def test_fill_missing_embeds_the_stored_rows_with_no_session_open_and_reports_the_count(pending_by_id):
+    """The decide paths and the run's safety net all embed through this: the text comes from
+    the stored row, exactly as the backfill command builds it."""
+    manager, state = pending_by_id
+    open_sessions_during_embed = []
+
+    def embed(text):
+        open_sessions_during_embed.append(manager.open_sessions)
+        return [float(len(open_sessions_during_embed))] * 3
+
+    result = tag_embeddings.fill_missing(manager, embed)
+
+    assert result == tag_embeddings.FillResult(embedded=2, left=(), error=None)
+    assert open_sessions_during_embed == [0, 0]
+    assert state["asked"] == [(None, None)]
+    assert state["stored"] == [{UUID(int=1): [1.0] * 3, UUID(int=2): [2.0] * 3}]
+    assert manager.open_sessions == 0
+
+
+def test_fill_missing_for_one_tag_asks_for_that_tag_only(pending_by_id):
+    manager, state = pending_by_id
+    embedded = []
+
+    result = tag_embeddings.fill_missing(manager, lambda text: embedded.append(text) or [0.0] * 3, ids=[UUID(int=2)])
+
+    assert result.embedded == 1 and result.left == ()
+    assert state["asked"] == [(None, [UUID(int=2)])]
+    assert embedded == ["tone: Dark — Dwells on grim or disturbing material."]
+    assert state["stored"] == [{UUID(int=2): [0.0] * 3}]
+
+
+def test_fill_missing_with_nothing_pending_makes_no_call_and_opens_no_write(pending_by_id):
+    manager, state = pending_by_id
+    state["pending"] = []
+
+    result = tag_embeddings.fill_missing(manager, lambda text: pytest.fail("must not embed"))
+
+    assert result == tag_embeddings.FillResult(embedded=0, left=(), error=None)
+    assert state["stored"] == [] and manager.sessions_opened == 1
+
+
+def test_a_failed_embed_stops_the_fill_keeps_what_was_embedded_and_warns_without_raising(pending_by_id, caplog):
+    """Approve-and-warn (ADR-085 amendment): the approval is already committed, so a failed
+    embedding must be reported, never raised, and never retried call after call."""
+    import logging
+
+    manager, state = pending_by_id
+    state["pending"] = [*TAGS, UnembeddedTag(UUID(int=3), "edition", "performance_type", "Multicast", "Three.")]
+    calls = []
+
+    def embed(text):
+        calls.append(text)
+        if len(calls) == 2:
+            raise RuntimeError("quota exhausted")
+        return [0.0] * 3
+
+    with caplog.at_level(logging.WARNING):
+        result = tag_embeddings.fill_missing(manager, embed)
+
+    assert len(calls) == 2  # the third tag was never asked for
+    assert result.embedded == 1
+    assert result.left == ("book/tone: Dark", "edition/performance_type: Multicast")
+    assert result.error == "RuntimeError: quota exhausted"
+    assert state["stored"] == [{UUID(int=1): [0.0] * 3}]
+    assert manager.open_sessions == 0
+    assert "2 approved style tag(s) left without an embedding" in caplog.text
+    assert "embed_style_vocabulary.py --apply" in caplog.text
+
+
+def test_a_failed_first_embed_writes_nothing(pending_by_id):
+    manager, state = pending_by_id
+
+    def embed(text):
+        raise RuntimeError("API key not valid")
+
+    result = tag_embeddings.fill_missing(manager, embed)
+
+    assert result.embedded == 0 and len(result.left) == 2
+    assert state["stored"] == [] and manager.sessions_opened == 1
+
+
+def test_a_failed_store_leaves_every_tag_listed_and_does_not_raise(pending_by_id, monkeypatch):
+    manager, state = pending_by_id
+
+    def boom(session, vectors):
+        raise StyleStoreError("embedding has 3 dimensions, not 1536")
+
+    monkeypatch.setattr(service, "store_tag_embeddings", boom)
+    result = tag_embeddings.fill_missing(manager, lambda text: [0.0] * 3)
+
+    assert result.embedded == 0
+    assert result.left == ("book/pacing: Fast-Paced", "book/tone: Dark")
+    assert result.error == "StyleStoreError: embedding has 3 dimensions, not 1536"
+
+
+def test_a_failed_read_does_not_raise(pending_by_id, monkeypatch):
+    manager, _state = pending_by_id
+
+    def boom(session, scope=None, ids=None):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(service, "tags_without_embedding", boom)
+    result = tag_embeddings.fill_missing(manager, lambda text: pytest.fail("must not embed"))
+
+    assert result == tag_embeddings.FillResult(embedded=0, left=(), error="RuntimeError: connection refused")
+
+
 def test_the_operator_command_meters_nothing_and_logs_no_warning_without_a_user(wired, caplog):
     """The prod run in 2026-12 printed a metering warning with a traceback for every one of its
     151 embedding calls: an operator run has no signed-in user to write a usage row for."""

@@ -5,13 +5,21 @@ stored vector uses, and the vector is cached in `style_vocabulary.embedding`. Th
 read-side use is mapping a reader's free-text style request to the nearest tag
 (`reads.map_targets`). Distance never links, merges or aliases anything.
 
-Two ways in, one write path (`service.store_tag_embeddings`, which never overwrites):
+INVARIANT: every approved tag gets an embedding. Ways in, one write path
+(`service.store_tag_embeddings`, which never overwrites):
 
-* the operator command `scripts/embed_style_vocabulary.py`, the planned way, run once
-  after deploy and after any vocabulary change;
+* `fill_missing`, called right after every accept (the owner's `decide`, the
+  discriminator's) once the decision has committed, and at the start of every discriminator
+  run as a safety net for anything another path left unembedded;
+* the operator command `scripts/embed_style_vocabulary.py`, run after deploy and after any
+  MIGRATION that inserts or approves tags (a migration cannot call the embedder);
 * `ensure_book_tag_embeddings`, called by the search tools before they open their session.
   It does nothing until a work is tagged, so it cannot fire before the catalog re-scout,
-  and afterwards it fills whatever the operator command has not.
+  and afterwards it fills whatever the others have not.
+
+A failed embedding never undoes or blocks an approval (ADR-085 amendment, 2026-12-14): the
+tag stays approved without an embedding, a warning names it and the command that fills it,
+and the next discriminator run retries it.
 
 No embedding call is made while a database session is open (GH #123).
 """
@@ -22,6 +30,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from uuid import UUID
 
 from agentic_librarian.db.session import DatabaseManager
@@ -78,6 +87,79 @@ def embed_and_store(db_manager: DatabaseManager, tags: Sequence[UnembeddedTag], 
         return 0
     with db_manager.get_session() as session:
         return service.store_tag_embeddings(session, vectors)
+
+
+BACKFILL_COMMAND = "python scripts/embed_style_vocabulary.py --apply"
+
+
+@dataclass(frozen=True)
+class FillResult:
+    """What `fill_missing` did.
+
+    Attributes:
+        embedded: Tags this call gave an embedding.
+        left: ``scope/field: Name`` of each tag it found unembedded and could not embed.
+        error: The failure, as ``Type: message``; None when there was none.
+    """
+
+    embedded: int = 0
+    left: tuple[str, ...] = ()
+    error: str | None = None
+
+
+def _label(tag: UnembeddedTag) -> str:
+    return f"{tag.entity}/{tag.field}: {tag.name}"
+
+
+def fill_missing(db_manager: DatabaseManager, embed: Embedder, *, ids: Sequence[UUID] | None = None) -> FillResult:
+    """Embed the approved tags that have no embedding (all, or only ``ids``). Never raises.
+
+    For callers whose approval has already committed: a failure is logged as a warning and
+    returned, not raised. The embedder is not called again after its first failure (a missing
+    key or an exhausted quota would fail every call); what was embedded before it is stored.
+
+    Args:
+        db_manager: The database.
+        embed: The embedder; called with no session open.
+        ids: Only these vocabulary rows; None for every approved tag.
+
+    Returns:
+        How many were embedded, which were left without an embedding, and why.
+    """
+    try:
+        with db_manager.get_session() as session:
+            tags = service.tags_without_embedding(session, ids=ids)
+    except Exception as error:  # noqa: BLE001 - see the docstring: report, never raise
+        reason = f"{type(error).__name__}: {error}"
+        logger.warning("could not read the style tags without an embedding: %s", reason)
+        return FillResult(error=reason)
+    vectors: dict[UUID, Sequence[float]] = {}
+    error_text = None
+    for tag in tags:
+        try:
+            vectors[tag.id] = embed(embedding_text(tag.field, tag.name, tag.definition))
+        except Exception as error:  # noqa: BLE001
+            error_text = f"{type(error).__name__}: {error}"
+            break
+    written = 0
+    if vectors:
+        try:
+            with db_manager.get_session() as session:
+                written = service.store_tag_embeddings(session, vectors)
+        except Exception as error:  # noqa: BLE001
+            error_text = f"{type(error).__name__}: {error}"
+            vectors = {}
+    left = tuple(_label(tag) for tag in tags if tag.id not in vectors)
+    if left:
+        logger.warning(
+            "%d approved style tag(s) left without an embedding (%s): %s. `%s` fills them; "
+            "the next discriminator run retries them.",
+            len(left),
+            error_text,
+            ", ".join(left),
+            BACKFILL_COMMAND,
+        )
+    return FillResult(embedded=written, left=left, error=error_text)
 
 
 def ensure_book_tag_embeddings(

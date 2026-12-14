@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -1011,3 +1011,253 @@ def test_a_refused_verdict_and_a_database_error_are_logged_as_deferrals_and_the_
     again = FakeDiscriminator({})
     tool.run(manager, again, embed=None)
     assert again.asked == []
+
+
+# --- every approved tag gets an embedding (found on prod 2026-12-14) --------------------------------------------
+#
+# Seven approved tags had none: three the owner accepted by hand (`decide accept` passed no
+# embedder) and the four `performance_type` tags migration d0e1f2a3b4c5 inserted. A free-text
+# style request maps to tags through those embeddings, so an unembedded tag cannot be asked for.
+
+NEW_PERFORMANCE_TYPES = ("Abridged", "AI Narration", "Dramatized", "Multicast")
+COZY_TEXT = "tone: Cozy — Comfortable, safe and gentle."
+
+
+def _vector_for(text_: str) -> list[float]:
+    return [float(len(text_))] + [0.0] * (service.EMBEDDING_DIMENSIONS - 1)
+
+
+class _Embedder:
+    """Records every text it is asked for; can be told to fail like an exhausted quota."""
+
+    def __init__(self, fail: bool = False):
+        self.texts: list[str] = []
+        self.fail = fail
+
+    def __call__(self, text_: str) -> list[float]:
+        self.texts.append(text_)
+        if self.fail:
+            raise RuntimeError("quota exhausted")
+        return _vector_for(text_)
+
+
+def _embed_every_approved(manager) -> None:
+    """Prod after the backfill: every approved tag already has an embedding."""
+    with manager.get_session() as session:
+        session.execute(
+            update(StyleVocabularyTag).where(StyleVocabularyTag.status == "approved").values(embedding=FAKE_VECTOR)
+        )
+
+
+def _accept_cozy_args() -> list[str]:
+    return [
+        "decide",
+        "--scope",
+        "book",
+        "--field",
+        "tone",
+        "--name",
+        "cozy",
+        "accept",
+        "--definition",
+        "  Comfortable,   safe and gentle. ",
+        "--reason",
+        "In common use.",
+    ]
+
+
+def test_an_owner_accept_of_a_proposal_with_no_embedding_stores_one_built_from_the_stored_row(manager, capsys):
+    with manager.get_session() as session:
+        ids = _catalog(session, works=2)
+    first, second = ids["works"]
+    author = ids["authors"][0]
+    for work in (first, second):
+        _store_work(manager, work, evidence={"pacing": ["Brisk"]}, proposed={"tone": ["Cozy"]})
+    _embed_every_approved(manager)
+    embed = _Embedder()
+
+    assert tool.main(_accept_cozy_args(), db_manager=manager, embed=embed) == 0
+
+    # The text is built from the row as stored (canonical name, cleaned definition): the same
+    # text the backfill command would embed.
+    assert embed.texts == [COZY_TEXT]
+    with manager.get_session() as session:
+        cozy = _tag(session, "tone", "Cozy")
+        assert (cozy.status, cozy.decided_by, cozy.definition, cozy.reason, cozy.alias_to) == (
+            "approved",
+            "owner",
+            "Comfortable, safe and gentle.",
+            "In common use.",
+            None,
+        )
+        assert list(cozy.embedding) == pytest.approx(_vector_for(COZY_TEXT))
+        assert service.tags_without_embedding(session) == []
+        assert _log(session) == [
+            (cozy.id, "accept", "owner", "proposed", None, "Comfortable, safe and gentle.", "In common use.")
+        ]
+        assert service.read_tags(session, Entity.WORK, [first, second]) == {
+            w: {"pacing": [TagView("Brisk", EVIDENCE, 2)], "tone": [TagView("Cozy", EVIDENCE, None)]}
+            for w in (first, second)
+        }
+        assert _record(session, first) == (2, 0, 12, True)
+        assert _profile(session, author)["tone"] == ["Cozy"]
+    out = capsys.readouterr().out
+    assert "embedding stored" in out and "WARNING" not in out
+
+
+def test_an_owner_accept_whose_embedding_fails_is_approved_with_a_warning_and_the_next_run_fills_it(manager, capsys):
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(manager, ids["works"][0], evidence={"pacing": ["Brisk"]}, proposed={"tone": ["Cozy"]})
+    _embed_every_approved(manager)
+
+    assert tool.main(_accept_cozy_args(), db_manager=manager, embed=_Embedder(fail=True)) == 0
+
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "book/tone: Cozy" in out and "embed_style_vocabulary.py --apply" in out
+    with manager.get_session() as session:
+        cozy = _tag(session, "tone", "Cozy")
+        assert (cozy.status, cozy.definition, cozy.embedding) == ("approved", "Comfortable, safe and gentle.", None)
+        assert [e[:4] for e in _log(session)] == [(cozy.id, "accept", "owner", "proposed")]
+        assert [t.name for t in service.tags_without_embedding(session)] == ["Cozy"]
+
+    # The safety net: the next discriminator run embeds it before deciding anything.
+    embed = _Embedder()
+    result = tool.run(manager, FakeDiscriminator({}), embed=embed)
+
+    assert (result.tags_embedded, result.tags_left, result.exit_code) == (1, (), 0)
+    assert embed.texts == [COZY_TEXT]
+    assert "embedded 1 approved tag(s) that had no embedding" in capsys.readouterr().out
+    with manager.get_session() as session:
+        assert list(_tag(session, "tone", "Cozy").embedding) == pytest.approx(_vector_for(COZY_TEXT))
+        assert len(_log(session)) == 1  # filling an embedding is not a decision
+
+
+@pytest.mark.parametrize(
+    ("definition", "re_embedded"),
+    [(None, False), ("Rough, unglamorous realism.", False), ("Gritty and harsh.", True)],
+    ids=["no-definition", "same-definition", "new-definition"],
+)
+def test_reapproving_a_removed_tag_keeps_its_embedding_unless_its_definition_changed(manager, definition, re_embedded):
+    """A stored embedding describes the definition it was built from: a re-approval that
+    rewrites the definition must not keep the old vector (the backfill never overwrites)."""
+    _embed_every_approved(manager)
+    with manager.get_session() as session:
+        # The database clock, as the CLI's accept below uses: the log orders the two by it.
+        service.remove(session, _tag(session, "tone", "Gritty").id, reason="Too close to Grim.")
+    args = ["decide", "--scope", "book", "--field", "tone", "--name", "Gritty", "accept", "--reason", "A mistake."]
+    if definition:
+        args += ["--definition", definition]
+    embed = _Embedder()
+
+    assert tool.main(args, db_manager=manager, embed=embed) == 0
+
+    stored_definition = definition or "Rough, unglamorous realism."
+    with manager.get_session() as session:
+        gritty = _tag(session, "tone", "Gritty")
+        assert (gritty.status, gritty.definition) == ("approved", stored_definition)
+        if re_embedded:
+            assert embed.texts == ["tone: Gritty — Gritty and harsh."]
+            assert list(gritty.embedding) == pytest.approx(_vector_for(embed.texts[0]))
+        else:
+            assert embed.texts == []
+            assert list(gritty.embedding) == pytest.approx(FAKE_VECTOR)
+        log = _log(session)
+        assert [e[1:4] for e in log] == [("remove", "owner", "approved"), ("accept", "owner", "rejected")]
+        assert log[1][5:] == (stored_definition, "A mistake.")
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["embedded", "embedding-fails"])
+def test_a_discriminator_accept_embeds_the_stored_row_or_reports_the_tag_left_without_one(manager, capsys, fails):
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(manager, ids["works"][0], evidence={"pacing": ["Brisk"]}, proposed={"tone": ["Cozy"]})
+    _embed_every_approved(manager)
+    fake = FakeDiscriminator(
+        {"Cozy": Verdict("accept", "In common use.", definition=" Comfortable,  safe and gentle.", evidence={"m": 1})}
+    )
+    embed = _Embedder(fail=fails)
+
+    result = tool.run(manager, fake, embed=embed, now=T1)
+
+    assert [p.name for p, _v in result.decided] == ["Cozy"] and result.exit_code == 0
+    # The proposal's own distance query, then (after the decision commits) the stored row.
+    assert embed.texts == ["tone: Cozy", COZY_TEXT]
+    out = capsys.readouterr().out
+    with manager.get_session() as session:
+        cozy = _tag(session, "tone", "Cozy")
+        assert (cozy.status, cozy.decided_by, cozy.definition) == (
+            "approved",
+            "discriminator",
+            "Comfortable, safe and gentle.",
+        )
+        assert _log(session) == [
+            (cozy.id, "accept", "discriminator", "proposed", None, "Comfortable, safe and gentle.", "In common use.")
+        ]
+        if fails:
+            assert cozy.embedding is None
+            assert result.accepted_without_embedding == ["book/tone: Cozy"]
+            assert "WARNING" in out and "embed_style_vocabulary.py --apply" in out
+        else:
+            assert list(cozy.embedding) == pytest.approx(_vector_for(COZY_TEXT))
+            assert result.accepted_without_embedding == []
+            assert "WARNING" not in out
+
+
+def _unembed_new_performance_types(manager) -> dict[str, str]:
+    """What d0e1f2a3b4c5 left on prod: the four tags approved, with no embedding. Returns
+    each tag's expected embedding text."""
+    with manager.get_session() as session:
+        session.execute(
+            update(StyleVocabularyTag)
+            .where(StyleVocabularyTag.entity == "edition", StyleVocabularyTag.name.in_(NEW_PERFORMANCE_TYPES))
+            .values(embedding=None)
+        )
+        rows = session.execute(
+            select(StyleVocabularyTag.name, StyleVocabularyTag.definition).where(
+                StyleVocabularyTag.entity == "edition", StyleVocabularyTag.name.in_(NEW_PERFORMANCE_TYPES)
+            )
+        ).all()
+    return {name: f"performance_type: {name} — {definition}" for name, definition in rows}
+
+
+def test_the_run_first_embeds_approved_tags_a_migration_left_unembedded_and_reports_the_count(manager, capsys):
+    _embed_every_approved(manager)
+    texts = _unembed_new_performance_types(manager)
+    assert len(texts) == 4
+
+    dry = tool.run(manager, None, embed=lambda text_: pytest.fail("a dry run must not embed"), dry_run=True)
+    assert (dry.tags_embedded, len(dry.tags_left)) == (0, 4)
+    assert "would embed 4 approved tag(s) that have no embedding" in capsys.readouterr().out
+
+    embed = _Embedder()
+    result = tool.run(manager, FakeDiscriminator({}), embed=embed)
+
+    assert (result.tags_embedded, result.tags_left, result.exit_code) == (4, (), 0)
+    assert sorted(embed.texts) == sorted(texts.values())
+    assert "embedded 4 approved tag(s) that had no embedding" in capsys.readouterr().out
+    with manager.get_session() as session:
+        for name, expected in texts.items():
+            assert list(_tag(session, "performance_type", name, "edition").embedding) == pytest.approx(
+                _vector_for(expected)
+            )
+        assert service.tags_without_embedding(session) == []
+        assert _log(session) == []
+
+
+def test_a_failing_embedder_does_not_stop_the_run_and_the_tags_left_are_reported(manager, capsys):
+    with manager.get_session() as session:
+        ids = _catalog(session)
+    _store_work(manager, ids["works"][0], evidence={"pacing": ["Brisk"]}, proposed={"tone": ["Spooky"]})
+    _embed_every_approved(manager)
+    _unembed_new_performance_types(manager)
+
+    result = tool.run(manager, FakeDiscriminator({"Spooky": Verdict("reject", "Vague.")}), embed=_Embedder(fail=True))
+
+    assert result.tags_embedded == 0
+    assert sorted(result.tags_left) == sorted(f"edition/performance_type: {n}" for n in NEW_PERFORMANCE_TYPES)
+    assert [p.name for p, _v in result.decided] == ["Spooky"] and result.exit_code == 0
+    assert "WARNING: 4 approved tag(s) still have no embedding" in capsys.readouterr().out
+    with manager.get_session() as session:
+        assert _tag(session, "tone", "Spooky").status == "rejected"
+        assert len(service.tags_without_embedding(session)) == 4

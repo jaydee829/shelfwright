@@ -576,12 +576,15 @@ class UnembeddedTag:
 EMBEDDING_DIMENSIONS = 1536
 
 
-def tags_without_embedding(session: Session, scope: str | None = None) -> list[UnembeddedTag]:
+def tags_without_embedding(
+    session: Session, scope: str | None = None, ids: Sequence[UUID] | None = None
+) -> list[UnembeddedTag]:
     """Approved tags that have no embedding, in a fixed order.
 
     Args:
         session: An open session.
         scope: ``book``, ``narrator`` or ``edition``; None for all three.
+        ids: Only these vocabulary rows; None for every one.
     """
     statement = (
         select(
@@ -596,6 +599,8 @@ def tags_without_embedding(session: Session, scope: str | None = None) -> list[U
     )
     if scope is not None:
         statement = statement.where(StyleVocabularyTag.entity == scope)
+    if ids is not None:
+        statement = statement.where(StyleVocabularyTag.id.in_(list(ids)))
     return [UnembeddedTag(*row) for row in session.execute(statement)]
 
 
@@ -1826,7 +1831,10 @@ def decide(
         reason: One line.
         alias_to: The approved tag of the same field, for ``alias``.
         definition: One line, for ``accept`` (optional when re-approving a tag that has one).
-        embedding: The accepted tag's embedding of "field: Tag — definition"; optional.
+        embedding: The accepted tag's embedding of "field: Tag — definition"; optional. This
+            module never embeds: the callers (`etl/style_vocabulary.py`) embed an accepted
+            tag from its stored row after commit (`tag_embeddings.fill_missing`). An accept
+            that changes the definition without an embedding clears the stored one.
         evidence: For the discriminator: model, neighbours shown, search queries.
         now: Decision time; defaults to the database's clock, read after the decision lock
             (`decision_clock`), so the weekly digest's windows never miss it.
@@ -1875,6 +1883,10 @@ def decide(
         values.update(status=APPROVED, alias_to=None, definition=definition)
         if embedding is not None:
             values["embedding"] = list(embedding)
+        elif definition != row.definition:
+            # A stored vector was built from the old definition and `store_tag_embeddings`
+            # never overwrites: clear it so the caller's fill embeds the new text.
+            values["embedding"] = None
     elif decision == ALIAS:
         target = _alias_target(session, row, alias_to)
         values.update(status=REJECTED, alias_to=target.id)
