@@ -158,7 +158,7 @@ def read_context(
     aliases = tuple(service.aliased_spellings(session, reviewed=reviewed))
     # Approved tropes that differ only in spelling from the name or one of its search parts
     # are shown (with their descriptions) as alias targets.
-    part_keys = {loose_key(part) for part in search_parts(name)} - {loose_key(name)}
+    part_keys = {loose_key(part) for part in search_parts(name)} - {loose_key(name), ""}
     wanted = (
         set(spelling_matches(name, names))
         | {other for other in names if loose_key(other) in part_keys}
@@ -781,8 +781,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def utf8_output(stream=None) -> None:
     """Print UTF-8 whatever the console's code page: trope names hold arrows and dashes, and a
-    Windows console (cp1252) raised UnicodeEncodeError on the first one, ending the run. A
-    character the terminal cannot show is replaced, never fatal."""
+    Windows console (cp1252) raised UnicodeEncodeError on the first one, ending the run. Never
+    fatal now; a reader decoding with another code page sees mojibake for those characters
+    (set PYTHONIOENCODING or read the --out JSON, which is UTF-8)."""
     stream = stream if stream is not None else sys.stdout
     reconfigure = getattr(stream, "reconfigure", None)
     if reconfigure is not None:
@@ -816,7 +817,9 @@ def main(
         reviewed = service.has_review_columns(session)
     if not reviewed:
         # The schema before a4ff97e8b8da: every trope is approved and nothing can be proposed.
-        if args.command in ("list", "run"):
+        # A paid run exits non-zero, so a probe that ever misreads a migrated database is loud
+        # in the job's status instead of a silent daily "nothing to do".
+        if args.command == "list" or (args.command == "run" and args.dry_run):
             print(f"0 proposed trope(s): migration {service.MIGRATION} is not applied; every trope is approved.")
             return EXIT_OK
         print(f"REFUSED: {args.command} needs migration {service.MIGRATION} (no trope review columns yet).")

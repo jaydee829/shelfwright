@@ -4,11 +4,12 @@
 only its prompt hooks. Everything that turns a model's answer into a verdict or a deferral is
 shared and unchanged (ADR-085, with the prod lessons of 2026-12-13/14):
 
-* research is GROUNDED and opens with the exact search to run (``"{term}" trope``) and asks
-  for short quotes; up to two retries each name a different exact query
+* research is GROUNDED and opens with the exact search to run (``search_plan``, below) and
+  asks for short quotes; up to two retries each name a different query of the plan
   (``trope_discriminator_retry_search``); every miss is kept with its grounding record;
 * the evidence is the provider's record of searches and sources, never the model's claim:
-  no search record, or no query containing the term (the echo guard), is a deferral;
+  no search record, or no query holding every content word of the name or of one of its
+  parts (the echo guard), is a deferral;
 * the decision is UNGROUNDED, one JSON object; an accept needs ``VERIFIED: true`` with
   sources, a one-line definition and a term with no author's name in it; an alias must name
   one of the approved tropes shown; anything that fails a check is a deferral (retried after
@@ -22,10 +23,13 @@ targets (``Proposal.approved``): the trope list has thousands of rows and cannot
 COMPOUND NAMES (research v2, after the 2026-12-14 prod trial: the search fired on 10 of 46
 calls). Scout trope names are often long compound descriptions ("Dying God / Gods Need Prayer
 Badly", "The Wild Child (Toddler Archetype)"); asked to run the whole name as an exact quoted
-search, the model ran none. ``search_parts`` splits a name on "/", drops parentheticals and a
-leading "The"; ``search_plan`` quotes the parts (multi-word first, shortest first) on the first
-call and the retries, with one fallback of the key words unquoted. The echo guard accepts a
-query that holds every content word of any part. The decide call sees the full name, the
+search, the model ran none. ``search_parts`` splits a name on "/" when every side keeps at
+least two content words (a "/" that leaves one word, as in "Teacher/Student Romance" or
+"Him/Her", pairs words, and the name is searched whole), drops parentheticals, quotes and a
+leading "The"; ``search_plan`` quotes the first two parts (shortest first) on the first call
+and the retries, with one fallback of the first part's content words unquoted. The echo guard
+accepts a query that holds every content word of any part, so a lone generic word never
+passes it. The decide call sees the full name, the
 parts it was searched by, and approved tropes that differ only in spelling from a part (which
 are alias targets too).
 """
@@ -77,7 +81,8 @@ _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*")
 STOPWORDS = frozenset(
     ["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with"]
 )
-KEYWORDS_MAX = 5
+# A part must keep this many content words to be searched on its own.
+PART_MIN_WORDS = 2
 
 
 def _clean_part(text: str) -> str:
@@ -90,14 +95,17 @@ def search_parts(name: str) -> tuple[str, ...]:
     """The search terms in a trope name: split on "/", parentheticals and a leading "The"
     dropped, duplicates (any case) dropped; multi-word parts first, then shortest first. A
     name that leaves nothing is its own single part."""
+    unbracketed = _PARENTHETICAL.sub(" ", name)
     parts: list[str] = []
-    for raw in _SLASH.split(_PARENTHETICAL.sub(" ", name)):
+    for raw in _SLASH.split(unbracketed):
         part = _clean_part(raw)
         if part and part.lower() not in {p.lower() for p in parts}:
             parts.append(part)
-    if not parts:
+    if len(parts) > 1 and any(len(content_words(p)) < PART_MIN_WORDS for p in parts):
+        parts = [_clean_part(unbracketed)]
+    if not parts or not parts[0]:
         return (" ".join(name.split()),)
-    return tuple(sorted(parts, key=lambda p: (len(p.split()) < 2, len(p.split()), len(p))))
+    return tuple(sorted(parts, key=lambda p: (len(p.split()), len(p))))
 
 
 def content_words(text: str) -> frozenset[str]:
@@ -106,13 +114,14 @@ def content_words(text: str) -> frozenset[str]:
 
 
 def key_words(name: str) -> str:
-    """Up to ``KEYWORDS_MAX`` words of the parts, filler words dropped, for an unquoted search."""
+    """The first part's words, filler words dropped, for an unquoted search. Never cut: the
+    echo guard needs every content word of a part (a five-word cap once made this retry fail
+    the guard for every longer name)."""
     words: list[str] = []
-    for part in search_parts(name):
-        for token in _TOKEN.findall(part):
-            if token.lower() not in STOPWORDS and token.lower() not in {w.lower() for w in words}:
-                words.append(token)
-    return " ".join(words[:KEYWORDS_MAX])
+    for token in _TOKEN.findall(search_parts(name)[0]):
+        if token.lower() not in STOPWORDS and token.lower() not in {w.lower() for w in words}:
+            words.append(token)
+    return " ".join(words)
 
 
 def search_plan(name: str) -> tuple[str, ...]:
@@ -160,7 +169,7 @@ def part_spelling_matches(proposal: Proposal) -> list[tuple[str, str]]:
     out = []
     for part in search_parts(proposal.name):
         key = loose_key(part)
-        if key == whole:
+        if not key or key == whole:  # no letters: an empty key would match every such trope
             continue
         out += [(part, name) for name, _d in proposal.approved if name != proposal.name and loose_key(name) == key]
     return out
@@ -169,7 +178,8 @@ def part_spelling_matches(proposal: Proposal) -> list[tuple[str, str]]:
 def _lookups(proposal: Proposal) -> str:
     parts = search_parts(proposal.name)
     searched = (
-        ["- It was searched by its parts: " + ", ".join(f'"{part}"' for part in parts)]
+        # Only the parts the plan searches (the first two), not every part.
+        ["- It was searched by its parts: " + ", ".join(f'"{part}"' for part in parts[:2])]
         if parts != (proposal.name,)
         else []
     )
@@ -233,13 +243,13 @@ def trope_proposal(
     key = loose_key(name)
     # An alias target can match on any part of a compound name, by spelling or by an alias
     # already on record for that spelling.
-    keys = {key} | {loose_key(part) for part in search_parts(name)}
+    keys = ({key} | {loose_key(part) for part in search_parts(name)}) - {""}
     descriptions = descriptions or {}
     candidates: dict[str, str | None] = {n: d for n, d, _distance in nearest}
     for other in approved_names:
         if loose_key(other) in keys and other != name:
             candidates.setdefault(other, descriptions.get(other))
-    shown_aliases = tuple((s, t) for s, t in aliases if loose_key(s) in keys and s != name)
+    shown_aliases = tuple((s, t) for s, t in aliases if loose_key(s) in keys and name not in (s, t))
     for _spelling, target in shown_aliases:
         candidates.setdefault(target, descriptions.get(target))
     return Proposal(

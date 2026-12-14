@@ -3911,7 +3911,13 @@ retry existed):
   new `shortfall` hook whose style default is unchanged. The decide call (prompt v1
   unchanged) sees the full name, the parts it was searched by, and approved tropes that differ
   only in spelling from a part, which are alias targets too. Research and retry v1 are kept
-  in `prompt_files/history` and their golden cases render them.
+  in `prompt_files/history` and their golden cases render them. Hardened after an
+  independent review: a "/" is a split only when every side keeps two content words
+  ("Teacher/Student Romance", "Him/Her" are searched whole), so no single generic word can
+  pass the echo guard or VERIFIED; the key-word retry keeps every content word of the first
+  part (a 5-word cap made it fail the guard); parts with no letters match nothing; quotes
+  and "and/or" connectors are stripped. The re-trial on the same 20 tropes (v2 before this
+  hardening): search fired on 17 of 29 calls, 16 decided, 4 deferred.
 - **Service** (`trope_vocab/service.py`, the only writer of trope status, the decisions log
   and the digest record): `decide` (accept / alias / reject; the owner may re-approve a
   rejected trope), `remove` (owner; approved -> rejected, optionally with an alias that moves

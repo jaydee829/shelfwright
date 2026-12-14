@@ -769,6 +769,8 @@ def test_the_trial_list_and_dry_run_work_on_the_pre_migration_schema_and_write_n
     assert tool.main(["trial", "--proposed"], db_manager=manager) == tool.EXIT_REFUSED
     assert tool.main(["list"], db_manager=manager) == tool.EXIT_OK
     assert tool.main(["run", "--dry-run"], db_manager=manager) == tool.EXIT_OK
+    # A paid run exits non-zero there, so a misread migrated database is loud in the job status.
+    assert tool.main(["run"], db_manager=manager) == tool.EXIT_REFUSED
     assert tool.main(["decide", "--name", "Mentor Dies", "reject", "--reason", "r"], db_manager=manager) == 1
     assert tool.main(["remove", "--name", "Mentor Dies", "--reason", "r"], db_manager=manager) == 1
     assert tool.main(["digest", "--dry-run"], db_manager=manager) == 1

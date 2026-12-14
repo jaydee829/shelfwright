@@ -212,8 +212,12 @@ def test_a_provider_outage_stops_the_caller_and_another_failure_is_a_deferral():
         ("The Wild Child (Toddler Archetype)", ("Wild Child",)),
         ("The Loyal Companion Pushed to the Margins", ("Loyal Companion Pushed to the Margins",)),
         ("The Woman Behind the Man / Hidden Genius", ("Hidden Genius", "Woman Behind the Man")),
-        # A one-word part is a weak search: the multi-word part goes first.
-        ("Game as Metaphor for Life/Redemption", ("Game as Metaphor for Life", "Redemption")),
+        # A "/" that leaves a one-word side pairs two words; it is not two names (review of
+        # 795fa78): the name is searched whole, so no single generic word passes a gate.
+        ("Game as Metaphor for Life/Redemption", ("Game as Metaphor for Life/Redemption",)),
+        ("Teacher/Student Romance", ("Teacher/Student Romance",)),
+        ("Him/Her", ("Him/Her",)),
+        ("Mother/Daughter Relationship", ("Mother/Daughter Relationship",)),
         ("Voice for the Voiceless/Social Activism", ("Social Activism", "Voice for the Voiceless")),
         ("Cryo-Sleep", ("Cryo-Sleep",)),
         ("What Happens in Vegas...", ("What Happens in Vegas...",)),
@@ -231,7 +235,7 @@ def test_search_parts_split_on_slashes_drop_parentheticals_and_a_leading_the(nam
     [
         (
             "Dying God / Gods Need Prayer Badly",
-            ('"Dying God" trope', '"Gods Need Prayer Badly" trope', "Dying God Gods Need Prayer trope"),
+            ('"Dying God" trope', '"Gods Need Prayer Badly" trope', "Dying God trope"),
         ),
         (
             "The Loyal Companion Pushed to the Margins",
@@ -277,7 +281,7 @@ def test_a_compound_name_searches_its_parts_first_and_on_each_retry():
         pytest.param(('"Gods Need Prayer Badly" book reviews',), True, id="one-part-quoted"),
         pytest.param(('"Voice for the Voiceless" trope books',), False, id="a-part-of-another-name"),
         pytest.param(("dying GOD trope",), True, id="case-and-quotes-insensitive"),
-        pytest.param(("Dying God Gods Need Prayer trope",), True, id="the-key-word-fallback"),
+        pytest.param(("Dying God trope",), True, id="the-key-word-fallback"),
         pytest.param(("gods prayer",), False, id="some-words-of-a-part-are-not-enough"),
     ],
 )
@@ -315,9 +319,10 @@ def test_the_decision_sees_the_full_name_its_parts_and_can_alias_on_a_part():
     [
         # A quote inside a part would end the exact quoted search early.
         ('The "Chosen One" Burden', ("Chosen One Burden",)),
-        ("“Not Like Other Girls” / Pick-Me", ("Not Like Other Girls", "Pick-Me")),
+        ("“Not Like Other Girls” / Pick-Me", ("Pick-Me", "Not Like Other Girls")),
         # "and/or" must not leave a dangling connector on either side.
-        ("Love Triangle and/or Rivalry", ("Love Triangle", "Rivalry")),
+        ("Love Triangle and/or Rivalry", ("Love Triangle and/or Rivalry",)),
+        ("Slow Burn and/or Second Chance", ("Slow Burn", "Second Chance")),
     ],
 )
 def test_search_parts_never_carry_quotes_or_dangling_connectors(name, parts):
@@ -344,3 +349,58 @@ def test_an_alias_on_record_for_a_part_offers_its_target():
         [decision("alias", alias_to="Wolf in Sheep's Clothing")],
     )
     assert (outcome.result.decision, outcome.result.alias_to) == ("alias", "Wolf in Sheep's Clothing")
+
+
+# --- independent review of 795fa78 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        pytest.param("Teacher/Student Romance", "teacher burnout novels", id="pair-fragment"),
+        pytest.param("Him/Her", "her story books", id="pronoun-pair"),
+        pytest.param("Mother/Daughter Relationship", "mother trope", id="one-word-of-a-pair"),
+        pytest.param("Friends and/or Lovers", "enemies to lovers trope", id="and-or-fragment"),
+    ],
+)
+def test_the_echo_guard_never_passes_on_one_generic_word_of_a_paired_name(name, query):
+    outcome, _llm = run(proposal(name), [searched(name, queries=(query,))], [decision("reject")])
+    assert isinstance(outcome.result, Deferral) and outcome.result.reason == disc.SEARCH_MISSED_TERM
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Morally Grey Love Interest Who Is Secretly A Villain",
+        "Hero Who Refuses The Call To Adventure Repeatedly",
+        "Dying God / Gods Need Prayer Badly",
+    ],
+)
+def test_every_planned_query_passes_the_echo_guard_when_the_model_runs_it(name):
+    """The key-word retry must not be cut below a part's content words (it once kept five)."""
+    for query in tdisc.search_plan(name):
+        outcome, _llm = run(proposal(name), [searched(name, queries=(query,))], [decision("reject")])
+        assert isinstance(outcome.result, Verdict), query
+
+
+def test_a_part_with_no_letters_matches_no_approved_trope():
+    """loose_key keeps letters only: a part of digits (or another script) has an empty key,
+    which used to match every approved trope with no letters."""
+    name = "1984 2084 / Big Brother"
+    assert tdisc.search_parts(name) == ("1984 2084", "Big Brother")
+    p = proposal(name, nearest=(), approved_names=("1984", "武侠", "Big Brothers"))
+    assert [n for n, _d in p.approved] == ["Big Brothers"]
+    # "Big Brothers" matches the whole name by spelling (digits aside), not just a part.
+    assert p.spelling_matches() == ["Big Brothers"] and tdisc.part_spelling_matches(p) == []
+    nameless = proposal("1984", nearest=(), approved_names=("2084", "武侠"))
+    assert [n for n, _d in nameless.approved] == []
+
+
+def test_the_proposal_is_never_its_own_candidate_and_the_lookup_lists_only_searched_parts():
+    name = "Alpha Beta / Gamma Delta / Epsilon Zeta"
+    p = proposal(name, aliases=(("Gamma Deltas", name),))
+    assert name not in [n for n, _d in p.approved]
+    _outcome, llm = run(p, [searched(name, queries=('"Alpha Beta" trope',))], [decision("reject")])
+    prompt = llm.prompts[-1][1]
+    assert '- It was searched by its parts: "Alpha Beta", "Gamma Delta"' in prompt
+    assert 'Epsilon Zeta"' not in prompt.split("Lookups")[1].split("nearest")[0]
