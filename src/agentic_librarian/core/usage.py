@@ -5,7 +5,7 @@ Best-effort BY DESIGN in Lift 1: a metering failure logs a warning and the
 conversation continues; hardening to billing-grade is a Lift 3 decision.
 
 Latency note (INF-030, Lift 2 Stage 4): this INSERT is synchronous, so its call sites run
-it off the event loop via asyncio.to_thread (runtime._record_event_usage) — to_thread copies
+it off the event loop via asyncio.to_thread (agents/metering.UsageMeteringPlugin) — to_thread copies
 the context, so the user identity still resolves in the worker thread."""
 
 from __future__ import annotations

@@ -1,47 +1,15 @@
 """Both backends report per-call token usage into the recorder (Lift 1, ADR-048).
-ADK: usage_metadata on events. Claude: usage on the ResultMessage. The Claude
+ADK: a runner plugin meters every model call, sub-agents included (GH #193; tested in
+test_subagent_usage_metering.py). Claude: usage on the ResultMessage. The Claude
 conversation runs turns on a background loop thread — identity is explicitly
 captured at construction and re-applied per turn (do not rely on implicit
 context propagation through run_coroutine_threadsafe)."""
 
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user, get_required_user_id
-
-
-def test_adk_conversation_records_usage(monkeypatch):
-    calls = []
-    monkeypatch.setattr("agentic_librarian.agents.runtime.record_llm_call", lambda **kw: calls.append(kw))
-
-    class FakeEvent:
-        usage_metadata = SimpleNamespace(prompt_token_count=10, candidates_token_count=4, thoughts_token_count=7)
-        model_version = "gemini-test"
-        author = None
-        content = None
-
-        def is_final_response(self):
-            return False
-
-    class FakeRunner:
-        async def run_async(self, **kwargs):
-            yield FakeEvent()
-
-    from agentic_librarian.agents.runtime import LibrarianConversation
-
-    convo = LibrarianConversation(FakeRunner(), "local", uuid4().hex)
-    assert convo.send("hi") == "(no response)"
-    assert calls == [
-        {
-            "vendor": "gemini",
-            "model": "gemini-test",
-            "input_tokens": 10,
-            "output_tokens": 11,  # thinking is billed as output
-            "conversation_id": convo.conversation_id,
-        }
-    ]
 
 
 def test_claude_conversation_records_usage(monkeypatch):

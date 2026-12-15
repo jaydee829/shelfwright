@@ -6,17 +6,17 @@ import asyncio
 import inspect
 from uuid import UUID
 
-from agentic_librarian.agents import runtime as runtime_mod
+from agentic_librarian.agents import metering as metering_mod
 from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.core.user_context import as_user
 
 UID = UUID("00000000-0000-4000-8000-000000000001")
 
 
-def test_record_event_usage_is_async():
-    """The runtime call site must be a coroutine so the metering write can be awaited
-    off-loop (it's driven inside an `async for` over ADK events)."""
-    assert inspect.iscoroutinefunction(runtime_mod._record_event_usage)
+def test_usage_metering_callback_is_async():
+    """The ADK metering plugin's callback must be a coroutine so the metering write can be
+    awaited off-loop (test_subagent_usage_metering checks the write runs in a worker thread)."""
+    assert inspect.iscoroutinefunction(metering_mod.UsageMeteringPlugin.after_model_callback)
 
 
 class _CapturingSession:

@@ -79,7 +79,7 @@ def test_usage_rows_reference_the_conversation(client, db_url, monkeypatch):
 
     class _UsingConv:
         async def asend(self, message):
-            # mirrors runtime._record_event_usage: meter against the conversation id
+            # mirrors agents/metering.UsageMeteringPlugin: meter against the conversation id
             usage.record_llm_call(vendor="gemini", model="test", input_tokens=1, output_tokens=1, conversation_id=cid)
             return "ok"
 

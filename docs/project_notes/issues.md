@@ -1007,7 +1007,13 @@ This file tracks work history and ticket references.
   on `etl/merge_repair.py`, now shared with the author repair.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236
 
-### 2026-12-15 - Grounded scouts on an enforced schema with search, over the Interactions API (GH #193 part B, project 1; ADR-092)
+### 2026-12-15 - Meter the chat Librarian's sub-agent model calls (GH #193; ADR-092)
+- **Status**: PR open (not merged).
+- **Description**: Usage metering moved from the outer runner's event loop to an ADK runner
+  plugin inherited by AgentTool's nested runners; Analyst/Critic/Explorer calls in chat now get
+  one usage row each, the one-shot pipeline still exactly one per call.
+
+### 2026-12-15 - Grounded scouts on an enforced schema with search, over the Interactions API (GH #193 part B, project 1; ADR-093)
 - **Status**: PR open (branch `feat/193-grounded-json-schema`). Follow-ups: revisit the
   `gemini-search-queries-daily` alert threshold at rollout (about 2 searches per grounded call
   now counted); remove `GROUNDED_TRANSPORT` and the `generateContent` path after a few stable

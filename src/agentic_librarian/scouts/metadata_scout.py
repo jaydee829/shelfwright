@@ -738,7 +738,7 @@ class DirectKnowledgeScout(LLMScout):
         were wrong for indie and Audible-exclusive titles (GH #193). Only the Interactions
         record can prove that. On the generateContent rollback transport and the Claude
         provider the record cannot tell, so the rule cannot be enforced there and the answer
-        is used, as before ADR-092.
+        is used, as before ADR-093.
 
         Returns:
             ``{"title", "narrator_names", "audio_minutes"}``, cleaned, or ``{}`` when nothing

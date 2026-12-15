@@ -16,7 +16,7 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
   (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
   2026-12-01) gets noticed.
 * ``audiobook_answer_discarded_no_search`` (INFO), when the audiobook scout drops an answer
-  whose record proves no search ran (ADR-092's evidence rule), so an operator can see the
+  whose record proves no search ran (ADR-093's evidence rule), so an operator can see the
   rule firing. It names the book's catalog title (not reader data) and the scout path.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and

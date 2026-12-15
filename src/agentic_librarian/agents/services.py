@@ -37,7 +37,7 @@ def make_async_tool(fn):
     ADK's FunctionTool calls sync functions INLINE on the event loop, so one user's
     slow tool (DB + embedding + scout calls) stalls every concurrent request and SSE
     stream on the instance. to_thread copies the calling context, so the
-    get_required_user_id() ContextVar still resolves (the runtime._record_event_usage
+    get_required_user_id() ContextVar still resolves (the agents/metering usage plugin
     precedent). __signature__/__name__/__doc__ are preserved because ADK builds the
     tool schema from them."""
 
