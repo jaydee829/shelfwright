@@ -2,22 +2,32 @@
 
 The enrichment scouts read the vocabulary per subject (``style_vocab.service.load_vocabulary``,
 ADR-085). The chat agents are rebuilt on every turn, on the request path, so they read it
-through a per-process cache instead: one query per instance every ``STYLE_TAGS_TTL_SECONDS``.
+through a per-process cache instead: one query per instance every ``STYLE_TAGS_TTL_SECONDS``
+(ADR-094). The app starts the first load at start-up (``prime``), so the first turn usually
+finds it cached.
 
 Two ways in, so building the mesh never does I/O:
 
-* ``refresh`` / ``awarm`` load when the cache is stale. The async turn paths await ``awarm``
-  before building the agents; it runs the load in one shared background thread and waits at most
-  ``WARM_WAIT_SECONDS``, so the event loop is never blocked and a slow database delays a turn
-  by that bound at most. The load opens and closes its own session before returning, so no
-  session is open while a model is called.
+* ``awarm`` / ``refresh`` load when the cache is stale. The async turn paths await ``awarm``
+  before building the agents. When a list is cached, fresh or stale, ``awarm`` returns at once:
+  a stale list starts a reload in one shared background thread and the turn uses the stale
+  list. Only a turn with nothing cached (the process's first, or the first after the database
+  manager was swapped) waits for the load, at most ``WARM_WAIT_SECONDS``, and past that goes
+  ahead with the seed list. The event loop is never blocked. The load opens and closes its own
+  session before returning, so no session is open while a model is called.
 * ``current`` / ``analyst_instruction`` read whatever is cached (the seed before the first
   load). The agent constructors use these.
 
 Failing safe: if the load raises (database unreachable, table missing on a pre-migration
-schema) or returns no approved book tag, the cache keeps the last vocabulary the database gave,
-or the seed if it never answered, logs one warning per outage, and retries after the lifetime.
-A chat turn never fails because of this module.
+schema, or the Postgres statement or lock timeout below firing) or returns no approved book
+tag, the cache keeps the last vocabulary the database gave, or the seed if it never answered,
+logs one warning per outage, and treats that outcome like a load: it is used for the lifetime
+and the load is retried on the first turn after it. The timeouts bound the query, not the
+connect or the wait for a pooled connection; until those give up, the stale list keeps being
+served and no new load starts. A chat turn never fails because of this module.
+
+An accepted or removed tag reaches each instance within about the lifetime plus one load:
+owner and discriminator edits run in other processes, and nothing invalidates this cache.
 """
 
 from __future__ import annotations
@@ -26,9 +36,12 @@ import asyncio
 import logging
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
+
+from sqlalchemy import text
 
 from agentic_librarian.agents import prompts
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
@@ -41,16 +54,38 @@ logger = logging.getLogger(__name__)
 # so an outage is not retried on every turn.
 STYLE_TAGS_TTL_SECONDS = 300.0
 
-# The longest a turn waits for a load. The query is one small SELECT (well under 100 ms on a
-# healthy database); two seconds covers a cold connection, and past it the turn goes ahead
-# with what is cached while the load finishes in its thread.
+# The longest a turn with nothing cached waits for a load. The query is one small SELECT (well
+# under 100 ms on a healthy database); two seconds covers a cold connection, and past it the
+# turn goes ahead with the seed list while the load finishes in its thread for the next turn.
 WARM_WAIT_SECONDS = 2.0
+
+# Postgres gives up on the load's query, or on waiting for a lock on the vocabulary table
+# (a migration holding it, say), after this long. Without them a stuck load would never
+# finish, and since loads are single-flight no later turn would start another.
+LOAD_STATEMENT_TIMEOUT_MS = 2000
+LOAD_LOCK_TIMEOUT_MS = 2000
 
 
 @dataclass(frozen=True)
 class _Entry:
     vocabulary: Vocabulary
     loaded_at: float
+    # What the entry was loaded from, held weakly so a swapped-out database manager (and its
+    # connection pool) is not kept alive by the cache. Called, it gives the source or None.
+    source: Callable[[], object | None]
+
+
+def _unkeyed() -> None:
+    return None
+
+
+def _ref(source: object | None) -> Callable[[], object | None]:
+    if source is None:
+        return _unkeyed
+    try:
+        return weakref.ref(source)
+    except TypeError:  # a source that cannot be weakly referenced is held strongly
+        return lambda: source
 
 
 class ApprovedVocabularyCache:
@@ -59,13 +94,19 @@ class ApprovedVocabularyCache:
     The cached state is one immutable ``_Entry`` swapped by a single assignment, so a reader
     sees either the old entry or the new one, never half of each. Loads are single-flight: one
     caller loads while the others either serve the stale entry (when there is one) or wait for
-    that load (on the very first), so concurrent turns never stampede the database.
+    that load (when there is none), so concurrent turns never stampede the database.
+
+    An entry belongs to the source it was loaded from. When ``source`` names another object
+    (the eval harness and tests swap the database manager), the entry is treated as absent, not
+    as stale: a turn never reads another database's vocabulary.
 
     Args:
         loader: Returns the database's vocabulary; may raise.
         ttl: Seconds a loaded vocabulary is used before the next ``refresh`` reloads it.
         clock: Monotonic seconds; injectable for tests.
         seed: What to use when the database has never answered.
+        source: Returns what the loader currently reads from (compared by identity); ``None``
+            for a cache whose loader always reads the same place.
     """
 
     def __init__(
@@ -75,26 +116,47 @@ class ApprovedVocabularyCache:
         ttl: float = STYLE_TAGS_TTL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         seed: Vocabulary = SEED_VOCABULARY,
+        source: Callable[[], object] | None = None,
     ) -> None:
         self._loader = loader
         self._ttl = ttl
         self._clock = clock
         self._seed = seed
+        self._source = source
         self._entry: _Entry | None = None
         self._lock = threading.Lock()
         self._failing = False
         self._inflight_lock = threading.Lock()
         self._inflight: Future[Vocabulary] | None = None
 
+    def _current_source(self) -> object | None:
+        return self._source() if self._source is not None else None
+
+    def _usable(self, source: object | None) -> _Entry | None:
+        entry = self._entry
+        if entry is None or entry.source() is not source:
+            return None
+        return entry
+
+    def _is_fresh(self, entry: _Entry | None) -> bool:
+        return entry is not None and self._clock() - entry.loaded_at < self._ttl
+
     def current(self) -> Vocabulary:
         """The cached vocabulary, or the seed before the first load. Never loads."""
-        entry = self._entry
+        entry = self._usable(self._current_source())
         return entry.vocabulary if entry is not None else self._seed
 
     def is_fresh(self) -> bool:
-        """Whether a loaded vocabulary is cached and younger than the lifetime."""
-        entry = self._entry
-        return entry is not None and self._clock() - entry.loaded_at < self._ttl
+        """Whether a vocabulary for the current source is cached and younger than the lifetime."""
+        return self._is_fresh(self._usable(self._current_source()))
+
+    def is_cached(self) -> bool:
+        """Whether anything for the current source is cached, fresh or stale.
+
+        A failed load counts: it caches the vocabulary it fell back to (the last loaded list,
+        or the seed), so after it turns no longer wait for loads.
+        """
+        return self._usable(self._current_source()) is not None
 
     def refresh(self) -> Vocabulary:
         """Load if stale, then return the vocabulary to use. Blocking; never raises.
@@ -102,18 +164,19 @@ class ApprovedVocabularyCache:
         Returns:
             The fresh vocabulary, or the stale one while another caller reloads it.
         """
-        entry = self._entry
-        if entry is not None and self._clock() - entry.loaded_at < self._ttl:
+        source = self._current_source()
+        entry = self._usable(source)
+        if self._is_fresh(entry):
             return entry.vocabulary
         # With something to serve, do not queue behind a load already in progress.
         if not self._lock.acquire(blocking=entry is None):
             return entry.vocabulary
         try:
-            entry = self._entry
-            if entry is not None and self._clock() - entry.loaded_at < self._ttl:
+            entry = self._usable(source)
+            if self._is_fresh(entry):
                 return entry.vocabulary
-            vocabulary = self._load(fallback=self.current())
-            self._entry = _Entry(vocabulary, self._clock())
+            vocabulary = self._load(fallback=entry.vocabulary if entry is not None else self._seed)
+            self._entry = _Entry(vocabulary, self._clock(), _ref(source))
             return vocabulary
         finally:
             self._lock.release()
@@ -124,6 +187,7 @@ class ApprovedVocabularyCache:
         The turn path uses this rather than ``asyncio.to_thread``: that pool also runs every
         tool call, and during a hung first load each waiting turn would park one of its threads
         on the lock. Here a hung load ties up one daemon thread however many turns wait on it.
+        Once a load has finished, successfully or not, the next call starts a new one.
 
         Returns:
             A future that resolves to ``refresh``'s result; it never holds an exception.
@@ -165,21 +229,39 @@ class ApprovedVocabularyCache:
         if self._failing:
             self._failing = False
             logger.info("chat agents loaded the approved style tags again")
+        # The same fields and names prompts.style_tag_list renders into the Analyst's prompt.
+        logger.info(
+            "chat agents loaded %d approved style tags for the Analyst's prompt",
+            sum(len(f.approved_names) for f in vocabulary.fields_for(Entity.WORK)),
+        )
         return vocabulary
 
 
-def load_from_database() -> Vocabulary:
-    """The vocabulary as the app's database holds it, in a session closed before returning."""
+def database_manager() -> object:
+    """The database manager ``load_from_database`` reads through, as it is right now."""
     # Imported here, not at module level: the MCP server module is heavy, and resolving
     # ``server.db_manager`` at call time honours ``set_db_manager`` overrides.
     from agentic_librarian.mcp import server
+
+    return server.db_manager
+
+
+def load_from_database() -> Vocabulary:
+    """The vocabulary as the app's database holds it, in a session closed before returning.
+
+    On Postgres the query and any wait for a lock are bounded (``LOAD_STATEMENT_TIMEOUT_MS``,
+    ``LOAD_LOCK_TIMEOUT_MS``), for this transaction only; past them this raises.
+    """
     from agentic_librarian.style_vocab import service
 
-    with server.db_manager.get_session() as session:
+    with database_manager().get_session() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(text(f"SET LOCAL statement_timeout = {int(LOAD_STATEMENT_TIMEOUT_MS)}"))
+            session.execute(text(f"SET LOCAL lock_timeout = {int(LOAD_LOCK_TIMEOUT_MS)}"))
         return service.load_vocabulary(session)
 
 
-_CACHE = ApprovedVocabularyCache(load_from_database)
+_CACHE = ApprovedVocabularyCache(load_from_database, source=database_manager)
 
 
 def current() -> Vocabulary:
@@ -198,27 +280,51 @@ def refresh() -> Vocabulary:
 
 
 def reset() -> None:
-    """Forget the process cache's vocabulary (tests, or after an owner edit)."""
+    """Forget the process cache's vocabulary, so the next turn loads it.
+
+    Process-local, and nothing in the app calls it: owner and discriminator edits run in other
+    processes, so a change reaches each instance by the lifetime running out, not by this.
+    """
     _CACHE.reset()
 
 
-async def awarm(cache: ApprovedVocabularyCache | None = None, timeout: float = WARM_WAIT_SECONDS) -> None:
-    """Bring the cache up to date before a turn builds its agents, off the event loop.
+def prime(cache: ApprovedVocabularyCache | None = None) -> None:
+    """Start loading in the background and return at once; for app start-up. Never raises.
 
-    Waits at most ``timeout`` seconds; past that the turn uses what is cached and the load
-    finishes in its worker thread for the next turn. Never raises.
+    Args:
+        cache: The cache to load; the process cache by default.
+    """
+    try:
+        (cache or _CACHE).start_refresh()
+    except Exception:  # noqa: BLE001 - start-up must not fail on this; the turn path falls back
+        logger.warning("could not start loading the approved style tags", exc_info=True)
+
+
+async def awarm(cache: ApprovedVocabularyCache | None = None, timeout: float = WARM_WAIT_SECONDS) -> None:
+    """Make sure a turn's agents get a usable vocabulary, without blocking the event loop.
+
+    A fresh list: returns at once. A stale list: starts a reload in the background and returns
+    at once, so the turn uses the stale list. Nothing cached: waits for the load at most
+    ``timeout`` seconds; past that the turn uses the seed list and the load finishes in its
+    thread for a later turn. Never raises.
 
     Args:
         cache: The cache to warm; the process cache by default.
-        timeout: Longest wait, in seconds.
+        timeout: Longest wait when nothing is cached, in seconds.
     """
     cache = cache or _CACHE
-    if cache.is_fresh():
-        return
     try:
+        if cache.is_fresh():
+            return
+        if cache.is_cached():
+            cache.start_refresh()
+            return
         # shield: a timed-out wait must not cancel the shared load other turns are waiting on.
         await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(cache.start_refresh())), timeout)
     except TimeoutError:
-        logger.info("approved style tags still loading after %.1fs; this turn uses the cached list", timeout)
+        logger.warning(
+            "approved style tags still loading after %.1fs with nothing cached; this turn's Analyst uses the seed list",
+            timeout,
+        )
     except Exception:  # noqa: BLE001 - refresh never raises; this guards the turn regardless
         logger.warning("could not refresh the approved style tags", exc_info=True)

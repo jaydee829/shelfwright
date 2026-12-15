@@ -15,16 +15,23 @@ import logging
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import ProgrammingError
 
 from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.style_tags import ApprovedVocabularyCache
+from agentic_librarian.agents.style_tags import prime as real_prime
 from agentic_librarian.style_vocab.service import vocabulary_from_rows
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 from test.unit.test_style_prompt_from_database import T0, Row, _rows
+
+# The module's own process cache, captured at collection, before test/unit/conftest.py swaps in a
+# seed-answering one for each test.
+PROCESS_CACHE = style_tags._CACHE
 
 # sha256 of ANALYST_INSTRUCTION as it was before #220 (captured from main at e70cc2d). The
 # database holding the seed must change nothing the Analyst is told. Update this only when the
@@ -217,6 +224,9 @@ def test_the_database_loader_closes_its_session_and_reads_the_vocabulary(monkeyp
             return _rows()
 
     class _Session:
+        def get_bind(self):
+            return SimpleNamespace(dialect=sqlite.dialect())
+
         def execute(self, _statement):
             seen_open_during_load.append(open_sessions)
             return _Result()
@@ -312,7 +322,7 @@ def test_a_stale_value_is_served_while_another_caller_reloads():
 # --- the turn path: off the event loop, bounded, never raising -----------------------------------
 
 
-def test_awarm_loads_off_the_event_loop_and_never_waits_past_its_bound():
+def test_awarm_loads_off_the_event_loop_and_never_waits_past_its_bound(caplog):
     release = threading.Event()
 
     def stuck_loader() -> Vocabulary:
@@ -339,11 +349,15 @@ def test_awarm_loads_off_the_event_loop_and_never_waits_past_its_bound():
         release.set()
 
     try:
-        asyncio.run(main())
+        with caplog.at_level(logging.INFO, logger=style_tags.__name__):
+            asyncio.run(main())
     finally:
         release.set()
     assert ticks > 3  # the loop kept running while the load was stuck
     assert seen == [SEED_VOCABULARY] and seen[0] is SEED_VOCABULARY  # the turn went ahead with the seed
+    # Nothing was cached, so this turn's Analyst really got the seed: that is worth a warning.
+    fallbacks = [r for r in caplog.records if "seed list" in r.getMessage()]
+    assert [r.levelno for r in fallbacks] == [logging.WARNING]
     cache.start_refresh().result(5)
     assert cache.current().get(Entity.WORK, "tone").tag("Wistful")  # and the next turn gets the load
 
@@ -473,3 +487,254 @@ class _NoClient:
 
     async def disconnect(self):
         return None
+
+
+# --- review fixes: the turn path never waits on a reload when a list is cached ------------------
+
+
+class _BlockingLoader:
+    """Returns ``first`` on the first call; later calls block until ``release`` is set."""
+
+    def __init__(self, first: Vocabulary, later: Vocabulary | BaseException) -> None:
+        self.first, self.later = first, later
+        self.calls = 0
+        self.started, self.release, self.finished = threading.Event(), threading.Event(), threading.Event()
+
+    def __call__(self) -> Vocabulary:
+        self.calls += 1
+        if self.calls == 1:
+            return self.first
+        self.started.set()
+        try:
+            self.release.wait(10)
+            if isinstance(self.later, BaseException):
+                raise self.later
+            return self.later
+        finally:
+            self.finished.set()
+
+
+def _timed_awarm(cache: ApprovedVocabularyCache, timeout: float) -> float:
+    """Run ``awarm`` on a fresh loop; returns the loop seconds it took."""
+
+    async def main() -> float:
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await style_tags.awarm(cache, timeout=timeout)
+        return loop.time() - began
+
+    return asyncio.run(main())
+
+
+def test_awarm_with_a_stale_entry_and_a_hung_loader_returns_without_waiting(monkeypatch):
+    clock = _Clock()
+    loader = _BlockingLoader(_seeded(), _changed())
+    cache = ApprovedVocabularyCache(loader, ttl=60.0, clock=clock)
+    monkeypatch.setattr(style_tags, "_CACHE", cache)
+    try:
+        cache.refresh()
+        clock.now += 61.0
+        # A 10 s bound: a turn that waited on the reload would take all of it.
+        took = _timed_awarm(cache, timeout=10.0)
+        assert took < 5.0
+        assert loader.started.wait(5)  # the reload was started...
+        assert not loader.finished.is_set()  # ...and was still blocked when the turn went ahead
+        assert cache.current() is loader.first
+        assert style_tags.analyst_instruction() == prompts.analyst_instruction(loader.first)
+    finally:
+        loader.release.set()
+
+
+def test_awarm_with_a_stale_entry_and_a_working_loader_serves_the_new_list_afterwards():
+    clock = _Clock()
+    loader = _BlockingLoader(_seeded(), _changed())
+    loader.release.set()
+    cache = ApprovedVocabularyCache(loader, ttl=60.0, clock=clock)
+    cache.refresh()
+    clock.now += 61.0
+    _timed_awarm(cache, timeout=10.0)
+    assert cache.start_refresh().result(5) is loader.later
+    assert cache.current() is loader.later
+    assert cache.is_fresh()
+    assert loader.calls == 2
+
+
+def test_a_finished_reload_is_not_handed_out_again_after_the_next_expiry():
+    clock = _Clock()
+    loader = _BlockingLoader(_seeded(), OSError("statement timeout"))
+    cache = ApprovedVocabularyCache(loader, ttl=60.0, clock=clock)
+    cache.refresh()
+    clock.now += 61.0
+    hung = cache.start_refresh()
+    assert loader.started.wait(5)
+    assert cache.start_refresh() is hung  # single-flight while it runs
+    loader.release.set()  # the load times out and raises
+    assert hung.result(5) is loader.first  # recorded as a failure: the last good list
+    assert loader.calls == 2
+
+    clock.now += 30.0  # within the failure's lifetime: no retry
+    assert cache.start_refresh().result(5) is loader.first
+    assert loader.calls == 2
+
+    clock.now += 31.0  # past it: a new load, not the dead future
+    loader.later = _changed()
+    retry = cache.start_refresh()
+    assert retry is not hung
+    assert retry.result(5) is loader.later
+    assert loader.calls == 3
+
+
+def test_a_successful_load_logs_how_many_tags_the_analyst_is_given(caplog):
+    vocabulary = _changed()
+    rendered = sum(len(f.approved_names) for f in vocabulary.fields_for(Entity.WORK))
+    cache = ApprovedVocabularyCache(lambda: vocabulary)
+    with caplog.at_level(logging.INFO, logger=style_tags.__name__):
+        cache.refresh()
+    infos = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(infos) == 1
+    assert f"{rendered} approved style tags" in infos[0].getMessage()
+    assert rendered == sum(
+        len(line.split(": ", 1)[1].split(", ")) for line in prompts.style_tag_list(vocabulary).splitlines()
+    )
+
+
+# --- review fixes: an entry belongs to the database it was loaded from --------------------------
+
+
+def test_an_entry_from_another_database_manager_is_treated_as_absent():
+    holder = SimpleNamespace(manager=SimpleNamespace(name="first"))
+    first_db, second_db = _seeded(), _changed()
+    calls: list[str] = []
+
+    def loader() -> Vocabulary:
+        calls.append(holder.manager.name)
+        return first_db if holder.manager.name == "first" else second_db
+
+    clock = _Clock()
+    cache = ApprovedVocabularyCache(loader, ttl=60.0, clock=clock, source=lambda: holder.manager)
+    assert cache.refresh() is first_db
+    holder.manager = SimpleNamespace(name="second")
+    # Fresh by the clock, but another database's list: never served, not even as a stale one.
+    assert cache.current() is SEED_VOCABULARY
+    assert not cache.is_fresh()
+    assert not cache.is_cached()
+    assert cache.refresh() is second_db
+    assert calls == ["first", "second"]
+    assert cache.current() is second_db and cache.is_fresh()
+
+
+def test_awarm_waits_for_the_new_database_after_the_manager_is_swapped():
+    holder = SimpleNamespace(manager=object())
+    loader = _Loader(_seeded(), _changed())
+    cache = ApprovedVocabularyCache(loader, source=lambda: holder.manager)
+    cache.refresh()
+    holder.manager = object()
+    _timed_awarm(cache, timeout=5.0)
+    assert cache.current() is loader.results[1]  # waited: there was nothing usable to serve
+    assert loader.calls == 2
+
+
+def test_a_failure_against_the_new_database_falls_back_to_the_seed_not_the_old_list():
+    holder = SimpleNamespace(manager=object())
+    loader = _Loader(_changed(), OSError("down"))
+    cache = ApprovedVocabularyCache(loader, source=lambda: holder.manager)
+    cache.refresh()
+    holder.manager = object()
+    assert cache.refresh() is SEED_VOCABULARY
+
+
+def test_the_process_cache_is_keyed_on_the_mcp_servers_database_manager(monkeypatch):
+    from agentic_librarian.mcp import server
+
+    first, second = object(), object()
+    monkeypatch.setattr(server, "db_manager", first)
+    assert style_tags.database_manager() is first
+    monkeypatch.setattr(server, "db_manager", second)
+    assert style_tags.database_manager() is second
+    assert PROCESS_CACHE._source is style_tags.database_manager
+    assert PROCESS_CACHE._loader is style_tags.load_from_database
+
+
+# --- review fixes: a hung load is bounded by the database ---------------------------------------
+
+
+class _RecordingSession:
+    def __init__(self, dialect) -> None:
+        self.dialect = dialect
+        self.statements: list[str] = []
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=self.dialect)
+
+    def execute(self, statement):
+        self.statements.append(str(statement.compile(dialect=self.dialect)))
+        return SimpleNamespace(all=_rows)
+
+
+def _load_with(monkeypatch, session: _RecordingSession) -> Vocabulary:
+    from agentic_librarian.mcp import server
+
+    class _Manager:
+        @contextmanager
+        def get_session(self):
+            yield session
+
+    monkeypatch.setattr(server, "db_manager", _Manager())
+    return style_tags.load_from_database()
+
+
+def test_the_load_sets_statement_and_lock_timeouts_before_the_select_on_postgres(monkeypatch):
+    session = _RecordingSession(postgresql.dialect())
+    vocabulary = _load_with(monkeypatch, session)
+    assert session.statements[:2] == [
+        f"SET LOCAL statement_timeout = {style_tags.LOAD_STATEMENT_TIMEOUT_MS}",
+        f"SET LOCAL lock_timeout = {style_tags.LOAD_LOCK_TIMEOUT_MS}",
+    ]
+    assert len(session.statements) == 3
+    assert session.statements[2].startswith("SELECT") and "FROM style_vocabulary" in session.statements[2]
+    assert prompts.analyst_instruction(vocabulary) == prompts.ANALYST_INSTRUCTION
+
+
+def test_the_load_issues_no_postgres_settings_on_another_dialect(monkeypatch):
+    session = _RecordingSession(sqlite.dialect())
+    _load_with(monkeypatch, session)
+    assert len(session.statements) == 1
+    assert session.statements[0].startswith("SELECT")
+
+
+def test_the_load_timeouts_are_about_the_turn_bound():
+    # Short enough that a stuck load fails and is retried after the lifetime; long enough for
+    # one small SELECT on a cold connection.
+    assert 1000 <= style_tags.LOAD_STATEMENT_TIMEOUT_MS <= 5000
+    assert 1000 <= style_tags.LOAD_LOCK_TIMEOUT_MS <= 5000
+
+
+# --- review fixes: start-up begins the first load ------------------------------------------------
+
+
+def test_prime_starts_a_load_without_waiting_for_it():
+    # test/conftest.py replaces style_tags.prime for every test; real_prime is the module's own.
+    loader = _BlockingLoader(_seeded(), _changed())
+    loader.calls = 1  # every call blocks until released
+    cache = ApprovedVocabularyCache(loader)
+    try:
+        real_prime(cache)
+        assert loader.started.wait(5)
+        assert not loader.finished.is_set()  # prime returned while the load was still running
+    finally:
+        loader.release.set()
+    assert cache.start_refresh().result(5) is loader.later
+
+
+def test_prime_never_raises(caplog):
+    started: list[bool] = []
+
+    class _Cache:
+        def start_refresh(self):
+            started.append(True)
+            raise RuntimeError("cannot start a thread")
+
+    with caplog.at_level(logging.WARNING, logger=style_tags.__name__):
+        real_prime(_Cache())
+    assert started == [True]
+    assert any("could not start loading" in r.getMessage() for r in caplog.records)

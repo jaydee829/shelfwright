@@ -6,10 +6,12 @@ No model call is made: the instruction text is read, never sent."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text, update
+from sqlalchemy.exc import OperationalError
 
 from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.style_tags import ApprovedVocabularyCache
@@ -94,3 +96,41 @@ def test_a_database_without_the_vocabulary_table_falls_back_to_the_seed(db_url, 
         with admin.engine.begin() as conn:
             conn.execute(text("DROP SCHEMA IF EXISTS pre_style_vocabulary CASCADE"))
         admin.engine.dispose()
+
+
+def test_a_load_stuck_behind_a_lock_gives_up_and_is_retried_after_the_lifetime(manager, caplog):
+    """GH #220 review: the load's lock timeout turns a stuck load into a recorded failure, so the
+    single-flight reload finishes and the next expiry starts a new one."""
+    now = [1000.0]
+    cache = ApprovedVocabularyCache(style_tags.load_from_database, ttl=60.0, clock=lambda: now[0])
+    good = cache.refresh()
+    assert good is not SEED_VOCABULARY
+
+    blocker = manager.engine.connect()
+    transaction = blocker.begin()
+    try:
+        blocker.execute(text(f"LOCK TABLE {StyleVocabularyTag.__tablename__} IN ACCESS EXCLUSIVE MODE"))
+        began = time.monotonic()
+        with pytest.raises(OperationalError, match="(statement|lock) timeout"):
+            style_tags.load_from_database()
+        assert time.monotonic() - began < style_tags.LOAD_LOCK_TIMEOUT_MS / 1000 + 5
+
+        now[0] += 61.0
+        with caplog.at_level("WARNING", logger=style_tags.__name__):
+            assert cache.refresh() is good  # the failure falls back to the last loaded list
+        assert any("could not load the approved style tags" in r.getMessage() for r in caplog.records)
+    finally:
+        transaction.rollback()
+        blocker.close()
+
+    now[0] += 61.0
+    reloaded = cache.refresh()
+    assert reloaded is not good and reloaded is not SEED_VOCABULARY  # retried, and it answered
+    assert prompts.analyst_instruction(reloaded) == prompts.ANALYST_INSTRUCTION
+
+
+def test_the_load_timeouts_do_not_outlive_its_transaction(manager):
+    style_tags.load_from_database()
+    with manager.get_session() as session:
+        assert session.execute(text("SHOW statement_timeout")).scalar_one() == "0"
+        assert session.execute(text("SHOW lock_timeout")).scalar_one() == "0"
