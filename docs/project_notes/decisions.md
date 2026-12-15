@@ -4360,3 +4360,34 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   apply; drift refusals asserting the named tokens; style drop with archive; rename;
   `--survivor`; `--exclude-narrators`; legacy refusal; outage refusal) runs in CI only: no
   local Postgres. Not run against prod.
+
+### ADR-092: ADK usage is metered by one runner plugin, so the chat Librarian's sub-agents are metered too (2026-12-15)
+
+**Context:**
+- GH #193. The chat mesh metered usage from the outer runner's event stream
+  (`runtime._record_event_usage`). The Analyst, Explorer and Critic are `AgentTool`s; ADK 2.14.1
+  runs an AgentTool's agent in a nested Runner whose events are consumed inside
+  `AgentTool.run_async` and never reach the outer stream. A traced turn: Librarian 5 calls
+  (metered), Critic 5 and Analyst 2 (not metered).
+- The same agent classes also run in the one-shot pipeline (a `SequentialAgent`), whose
+  sub-agents' events DO reach the stream and were metered there.
+
+**Decision:**
+- `agents/metering.UsageMeteringPlugin` (`after_model_callback`) writes one row per
+  non-partial model response that carries usage, off the loop via `asyncio.to_thread`, never
+  raising. Runners are built by `metering.metered_runner` (plugin via `App`); AgentTool hands
+  its parent's plugins to the nested Runner (`include_plugins=True`, default), so one plugin
+  sees every call on both entry points. Event-loop metering is removed: the plugin is the only
+  ADK meter, so nothing is counted twice.
+- The conversation id comes from the `metering_conversation` ContextVar set by the driver
+  around the root run (chat: conversation id; pipeline: session id, as before). Nested
+  sessions have throwaway ids. Model stays `model_version` first (ADR-089), falling back to the
+  calling agent's configured model (was `GEMINI_MODEL`).
+
+**Consequences / residuals:**
+- Chat Explorer calls now land as grounded-model rows and count against the per-user and
+  global grounded budgets (`budgets.grounded_calls_today`); budget semantics are unchanged and
+  left for the owner (PR body for the numbers).
+- A runner built without `metered_runner` meters nothing (a gap, never a double count).
+- The Claude backend meters one aggregate row per turn from `ResultMessage.usage`; its
+  sub-agent attribution is a separate follow-up.
