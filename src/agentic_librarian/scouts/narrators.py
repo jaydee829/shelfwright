@@ -11,6 +11,7 @@ source supplied any, and persist adds a model's names only to an edition that ha
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import TypeVar
 
@@ -62,24 +63,35 @@ def is_placeholder_narrator(name: object) -> bool:
     return not isinstance(key, frozenset) or key in _PLACEHOLDERS
 
 
+def name_words(name: object) -> tuple[str, ...]:
+    """A name's words in order, ignoring case, accents and punctuation (hyphens split words):
+    "Kobna Holdbrook-Smith" and "kobna holdbrook smith" are ("kobna", "holdbrook", "smith").
+    Empty for a name with no words or no string."""
+    if not isinstance(name, str):
+        return ()
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch))
+    return tuple(re.sub(r"[^\w]+", " ", plain.casefold()).split())
+
+
 def same_person_id(name: str, rows: Iterable[tuple[T, str]]) -> T | None:
     """The id of the stored narrator that `name` names, or None (GH #236).
 
-    The same name ignoring case wins; else a name with the same `person_key` (its words,
-    ignoring case, accents and punctuation: "Kobna Holdbrook Smith" is "Kobna
-    Holdbrook-Smith"), the lowest id first when several rows hold one person, so every caller
-    resolves the same way until the narrator repair merges them. A name with no words names
-    nobody.
+    The same name ignoring case wins; else a name with the same words in the same order
+    (`name_words`: "Kobna Holdbrook Smith" is "Kobna Holdbrook-Smith"), the lowest id first
+    when several rows hold one person, so every caller resolves the same way until the
+    narrator repair merges them. Persist attaches a credit with no review, so nothing looser:
+    not `person_key`'s set of words, under which "R. R. Smith" is "R. Smith" and "Lee James" is
+    "James Lee". A name with no words names nobody.
 
     Args:
         name: The incoming narrator name.
         rows: (id, name) of the stored narrators to compare.
     """
-    key = person_key(name)
-    if not isinstance(key, frozenset):
+    key = name_words(name)
+    if not key:
         return None
     folded = name.lower()
-    same = sorted(((str(row_id), row_id, stored) for row_id, stored in rows if person_key(stored) == key))
+    same = sorted(((str(row_id), row_id, stored) for row_id, stored in rows if name_words(stored) == key))
     exact = [row_id for _s, row_id, stored in same if stored.lower() == folded]
     if exact:
         return exact[0]

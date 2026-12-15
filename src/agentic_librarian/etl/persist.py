@@ -27,8 +27,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.etl.contributor_dedup import norm_name
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator, same_person_id
-from agentic_librarian.scouts.record_guard import person_key
+from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator, name_words, same_person_id
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 logger = logging.getLogger(__name__)
@@ -39,13 +38,16 @@ def find_person(session: Session, model: type[Author] | type[Narrator], name: st
 
     First the same name ignoring case (the `uq_*_name_lower` key, so a casing variant reuses
     the row). With `same_person` (narrators, GH #236), a miss then compares every stored
-    name by `person_key`, so "Kobna Holdbrook Smith" reuses "Kobna Holdbrook-Smith"
-    (`narrators.same_person_id`). Authors keep case-only matching: ADR-082 merges spelling
-    variants of an author only on a shared work, through the reviewed repair.
+    name's words in order, ignoring case, accents and punctuation, so "Kobna Holdbrook Smith"
+    reuses "Kobna Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches
+    a credit with no review, so a different word count or word order ("R. R. Smith" / "R.
+    Smith", "Lee James" / "James Lee") is a different narrator here; the reviewed narrator
+    repair decides those. Authors keep case-only matching: ADR-082 merges spelling variants of
+    an author only on a shared work, through the reviewed repair.
 
     The miss reads (id, name) of the whole table rather than narrowing in SQL: the narrators
-    table holds hundreds of rows, and a narrowing by last word or prefix would miss the word
-    order and accent variants `person_key` treats as one person.
+    table holds hundreds of rows, and a narrowing by last word or prefix would miss the accent
+    variants the fold treats as one name ("José García" / "Jose Garcia").
     """
     found = session.query(model).filter(func.lower(model.name) == name.lower()).first()
     if found is not None or not same_person:
@@ -110,7 +112,7 @@ def merge_edition_and_narrators(
     seen_narr: set = set()
     deduped_names = []
     for n_name in narrator_names:
-        k = person_key(n_name)
+        k = name_words(n_name)
         if k not in seen_narr:
             seen_narr.add(k)
             deduped_names.append(n_name)

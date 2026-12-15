@@ -4247,11 +4247,20 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   dramatisations, full-cast and radio productions and abridgements by the fallback's own test
   (`is_other_production`: title or format markers, or an adapter credit), taking one only when
   no other audio edition exists; an edition with the ISBN asked for (`search(..., isbn=)`)
-  still wins outright. Good Omens now stores Martin Jarvis's reading, its ISBN and length.
-  Persist resolves an incoming narrator to the row with the same `person_key` (exact
-  case-insensitive name first; `persist.find_person`), so a spelling variant reuses the row;
-  the `lower(name)` unique index stays and authors keep case-only matching. Existing variant
-  rows are merged by the narrator repair tool, not here. Still open: no enrichment path has an
-  ISBN to pass today; two concurrent first inserts of two spellings of one new narrator can
-  still make two rows (the unique index is on `lower(name)`); `person_key` is a set of words,
-  so "R. R. Smith" and "R. Smith" are one person to it.
+  still wins outright, and then takes only that edition's own narrator credits (none if it
+  credits none): another recording's reader is never borrowed for the reader's own edition.
+  The record now says where its narrators came from (`narrators_from`: selected edition,
+  other edition, book credit) and carries `selected_edition_isbn`, `selected_by_isbn` and
+  `selected_is_production`. Good Omens now stores Martin Jarvis's reading, its ISBN and
+  length. A Hardcover request that gets no answer (timeout, refused, 401, 5xx) raises
+  `SourceUnavailableError` (ScoutManager catches it per scout) instead of reading as "no
+  record" or being retried as the audio-free query; that retry runs only when Hardcover
+  answered with GraphQL `errors` or null data. Persist resolves an incoming narrator to the
+  row with the same words IN ORDER, ignoring case, accents and punctuation (exact
+  case-insensitive name first; `persist.find_person`, `narrators.name_words`), so a hyphen or
+  accent variant reuses the row, but a different word count or order ("R. R. Smith" / "R.
+  Smith", "Lee James" / "James Lee") does not: persist attaches credits with no review. The
+  `lower(name)` unique index stays and authors keep case-only matching. Existing variant rows
+  are merged by the narrator repair tool, not here. Still open: no enrichment path has an ISBN
+  to pass today; two concurrent first inserts of two spellings of one new narrator can still
+  make two rows (the unique index is on `lower(name)`).

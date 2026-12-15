@@ -979,7 +979,9 @@ This file tracks work history and ticket references.
   fallback's test, `is_other_production`) unless nothing else exists; an edition with the ISBN
   asked for (new `isbn=` search argument) still wins outright. Live: Good Omens now selects
   Martin Jarvis's reading (ISBN 9781481525497, 752 min) over the BBC Radio 4 dramatisation.
-  Persist resolves an incoming narrator to the existing row with the same `person_key`
-  (`persist.find_person`, `narrators.same_person_id`), so "Kobna Holdbrook Smith" reuses
-  "Kobna Holdbrook-Smith"; authors keep case-only matching.
+  Persist resolves an incoming narrator to the existing row with the same words in order
+  (`persist.find_person`, `narrators.name_words`), so "Kobna Holdbrook Smith" reuses "Kobna
+  Holdbrook-Smith"; authors keep case-only matching. Review fixes: an ISBN-matched edition
+  never borrows another recording's narrators, records carry narrator provenance, and a
+  Hardcover transport failure raises instead of reading as "no record".
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236

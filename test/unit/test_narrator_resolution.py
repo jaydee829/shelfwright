@@ -1,8 +1,9 @@
 """GH #236: an incoming narrator name resolves to the existing Narrator row of the same person.
 
 Persist matched on exact `lower(name)`, so "Kobna Holdbrook-Smith" (Hardcover) and "Kobna
-Holdbrook Smith" (a model, or a reader's CSV) became two rows. The rule is ScoutManager's
-`person_key`: the name's words, ignoring case, accents and punctuation."""
+Holdbrook Smith" (a model, or a reader's CSV) became two rows. The rule is the name's words in
+order, ignoring case, accents and punctuation (`narrators.name_words`): stricter than the
+scouts' `person_key`, a set of words, which would merge "R. R. Smith" into "R. Smith"."""
 
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ C = UUID("00000000-0000-0000-0000-00000000000c")
         ("José García", "Jose Garcia"),
         ("J.R.R. Tolkien", "J. R. R. Tolkien"),
         ("Steven  Pacey", "Steven Pacey"),
-        ("Smith, Jane", "Jane Smith"),
+        ("Kobna Holdbrook–Smith", "Kobna Holdbrook-Smith"),
     ],
 )
 def test_a_spelling_of_the_same_name_resolves_to_the_stored_row(incoming, stored):
@@ -40,6 +41,13 @@ def test_a_spelling_of_the_same_name_resolves_to_the_stored_row(incoming, stored
 @pytest.mark.parametrize(
     ("incoming", "stored"),
     [
+        # Persist attaches a credit silently, so only the same words in the same order resolve:
+        # a set of words would make each of these pairs one person (review of PR #237).
+        ("R. R. Smith", "R. Smith"),
+        ("J. J. Abrams", "J. Abrams"),
+        ("Dan Dan", "Dan"),
+        ("Lee James", "James Lee"),
+        ("Smith, Jane", "Jane Smith"),
         # Two people who share a last name are two narrators.
         ("Jane Holdbrook-Smith", "Kobna Holdbrook-Smith"),
         ("Stephen Briggs", "Stephen Fry"),

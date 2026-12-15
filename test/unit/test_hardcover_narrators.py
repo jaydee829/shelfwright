@@ -570,16 +570,78 @@ def test_an_isbn_match_keeps_even_a_dramatisation(monkeypatch, edition):
     assert record["isbn_13"] == edition["isbn_13"]
     secs = edition["audio_seconds"]
     assert record["audio_minutes"] == (secs // 60 if secs else None)
-    # The matched edition's own credits, even its cast: they describe the recording stored.
+    # The matched edition's own credits, even its cast, and ONLY them: they describe the
+    # recording stored. With none (the BBC Radio CD credits only its adapter) there are none;
+    # another recording's reader is never borrowed for the edition the reader holds.
     own = md_scout.HardcoverScout._narrator_credits(edition["contributions"])
-    if own:
-        assert record["narrator_names"] == own
+    assert record["narrator_names"] == own
+    assert record["narrators_from"] == (md_scout.SELECTED_EDITION if own else None)
+    assert record["selected_by_isbn"] is True
+    assert record["selected_edition_isbn"] == edition["isbn_13"]
+    assert record["selected_is_production"] is True
 
 
 def test_an_isbn_no_edition_has_falls_back_to_the_usual_choice(monkeypatch):
     record = _good_omens(monkeypatch, GO_EDITIONS).search(GO_TITLE, GO_AUTHOR, format="audiobook", isbn="9780000000002")
 
     assert record["isbn_13"] == "9781481525497"
+    assert record["selected_by_isbn"] is False
+    assert record["selected_is_production"] is False
+    assert record["narrators_from"] == md_scout.SELECTED_EDITION
+
+
+def test_the_record_says_where_its_narrators_came_from(monkeypatch):
+    # The selected reading credits nobody, so the narrator comes from another audio edition.
+    bare_reading = {**GO_READING, "contributions": [_credit(GO_AUTHOR)]}
+    other_reading = _edition(
+        "Audible", users=9, title=GO_TITLE, credits=[_credit(GO_AUTHOR), _credit("Stephen Briggs", "Narrator")]
+    )
+    record = _good_omens(monkeypatch, [bare_reading, other_reading]).search(GO_TITLE, GO_AUTHOR, format="audiobook")
+    assert record["narrator_names"] == ["Stephen Briggs"]
+    assert record["narrators_from"] == md_scout.OTHER_EDITION
+    assert record["selected_edition_isbn"] == "9781481525497"
+
+    scout, _recorder = _scout(
+        monkeypatch,
+        _search_response(),
+        _book_response(
+            editions=[_edition("Audiobook", users=8)],
+            audio_editions=[],
+            book_credits=[_credit(AUTHOR), _credit(NARRATOR, "Narrator")],
+        ),
+    )
+    book_level = scout.search(TITLE, AUTHOR, format="audiobook")
+    assert book_level["narrator_names"] == [NARRATOR]
+    assert book_level["narrators_from"] == md_scout.BOOK_CREDIT
+
+
+# --- a source that did not answer is not a source with no record ---------------------------------
+
+
+def test_a_transport_failure_raises_and_is_never_retried_as_a_degraded_record(monkeypatch):
+    # _make_request answers {} for a timeout, a refused connection, a 401 or a 5xx: that is not
+    # a GraphQL answer, so the audio-free retry must not run and turn it into a thinner record.
+    scout, recorder = _scout(monkeypatch, _search_response(), {})
+
+    with pytest.raises(md_scout.SourceUnavailableError):
+        scout.search(TITLE, AUTHOR, format="audiobook")
+    assert len(recorder.requests) == 2
+
+
+def test_a_failed_search_request_raises_rather_than_reading_as_no_record(monkeypatch):
+    scout, recorder = _scout(monkeypatch, {})
+
+    with pytest.raises(md_scout.SourceUnavailableError):
+        scout.search(TITLE, AUTHOR, format="audiobook")
+    assert len(recorder.requests) == 1
+
+
+def test_scout_manager_keeps_enrichment_safe_when_hardcover_is_down(monkeypatch):
+    scout, _recorder = _scout(monkeypatch, {})
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+
+    assert manager.enrich(TITLE, AUTHOR, format="audiobook") == {}
 
 
 def test_only_dramatisations_still_select_one(monkeypatch):
