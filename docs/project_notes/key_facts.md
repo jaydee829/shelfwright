@@ -21,6 +21,12 @@ This file tracks important project configuration, constants, and environment det
   afterwards. Artifacts are proxied (`--artifacts-destination`, `mlflow-artifacts:/` URIs) into
   `./mlruns`. From the host: `MLFLOW_TRACKING_URI=http://127.0.0.1:5000`; health at `/health`.
   Start just the eval stack with `docker compose up -d mlflow` (pulls in `db` and the init).
+  Lean by default: `MLFLOW_WORKERS=1` and `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`
+  (~0.4 GiB). The stock server ran ~15 processes and ~2.6 GiB, and the Docker VM was killed
+  under it on this host. Turn jobs on in `.env` only if you need server-side work (online
+  scoring, scheduled issue detection, judges run from the UI). Client-side
+  `mlflow.genai.evaluate` does not need them. Traces export asynchronously, so a
+  `search_traces` right after `start_span` can miss the newest one.
   Older installs still hold MLflow tables (Default experiment, no runs) in the app database's
   `public` schema; they are inert and were left in place.
 - **Legacy (deprecated)**: An earlier machine used a Conda env `agentic_librarian` with `conda run -n agentic_librarian <cmd>`. This does **not** apply in the devcontainer. (Docs paths referencing `Justin.Merrick` are from that machine.)

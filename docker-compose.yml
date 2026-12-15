@@ -86,6 +86,14 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./mlruns:/app/mlruns
+    # Lean by default for a memory-tight dev host: the stock server runs 4 uvicorn
+    # workers plus a job runner and ~8 huey consumers (~15 processes, ~2.6 GiB), and
+    # starved the Docker VM on first use. Server-side jobs only serve server-triggered
+    # work (online scoring, scheduled issue detection, judges launched from the UI);
+    # client-side mlflow.genai.evaluate does not need them. Set
+    # MLFLOW_SERVER_ENABLE_JOB_EXECUTION=true in .env to turn them on.
+    environment:
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: ${MLFLOW_SERVER_ENABLE_JOB_EXECUTION:-false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
       interval: 10s
@@ -104,6 +112,7 @@ services:
       --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${MLFLOW_DB:-mlflow}
       --artifacts-destination /app/mlruns
       --host 0.0.0.0
+      --workers ${MLFLOW_WORKERS:-1}
       --allowed-hosts localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow,mlflow:*
 
 volumes:
