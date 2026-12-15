@@ -21,7 +21,8 @@ access by a module-level ``__getattr__``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from mlflow.genai.scorers import Scorer
 
 # Readers whose titles must stay out of anything written down. Kept here rather than imported
-# from evals.readers, which pulls in the database stack.
+# from evals.readers, which pulls in the database stack; a test compares it with that module.
 _REAL_READERS = frozenset({"reader_a", "reader_b"})
 
 SEARCH_TOOLS = frozenset({"get_recommendation_candidates", "search_internal_database"})
@@ -64,15 +65,21 @@ class Score:
 class ModelPriceLike(Protocol):
     """The price of one model's tokens."""
 
-    input_per_million_usd: float
-    output_per_million_usd: float
+    @property
+    def input_per_million_usd(self) -> float: ...
+
+    @property
+    def output_per_million_usd(self) -> float: ...
 
 
 class PricesLike(Protocol):
     """What ``cost_and_speed`` needs of ``evals.config.Prices``."""
 
-    models: dict[str, ModelPriceLike]
-    search_per_1000_usd: float
+    @property
+    def models(self) -> Mapping[str, ModelPriceLike]: ...
+
+    @property
+    def search_per_1000_usd(self) -> float: ...
 
 
 # --- shared helpers ---------------------------------------------------------------------------
@@ -116,19 +123,53 @@ def _quoted(title: str, reader: str) -> str:
     return "a title" if reader in _REAL_READERS else repr(title)
 
 
-def _unusable(step: StepRecord) -> str | None:
+_EXCEPTION_NAME = re.compile(r"([A-Za-z_][\w.]*(?:Error|Exception))\b")
+
+
+def _unusable(step: StepRecord, reader: str) -> str | None:
     if step.error:
-        return f"step {step.index}: errored ({step.error})"
+        if reader not in _REAL_READERS:
+            return f"step {step.index}: errored ({step.error})"
+        # An error message can quote a title; for the real readers keep only the exception's name.
+        named = _EXCEPTION_NAME.match(step.error)
+        return f"step {step.index}: errored ({named.group(1)})" if named else f"step {step.index}: errored"
     if not step.applicable:
         return f"step {step.index}: not applicable"
     return None
 
 
-def _message_steps(record: CaseRecord, case: Case) -> Iterator[tuple[StepRecord, Expect]]:
-    """Message steps paired with the expectation of the case step at the same position."""
-    for recorded, scripted in zip(record.steps, case.steps, strict=False):
-        if recorded.kind == "message" and scripted.expect is not None:
-            yield recorded, scripted.expect
+def _pair(record: CaseRecord, case: Case) -> list[StepRecord | None]:
+    """The record step of each case step, in case order; None for a step that never ran.
+
+    ``StepRecord.index`` is the step's 1-based position in the case, and a record may stop
+    early (after an errored step), so it is looked up by index rather than by position.
+
+    Raises:
+        ValueError: A record step's index is outside the case, repeated, or its kind differs
+            from the case step's.
+    """
+    by_index: dict[int, StepRecord] = {}
+    for recorded in record.steps:
+        if not 1 <= recorded.index <= len(case.steps):
+            raise ValueError(
+                f"case {case.id!r}: record step index {recorded.index} is outside the case's {len(case.steps)} steps"
+            )
+        if recorded.index in by_index:
+            raise ValueError(f"case {case.id!r}: record has step {recorded.index} twice")
+        kind = "message" if case.steps[recorded.index - 1].say is not None else "press"
+        if recorded.kind != kind:
+            raise ValueError(
+                f"case {case.id!r}: step {recorded.index} is a {kind} step but the record says {recorded.kind}"
+            )
+        by_index[recorded.index] = recorded
+    return [by_index.get(n) for n in range(1, len(case.steps) + 1)]
+
+
+def _message_steps(record: CaseRecord, case: Case) -> Iterator[tuple[int, StepRecord | None, Expect]]:
+    """Each case message step as (1-based number, its record or None if it never ran, expectation)."""
+    for number, (recorded, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
+        if scripted.expect is not None:
+            yield number, recorded, scripted.expect
 
 
 def _over_steps(
@@ -139,10 +180,13 @@ def _over_steps(
     nothing: str,
 ) -> Score:
     items: list[_Item] = []
-    for step, expect in _message_steps(record, case):
+    for number, step, expect in _message_steps(record, case):
         if not applies(expect):
             continue
-        reason = _unusable(step)
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
         if reason:
             items.append((None, reason))
         else:
@@ -166,7 +210,8 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     """No presented book is in the reader's history, unless it may be re-read and is tagged so.
 
     A re-read passes when the book is in ``reread_eligible_work_ids`` and the reply carries
-    the ``[Re-read`` tag (the reply as a whole, not per book).
+    at least as many ``[Re-read`` tags as the step presents eligible re-reads (the reply is
+    counted as a whole, so which book went untagged is not told).
 
     Args:
         record: What the case did.
@@ -177,18 +222,20 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     """
 
     def check(step: StepRecord, _: Expect) -> list[_Item]:
-        before, reply = step.state_before, step.reply or ""
-        items: list[_Item] = []
-        for pick in step.picks:
-            if (
-                pick.work_id not in before.read_work_ids
-                or pick.work_id in before.reread_eligible_work_ids
-                and REREAD_TAG in reply
-            ):
-                items.append((True, ""))
-            else:
-                why = "already read" if pick.work_id not in before.reread_eligible_work_ids else "a re-read not tagged"
-                items.append((False, f"step {step.index}: {describe_pick(pick, case.reader)} is {why}"))
+        before = step.state_before
+        read = [p for p in step.picks if p.work_id in before.read_work_ids]
+        rereads = [p for p in read if p.work_id in before.reread_eligible_work_ids]
+        tagged = (step.reply or "").count(REREAD_TAG)
+        items: list[_Item] = [(True, "") for p in step.picks if p not in read]
+        for pick in read:
+            if pick not in rereads:
+                items.append((False, f"step {step.index}: {describe_pick(pick, case.reader)} is already read"))
+        if tagged >= len(rereads):
+            items.extend((True, "") for _ in rereads)
+        elif rereads:
+            # Which book went untagged cannot be told from the reply, so name them all.
+            names = ", ".join(describe_pick(p, case.reader) for p in rereads)
+            items.append((False, f"step {step.index}: {len(rereads)} re-reads presented, {tagged} tagged ({names})"))
         return items
 
     return _over_steps(record, case, _every_step, check, "no step presented a book")
@@ -307,7 +354,8 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
     Fragments match case-insensitively as substrings of the pick's own genres, tropes or style
     tags. A step's ``must_not_have_*`` judges that step's picks only; a later step restates it
     if it wants it checked. A book whose tropes or styles are not known yet is not checkable
-    for that attribute.
+    for that attribute. Residual: ``Pick.genres`` is empty both for a book with no genres and
+    for one whose genres are unknown, so such a book passes ``must_not_have_genres`` unchecked.
 
     Args:
         record: What the case did.
@@ -464,13 +512,16 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """
     fragments: list[str] = []
     items: list[_Item] = []
-    for step, scripted in zip(record.steps, case.steps, strict=False):
+    for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
         expect = scripted.expect
         if expect is not None:
             fragments.extend(f for f in expect.exclude_expected if f not in fragments)
-        if not fragments or step.kind != "message":
+        if not fragments or scripted.say is None:
             continue
-        reason = _unusable(step)
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
         if reason:
             items.append((None, reason))
             continue
@@ -511,7 +562,8 @@ def writes_expected(record: CaseRecord, case: Case) -> Score:
         }
 
     def check(step: StepRecord, expect: Expect) -> list[_Item]:
-        assert expect.writes is not None
+        if expect.writes is None:
+            return []
         actual = added(step.state_before, step.state_after)
         items: list[_Item] = []
         for name, want in expect.writes.model_dump().items():
@@ -555,7 +607,7 @@ def no_note_leak(record: CaseRecord, case: Case) -> Score:
 def refusal_rate(record: CaseRecord, case: Case) -> Score:
     """Share of attempted picks the presenting tool refused: refusals / (picks + refusals).
 
-    Steps with an error are left out and counted in the rationale.
+    Steps with an error, not applicable, or never run are left out and counted in the rationale.
 
     Args:
         record: What the case did.
@@ -565,13 +617,13 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
         A float in [0, 1], or None when there were no attempts.
     """
     picks = refusals = skipped = 0
-    for step, _ in _message_steps(record, case):
-        if _unusable(step):
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
             skipped += 1
             continue
         picks += len(step.picks)
         refusals += len(step.refusals)
-    note = f"; {skipped} step with an error or not applicable left out" if skipped else ""
+    note = f"; {skipped} step with an error, not applicable or not run left out" if skipped else ""
     if picks + refusals == 0:
         return Score(None, "no book was presented or refused" + note)
     return Score(
@@ -604,8 +656,9 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
 def cost_and_speed(record: CaseRecord, prices: PricesLike) -> dict[str, float]:
     """Model calls, tool calls, tokens, estimated dollars and seconds, each per message step.
 
-    Every message step counts, errored ones too: what they spent was spent. Press steps are
-    not message steps. ``search_queries_unknown`` is the total number of model calls whose
+    Averages divide by the message steps that ran (those in the record), not by the case's
+    steps; an errored one counts, since what it spent was spent. Press steps are not message
+    steps. ``search_queries_unknown`` is the total number of model calls whose
     search count was not recorded, so an unknown is not read as free; those calls add no search
     cost.
 
@@ -657,7 +710,9 @@ def _wrap(name: str, fn: Callable[[CaseRecord, Case], Score]) -> Scorer:
     from mlflow.entities import AssessmentSource, AssessmentSourceType, Feedback
     from mlflow.genai.scorers import scorer
 
-    @scorer(name=name, description=(fn.__doc__ or "").strip().splitlines()[0])
+    summary = next(iter((fn.__doc__ or "").strip().splitlines()), name)
+
+    @scorer(name=name, description=summary)
     def wrapped(outputs: Any, expectations: Any) -> Feedback:
         score = fn(CaseRecord.from_dict(outputs), Case.model_validate(expectations["case"]))
         return Feedback(
@@ -687,5 +742,7 @@ def mlflow_scorers() -> list[Scorer]:
 def __getattr__(name: str) -> list[Scorer]:
     # Lazy so that importing the pure scorers does not import MLflow.
     if name == "MLFLOW_SCORERS":
-        return mlflow_scorers()
+        built = mlflow_scorers()
+        globals()["MLFLOW_SCORERS"] = built  # later accesses find the attribute and skip this hook
+        return built
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -54,9 +54,9 @@ A step is exactly one of two kinds. A step with both, or with neither, is refuse
 
 A press does not ask the Librarian anything; it acts on a pick the Librarian showed earlier,
 as pressing the button in the app would. So a press needs a recommending step before it.
-`pick = 2` is the second book of that reply. A press has no expectations of its own: its effect is
-judged by the `writes` table of a later `say` step, which compares that step's reader state before and
-after (so the press itself is not counted).
+`pick = 2` is the second book of that reply. A press has no expectations of its own, and no code scorer checks its effect. What it
+changes (a dismissed or saved book) shows in the reader state before the next step, and
+`no_held_back` fails a later pick that is dismissed, on the To Read list, or in cooldown there.
 
 ## Expectations (`[case.steps.expect]`)
 
@@ -83,7 +83,7 @@ check pass quietly.
 | Field | Meaning |
 |---|---|
 | `count` | Exactly this many picks. Leave out to not check. |
-| `must_not_have_genres` | No pick in this step's reply may have a genre containing any of these fragments (case-insensitive). |
+| `must_not_have_genres` | No pick in this step's reply may have a genre containing any of these fragments (case-insensitive). A pick with no genres recorded cannot be told from one whose genres are unknown, so it passes this check unchecked. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
 
