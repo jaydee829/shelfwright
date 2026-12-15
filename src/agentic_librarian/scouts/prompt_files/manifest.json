@@ -1,0 +1,23 @@
+{
+  "audiobook_facts": {
+    "1": "1c5793ad7ace5b8a6ff3ebbbcbb018ee04ce99c4ef3cf8d29db62f6cbb23da39"
+  },
+  "audiobook_facts_json": {
+    "1": "fac6972dff80aa6ca4d66b1762606e6572794a76a333b8d54d30b82951212129"
+  },
+  "tropes": {
+    "1": "028fe0f04a68e67352e684fe483291ea130f3aa284d54a38b4f4cb65b17768f9"
+  },
+  "tropes_json": {
+    "1": "3c39fb80169c69dd10a57b1987874c1239823278520815a414336caab9e0e1dc"
+  },
+  "web_identify_extraction": {
+    "1": "2ed704b4ef8a8397c52215003510e443ccf9a39736b55daddaa07e88bcc8d5a9"
+  },
+  "web_identify_research": {
+    "1": "40b87c2c955d7f6019019a0dc6951db018a061e91d714f691f638f3cd4c2dd05"
+  },
+  "web_identify_retry": {
+    "1": "eda217ee47d17bdb058f53610f48cebc9ffc73d421955ff0ea82629e09f88286"
+  }
+}

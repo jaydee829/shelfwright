@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -452,8 +453,16 @@ class PromptStore:
         return {name: self.load(name).version for name in prompt_names}
 
     def manifest_path(self) -> Path:
-        """The manifest in the source tree, where the update command writes it."""
-        return Path(str(resources.files(self.package))) / FOLDER / MANIFEST
+        """The manifest in the source tree, where the update command writes it.
+
+        Found through the package's search path, not ``resources.files``: for a namespace
+        package (``agentic_librarian.scouts`` has no ``__init__.py``) that is a
+        ``MultiplexedPath``, which is not a filesystem path.
+        """
+        spec = importlib.util.find_spec(self.package)
+        if spec is None or not spec.submodule_search_locations:
+            raise PromptFileError(f"{self.package} is not an importable package")
+        return Path(next(iter(spec.submodule_search_locations))) / FOLDER / MANIFEST
 
     def read_manifest(self) -> dict[str, dict[str, str]]:
         """``{name: {version: sha256}}`` as the package ships it."""
