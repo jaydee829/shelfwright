@@ -1301,7 +1301,9 @@ def build_parser() -> argparse.ArgumentParser:
         "reviewed report.",
     )
     parser.add_argument(
-        "--approve", help="Dry run: file of '<edition_id> <add|replace>' lines the owner approved (local or gs://)."
+        "--approve",
+        help="Dry run: file of '<edition_id> <fill_unverified|add|replace> <digest>' lines the owner approved, "
+        "copied unchanged from the report's approve_line (local or gs://).",
     )
     parser.add_argument("--exclude-narrators", help="Dry run: file of narrator UUIDs never merged (local or gs://).")
     parser.add_argument(

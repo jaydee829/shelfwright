@@ -11,8 +11,11 @@ Seeded catalog (well-known audiobooks; narrator names as published):
 
 * same words, other punctuation: "Kobna Holdbrook-Smith" on two audiobooks and "Kobna
   Holdbrook Smith" on a third (with style tags): the hyphenated row survives and takes the
-  tags. "STEVEN PACEY" on two Abercrombie audiobooks and "Steven Pacey" on a third, both with
-  tags: the all-caps row survives, takes the well-formed name (rename) and keeps its own tags;
+  tags. "STEVEN  PACEY" (all caps, two spaces) on two Abercrombie audiobooks and "Steven
+  Pacey" on a third, both with tags. Every seeded state must be one prod can hold: a pair that
+  differs only by case cannot exist (`uq_narrators_name_lower`), but this one can, and it is
+  what makes the planner rename. The all-caps row survives, takes the well-formed name and
+  keeps its own tags;
   the merged row's tags and record are deleted and copied into the report's archive.
 * a tied spelling pair on one audiobook: "Stephen Briggs" / "Stephan Briggs" on Mort, merged
   only with the operator's `--survivor`;
@@ -58,7 +61,7 @@ NARRATORS = {
     "kobna_plain": "Kobna Holdbrook Smith",
     "jane": "Jane Holdbrook-Smith",
     "guess": "Joe Eyre",
-    "pacey_caps": "STEVEN PACEY",
+    "pacey_caps": "STEVEN  PACEY",  # all caps, two spaces: lower(name) differs from "Steven Pacey"
     "pacey": "Steven Pacey",
     "briggs": "Stephen Briggs",
     "briggs_typo": "Stephan Briggs",
@@ -301,13 +304,13 @@ def test_dry_run_then_apply_merges_and_backfills_and_nothing_else(manager, tmp_p
     }
     assert merged == {
         ("Kobna Holdbrook-Smith", "Kobna Holdbrook Smith", "punctuation", "punctuation", "links"),
-        ("STEVEN PACEY", "Steven Pacey", "punctuation", "punctuation", "links"),
+        ("STEVEN  PACEY", "Steven Pacey", "punctuation", "punctuation", "links"),
         ("Stephen Briggs", "Stephan Briggs", "spelling", "near_duplicate", "operator"),
     }
     assert report["inputs"]["survivors"] == [str(ids["briggs"])]
     assert [a[:2] for a in report["inputs"]["approve"]] == [[str(ids["edition:omens"]), "replace"]]
     assert [token for token in report["operations"] if token[0] == nr.RENAME_NARRATOR] == [
-        [nr.RENAME_NARRATOR, str(ids["pacey_caps"]), "STEVEN PACEY", "Steven Pacey"]
+        [nr.RENAME_NARRATOR, str(ids["pacey_caps"]), "STEVEN  PACEY", "Steven Pacey"]
     ]
     # The style rows the apply deletes (Steven Pacey's, dropped: the survivor has its own) are
     # copied into the report in full; the moved ones (Kobna Holdbrook Smith's) are not.

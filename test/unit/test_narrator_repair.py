@@ -472,7 +472,7 @@ def test_an_excluded_narrator_is_never_the_target_of_a_hardcover_name():
 
 
 def test_an_excluded_narrator_is_never_relinked_by_a_merge_of_others():
-    names = {KOBNA: "Kobna Holdbrook-Smith", KOBNA_PLAIN: "Kobna Holdbrook Smith", JANE: "KOBNA HOLDBROOK SMITH"}
+    names = {KOBNA: "Kobna Holdbrook-Smith", KOBNA_PLAIN: "Kobna Holdbrook Smith", JANE: "KOBNA  HOLDBROOK SMITH"}
     cat = catalog(names, {(E1, KOBNA), (E2, KOBNA), (E3, KOBNA_PLAIN), (E3, JANE)})
 
     plan = plan_repair(cat, PlanInputs(exclude_narrators=(JANE,)))
@@ -682,3 +682,8 @@ def test_hardcover_answers_another_book_refused_nothing_no_record_a_failure_fail
     scout, sent = _scout([])
     [skipped], requests = nr.ask_hardcover(no_author, scout, interval=0)
     assert skipped.status == nr.NO_AUTHOR and requests == 0 and sent == []
+
+
+def test_the_approve_help_names_the_line_the_parser_reads():
+    help_text = " ".join(nr.build_parser().format_help().split())
+    assert "<edition_id> <fill_unverified|add|replace> <digest>" in help_text
