@@ -24,10 +24,10 @@ QUERIES = ["first secret query", "second secret query"]
 USAGE = SimpleNamespace(prompt_token_count=7, candidates_token_count=3)
 
 
-def _response(queries: list[str] | None, model_version: str | None = "gemini-3.5-flash-lite"):
+def _response(queries: list[str] | None, model_version: str | None = "gemini-3.5-flash-lite", text: str = "answer"):
     meta = None if queries is None else SimpleNamespace(web_search_queries=queries, grounding_chunks=[])
     return SimpleNamespace(
-        text="answer",
+        text=text,
         candidates=[SimpleNamespace(grounding_metadata=meta)],
         usage_metadata=USAGE,
         model_version=model_version,
@@ -67,8 +67,13 @@ def _llm(responses: list, model_name: str = "gemini-2.5-flash") -> grounded_llm.
 def _web_search(responses: list, model_name: str = "gemini-3.5-flash-lite") -> wi.GeminiWebSearch:
     provider = wi.GeminiWebSearch.__new__(wi.GeminiWebSearch)
     provider.model_name = model_name
-    provider._client = _client(responses)
+    provider._llm = _llm(responses, model_name)
+    provider._client = provider._llm._client
     return provider
+
+
+# The extraction asks for a schema, so its answer must be one; prose is retried.
+EXTRACTION = '{"found": false}'
 
 
 def _lines(capsys, message: str = search_log.GROUNDED_SEARCH) -> list[dict]:
@@ -138,7 +143,7 @@ def test_generate_with_grounding_logs_the_count_the_record_reports(capsys, meter
 
 
 def test_the_web_fallback_search_logs_and_both_its_calls_are_metered(capsys, metered):
-    provider = _web_search([_response(["one"]), _response(None)])
+    provider = _web_search([_response(["one"]), _response(None, text=EXTRACTION)])
 
     provider.search(PROMPT)
     provider.extract("extract this")
@@ -186,7 +191,7 @@ GROUNDED_CALLS = {
         [_response(["q"], "some-other-model")], model
     ).generate_with_grounding(PROMPT),
     "web_search": lambda model: _web_search([_response(["q"], "some-other-model")], model).search(PROMPT),
-    "web_extract": lambda model: _web_search([_response(None, "some-other-model")], model).extract(PROMPT),
+    "web_extract": lambda model: _web_search([_response(None, "some-other-model", EXTRACTION)], model).extract(PROMPT),
 }
 
 

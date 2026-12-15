@@ -1006,3 +1006,19 @@ This file tracks work history and ticket references.
   `fill_unverified`/`add`/`replace` only with a digest-bound approval) and NULL lengths. Built
   on `etl/merge_repair.py`, now shared with the author repair.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236
+
+### 2026-12-15 - Grounded scouts on an enforced schema with search, over the Interactions API (GH #193 part B, project 1; ADR-092)
+- **Status**: PR open (branch `feat/193-grounded-json-schema`). Follow-ups: revisit the
+  `gemini-search-queries-daily` alert threshold at rollout (about 2 searches per grounded call
+  now counted); remove `GROUNDED_TRANSPORT` and the `generateContent` path after a few stable
+  days on Interactions; move web identification's search and the ADK Explorer off the blind
+  `generateContent` record; collapse the discriminators' two-call split (ADR-080).
+- **Description**: `GroundedLLM.generate_json` (enforced pydantic schema, search record,
+  one retry, `SchemaUnsupportedError`); the scouts' Gemini provider on the Interactions API
+  (`store=False`, bounded retry, rollback setting). `DirectKnowledgeScout` uses the schema and
+  drops an answer with no search; `LLMTropeScout` uses the schema without requiring a search;
+  web identification extracts with a schema. Trials: Trial 1 and the post-cutoff trial showed
+  the `generateContent` record hides uncited searches; the Interactions parity trial gave the
+  same answers with 30/30 calls searched (1.87 per call); billing shows about 2.04 billed
+  searches per search-offering request.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193

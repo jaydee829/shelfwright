@@ -350,12 +350,99 @@ def test_the_provider_reports_a_missing_grounding_record(monkeypatch):
     assert (evidence.record, evidence.queries, evidence.sources) == ("absent", (), ())
 
 
-def test_the_extraction_call_offers_no_search_and_is_metered(monkeypatch):
-    provider, calls, metered = _provider(monkeypatch, [_response('{"found": false}', None, [])])
+def _extractor(monkeypatch, texts: list[str | None]) -> tuple[wi.GeminiWebSearch, list, list]:
+    """A provider whose extraction goes through the grounded provider on the default
+    (Interactions) transport; returns it, the create() kwargs and the usage rows."""
+    from google.genai import interactions
 
-    assert provider.extract("extract this") == '{"found": false}'
-    assert calls == [("gemini-2.5-flash", "extract this", {"tools": []})]
-    assert metered == ["gemini-2.5-flash"]
+    from agentic_librarian.scouts import grounded_llm
+
+    monkeypatch.delenv("GROUNDED_TRANSPORT", raising=False)
+    calls, metered = [], []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        text = texts.pop(0)
+        content = [] if text is None else [{"type": "text", "text": text}]
+        return interactions.Interaction.model_validate(
+            {
+                "status": "completed",
+                "model": "gemini-2.5-flash",
+                "usage": {"total_input_tokens": 10, "total_output_tokens": 5},
+                "steps": [{"type": "model_output", "content": content}],
+            }
+        )
+
+    llm = grounded_llm.GeminiGroundedLLM.__new__(grounded_llm.GeminiGroundedLLM)
+    llm.model_name = "gemini-2.5-flash"
+    llm._client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    monkeypatch.setattr(
+        grounded_llm, "record_llm_call", lambda vendor, model, i, o, conversation_id=None: metered.append((model, i, o))
+    )
+    provider = wi.GeminiWebSearch.__new__(wi.GeminiWebSearch)
+    provider.model_name = "gemini-2.5-flash"
+    provider._llm = llm
+    return provider, calls, metered
+
+
+EXTRACTED = {
+    "found": True,
+    "title": "The Clockmaker's Daughter",
+    "author": "Jane Indie",
+    "first_published_year": 2021,
+    "genres": ["Fantasy"],
+    "description": "A clockmaker's daughter.",
+}
+
+
+def test_extract_sends_schema_without_tools(monkeypatch, capsys):
+    import json
+
+    from agentic_librarian.scouts.schemas import WebBookRecord
+
+    provider, calls, metered = _extractor(monkeypatch, [json.dumps(EXTRACTED)])
+
+    text = provider.extract("extract this")
+
+    assert json.loads(text) == EXTRACTED
+    assert wi.parse_record(text) == wi.WebRecord(
+        found=True,
+        title="The Clockmaker's Daughter",
+        author="Jane Indie",
+        year=2021,
+        genres=("Fantasy",),
+        description="A clockmaker's daughter.",
+    )
+    (call,) = calls
+    assert call["input"] == "extract this"
+    assert call["model"] == "gemini-2.5-flash"
+    assert "tools" not in call
+    assert call["store"] is False
+    assert call["response_format"]["schema"] == WebBookRecord.model_json_schema()
+    assert call["response_format"]["mime_type"] == "application/json"
+    assert metered == [("gemini-2.5-flash", 10, 5)]
+    assert "grounded_search" not in capsys.readouterr().out  # no search offered, none logged
+
+
+def test_extract_invalid_answer_returns_empty_string(monkeypatch):
+    provider, calls, metered = _extractor(monkeypatch, ['{"found": "maybe"}', None])
+
+    assert provider.extract("extract this") == ""
+    assert wi.parse_record("") == wi.WebRecord(found=False)
+    assert len(calls) == 2  # one retry, then nothing
+    assert metered == [("gemini-2.5-flash", 10, 5)] * 2
+
+
+def test_extract_provider_error_propagates(monkeypatch):
+    """identify() lets the searcher's errors reach web_fallback, which records them."""
+    provider, _calls, _metered = _extractor(monkeypatch, [])
+
+    def boom(**_kwargs):
+        raise RuntimeError("quota exceeded")
+
+    provider._llm._client.interactions.create = boom
+    with pytest.raises(RuntimeError, match="quota exceeded"):
+        provider.extract("extract this")
 
 
 # --- one retry when the provider records no search (live trial 2026-12-13) ----------------------------
