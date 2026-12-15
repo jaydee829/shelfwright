@@ -6,26 +6,35 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
 * ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
   grounding per search QUERY, 5,000 a month free across the whole account, then $14 per
   1,000. Usage rows count calls, not searches, so the count is logged here and summed by a
-  log-based metric. ``search_queries`` is the number of queries in the response's grounding
-  record; Google can bill searches the record leaves out, so it is a lower bound.
+  log-based metric. On the scouts' Interactions transport ``search_queries`` is the API's own
+  ``usage.grounding_tool_count`` for google_search (else the queries its search steps list).
+  On generateContent (the rollback transport, web_identify and the ADK Explorer) it is the
+  number of queries in the grounding record, which leaves uncited searches out on Gemini 3+,
+  so there it is a lower bound.
 * ``gemini_model_rerouted`` (WARNING), when a response names a model that is not the one
   requested. Usage rows keep the REQUESTED name because the grounded budgets count rows by it
   (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
   2026-12-01) gets noticed.
+* ``audiobook_answer_discarded_no_search`` (INFO), when the audiobook scout drops an answer
+  whose record proves no search ran (ADR-093's evidence rule), so an operator can see the
+  rule firing. It names the book's catalog title (not reader data) and the scout path.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
-duplicate nor silence them. Nothing here logs prompt text, query text, titles or reader data.
+duplicate nor silence them. Nothing here logs prompt text, query text or reader data; only the
+discard line carries a title, the catalog title of the book being enriched.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
 
 GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
+AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 
 _write_lock = threading.Lock()
 
@@ -54,8 +63,9 @@ def log_grounded_search(
     Args:
         requested_model: The model the call asked for.
         model_version: The model the response says answered; None when it says nothing.
-        search_queries: Queries in the grounding record (0 when it lists none); None, and
-            left out of the line, when the provider cannot report them.
+        search_queries: Searches the call ran, as the transport reports them (see the module
+            docstring); 0 when none; None, and left out of the line, when the provider cannot
+            report them.
         grounding_record: ``absent``, ``empty`` or ``present`` (scouts.grounded_llm).
         caller: The code path that made the call, e.g. ``grounded_llm.generate``.
     """
@@ -68,6 +78,18 @@ def log_grounded_search(
     if search_queries is not None:
         fields["search_queries"] = int(search_queries)
     _emit("INFO", GROUNDED_SEARCH, fields)
+
+
+def log_audiobook_discarded(*, caller: str, title: str, path: str) -> None:
+    """Write one ``audiobook_answer_discarded_no_search`` line. Never raises.
+
+    Args:
+        caller: The scout, e.g. ``metadata_scout.direct_knowledge``.
+        title: The catalog title the scout was asked about.
+        path: ``schema`` or ``prompt_json_fallback``.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the scout
+        _emit("INFO", AUDIOBOOK_DISCARDED, {"caller": caller, "title": title, "path": path})
 
 
 def response_model_version(response) -> str | None:

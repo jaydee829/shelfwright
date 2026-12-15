@@ -1,5 +1,6 @@
 """Grab additional metadata to flesh out reading list"""
 
+import html
 import json
 import logging
 import os
@@ -8,17 +9,25 @@ from abc import ABC, abstractmethod
 from contextlib import suppress
 
 import requests
+from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.search_log import log_audiobook_discarded
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.grounded_llm import (
+    GroundedLLM,
+    SchemaUnsupportedError,
+    generate_with_grounding,
+    get_grounded_llm,
+    record_proves_no_search,
+)
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
     AUDIO,
@@ -35,6 +44,7 @@ from agentic_librarian.scouts.record_guard import (
     record_title,
     search_title,
 )
+from agentic_librarian.scouts.schemas import AudiobookFacts, TropeList
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -707,14 +717,57 @@ class HardcoverScout(APIScout):
         }
 
 
+# 500 hours. The longest real listings (complete-works collections) run to a few hundred hours;
+# anything past this is a unit mix-up (seconds) or garbage, and a wrong length is never repaired.
+MAX_AUDIO_MINUTES = 500 * 60
+
+
 class DirectKnowledgeScout(LLMScout):
     """Scouts audiobook metadata using direct LLM knowledge and search grounding."""
 
     def search(self, title: str, author: str, **kwargs) -> dict:
         return self.scout_audiobook(title, author)
 
+    caller = "metadata_scout.direct_knowledge"
+
     def scout_audiobook(self, title: str, author: str) -> dict:
-        """Uses Gemini with search grounding to find audiobook details."""
+        """Ask the grounded model for an audiobook's narrators and length, as an enforced schema.
+
+        An answer whose record PROVES no search ran is not used (and is logged as
+        ``audiobook_answer_discarded_no_search``): narrators and lengths from the model's memory
+        were wrong for indie and Audible-exclusive titles (GH #193). Only the Interactions
+        record can prove that. On the generateContent rollback transport and the Claude
+        provider the record cannot tell, so the rule cannot be enforced there and the answer
+        is used, as before ADR-093.
+
+        Returns:
+            ``{"title", "narrator_names", "audio_minutes"}``, cleaned, or ``{}`` when nothing
+            usable came back. Provider errors (key, quota, outage) propagate; ScoutManager
+            prints a "scout failed" warning and carries on with the other scouts.
+        """
+        prompt = f"""
+        Find the official audiobook duration and narrators for:
+        Title: {title}
+        Author: {author}
+
+        CRITICAL: Use the provided search results to verify these facts.
+        If the information is not definitively found, leave the fields empty.
+        DO NOT guess or provide info from your internal memory if it is not verified by search.
+        """
+        try:
+            answer = self._llm.generate_json(prompt, AudiobookFacts, grounded=True, caller=self.caller)
+        except SchemaUnsupportedError:
+            logger.warning("%s: schema refused; falling back to prompt JSON", self.caller, exc_info=True)
+            return self._prompt_json_fallback(title, author)
+        if answer.data is None:
+            return {}
+        if answer.searched is False:
+            log_audiobook_discarded(caller=self.caller, title=title, path="schema")
+            return {}
+        return self._facts(answer.data)
+
+    def _prompt_json_fallback(self, title: str, author: str) -> dict:
+        """The pre-schema prompt, sent once through the path that reports the search record."""
         prompt = f"""
         Find the official audiobook duration and narrators for:
         Title: {title}
@@ -729,25 +782,81 @@ class DirectKnowledgeScout(LLMScout):
         If the information is not definitively found, return an empty object {{}}.
         DO NOT guess or provide info from your internal memory if it is not verified by search.
         """
+        answer = generate_with_grounding(self._llm, prompt)
+        if record_proves_no_search(answer):
+            log_audiobook_discarded(caller=self.caller, title=title, path="prompt_json_fallback")
+            return {}
+        data = self._safe_extract_json(answer.text, title, author)
+        if not data:
+            return {}
+        try:
+            # Prompt JSON has no enforced shape: a key the model left out is an empty fact here,
+            # as it was before the schema, not a reason to lose the rest of the answer.
+            facts = AudiobookFacts.model_validate({"narrators": [], "audio_minutes": None, **data})
+        except ValidationError:
+            logger.warning("%s: fallback answer did not validate", self.caller)
+            return {}
+        return self._facts(facts)
 
-        text = self._llm.generate(prompt, grounded=True)
-        data = self._safe_extract_json(text, title, author)
-        if data is None:
-            prompt += "\n\nSTRICT: Return valid JSON ONLY."
-            text = self._llm.generate(prompt, grounded=True)
-            data = self._safe_extract_json(text, title, author, retry_count=1)
-
-        if data and "narrators" in data:
-            data["narrator_names"] = data.pop("narrators")
-
-        return data or {}
+    @staticmethod
+    def _facts(facts: AudiobookFacts) -> dict:
+        """The answer as ScoutManager takes it, cleaned: HTML entities unescaped (the trial
+        returned "Esm&eacute; Creed-Miles", which persist would store as a second narrator),
+        placeholder and repeated narrators dropped (`narrators.usable_narrators`), and an
+        implausible length treated as missing."""
+        names = narrators.usable_narrators([html.unescape(n) for n in facts.narrators])
+        minutes = facts.audio_minutes
+        if minutes is not None and not 0 < minutes <= MAX_AUDIO_MINUTES:
+            minutes = None
+        # Judged after cleaning: an answer with neither narrators nor a length says nothing
+        # about the audiobook, and a truthy dict would count the scout as a contributing
+        # source (GH #98).
+        if not names and minutes is None:
+            return {}
+        title = html.unescape(facts.title).strip() if facts.title else None
+        return {"title": title or None, "narrator_names": names, "audio_minutes": minutes}
 
 
 class LLMTropeScout(LLMScout):
     """Scouts deep literary tropes for a work using LLM knowledge."""
 
+    caller = "metadata_scout.tropes"
+
     def search(self, title: str, author: str, **kwargs) -> dict:
-        """Finds tropes for a specific work."""
+        """Ask the grounded model for a work's tropes, as an enforced schema.
+
+        A search is offered but not required: tropes of a well-known book are fine from the
+        model's memory. ``generate_json`` still logs what the search tool did, under
+        ``caller``.
+
+        Returns:
+            ``{"tropes": [{"trope_name", "description", "relevance_score", "justification"}]}``,
+            or ``{}`` when there are none (GH #98: empty must be falsy so ScoutManager does not
+            count the scout as a contributing source). Provider errors propagate.
+        """
+        prompt = f"""
+        Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
+        Title: {title}
+        Author: {author}
+
+        For each trope, provide:
+        - trope_name: (standard name, e.g., 'The Chosen One', 'Found Family')
+        - description: (general definition of the trope)
+        - relevance_score: (float 0.0-1.0 indicating how central it is to this specific book)
+        - justification: (how this trope manifests in this specific book)
+
+        CRITICAL: Focus on narrative devices and archetypes. Avoid broad genres (Fantasy, Sci-Fi) or simple moods.
+        If you cannot verify that this book actually exists, return an empty list of tropes.
+        """
+        try:
+            answer = self._llm.generate_json(prompt, TropeList, grounded=True, caller=self.caller)
+        except SchemaUnsupportedError:
+            logger.warning("%s: schema refused; falling back to prompt JSON", self.caller, exc_info=True)
+            return self._prompt_json_fallback(title, author)
+        return self._tropes(answer.data)
+
+    def _prompt_json_fallback(self, title: str, author: str) -> dict:
+        """The pre-schema prompt, sent once."""
         prompt = f"""
         Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
         Title: {title}
@@ -763,11 +872,20 @@ class LLMTropeScout(LLMScout):
         If you cannot verify that this book actually exists, return {{"tropes": []}}.
         Return ONLY a raw JSON object with a 'tropes' key containing a list of these trope objects.
         """
-        text = self._llm.generate(prompt, grounded=True)
-        data = self._safe_extract_json(text, "Tropes", title) or {}
-        # GH #98: an empty trope list means the model couldn't verify the book — return
-        # falsy so ScoutManager doesn't count this scout as a contributing source.
-        return data if data.get("tropes") else {}
+        data = self._safe_extract_json(self._llm.generate(prompt, grounded=True), "Tropes", title)
+        if not data:
+            return {}
+        try:
+            return self._tropes(TropeList.model_validate(data))
+        except ValidationError:
+            logger.warning("%s: fallback answer did not validate", self.caller)
+            return {}
+
+    @staticmethod
+    def _tropes(tropes: TropeList | None) -> dict:
+        if tropes is None or not tropes.tropes:
+            return {}
+        return {"tropes": [item.model_dump() for item in tropes.tropes]}
 
 
 # --- THE MANAGER ---

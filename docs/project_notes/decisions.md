@@ -2981,6 +2981,13 @@ Gemini 3/4 is evaluated afterwards under GH #193. Details: `docs/runbooks/style-
 - The missed-search log line is plain text with a JSON object in it (the app has no
   structured-logging setup); Cloud Logging indexes it as text.
 
+> **Note (2026-12-15, ADR-093):** #193 re-tested JSON + search on 3.5 Flash-Lite. The record
+> was not lost because of the JSON format: Gemini 3+ leaves every search it does not cite out of
+> `groundingMetadata`, and under a schema it cites none. The grounded scouts now ask for an
+> enforced schema with search over the Interactions API, whose search steps record every
+> search. Collapsing this research/decide split into one schema call is the next step; the
+> discriminators keep the two calls until then.
+
 ### ADR-081: The style re-scout runs as Cloud Run jobs, with its reports in a Cloud Storage bucket of its own and the apply pinned to the approved report's SHA-256 (2026-12-13)
 
 **Context:**
@@ -4391,3 +4398,128 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
 - A runner built without `metered_runner` meters nothing (a gap, never a double count).
 - The Claude backend meters one aggregate row per turn from `ResultMessage.usage`; its
   sub-agent attribution is a separate follow-up.
+
+### ADR-093: Grounded scouts ask Gemini for an enforced JSON schema with Google Search, over the Interactions API (`store=False`), whose search steps are the search record; an audiobook answer with no search is not used (2026-12-15)
+
+**Context:**
+- The grounded scouts (`DirectKnowledgeScout`, `LLMTropeScout`, web identification's
+  extraction) asked for JSON in the prompt. On `gemini-3.5-flash-lite` the `generateContent`
+  grounding record said they almost never searched: 0 of 25 audiobook calls on 2026-12-14
+  (GH #193 part B, design `docs/superpowers/specs/2026-12-15-grounded-json-search-design.md`).
+- Gemini 3+ documents an enforced response schema together with the `google_search` tool,
+  which 2.5 could not do (ADR-080).
+
+**Trials (GH #193 comments, all read-only on prod, no usage rows written):**
+- **Trial 1** (comment 7722306582; 30 items: 20 audiobook editions, 10 works; 90 calls on
+  `generateContent`): every variant 100% valid JSON and 100% narrator agreement with stored
+  data. Searched per the record: `prompt_json` 23% (0/20 audiobook, 7/10 tropes),
+  `schema_search` 3%, `schema_exact_search` 3%; 0.37 / 0.03 / 0.03 searches per call. The
+  record was "absent" on 81 of 90 calls. The API accepted schema + search (no 400).
+- **Post-cutoff trial** (comment 7722620542; 78 calls on books published 2025-02 to
+  2026-12, after the model's cutoff): the record showed 0/16 audiobook searches in every
+  variant, yet the answers were minute-exact for post-cutoff releases (*Massif* 657 min,
+  *Flowbreaker* 1517 min, owner-checked on Audible). Narrators 15/16 exact against Hardcover.
+  So the model was searching and the record was not showing it.
+- **Probe** (comment 7734090474; 26 calls): **Gemini 3+ leaves searches it does not cite out
+  of `groundingMetadata`**, and under a schema the metadata is absent on every call. Two
+  records do show every search: `include_server_side_tool_invocations` on `generateContent`
+  (Preview, not on Vertex) and the Interactions API's `google_search_call` steps with
+  `usage.grounding_tool_count`. Pages read cannot be recovered under a schema.
+- **Parity trial on Interactions** (comment 7736515694; the same 30 items and seed,
+  `schema_search`, plus 5 style-research calls): JSON valid 30/30; searched per the record
+  **30/30** (Trial 1: 1/30); **1.87 searches per call** (56 listed); narrators 19 of 20
+  identical to Trial 1's answers (the difference adds "Full Cast" to a full-cast production);
+  lengths 17 of 20 identical, 2 off by one minute, 1 off by 6%; tropes 10/10 valid. Style
+  research 5/5 searched with 7-8 sources each.
+- **Billing check** (comment 7736832658; owner, Billing Reports): the search SKU shows 5,397
+  free + 1,696 paid ($23.74 = 1,696 × $14 / 1,000) against 3,481 requests that offered the
+  tool in December (Cloud Monitoring): **about 2.04 billed searches per search-offering
+  request**, matching the 1.9 per call the Interactions record lists. Our own logs had seen
+  almost none of it (Trial 1 recorded 11 searches in 90 calls).
+
+**Decision:**
+- **Enforced schema plus search, variant `schema_search`**: the task text without the
+  JSON-format lines, sent with `GroundedLLM.generate_json` (pydantic schemas in
+  `scouts/schemas.py`: `AudiobookFacts`, `TropeList`, `WebBookRecord`). No exact-search line:
+  answers were the same in every variant. `generate_json` validates, retries once on an empty
+  or invalid answer, and raises `SchemaUnsupportedError` on a schema 400 (a 400 about the key
+  or billing stays the SDK's error, so it reads as an outage).
+- **Transport: the Interactions API** for the scouts' Gemini provider
+  (`scouts/grounded_llm.py`), owner's choice of 2026-12-15, because it records every search as
+  a step with a per-call count, Google recommends it for new work, and its shape is close to
+  OpenAI's Responses API (later providers, #190 / #191, stay similar). **`store=False`** on
+  every call: scouts are single calls and nothing of theirs should be kept at Google.
+  Automatic continuation is off (a cut-off answer is treated as empty rather than billed
+  per hop into one usage row).
+- **`GROUNDED_TRANSPORT`** = `interactions` (default) or `generate_content`: the old path is the
+  rollback during rollout, read per call, a typo refused at construction. **Removing it is a
+  follow-up** once prod has run on Interactions for a few stable days.
+- **Bounded retry** (`llm_retry.call_with_retries`): the Interactions SDK turns `attempts` into
+  that many retries (one more try than `generateContent`) and sleeps any `Retry-After` uncapped
+  (a 120 s header inside a 300 s Cloud Run deadline), so its own retry is switched off
+  (`without_sdk_retries`) and ours applies the shared `RETRY_OPTIONS`: 5 tries, 429/5xx only,
+  every wait capped at 30 s. The timeout still comes from `genai_http_options()`, per try.
+- **A search record says one of three things:** "searched" (True), "did not search" (False)
+  or "cannot tell" (None). The Interactions record lists every search, so it can say all three.
+  The generateContent record leaves uncited searches out on Gemini 3+, so it can prove a search
+  but never its absence: there `generate_json` reports True when queries are listed and None
+  when none are (False only when no search tool was offered). The Claude provider reports None.
+  `GroundedAnswer.record_complete` marks an Interactions answer, and
+  `grounded_llm.record_proves_no_search` is the one question callers ask of it; the existing
+  fields keep their meaning, so the style pipeline's gates are unchanged on both transports.
+- **The evidence rule** (`DirectKnowledgeScout`): an audiobook answer whose record PROVES no
+  search ran returns `{}` and writes one `audiobook_answer_discarded_no_search` line (INFO,
+  `core/search_log`: caller, catalog title, `path` = `schema` or `prompt_json_fallback`). An
+  answer whose record cannot tell is used. Tropes do not require a search (well-known books are
+  fine from memory); their search record is still logged under `caller`
+  `metadata_scout.tropes`. On `SchemaUnsupportedError` both scouts run the old prompt-JSON
+  prompt once; the audiobook fallback reads the record through `generate_with_grounding` and
+  applies the same rule. Provider errors propagate; ScoutManager prints a "scout failed"
+  warning and carries on with the other scouts. If both deep scouts fail, the pass is still
+  treated as empty and stamped (existing GH #97 behaviour).
+- **What the audiobook scout hands on is cleaned:** HTML entities unescaped (the trial
+  returned `Esm&eacute; Creed-Miles`), narrators through `narrators.usable_narrators`
+  (placeholders such as "Full Cast", empty names and repeats dropped), and a length outside
+  1 to 30,000 minutes (500 hours, above the longest real collections) treated as missing.
+  "Nothing usable" is judged after cleaning.
+- **Required schema fields:** a field downstream code needs has no default, so it is
+  `required` in the generated JSON schema (`AudiobookFacts.narrators` and `audio_minutes`,
+  nullable; every `TropeItem` field and `TropeList.tropes`; `WebBookRecord.found`, `title` and
+  `author`). Optional facts keep defaults.
+- **web_identify's extraction** goes through `generate_json(grounded=False)` and still returns
+  the JSON text its callers parse (`""` when nothing valid came back).
+
+**Consequences / residuals:**
+- **On the rollback transport (`GROUNDED_TRANSPORT=generate_content`) the evidence rule
+  cannot be enforced**: its record cannot prove that no search ran, so memory-only audiobook
+  answers are used there, as they were before this work. The rollback stays safe (it does not
+  discard correct answers it cannot judge) but it is not evidence-checked.
+- **The retry-once inside `generate_json` can double a scout's metered calls.** Worst case
+  per deep pass: 4 calls for an audiobook work (was 3) and 2 otherwise (was 1). Every one counts
+  against the grounded-call budgets (`core/budgets.py`), and each grounded retry adds about 1.9
+  searches. The typical case is unchanged: "cannot verify this book" is a valid empty answer and
+  does not retry.
+- **`USE_SEARCH_GROUNDING=0` no longer affects the audiobook and trope scouts**: `generate_json`
+  always offers search, so that switch no longer turns their searches off.
+- **An interaction that ends `failed` or `incomplete` becomes an empty answer** after the
+  retry: it reads as "found nothing", not as a failure.
+- **All-or-nothing paths (follow-up):** on the Claude backend and in the prompt-JSON
+  fallbacks there is no enforced schema and no retry, so one invalid trope, or a string where a
+  list is expected, loses the whole answer.
+- The `gemini_search_queries` metric will rise to about 2 per grounded call, because it now
+  counts searches it could not see; the 500/day alert threshold needs revisiting at rollout.
+  At $14 per 1,000 past the free allowance that is about 2.6 cents per grounded call.
+- **The billed count is confirmed only in aggregate** (a month's SKU total against a month's
+  requests), not per call.
+- **The free 5,000 searches a month being per project is an inference** from how the totals
+  split across the two projects, not confirmed (grouping the billing report by project would).
+- **Still blind:** web identification's grounded `search()` and the ADK Explorer still call
+  `generateContent` and keep the record that leaves uncited searches out. The search cannot
+  move as a plain swap: `GroundedAnswer` keeps only source URIs (redirects on the Gemini API),
+  and web identification's verification bar needs each source's domain, which only the page
+  title carries.
+- Under a schema Gemini returns no sources; `StructuredAnswer.source_uris` stays optional for
+  providers that can fill it, and no scout may require it.
+- **Executed:** unit tests for the provider on both transports (fakes shaped from a real
+  captured interaction), each scout and the extraction; the parity trial above. Full suite:
+  CI. Not yet run in prod.
