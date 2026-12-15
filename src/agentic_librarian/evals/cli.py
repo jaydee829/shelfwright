@@ -22,6 +22,7 @@ Import order matters (see ``suite.py``): this module imports neither ``google.ad
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import re
@@ -30,9 +31,10 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import urlparse
 
 from agentic_librarian.evals.cases import Case, case_set_hash, load_cases
@@ -60,6 +62,7 @@ from agentic_librarian.evals.config import (
 )
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
+from agentic_librarian.evals.terminal import TERMINAL_LOGGER
 
 TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
 DEFAULT_EXPERIMENT = "librarian-eval"
@@ -68,9 +71,6 @@ DEFAULT_EXPERIMENT = "librarian-eval"
 # this is a planning figure, not a bound.
 MODEL_CALLS_PER_STEP = 12
 LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
-# The suite's own loggers write case ids, counts and amounts only; every other record (the
-# app's, which can name a real reader's book) goes to the run's log file alone.
-TERMINAL_LOGGER = "agentic_librarian.evals"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 PERSONAS_DIR = _REPO_ROOT / "evals" / "personas"
@@ -128,7 +128,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
     (12) calls, the heaviest turn seen in the spike. It is not a limit; nothing caps a turn.
-    While the suite runs, log records go to a file under ``LOG_DIR`` (see ``run_logging``).
+    While the suite runs, everything it prints or logs goes to a file under ``LOG_DIR``, and
+    only ``evals.terminal``'s lines reach the terminal (see ``run_logging``).
     """
     config = load_config(args.config)
     repeats = 1 if args.smoke else args.repeats
@@ -167,9 +168,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     from agentic_librarian.evals import suite
     from agentic_librarian.evals.scorers import mlflow_scorers
 
-    with run_logging(args.experiment) as log_file:
-        print(f"Log file: {log_file}")
-        sys.stdout.flush()
+    with run_logging(args.experiment) as log:
+        print(f"Log file: {log.path}", file=log.terminal, flush=True)
         run_ids = suite.run_suite(
             config,
             cases,
@@ -187,49 +187,89 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-class _TerminalFilter(logging.Filter):
+class _TerminalOnly(logging.Filter):
+    """Admits records from ``evals.terminal``'s logger, which writes only safe-by-construction lines."""
+
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.levelno >= logging.WARNING and (
-            record.name == TERMINAL_LOGGER or record.name.startswith(TERMINAL_LOGGER + ".")
-        )
+        return record.name == TERMINAL_LOGGER
+
+
+@dataclass(frozen=True)
+class RunLog:
+    """Where a run's output goes.
+
+    Attributes:
+        path: The run's log file.
+        terminal: The real standard output, for the command's own messages during the run.
+    """
+
+    path: Path
+    terminal: TextIO
+
+
+def _private_log_file(experiment: str) -> Path:
+    """A new log file under ``LOG_DIR``: directory 0o700, file 0o600 where the platform honours modes."""
+    LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(LOG_DIR, 0o700)  # mkdir leaves an existing directory's mode alone
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", experiment)
+    path = LOG_DIR / f"{safe_name}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    return path
 
 
 @contextmanager
-def run_logging(experiment: str) -> Iterator[Path]:
-    """Route log records for a run: everything to a file, only the suite's own warnings to the terminal.
+def run_logging(experiment: str) -> Iterator[RunLog]:
+    """Send everything a run prints or logs to a private log file; the terminal is default-deny.
 
-    The root logger's handlers and level, and the ``agentic_librarian`` logger's, are
-    replaced for the duration and restored afterwards, error or not. Loggers that keep their
-    own handlers and do not propagate (MLflow's) are left as they are.
+    For the duration: ``sys.stdout`` and ``sys.stderr`` are the log file, so whatever the app
+    or a library prints (``core.search_log``'s JSON lines, which can carry a book title;
+    MLflow's progress bars and its logger, whose handler writes to whatever ``sys.stderr`` is
+    at the time; tracebacks) lands there, from any thread. The root logger writes every record
+    to the file and, through a handler on the real stderr, shows only ``evals.terminal``'s
+    records. A handler built earlier that holds the real stdout or stderr is pointed at the
+    file. The ``agentic_librarian`` logger is cleared and propagates. Everything is restored
+    afterwards, error or not; an exception leaves the block after the streams are back, so
+    ``main`` prints it on the real terminal.
 
     Args:
         experiment: The MLflow experiment, used in the file's name.
 
     Yields:
-        The log file: ``LOG_DIR/<experiment>-<YYYYmmdd-HHMMSS>.log``.
+        The log file and the real standard output.
     """
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", experiment)
-    path = LOG_DIR / f"{safe_name}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    path = _private_log_file(experiment)
+    real_out, real_err = sys.stdout, sys.stderr
+    terminal_streams = {id(stream) for stream in (real_out, real_err, sys.__stdout__, sys.__stderr__) if stream}
     root, app = logging.getLogger(), logging.getLogger("agentic_librarian")
     saved = (root.handlers[:], root.level, app.handlers[:], app.level, app.propagate)
-    file_handler = logging.FileHandler(path, encoding="utf-8")
-    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    terminal = logging.StreamHandler(sys.stderr)
-    terminal.addFilter(_TerminalFilter())
-    terminal.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    log_stream = path.open("a", encoding="utf-8", buffering=1)
+    to_file = logging.StreamHandler(log_stream)
+    to_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    to_terminal = logging.StreamHandler(real_err)
+    to_terminal.addFilter(_TerminalOnly())
+    to_terminal.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    pointed: list[tuple[logging.StreamHandler, Any]] = []
     try:
-        root.handlers = [file_handler, terminal]
+        for logger in [logging.getLogger(name) for name in list(logging.root.manager.loggerDict)]:
+            for handler in logger.handlers if isinstance(logger, logging.Logger) else []:
+                if isinstance(handler, logging.StreamHandler) and id(handler.stream) in terminal_streams:
+                    pointed.append((handler, handler.setStream(log_stream)))
+        root.handlers = [to_file, to_terminal]
         root.setLevel(logging.INFO)
         app.handlers, app.propagate = [], True
         app.setLevel(logging.NOTSET)
-        yield path
+        sys.stdout = sys.stderr = log_stream
+        yield RunLog(path=path, terminal=real_out)
     finally:
+        sys.stdout, sys.stderr = real_out, real_err
+        for handler, stream in pointed:
+            handler.setStream(stream)
         root.handlers, app.handlers = saved[0], saved[2]
         root.setLevel(saved[1])
         app.setLevel(saved[3])
         app.propagate = saved[4]
-        file_handler.close()
+        log_stream.close()
 
 
 def cmd_report(args: argparse.Namespace) -> int:

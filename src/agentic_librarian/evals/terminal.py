@@ -1,0 +1,84 @@
+"""The only log lines ``librarian-eval run`` shows on the terminal.
+
+During a run every log record goes to the run's log file; the terminal shows records from
+one logger, ``TERMINAL_LOGGER``, and nothing else (``cli.run_logging``). This module is the
+only code that writes to it, and each helper here takes only what is safe by construction:
+case ids (authored in the case files), step numbers, MLflow run ids, counts, dollar amounts,
+and an exception's TYPE name. An exception's message, a traceback or a tool argument can
+quote a real reader's book, so they go to the calling module's own logger, which reaches the
+log file only. A test walks this module's syntax tree to hold that rule.
+
+Outside ``run`` the terminal logger is an ordinary child of ``agentic_librarian.evals``.
+"""
+
+from __future__ import annotations
+
+import logging
+
+TERMINAL_LOGGER = "agentic_librarian.evals.terminal"
+_terminal = logging.getLogger(TERMINAL_LOGGER)
+
+CASE_STEP_FAILED = "case %s step %d failed (%s); details are in the run log"
+CASE_CLONE_FAILED = "case %s: could not copy the reader (%s); details are in the run log"
+PROMPTS_NOT_ATTACHED = "could not attach the prompt texts to run %s (%s); stopping"
+SPEND_UNKNOWN = "could not work out the spend of run %s (%s); record it by hand"
+LEDGER_WRITE_FAILED = "could not record $%.2f of spend for run %s in the ledger (%s); add it by hand"
+METRICS_NOT_LOGGED = "$%.2f of spend for run %s is in the ledger, but logging it to MLflow failed (%s)"
+UNMEASURED_STEPS = (
+    "%d message steps ran with no model call in the trace (cases: %s); %d failed before their first"
+    " model call (cases: %s); charged at the estimate"
+)
+MESSAGES = (
+    CASE_STEP_FAILED,
+    CASE_CLONE_FAILED,
+    PROMPTS_NOT_ATTACHED,
+    SPEND_UNKNOWN,
+    LEDGER_WRITE_FAILED,
+    METRICS_NOT_LOGGED,
+    UNMEASURED_STEPS,
+)
+
+
+def _type(error: BaseException) -> str:
+    return type(error).__name__
+
+
+def _ids(ids: tuple[str, ...]) -> str:
+    return ", ".join(ids)
+
+
+def case_step_failed(case_id: str, step: int, error: BaseException) -> None:
+    """A case's step failed; the case ends there."""
+    _terminal.warning(CASE_STEP_FAILED, case_id, step, _type(error))
+
+
+def case_clone_failed(case_id: str, error: BaseException) -> None:
+    """A case's reader could not be copied; the case did not run."""
+    _terminal.warning(CASE_CLONE_FAILED, case_id, _type(error))
+
+
+def prompts_not_attached(run_id: str, error: BaseException) -> None:
+    """The prompt files could not be attached to a run, which stops the suite."""
+    _terminal.error(PROMPTS_NOT_ATTACHED, run_id, _type(error))
+
+
+def spend_unknown(run_id: str, error: BaseException) -> None:
+    """A repeat's spend could not be worked out."""
+    _terminal.error(SPEND_UNKNOWN, run_id, _type(error))
+
+
+def ledger_write_failed(run_id: str, usd: float, error: BaseException) -> None:
+    """A repeat's spend is known but could not be written to the ledger."""
+    _terminal.error(LEDGER_WRITE_FAILED, usd, run_id, _type(error))
+
+
+def metrics_not_logged(run_id: str, usd: float, error: BaseException) -> None:
+    """A repeat's spend reached the ledger but not its MLflow run."""
+    _terminal.error(METRICS_NOT_LOGGED, usd, run_id, _type(error))
+
+
+def unmeasured_steps(
+    untraced: int, untraced_ids: tuple[str, ...], failed_early: int, failed_early_ids: tuple[str, ...]
+) -> None:
+    """Message steps with no model call in the trace, by kind, with case ids."""
+    _terminal.warning(UNMEASURED_STEPS, untraced, _ids(untraced_ids), failed_early, _ids(failed_early_ids))

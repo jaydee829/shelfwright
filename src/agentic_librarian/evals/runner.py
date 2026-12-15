@@ -23,6 +23,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
@@ -242,7 +243,10 @@ def run_case(
     except Exception as error:  # noqa: BLE001 - recorded on the case, the suite goes on
         if isinstance(error, KeyError):
             error = LookupError(f"no template user for reader {case.reader!r}")
-        logger.warning("case %s: could not copy the reader: %s", case.id, error)
+        # The message can quote reader data: full text to the module log (the run's log file
+        # during `run`), the case id and the error's type to the terminal.
+        logger.warning("case %s: could not copy the reader: %s", case.id, error, exc_info=True)
+        terminal.case_clone_failed(case.id, error)
         return CaseRecord(case_id=case.id, reader=case.reader, steps=(_errored_step(case, _describe(error)),))
 
     steps: list[StepRecord] = []
@@ -273,7 +277,8 @@ def run_case(
             with _session() as session:
                 fields["state_after"] = reader_state(session, user_id, today=today)
         except Exception as error:  # noqa: BLE001 - recorded on the step, the case ends here
-            logger.warning("case %s step %d failed: %s", case.id, index + 1, error)
+            logger.warning("case %s step %d failed: %s", case.id, index + 1, error, exc_info=True)
+            terminal.case_step_failed(case.id, index + 1, error)
             fields.update(error=_describe(error), reply=None, picks=())
             fields.setdefault("state_after", fields.get("state_before", EMPTY_STATE))
         steps.append(_step_record(case, index, seconds=time.perf_counter() - started, **fields))

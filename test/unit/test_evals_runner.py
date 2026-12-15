@@ -69,6 +69,7 @@ class FakeApp:
         self.picks_per_send: list[int] = []
         self.fail_on_send: int | None = None
         self.fail_clone = False
+        self.error_text: str | None = None
         self.saves: list[tuple[Any, Any]] = []
         self.dismissals: list[tuple[Any, Any]] = []
         self.press_users: list[UUID | None] = []
@@ -86,7 +87,7 @@ class FakeApp:
         assert session == "session"
         self.clones.append((template_user_id, shift_days, label))
         if self.fail_clone:
-            raise RuntimeError("template user is gone")
+            raise RuntimeError(self.error_text or "template user is gone")
         new_id = uuid4()
         self.clone_ids.append(new_id)
         return new_id
@@ -119,7 +120,7 @@ class FakeApp:
                 app.sent.append((user_id, message))
                 app.turn_users.append(current_user_id.get())
                 if app.fail_on_send == len(app.sent):
-                    raise RuntimeError("model unavailable")
+                    raise RuntimeError(app.error_text or "model unavailable")
                 _conversation, turn_id = turn_context.get_turn()
                 if app.emit_spans:
                     _emit_adk_like_spans(len(app.sent))
@@ -477,3 +478,54 @@ def mlflow_store(tmp_path: Path) -> Iterator[str]:
         os.environ.update(saved_env)
         tracking_utils._tracking_uri = saved_uri
         mlflow.tracking.fluent._active_experiment_id = saved_experiment
+
+
+# --- what reaches the terminal during `librarian-eval run` -----------------------------------
+
+TERMINAL_MARKER = "MARKER-TITLE-RUNNER-3e9d"
+
+
+@pytest.fixture()
+def run_log(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    from agentic_librarian.evals import cli
+
+    monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
+    return tmp_path / "logs"
+
+
+def _only_log_file(directory: Path) -> str:
+    (path,) = directory.glob("*.log")
+    return path.read_text(encoding="utf-8")
+
+
+def test_a_failed_turn_shows_the_case_and_type_on_the_terminal_and_the_text_only_in_the_log(
+    app: FakeApp, run_log: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    app.fail_on_send = 1
+    app.error_text = f"the Explorer could not find {TERMINAL_MARKER}"
+    with cli.run_logging("t"):
+        record = _run(app, _case(_say("one"), case_id="case-marker"))
+
+    assert record.steps[0].error is not None and TERMINAL_MARKER in record.steps[0].error
+    out = capsys.readouterr()
+    assert TERMINAL_MARKER not in out.out + out.err
+    assert "case-marker step 1 failed (RuntimeError)" in out.err
+    assert TERMINAL_MARKER in _only_log_file(run_log)
+
+
+def test_a_failed_clone_shows_the_case_and_type_on_the_terminal_and_the_text_only_in_the_log(
+    app: FakeApp, run_log: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    app.fail_clone = True
+    app.error_text = f"user row quoting {TERMINAL_MARKER}"
+    with cli.run_logging("t"):
+        _run(app, _case(_say("one"), case_id="case-clone"))
+
+    out = capsys.readouterr()
+    assert TERMINAL_MARKER not in out.out + out.err
+    assert "case-clone: could not copy the reader (RuntimeError)" in out.err
+    assert TERMINAL_MARKER in _only_log_file(run_log)

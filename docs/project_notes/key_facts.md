@@ -578,9 +578,13 @@ Routine run:
    the cases and message steps, the estimate, the month's spend and what is left under the
    caps, and a planning figure for model calls (about 12 per message step, the heaviest turn
    seen in the tracing spike; not a limit, nothing caps a turn). It refuses a non-eval database
-   or an over-budget run. While it runs, log records go to
-   `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is printed); only the
-   suite's own warnings reach the terminal. It ends by printing the MLflow run ids (one per repeat).
+   or an over-budget run. While it runs, everything printed or logged (the app's, MLflow's,
+   any library's) goes to `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is
+   printed). The terminal shows only short lines naming a case id, a step, an error's type,
+   counts or dollars. It ends by printing the MLflow run ids (one per repeat).
+   **The run log may contain real readers' book names.** It stays on this machine (the
+   directory is private to your user where the OS supports it). Never paste it into an issue,
+   a PR or chat, and never share it.
 3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
    pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
    Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has

@@ -619,3 +619,39 @@ sys.exit(4)
         timeout=180,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+# --- what reaches the terminal during `librarian-eval run` -----------------------------------
+
+
+def test_an_exc_info_failure_in_charging_reaches_only_the_log_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    marker = "MARKER-TITLE-SUITE-5a71"
+    monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
+
+    def broken_cost(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError(f"no price for a call about {marker}")
+
+    monkeypatch.setattr(suite, "run_cost", broken_cost)
+    with cli.run_logging("t"):
+        cost = suite._charge(
+            [],
+            {},
+            _config(),
+            None,
+            SpendLedger(tmp_path / "spend.json"),
+            "run123",
+            TODAY,
+            failed=True,  # type: ignore[arg-type]
+        )
+
+    assert cost is None
+    out = capsys.readouterr()
+    assert marker not in out.out + out.err
+    assert "could not work out the spend of run run123 (ValueError)" in out.err
+    (log_file,) = (tmp_path / "logs").glob("*.log")
+    text = log_file.read_text(encoding="utf-8")
+    assert marker in text and "Traceback" in text

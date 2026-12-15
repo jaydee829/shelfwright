@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from agentic_librarian.evals import cli, config, suite
+from agentic_librarian.evals import cli, config, suite, terminal
 from agentic_librarian.evals.snapshot import Manifest
 
 LOCAL_ADMIN = "postgresql://evaluser:pw-local-123@localhost:5432/postgres"
@@ -454,7 +454,7 @@ def test_report_warns_when_repeats_read_different_numbers_of_cases(
 # --- run logging -------------------------------------------------------------------------------
 
 
-def test_run_sends_app_log_records_to_a_file_and_only_safe_ones_to_the_terminal(
+def test_run_sends_every_log_record_to_the_file_and_only_the_terminal_loggers_to_the_terminal(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     marker = "MARKER-TITLE-LOG-4b2c"
@@ -467,8 +467,10 @@ def test_run_sends_app_log_records_to_a_file_and_only_safe_ones_to_the_terminal(
         logging.getLogger("agentic_librarian.chat.fake").warning("a pick: %s", marker)
         logging.getLogger("agentic_librarian.chat.fake").error("an error naming %s", marker)
         logging.getLogger("some.library").warning("library says %s", marker)
-        logging.getLogger("agentic_librarian.evals.suite").warning("SAFE-EVALS-WARNING")
+        # An eval module's own logger is not trusted: its records can quote an exception.
+        logging.getLogger("agentic_librarian.evals.suite").warning("evals warning about %s", marker)
         logging.getLogger("agentic_librarian.evals.suite").info("evals info stays in the file")
+        terminal.case_step_failed("case-one", 1, RuntimeError(marker))
         return ["r"]
 
     monkeypatch.setattr(suite, "run_suite", run_suite)
@@ -477,10 +479,11 @@ def test_run_sends_app_log_records_to_a_file_and_only_safe_ones_to_the_terminal(
 
     out = capsys.readouterr()
     assert marker not in out.out and marker not in out.err
-    assert "SAFE-EVALS-WARNING" in out.err and "evals info" not in out.err
+    assert "case-one step 1 failed (RuntimeError)" in out.err
+    assert "evals warning" not in out.err and "evals info" not in out.err
     (log_file,) = (files["root"] / "logs").glob("librarian-eval-*.log")
     text = log_file.read_text(encoding="utf-8")
-    assert text.count(marker) == 3 and "SAFE-EVALS-WARNING" in text and "evals info stays" in text
+    assert text.count(marker) == 4 and "evals info stays" in text and "case-one step 1 failed" in text
     assert f"Log file: {log_file}" in out.out
     assert "mlruns" not in out.out
     assert (list(root.handlers), root.level) == before
@@ -505,3 +508,85 @@ def test_run_restores_logging_when_the_suite_fails(
 
 
 # --- db snapshot, more -------------------------------------------------------------------------
+
+
+# --- run: the process's own streams --------------------------------------------------------------
+
+
+def test_run_sends_anything_printed_during_the_suite_to_the_log_file(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from agentic_librarian.core import search_log
+
+    marker = "MARKER-TITLE-STREAM-c4d2"
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    # A library logger built before the run, holding the terminal stream and not propagating.
+    library = logging.getLogger("fake.library.with.own.handler")
+    library.addHandler(logging.StreamHandler(sys.stderr))
+    library.propagate = False
+    streams_before = (sys.stdout, sys.stderr)
+
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        print(f"printed {marker}")
+        sys.stderr.write(f"stderr {marker}\n")
+        search_log.log_audiobook_discarded(caller="test", title=marker, path="schema")
+        library.warning("library %s", marker)
+        return ["run-x", "run-y"]
+
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+    try:
+        assert cli.main(_run_argv(files, "--smoke")) == 0
+        restored_library_stream = library.handlers[0].stream
+    finally:
+        library.handlers.clear()
+        library.propagate = True
+
+    assert (sys.stdout, sys.stderr) == streams_before
+    assert restored_library_stream is streams_before[1]
+    out = capsys.readouterr()
+    assert marker not in out.out + out.err
+    assert "librarian-eval report run-x run-y" in out.out and "MLflow runs: run-x run-y" in out.out
+    (log_file,) = (files["root"] / "logs").glob("*.log")
+    text = log_file.read_text(encoding="utf-8")
+    assert f"printed {marker}" in text and f"stderr {marker}" in text and "library " + marker in text
+    assert search_log.AUDIOBOOK_DISCARDED in text and text.count(marker) == 4
+
+
+def test_run_restores_the_streams_and_reports_the_error_on_the_terminal_when_the_suite_fails(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    marker = "MARKER-TITLE-FAIL-77ab"
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    streams_before = (sys.stdout, sys.stderr)
+
+    def run_suite(*a: Any, **k: Any) -> list[str]:
+        print(f"printed {marker}")
+        raise RuntimeError(f"a driver error quoting {marker}")
+
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files, "--smoke")) == 1
+
+    assert (sys.stdout, sys.stderr) == streams_before
+    out = capsys.readouterr()
+    assert marker not in out.out + out.err
+    assert "error: RuntimeError (message withheld" in out.err
+
+
+def test_the_run_log_is_private_where_the_platform_allows(files: dict[str, Path]) -> None:
+    import os
+    import stat
+
+    with cli.run_logging("t") as log:
+        pass
+    assert log.path.parent == files["root"] / "logs"
+    assert log.path.is_file()
+    if os.name == "posix":
+        assert stat.S_IMODE(log.path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(log.path.stat().st_mode) == 0o600

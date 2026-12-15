@@ -31,6 +31,7 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, case_set_hash
 from agentic_librarian.evals.config import (
     MODEL_SETTINGS,
@@ -434,9 +435,12 @@ def run_suite(
                     mlflow.log_params(params)
                     try:
                         _attach_prompts(versions)
-                    except Exception:
+                    except Exception as error:
                         # Before evaluate: no case has run, so nothing has been spent.
-                        logger.error("could not attach the prompt texts to run %s; stopping", run.info.run_id)
+                        logger.error(
+                            "could not attach the prompt texts to run %s; stopping", run.info.run_id, exc_info=True
+                        )
+                        terminal.prompts_not_attached(run.info.run_id, error)
                         raise
                     failed = True
                     try:
@@ -499,16 +503,21 @@ def _charge(
 
     try:
         cost = run_cost(records, cases, config, prices)
-    except Exception:
+    except Exception as error:
         logger.error("could not work out the spend of run %s; record it by hand", run_id, exc_info=True)
+        terminal.spend_unknown(run_id, error)
         if failed:
             return None
         raise
     if cost.unmeasured_steps:
         logger.warning("%s; charged at the estimate", _unmeasured_diagnosis(cost))
+        terminal.unmeasured_steps(
+            cost.untraced_steps, cost.untraced_case_ids, cost.failed_early_steps, cost.failed_early_case_ids
+        )
     try:
         ledger.add(cost.usd, run_id, today)
-    except Exception:
+    except Exception as error:
+        terminal.ledger_write_failed(run_id, cost.usd, error)
         logger.error(
             "could not record $%.2f of spend for run %s in the ledger (the ledger write failed); add it by hand",
             cost.usd,
@@ -526,7 +535,8 @@ def _charge(
                 "steps_failed_before_model_call": cost.failed_early_steps,
             }
         )
-    except Exception:
+    except Exception as error:
+        terminal.metrics_not_logged(run_id, cost.usd, error)
         logger.error(
             "$%.2f of spend for run %s is in the ledger, but logging it to MLflow failed",
             cost.usd,
