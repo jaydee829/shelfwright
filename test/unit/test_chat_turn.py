@@ -1,0 +1,216 @@
+"""One chat turn, as the web chat and the eval runner both drive it (chat/turn.py, GH #193)."""
+
+import asyncio
+from uuid import UUID, uuid4
+
+import pytest
+
+from agentic_librarian.chat import transcript, turn
+from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.core import turn_context
+from agentic_librarian.core.user_context import current_user_id
+
+_USER = UUID("00000000-0000-4000-8000-000000000001")
+_CONVERSATION = uuid4()
+_TURN = uuid4()
+_HISTORY = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "earlier reply"}]
+_NOTE = "[APP NOTE]\n- a book\n[END APP NOTE]"
+_ITEMS = [{"pitch_id": str(uuid4()), "work_id": str(uuid4()), "title": "Piranesi"}]
+
+
+def _plan(note: str = _NOTE) -> turn.TurnPlan:
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=_HISTORY)
+    return turn.TurnPlan(ctx=ctx, note=note, turn_id=_TURN)
+
+
+def _context() -> tuple:
+    return current_user_id.get(), turn_context.get_turn()
+
+
+class _Conv:
+    """A mesh conversation that records what it was sent, the context it ran in, and close."""
+
+    def __init__(self, on_event, *, fail: Exception | None = None):
+        self.on_event = on_event
+        self.fail = fail
+        self.received: list[str] = []
+        self.context_during_asend = None
+        self.closed = 0
+
+    async def asend(self, message: str) -> str:
+        self.received.append(message)
+        self.context_during_asend = _context()
+        if self.on_event is not None:
+            self.on_event("agent", "Librarian")
+        if self.fail is not None:
+            raise self.fail
+        return "Here are some books."
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """Records every store call the turn makes, with the context each call ran in."""
+    calls: dict = {"messages": [], "collect": [], "open": [], "conv": None, "collect_fails": False, "fail": None}
+
+    def _append(conversation_id, role, content, turn_id=None):
+        calls["messages"].append(((conversation_id, role, content, turn_id), _context()))
+
+    def _collect(turn_id):
+        calls["collect"].append((turn_id, _context()))
+        if calls["collect_fails"]:
+            raise RuntimeError("db hiccup")
+        return _ITEMS
+
+    async def _open(*, user_id, session_id, history, on_event):
+        calls["open"].append(({"user_id": user_id, "session_id": session_id, "history": history}, _context()))
+        calls["conv"] = _Conv(on_event, fail=calls["fail"])
+        return calls["conv"]
+
+    monkeypatch.setattr(transcript, "append_message", _append)
+    monkeypatch.setattr(transcript, "turn_recommendations", _collect)
+    calls["open_conversation"] = _open
+    return calls
+
+
+def _run(store, message="save the second one", note=_NOTE, on_event=None) -> turn.TurnResult:
+    return asyncio.run(
+        turn.run_turn(_plan(note), message, _USER, open_conversation=store["open_conversation"], on_event=on_event)
+    )
+
+
+def test_run_turn_sends_note_and_stores_the_readers_own_text(store):
+    events = []
+    result = _run(store, on_event=lambda kind, detail: events.append((kind, detail)))
+
+    assert store["conv"].received == [compose_agent_message(_NOTE, "save the second one")]
+    assert store["conv"].received[0] != "save the second one"  # the note really was prefixed
+    in_turn = (_USER, (_CONVERSATION, _TURN))
+    assert store["messages"] == [
+        ((_CONVERSATION, "user", "save the second one", None), in_turn),
+        ((_CONVERSATION, "assistant", "Here are some books.", _TURN), in_turn),
+    ]
+    assert store["collect"] == [(_TURN, in_turn)]
+    assert result == turn.TurnResult(
+        reply="Here are some books.", items=_ITEMS, conversation_id=_CONVERSATION, turn_id=_TURN
+    )
+    assert events == [("agent", "Librarian")]
+    assert store["conv"].closed == 1
+
+
+def test_run_turn_opens_the_conversation_in_the_turn_with_the_stored_history(store):
+    _run(store)
+    assert store["open"] == [
+        (
+            {"user_id": str(_USER), "session_id": _CONVERSATION.hex, "history": _HISTORY},
+            (_USER, (_CONVERSATION, _TURN)),
+        )
+    ]
+
+
+def test_run_turn_sets_user_and_turn_during_asend_and_clears_them_after(store):
+    token = current_user_id.set(None)
+    try:
+        _run(store)
+        assert _context() == (None, (None, None))
+    finally:
+        current_user_id.reset(token)
+    assert store["conv"].context_during_asend == (_USER, (_CONVERSATION, _TURN))
+
+
+def test_run_turn_without_a_note_sends_the_message_alone(store):
+    _run(store, message="hello", note="")
+    assert store["conv"].received == ["hello"]
+
+
+def test_failing_collect_costs_only_the_rows(store):
+    store["collect_fails"] = True
+    result = _run(store)
+
+    assert result.reply == "Here are some books."
+    assert result.items == []
+    assert [call[0][1] for call in store["messages"]] == ["user", "assistant"]
+    assert store["conv"].closed == 1
+
+
+def test_asend_error_propagates_stores_nothing_and_closes(store):
+    store["fail"] = RuntimeError("backend down")
+    with pytest.raises(RuntimeError, match="backend down"):
+        _run(store)
+
+    assert store["messages"] == []
+    assert store["collect"] == []
+    assert store["conv"].closed == 1
+
+
+def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
+    def _append(*args, **kwargs):
+        raise RuntimeError("insert failed")
+
+    monkeypatch.setattr(transcript, "append_message", _append)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        _run(store)
+
+    assert store["collect"] == []
+    assert store["conv"].closed == 1
+
+
+def test_open_error_propagates_and_stores_nothing(store):
+    async def _open(**kwargs):
+        raise RuntimeError("could not open")
+
+    store["open_conversation"] = _open
+    with pytest.raises(RuntimeError, match="could not open"):
+        _run(store)
+    assert store["messages"] == []
+    assert store["collect"] == []
+    # No conversation object exists, so there is nothing to close: close runs only after a
+    # successful open.
+    assert store["conv"] is None
+
+
+# --- plan_turn ------------------------------------------------------------------------------
+
+
+def test_plan_turn_uses_the_active_conversation_and_its_note(monkeypatch):
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=_HISTORY)
+    seen = []
+
+    def _active():
+        seen.append(("active", current_user_id.get()))
+        return ctx
+
+    def _note(conversation_id):
+        seen.append(("note", current_user_id.get(), conversation_id))
+        return _NOTE
+
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", _active)
+    monkeypatch.setattr(transcript, "thread_note", _note)
+
+    token = current_user_id.set(None)
+    try:
+        first = turn.plan_turn(_USER)
+        second = turn.plan_turn(_USER)
+        assert current_user_id.get() is None
+    finally:
+        current_user_id.reset(token)
+
+    assert (first.ctx, first.note) == (ctx, _NOTE)
+    assert isinstance(first.turn_id, UUID)
+    assert first.turn_id != second.turn_id  # one id per turn
+    assert seen[:2] == [("active", _USER), ("note", _USER, _CONVERSATION)]
+
+
+def test_plan_turn_fails_open_to_no_note(monkeypatch):
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
+
+    def _boom(conversation_id):
+        raise RuntimeError("note query failed")
+
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
+    monkeypatch.setattr(transcript, "thread_note", _boom)
+
+    plan = turn.plan_turn(_USER)
+    assert (plan.ctx, plan.note) == (ctx, "")

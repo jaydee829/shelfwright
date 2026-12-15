@@ -272,7 +272,7 @@ This file tracks important project configuration, constants, and environment det
 - **Cooldown**: env `PITCH_COOLDOWN_DAYS` (default 60, read per call). Not set in
   `deploy.yml`. To change it, add it there: the deploy replaces the whole env, so a value
   set by hand on the Cloud Run service is lost at the next deploy.
-- **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/stream.py`
+- **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/turn.run_turn`
   beside `as_user`. `messages.turn_id` (assistant rows only) = `suggestions.turn_id`.
 - **Chat stream events**: `activity`*, `text`, `recommendations` (only when the turn
   presented books), `done`; or `error`.
@@ -282,8 +282,8 @@ This file tracks important project configuration, constants, and environment det
 - **Librarian tools**: `present_recommendations`, `recall_pitches`, `save_to_read`,
   `get_to_read_list`; `log_suggestion` is one-shot only. Tool descriptions on both backends
   are the function docstrings (`claude_tools._doc`).
-- **App note**: `chat/thread_note.py`; prefixed in `api/main._SyncOpener.asend`; never
-  stored. Its exact text is pinned in `test/unit/test_thread_note.py`.
+- **App note**: `chat/thread_note.py`; prefixed in `chat/turn.run_turn` (built, failing open,
+  in `chat/turn.plan_turn`); never stored. Its exact text is pinned in `test/unit/test_thread_note.py`.
 - **Frontend**: `components/ChatBookRows` under the assistant bubble in `views/ChatView`.
   QC harness: `qc.html#/` opens Chat with a row in every state; `?saveslow=1` and
   `?savefail=1` hold or fail Save.
@@ -464,7 +464,8 @@ This file tracks important project configuration, constants, and environment det
 - **Grounded model**: `gemini-3.5-flash-lite`, pinned in `core/tiers.DEFAULT_GROUNDING_MODEL`
   (Explorer, scouts, style/trope research and decide). `gemini-2.5-flash` was shut down
   2026-12-01: old projects asking for it are answered by 3.5 Flash-Lite, new projects get 404.
-  Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`); embeddings `gemini-embedding-001`.
+  Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`; the Librarian, Analyst and Critic can each
+  override it with `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`, blank = unset); embeddings `gemini-embedding-001`.
 - **Grounding billing (Gemini 3+)**: per search query, 5,000 a month free account-wide, then
   $14 per 1,000. Tokens for 3.5 Flash-Lite: $0.30 in / $2.50 out per 1M.
 - **Usage rows keep the REQUESTED model** (the grounded budgets count rows by the configured

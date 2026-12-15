@@ -477,19 +477,14 @@ def test_two_turns_in_flight_keep_their_own_rows(pitching):
 
     async def _turn(work_id, turn_id, wait):
         from agentic_librarian.chat import stream
+        from agentic_librarian.chat.turn import TurnPlan
+
+        async def _open(*, on_event, **kwargs):
+            return _conversation(work_id, wait)(on_event)
 
         lines = []
-        async for line in stream.sse_turn(
-            message="go",
-            conversation=_conversation(work_id, wait),
-            on_persist=lambda role, content: transcript.append_message(
-                ctx.conversation_id, role, content, turn_id=turn_id if role == "assistant" else None
-            ),
-            user_id=DEFAULT_USER_ID,
-            conversation_id=ctx.conversation_id,
-            turn_id=turn_id,
-            collect_recommendations=lambda: transcript.turn_recommendations(turn_id),
-        ):
+        plan = TurnPlan(ctx=ctx, note="", turn_id=turn_id)
+        async for line in stream.sse_turn(plan, "go", DEFAULT_USER_ID, open_conversation=_open):
             lines.append(line)
         return "".join(lines)
 
