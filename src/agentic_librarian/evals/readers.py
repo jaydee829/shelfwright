@@ -12,14 +12,21 @@ Timestamps move by calendar days (``make_interval(days => n)``), which equals n 
 on a server in UTC, as the local eval Postgres is.
 
 Every entry point first checks that the session is connected to a local ``eval_`` database.
+
+The two consenting real readers (``reader_a``, ``reader_b``) are copied from prod by
+``copy_real_reader``. The repo is public, so nothing that names them or their books may
+reach code, output or exceptions: their prod emails come from the environment at run time,
+free-text notes are never read from prod, and only counts are reported.
 """
 
 import logging
+import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from fractions import Fraction
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -42,6 +49,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import INTERVAL, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Insert, Select
 
@@ -61,6 +69,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.evals.guard import EVAL_DB_PREFIX, NotAnEvalDatabaseError, assert_not_cloud_sql
 from agentic_librarian.evals.personas import BookRef, HistoryEntry, Persona, template_email
+from agentic_librarian.evals.snapshot import READ_ONLY_TRANSACTION
 
 logger = logging.getLogger(__name__)
 
@@ -465,3 +474,291 @@ def clone_reader(session: Session, template_user_id: UUID, *, shift_days: int, l
     for _table, statement in clone_statements(template_user_id, new_id):
         session.execute(statement, {"shift_days": shift_days})
     return new_id
+
+
+EVAL_READER_A_EMAIL = "EVAL_READER_A_EMAIL"
+EVAL_READER_B_EMAIL = "EVAL_READER_B_EMAIL"
+RealReaderKey = Literal["reader_a", "reader_b"]
+READER_EMAIL_ENV: dict[str, str] = {"reader_a": EVAL_READER_A_EMAIL, "reader_b": EVAL_READER_B_EMAIL}
+
+# What is read from prod, by name (CLAUDE.md rule 11: never entity-load a prod row). Left
+# out on purpose: ids and user_id (the copy gets new ones), the free text user_notes and
+# context, and conversation_id/turn_id, which point at prod conversations the template
+# does not have.
+_PROD_COLUMNS: dict[type, tuple[Any, ...]] = {
+    ReadingHistory: (
+        ReadingHistory.edition_id,
+        ReadingHistory.date_started,
+        ReadingHistory.date_completed,
+        ReadingHistory.user_rating,
+    ),
+    Suggestions: (
+        Suggestions.id,
+        Suggestions.work_id,
+        Suggestions.suggested_at,
+        Suggestions.justification,
+        Suggestions.status,
+        Suggestions.because_tropes,
+        Suggestions.because_title,
+        Suggestions.verdict_at,
+        Suggestions.turn_position,
+    ),
+    ToRead: (
+        ToRead.work_id,
+        ToRead.source,
+        ToRead.state,
+        ToRead.suggestion_id,
+        ToRead.format,
+        ToRead.started_at,
+        ToRead.resolved_at,
+        ToRead.created_at,
+        ToRead.updated_at,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CopyReport:
+    """What copying one real reader did: counts only, so it is safe to print.
+
+    Attributes:
+        key: ``reader_a`` or ``reader_b``.
+        history: Reading-history rows copied.
+        to_read: To Read rows copied.
+        suggestions: Pitches (including dismissals) copied.
+        skipped_missing_work: Rows not copied because their book was added to prod after
+            the snapshot.
+    """
+
+    key: str
+    history: int
+    to_read: int
+    suggestions: int
+    skipped_missing_work: int
+
+
+class UnknownReaderError(LookupError):
+    """Raised when no prod user has the email given for a real reader."""
+
+
+class RealReaderCopyError(RuntimeError):
+    """Raised in place of a database error, whose message would carry the reader's data."""
+
+
+def real_reader_email(key: str, environ: Mapping[str, str] | None = None) -> str:
+    """The prod email of a consenting reader, from its environment variable.
+
+    Args:
+        key: ``reader_a`` or ``reader_b``.
+        environ: Where to look; defaults to ``os.environ``.
+
+    Returns:
+        The address, stripped of surrounding whitespace.
+
+    Raises:
+        ValueError: If the key is unknown or its variable is unset or blank (the message
+            names the variable, never a value).
+    """
+    variable = READER_EMAIL_ENV.get(key)
+    if variable is None:
+        raise ValueError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
+    value = (os.environ if environ is None else environ).get(variable, "").strip()
+    if not value:
+        raise ValueError(f"{variable} is not set; it must hold the prod email of eval reader {key}")
+    return value
+
+
+def prod_user_statement(email: str) -> Select[Any]:
+    """The prod user id for an email (stored lower-cased)."""
+    return select(User.id).where(User.email == email.strip().lower())
+
+
+def prod_reader_statements(user_id: UUID) -> dict[str, Select[Any]]:
+    """The column-explicit selects of one prod reader's rows, keyed by table, in read order.
+
+    Args:
+        user_id: The reader's prod user id.
+
+    Returns:
+        ``{"reading_history": ..., "suggestions": ..., "to_read": ...}``.
+    """
+    return {
+        model.__table__.name: select(*columns).where(model.user_id == user_id)
+        for model, columns in _PROD_COLUMNS.items()
+    }
+
+
+def _read_prod_reader(prod_session: Session, prod_email: str, key: str) -> dict[str, list[Any]]:
+    # SET TRANSACTION must be the transaction's first statement, so a session that already
+    # ran a query fails here rather than reading outside a read-only snapshot.
+    prod_session.execute(text(READ_ONLY_TRANSACTION))
+    user_id = prod_session.execute(prod_user_statement(prod_email)).scalar()
+    if user_id is None:
+        raise UnknownReaderError(f"no prod user has the email given for eval reader {key!r}")
+    return {
+        table: list(prod_session.execute(statement).mappings().all())
+        for table, statement in prod_reader_statements(user_id).items()
+    }
+
+
+def _existing_ids(session: Session, column: Any, ids: set[Any]) -> set[Any]:
+    if not ids:
+        return set()
+    return set(session.execute(select(column).where(column.in_(sorted(ids, key=str)))).scalars().all())
+
+
+def _shifted(value: Any, delta: timedelta) -> Any:
+    return None if value is None else value + delta
+
+
+def _write_reader(
+    session: Session, key: str, rows: dict[str, list[Any]], delta: timedelta, record_seeded_on: date | None
+) -> CopyReport:
+    works = _existing_ids(session, Work.id, {r["work_id"] for r in rows["suggestions"] + rows["to_read"]})
+    editions = _existing_ids(session, Edition.id, {r["edition_id"] for r in rows["reading_history"]})
+    skipped = 0
+
+    user = User(id=uuid4(), email=template_email(key), display_name=f"Eval reader {key}")
+    session.add(user)
+    # The user must exist before rows that reference it; there is no relationship to order them.
+    session.flush()
+
+    pitch_ids: dict[UUID, UUID] = {}
+    for row in rows["suggestions"]:
+        if row["work_id"] not in works:
+            skipped += 1
+            continue
+        pitch_ids[row["id"]] = uuid4()
+        session.add(
+            Suggestions(
+                id=pitch_ids[row["id"]],
+                user_id=user.id,
+                work_id=row["work_id"],
+                suggested_at=_shifted(row["suggested_at"], delta),
+                justification=row["justification"],
+                status=row["status"],
+                because_tropes=row["because_tropes"],
+                because_title=row["because_title"],
+                verdict_at=_shifted(row["verdict_at"], delta),
+                turn_position=row["turn_position"],
+            )
+        )
+    # To Read rows point at these pitches.
+    session.flush()
+
+    to_read = 0
+    for row in rows["to_read"]:
+        if row["work_id"] not in works:
+            skipped += 1
+            continue
+        to_read += 1
+        session.add(
+            ToRead(
+                id=uuid4(),
+                user_id=user.id,
+                work_id=row["work_id"],
+                source=row["source"],
+                state=row["state"],
+                # A pitch whose book was skipped is gone; the entry itself still stands.
+                suggestion_id=pitch_ids.get(row["suggestion_id"]),
+                format=row["format"],
+                started_at=_shifted(row["started_at"], delta),
+                resolved_at=_shifted(row["resolved_at"], delta),
+                created_at=_shifted(row["created_at"], delta),
+                updated_at=_shifted(row["updated_at"], delta),
+            )
+        )
+
+    history = 0
+    for row in rows["reading_history"]:
+        if row["edition_id"] not in editions:
+            skipped += 1
+            continue
+        history += 1
+        session.add(
+            ReadingHistory(
+                id=uuid4(),
+                edition_id=row["edition_id"],
+                user_id=user.id,
+                date_started=_shifted(row["date_started"], delta),
+                date_completed=_shifted(row["date_completed"], delta),
+                user_rating=row["user_rating"],
+            )
+        )
+
+    if record_seeded_on is not None:
+        session.execute(seeded_on_statement(record_seeded_on))
+    session.flush()
+    return CopyReport(
+        key=key, history=history, to_read=to_read, suggestions=len(pitch_ids), skipped_missing_work=skipped
+    )
+
+
+def copy_real_reader(
+    prod_session: Session,
+    eval_session: Session,
+    *,
+    prod_email: str,
+    key: RealReaderKey,
+    copied_on: date,
+) -> CopyReport:
+    """Copy one consenting reader's history, To Read list and pitches into the template.
+
+    The reader becomes the template user ``template_email(key)`` with a new id; nothing of
+    the prod ``users`` row but its id is read. Prod is read in one read-only transaction
+    that is rolled back, by named columns and only for that user. Notes (``user_notes``,
+    ``context``) are not copied. A row whose book is not in the snapshot is skipped and
+    counted. Dates are true as of ``copied_on``; they are moved by ``seeded_on - copied_on``
+    so a run's ``today - seeded_on`` shift keeps their age, and ``copied_on`` becomes
+    ``seeded_on`` if none is recorded. Flushes the template session but does not commit.
+
+    Args:
+        prod_session: A session on prod with no transaction begun yet.
+        eval_session: A session on the eval template.
+        prod_email: The reader's prod email (from ``real_reader_email``); never echoed.
+        key: ``reader_a`` or ``reader_b``.
+        copied_on: The day prod is read, normally today.
+
+    Returns:
+        Counts of what was copied and skipped.
+
+    Raises:
+        ValueError: If the key is unknown or that reader is already in the template.
+        UnknownReaderError: If no prod user has the email.
+        RealReaderCopyError: In place of any database error (its message would carry data).
+        NotAnEvalDatabaseError: If ``eval_session`` is not on a local eval database.
+    """
+    if key not in READER_EMAIL_ENV:
+        raise ValueError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
+    _check_eval_session(eval_session)
+    if _user_exists(eval_session, template_email(key)):
+        raise ValueError(f"eval reader {key!r} is already in this template")
+    recorded = read_seeded_on(eval_session)
+    delta = recorded - copied_on if recorded is not None else timedelta(0)
+
+    step = "reading prod"
+    try:
+        try:
+            rows = _read_prod_reader(prod_session, prod_email, key)
+        finally:
+            prod_session.rollback()
+        step = "writing the template"
+        report = _write_reader(eval_session, key, rows, delta, copied_on if recorded is None else None)
+    except StatementError as exc:
+        # SQLAlchemy puts the bound parameters (the email, titles, justifications) in the
+        # message, so only the error's type and SQLSTATE are kept.
+        code = getattr(exc.orig, "pgcode", None)
+        raise RealReaderCopyError(
+            f"copying eval reader {key!r} failed while {step}: {type(exc.orig).__name__}"
+            + (f" (SQLSTATE {code})" if code else "")
+        ) from None
+
+    logger.info(
+        "eval reader %s: copied %d history, %d To Read and %d pitches; skipped %d not in the snapshot",
+        key,
+        report.history,
+        report.to_read,
+        report.suggestions,
+        report.skipped_missing_work,
+    )
+    return report
