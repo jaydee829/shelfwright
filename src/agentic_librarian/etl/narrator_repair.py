@@ -9,16 +9,17 @@ Two kinds of bad narrator data predate ADR-090 and GH #236, and nothing cleaned 
   Custom Search scout (which mostly failed from Cloud Run) or from the model's memory.
 
 **Merge.** The author repair's machinery (`etl/merge_repair.py`, ADR-082), with narrator
-rules. Two rows are one person when
+rules. Each detected pair has a basis (`merge_basis`):
 
-* their names share a `person_key` (name words, ignoring case, accents and punctuation): the
-  rule persist now resolves every incoming narrator with (#236), so it holds catalog-wide, the
-  way a new credit would have been resolved; or
-* they are credited on the SAME audiobook edition and `author_credit_names.near_duplicate`
-  says one person (initials, word order, one spelling edit). This is ADR-082's "near
-  duplicates merged only on a shared work": a work has one audiobook edition
-  (``uq_editions_work_format``), so a shared edition is the narrator equivalent. Across
-  editions a spelling difference ("Steven" / "Stephen") is usually two people.
+* ``punctuation``: the same words in the same order, ignoring case, accents and punctuation
+  (`narrators.name_words`; "Kobna Holdbrook-Smith" / "Kobna Holdbrook Smith"). The rule persist
+  resolves every incoming narrator with (#236), so it merges CATALOG-WIDE;
+* ``word_order`` (the same words in another order), ``set_collapse`` (the same set of words,
+  a different count: "R. R. Smith" / "R. Smith") and the near-duplicates of
+  `author_credit_names.near_duplicate` (``initials``, ``spelling``, other ``near_duplicate``)
+  merge ONLY when both rows are credited on the same audiobook edition. That is ADR-082's
+  "near-duplicates merged only on a shared work": a work has one audiobook edition
+  (``uq_editions_work_format``). Across editions these are usually two people.
 
 The survivor is the row on more editions (then a name with no comma, the fuller name, the id);
 a tied spelling pair or a group with two names that are not one person is left for the
@@ -30,21 +31,34 @@ loser's); the merged rows are deleted.
 
 **Backfill.** For every audiobook edition (``format ILIKE '%audio%'``) the dry run asks
 `HardcoverScout` for the work's title and an Author-credited name (the alphabetically first),
-as an audiobook, with the edition's ISBN when it has one (that exact edition then wins,
-#236). The record guard (`record_guard.judge_record`) must accept the record. The answers are
-recorded in the report's inputs and hashed: the apply re-plans from them and never calls
-Hardcover. Narrator names are compared by `person_key`:
+as an audiobook, with the edition's ISBN when it has one (that exact edition then wins and
+lends no other recording's narrators, #236). The record guard (`record_guard.judge_record`)
+must accept the record. The answers, with the scout's provenance (which edition it selected,
+whether that is another production, where the narrators came from), are recorded in the
+report's inputs and hashed: the apply re-plans from them and never calls Hardcover. Narrator
+names are compared by `name_words`:
 
-* the edition has no narrators -> Hardcover's are added (``fill``);
-* none of the stored names is in Hardcover's list -> ``replace``; Hardcover has extra names ->
-  ``add``. Neither is planned until the owner approves that edition and class in an
-  ``--approve`` file; a replace removes the stored links and adds Hardcover's;
+* the edition has no narrators, and Hardcover's come from the edition it selected, which is
+  this edition (the same ISBN) or, for an edition with no ISBN, a reading (not a
+  dramatisation, full cast, radio play or abridgement) -> they are added (``fill``);
+* the edition has no narrators but the names are not verified that way (another edition's
+  credits, a book-level credit, an ISBN that differs, a production) -> ``fill_unverified``;
+  none of the stored names is in Hardcover's list -> ``replace``; Hardcover has extra names
+  -> ``add``. None of these three is planned until the owner approves that edition in an
+  ``--approve`` file, with its class and a digest of what was reviewed (the stored narrator ids
+  and Hardcover's names): any difference refuses the plan. A replace removes the stored links
+  and adds Hardcover's;
 * Hardcover returns nothing, the guard refuses, or the record names no narrator -> the edition
-  is not touched.
+  is not touched. A request that failed (an outage, a bad key) is ``failed``; the dry run
+  refuses to write a report with more than ``--allow-failed`` of them (default 0).
 
 A Hardcover name resolves to an existing row by the persist rule (`narrators.same_person_id`,
 a merged row resolving to its survivor), else a row is created. ``audio_minutes`` is filled
 only when NULL. The ISBN and the edition choice are never touched.
+
+**Excluded narrators** (`--exclude-narrators`, as `--exclude-authors` for the author repair)
+are never merged, retired, relinked, removed by a replace or chosen for a Hardcover name: an
+edition whose change would do any of those is left alone and listed.
 
 A narrator left on no edition by a replace is deleted only when it holds no style tags and no
 scout record (``narrator_style_tags``, ``style_scout_records``); otherwise it is kept and
@@ -75,6 +89,7 @@ schema it must tolerate (CLAUDE.md rule 11). Every statement names its columns.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -93,7 +108,7 @@ from agentic_librarian.db import legacy_styles
 from agentic_librarian.db.models import Author, Edition, Narrator, Work, WorkContributor, edition_narrators
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import merge_repair, report_store, style_tag_merge
-from agentic_librarian.etl.author_credit_names import near_duplicate
+from agentic_librarian.etl.author_credit_names import INITIALS, SPELLING, near_duplicate
 from agentic_librarian.etl.merge_repair import (
     DROP_STYLE_TAGS,
     LOCK_TIMEOUT,
@@ -116,8 +131,9 @@ from agentic_librarian.etl.merge_repair import (
 )
 from agentic_librarian.etl.style_rescout import APPLY_LOCK_NAMESPACE as RESCOUT_LOCK_NAMESPACE
 from agentic_librarian.etl.style_rescout import database_label
-from agentic_librarian.scouts.narrators import same_person_id, usable_narrators
-from agentic_librarian.scouts.record_guard import judge_record, person_key
+from agentic_librarian.scouts.metadata_scout import SELECTED_EDITION
+from agentic_librarian.scouts.narrators import name_words, same_person_id, usable_narrators
+from agentic_librarian.scouts.record_guard import judge_record
 from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.service import StyleHolding
 from agentic_librarian.style_vocab.vocabulary import Entity
@@ -139,14 +155,23 @@ DEFAULT_REQUEST_INTERVAL = 1.0
 FOUND = "found"
 NO_RECORD = "no_record"
 REFUSED = "refused"
-FAILED = "failed"
-STATUSES = (FOUND, NO_RECORD, REFUSED, FAILED)
+FAILED = "failed"  # the request failed: an outage, a timeout, a bad key
+NO_AUTHOR = "no_author"  # not asked: the work credits no author to ask with
+STATUSES = (FOUND, NO_RECORD, REFUSED, FAILED, NO_AUTHOR)
 
 # How an edition's stored narrators compare with Hardcover's.
 FILL = "fill"
+FILL_UNVERIFIED = "fill_unverified"
 ADD = "add"
 REPLACE = "replace"
-APPROVABLE = (ADD, REPLACE)
+APPROVABLE = (FILL_UNVERIFIED, ADD, REPLACE)
+
+# Why two narrator rows are one person (`merge_basis`). Only PUNCTUATION merges catalog-wide.
+PUNCTUATION = "punctuation"
+WORD_ORDER = "word_order"
+SET_COLLAPSE = "set_collapse"
+NEAR_DUPLICATE = "near_duplicate"
+_NEAR_DUPLICATE_RULES = (INITIALS, SPELLING)
 
 # Operation names, each a token's first element.
 CREATE_NARRATOR = "create_narrator"
@@ -174,6 +199,7 @@ OPERATIONS = (
 )
 
 EditionLink = tuple[str, str]  # (edition_id, narrator_id)
+Approval = tuple[str, str, str]  # (edition_id, class, digest of what was reviewed)
 
 
 # --- what is read -----------------------------------------------------------------------------------
@@ -227,10 +253,16 @@ class Answer:
     Attributes:
         edition_id: The edition.
         title, author, isbn: What was asked (a later change to the work makes it stale).
-        status: FOUND, NO_RECORD, REFUSED (the record guard's reason in `detail`) or FAILED.
+        status: FOUND, NO_RECORD, REFUSED (the record guard's reason in `detail`), FAILED (the
+            request failed) or NO_AUTHOR (not asked).
         narrators: The record's usable narrator names, in credit order (FOUND only).
         audio_minutes: The record's length (FOUND only).
         detail: Why it was refused or failed.
+        selected_isbn: The ISBN of the edition Hardcover's record was built from, "" when none.
+        narrators_from: Where the narrators came from: ``selected_edition``,
+            ``other_edition``, ``book_credit``, or "" when there are none.
+        selected_is_production: The selected edition is a dramatisation, full-cast or radio
+            production or an abridgement.
     """
 
     edition_id: str
@@ -241,6 +273,9 @@ class Answer:
     narrators: tuple[str, ...] = ()
     audio_minutes: int | None = None
     detail: str = ""
+    selected_isbn: str = ""
+    narrators_from: str = ""
+    selected_is_production: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -252,13 +287,16 @@ class Answer:
             "narrators": list(self.narrators),
             "audio_minutes": self.audio_minutes,
             "detail": self.detail,
+            "selected_isbn": self.selected_isbn,
+            "narrators_from": self.narrators_from,
+            "selected_is_production": self.selected_is_production,
         }
 
     @classmethod
     def from_json(cls, raw: object) -> Answer:
         if not isinstance(raw, dict):
             raise ReportError(f"a Hardcover answer is malformed: {raw!r}")
-        strings = ("edition_id", "title", "author", "isbn", "status", "detail")
+        strings = ("edition_id", "title", "author", "isbn", "status", "detail", "selected_isbn", "narrators_from")
         if not all(isinstance(raw.get(name), str) for name in strings):
             raise ReportError(f"a Hardcover answer is malformed: {raw!r}")
         names, minutes = raw.get("narrators"), raw.get("audio_minutes")
@@ -266,6 +304,8 @@ class Answer:
             raise ReportError(f"a Hardcover answer's narrators are malformed: {raw!r}")
         if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int)):
             raise ReportError(f"a Hardcover answer's audio_minutes is malformed: {raw!r}")
+        if not isinstance(raw.get("selected_is_production"), bool):
+            raise ReportError(f"a Hardcover answer's selected_is_production is malformed: {raw!r}")
         if raw["status"] not in STATUSES:
             raise ReportError(f"a Hardcover answer has an unknown status: {raw['status']!r}")
         try:
@@ -281,6 +321,9 @@ class Answer:
             tuple(names),
             minutes,
             raw["detail"],
+            raw["selected_isbn"],
+            raw["narrators_from"],
+            raw["selected_is_production"],
         )
 
 
@@ -290,13 +333,14 @@ class PlanInputs:
 
     Attributes:
         answers: Hardcover's answer per audiobook edition asked about.
-        approve: (edition_id, ``add`` | ``replace``) the owner approved.
-        exclude_narrators: Narrator ids never merged.
+        approve: (edition_id, class, digest) the owner approved; the digest binds the stored
+            narrator ids and Hardcover's names that were reviewed (`approval_digest`).
+        exclude_narrators: Narrator ids never merged, retired, relinked or chosen.
         survivors: Narrator ids the operator chose to survive their detected group.
     """
 
     answers: tuple[Answer, ...] = ()
-    approve: tuple[tuple[str, str], ...] = ()
+    approve: tuple[Approval, ...] = ()
     exclude_narrators: tuple[str, ...] = ()
     survivors: tuple[str, ...] = ()
 
@@ -314,7 +358,7 @@ class Plan:
     """Everything an apply does, in the order it does it, plus the reviewer's sections."""
 
     inputs: PlanInputs
-    creates: list[tuple[str, str]] = field(default_factory=list)  # (person key, display name)
+    creates: list[tuple[str, str]] = field(default_factory=list)  # (name key, display name)
     merge_links: list[Token] = field(default_factory=list)
     style: StylePlan = field(default_factory=lambda: StylePlan(archive={"scouted_style_tags": [], "scout_records": []}))
     merges: list[Token] = field(default_factory=list)
@@ -346,10 +390,45 @@ class Plan:
 # --- planning (pure) --------------------------------------------------------------------------------
 
 
+def merge_basis(a: str, b: str) -> str | None:
+    """Why two narrator names read as one person, or None.
+
+    Returns:
+        PUNCTUATION (the same words in order), WORD_ORDER (the same words, another order),
+        SET_COLLAPSE (the same set of words, a different count), INITIALS or SPELLING (the
+        author repair's near-duplicate rules), NEAR_DUPLICATE (another of those rules, such as
+        an apostrophe dropped), or None.
+    """
+    words_a, words_b = name_words(a), name_words(b)
+    if not words_a or not words_b:
+        return None
+    if words_a == words_b:
+        return PUNCTUATION
+    if sorted(words_a) == sorted(words_b):
+        return WORD_ORDER
+    if set(words_a) == set(words_b):
+        return SET_COLLAPSE
+    rule = near_duplicate(a, b)
+    if rule is None:
+        return None
+    return rule if rule in _NEAR_DUPLICATE_RULES else NEAR_DUPLICATE
+
+
+def merge_class(basis: str) -> str:
+    """The reviewer's class of a basis: PUNCTUATION, WORD_ORDER, SET_COLLAPSE or NEAR_DUPLICATE."""
+    return basis if basis in (PUNCTUATION, WORD_ORDER, SET_COLLAPSE) else NEAR_DUPLICATE
+
+
+def approval_digest(change: str, stored: Iterable[str], hardcover: Iterable[str]) -> str:
+    """A short digest of what an approval was given for: the class, the stored narrator ids and
+    Hardcover's names. A plan whose edition no longer gives the same digest refuses."""
+    payload = json.dumps([change, sorted(stored), list(hardcover)], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
 def _key_text(name: str) -> str:
-    """A person key as text: the plan names a narrator it creates by it."""
-    key = person_key(name)
-    return " ".join(sorted(key)) if isinstance(key, frozenset) else str(key).casefold()
+    """A name key as text: the plan names a narrator it creates by it."""
+    return " ".join(name_words(name))
 
 
 def _validate_inputs(catalog: Catalog, inputs: PlanInputs) -> None:
@@ -363,30 +442,30 @@ def _validate_inputs(catalog: Catalog, inputs: PlanInputs) -> None:
         raise PlanError(f"a narrator is both excluded and chosen as a survivor: {', '.join(overlap)}")
     if len({a.edition_id for a in inputs.answers}) != len(inputs.answers):
         raise PlanError("an edition has more than one Hardcover answer")
-    approved = [edition for edition, _c in inputs.approve]
+    approved = [edition for edition, _c, _d in inputs.approve]
     if len(set(approved)) != len(approved):
         raise PlanError("an edition is approved more than once")
-    for edition, change in inputs.approve:
+    for edition, change, _digest in inputs.approve:
         if change not in APPROVABLE:
             raise PlanError(f"approval {edition} {change!r}: the class must be one of {', '.join(APPROVABLE)}")
 
 
 def _merge_edges(catalog: Catalog, excluded: set[str]) -> dict[tuple[str, str], str]:
-    """Pairs of narrator rows that are one person (see the module docstring)."""
+    """Pairs of narrator rows that are one person (see the module docstring): PUNCTUATION pairs
+    anywhere, any other basis only between two rows credited on one audiobook edition."""
     edges: dict[tuple[str, str], str] = {}
-    by_key: dict[frozenset, list[str]] = defaultdict(list)
+    by_words: dict[tuple[str, ...], list[str]] = defaultdict(list)
     for narrator_id in sorted(catalog.narrators):
         if narrator_id in excluded:
             continue
-        key = person_key(catalog.narrators[narrator_id])
-        if isinstance(key, frozenset):
-            by_key[key].append(narrator_id)
-    for members in by_key.values():
+        if words := name_words(catalog.narrators[narrator_id]):
+            by_words[words].append(narrator_id)
+    for members in by_words.values():
         for other in members[1:]:
-            edges[(members[0], other)] = "person_key"
+            edges[(members[0], other)] = PUNCTUATION
     on_edition: dict[str, set[str]] = defaultdict(set)
     for edition, narrator_id in catalog.links:
-        if narrator_id not in excluded:
+        if edition in catalog.editions and narrator_id not in excluded:
             on_edition[edition].add(narrator_id)
     for edition in sorted(on_edition):
         candidates = sorted(on_edition[edition])
@@ -394,10 +473,20 @@ def _merge_edges(catalog: Catalog, excluded: set[str]) -> dict[tuple[str, str], 
             for second in candidates[index + 1 :]:
                 if (first, second) in edges:
                     continue
-                basis = near_duplicate(catalog.narrators[first], catalog.narrators[second])
-                if basis:
+                if basis := merge_basis(catalog.narrators[first], catalog.narrators[second]):
                     edges[(first, second)] = basis
     return edges
+
+
+def _verified_fill(edition: AudioEdition, answer: Answer) -> bool:
+    """Whether Hardcover's narrators may fill an edition with none, unreviewed: they are the
+    credits of the edition Hardcover selected, and that is this edition (the same ISBN) or, for
+    an edition with no ISBN, a reading rather than another production."""
+    if answer.narrators_from != SELECTED_EDITION:
+        return False
+    if edition.isbn:
+        return answer.selected_isbn == edition.isbn
+    return not answer.selected_is_production
 
 
 def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
@@ -405,7 +494,8 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
 
     Raises:
         PlanError: The inputs name rows that do not exist, contradict each other, or approve a
-            change Hardcover's answer and the stored narrators no longer call for.
+            change that the stored narrators and Hardcover's answer no longer give (another
+            class or digest), or one that would touch an excluded narrator.
     """
     _validate_inputs(catalog, inputs)
     plan = Plan(inputs=inputs)
@@ -416,10 +506,8 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         editions_of[narrator_id].add(edition)
 
     # 1. Merges.
-    def same_or_near(a: str, b: str) -> str | None:
-        if person_key(names[a]) == person_key(names[b]) and isinstance(person_key(names[a]), frozenset):
-            return "person_key"
-        return near_duplicate(names[a], names[b])
+    def basis_between(a: str, b: str) -> str | None:
+        return merge_basis(names[a], names[b])
 
     def rank(a: str) -> tuple:
         # More editions, then no comma, then the fuller name, then the id.
@@ -428,7 +516,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     grouped = merge_repair.merge_groups(
         names,
         _merge_edges(catalog, excluded),
-        basis=same_or_near,
+        basis=basis_between,
         rank=rank,
         link_count=lambda a: len(editions_of[a]),
         chosen=inputs.survivors,
@@ -464,7 +552,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
 
     # 2. Backfill.
     answers = {answer.edition_id: answer for answer in inputs.answers}
-    approved = dict(inputs.approve)
+    approved = {edition: (change, digest) for edition, change, digest in inputs.approve}
     used_approvals: set[str] = set()
     report_only: dict[str, list[dict[str, Any]]] = {
         "merge_needs_decision": grouped.needs_decision,
@@ -472,8 +560,10 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         "hardcover_no_record": [],
         "hardcover_refused": [],
         "hardcover_failed": [],
+        "hardcover_no_author": [],
         "hardcover_no_narrators": [],
         "stored_names_hardcover_lacks": [],
+        "excluded_narrators_left_alone": [],
         "stale_answers": [],
         "editions_not_asked": [],
         "unlinked_narrators_kept": [],
@@ -495,49 +585,55 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         create_display.setdefault(key, hardcover_name.strip())
         return NEW + key
 
+    def refuse_approval(edition_id: str, why: str) -> None:
+        if edition_id in approved:
+            raise PlanError(f"approval {edition_id}: {why}")
+
     for edition_id in sorted(set(catalog.editions) | set(answers)):
         edition = catalog.editions.get(edition_id)
         answer = answers.get(edition_id)
         if edition is None:
-            if edition_id in approved:
-                raise PlanError(f"approval {edition_id}: no such audiobook edition")
+            refuse_approval(edition_id, "no such audiobook edition")
             report_only["stale_answers"].append({"edition_id": edition_id, "reason": "not an audiobook edition now"})
             continue
         ref = {"edition_id": edition_id, "work_id": edition.work_id, "title": edition.title}
         if answer is None:
+            refuse_approval(edition_id, "Hardcover was not asked about this edition")
             report_only["editions_not_asked"].append(ref)
-            if edition_id in approved:
-                raise PlanError(f"approval {edition_id}: Hardcover was not asked about this edition")
             continue
         if (answer.title, answer.author, answer.isbn) != (edition.title, edition.author, edition.isbn):
+            refuse_approval(edition_id, "the edition changed since Hardcover was asked")
             report_only["stale_answers"].append(
                 {**ref, "reason": "the title, author or ISBN changed since it was asked"}
             )
-            if edition_id in approved:
-                raise PlanError(f"approval {edition_id}: the edition changed since Hardcover was asked")
             continue
         if answer.status != FOUND:
+            refuse_approval(edition_id, f"Hardcover's answer was {answer.status}")
             report_only[f"hardcover_{answer.status}"].append({**ref, "detail": answer.detail})
-            if edition_id in approved:
-                raise PlanError(f"approval {edition_id}: Hardcover's answer was {answer.status}")
             continue
         if edition.audio_minutes is None and answer.audio_minutes:
             plan.minutes.append((SET_AUDIO_MINUTES, edition_id, str(answer.audio_minutes)))
             minutes_filled.append({**ref, "audio_minutes": answer.audio_minutes})
         hardcover = usable_narrators(list(answer.narrators))
         stored = sorted(n for e, n in current if e == edition_id)
-        stored_keys = {person_key(name_after[n]) for n in stored}
-        hardcover_keys = {person_key(name) for name in hardcover}
+        stored_keys = {name_words(name_after[n]) for n in stored}
+        hardcover_keys = {name_words(name) for name in hardcover}
         detail = {
             **ref,
             "stored": [{"narrator_id": n, "name": name_after[n]} for n in stored],
             "hardcover": hardcover,
+            "hardcover_provenance": {
+                "narrators_from": answer.narrators_from,
+                "selected_isbn": answer.selected_isbn,
+                "stored_isbn": edition.isbn,
+                "selected_is_production": answer.selected_is_production,
+            },
         }
         if not hardcover:
             report_only["hardcover_no_narrators"].append(ref)
             change = None
         elif not stored:
-            change = FILL
+            change = FILL if _verified_fill(edition, answer) else FILL_UNVERIFIED
         elif not stored_keys & hardcover_keys:
             change = REPLACE
         elif hardcover_keys - stored_keys:
@@ -546,29 +642,37 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             change = None
             if stored_keys - hardcover_keys:
                 report_only["stored_names_hardcover_lacks"].append(detail)
+        digest = approval_digest(change, stored, hardcover) if change else ""
         if edition_id in approved:
-            if change != approved[edition_id]:
+            want_change, want_digest = approved[edition_id]
+            if (want_change, want_digest) != (change, digest):
                 raise PlanError(
-                    f"approval {edition_id} {approved[edition_id]}: the stored narrators and Hardcover's answer now "
-                    f"call for {change or 'nothing'}; plan again without it, or approve what the new report lists"
+                    f"approval {edition_id} {want_change} {want_digest}: the stored narrators and Hardcover's answer "
+                    f"now give {change or 'nothing'} {digest}; this is not what was approved. Plan again without it, "
+                    "or approve what the new report lists"
                 )
             used_approvals.add(edition_id)
+        if change is None:
+            continue
+        to_add = [name for name in hardcover if change == REPLACE or name_words(name) not in stored_keys]
+        targets = [target_of(name) for name in to_add]
+        touched = (stored if change == REPLACE else []) + [t for t in targets if not t.startswith(NEW)]
+        if blocked := sorted(n for n in touched if n in excluded):
+            # Never offered for approval either: it could only be refused.
+            refuse_approval(edition_id, f"the change would touch an excluded narrator ({', '.join(blocked)})")
+            report_only["excluded_narrators_left_alone"].append({**detail, "class": change, "excluded": blocked})
+            continue
         if change in APPROVABLE and edition_id not in approved:
             report_only["disagreements_not_approved"].append(
-                {**detail, "class": change, "approve_line": f"{edition_id} {change}"}
+                {**detail, "class": change, "approve_line": f"{edition_id} {change} {digest}"}
             )
-            continue
-        if change is None:
             continue
         if change == REPLACE:
             for narrator_id in stored:
                 plan.removes.append((REMOVE_NARRATOR, edition_id, narrator_id, change))
                 current.discard((edition_id, narrator_id))
                 removed_from[narrator_id].add(edition_id)
-        for name in hardcover:
-            if change != REPLACE and person_key(name) in stored_keys:
-                continue
-            target = target_of(name)
+        for target in targets:
             if (edition_id, target) not in current:
                 plan.adds.append((ADD_NARRATOR, edition_id, target, change))
                 current.add((edition_id, target))
@@ -577,7 +681,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     for edition_id in sorted(set(approved) - used_approvals):
         raise PlanError(f"approval {edition_id}: no such audiobook edition was asked about")
 
-    # 3. Narrators a replace left on no edition.
+    # 3. Narrators a replace left on no edition. (An excluded one is never removed above.)
     retired: list[dict[str, Any]] = []
     for narrator_id in sorted(removed_from):
         if any(n == narrator_id for _e, n in current):
@@ -627,11 +731,13 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                     "editions": editions_json(survivor),
                     "style_rows": _holding_json(catalog.holding(survivor)),
                 },
+                "classes": sorted({merge_class(basis) for _loser, basis in losers}),
                 "merged": [
                     {
                         "narrator_id": loser,
                         "name": names[loser],
                         "basis": basis,
+                        "class": merge_class(basis),
                         "editions": editions_json(loser),
                         "style_rows": _holding_json(catalog.holding(loser)),
                     }
@@ -701,12 +807,14 @@ def ask_hardcover(
         edition = editions[edition_id]
         asked = {"edition_id": edition_id, "title": edition.title, "author": edition.author, "isbn": edition.isbn}
         if not edition.author:
-            answers.append(Answer(**asked, status=FAILED, detail="the work has no credited author to ask with"))
+            answers.append(Answer(**asked, status=NO_AUTHOR, detail="the work credits no author to ask with"))
             continue
         try:
             record = scout.search(edition.title, edition.author, format=AUDIOBOOK, isbn=edition.isbn or None)
         except Exception as error:  # noqa: BLE001 - one edition's failure is reported, not fatal
-            answers.append(Answer(**asked, status=FAILED, detail=type(error).__name__))
+            # The scout raises SourceUnavailableError when Hardcover did not answer (an outage,
+            # a timeout, a bad key): a failure, never "no record".
+            answers.append(Answer(**asked, status=FAILED, detail=f"{type(error).__name__}: {error}"[:300]))
             continue
         if not record:
             answers.append(Answer(**asked, status=NO_RECORD))
@@ -722,6 +830,9 @@ def ask_hardcover(
                 status=FOUND,
                 narrators=tuple(usable_narrators(record.get("narrator_names"))),
                 audio_minutes=minutes if isinstance(minutes, int) and not isinstance(minutes, bool) else None,
+                selected_isbn=record.get("selected_edition_isbn") or "",
+                narrators_from=record.get("narrators_from") or "",
+                selected_is_production=record.get("selected_is_production") is True,
             )
         )
     return tuple(answers), paced.requests
@@ -827,9 +938,9 @@ def parse_report(report_text: str) -> Report:
         raise ReportError("the report's inputs are malformed")
     approve = []
     for item in approve_raw:
-        if not (isinstance(item, list) and len(item) == 2 and all(isinstance(v, str) for v in item)):
+        if not (isinstance(item, list) and len(item) == 3 and all(isinstance(v, str) for v in item)):
             raise ReportError(f"an approval is malformed: {item!r}")
-        approve.append((_id_list([item[0]], "approved editions")[0], item[1]))
+        approve.append((_id_list([item[0]], "approved editions")[0], item[1], item[2]))
     inputs = PlanInputs(
         answers=tuple(Answer.from_json(answer) for answer in answers_raw),
         approve=tuple(approve),
@@ -1033,15 +1144,18 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
 # --- CLI ----------------------------------------------------------------------------------------------
 
 
-def parse_approve_file(content: str) -> tuple[tuple[str, str], ...]:
-    """``<edition_id> <add|replace>`` per line (the report's ``approve_line``)."""
+def parse_approve_file(content: str) -> tuple[Approval, ...]:
+    """``<edition_id> <class> <digest>`` per line, copied from the report's ``approve_line``."""
     items = []
     for line in input_lines(content):
         fields = line.split()
-        if len(fields) != 2 or fields[1] not in APPROVABLE:
-            raise PlanError(f"approve line is not '<edition_id> <add|replace>': {line!r}")
-        items.append((canonical(fields[0], line), fields[1]))
-    if len({edition for edition, _c in items}) != len(items):
+        if len(fields) != 3 or fields[1] not in APPROVABLE or not fields[2].isalnum():
+            raise PlanError(
+                f"approve line is not '<edition_id> <{'|'.join(APPROVABLE)}> <digest>' (copy the report's "
+                f"approve_line): {line!r}"
+            )
+        items.append((canonical(fields[0], line), fields[1], fields[2].lower()))
+    if len({edition for edition, _c, _d in items}) != len(items):
         raise PlanError("an edition is listed more than once in the approve file")
     return tuple(sorted(items))
 
@@ -1103,6 +1217,17 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         session.rollback()
     asked = dict(sorted(catalog.editions.items())[: args.limit] if args.limit else catalog.editions)
     answers, requests = ask_hardcover(asked, scout, interval=args.request_interval)
+    failed = [answer for answer in answers if answer.status == FAILED]
+    if len(failed) > args.allow_failed:
+        raise RepairRefusedError(
+            f"Hardcover failed for {len(failed)} of {len(answers)} editions ({requests} requests); no report was "
+            f"written. First failure: {failed[0].detail}. Check HARDCOVER_API_KEY and Hardcover's status, then plan "
+            "again (--allow-failed N plans anyway, listing them under report_only.hardcover_failed)."
+        )
+    if failed:
+        print(
+            f"WARNING: Hardcover failed for {len(failed)} editions; they are left alone (report_only.hardcover_failed)."
+        )
     plan = plan_repair(
         catalog, PlanInputs(answers=answers, approve=approve, exclude_narrators=exclude, survivors=survivors)
     )
@@ -1193,6 +1318,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--limit", type=int, help="Dry run: ask Hardcover about only the first N editions (a trial).")
     parser.add_argument(
+        "--allow-failed",
+        type=int,
+        default=0,
+        help="Dry run: write the report even if Hardcover failed for up to N editions (default 0: any failure refuses).",
+    )
+    parser.add_argument(
         "--require-report-sha256",
         help="Apply (required): refuse unless the report's bytes have this SHA-256 (the dry run prints it).",
     )
@@ -1215,17 +1346,17 @@ def main(argv: list[str] | None = None) -> int:
         if db_manager.engine.dialect.name != "postgresql":
             raise RepairRefusedError("this tool only runs against PostgreSQL")
         if args.apply:
-            if args.approve or args.exclude_narrators or args.survivor or args.limit:
+            if args.approve or args.exclude_narrators or args.survivor or args.limit or args.allow_failed:
                 raise RepairRefusedError(
-                    "--approve, --exclude-narrators, --survivor and --limit are dry-run inputs; an apply uses the "
-                    "ones recorded in the report"
+                    "--approve, --exclude-narrators, --survivor, --limit and --allow-failed are dry-run inputs; an "
+                    "apply uses the ones recorded in the report"
                 )
             _apply(db_manager, args)
         else:
             if args.require_report_sha256 or args.accept_report_database:
                 raise RepairRefusedError("--require-report-sha256 and --accept-report-database are for --apply only")
-            if args.request_interval < 0 or (args.limit is not None and args.limit < 1):
-                raise RepairRefusedError("--request-interval must be >= 0 and --limit >= 1")
+            if args.request_interval < 0 or args.allow_failed < 0 or (args.limit is not None and args.limit < 1):
+                raise RepairRefusedError("--request-interval and --allow-failed must be >= 0 and --limit >= 1")
             _dry_run(db_manager, args)
     except (RepairRefusedError, style_tag_merge.StyleMergeDriftError, legacy_styles.LegacyStyleRowsError) as refusal:
         print(f"REFUSED: {refusal}")

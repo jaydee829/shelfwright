@@ -7,19 +7,23 @@ approves the reviewed report, by its SHA-256, before any apply (ADR-091).
   the merge and gate machinery it shares with the author repair in `etl/merge_repair.py`).
   Also runnable as `python -m agentic_librarian.etl.narrator_repair`.
 - One run plans two things:
-  - **Merge** narrator rows that are one person: names with the same `person_key` (words,
-    ignoring case, accents and punctuation: "Kobna Holdbrook-Smith" / "Kobna Holdbrook
-    Smith"), anywhere in the catalog; or two narrators on the SAME audiobook edition whose
-    names are near-duplicates (initials, word order, one spelling edit). The row on more
-    editions survives. Edition links move to it (dropped where it is already on that edition);
-    style tags and the scout record follow the merge rule (the survivor keeps its own, with none
-    it takes the merged row's).
+  - **Merge** narrator rows that are one person. Names with the same words in the same order,
+    ignoring case, accents and punctuation (basis `punctuation`: "Kobna Holdbrook-Smith" /
+    "Kobna Holdbrook Smith"), merge anywhere in the catalog. Every looser basis merges ONLY
+    when both rows are on the same audiobook edition: `word_order` ("Lee James" / "James
+    Lee"), `set_collapse` ("R. R. Smith" / "R. Smith") and `near_duplicate` (`initials`, one
+    `spelling` edit). The row on more editions survives. Edition links move to it (dropped
+    where it is already on that edition); style tags and the scout record follow the merge
+    rule (the survivor keeps its own, with none it takes the merged row's).
   - **Backfill** every audiobook edition (`format ILIKE '%audio%'`) from Hardcover: asked for
     the work's title and an Author-credited name, as an audiobook, with the edition's ISBN.
-    No narrators stored: Hardcover's are added. Stored narrators that disagree: listed as
-    `replace` (none of them in Hardcover's list) or `add` (Hardcover has more), applied only
-    for editions you approve. Length filled only where NULL. ISBN and edition never touched.
-    No record, or a record the guard refuses: the edition is left alone.
+    No narrators stored and Hardcover's are verified (the credits of the edition Hardcover
+    selected, which has this edition's ISBN or, with no ISBN stored, is a reading and not a
+    dramatisation or abridgement): `fill`, added. Anything else needs your approval:
+    `fill_unverified` (no narrators stored, names not verified that way), `replace` (none of
+    the stored names in Hardcover's list) or `add` (Hardcover has more). Length filled only
+    where NULL. ISBN and edition never touched. No record, or a record the guard refuses: the
+    edition is left alone.
 - A narrator a replace leaves on no edition is deleted only when it has no style tags and no
   scout record; otherwise it stays and is listed (`unlinked_narrators_kept`).
 - No migration. Every statement names its columns. **No Gemini key is needed**: only Hardcover
@@ -63,12 +67,19 @@ per edition), so about 130 audiobook editions take about 4-5 minutes. The databa
 transaction is closed before the first request. The run prints the counts, the number of
 Hardcover requests made, the report location and its SHA-256.
 
+If any Hardcover request failed (an outage, a timeout, a wrong `HARDCOVER_API_KEY`), the run
+refuses and writes no report (`REFUSED: Hardcover failed for N of M editions ...`). Check the
+key and Hardcover's status and run it again. `--allow-failed N` writes the report anyway when
+up to N failed; those editions are listed under `report_only.hardcover_failed` and left alone.
+
 Read the report (`gcloud storage cat <uri> | less`):
 
 - `summary.hardcover_answers` and `hardcover_requests`.
-- `merges`: each survivor and the rows merged into it, with the `basis` (`person_key`,
-  `initials`, `word_order`, `spelling`) and **every edition of every row**. A merge moves all
-  of a row's editions: check none belongs to a different person with the same name.
+- `merges`: each survivor and the rows merged into it, with the `basis` (`punctuation`,
+  `word_order`, `set_collapse`, `initials`, `spelling`, `near_duplicate`), its `class`
+  (`punctuation`, `word_order`, `set_collapse`, `near_duplicate`) and **every edition of every
+  row**. A merge moves all of a row's editions: check none belongs to a different person with
+  the same name.
   `survivor.name_after` is the name it keeps (an ALL-CAPS or oddly spaced survivor takes a
   well-formed variant's name, as a `rename_narrator` operation).
 - `fills`: editions that had no narrator, with Hardcover's names.
@@ -76,21 +87,28 @@ Read the report (`gcloud storage cat <uri> | less`):
 - `style_archive`: the full content of every style row the merges delete (owner rule: style
   data is test material). Not part of the hash.
 - `report_only` (never applied):
-  - `disagreements_not_approved`: `class` `replace` or `add`, the stored names, Hardcover's
-    names, and an `approve_line`. **The owner's decisions.**
+  - `disagreements_not_approved`: `class` `fill_unverified`, `replace` or `add`, the stored
+    names, Hardcover's names, `hardcover_provenance` (where Hardcover's names came from, the ISBN
+    of the edition it selected beside the stored one, whether that edition is a production),
+    and an `approve_line`. **The owner's decisions.**
+  - `excluded_narrators_left_alone`: editions whose change would touch an excluded narrator;
+    never offered for approval.
   - `merge_needs_decision`: a spelling pair with equal edition counts (choose with
     `--survivor <narrator_id>`), or a group whose names are not all one person (leave one out
     with `--exclude-narrators`).
-  - `hardcover_no_record`, `hardcover_refused`, `hardcover_failed`, `hardcover_no_narrators`:
-    left alone.
+  - `hardcover_no_record`, `hardcover_refused`, `hardcover_failed`, `hardcover_no_author`,
+    `hardcover_no_narrators`: left alone.
   - `stored_names_hardcover_lacks`: the edition credits someone Hardcover does not; kept.
   - `stale_answers`, `editions_not_asked` (with `--limit`), `unlinked_narrators_kept`.
 
 ## 2. Approve, then plan again
 
-Write the approvals as a file, one `approve_line` per line (`<edition_id> <add|replace>`;
-`#` starts a comment), only for editions you checked at a source you trust (the publisher's or
-Audible's page). Optional: `exclude.txt` with narrator UUIDs never to merge, `--survivor`.
+Write the approvals as a file: copy each `approve_line` you approve, unchanged
+(`<edition_id> <fill_unverified|add|replace> <digest>`; `#` starts a comment), only for
+editions you checked at a source you trust (the publisher's or Audible's page). The digest
+binds the line to what you reviewed: the class, the stored narrator ids and Hardcover's names.
+Optional: `exclude.txt` with narrator UUIDs to leave alone (never merged, retired, relinked,
+removed or reused for a Hardcover name), `--survivor`.
 
 ```bash
 gcloud storage cp approve.txt "$B/narrator-repair/inputs/approve-$STAMP.txt"
@@ -98,9 +116,10 @@ $RUN python scripts/repair_narrators.py --report "$B/narrator-repair/plans/plan-
   --approve "$B/narrator-repair/inputs/approve-$STAMP.txt" [--exclude-narrators <file>] [--survivor <narrator_id>]
 ```
 
-This asks Hardcover again. The plan refuses (exit 1, nothing written) when an approval no
-longer matches: Hardcover's new answer or the stored narrators call for another class, the
-edition was not asked, or its title, author or ISBN changed. Review this report as in step 1
+This asks Hardcover again. The plan refuses (exit 1, nothing written), naming the edition,
+when an approval no longer matches: Hardcover's new answer or the stored narrators give another
+class or digest, the edition was not asked, its title, author or ISBN changed, or the change
+would touch an excluded narrator. Review this report as in step 1
 (`approved_changes` now lists what the approvals do). The owner approves it by its SHA-256.
 Do not edit the file.
 
@@ -135,7 +154,7 @@ empty, except editions Hardcover had no length for. Disagreements you did not ap
 listed. Read-only spot checks (`BEGIN TRANSACTION READ ONLY; ... ROLLBACK;`):
 
 ```sql
--- Narrator rows that still share a person key (expect none).
+-- Narrator rows whose names are the same words in order (expect none after the apply).
 SELECT lower(regexp_replace(name, '[^[:alnum:]]+', ' ', 'g')) AS words, count(*), string_agg(name, ' | ')
 FROM narrators GROUP BY 1 HAVING count(*) > 1;
 
@@ -145,8 +164,9 @@ SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM edition_narrators en WHE
 FROM editions e WHERE e.format ILIKE '%audio%';
 ```
 
-(The SQL groups by lower-cased words in order, a coarser key than `person_key`: it does not
-fold accents or word order.)
+(The SQL groups by lower-cased words in order like the tool's `punctuation` basis, but does
+not fold accents. Looser bases merge only on a shared audiobook edition, so rows such as "Lee
+James" / "James Lee" on different books are expected to remain.)
 
 The merged and created narrators are picked up by the next style re-scout plan as
 `never_scouted` where they have no scout record.
