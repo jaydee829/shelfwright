@@ -291,7 +291,7 @@ export default function HistoryView() {
   return (
     <div>
       <header className="view-head">
-        <h2>Reading history</h2>
+        <h2>History</h2>
         <Link to="/import" className="btn btn--ghost history-import-link">
           <LineIcon name="import" size={18} className="history-import-icon" />
           Import history
