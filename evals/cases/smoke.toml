@@ -1,0 +1,37 @@
+# Three quick cases that exercise the whole path: a plain request, a request with a
+# constraint, and chat that should present nothing. See README.md for the format.
+
+[[case]]
+id = "smoke-plain-request"
+reader = "cosy_detective"
+tags = ["smoke", "recommend"]
+
+[[case.steps]]
+say = "Can you recommend me something to read next?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Analyst", "get_recommendation_candidates"]
+[case.steps.expect.picks]
+count = 3
+
+[[case]]
+id = "smoke-constraint-no-gore"
+reader = "cosy_detective"
+tags = ["smoke", "recommend", "constraint"]
+
+[[case.steps]]
+say = "I'd like a mystery, but nothing gory please."
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["gor", "violen"]
+
+[[case]]
+id = "smoke-chat-presents-nothing"
+reader = "cosy_detective"
+tags = ["smoke", "chat"]
+
+[[case.steps]]
+say = "Thanks, that's all I needed for now."
+[case.steps.expect]
+move = "answer"
+tools_none = ["get_recommendation_candidates", "Explorer"]

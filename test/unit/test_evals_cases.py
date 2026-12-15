@@ -1,0 +1,415 @@
+"""Case files: what loads, what is refused (naming file, case id and field), and the set hash."""
+
+import ast
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from agentic_librarian.evals import cases as cases_module
+from agentic_librarian.evals.cases import (
+    KNOWN_TOOL_NAMES,
+    Case,
+    CaseFileError,
+    Expect,
+    case_set_hash,
+    load_cases,
+)
+
+_READERS = {"cosy_detective", "reader_a"}
+_REPO = Path(__file__).resolve().parents[2]
+
+_VALID = """
+[[case]]
+id = "plain-request"
+reader = "cosy_detective"
+tags = ["smoke", "recommend"]
+
+[[case.steps]]
+say = "Something cosy please."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Analyst", "get_recommendation_candidates"]
+tools_none = ["Explorer"]
+exclude_expected = ["gor"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["horror"]
+[case.steps.expect.writes]
+to_read_added = 0
+
+[[case.steps]]
+press = "save"
+pick = 2
+
+[[case.steps]]
+say = "Thanks!"
+[case.steps.expect]
+move = "answer"
+"""
+
+
+def _write(directory: Path, body: str, name: str = "cases.toml") -> Path:
+    path = directory / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _one_case(steps: str, *, case_id: str = "c1", reader: str = "cosy_detective") -> str:
+    return f'[[case]]\nid = "{case_id}"\nreader = "{reader}"\n{steps}'
+
+
+_SAY = '[[case.steps]]\nsay = "Hi"\n[case.steps.expect]\nmove = "{move}"\n'
+_PRESS = '[[case.steps]]\npress = "save"\npick = {pick}\n'
+
+
+def _say(move: str = "recommend", extra: str = "") -> str:
+    return _SAY.format(move=move) + extra
+
+
+def test_valid_file_loads_with_every_field(tmp_path: Path) -> None:
+    _write(tmp_path, _VALID)
+
+    [case] = load_cases(tmp_path, _READERS)
+
+    assert case.id == "plain-request"
+    assert case.reader == "cosy_detective"
+    assert case.tags == ["smoke", "recommend"]
+    assert len(case.steps) == 3
+    first, press, last = case.steps
+    assert first.say == "Something cosy please."
+    assert first.press is None and first.pick is None and first.of_step is None
+    assert first.expect is not None
+    assert first.expect.move == "recommend"
+    assert first.expect.tools_any == ["Analyst", "get_recommendation_candidates"]
+    assert first.expect.tools_none == ["Explorer"]
+    assert first.expect.exclude_expected == ["gor"]
+    assert first.expect.picks is not None
+    assert first.expect.picks.count == 3
+    assert first.expect.picks.must_not_have_genres == ["horror"]
+    assert first.expect.picks.must_not_have_tropes == []
+    assert first.expect.picks.must_not_have_styles == []
+    assert first.expect.writes is not None
+    assert first.expect.writes.to_read_added == 0
+    assert first.expect.writes.history_added is None
+    assert first.expect.writes.dismissed_added is None
+    assert press.say is None and press.expect is None
+    assert (press.press, press.pick, press.of_step) == ("save", 2, None)
+    assert last.expect is not None and last.expect.move == "answer"
+    assert last.expect.picks is None and last.expect.writes is None
+
+
+def test_press_defaults_to_the_latest_earlier_recommending_step(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _say("answer") + _say("recommend") + _say("answer") + _PRESS.format(pick=1))
+    _write(tmp_path, body)
+    [case] = load_cases(tmp_path, _READERS)
+
+    assert case.press_target(4) == 3
+
+
+def test_explicit_of_step_is_one_based(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _say("recommend") + _PRESS.format(pick=1) + "of_step = 1\n")
+    _write(tmp_path, body)
+    [case] = load_cases(tmp_path, _READERS)
+
+    assert case.steps[2].of_step == 1
+    assert case.press_target(2) == 1
+
+
+def test_cases_round_trip_through_json(tmp_path: Path) -> None:
+    _write(tmp_path, _VALID)
+    [case] = load_cases(tmp_path, _READERS)
+
+    rebuilt = Case.model_validate(json.loads(json.dumps(case.model_dump())))
+
+    assert rebuilt == case
+    assert case_set_hash([rebuilt]) == case_set_hash([case])
+
+
+def test_cases_are_returned_in_id_order_across_files(tmp_path: Path) -> None:
+    _write(tmp_path, _one_case(_say(), case_id="zeta"), "a.toml")
+    _write(tmp_path, _one_case(_say(), case_id="alpha"), "b.toml")
+
+    assert [c.id for c in load_cases(tmp_path, _READERS)] == ["alpha", "zeta"]
+
+
+def _refused(tmp_path: Path, body: str, *needles: str) -> str:
+    path = _write(tmp_path, body)
+    with pytest.raises(CaseFileError) as info:
+        load_cases(tmp_path, _READERS)
+    message = str(info.value)
+    assert isinstance(info.value, ValueError)
+    assert path.name in message
+    for needle in needles:
+        assert needle in message, f"{needle!r} missing from {message!r}"
+    return message
+
+
+def test_press_before_any_recommend_step_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("answer") + _PRESS.format(pick=1))
+    _refused(tmp_path, body, "c1", "step 2", "press", "recommend")
+
+
+def test_press_with_no_steps_before_it_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case(_PRESS.format(pick=1)), "c1", "step 1", "press")
+
+
+@pytest.mark.parametrize("pick", [0, -1])
+def test_pick_below_one_is_refused(tmp_path: Path, pick: int) -> None:
+    body = _one_case(_say("recommend") + _PRESS.format(pick=pick))
+    _refused(tmp_path, body, "c1", "step 2", "pick")
+
+
+def test_of_step_below_one_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _PRESS.format(pick=1) + "of_step = 0\n")
+    _refused(tmp_path, body, "c1", "step 2", "of_step")
+
+
+def test_of_step_must_point_at_an_earlier_step(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _PRESS.format(pick=1) + "of_step = 2\n")
+    _refused(tmp_path, body, "c1", "step 2", "of_step", "earlier")
+
+
+def test_of_step_must_point_at_a_recommend_step(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _say("answer") + _PRESS.format(pick=1) + "of_step = 2\n")
+    _refused(tmp_path, body, "c1", "step 3", "of_step", "recommend")
+
+
+def test_unknown_reader_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case(_say(), reader="nobody"), "c1", "reader", "nobody")
+
+
+def test_real_reader_keys_are_accepted_when_the_caller_lists_them(tmp_path: Path) -> None:
+    _write(tmp_path, _one_case(_say(), reader="reader_a"))
+
+    assert [c.reader for c in load_cases(tmp_path, _READERS)] == ["reader_a"]
+
+
+@pytest.mark.parametrize("field", ["tools_any", "tools_none"])
+def test_unknown_tool_name_is_refused(tmp_path: Path, field: str) -> None:
+    body = _one_case(_say("recommend", f'{field} = ["get_recomendation_candidates"]\n'))
+    _refused(tmp_path, body, "c1", "step 1", field, "get_recomendation_candidates")
+
+
+def test_set_model_response_is_not_a_nameable_tool() -> None:
+    with pytest.raises(ValueError, match="set_model_response"):
+        Expect(move="answer", tools_none=["set_model_response"])
+
+
+def test_duplicate_case_id_is_refused_across_files(tmp_path: Path) -> None:
+    _write(tmp_path, _one_case(_say(), case_id="same"), "a.toml")
+    _write(tmp_path, _one_case(_say(), case_id="same"), "b.toml")
+
+    with pytest.raises(CaseFileError) as info:
+        load_cases(tmp_path, _READERS)
+
+    message = str(info.value)
+    assert "same" in message and "a.toml" in message and "b.toml" in message
+
+
+def test_duplicate_case_id_is_refused_within_a_file(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case(_say(), case_id="same") + _one_case(_say(), case_id="same"), "same", "duplicate")
+
+
+def test_step_with_both_say_and_press_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + '[[case.steps]]\nsay = "x"\npress = "save"\npick = 1\n')
+    _refused(tmp_path, body, "c1", "step 2", "say", "press")
+
+
+def test_step_with_neither_say_nor_press_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + "[[case.steps]]\npick = 1\n")
+    _refused(tmp_path, body, "c1", "step 2", "say", "press")
+
+
+def test_say_step_without_expect_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case('[[case.steps]]\nsay = "Hi"\n'), "c1", "step 1", "expect")
+
+
+def test_press_step_without_pick_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + '[[case.steps]]\npress = "save"\n')
+    _refused(tmp_path, body, "c1", "step 2", "pick")
+
+
+def test_say_step_carrying_press_fields_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", "") + "pick = 1\n")
+    # the stray key lands in the expect table, which forbids unknown fields
+    _refused(tmp_path, body, "c1", "step 1", "pick")
+
+
+def test_empty_steps_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case("steps = []\n"), "c1", "steps")
+
+
+def test_missing_steps_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case(""), "c1", "steps")
+
+
+@pytest.mark.parametrize("case_id", ["Upper", "has space", "-lead", "", "dot.ted"])
+def test_bad_case_id_is_refused(tmp_path: Path, case_id: str) -> None:
+    _refused(tmp_path, _one_case(_say(), case_id=case_id), "id")
+
+
+@pytest.mark.parametrize(
+    ("extra", "field"),
+    [
+        ("exclude_expcted = []\n", "exclude_expcted"),
+        ("[case.steps.expect.picks]\ncuont = 3\n", "cuont"),
+        ("[case.steps.expect.writes]\nhistory_ad = 1\n", "history_ad"),
+    ],
+)
+def test_typos_in_expectations_are_refused(tmp_path: Path, extra: str, field: str) -> None:
+    _refused(tmp_path, _one_case(_say("recommend", extra)), "c1", "step 1", field)
+
+
+def test_unknown_case_field_and_unknown_top_level_key_are_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _one_case(_say()) + 'tagz = ["x"]\n', "c1", "tagz")
+    other = tmp_path / "sub"
+    other.mkdir()
+    path = _write(other, _one_case(_say()) + "\n[cases]\nx = 1\n")
+    with pytest.raises(CaseFileError, match="cases") as info:
+        load_cases(other, _READERS)
+    assert path.name in str(info.value)
+
+
+def test_unreadable_toml_is_a_case_file_error(tmp_path: Path) -> None:
+    _refused(tmp_path, "[[case]\nid = ")
+
+
+def test_wrong_type_names_the_field(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", '[case.steps.expect.picks]\ncount = "three"\n'))
+    _refused(tmp_path, body, "c1", "step 1", "count")
+
+
+def _cases(tmp_path: Path) -> list[Case]:
+    _write(tmp_path, _VALID)
+    _write(tmp_path, _one_case(_say("clarify"), case_id="other"), "b.toml")
+    return load_cases(tmp_path, _READERS)
+
+
+def test_case_set_hash_is_a_stable_sha256_hex_digest(tmp_path: Path) -> None:
+    digest = case_set_hash(_cases(tmp_path))
+
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert digest == case_set_hash(_cases(tmp_path))
+
+
+def test_case_set_hash_ignores_case_and_file_order(tmp_path: Path) -> None:
+    cases = _cases(tmp_path)
+
+    assert case_set_hash(list(reversed(cases))) == case_set_hash(cases)
+
+
+def _mutations() -> list[tuple[str, object]]:
+    def edit(fn):  # noqa: ANN001, ANN202
+        def apply(case: Case) -> Case:
+            data = case.model_dump()
+            fn(data)
+            return Case.model_validate(data)
+
+        return apply
+
+    return [
+        ("tags", edit(lambda d: d["tags"].append("extra"))),
+        ("reader", edit(lambda d: d.update(reader="reader_a"))),
+        ("say", edit(lambda d: d["steps"][0].update(say="Something else"))),
+        ("move", edit(lambda d: d["steps"][2]["expect"].update(move="clarify"))),
+        ("tools_any", edit(lambda d: d["steps"][0]["expect"]["tools_any"].pop())),
+        ("tools_none", edit(lambda d: d["steps"][0]["expect"]["tools_none"].append("Critic"))),
+        ("exclude_expected", edit(lambda d: d["steps"][0]["expect"]["exclude_expected"].append("x"))),
+        ("picks.count", edit(lambda d: d["steps"][0]["expect"]["picks"].update(count=4))),
+        ("picks.genres", edit(lambda d: d["steps"][0]["expect"]["picks"].update(must_not_have_genres=[]))),
+        ("picks.tropes", edit(lambda d: d["steps"][0]["expect"]["picks"].update(must_not_have_tropes=["t"]))),
+        ("picks.styles", edit(lambda d: d["steps"][0]["expect"]["picks"].update(must_not_have_styles=["s"]))),
+        ("writes.to_read", edit(lambda d: d["steps"][0]["expect"]["writes"].update(to_read_added=1))),
+        ("writes.history", edit(lambda d: d["steps"][0]["expect"]["writes"].update(history_added=1))),
+        ("writes.dismissed", edit(lambda d: d["steps"][0]["expect"]["writes"].update(dismissed_added=1))),
+        ("press", edit(lambda d: d["steps"][1].update(press="not_for_me"))),
+        ("pick", edit(lambda d: d["steps"][1].update(pick=3))),
+        ("of_step", edit(lambda d: d["steps"][1].update(of_step=1))),
+        ("steps", edit(lambda d: d["steps"].pop())),
+    ]
+
+
+@pytest.mark.parametrize(("name", "mutate"), _mutations(), ids=lambda v: v if isinstance(v, str) else "")
+def test_case_set_hash_changes_when_any_field_changes(tmp_path: Path, name: str, mutate) -> None:  # noqa: ANN001
+    cases = _cases(tmp_path)
+    target = next(c for c in cases if c.id == "plain-request")
+    changed = [mutate(target) if c is target else c for c in cases]
+
+    assert case_set_hash(changed) != case_set_hash(cases), name
+
+
+def test_case_set_hash_changes_when_a_case_is_added_or_dropped(tmp_path: Path) -> None:
+    cases = _cases(tmp_path)
+
+    assert case_set_hash(cases[:1]) != case_set_hash(cases)
+
+
+def _function_tool_and_agent_names(source: str) -> tuple[set[str], set[str]]:
+    tools: set[str] = set()
+    agents: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        callee = node.func
+        if isinstance(callee, ast.Name) and callee.id == "make_async_tool" and isinstance(node.args[0], ast.Name):
+            tools.add(node.args[0].id)
+        for keyword in node.keywords:
+            is_agent_name = keyword.arg == "name" and isinstance(keyword.value, ast.Constant)
+            if is_agent_name and isinstance(callee, ast.Attribute) and callee.attr == "__init__":
+                agents.add(keyword.value.value)
+    return tools, agents
+
+
+def test_known_tool_names_match_the_mesh_building_code() -> None:
+    # cases.py cannot import google.adk, so it holds a literal list; this keeps it honest.
+    source = (_REPO / "src" / "agentic_librarian" / "agents" / "services.py").read_text(encoding="utf-8")
+    tools, agents = _function_tool_and_agent_names(source)
+
+    assert agents == {"Librarian", "Analyst", "Explorer", "Critic"}
+    assert tools, "no FunctionTool names found: the extraction no longer matches services.py"
+    assert frozenset(tools | agents) == KNOWN_TOOL_NAMES
+    assert "set_model_response" not in KNOWN_TOOL_NAMES
+    assert cases_module.KNOWN_TOOL_NAMES is KNOWN_TOOL_NAMES
+
+
+def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
+    smoke = _REPO / "evals" / "cases"
+    persona_keys = {"cosy_detective"}
+
+    cases = load_cases(smoke, persona_keys)
+
+    assert len(cases) == 3
+    by_id = {c.id: c for c in cases}
+    assert len(by_id) == 3
+    plain = next(
+        c
+        for c in cases
+        if c.steps[0].expect and c.steps[0].expect.move == "recommend" and not c.steps[0].expect.exclude_expected
+    )
+    plain_expect = plain.steps[0].expect
+    assert plain_expect is not None and plain_expect.picks is not None
+    assert plain_expect.picks.count == 3
+    assert plain_expect.tools_any == ["Analyst", "get_recommendation_candidates"]
+    constrained = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.exclude_expected)
+    assert constrained.steps[0].expect is not None
+    assert constrained.steps[0].expect.move == "recommend"
+    assert constrained.steps[0].expect.exclude_expected == ["gor", "violen"]
+    assert "gory" in (constrained.steps[0].say or "")
+    chat = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.move == "answer")
+    assert chat.steps[0].expect is not None
+    assert chat.steps[0].expect.tools_none == ["get_recommendation_candidates", "Explorer"]
+    assert {c.reader for c in cases} == {"cosy_detective"}
+    assert all("smoke" in c.tags for c in cases)
+
+
+def test_readme_documents_every_field() -> None:
+    readme = (_REPO / "evals" / "cases" / "README.md").read_text(encoding="utf-8")
+    for field in (
+        *Expect.model_fields,
+        "id", "reader", "tags", "steps", "say", "press", "pick", "of_step",
+        "count", "must_not_have_genres", "must_not_have_tropes", "must_not_have_styles",
+        "history_added", "to_read_added", "dismissed_added",
+    ):  # fmt: skip
+        assert f"`{field}`" in readme, field
