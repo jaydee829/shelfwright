@@ -430,7 +430,8 @@ def test_history_search_treats_like_wildcards_literally(searchable):
 
 
 def test_history_search_blank_q_returns_everything(searchable):
-    assert len(_titles(searchable.get("/api/history", params={"q": "  "}))) == 3
+    # My three seeded reads plus the base fixture's "Shared Book".
+    assert len(_titles(searchable.get("/api/history", params={"q": "  "}))) == 4
 
 
 def test_history_search_paging_applies_to_the_filtered_set(searchable, db_url):
