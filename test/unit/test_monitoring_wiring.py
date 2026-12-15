@@ -72,7 +72,10 @@ EXPECTED_LOG_METRICS = {
     "gemini_search_queries": {
         "description": (
             "Gemini Google Search grounding: searches run per grounded call (GH #193, ADR-089). "
-            "Sum = billed search queries (lower bound)."
+            # Description-only change (GH #193 Task 2b): prod keeps the old text until
+            # infra/10-monitoring.sh is next applied; filter, extractors and kind are unchanged.
+            "Sum = search queries: the API's reported count on the grounded scouts' Interactions"
+            " transport, a lower bound on generateContent paths."
         ),
         "filter": _LOG_FILTER.format("grounded_search"),
         "valueExtractor": "EXTRACT(jsonPayload.search_queries)",

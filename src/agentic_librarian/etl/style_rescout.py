@@ -119,6 +119,7 @@ from uuid import UUID
 from sqlalchemy import Select, exists, func, select, text
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.db.models import (
     Author,
     Edition,
@@ -964,7 +965,7 @@ def scout_entity(
         )
     except ProviderOutageError as error:
         # No record: the subject was not scouted, and the next run must take it again.
-        code = getattr(error.__cause__, "code", None)
+        code = status_code_of(error.__cause__)
         return EntityOutcome(planned, OUTAGE, str(error), calls, transient=code not in (400, 401, 403))
     except service.StyleStoreError as error:
         return EntityOutcome(planned, MISSING, str(error), calls)

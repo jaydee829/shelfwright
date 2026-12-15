@@ -459,6 +459,7 @@ def _ix(
     model: str = "gemini-test",
     usage: dict | None = None,
     annotations: list[dict] | None = None,
+    status: str = "completed",
 ):
     from google.genai import interactions
 
@@ -491,8 +492,18 @@ def _ix(
     if tool_count is not None:
         wire_usage["grounding_tool_count"] = [{"type": "google_search", "count": tool_count}]
     return interactions.Interaction.model_validate(
-        {"status": "completed", "object": "interaction", "model": model, "usage": wire_usage, "steps": steps}
+        {"status": status, "object": "interaction", "model": model, "usage": wire_usage, "steps": steps}
     )
+
+
+@pytest.fixture(autouse=True)
+def no_retry_sleep(monkeypatch) -> list[float]:
+    """The Interactions transport's retry waits, recorded instead of slept."""
+    from agentic_librarian import llm_retry
+
+    waited: list[float] = []
+    monkeypatch.setattr(llm_retry, "_sleep", waited.append)
+    return waited
 
 
 def _ix_sequence(monkeypatch, items, calls, usage=None, transport="interactions"):
@@ -526,13 +537,17 @@ def _ix_sequence(monkeypatch, items, calls, usage=None, transport="interactions"
     return gl.GeminiGroundedLLM(api_key="k", model_name="gemini-test")
 
 
-def _bad_request(status: int = 400):
+def _bad_request(status: int = 400, message: str = "Invalid JSON schema"):
+    """An error as the SDK raises it for ``status`` (classes from google.genai._interactions)."""
     import httpx
     from google.genai import _interactions
 
     response = httpx.Response(status, request=httpx.Request("POST", "https://example.invalid/v1beta/interactions"))
-    cls = _interactions.BadRequestError if status == 400 else _interactions.RateLimitError
-    return cls(f"Error code: {status}", response=response, body={"error": {"code": "invalid_request"}})
+    cls = {400: _interactions.BadRequestError, 429: _interactions.RateLimitError}.get(
+        status, _interactions.InternalServerError
+    )
+    body = {"error": {"code": status, "message": message}}
+    return cls(f"Error code: {status} - {body}", response=response, body=body)
 
 
 def _grounded_lines(capsys) -> list[dict]:
@@ -549,6 +564,7 @@ def test_interactions_request_carries_schema_tool_and_store_false(monkeypatch, g
         "model": "gemini-test",
         "input": "the prompt",
         "store": False,
+        "automatic_continuation": False,
         "response_format": {"type": "text", "mime_type": "application/json", "schema": _Audio.model_json_schema()},
     }
     if grounded:
@@ -668,29 +684,113 @@ def test_interactions_invalid_then_valid_retries_once(monkeypatch, capsys):
     assert len(_grounded_lines(capsys)) == 2
 
 
-def test_interactions_empty_output_is_none(monkeypatch):
+def test_interactions_empty_output_is_none(monkeypatch, capsys):
     calls, usage = [], []
-    answer = _ix_sequence(monkeypatch, [_ix(None), _ix(None)], calls, usage).generate_json("p", _Audio)
+    answer = _ix_sequence(monkeypatch, [_ix(None), _ix(None)], calls, usage).generate_json("p", _Audio, caller="x.y")
     assert len(calls) == 2
     assert answer.data is None
     assert answer.raw_text == ""
     assert answer.searched is False
-    assert len(usage) == 2
+    assert usage == [("gemini", "gemini-test", 77, 39)] * 2
+    lines = _grounded_lines(capsys)
+    assert [(line["caller"], line["search_queries"], line["grounding_record"]) for line in lines] == [
+        ("x.y", 0, gl.RECORD_EMPTY)
+    ] * 2
 
 
-def test_interactions_400_is_schema_unsupported(monkeypatch):
-    usage = []
-    llm = _ix_sequence(monkeypatch, [_bad_request(400)], [], usage)
+def test_interactions_400_is_schema_unsupported(monkeypatch, capsys, no_retry_sleep):
+    calls, usage = [], []
+    llm = _ix_sequence(monkeypatch, [_bad_request(400)], calls, usage)
     with pytest.raises(gl.SchemaUnsupportedError, match="gemini-test"):
         llm.generate_json("p", _Audio)
     assert usage == []
+    assert len(calls) == 1
+    assert no_retry_sleep == []
+    assert "grounded_search" not in capsys.readouterr().out
 
 
-def test_interactions_other_api_errors_propagate(monkeypatch):
+@pytest.mark.parametrize(
+    "message", ["API key not valid. Please pass a valid API key.", "Billing account disabled", "quota exceeded"]
+)
+def test_interactions_400_about_the_key_or_account_is_not_a_schema_rejection(monkeypatch, message):
+    """A bad key arrives as a 400 too; scouts fall back on SchemaUnsupportedError, so a key
+    problem must propagate as itself and be classified as an outage."""
     from google.genai import _interactions
 
+    from agentic_librarian.style_vocab.outage import is_provider_outage
+
+    llm = _ix_sequence(monkeypatch, [_bad_request(400, message)], [])
+    with pytest.raises(_interactions.BadRequestError) as caught:
+        llm.generate_json("p", _Audio)
+    assert is_provider_outage(caught.value) is True
+
+
+@pytest.mark.parametrize("message", ["API key not valid. Please pass a valid API key.", "billing account disabled"])
+def test_generate_content_400_about_the_key_or_account_is_not_a_schema_rejection(monkeypatch, message):
+    err = genai_errors.ClientError(400, {"error": {"code": 400, "message": message, "status": "INVALID_ARGUMENT"}})
+    with pytest.raises(genai_errors.ClientError):
+        _gemini_sequence(monkeypatch, [err], []).generate_json("p", _Audio)
+
+
+def test_interactions_rate_limit_is_retried_then_propagates(monkeypatch, no_retry_sleep):
+    from google.genai import _interactions
+
+    from agentic_librarian.llm_retry import RETRY_OPTIONS
+
+    calls, usage = [], []
+    llm = _ix_sequence(monkeypatch, [_bad_request(429)] * RETRY_OPTIONS.attempts, calls, usage)
     with pytest.raises(_interactions.RateLimitError):
-        _ix_sequence(monkeypatch, [_bad_request(429)], []).generate_json("p", _Audio)
+        llm.generate_json("p", _Audio)
+    assert len(calls) == RETRY_OPTIONS.attempts
+    assert len(no_retry_sleep) == RETRY_OPTIONS.attempts - 1
+    assert usage == []
+
+
+def test_interactions_a_transient_failure_then_success_is_one_metered_call(monkeypatch, no_retry_sleep):
+    calls, usage = [], []
+    llm = _ix_sequence(monkeypatch, [_bad_request(503), _ix(search_steps=(("q",),))], calls, usage)
+    answer = llm.generate_json("p", _Audio)
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert len(calls) == 2
+    assert usage == [("gemini", "gemini-test", 77, 39)]
+
+
+@pytest.mark.parametrize("status", ["requires_continuation", "incomplete", "failed"])
+def test_interactions_an_unfinished_interaction_is_an_unusable_answer(monkeypatch, capsys, status):
+    """Continuation is off, so a cut-off answer comes back as it is: each is metered once and
+    treated like an empty answer (one retry, then data=None), never raised."""
+    calls, usage = [], []
+    items = [_ix(_GOOD, search_steps=(("q",),), status=status)] * 2
+    answer = _ix_sequence(monkeypatch, items, calls, usage).generate_json("p", _Audio)
+
+    assert len(calls) == 2
+    assert all(call["automatic_continuation"] is False for call in calls)
+    assert answer.data is None
+    assert answer.raw_text == ""
+    assert answer.searched is True
+    assert usage == [("gemini", "gemini-test", 77, 39)] * 2
+    assert len(_grounded_lines(capsys)) == 2
+
+
+def test_interactions_an_unfinished_prose_answer_is_empty(monkeypatch):
+    llm = _ix_sequence(monkeypatch, [_ix("Half a no", search_steps=(("q",),), status="incomplete")], [])
+    assert llm.generate_with_grounding("p") == gl.GroundedAnswer("", ("q",), (), gl.RECORD_PRESENT)
+
+
+def test_interactions_a_reported_search_without_a_parsed_step_still_counts_as_searched(monkeypatch, capsys):
+    """A search step the SDK cannot parse becomes an UnknownStep; the API's own count still says
+    a search ran, and the evidence rule must not throw the searched answer away."""
+    answer = _ix_sequence(monkeypatch, [_ix(tool_count=2)], []).generate_json("p", _Audio)
+    assert (answer.searched, answer.search_queries, answer.grounding_record) == (True, (), gl.RECORD_PRESENT)
+    (line,) = _grounded_lines(capsys)
+    assert (line["search_queries"], line["grounding_record"]) == (2, gl.RECORD_PRESENT)
+
+
+def test_interactions_a_search_step_without_queries_counts_as_one_search(monkeypatch, capsys):
+    answer = _ix_sequence(monkeypatch, [_ix(search_steps=((),))], []).generate_json("p", _Audio)
+    assert (answer.searched, answer.search_queries, answer.grounding_record) == (True, (), gl.RECORD_PRESENT)
+    (line,) = _grounded_lines(capsys)
+    assert line["search_queries"] == 1
 
 
 def test_interactions_prose_citations_become_source_uris(monkeypatch):
@@ -718,7 +818,15 @@ def test_interactions_prose_citations_become_source_uris(monkeypatch):
     assert answer == gl.GroundedAnswer(
         "Narrated by Ray Porter.", ("q1", "q2"), ("https://redirect/a", "https://redirect/b"), gl.RECORD_PRESENT
     )
-    assert calls == [{"model": "gemini-test", "input": "p", "store": False, "tools": [{"type": "google_search"}]}]
+    assert calls == [
+        {
+            "model": "gemini-test",
+            "input": "p",
+            "store": False,
+            "automatic_continuation": False,
+            "tools": [{"type": "google_search"}],
+        }
+    ]
 
 
 def test_generate_and_generate_with_grounding_use_interactions(monkeypatch, capsys):
@@ -735,9 +843,9 @@ def test_generate_and_generate_with_grounding_use_interactions(monkeypatch, caps
 
     tool = [{"type": "google_search"}]
     assert calls == [
-        {"model": "gemini-test", "input": "p1", "store": False, "tools": tool},
-        {"model": "gemini-test", "input": "p2", "store": False},
-        {"model": "gemini-test", "input": "p3", "store": False, "tools": tool},
+        {"model": "gemini-test", "input": "p1", "store": False, "automatic_continuation": False, "tools": tool},
+        {"model": "gemini-test", "input": "p2", "store": False, "automatic_continuation": False},
+        {"model": "gemini-test", "input": "p3", "store": False, "automatic_continuation": False, "tools": tool},
     ]
     assert usage == [("gemini", "gemini-test", 77, 39)] * 3
     lines = _grounded_lines(capsys)
@@ -787,24 +895,136 @@ def test_transport_setting_selects_generate_content(monkeypatch):
     assert answer.grounding_record == gl.RECORD_PRESENT
 
 
-def test_unknown_transport_fails_loudly(monkeypatch):
-    llm = _ix_sequence(monkeypatch, [_ix()], [], transport="interaction")  # typo
+def test_unknown_transport_fails_at_construction(monkeypatch):
+    with pytest.raises(ValueError, match="GROUNDED_TRANSPORT"):
+        _ix_sequence(monkeypatch, [_ix()], [], transport="interaction")  # typo
+
+
+def test_a_transport_typo_set_after_construction_still_fails_loudly(monkeypatch):
+    llm = _ix_sequence(monkeypatch, [_ix()], [])
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate-content")
     with pytest.raises(ValueError, match="GROUNDED_TRANSPORT"):
         llm.generate("p")
 
 
-def test_interactions_calls_carry_the_shared_timeout_and_retry_options(monkeypatch):
-    """The provider builds one genai.Client with genai_http_options(); the SDK must carry its
-    timeout and retry policy into the Interactions resource, or a hung or 503'd scout call would
-    run unbounded or fail on the first blip. Built for real, no network."""
-    from agentic_librarian.llm_retry import GENAI_TIMEOUT_MS, RETRY_OPTIONS
+# --- end to end through the REAL SDK create(), over a mock transport (no network) -----------------------
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    config = gl.GeminiGroundedLLM(api_key="test-key")._client.interactions.sdk_configuration
+
+def _real_llm(monkeypatch, handler, usage):
+    from test.genai_fakes import route
+
+    monkeypatch.delenv("GROUNDED_TRANSPORT", raising=False)
+    monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: usage.append(a))
+    llm = gl.GeminiGroundedLLM(api_key="test-key", model_name="gemini-3.5-flash-lite")
+    return llm, route(llm._client, handler)
+
+
+def test_end_to_end_a_captured_schema_search_answer(monkeypatch, capsys, no_retry_sleep):
+    import httpx
+
+    from test.genai_fakes import captured
+
+    usage = []
+    llm, bodies = _real_llm(monkeypatch, lambda request: httpx.Response(200, json=captured()), usage)
+
+    answer = llm.generate_json("the prompt", _Audio, caller="x.y")
+
+    assert bodies == [
+        {
+            "model": "gemini-3.5-flash-lite",
+            "input": "the prompt",
+            "tools": [{"type": "google_search"}],
+            "store": False,
+            "response_format": {"type": "text", "mime_type": "application/json", "schema": _Audio.model_json_schema()},
+        }
+    ]
+    assert answer == gl.StructuredAnswer(
+        data=_Audio(narrators=["Ray Porter"], audio_minutes=657),
+        searched=True,
+        search_queries=("Massif Garth Nix audiobook narrators duration", "Massif Garth Nix audible"),
+        source_uris=(),
+        grounding_record=gl.RECORD_PRESENT,
+        raw_text='{\n  "title": "Massif",\n  "narrators": [\n    "Ray Porter"\n  ],\n  "audio_minutes": 657\n}',
+    )
+    assert usage == [("gemini", "gemini-3.5-flash-lite", 77, 39)]
+    assert capsys.readouterr().out.splitlines() == [
+        json.dumps(
+            {
+                "caller": "x.y",
+                "grounding_record": "present",
+                "message": "grounded_search",
+                "model_version": "gemini-3.5-flash-lite",
+                "requested_model": "gemini-3.5-flash-lite",
+                "search_queries": 2,
+                "severity": "INFO",
+            },
+            sort_keys=True,
+        )
+    ]
+    assert no_retry_sleep == []
+
+
+def test_end_to_end_continuation_is_off(monkeypatch, no_retry_sleep):
+    """A requires_continuation answer is not continued (one request per attempt); its cut-off
+    text is unusable, so the retry-once runs and the answer is data=None."""
+    import httpx
+
+    from test.genai_fakes import captured
+
+    usage = []
+    cut = captured(status="requires_continuation", continuation_token="t1", id="i1")
+    llm, bodies = _real_llm(monkeypatch, lambda request: httpx.Response(200, json=cut), usage)
+
+    answer = llm.generate_json("p", _Audio)
+
+    assert len(bodies) == 2
+    assert all("continuation_token" not in body for body in bodies)
+    assert answer.data is None
+    assert usage == [("gemini", "gemini-3.5-flash-lite", 77, 39)] * 2
+
+
+def test_end_to_end_a_constant_503_is_tried_exactly_as_often_as_generate_content(monkeypatch, no_retry_sleep):
+    import httpx
+    from google.genai import _interactions
+
+    from agentic_librarian.llm_retry import RETRY_OPTIONS
+    from test.genai_fakes import error_body
+
+    usage = []
+    llm, bodies = _real_llm(monkeypatch, lambda request: httpx.Response(503, json=error_body(503, "busy")), usage)
+
+    with pytest.raises(_interactions.InternalServerError):
+        llm.generate("p")
+
+    assert len(bodies) == RETRY_OPTIONS.attempts == 5
+    assert len(no_retry_sleep) == 4
+    assert usage == []
+
+
+def test_end_to_end_a_bad_key_400_is_not_a_schema_rejection(monkeypatch, no_retry_sleep):
+    import httpx
+    from google.genai import _interactions
+
+    from test.genai_fakes import error_body
+
+    usage = []
+    llm, bodies = _real_llm(
+        monkeypatch,
+        lambda request: httpx.Response(400, json=error_body(400, "API key not valid. Please pass a valid API key.")),
+        usage,
+    )
+    with pytest.raises(_interactions.BadRequestError):
+        llm.generate_json("p", _Audio)
+    assert len(bodies) == 1
+
+
+def test_the_interactions_client_keeps_the_shared_timeout_and_sends_each_request_once(monkeypatch):
+    """The timeout comes from genai_http_options() and applies to each try; the SDK's own retry
+    is off (llm_retry.call_with_retries applies RETRY_OPTIONS instead). Built for real."""
+    from agentic_librarian.llm_retry import GENAI_TIMEOUT_MS
+
+    llm = gl.GeminiGroundedLLM(api_key="test-key")
+    config = llm._interactions().sdk_configuration
 
     assert config.timeout_ms == GENAI_TIMEOUT_MS
-    retry = config.retry_config
-    assert retry.max_retries >= RETRY_OPTIONS.attempts - 1
-    assert retry.status_codes_override == [str(code) for code in RETRY_OPTIONS.http_status_codes]
-    assert retry.backoff.initial_interval == int(RETRY_OPTIONS.initial_delay * 1000)
-    assert retry.backoff.max_interval == int(RETRY_OPTIONS.max_delay * 1000)
+    assert config.retry_config is None

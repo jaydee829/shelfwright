@@ -17,6 +17,14 @@ in memory, so no usage row is written; calls and tokens are counted instead.
     python scripts/grounded_json_trial.py --dry-run
     python scripts/grounded_json_trial.py --editions 20 --works 10 --seed 193 --out report.json
     python scripts/grounded_json_trial.py --variants schema_search --seed 193 --out report.json
+    python scripts/grounded_json_trial.py --variants schema_search --style-research 10 --out report.json
+
+Guard rails: the planned item count and the worst-case number of model calls are printed before
+any model call; the run stops after 3 items in a row fail with a provider error (an outage must
+not run for hours), and the report says so. ``--style-research N`` also sends N works' style
+research prompts (the style scout's own) through ``generate_with_grounding`` and records what
+the evidence gate makes of each: on the Interactions API ``source_uris`` come only from
+``url_citation`` annotations, which a JSON-style answer may not carry.
 
 DATABASE_URL, GEMINI_API_KEY and HARDCOVER_API_KEY come from the environment; only the
 database host and port are printed.
@@ -58,10 +66,16 @@ from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM
 from agentic_librarian.scouts.metadata_scout import HardcoverScout
 from agentic_librarian.scouts.record_guard import person_key
 from agentic_librarian.scouts.schemas import AudiobookFacts, TropeList
+from agentic_librarian.style_vocab import research
+from agentic_librarian.style_vocab import settings as style_settings
+from agentic_librarian.style_vocab.outage import is_provider_outage
 
 VARIANTS = ("prompt_json", "schema_search", "schema_exact_search")
 PAUSE_SECONDS = 1.0
 AGREEING_NARRATOR_VERDICTS = ("exact", "subset", "superset")
+STOP_AFTER_FAILED_ITEMS = 3
+# Model calls one variant can make for one item: generate_json retries once.
+CALLS_PER_VARIANT = {"prompt_json": 1, "schema_search": 2, "schema_exact_search": 2}
 SCORED_NARRATOR_VERDICTS = (*AGREEING_NARRATOR_VERDICTS, "overlap", "disjoint")
 
 
@@ -178,6 +192,8 @@ def select_items(url: str, n_editions: int, n_works: int, seed: int) -> list[dic
                 "kind": "audiobook",
                 "title": e["title"],
                 "author": names[0] if names else None,
+                "authors": names,
+                "work_id": e["work_id"],
                 "edition_id": e["edition_id"],
                 "stored_audio_minutes": e["stored_audio_minutes"],
                 "stored_narrators": narrators.get(e["edition_id"], []),
@@ -190,6 +206,7 @@ def select_items(url: str, n_editions: int, n_works: int, seed: int) -> list[dic
                 "kind": "trope",
                 "title": w["title"],
                 "author": names[0] if names else None,
+                "authors": names,
                 "work_id": w["work_id"],
                 "stored_tropes": tropes.get(w["work_id"], []),
             }
@@ -371,17 +388,39 @@ def _no_db_metering(tokens: Counter):
     return record
 
 
+class OutageGuard:
+    """Stops a run after ``STOP_AFTER_FAILED_ITEMS`` items in a row failed with a provider error.
+    An item fails only when every call made for it did; any other result resets the count."""
+
+    def __init__(self) -> None:
+        self.in_a_row = 0
+
+    def item_done(self, provider_errors: int, calls: int) -> str | None:
+        """Record one item; returns why the run must stop, or None."""
+        self.in_a_row = self.in_a_row + 1 if calls and provider_errors == calls else 0
+        if self.in_a_row >= STOP_AFTER_FAILED_ITEMS:
+            return f"stopped early: {self.in_a_row} items in a row failed with a provider error"
+        return None
+
+
 def run_trial(
     items: list[dict[str, Any]], tokens: Counter, variants: list[str] | tuple[str, ...] = VARIANTS
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Ask every variant about every item with an author.
+
+    Returns:
+        The result rows, and why the run stopped early (None when it ran to the end).
+    """
     llm = GeminiGroundedLLM()
     hardcover = HardcoverScout()
+    guard = OutageGuard()
     results: list[dict[str, Any]] = []
     for index, item in enumerate(items, 1):
         print(f"[{index}/{len(items)}] {item['kind']}: {item['title']} / {item['author']}", flush=True)
         if not item["author"]:
             continue
         hc = _hardcover_answer(hardcover, item["title"], item["author"]) if item["kind"] == "audiobook" else None
+        provider_errors = 0
         for variant in variants:
             time.sleep(PAUSE_SECONDS)
             before = Counter(tokens)
@@ -390,6 +429,7 @@ def run_trial(
             try:
                 answer = _ask(llm, variant, schema, build_prompt(variant, item["kind"], item["title"], item["author"]))
             except Exception as error:  # noqa: BLE001 - a failed call is a trial result
+                provider_errors += is_provider_outage(error)
                 row.update(error=f"{type(error).__name__}: {error}", json_valid=False, searched=None, n_queries=0)
                 results.append(row)
                 continue
@@ -420,7 +460,75 @@ def run_trial(
             row["output_tokens"] = tokens["output_tokens"] - before["output_tokens"]
             row["model_calls"] = tokens["calls"] - before["calls"]
             results.append(row)
-    return results
+        stopped = guard.item_done(provider_errors, len(variants))
+        if stopped:
+            print(stopped.upper(), flush=True)
+            return results, stopped
+    return results, None
+
+
+# --- style research: does a research note still carry sources? ---
+
+
+def choose_style_works(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The first ``limit`` distinct works among the selected items that have an author."""
+    works: dict[Any, dict[str, Any]] = {}
+    for item in items:
+        authors = item.get("authors") or ([item["author"]] if item.get("author") else [])
+        if len(works) >= limit or not authors or item.get("work_id") in works:
+            continue
+        works[item.get("work_id")] = {"work_id": item.get("work_id"), "title": item["title"], "authors": authors}
+    return list(works.values())
+
+
+def run_style_research(llm: Any, works: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+    """One research call per work with the style scout's own prompt, read by its evidence gate
+    (``research.parse_research_note``). No retry instruction is added: this is the first call
+    the scout makes for a work."""
+    guard = OutageGuard()
+    rows: list[dict[str, Any]] = []
+    for index, work in enumerate(works, 1):
+        print(f"[style {index}/{len(works)}] {work['title']}", flush=True)
+        time.sleep(PAUSE_SECONDS)
+        row: dict[str, Any] = {"work_id": work["work_id"], "title": work["title"]}
+        prompt = research.build_work_research_prompt(work["title"], work["authors"])
+        try:
+            answer = llm.generate_with_grounding(prompt)
+        except Exception as error:  # noqa: BLE001 - a failed call is a trial result
+            row["error"] = f"{type(error).__name__}: {error}"
+            rows.append(row)
+            stopped = guard.item_done(int(is_provider_outage(error)), 1)
+            if stopped:
+                print(stopped.upper(), flush=True)
+                return rows, stopped
+            continue
+        guard.item_done(0, 1)
+        note = research.parse_research_note(answer.text, answer.search_queries, answer.source_uris)
+        row.update(
+            searched=bool(answer.search_queries),
+            n_queries=len(answer.search_queries or ()),
+            n_sources=len(answer.source_uris or ()),
+            grounding_record=answer.grounding_record,
+            shortfall=note.shortfall,
+            enough_evidence=note.enough_evidence,
+        )
+        rows.append(row)
+    return rows, None
+
+
+def summarise_style_research(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Rates over the research calls that returned, and the evidence gate's shortfalls."""
+    answered = [r for r in rows if "error" not in r]
+    if not answered:
+        return None
+    n = len(answered)
+    return {
+        "calls": n,
+        "searched_rate": sum(1 for r in answered if r["searched"]) / n,
+        "with_sources_rate": sum(1 for r in answered if r["n_sources"]) / n,
+        "enough_evidence_rate": sum(1 for r in answered if r["enough_evidence"]) / n,
+        "shortfalls": dict(Counter(r["shortfall"] for r in answered if r["shortfall"])),
+    }
 
 
 # --- summary ---
@@ -498,22 +606,60 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=list(VARIANTS),
         help="variants to run, e.g. --variants schema_search (default: all)",
     )
+    parser.add_argument(
+        "--style-research",
+        type=int,
+        default=0,
+        metavar="N",
+        help="also send N works' style research prompts and record the evidence gate's verdict (default 0)",
+    )
     return parser.parse_args(argv)
 
 
+def plan_calls(items: list[dict[str, Any]], variants: list[str], style_research: int = 0) -> dict[str, int]:
+    """Items that will be asked (those with an author) and the most model calls the run can
+    make: one per variant per item, two for the variants that retry once, plus one per style
+    research work. HTTP-level retries of a failed request are not model answers and not counted."""
+    runnable = sum(1 for item in items if item.get("author"))
+    per_item = sum(CALLS_PER_VARIANT[v] for v in variants)
+    return {
+        "items": runnable,
+        "worst_case_model_calls": runnable * per_item + style_research,
+        "style_research_calls": style_research,
+    }
+
+
 def build_report(
-    args: argparse.Namespace, tokens: Counter, summary: dict[str, dict[str, Any]], rows: list[dict[str, Any]]
+    args: argparse.Namespace,
+    tokens: Counter,
+    summary: dict[str, dict[str, Any]],
+    rows: list[dict[str, Any]],
+    *,
+    plan: dict[str, int] | None = None,
+    stopped: str | None = None,
+    style_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The JSON report. The transport is recorded because the searched rate depends on it:
     generateContent's grounding record leaves uncited searches out (GH #193)."""
+    style_rows = style_rows or []
     return {
         "generated_at": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
-        "args": {"editions": args.editions, "works": args.works, "seed": args.seed, "variants": list(args.variants)},
+        "args": {
+            "editions": args.editions,
+            "works": args.works,
+            "seed": args.seed,
+            "variants": list(args.variants),
+            "style_research": args.style_research,
+        },
         "grounding_model": grounding_model_name(),
         "transport": grounded_llm.grounded_transport(),
+        "plan": plan,
+        "model_calls_made": tokens.get("calls", 0),
+        "stopped_early": stopped,
         "model_calls": dict(tokens),
         "summary": summary,
         "items": rows,
+        "style_research": {"summary": summarise_style_research(style_rows), "items": style_rows},
     }
 
 
@@ -529,17 +675,32 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Selected {len(items)} items:")
     for item in items:
         print(f"  [{item['kind']}] {item['title']} / {item['author'] or '(no author)'}")
+    style_works = choose_style_works(items, args.style_research)
+    plan = plan_calls(items, args.variants, len(style_works))
+    print(
+        f"Plan: {plan['items']} items, at most {plan['worst_case_model_calls']} model calls"
+        f" ({plan['style_research_calls']} of them style research); transport {grounded_llm.grounded_transport()}"
+    )
     if args.dry_run or not items:
         return 0
 
     tokens: Counter = Counter()
     grounded_llm.record_llm_call = _no_db_metering(tokens)
-    rows = run_trial(items, tokens, args.variants)
+    rows, stopped = run_trial(items, tokens, args.variants)
+    style_rows: list[dict[str, Any]] = []
+    if style_works and not stopped:
+        style_llm = GeminiGroundedLLM(model_name=style_settings.research_model())
+        style_rows, stopped = run_style_research(style_llm, style_works)
     summary = summarise(rows)
-    report = build_report(args, tokens, summary, rows)
+    report = build_report(args, tokens, summary, rows, plan=plan, stopped=stopped, style_rows=style_rows)
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"\nReport: {args.out}")
+    print(f"Model calls made: {report['model_calls_made']} (planned at most {plan['worst_case_model_calls']})")
+    if stopped:
+        print(stopped.upper())
     print_summary(summary)
+    if report["style_research"]["summary"]:
+        print(f"Style research: {report['style_research']['summary']}")
     return 0
 
 

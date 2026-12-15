@@ -20,10 +20,11 @@ from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.provider_errors import mentions_account_problem
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.core.usage import record_llm_call
-from agentic_librarian.llm_retry import genai_http_options
+from agentic_librarian.llm_retry import call_with_retries, genai_http_options, without_sdk_retries
 
 logger = logging.getLogger(__name__)
 
@@ -237,8 +238,12 @@ class _InteractionResult:
 
     @property
     def grounding_record(self) -> str:
-        # A search step is the record itself, so "absent" (no record at all) cannot happen here.
+        # The steps and the usage count are the record itself, so "absent" (no record at all)
+        # cannot happen here.
         return RECORD_PRESENT if self.searched else RECORD_EMPTY
+
+
+_FINISHED = "completed"
 
 
 def _read_interaction(interaction) -> _InteractionResult:
@@ -246,8 +251,13 @@ def _read_interaction(interaction) -> _InteractionResult:
 
     Searches come from the ``google_search_call`` steps (``arguments.queries``), which list every
     search, cited or not. The billed count is ``usage.grounding_tool_count`` for
-    ``google_search``, falling back to the listed queries when the API leaves it out. Sources are
-    the ``url_citation`` annotations on the output text; under a response schema there are none.
+    ``google_search``, falling back to the listed queries (at least one per search step) when
+    the API leaves it out. ``searched`` is true when either a search step or a positive count
+    says so: a step the SDK cannot parse becomes an ``UnknownStep``, and the count still
+    stands. Sources are the ``url_citation`` annotations on the output text; under a response
+    schema there are none. An interaction that did not finish (``requires_continuation`` with
+    continuation off, ``incomplete``, ``failed``) has cut-off text, so it carries none: callers
+    treat it as an empty answer. Its searches and tokens were still billed and are reported.
     """
     steps = getattr(interaction, "steps", None) or []
     queries: list[str] = []
@@ -277,9 +287,13 @@ def _read_interaction(interaction) -> _InteractionResult:
                         uris.append(url)
     output_text = getattr(interaction, "output_text", None)
     text = output_text if isinstance(output_text, str) and output_text else "".join(texts)
+    status = getattr(interaction, "status", None)
+    if status is not None and status != _FINISHED:
+        logger.warning("interaction ended with status %s; its text is not used", status)
+        text = ""
 
     usage = getattr(interaction, "usage", None)
-    search_count = len(queries)
+    search_count = max(len(queries), search_steps)
     tokens = None
     if usage is not None:
         for entry in getattr(usage, "grounding_tool_count", None) or []:
@@ -298,7 +312,7 @@ def _read_interaction(interaction) -> _InteractionResult:
     model = getattr(interaction, "model", None)
     return _InteractionResult(
         text=text,
-        searched=search_steps > 0,
+        searched=search_steps > 0 or search_count > 0,
         search_queries=tuple(queries),
         search_count=search_count,
         source_uris=tuple(uris),
@@ -323,17 +337,28 @@ class GeminiGroundedLLM:
     (``GROUNDED_TRANSPORT``)."""
 
     def __init__(self, api_key: str | None = None, model_name: str | None = None):
+        # Fail at construction on a typo, where it is loud, not inside every call (ScoutManager
+        # swallows a scout's exceptions). The setting is still read per call.
+        grounded_transport()
         self.api_key = api_key or gemini_api_key()
         self.model_name = model_name or grounding_model_name()
-        # The SDK builds the Interactions client from these same http_options (timeout per
-        # request, retry_options translated to its retry config), so both transports share them.
+        # Both transports take their timeout (per try) from genai_http_options(). The retry
+        # differs: generateContent uses the SDK's; Interactions uses call_with_retries with the
+        # same RETRY_OPTIONS, the SDK's own being off (llm_retry explains why).
         self._client = genai.Client(api_key=self.api_key, http_options=genai_http_options())
+
+    def _interactions(self):
+        """``client.interactions``, sending each request once (``call_with_retries`` retries)."""
+        return without_sdk_retries(self._client.interactions)
 
     def _interact(
         self, prompt: str, grounded: bool, caller: str, schema: type[BaseModel] | None = None
     ) -> _InteractionResult:
         """One metered (and, when grounded, logged) Interactions call."""
-        kwargs: dict = {"model": self.model_name, "input": prompt, "store": False}
+        # Continuation is off: scout answers are short, and an automatically continued answer is
+        # billed per hop with no hop limit, yet merged into one usage row; a cut-off answer is
+        # treated as empty instead (_read_interaction).
+        kwargs: dict = {"model": self.model_name, "input": prompt, "store": False, "automatic_continuation": False}
         if grounded:
             kwargs["tools"] = [{"type": "google_search"}]
         if schema is not None:
@@ -342,7 +367,8 @@ class GeminiGroundedLLM:
                 "mime_type": "application/json",
                 "schema": schema.model_json_schema(),
             }
-        result = _read_interaction(self._client.interactions.create(**kwargs))
+        interactions = self._interactions()
+        result = _read_interaction(call_with_retries(lambda: interactions.create(**kwargs)))
         warn_if_rerouted(self.model_name, SimpleNamespace(model_version=result.model), caller)
         if result.tokens is not None:
             record_llm_call("gemini", self.model_name, *result.tokens)
@@ -408,7 +434,9 @@ class GeminiGroundedLLM:
 
         Raises:
             SchemaUnsupportedError: The API answered 400, i.e. rejected the schema or the
-                schema-plus-search combination for this model.
+                schema-plus-search combination for this model. A 400 about the key, billing
+                or quota is raised as the SDK's own error instead, so it reads as an outage
+                (``style_vocab.outage``).
         """
         if grounded_transport() == TRANSPORT_INTERACTIONS:
             return self._interact_json(prompt, schema, grounded, caller)
@@ -419,6 +447,8 @@ class GeminiGroundedLLM:
             try:
                 result = self._interact(prompt, grounded, caller, schema=schema)
             except genai_ix_errors.BadRequestError as exc:
+                if mentions_account_problem(exc):
+                    raise
                 raise SchemaUnsupportedError(
                     f"{self.model_name} rejected the response schema (grounded={grounded}): {exc}"
                 ) from exc
@@ -448,7 +478,7 @@ class GeminiGroundedLLM:
             try:
                 response = self._client.models.generate_content(model=self.model_name, contents=prompt, config=config)
             except genai_errors.ClientError as exc:
-                if exc.code == 400:
+                if exc.code == 400 and not mentions_account_problem(exc):
                     raise SchemaUnsupportedError(
                         f"{self.model_name} rejected the response schema (grounded={grounded}): {exc}"
                     ) from exc
