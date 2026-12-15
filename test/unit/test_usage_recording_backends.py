@@ -44,6 +44,75 @@ def test_adk_conversation_records_usage(monkeypatch):
     ]
 
 
+def test_adk_oneshot_arun_records_usage(monkeypatch):
+    """#233: ADKBackend.arun called the async recorder without await, so the coroutine
+    was dropped and the one-shot pipeline metered nothing. Drive the real arun."""
+    import asyncio
+
+    from agentic_librarian.agents.backends.adk import ADKBackend
+
+    calls = []
+    monkeypatch.setattr("agentic_librarian.agents.runtime.record_llm_call", lambda **kw: calls.append(kw))
+
+    def make_event(prompt_tokens, candidate_tokens, thought_tokens, model):
+        return SimpleNamespace(
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=prompt_tokens,
+                candidates_token_count=candidate_tokens,
+                thoughts_token_count=thought_tokens,
+            ),
+            model_version=model,
+        )
+
+    non_llm_event = SimpleNamespace()  # no usage_metadata: must not be metered
+
+    class FakeSessionService:
+        async def create_session(self, **kwargs):
+            self.session_id = kwargs["session_id"]
+
+        async def get_session(self, **kwargs):
+            return SimpleNamespace(state={"recommendation": "read this"})
+
+    class FakeRunner:
+        session_service = FakeSessionService()
+
+        async def run_async(self, **kwargs):
+            yield make_event(10, 4, 7, "gemini-test")
+            yield non_llm_event
+            yield make_event(3, 2, 0, "gemini-test-2")
+
+    backend = ADKBackend()
+    monkeypatch.setattr(backend, "build_runner", lambda: FakeRunner())
+
+    # error (not just warn) on the dropped-coroutine symptom so the failure is explicit
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        result = asyncio.run(backend.arun("hi"))
+
+    assert result == "read this"
+    from uuid import UUID
+
+    conversation_id = UUID(FakeRunner.session_service.session_id)
+    assert calls == [
+        {
+            "vendor": "gemini",
+            "model": "gemini-test",
+            "input_tokens": 10,
+            "output_tokens": 11,
+            "conversation_id": conversation_id,
+        },
+        {
+            "vendor": "gemini",
+            "model": "gemini-test-2",
+            "input_tokens": 3,
+            "output_tokens": 2,
+            "conversation_id": conversation_id,
+        },
+    ]
+
+
 def test_claude_conversation_records_usage(monkeypatch):
     pytest.importorskip("claude_agent_sdk")  # the `claude` optional extra; skip if not installed
     calls = []

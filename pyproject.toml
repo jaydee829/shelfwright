@@ -167,4 +167,7 @@ filterwarnings = [
     # pandas' "this will raise in pandas 4" class. The one known site (etl/cleaning.py
     # split_authors) is fixed; a new one must fail here, not on the pandas 4 relock (ADR-066).
     "error::pandas.errors.Pandas4Warning",
+    # A dropped coroutine (#233: the one-shot pipeline never metered usage) only warns at
+    # garbage collection, so it must fail loudly instead of passing silently.
+    "error:coroutine .* was never awaited:RuntimeWarning",
 ]
