@@ -124,6 +124,22 @@ const analysis = {
     { name: 'Wry', count: 4 }, { name: 'Naturalistic', count: 3 },
     { name: 'Ornate', count: 2 },
   ],
+  // GH #71: top authors for the comparison. Susanna Clarke has too few tagged books, so the
+  // defaults skip her (select her to see the not-enough-data note).
+  author_radars: {
+    min_tagged_works: 3,
+    authors: [
+      { author_id: 'a1', author: 'Brandon Sanderson', work_count: 9, tagged_work_count: 9, enough_data: true,
+        scores: { pace: 0.83, density: 0.3, depth: 0.45, inner_focus: 0.35, humor: 0.4, warmth: 0.62, lexicon: 0.3, world_building: 1 } },
+      { author_id: 'a2', author: 'Susanna Clarke', work_count: 6, tagged_work_count: 1, enough_data: false, scores: null },
+      { author_id: 'a3', author: 'Ursula K. Le Guin', work_count: 5, tagged_work_count: 5, enough_data: true,
+        scores: { pace: 0.27, density: 0.6, depth: 0.93, inner_focus: 0.8, humor: 0.1, warmth: 0.55, lexicon: 0.67, world_building: 0.85 } },
+      { author_id: 'a4', author: 'N. K. Jemisin', work_count: 4, tagged_work_count: 4, enough_data: true,
+        scores: { pace: 0.58, density: 0.55, depth: 0.88, inner_focus: 0.62, humor: 0.15, warmth: 0.5, lexicon: 0.5, world_building: 0.92 } },
+      { author_id: 'a5', author: 'Jim Butcher', work_count: 3, tagged_work_count: 3, enough_data: true,
+        scores: { pace: 1, density: 0.25, depth: 0.25, inner_focus: 0.33, humor: 0.67, warmth: 0.6, lexicon: 0.17, world_building: 0.58 } },
+    ],
+  },
 }
 
 // `?reader=tagged`: a reader whose books all carry style tags (GH #72). The radar values are
@@ -145,6 +161,31 @@ const taggedAnalysis = {
     { name: 'Subtext-Heavy', count: 2 }, { name: 'Present Tense', count: 2 },
   ],
 }
+
+// `?reader=heavy`: a long-time reader (GH #255), at the sizes the API sends — its top 10
+// tropes and top 20 style tags — with long names. The trope counts have one runaway trope
+// and nine close together, the shape a real heavy reader has. `?reader=even` keeps the
+// same names with an even slope. Synthetic names only. `&slow=<ms>` delays the /analysis
+// answer so the clouds mount after the page.
+const TROPE_NAMES = ['Found Family', 'Enemies to Lovers', 'Unreliable Narrator Reveals the Truth',
+  'Reluctant Chosen One', 'Morally Grey Mentor', 'Hidden Heir to the Throne', 'Slow-Burn Romance',
+  'Court Intrigue and Betrayal', 'Outsider Hero', 'Prophecy Misread']
+const STYLE_NAMES = ['Third-Person Limited', 'Atmospheric', 'Rotating POVs', 'Dark', 'Detailed Imagery',
+  'Witty Banter', 'Emotionally Intense', 'Single POV', 'Nonlinear Timeline', 'Lyrical', 'Hopeful',
+  'Distinct Character Voices', 'First-Person', 'Earnest', 'Linear', 'Suspenseful', 'Irreverent',
+  'Stream of Consciousness', 'Cinematic', 'Present Tense']
+const ranked = (names: string[], counts: number[]) => names.map((name, i) => ({ name, count: counts[i] }))
+const RUNAWAY_TROPES = [200, 70, 60, 60, 55, 55, 50, 48, 47, 45]
+const EVEN_TROPES = [60, 50, 43, 37, 34, 28, 23, 22, 21, 16]
+const STYLE_COUNTS = STYLE_NAMES.map((_, i) => Math.round(90 - (i * (90 - 12)) / 19))
+const heavyAnalysis = {
+  ...taggedAnalysis,
+  top_tropes: ranked(TROPE_NAMES, RUNAWAY_TROPES),
+  style_cloud: ranked(STYLE_NAMES, STYLE_COUNTS),
+}
+const evenAnalysis = { ...heavyAnalysis, top_tropes: ranked(TROPE_NAMES, EVEN_TROPES) }
+const readers: Record<string, typeof analysis> = { heavy: heavyAnalysis, even: evenAnalysis, tagged: taggedAnalysis }
+const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
 // dismissed), plus two long titles, one beside the two choices and one beside a state label.
@@ -246,7 +287,11 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     return Promise.resolve(json(history.filter((h) =>
       terms.every((t) => h.title.toLowerCase().includes(t) || h.authors.some((a) => a.toLowerCase().includes(t))))))
   }
-  if (path === '/analysis') return Promise.resolve(json(params.get('reader') === 'tagged' ? taggedAnalysis : analysis))
+  if (path === '/analysis') {
+    const answer = json(analysisFor(params.get('reader')))
+    const slow = Number(params.get('slow') ?? 0)
+    return slow > 0 ? new Promise<Response>((r) => setTimeout(() => r(answer), slow)) : Promise.resolve(answer)
+  }
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))
