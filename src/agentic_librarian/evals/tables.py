@@ -1,0 +1,62 @@
+"""Which tables the eval database copies from production, and which it never does.
+
+Every table in the app's metadata must appear in exactly one set (enforced by test), so a
+new table cannot silently leak reader data into an eval copy or be silently omitted.
+"""
+
+CATALOG_TABLES: frozenset[str] = frozenset(
+    {
+        "works",
+        "authors",
+        "work_contributors",
+        "editions",
+        "edition_narrators",
+        "narrators",
+        "tropes",
+        "work_tropes",
+        "style_fields",
+        "style_vocabulary",
+        "work_style_tags",
+        "author_scouted_style_tags",
+        "author_style_tags",
+        "narrator_style_tags",
+        "edition_style_tags",
+        "style_vocabulary_decisions",
+        "style_vocabulary_digests",
+        "trope_decisions",
+        "trope_digests",
+        # Matching treats a work as style-tagged only when a TAGGED record exists
+        # (style_vocab/reads.py); without these rows the copied tags would be ignored.
+        "style_scout_records",
+    }
+)
+
+# Reader identity or reader-authored content: never copied, eval readers are seeded fresh.
+READER_TABLES: frozenset[str] = frozenset(
+    {
+        "users",
+        "reading_history",
+        "suggestions",
+        "to_read",
+        "conversations",
+        "messages",
+        "usage",
+        "user_credentials",
+        "user_libraries",
+        "access_requests",
+        "import_jobs",
+        "import_rows",
+    }
+)
+
+NOT_COPIED_TABLES: frozenset[str] = frozenset(
+    {
+        # Time-sensitive cache of live library lookups: a copied snapshot would present
+        # stale holds/availability as current, and evals must not depend on it.
+        "availability_cache",
+        # Daily-quota ledger for the web fallback; written by enrichment, never read by chat.
+        "web_fallback_searches",
+        # Operator review queue for the dedup gate; not read by any chat tool.
+        "detected_duplicates",
+    }
+)
