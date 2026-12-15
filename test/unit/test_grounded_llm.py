@@ -1,6 +1,9 @@
+import json
 from unittest.mock import MagicMock
 
 import pytest
+from google.genai import errors as genai_errors
+from pydantic import BaseModel
 
 import agentic_librarian.scouts.grounded_llm as gl
 
@@ -275,3 +278,165 @@ def test_helper_uses_the_providers_own_method_when_present():
             return gl.GroundedAnswer("t", ("q",), ("u",))
 
     assert gl.generate_with_grounding(Reporting(), "p") == gl.GroundedAnswer("t", ("q",), ("u",))
+
+
+class _Audio(BaseModel):
+    narrators: list[str]
+    audio_minutes: int | None = None
+
+
+def _json_response(text, queries=None, model_version=None):
+    resp = MagicMock()
+    resp.text = text
+    resp.model_version = model_version
+    resp.candidates = [MagicMock(grounding_metadata=_metadata(queries) if queries is not None else None)]
+    return resp
+
+
+def _gemini_sequence(monkeypatch, items, calls, usage=None):
+    """Fake client that returns (or raises) ``items`` in order, recording each config."""
+    queue = list(items)
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            calls.append({"model": model, "config": config})
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.models = FakeModels()
+
+    monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: usage.append(a) if usage is not None else None)
+    return gl.GeminiGroundedLLM(api_key="k", model_name="gemini-test")
+
+
+_GOOD = '{"narrators":["Ray Porter"],"audio_minutes":970}'
+
+
+@pytest.mark.parametrize("grounded, tools", [(True, [{"google_search": {}}]), (False, [])])
+def test_generate_json_sends_schema_and_search_tool(monkeypatch, grounded, tools):
+    calls = []
+    llm = _gemini_sequence(monkeypatch, [_json_response(_GOOD, ["q"])], calls)
+    llm.generate_json("p", _Audio, grounded=grounded)
+    config = calls[0]["config"]
+    assert calls[0]["model"] == "gemini-test"
+    assert config["response_mime_type"] == "application/json"
+    assert config["response_json_schema"] == _Audio.model_json_schema()
+    assert config["tools"] == tools
+
+
+def test_generate_json_returns_validated_model_and_search_record(monkeypatch):
+    queries = ["project hail mary audiobook"]
+    resp = _grounded_response(queries, ["https://a", "https://b"], text=_GOOD)
+    answer = _gemini_sequence(monkeypatch, [resp], []).generate_json("p", _Audio)
+    assert answer == gl.StructuredAnswer(
+        data=_Audio(narrators=["Ray Porter"], audio_minutes=970),
+        searched=True,
+        search_queries=("project hail mary audiobook",),
+        source_uris=("https://a", "https://b"),
+        grounding_record=gl.RECORD_PRESENT,
+        raw_text=_GOOD,
+    )
+
+
+def test_generate_json_no_search_record_is_searched_false(monkeypatch):
+    answer = _gemini_sequence(monkeypatch, [_json_response(_GOOD)], []).generate_json("p", _Audio)
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert answer.searched is False
+    assert answer.search_queries == ()
+    assert answer.source_uris == ()
+    assert answer.grounding_record == gl.RECORD_ABSENT
+
+
+def test_generate_json_tolerates_code_fences(monkeypatch):
+    fenced = "```json\n" + _GOOD + "\n```"
+    answer = _gemini_sequence(monkeypatch, [_json_response(fenced, ["q"])], []).generate_json("p", _Audio)
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert answer.raw_text == fenced
+
+
+def test_generate_json_invalid_then_valid_retries_once(monkeypatch):
+    calls, usage = [], []
+    items = [_json_response('{"narrators": "not a list"}', ["q1"]), _json_response(_GOOD, ["q2"])]
+    answer = _gemini_sequence(monkeypatch, items, calls, usage).generate_json("p", _Audio)
+    assert len(calls) == 2
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert answer.search_queries == ("q2",)
+    assert answer.raw_text == _GOOD
+    assert [u[1] for u in usage] == ["gemini-test", "gemini-test"]
+
+
+def test_generate_json_invalid_twice_is_none_with_raw_text(monkeypatch):
+    calls = []
+    bad = '{"narrators": 5}'
+    answer = _gemini_sequence(monkeypatch, [_json_response(bad), _json_response(bad)], calls).generate_json("p", _Audio)
+    assert len(calls) == 2
+    assert answer.data is None
+    assert answer.raw_text == bad
+
+
+def test_generate_json_empty_response_is_none(monkeypatch):
+    calls = []
+    empty = MagicMock()
+    empty.text = None
+    empty.candidates = []
+    answer = _gemini_sequence(monkeypatch, [empty, empty], calls).generate_json("p", _Audio)
+    assert len(calls) == 2
+    assert answer.data is None
+    assert answer.raw_text == ""
+    assert answer.searched is False
+
+
+def test_generate_json_surfaces_schema_rejection(monkeypatch):
+    err = genai_errors.ClientError(
+        400, {"error": {"code": 400, "message": "schema too deep", "status": "INVALID_ARGUMENT"}}
+    )
+    llm = _gemini_sequence(monkeypatch, [err], [])
+    with pytest.raises(gl.SchemaUnsupportedError, match="gemini-test"):
+        llm.generate_json("p", _Audio)
+
+
+def test_generate_json_other_client_errors_propagate(monkeypatch):
+    err = genai_errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}})
+    with pytest.raises(genai_errors.ClientError):
+        _gemini_sequence(monkeypatch, [err], []).generate_json("p", _Audio)
+
+
+def test_generate_json_logs_grounded_search_with_caller(monkeypatch, capsys):
+    _gemini_sequence(monkeypatch, [_json_response(_GOOD, ["q"])], []).generate_json("p", _Audio, caller="x.y")
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if "grounded_search" in line]
+    assert len(lines) == 1
+    assert lines[0]["caller"] == "x.y"
+    assert lines[0]["requested_model"] == "gemini-test"
+    assert lines[0]["search_queries"] == 1
+
+
+def test_generate_json_ungrounded_does_not_log_grounded_search(monkeypatch, capsys):
+    _gemini_sequence(monkeypatch, [_json_response(_GOOD)], []).generate_json("p", _Audio, grounded=False)
+    assert "grounded_search" not in capsys.readouterr().out
+
+
+def test_claude_generate_json_validates_and_reports_unknown_search(monkeypatch):
+    prompts = []
+
+    async def fake_agenerate(self, prompt, grounded):
+        prompts.append((prompt, grounded))
+        return _GOOD
+
+    monkeypatch.setattr(gl.ClaudeGroundedLLM, "_agenerate", fake_agenerate)
+    answer = gl.ClaudeGroundedLLM().generate_json("p", _Audio)
+    assert answer == gl.StructuredAnswer(
+        data=_Audio(narrators=["Ray Porter"], audio_minutes=970),
+        searched=None,
+        search_queries=None,
+        source_uris=None,
+        grounding_record=None,
+        raw_text=_GOOD,
+    )
+    assert prompts[0][0].startswith("p")
+    assert "narrators" in prompts[0][0]
+    assert prompts[0][1] is True

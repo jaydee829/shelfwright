@@ -6,14 +6,18 @@ allowance (REC-024). Embeddings stay on Gemini (separate, higher quota)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Generic, Protocol, TypeVar, runtime_checkable
 
 from google import genai
+from google.genai import errors as genai_errors
+from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.core.api_keys import gemini_api_key
+from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.core.usage import record_llm_call
@@ -21,12 +25,52 @@ from agentic_librarian.llm_retry import genai_http_options
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 
 @runtime_checkable
 class GroundedLLM(Protocol):
     def generate(self, prompt: str, grounded: bool = True) -> str:
         """Return the model's text for `prompt`. When `grounded`, perform web-grounded generation."""
         ...
+
+    def generate_json(
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        grounded: bool = True,
+        caller: str = "grounded_llm.generate_json",
+    ) -> StructuredAnswer:
+        """Return the answer validated against `schema`, plus what the search tool did."""
+        ...
+
+
+class SchemaUnsupportedError(RuntimeError):
+    """The provider rejected the response schema (HTTP 400): a config problem, not a transient one."""
+
+
+@dataclass(frozen=True)
+class StructuredAnswer(Generic[T]):
+    """A schema-validated grounded answer plus what the search tool actually did.
+
+    Attributes:
+        data: The validated model, or None when the model returned nothing valid after the retry.
+        searched: True when the model ran at least one web search; False when the tool reported
+            none (the answer came from memory); None when the provider cannot report. Callers
+            decide whether a memory-only answer is usable.
+        search_queries: The searches run; None when unreported.
+        source_uris: Distinct web sources the answer was grounded on; None when unreported.
+        grounding_record: ``RECORD_ABSENT``, ``RECORD_EMPTY`` or ``RECORD_PRESENT``; None when
+            unreported.
+        raw_text: The model's last text, kept so a failed validation can be diagnosed.
+    """
+
+    data: T | None
+    searched: bool | None
+    search_queries: tuple[str, ...] | None
+    source_uris: tuple[str, ...] | None
+    grounding_record: str | None
+    raw_text: str
 
 
 @dataclass(frozen=True)
@@ -194,6 +238,57 @@ class GeminiGroundedLLM:
         queries, uris = _extract_grounding(response)
         return GroundedAnswer(_extract_text(response) or "", queries, uris, _grounding_record(response))
 
+    def generate_json(
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        grounded: bool = True,
+        caller: str = "grounded_llm.generate_json",
+    ) -> StructuredAnswer:
+        """Grounded generation with an enforced JSON schema, validated into `schema`.
+
+        Unlike ``generate``, this ignores USE_SEARCH_GROUNDING: the caller asked for the tool.
+        Retries once when the text is empty or fails validation (each call is metered).
+
+        Raises:
+            SchemaUnsupportedError: The API answered 400, i.e. rejected the schema or the
+                schema-plus-search combination for this model.
+        """
+        config = {
+            "response_mime_type": "application/json",
+            "response_json_schema": schema.model_json_schema(),
+            "tools": [{"google_search": {}}] if grounded else [],
+        }
+        data = None
+        text = ""
+        queries: tuple[str, ...] = ()
+        uris: tuple[str, ...] = ()
+        record = RECORD_ABSENT
+        for _attempt in range(2):
+            try:
+                response = self._client.models.generate_content(model=self.model_name, contents=prompt, config=config)
+            except genai_errors.ClientError as exc:
+                if exc.code == 400:
+                    raise SchemaUnsupportedError(
+                        f"{self.model_name} rejected the response schema (grounded={grounded}): {exc}"
+                    ) from exc
+                raise
+            _record_gemini_usage(self.model_name, response, caller)
+            if grounded:
+                _log_grounded_search(self.model_name, response, caller)
+            queries, uris = _extract_grounding(response)
+            record = _grounding_record(response)
+            text = _extract_text(response) or ""
+            if not text:
+                continue
+            try:
+                data = schema.model_validate_json(json_payload(text))
+            except ValidationError:
+                logger.warning("%s: response did not validate against %s", caller, schema.__name__)
+                continue
+            break
+        return StructuredAnswer(data, bool(queries), queries, uris, record, text)
+
 
 class ClaudeGroundedLLM:
     """Grounded generation via the Claude Agent SDK (WebSearch tool), Max-subscription quota."""
@@ -246,6 +341,25 @@ class ClaudeGroundedLLM:
                     int(usage.get("output_tokens", 0) or 0),
                 )
         return text
+
+    def generate_json(
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        grounded: bool = True,
+        caller: str = "grounded_llm.generate_json",
+    ) -> StructuredAnswer:
+        """Prompt-requested JSON validated into `schema`. The Agent SDK has no schema
+        enforcement or search record, so ``searched`` is None; `caller` is unused (no
+        grounded_search line exists for this backend)."""
+        shape = json.dumps(schema.model_json_schema())
+        text = self.generate(f"{prompt}\n\nReturn ONLY a JSON object matching this JSON Schema: {shape}", grounded)
+        try:
+            data = schema.model_validate_json(json_payload(text))
+        except ValidationError:
+            logger.warning("%s: response did not validate against %s", caller, schema.__name__)
+            data = None
+        return StructuredAnswer(data, None, None, None, None, text)
 
 
 def get_grounded_llm(api_key: str | None = None, model_name: str | None = None) -> GroundedLLM:
