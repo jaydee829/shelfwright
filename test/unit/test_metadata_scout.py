@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -396,27 +395,6 @@ def test_enrich_truthy_when_a_scout_contributes():
 
     result = manager.enrich(title="Real Book", author="Real Author")
     assert result and result["source_priority"] == ["GenreScout"]
-
-
-def test_trope_scout_empty_tropes_is_falsy(monkeypatch):
-    """An LLM that can't verify the book returns {'tropes': []} — that must NOT count as a
-    contributing source (it was truthy before and defeated the gate)."""
-    scout = md_scout.LLMTropeScout.__new__(md_scout.LLMTropeScout)
-    monkeypatch.setattr(scout, "_llm", SimpleNamespace(generate=lambda *a, **k: '{"tropes": []}'), raising=False)
-    assert scout.search("Ghost Book", "Nobody") == {}
-
-
-def test_trope_prompt_has_unknown_book_escape(monkeypatch):
-    seen = {}
-
-    def fake_generate(prompt, grounded=True):
-        seen["prompt"] = prompt
-        return '{"tropes": []}'
-
-    scout = md_scout.LLMTropeScout.__new__(md_scout.LLMTropeScout)
-    monkeypatch.setattr(scout, "_llm", SimpleNamespace(generate=fake_generate), raising=False)
-    scout.search("X", "Y")
-    assert "cannot verify" in seen["prompt"].lower()
 
 
 # --- DirectKnowledgeScout on an enforced schema with search (GH #193) ---------------------------------

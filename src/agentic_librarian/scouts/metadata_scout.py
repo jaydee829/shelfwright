@@ -42,7 +42,7 @@ from agentic_librarian.scouts.record_guard import (
     record_title,
     search_title,
 )
-from agentic_librarian.scouts.schemas import AudiobookFacts
+from agentic_librarian.scouts.schemas import AudiobookFacts, TropeList
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -798,8 +798,43 @@ class DirectKnowledgeScout(LLMScout):
 class LLMTropeScout(LLMScout):
     """Scouts deep literary tropes for a work using LLM knowledge."""
 
+    caller = "metadata_scout.tropes"
+
     def search(self, title: str, author: str, **kwargs) -> dict:
-        """Finds tropes for a specific work."""
+        """Ask the grounded model for a work's tropes, as an enforced schema.
+
+        A search is offered but not required: tropes of a well-known book are fine from the
+        model's memory. ``generate_json`` still logs what the search tool did, under
+        ``caller``.
+
+        Returns:
+            ``{"tropes": [{"trope_name", "description", "relevance_score", "justification"}]}``,
+            or ``{}`` when there are none (GH #98: empty must be falsy so ScoutManager does not
+            count the scout as a contributing source). Provider errors propagate.
+        """
+        prompt = f"""
+        Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
+        Title: {title}
+        Author: {author}
+
+        For each trope, provide:
+        - trope_name: (standard name, e.g., 'The Chosen One', 'Found Family')
+        - description: (general definition of the trope)
+        - relevance_score: (float 0.0-1.0 indicating how central it is to this specific book)
+        - justification: (how this trope manifests in this specific book)
+
+        CRITICAL: Focus on narrative devices and archetypes. Avoid broad genres (Fantasy, Sci-Fi) or simple moods.
+        If you cannot verify that this book actually exists, return an empty list of tropes.
+        """
+        try:
+            answer = self._llm.generate_json(prompt, TropeList, grounded=True, caller=self.caller)
+        except SchemaUnsupportedError:
+            logger.warning("%s: schema refused; falling back to prompt JSON", self.caller, exc_info=True)
+            return self._prompt_json_fallback(title, author)
+        return self._tropes(answer.data)
+
+    def _prompt_json_fallback(self, title: str, author: str) -> dict:
+        """The pre-schema prompt, sent once."""
         prompt = f"""
         Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
         Title: {title}
@@ -815,11 +850,20 @@ class LLMTropeScout(LLMScout):
         If you cannot verify that this book actually exists, return {{"tropes": []}}.
         Return ONLY a raw JSON object with a 'tropes' key containing a list of these trope objects.
         """
-        text = self._llm.generate(prompt, grounded=True)
-        data = self._safe_extract_json(text, "Tropes", title) or {}
-        # GH #98: an empty trope list means the model couldn't verify the book — return
-        # falsy so ScoutManager doesn't count this scout as a contributing source.
-        return data if data.get("tropes") else {}
+        data = self._safe_extract_json(self._llm.generate(prompt, grounded=True), "Tropes", title)
+        if not data:
+            return {}
+        try:
+            return self._tropes(TropeList.model_validate(data))
+        except ValidationError:
+            logger.warning("%s: fallback answer did not validate", self.caller)
+            return {}
+
+    @staticmethod
+    def _tropes(tropes: TropeList | None) -> dict:
+        if tropes is None or not tropes.tropes:
+            return {}
+        return {"tropes": [item.model_dump() for item in tropes.tropes]}
 
 
 # --- THE MANAGER ---
