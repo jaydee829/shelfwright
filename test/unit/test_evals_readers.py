@@ -1,0 +1,373 @@
+"""Template readers and per-case reader copies.
+
+The models are Postgres-only, so these tests stub the database reads and inspect what
+would be written; the statements themselves are compiled with the Postgres dialect. The
+round trip against a real database is test/integration/test_evals_readers_db.py.
+"""
+
+from datetime import date, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import Date, DateTime
+from sqlalchemy.dialects import postgresql
+
+from agentic_librarian.db.models import ReadingHistory, Suggestions, ToRead, User
+from agentic_librarian.evals import readers
+from agentic_librarian.evals.personas import Persona, template_email
+from agentic_librarian.evals.readers import (
+    SHIFTED_COLUMNS,
+    UNRESOLVED_LIMIT,
+    ResolvedBook,
+    UnresolvedHistoryError,
+    clone_statements,
+    edition_statement,
+    seed_template_reader,
+    work_match_statement,
+)
+
+SEEDED_ON = date(2026, 12, 15)
+
+
+class _FakeSession:
+    """Records writes. Every read the seeding does is stubbed, so any execute is a write."""
+
+    def __init__(self) -> None:
+        self.added: list[Any] = []
+        self.executed: list[Any] = []
+        self.flushes = 0
+
+    def add(self, obj: Any) -> None:
+        self.added.append(obj)
+
+    def add_all(self, objs: list[Any]) -> None:
+        self.added.extend(objs)
+
+    def execute(self, statement: Any, params: Any = None) -> None:
+        self.executed.append((statement, params))
+
+    def flush(self) -> None:
+        self.flushes += 1
+
+
+def _persona(n: int, **extra: Any) -> Persona:
+    history = [
+        {"title": f"Book {i}", "author": f"Author {i}", "rating": (i % 5) + 1, "days_ago": i * 10, "format": "ebook"}
+        for i in range(n)
+    ]
+    return Persona.model_validate(
+        {"key": "cosy", "description": "d", "likes": ["x"], "dislikes": [], "history": history, **extra}
+    )
+
+
+@pytest.fixture()
+def catalog(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], ResolvedBook]:
+    """A stub catalog: resolve_book answers from this dict; anything absent does not resolve."""
+    books: dict[tuple[str, str], ResolvedBook] = {}
+
+    def resolve(session: Any, title: str, author: str, fmt: str | None = None) -> ResolvedBook | None:
+        return books.get((title, author))
+
+    monkeypatch.setattr(readers, "resolve_book", resolve)
+    monkeypatch.setattr(readers, "_check_eval_session", lambda session: None)
+    monkeypatch.setattr(readers, "read_seeded_on", lambda session: None)
+    monkeypatch.setattr(readers, "_user_exists", lambda session, email: False)
+    return books
+
+
+def _stock(books: dict[tuple[str, str], ResolvedBook], persona: Persona, *, missing: set[int]) -> None:
+    for i, entry in enumerate(persona.history):
+        if i not in missing:
+            books[(entry.title, entry.author)] = ResolvedBook(work_id=uuid4(), edition_id=uuid4(), candidates=1)
+
+
+def _history_rows(session: _FakeSession) -> list[ReadingHistory]:
+    return [obj for obj in session.added if isinstance(obj, ReadingHistory)]
+
+
+def test_unresolved_limit_is_five_percent() -> None:
+    assert UNRESOLVED_LIMIT == 0.05
+
+
+def test_history_dates_are_relative(catalog: dict) -> None:
+    persona = Persona.model_validate(
+        {
+            "key": "cosy",
+            "description": "d",
+            "likes": [],
+            "dislikes": [],
+            "history": [{"title": "Dune", "author": "Frank Herbert", "days_ago": 800}],
+        }
+    )
+    _stock(catalog, persona, missing=set())
+    session = _FakeSession()
+
+    seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+
+    (row,) = _history_rows(session)
+    assert row.date_completed == date(2024, 10, 6)
+    assert (SEEDED_ON - row.date_completed).days == 800
+
+
+def test_seeding_fails_loudly_on_unresolved_history(catalog: dict) -> None:
+    persona = _persona(20)
+    _stock(catalog, persona, missing={3, 17})
+    session = _FakeSession()
+
+    with pytest.raises(UnresolvedHistoryError) as caught:
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+
+    assert caught.value.unresolved == [("Book 3", "Author 3"), ("Book 17", "Author 17")]
+    assert "Book 3" in str(caught.value) and "Book 17" in str(caught.value)
+    assert session.added == []
+    assert session.executed == []
+    assert session.flushes == 0
+
+
+def test_seeding_one_unresolved_in_twenty_seeds_the_rest_and_reports_it(catalog: dict) -> None:
+    persona = _persona(20)
+    _stock(catalog, persona, missing={7})
+    session = _FakeSession()
+
+    report = seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+
+    assert report.resolved == 19
+    assert report.unresolved == [("Book 7", "Author 7")]
+    users = [obj for obj in session.added if isinstance(obj, User)]
+    assert len(users) == 1
+    user = users[0]
+    assert user.id == report.user_id
+    assert user.email == template_email("cosy")
+    assert user.firebase_uid is None
+    rows = _history_rows(session)
+    assert len(rows) == 19
+    expected = [entry for i, entry in enumerate(persona.history) if i != 7]
+    for row, entry in zip(rows, expected, strict=True):
+        book = catalog[(entry.title, entry.author)]
+        assert row.user_id == report.user_id
+        assert row.edition_id == book.edition_id
+        assert row.user_rating == entry.rating
+        assert row.date_completed == date.fromordinal(SEEDED_ON.toordinal() - entry.days_ago)
+        assert row.date_started is None
+        assert row.user_notes is None
+    # Nothing else is written: no To Read rows, no pitches, and exactly one manifest write.
+    assert len(session.added) == 20
+    assert len(session.executed) == 1
+    compiled = session.executed[0][0].compile(dialect=postgresql.dialect())
+    assert str(compiled) == (
+        "INSERT INTO eval_manifest (key, value) VALUES (%(key)s, %(value)s::JSONB) ON CONFLICT (key) DO NOTHING"
+    )
+    assert compiled.params == {"key": "seeded_on", "value": "2026-12-15"}
+
+
+def test_seeding_writes_to_read_and_dismissed_books(catalog: dict) -> None:
+    persona = _persona(
+        2,
+        to_read=[{"title": "Saved", "author": "S"}],
+        dismissed=[{"title": "Nope", "author": "N"}],
+    )
+    _stock(catalog, persona, missing=set())
+    saved = catalog[("Saved", "S")] = ResolvedBook(work_id=uuid4(), edition_id=None, candidates=1)
+    nope = catalog[("Nope", "N")] = ResolvedBook(work_id=uuid4(), edition_id=None, candidates=2)
+    session = _FakeSession()
+
+    report = seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+
+    (entry,) = [obj for obj in session.added if isinstance(obj, ToRead)]
+    assert (entry.user_id, entry.work_id, entry.state, entry.source) == (
+        report.user_id,
+        saved.work_id,
+        "saved",
+        "reader",
+    )
+    assert entry.suggestion_id is None
+    (pitch,) = [obj for obj in session.added if isinstance(obj, Suggestions)]
+    assert (pitch.user_id, pitch.work_id, pitch.status) == (report.user_id, nope.work_id, "Dismissed")
+    seeded_at = datetime(2026, 12, 15, tzinfo=readers.UTC)
+    assert entry.created_at == entry.updated_at == seeded_at
+    assert pitch.suggested_at == pitch.verdict_at == seeded_at
+    assert report.ambiguous == [("Nope", "N")]
+
+
+def test_an_unresolved_to_read_or_dismissed_book_fails_seeding(catalog: dict) -> None:
+    persona = _persona(20, dismissed=[{"title": "Gone", "author": "G"}])
+    _stock(catalog, persona, missing=set())
+    session = _FakeSession()
+
+    with pytest.raises(UnresolvedHistoryError) as caught:
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+
+    assert caught.value.unresolved == [("Gone", "G")]
+    assert session.added == [] and session.executed == []
+
+
+def test_a_history_book_with_no_edition_is_unresolved(catalog: dict) -> None:
+    persona = _persona(1)
+    catalog[("Book 0", "Author 0")] = ResolvedBook(work_id=uuid4(), edition_id=None, candidates=1)
+    session = _FakeSession()
+
+    with pytest.raises(UnresolvedHistoryError):
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+    assert session.added == []
+
+
+def test_seeding_refuses_an_existing_template_reader(catalog: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    persona = _persona(1)
+    _stock(catalog, persona, missing=set())
+    monkeypatch.setattr(readers, "_user_exists", lambda session, email: True)
+    session = _FakeSession()
+
+    with pytest.raises(ValueError, match="already"):
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+    assert session.added == [] and session.executed == []
+
+
+def test_seeding_refuses_a_different_seed_date(catalog: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every case's shift is today - seeded_on, so two personas seeded on different days
+    # would have their dates moved by the wrong amount.
+    persona = _persona(1)
+    _stock(catalog, persona, missing=set())
+    monkeypatch.setattr(readers, "read_seeded_on", lambda session: date(2026, 12, 1))
+    session = _FakeSession()
+
+    with pytest.raises(ValueError, match="2026-12-01"):
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+    assert session.added == [] and session.executed == []
+
+
+def test_two_entries_landing_on_the_same_edition_and_day_fail_seeding(catalog: dict) -> None:
+    persona = Persona.model_validate(
+        {
+            "key": "cosy",
+            "description": "d",
+            "likes": [],
+            "dislikes": [],
+            "history": [
+                {"title": "Dune", "author": "Frank Herbert", "days_ago": 5},
+                {"title": "Dune (Dune 1)", "author": "Frank Herbert", "days_ago": 5},
+            ],
+        }
+    )
+    same = ResolvedBook(work_id=uuid4(), edition_id=uuid4(), candidates=1)
+    catalog[("Dune", "Frank Herbert")] = same
+    catalog[("Dune (Dune 1)", "Frank Herbert")] = same
+    session = _FakeSession()
+
+    with pytest.raises(ValueError, match="Dune"):
+        seed_template_reader(session, persona, seeded_on=SEEDED_ON)
+    assert session.added == []
+
+
+def test_resolve_matches_title_and_an_author_credited_as_author() -> None:
+    works = work_match_statement("  The Hobbit ", "J.R.R.  Tolkien")
+    editions = edition_statement(uuid4(), "audiobook")
+
+    sql = str(works.compile(dialect=postgresql.dialect()))
+    # The same normalisation the app's own dedup uses (enrichment/two_phase.py).
+    assert "trim(regexp_replace(lower(works.title)" in sql
+    assert "trim(regexp_replace(lower(authors.name)" in sql
+    assert "work_contributors.role = %(role_1)s" in sql
+    assert "count(DISTINCT work_tropes.trope_id)" in sql
+    assert "LEFT OUTER JOIN work_tropes" in sql
+    assert "ORDER BY count(DISTINCT work_tropes.trope_id) DESC, works.id" in sql
+    params = works.compile(dialect=postgresql.dialect()).params
+    assert "the hobbit" in params.values()
+    assert "j.r.r. tolkien" in params.values()
+    assert "Author" in params.values()
+    assert works.is_select
+
+    edition_sql = str(editions.compile(dialect=postgresql.dialect()))
+    assert edition_sql.startswith("SELECT editions.id")
+    assert "WHERE editions.work_id = %(work_id_1)s" in edition_sql
+    assert "ORDER BY CASE WHEN (editions.format = %(format_1)s)" in edition_sql
+    assert editions.is_select
+
+
+def test_shifted_columns_are_every_date_and_timestamp_of_the_copied_tables() -> None:
+    # A new date column on any of these tables fails here until someone decides whether a
+    # clone moves it.
+    assert SHIFTED_COLUMNS == {
+        "reading_history": ("date_started", "date_completed"),
+        "suggestions": ("suggested_at", "verdict_at"),
+        "to_read": ("started_at", "resolved_at", "created_at", "updated_at"),
+    }
+    for model in (ReadingHistory, Suggestions, ToRead):
+        table = model.__table__
+        dated = tuple(c.name for c in table.columns if isinstance(c.type, (Date, DateTime)))
+        assert dated == SHIFTED_COLUMNS[table.name], table.name
+
+
+def test_clone_shifts_every_date() -> None:
+    template, new = uuid4(), uuid4()
+    statements = clone_statements(template, new)
+
+    compiled = {table: str(stmt.compile(dialect=postgresql.dialect())) for table, stmt in statements}
+    # Parents before children: to_read points at the clone's suggestions.
+    assert [table for table, _ in statements] == ["reading_history", "suggestions", "to_read"]
+    expected = {
+        "reading_history.date_started + %(shift_days)s AS date_started",
+        "reading_history.date_completed + %(shift_days)s AS date_completed",
+        "suggestions.suggested_at + make_interval(0, 0, 0, %(shift_days)s) AS suggested_at",
+        "suggestions.verdict_at + make_interval(0, 0, 0, %(shift_days)s) AS verdict_at",
+        "to_read.started_at + make_interval(0, 0, 0, %(shift_days)s) AS started_at",
+        "to_read.resolved_at + make_interval(0, 0, 0, %(shift_days)s) AS resolved_at",
+        "to_read.created_at + make_interval(0, 0, 0, %(shift_days)s) AS created_at",
+        "to_read.updated_at + make_interval(0, 0, 0, %(shift_days)s) AS updated_at",
+    }
+    for fragment in expected:
+        assert fragment in compiled[fragment.split(".")[0]], fragment
+    for table, sql in compiled.items():
+        assert sql.startswith(f"INSERT INTO {table} ("), table
+        assert sql.endswith(f"WHERE {table}.user_id = %(template_user_id)s::UUID"), table
+        # Nothing else is shifted, and nothing shifted is missed.
+        assert sql.count("%(shift_days)s") == len(SHIFTED_COLUMNS[table]), table
+
+
+def _model_columns(table: str) -> list[str]:
+    model = {"reading_history": ReadingHistory, "suggestions": Suggestions, "to_read": ToRead}[table]
+    return [column.name for column in model.__table__.columns]
+
+
+def test_clone_copies_every_column_and_remaps_ids() -> None:
+    template, new = uuid4(), uuid4()
+    statements = clone_statements(template, new)
+    for table, stmt in statements:
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        insert_columns = sql[sql.index("(") + 1 : sql.index(")")].split(", ")
+        assert insert_columns == _model_columns(table), table
+        assert compiled.params["template_user_id"] == template
+        assert compiled.params["new_user_id"] == new
+        assert "%(new_user_id)s::UUID AS user_id" in sql, table
+        # A new id for every row; the suggestion ids are derived from the old id and the new
+        # user, so to_read.suggestion_id can be remapped to the clone's own pitch.
+        assert f"CAST(md5(CAST({table}.id AS VARCHAR) || CAST(%(new_user_id)s::UUID AS VARCHAR)) AS UUID) AS id" in sql
+        for column in _model_columns(table):
+            if column not in {"id", "user_id", "suggestion_id", *SHIFTED_COLUMNS[table]}:
+                assert f"{table}.{column} AS {column}" in sql, (table, column)
+    to_read = str(statements[2][1].compile(dialect=postgresql.dialect()))
+    assert (
+        "CASE WHEN (to_read.suggestion_id IS NULL) THEN NULL ELSE "
+        "CAST(md5(CAST(to_read.suggestion_id AS VARCHAR) || CAST(%(new_user_id)s::UUID AS VARCHAR)) AS UUID) "
+        "END AS suggestion_id"
+    ) in to_read
+
+
+def test_clone_refuses_a_negative_shift_and_a_bad_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readers, "_check_eval_session", lambda session: None)
+    session = _FakeSession()
+
+    with pytest.raises(ValueError, match="shift_days"):
+        readers.clone_reader(session, uuid4(), shift_days=-1, label="ok")
+    with pytest.raises(ValueError, match="label"):
+        readers.clone_reader(session, uuid4(), shift_days=0, label="Bad Label")
+    assert session.executed == [] and session.added == []
+
+
+def test_clone_email_names_the_label() -> None:
+    email = readers.clone_email("smoke_1")
+
+    assert email.startswith("eval-case+smoke_1-")
+    assert email.endswith("@example.invalid")
+    assert len(UUID(email.removeprefix("eval-case+smoke_1-").removesuffix("@example.invalid")).hex) == 32
