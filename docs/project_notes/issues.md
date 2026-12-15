@@ -987,8 +987,19 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236
 
 ### 2026-12-14 - Narrator repair tool: name-variant merge and Hardcover backfill (GH #193, #236; ADR-091)
-- **Status**: PR open (stacked on the #236 fix). Operator run needs the owner's approval of the
-  reviewed report (`docs/runbooks/narrator-repair.md`).
+- **Status**: Merged (#237, #238) and APPLIED on prod 2026-12-15 (owner-approved).
+  - Dry run: 260 Hardcover requests; 128 found, 2 refused by the record guard (Tomorrow, and
+    Tomorrow, and Tomorrow; Teaching with AI), 0 failed. 0 merge groups (prod had no
+    name-variant narrators).
+  - Owner approved 2 `fill_unverified` (Whispers Under Ground, Broken Homes: Kobna
+    Holdbrook-Smith). Owner kept the stored narrators on the 6 disagreements, which are mostly
+    real alternate recordings: Elric, Starship Troopers, Ghost Story, Soul Music, Who Fears
+    Death, Cibola Burn.
+  - Fairy Tale and Lessons in Chemistry list their authors as narrators on purpose: the authors
+    read a portion.
+  - Applied 5 operations: report sha256 `2d41bd09…cae0`; backup `1797300729698` taken first.
+    Audiobook editions with narrators went 123 → 126 of 130, with lengths 125 → 126.
+  - Reports were kept in the operator scratchpad, not in GCS.
 - **Description**: `etl/narrator_repair.py` plans, in one report, merges of narrator rows that
   are the same words in order (catalog-wide), or a looser match on one audiobook edition, and
   a Hardcover backfill of every audiobook edition's narrators (a verified fill automatically;
