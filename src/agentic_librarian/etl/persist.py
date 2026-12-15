@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 
 import pandas as pd
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -27,10 +27,34 @@ from agentic_librarian.db.models import (
 from agentic_librarian.etl.contributor_dedup import norm_name
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator
+from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator, name_words, same_person_id
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 logger = logging.getLogger(__name__)
+
+
+def find_person(session: Session, model: type[Author] | type[Narrator], name: str, *, same_person: bool = False):
+    """The stored Author or Narrator row `name` names, or None.
+
+    First the same name ignoring case (the `uq_*_name_lower` key, so a casing variant reuses
+    the row). With `same_person` (narrators, GH #236), a miss then compares every stored
+    name's words in order, ignoring case, accents and punctuation, so "Kobna Holdbrook Smith"
+    reuses "Kobna Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches
+    a credit with no review, so a different word count or word order ("R. R. Smith" / "R.
+    Smith", "Lee James" / "James Lee") is a different narrator here; the reviewed narrator
+    repair decides those. Authors keep case-only matching: ADR-082 merges spelling variants of
+    an author only on a shared work, through the reviewed repair.
+
+    The miss reads (id, name) of the whole table rather than narrowing in SQL: the narrators
+    table holds hundreds of rows, and a narrowing by last word or prefix would miss the accent
+    variants the fold treats as one name ("José García" / "Jose Garcia").
+    """
+    found = session.query(model).filter(func.lower(model.name) == name.lower()).first()
+    if found is not None or not same_person:
+        return found
+    rows = session.execute(select(model.id, model.name))
+    match = same_person_id(name, ((row.id, row.name) for row in rows))
+    return session.get(model, match) if match is not None else None
 
 
 def merge_edition_and_narrators(
@@ -84,10 +108,11 @@ def merge_edition_and_narrators(
     if narrator_source == MODEL and edition is not None and edition.narrators:
         narrator_names = []
 
-    seen_narr: set[str] = set()
+    # One person once, by the same rule the lookup below uses (GH #236).
+    seen_narr: set = set()
     deduped_names = []
     for n_name in narrator_names:
-        k = norm_name(n_name)
+        k = name_words(n_name)
         if k not in seen_narr:
             seen_narr.add(k)
             deduped_names.append(n_name)
@@ -95,18 +120,16 @@ def merge_edition_and_narrators(
 
     narrator_objs = []
     for n_name in narrator_names:
-        # Case-insensitive lookup so a casing variant reuses the existing Narrator row.
-        narrator = session.query(Narrator).filter(func.lower(Narrator.name) == n_name.lower()).first()
+        narrator = find_person(session, Narrator, n_name, same_person=True)
         if not narrator:
             # GH #95: uq_narrators_name_lower — same case-insensitive requery pattern as Author.
             narrator, _created = insert_or_requery(
                 session,
                 Narrator(name=n_name),
-                lambda n_name=n_name: (
-                    session.query(Narrator).filter(func.lower(Narrator.name) == n_name.lower()).first()
-                ),
+                lambda n_name=n_name: find_person(session, Narrator, n_name, same_person=True),
             )
-        narrator_objs.append(narrator)
+        if narrator not in narrator_objs:
+            narrator_objs.append(narrator)
 
     if not edition:
         # GH #95: uq_editions_work_format backstops the SELECT-then-INSERT race above; a
@@ -299,7 +322,7 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         seen_contributors.add(key)
         # Case-insensitive lookup so a casing variant ("casualfarmer" vs "Casualfarmer") reuses the
         # existing row instead of creating a duplicate Author (complements the dedup backfill).
-        author = session.query(Author).filter(func.lower(Author.name) == name.lower()).first()
+        author = find_person(session, Author, name)
         if not author:
             # GH #95: uq_authors_name_lower fires on lower(name), which an exact filter_by
             # would miss for a case-variant race winner — insert_or_requery's recovery path
@@ -307,7 +330,7 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
             author, _created = insert_or_requery(
                 session,
                 Author(name=name),
-                lambda name=name: session.query(Author).filter(func.lower(Author.name) == name.lower()).first(),
+                lambda name=name: find_person(session, Author, name),
             )
 
         desired.append((author, role))

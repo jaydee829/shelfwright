@@ -186,6 +186,44 @@ def test_catalog_narrators_still_add_to_an_edition_with_narrators(db_url, monkey
 
 
 @pytest.mark.db_integration
+def test_a_spelling_variant_reuses_the_narrator_row_and_the_edition_keeps_one_narrator(db_url, monkeypatch):
+    # GH #236: Hardcover writes "Kobna Holdbrook-Smith"; a model or a CSV writes it unhyphenated.
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
+    dbm = DatabaseManager(db_url)
+
+    work_id = _persist(dbm, _row([EDITION_NARRATOR], "catalog"))
+    _persist(dbm, _row(["kobna holdbrook smith", "Kobna Holdbrook–Smith"], None))
+
+    assert _stored_narrators(dbm, work_id) == [EDITION_NARRATOR]
+    with dbm.get_session() as session:
+        assert [n.name for n in session.query(Narrator).all()] == [EDITION_NARRATOR]
+        (edition,) = session.query(Edition).filter_by(work_id=work_id).all()
+        # The rest of the edition is untouched by the second pass's narrators.
+        assert edition.format == "audiobook"
+        assert edition.isbn_13 is None
+
+
+@pytest.mark.db_integration
+def test_a_variant_on_another_book_reuses_the_row_and_a_namesake_does_not(db_url, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
+    dbm = DatabaseManager(db_url)
+    first = _persist(dbm, _row([EDITION_NARRATOR], "catalog"))
+    second = _persist(
+        dbm,
+        {
+            **_row(["Kobna Holdbrook Smith", "Jane Holdbrook-Smith"], "catalog"),
+            "Title": "Foxglove Summer",
+            "contributors": [{"name": AUTHOR, "role": "Author"}],
+        },
+    )
+
+    assert first != second
+    assert _stored_narrators(dbm, second) == ["Jane Holdbrook-Smith", EDITION_NARRATOR]
+    with dbm.get_session() as session:
+        assert sorted(n.name for n in session.query(Narrator).all()) == ["Jane Holdbrook-Smith", EDITION_NARRATOR]
+
+
+@pytest.mark.db_integration
 def test_placeholder_narrators_are_never_stored(db_url, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
     dbm = DatabaseManager(db_url)

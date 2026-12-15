@@ -94,6 +94,28 @@ _OTHER_PRODUCTION = re.compile(
 _ADAPTER_ROLE = re.compile(r"\badapt|\bdramati[sz]", re.IGNORECASE)
 
 
+# Where an audiobook record's narrators came from (`HardcoverScout._edition_narrators`).
+SELECTED_EDITION = "selected_edition"
+OTHER_EDITION = "other_edition"
+BOOK_CREDIT = "book_credit"
+
+
+def is_other_production(edition: dict, asked: str) -> bool:
+    """Whether a Hardcover audio edition is a production other than a reading of the book: a
+    dramatisation, full-cast or radio production, or an abridgement (ADR-090).
+
+    Its title or format names one (unless the title asked for names it too), or it credits an
+    adapter. A dramatisation often keeps the plain title and only the credit shows it (seen
+    live: Good Omens, BBC Radio 4, "Dirk Maggs: Adapter").
+    """
+    for text in (edition.get("title"), edition.get("edition_format")):
+        found = _OTHER_PRODUCTION.search(text) if isinstance(text, str) else None
+        if found and found.group(0).casefold() not in (asked or "").casefold():
+            return True
+    credits = edition.get("contributions") if isinstance(edition.get("contributions"), list) else []
+    return any(isinstance(c, dict) and _ADAPTER_ROLE.search(str(c.get("contribution") or "")) for c in credits)
+
+
 class BaseScout(ABC):
     """Abstract base class for all metadata scouts."""
 
@@ -388,7 +410,9 @@ class HardcoverScout(APIScout):
         # search hit. Its `subtitle` is left out on purpose: live it holds edition text
         # ("Chapters 1-5" on Cinder, "The Illustrated Edition" on Harry Potter).
         return {
-            **self._book_to_metadata(book, format_val, asked=title),
+            # isbn: the edition the caller already holds (the narrator repair passes it), so
+            # that exact edition is selected when Hardcover lists it.
+            **self._book_to_metadata(book, format_val, asked=title, isbn=kwargs.get("isbn")),
             # Not defaulted: a hit that carries no series data must not read as "in no series".
             "series_names": hit.get("series_names"),
             "series_position": hit.get("featured_series_position"),
@@ -401,6 +425,12 @@ class HardcoverScout(APIScout):
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         url = "https://api.hardcover.app/v1/graphql"
         data = self._make_request("POST", url, headers=headers, json={"query": query, "variables": variables})
+        if not isinstance(data, dict) or ("data" not in data and "errors" not in data):
+            # `_make_request` answers {} for a timeout, a refused connection, a 401 or a 5xx.
+            # Every GraphQL answer carries `data` or `errors`, so this one is no answer at all:
+            # raised, not read as "no record" or retried as a thinner query. ScoutManager catches
+            # it per scout, so enrichment carries on without Hardcover.
+            raise SourceUnavailableError("Hardcover did not answer (request failed, timed out or was refused)")
         if errors := data.get("errors"):
             # Hasura answers a rejected query with HTTP 200 and `errors`; without this line the
             # record is silently empty. Messages only: never the request or its headers.
@@ -523,20 +553,28 @@ class HardcoverScout(APIScout):
         """
         data = self._graphql(query, {"id": book_id})
         if audio and not isinstance(data.get("books"), list):
-            # The audio fields were refused, or the answer held no data: ask once more without
-            # them, so the ISBN, length, description and tags still arrive (no narrators).
+            # Hardcover answered, but refused the audio fields (GraphQL `errors`) or held no
+            # data: ask once more without them, so the ISBN, length, description and tags still
+            # arrive (no narrators). A request that got no answer at all raised in `_graphql`
+            # and is never retried as this thinner query.
             logger.warning("Hardcover book %s: the audiobook query returned no data; retrying without it", book_id)
             return self._fetch_book(book_id, audio=False)
         books = data.get("books") or []
         return books[0] if books else None
 
     @staticmethod
-    def _pick_edition(book: dict, format_val: str, asked: str) -> dict:
+    def _pick_edition(book: dict, format_val: str, asked: str, *, isbn: str | None = None) -> dict:
         """The English edition in the medium asked for (audio, ebook or print), or {}.
 
-        Among those: one that has an ISBN first, then the exact format ("Paperback" over
-        "Hardcover"), then a US edition, then the most used. No fallback to another medium or
-        language: its ISBN, pages-as-printed and date would describe a different edition.
+        An edition with the ISBN asked for wins outright: a reader who has that exact edition
+        keeps it, even a dramatisation. Otherwise, for an audiobook, a reading of the book is
+        preferred: a dramatisation, full-cast or radio production or an abridgement
+        (`is_other_production`) is chosen only when no other audio edition exists, since its
+        length, ISBN and cast describe another recording (GH #236 follow-up to ADR-090; live,
+        Good Omens' most-used audio edition is the BBC Radio 4 dramatisation). Then: one that
+        has an ISBN first, then the exact format ("Paperback" over "Hardcover"), then a US
+        edition, then the most used. No fallback to another medium or language: its ISBN,
+        pages-as-printed and date would describe a different edition.
         """
         want = medium(format_val)
 
@@ -566,6 +604,11 @@ class HardcoverScout(APIScout):
             )
 
         candidates = [e for e in (book.get("editions") or []) if want and fits(e)]
+        wanted_isbn = english_isbn(isbn)
+        if matched := [e for e in candidates if wanted_isbn and english_isbn(e.get("isbn_13")) == wanted_isbn]:
+            return max(matched, key=rank)
+        if want == AUDIO:
+            candidates = [e for e in candidates if not is_other_production(e, asked)] or candidates
         return max(candidates, key=rank) if candidates else {}
 
     @staticmethod
@@ -580,25 +623,24 @@ class HardcoverScout(APIScout):
         return narrators.usable_narrators(names)
 
     @classmethod
-    def _edition_narrators(cls, book: dict, selected: dict, asked: str) -> list[str]:
-        """Narrators for an audiobook request: the selected edition's own credits; else those
-        of the most-used English (or unlabeled) audio edition of this book that credits one;
-        else a narrator the book itself credits. A fallback edition must be a reading of this
-        book: not a boxed set or other derivative (as `_pick_edition` skips its ISBN), and
-        not a dramatisation, full-cast or radio production or an abridgement, whose cast is
-        not the reading's narrator."""
-        if names := cls._narrator_credits(selected.get("contributions")):
-            return names
+    def _edition_narrators(
+        cls, book: dict, selected: dict, asked: str, *, fallback: bool = True
+    ) -> tuple[list[str], str | None]:
+        """Narrators for an audiobook request, and where they came from: the selected
+        edition's own credits (SELECTED_EDITION); else, with `fallback`, those of the most-used
+        English (or unlabeled) audio edition of this book that credits one (OTHER_EDITION);
+        else a narrator the book itself credits (BOOK_CREDIT). A fallback edition must be a
+        reading of this book: not a boxed set or other derivative (as `_pick_edition` skips its
+        ISBN), and not a dramatisation, full-cast or radio production or an abridgement, whose
+        cast is not the reading's narrator.
 
-        def another_production(edition: dict) -> bool:
-            for text in (edition.get("title"), edition.get("edition_format")):
-                found = _OTHER_PRODUCTION.search(text) if isinstance(text, str) else None
-                if found and found.group(0).casefold() not in asked.casefold():
-                    return True
-            # A dramatisation often keeps the plain title but credits its adapter (seen live:
-            # Good Omens, BBC Radio 4, "Dirk Maggs: Adapter").
-            credits = edition.get("contributions") if isinstance(edition.get("contributions"), list) else []
-            return any(isinstance(c, dict) and _ADAPTER_ROLE.search(str(c.get("contribution") or "")) for c in credits)
+        `fallback` is False when the ISBN asked for selected the edition: that is the reader's
+        own recording, and another recording's reader is not its narrator (review of PR #237:
+        the BBC Radio 4 CD, which credits only its adapter, took Martin Jarvis's reading)."""
+        if names := cls._narrator_credits(selected.get("contributions")):
+            return names, SELECTED_EDITION
+        if not fallback:
+            return [], None
 
         def usable(edition: dict) -> bool:
             language = edition.get("language")
@@ -607,17 +649,20 @@ class HardcoverScout(APIScout):
             reading_format = (edition.get("reading_format") or {}).get("format")
             if medium(edition.get("edition_format"), reading_format) != AUDIO:
                 return False
-            return not is_derivative(edition.get("title"), asked) and not another_production(edition)
+            return not is_derivative(edition.get("title"), asked) and not is_other_production(edition, asked)
 
         audio_editions = [e for e in book.get("audio_editions") or [] if isinstance(e, dict) and usable(e)]
         for edition in sorted(audio_editions, key=lambda e: e.get("users_count") or 0, reverse=True):
             if names := cls._narrator_credits(edition.get("contributions")):
-                return names
-        return cls._narrator_credits(book.get("contributions"))
+                return names, OTHER_EDITION
+        names = cls._narrator_credits(book.get("contributions"))
+        return names, (BOOK_CREDIT if names else None)
 
-    def _book_to_metadata(self, book: dict, format_val: str, *, asked: str | None = None) -> dict:
+    def _book_to_metadata(
+        self, book: dict, format_val: str, *, asked: str | None = None, isbn: str | None = None
+    ) -> dict:
         asked_title = asked if asked is not None else (book.get("title") or "")
-        selected = self._pick_edition(book, format_val, asked_title)
+        selected = self._pick_edition(book, format_val, asked_title, isbn=isbn)
 
         audio_seconds = selected.get("audio_seconds")
         # A narrator credit ("Narrator", "Reader", "Performer") is never a work credit: persist
@@ -628,14 +673,28 @@ class HardcoverScout(APIScout):
             role = c.get("contribution") or "Author"
             if name and not narrators.is_narrator_role(role):
                 contributors.append({"name": name, "role": role})
+        audio = medium(format_val) == AUDIO
+        wanted_isbn = english_isbn(isbn)
+        selected_isbn = english_isbn(selected.get("isbn_13"))
+        by_isbn = bool(wanted_isbn) and selected_isbn == wanted_isbn
         # Only an audiobook edition has narrators: a print or ebook request takes none.
-        names = self._edition_narrators(book, selected, asked_title) if medium(format_val) == AUDIO else []
+        names, names_from = (
+            self._edition_narrators(book, selected, asked_title, fallback=not by_isbn) if audio else ([], None)
+        )
 
         edition_release = selected.get("release_date")
         return {
             "title": book.get("title"),
             "contributors": contributors,
             "narrator_names": names,
+            # Provenance, for a caller that must know which recording it is told about (the
+            # narrator repair): where the narrators came from (SELECTED_EDITION, OTHER_EDITION,
+            # BOOK_CREDIT or None), the selected edition's own ISBN (before any cross-check),
+            # whether the ISBN asked for selected it, and whether it is another production.
+            "narrators_from": names_from,
+            "selected_edition_isbn": selected_isbn,
+            "selected_by_isbn": by_isbn,
+            "selected_is_production": bool(audio and selected and is_other_production(selected, asked_title)),
             "edition_format": selected.get("edition_format"),
             "page_count": selected.get("pages") or book.get("pages"),
             "publication_date": edition_release,
