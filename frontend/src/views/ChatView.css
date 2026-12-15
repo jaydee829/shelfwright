@@ -1,7 +1,15 @@
 /* ---- ChatView ---- */
 .chat { display: flex; flex-direction: column; gap: var(--space-3); }
 
-.chat-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+/* The page is the scroll container. Sticks just under the fixed 56px top bar (AppShell.css), and
+   opaque so messages do not show through. z-index 1 keeps it above bubbles but below the shell's
+   fixed bars (10) and menus. */
+.chat-toolbar {
+  display: flex; justify-content: flex-end; align-items: center; gap: var(--space-3); flex-wrap: wrap;
+  position: sticky; top: 56px; z-index: 1;
+  background: var(--bg);
+  padding-block: var(--space-2);
+}
 
 .chat-thread {
   display: flex;
