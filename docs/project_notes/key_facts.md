@@ -524,7 +524,7 @@ This file tracks important project configuration, constants, and environment det
   $25 (prod project, all services; 50/90/100%) and `$50 Monthly Budget Alert` (whole account).
   They warn; they do not cap spending.
 
-## Chat agent prompt files (ADR-096, GH #14)
+## Chat agent and scout prompt files (ADR-096, GH #14)
 - **Where**: `src/agentic_librarian/agents/prompt_files/`: `analyst.md`, `explorer.md`,
   `critic.md`, `critic_verdict.md` (appended to `critic` in the one-shot pipeline only) and
   `librarian.md`, the ONE Librarian instruction for both backends. Same format and version
@@ -548,6 +548,13 @@ This file tracks important project configuration, constants, and environment det
 - **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
   sha256 of the rendered text, text)}` for the five prompts as the web chat sends them; the
   eval runner records it. Chat turns themselves record no prompt version.
+- **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
+  (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
+  `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
+  Same steps as above with `--package agentic_librarian.scouts`; the golden digests in
+  `test_scout_prompt_files.py` are of version 1, so render v1 from `history/` there before
+  bumping. `web_identify_retry.md` repeats the research question: change both together. No
+  catalog row records the version that produced it.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

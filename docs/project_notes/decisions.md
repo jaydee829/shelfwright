@@ -4597,3 +4597,37 @@ on another branch.
 - **Executed**: locally the new and changed unit files and the prompt, agent-services, Claude
   backend, scout and style unit tests; no model call. The full suite and the image build:
   CI.
+
+**Part 2: the metadata and web-identification scouts' prompts (PR B, same ADR):**
+- **Files**: `src/agentic_librarian/scouts/prompt_files/`: `audiobook_facts.md` and
+  `tropes.md` (the enforced-schema prompts, ADR-093), `audiobook_facts_json.md` and
+  `tropes_json.md` (the pre-schema prompts still sent when a provider refuses the schema),
+  `web_identify_research.md`, `web_identify_retry.md` and `web_identify_extraction.md`
+  (ADR-084). All `version: 1`, own manifest and `history/`. Rendered by
+  `scouts/scout_prompts.py` (`render(name, **values)`), served by
+  `PromptStore("agentic_librarian.scouts")`.
+- **Fixed text plus placeholders**: `{title}` and `{author}` everywhere, and `{note}` and
+  `{max_genres}` (from `web_identify.MAX_GENRES`) in the extraction. None of these prompts had
+  a conditional fragment. Values are formatted as the f-strings formatted them (`f"{value}"`),
+  so even a `None` title renders as before.
+- **The retry is a whole prompt**: its file repeats the research question, then adds the
+  instruction (ADR-079's "whole prompts, not shared fragments"); a unit test checks that it
+  still starts with the research file's text.
+- **Proof of identity**: `test/unit/test_scout_prompt_files.py` holds 46 sha256 digests, one
+  per (prompt, input) case in `test/unit/scout_prompt_cases.py`, captured from main at
+  183e103 before the move. The cases drive the real scouts with a recording fake model (so the
+  digest is of what the model would receive) over plain, braces, quotes, newline, non-ASCII,
+  empty and `None` inputs, and four research notes for the extraction.
+- **`agentic_librarian.scouts` is a namespace package** (no `__init__.py`).
+  `importlib.resources` reads its folder (a `MultiplexedPath`); `PromptStore.manifest_path`
+  uses the package's search path instead, because that is not a filesystem path.
+
+**Residuals (part 2):**
+- **No catalog row records which prompt version produced it** (tropes, narrators, audiobook
+  length, web-identified books). That needs a migration and the owner ruled it out for now;
+  the files' versions and git history are the record.
+- Provider wrapper text stays in code: the Claude provider's system prompt and the "Return
+  ONLY a JSON object matching this JSON Schema" suffix in `scouts/grounded_llm.py` are
+  transport, not scout prompts.
+- **Executed (part 2)**: the 46 golden cases and the store tests locally, plus the prompt,
+  agent-services, Claude, scout and style unit tests; no model call. Full suite and image: CI.
