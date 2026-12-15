@@ -199,11 +199,12 @@ same code the app's buttons call. Expectations are stated as sets and properties
   - the reader's data before and after.
   Scorers read turn records only. One adapter per backend builds them. This is what keeps the
   cases and scorers unchanged when a provider is added.
-- **Tracing ADK into MLflow is the main technical risk.** MLflow documents ADK tracing through
-  OpenTelemetry. Whether ADK's spans nest under the runner's root span, and carry tool
-  arguments, results and token counts for sub-agents, has to be shown by a spike before
-  anything else is built. Fallback: the runner records calls itself through ADK's model and
-  tool callbacks, which the code already uses (`after_model_callback` on the Explorer).
+- **Tracing ADK into MLflow works** (spike, 2026-12-15; see "Spike results" below). One trace
+  holds the case, the turn, and ADK's full tree of agents, model calls and tool calls,
+  including the sub-agents behind `AgentTool`. Tool arguments, results and per-agent token
+  counts are on the spans. Turn records are built from the trace; no callback-based recorder
+  is needed. Two things are not on the spans and come from a small `after_model_callback`
+  instead: the answering model's version, and the Explorer's search count.
 - **Configuration**: a file naming the backend, a model per agent (Librarian, Analyst, Critic,
   Explorer), the Gemini transport, and any settings.
   - **(owner, 2026-12-15)** "Interactions on" is a configuration to measure. ADK 2.14.1 has
@@ -299,11 +300,8 @@ conversation becomes a new case.
 - Anything that makes a paid call is marked `live` and never runs in CI.
 
 ## Order of work
-1. **Spike**: trace one real chat turn into MLflow and show the span tree has what the turn
-   record needs. Decide trace adapter or callback fallback. In the same spike, confirm that
-   self-hosted MLflow 3.18 lets the owner compare two runs' answers and record a label on a
-   trace. If it cannot, step 5 includes a small review page, and that comes back to the owner
-   first.
+1. **Spike**: done 2026-12-15. Trace adapter, not callbacks; the open-source MLflow UI
+   compares runs and takes labels, so no review page is needed. See "Spike results".
 2. Eval database: snapshot script, table classification test, template and per-run copies,
    personas and seeding.
 3. Runner, turn records, configuration, code scorers. Smoke run on three cases.
@@ -313,6 +311,53 @@ conversation becomes a new case.
 
 After this design: the gap fixes, structured state (#182, #220), then the model matrix, each as
 its own piece of work judged on the suite.
+
+## Spike results (2026-12-15)
+Six real chat turns on the real mesh and models, with the database tools replaced by stand-ins
+(no database was available). Versions: mlflow 3.18.1, google-adk 2.14.1, google-genai 2.34.0,
+opentelemetry-sdk 1.45.2, claude_agent_sdk 0.2.190.
+
+**Setup that works**
+- `MLFLOW_USE_DEFAULT_TRACER_PROVIDER=false`, and
+  `mlflow.tracing.set_destination(MlflowExperimentLocation(experiment_id))`: MLflow attaches to
+  the global OpenTelemetry provider, so ADK's spans land in the MLflow trace. No OTLP exporter.
+- `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY`: without it ADK 2.14 records
+  no tool arguments, results or messages (read in ADK's source, not run without it).
+- **`MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION=true` is required.** Otherwise
+  `mlflow.genai.evaluate` first runs `predict_fn` with tracing disabled, ADK's tracer binds to
+  that no-op provider for the life of the process, and every later trace has no ADK spans.
+  It fails silently, and the pre-run also costs a paid turn.
+- `mlflow.gemini.autolog(disable=True)` before `evaluate`, or evaluate turns Gemini autolog on
+  and adds duplicate model spans.
+- Set the experiment once per process, before the first ADK span, and never switch it.
+- `predict_fn` is sync and calls `asyncio.run`; build a fresh runner per turn.
+- Two cases in parallel (`MLFLOW_GENAI_EVAL_MAX_WORKERS=2`) did not mix spans.
+
+**Where the data is**
+- Tool spans (`gen_ai.operation.name == "execute_tool"`): `gen_ai.tool.name`,
+  `gen_ai.agent.name` (the caller), `gen_ai.tool.type`, `gen_ai.tool.call.arguments`,
+  `gen_ai.tool.call.result`. Nothing was truncated. Defaults the model did not send are absent.
+- Model spans: `gen_ai.agent.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`,
+  `gen_ai.usage.output_tokens`.
+- The Analyst's structured output appears as a tool call named `set_model_response`.
+
+**Not usable from the trace**
+- The answering model's version, and any search data on the Explorer's span.
+- MLflow's trace-level token total: it counted 4 of 12 calls in one trace. Sum the spans.
+- MLflow's trace session id: a nested runner overwrites it. Set our own conversation id.
+
+**Other findings**
+- Traces are large: each model span carries the system instruction (about 15k characters) and
+  the tool definitions (about 17k).
+- One recommendation turn was 12 model calls and about 57k input tokens, about 41k of them the
+  Librarian's own 5 calls. That is a baseline cost fact for the gap work.
+- **Owner review:** in open-source MLflow 3.18.1 two evaluation runs can be compared case by
+  case, and a human feedback added in the UI (name, value, rationale) is stored as an
+  assessment that Python reads back. Checked in the browser.
+- **Claude judge through the subscription sign-in works** from inside a scorer, about 5 s a
+  call. It must be called with `tools=[]`, `allowed_tools=[]`, `max_turns=1`,
+  `setting_sources=[]`, `strict_mcp_config=True`, `mcp_servers={}`. With the repo's current
+  options one rubric call loaded about 61k tokens of context; with these it used 565.
 
 ## Constraints
 - Paid runs need the harness reviewed first (the owner's "code review before compute" rule) and
