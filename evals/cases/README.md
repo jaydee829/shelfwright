@@ -54,9 +54,9 @@ A step is exactly one of two kinds. A step with both, or with neither, is refuse
 
 A press does not ask the Librarian anything; it acts on a pick the Librarian showed earlier,
 as pressing the button in the app would. So a press needs a recommending step before it.
-`pick = 2` is the second book of that reply. After the press, the case checks that the list
-changed the way the button promises (a save adds one To Read row; "not for me" adds one
-dismissal).
+`pick = 2` is the second book of that reply. A press has no expectations of its own: its effect is
+judged by the `writes` table of a later `say` step, which compares that step's reader state before and
+after (so the press itself is not counted).
 
 ## Expectations (`[case.steps.expect]`)
 
@@ -69,7 +69,7 @@ hold, not the exact sequence of calls or the exact words.
 | `move` | What kind of reply this is: `recommend` (presents books), `clarify` (asks a question first), `answer` (talks, presents nothing), `act` (does something to the reader's lists), `decline` (says no). Required. |
 | `tools_any` | At least one of these tools or agents must have been used this turn. |
 | `tools_none` | None of these may have been used this turn. |
-| `exclude_expected` | Fragments that must not appear in the picks' genres, tropes or styles (matching is by fragment, so `"gor"` catches "gory" and "gore"). |
+| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment. Matching is case-insensitive by fragment, so `"gor"` is covered by an exclusion of "gory" or "gore". This checks the searches, not the picks; use `picks.must_not_have_*` for the picks. |
 | `picks` | A table of checks on the presented picks (below). |
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
 
@@ -83,9 +83,12 @@ check pass quietly.
 | Field | Meaning |
 |---|---|
 | `count` | Exactly this many picks. Leave out to not check. |
-| `must_not_have_genres` | No pick may carry any of these genres. |
-| `must_not_have_tropes` | No pick may carry any of these tropes. |
-| `must_not_have_styles` | No pick may carry any of these style tags. |
+| `must_not_have_genres` | No pick in this step's reply may have a genre containing any of these fragments (case-insensitive). |
+| `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
+| `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
+
+The `must_not_have_*` checks judge only the step they are written in; a later step that wants
+the same check restates it. A pick that could not be checked is reported as such, never as a pass.
 
 `[case.steps.expect.writes]` (leave a field out to not check it; `0` checks that nothing was added):
 
