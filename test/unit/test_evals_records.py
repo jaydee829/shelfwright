@@ -9,6 +9,7 @@ holds no reader data. Its long system-instruction and tool-definition texts are 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
@@ -102,10 +103,16 @@ def test_tool_calls_carry_caller_arguments_and_result(turn: tuple[list[ToolCall]
     assert [p["title"] for p in presented] == ["The Thursday Murder Club", "Gaudy Night", "The Big Over Easy"]
 
 
-def test_model_calls_are_summed_from_spans(
-    turn: tuple[list[ToolCall], list[ModelCall]], trace_json: dict[str, Any]
-) -> None:
-    _tools, models = turn
+def test_model_calls_are_summed_from_spans(trace_json: dict[str, Any]) -> None:
+    # In this run MLflow's trace-level total happens to match the spans (57,367 in), so it
+    # is changed here: the records must not move with it.
+    edited = json.loads(json.dumps(trace_json))
+    edited["info"]["trace_metadata"]["mlflow.trace.tokenUsage"] = json.dumps(
+        {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    )
+    trace = Trace.from_json(json.dumps(edited))
+    assert trace.info.token_usage["input_tokens"] == 1
+    ((_tools, models),) = calls_from_trace(trace)
 
     assert len(models) == 12
     assert [m.agent for m in models] == ["Librarian", "Analyst", "Analyst", "Librarian", "Librarian"] + [
@@ -133,7 +140,10 @@ def test_set_model_response_is_not_reported_as_a_tool_call(
     assert "SetModelResponseTool" not in {c.tool_type for c in tools}
 
 
-def test_model_facts_are_read_per_call_from_the_agent_span(trace_json: dict[str, Any]) -> None:
+def test_model_facts_are_read_per_call_from_the_agent_span(
+    trace_json: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="agentic_librarian.evals.records")
     stamped = json.loads(json.dumps(trace_json))
     stamps = {
         "invoke_agent Analyst": (["gemini-3.1-flash-lite-001", ""], [-1, 2]),
@@ -146,13 +156,21 @@ def test_model_facts_are_read_per_call_from_the_agent_span(trace_json: dict[str,
             span["attributes"][MODEL_VERSION_ATTRIBUTE] = json.dumps(versions)
             span["attributes"][SEARCH_QUERIES_ATTRIBUTE] = json.dumps(queries)
 
-    ((_tools, models),) = calls_from_trace(Trace.from_json(json.dumps(stamped)))
+    trace = Trace.from_json(json.dumps(stamped))
+    ((_tools, models),) = calls_from_trace(trace)
 
     assert [(m.model_version, m.search_queries) for m in models if m.agent == "Analyst"] == [
         ("gemini-3.1-flash-lite-001", None),
         (None, 2),
     ]
     assert {(m.model_version, m.search_queries) for m in models if m.agent == "Critic"} == {(None, None)}
+    # The dropped facts are reported, with the span to look at and no content.
+    critic_span = next(s.span_id for s in trace.data.spans if s.name == "invoke_agent Critic")
+    (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
+    assert warning.levelno == logging.WARNING
+    assert warning.getMessage() == (
+        f"model facts dropped for agent Critic (span {critic_span}): 4 versions and 4 search counts for 5 model calls"
+    )
 
 
 def test_refusals_come_from_present_recommendations_result(
@@ -265,3 +283,61 @@ def test_case_record_round_trips_through_json(turn: tuple[list[ToolCall], list[M
     text = json.dumps(record.to_dict())
 
     assert CaseRecord.from_dict(json.loads(text)) == record
+
+
+def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:
+    """The fixture with one tool span's raw (JSON-encoded) attributes replaced."""
+    edited = json.loads(json.dumps(trace_json))
+    span = next(s for s in edited["data"]["spans"] if s["attributes"].get("gen_ai.tool.name") == json.dumps(tool))
+    span["attributes"].update(raw)
+    return Trace.from_json(json.dumps(edited))
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        # MLflow hands back the raw string when an attribute does not parse as JSON.
+        ("{not json", "{not json"),
+        # Parses, but not to an object.
+        (json.dumps(["a", "b"]), ["a", "b"]),
+    ],
+)
+def test_tool_arguments_that_are_not_an_object_are_kept_under_raw(
+    trace_json: dict[str, Any], raw: str, kept: Any
+) -> None:
+    trace = _with_tool_attributes(trace_json, "present_recommendations", **{"gen_ai.tool.call.arguments": raw})
+
+    ((tools, _models),) = calls_from_trace(trace)
+
+    present = tools[-1]
+    assert present.name == "present_recommendations"
+    assert present.args == {"_raw": kept}
+    assert refusals_from_calls(tools) == ()
+
+
+def test_malformed_refused_entries_are_skipped_or_blank() -> None:
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"_raw": "{not json"},
+        result={
+            "presented": [],
+            "refused": ["not an entry", None, {"work_id": "w1"}, {"work_id": "w2", "reason": "cooldown"}],
+        },
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="w1", reason=""), Refusal(title="w2", reason="cooldown"))
+
+
+def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
+    # A ToolCall built by hand (or by an older record) can still carry a non-dict.
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args="picks=?",  # type: ignore[arg-type]
+        result={"presented": [], "refused": [{"work_id": "w1", "reason": "unknown_work"}]},
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="w1", reason="unknown_work"),)

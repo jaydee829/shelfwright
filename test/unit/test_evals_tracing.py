@@ -7,17 +7,21 @@ sqlite file; no server is contacted.
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import mlflow
 import pytest
 from mlflow.tracing.provider import _MLFLOW_TRACE_USER_DESTINATION
-from mlflow.utils.autologging_utils import autologging_is_disabled
+from mlflow.tracking._tracking_service import utils as tracking_utils
+from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS, autologging_is_disabled
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -49,19 +53,66 @@ def tracking_uri(tmp_path_factory: pytest.TempPathFactory) -> str:
     return f"sqlite:///{(tmp_path_factory.mktemp('mlflow') / 'mlflow.db').as_posix()}"
 
 
+TOUCHED_ENV = (*REQUIRED_ENV, "MLFLOW_TRACKING_URI", "MLFLOW_EXPERIMENT_ID")
+
+
+def _globals() -> dict[str, Any]:
+    """Every process-wide value configure_tracing may change, as far as MLflow exposes it."""
+    return {
+        "env": {name: os.environ.get(name) for name in TOUCHED_ENV},
+        "tracking_uri": tracking_utils._tracking_uri,
+        "experiment": mlflow.tracking.fluent._active_experiment_id,
+        "destination": _MLFLOW_TRACE_USER_DESTINATION.get(),
+        "gemini_autolog": copy.deepcopy(AUTOLOGGING_INTEGRATIONS.get("gemini")),
+        "configured": tracing._configured,
+        "otel_provider": trace._TRACER_PROVIDER,
+    }
+
+
+@contextmanager
+def _tracing_globals_restored() -> Iterator[None]:
+    """Undo everything configure_tracing did, whether or not a value existed before."""
+    saved_env = dict(os.environ)
+    saved = _globals()
+    tracing._configured = None
+    try:
+        yield
+    finally:
+        # Reset while the env var still says global-provider mode, so the reset clears the
+        # global OpenTelemetry provider MLflow installed (and the trace destination).
+        mlflow.tracing.reset()
+        os.environ.clear()
+        os.environ.update(saved_env)
+        tracking_utils._tracking_uri = saved["tracking_uri"]
+        mlflow.tracking.fluent._active_experiment_id = saved["experiment"]
+        if saved["destination"] is not None:
+            _MLFLOW_TRACE_USER_DESTINATION.set(saved["destination"])
+        if saved["gemini_autolog"] is None:
+            AUTOLOGGING_INTEGRATIONS.pop("gemini", None)
+        else:
+            AUTOLOGGING_INTEGRATIONS["gemini"] = saved["gemini_autolog"]
+        tracing._configured = saved["configured"]
+        trace._TRACER_PROVIDER = saved["otel_provider"]
+
+
 @pytest.fixture()
-def clean_tracing(monkeypatch: pytest.MonkeyPatch, tracking_uri: str) -> Iterator[str]:
+def clean_tracing(tracking_uri: str) -> Iterator[str]:
     """The tracking URI, with every global the setup touches restored afterwards."""
-    for name in (*REQUIRED_ENV, "MLFLOW_EXPERIMENT_ID"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(tracing, "_configured", None)
-    previous_uri = mlflow.get_tracking_uri()
-    yield tracking_uri
-    # Reset while the env var still says global-provider mode, so the reset clears the
-    # global OpenTelemetry provider MLflow installed rather than its isolated one.
-    mlflow.tracing.reset()
-    mlflow.set_tracking_uri(previous_uri)
-    monkeypatch.setattr(mlflow.tracking.fluent, "_active_experiment_id", None)
+    with _tracing_globals_restored():
+        yield tracking_uri
+
+
+def test_restoring_undoes_every_global_configure_tracing_sets(tracking_uri: str) -> None:
+    # Ordering made explicit: configure inside the restore, then probe after it, in one test.
+    before = _globals()
+    for name in REQUIRED_ENV:
+        assert os.environ.get(name) != REQUIRED_ENV[name], f"{name} already set before the probe"
+
+    with _tracing_globals_restored():
+        configure_tracing(tracking_uri, "eval-restore-probe")
+        assert _globals() != before
+
+    assert _globals() == before
 
 
 def test_configure_tracing_sets_the_required_settings(clean_tracing: str) -> None:
@@ -101,10 +152,39 @@ def test_adk_tracer_bound_to_another_provider_is_refused(clean_tracing: str, mon
     stale = ProxyTracer("google.adk")
     stale._real_tracer = NoOpTracer()
     monkeypatch.setitem(sys.modules, ADK_TRACING_MODULE, _adk_tracing_module(stale))
+    before = _globals()
 
     with pytest.raises(TracingConfigError, match="ADK"):
         configure_tracing(clean_tracing, "eval-stale")
-    assert tracing._configured is None
+
+    # Refused before anything was set: no settings, no destination, no experiment.
+    assert _globals() == before
+    assert mlflow.MlflowClient(clean_tracing).get_experiment_by_name("eval-stale") is None
+
+
+def test_adk_tracer_bound_to_any_provider_before_setup_is_refused(
+    clean_tracing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Even a real SDK provider installed earlier: mlflow.set_tracking_uri resets the global
+    # provider and set_destination installs a new one, so a tracer bound to the old one
+    # would never reach MLflow.
+    existing = TracerProvider()
+    trace._TRACER_PROVIDER = existing
+    bound = ProxyTracer("google.adk")
+    assert bound._tracer.span_processor is existing._active_span_processor
+    monkeypatch.setitem(sys.modules, ADK_TRACING_MODULE, _adk_tracing_module(bound))
+    before = _globals()
+
+    with pytest.raises(TracingConfigError, match="ADK"):
+        configure_tracing(clean_tracing, "eval-existing-provider")
+
+    assert _globals() == before
+
+
+def test_adk_module_without_a_tracer_is_accepted(clean_tracing: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, ADK_TRACING_MODULE, ModuleType(ADK_TRACING_MODULE))
+
+    assert configure_tracing(clean_tracing, "eval-no-tracer")
 
 
 def test_adk_tracer_not_yet_bound_or_bound_to_mlflow_is_accepted(
@@ -178,9 +258,11 @@ def test_model_facts_without_a_recording_span_do_nothing() -> None:
     assert record_model_facts(None, _response("gemini-x", ["q"])) is None
 
 
-def test_model_facts_reach_the_records_through_mlflow(clean_tracing: str) -> None:
+def test_model_facts_reach_the_records_through_mlflow(clean_tracing: str, tmp_path: Path) -> None:
     # The span shape ADK 2.14 emits, built with plain OpenTelemetry on the provider
-    # configure_tracing installed; the trace is then read back from the store.
+    # configure_tracing installed; the trace is then read back from the store. The
+    # experiment exists first so its trace artifacts land in tmp_path, not ./mlruns.
+    mlflow.MlflowClient(clean_tracing).create_experiment("eval-round-trip", artifact_location=tmp_path.as_uri())
     configure_tracing(clean_tracing, "eval-round-trip")
     tracer = trace.get_tracer("test.adk")
     # Real model calls start seconds apart; back-to-back spans here could share a start time

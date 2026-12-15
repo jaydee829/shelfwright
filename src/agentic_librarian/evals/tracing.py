@@ -61,12 +61,23 @@ def configure_tracing(tracking_uri: str, experiment: str) -> str:
 
     What is detected: a second call naming another experiment or tracking URI; and ADK's
     module-level tracer (``google.adk.telemetry.tracing.tracer``) already bound to a
-    provider other than the one MLflow now uses, which happens when ADK emitted a span while
-    another provider (such as evaluate's no-op pre-run) was installed. What is NOT detected:
-    ADK spans emitted before any provider existed (the tracer stays unbound and binds to
-    MLflow's provider at its next span, so nothing is lost after this call), the environment
-    variables having been read by ADK or MLflow before this call with other values, and
-    anything another library did to the global provider afterwards.
+    provider, which happens when ADK emitted a span while some provider (such as evaluate's
+    no-op pre-run) was installed. Any such binding is refused, because setting the tracking
+    URI resets the global provider and MLflow installs a new one, which the bound tracer
+    would never see. (When the URI is already the current one there is no reset, so this is
+    conservative: a tracer bound to a provider MLflow would have joined is refused too.)
+    What is NOT
+    detected: ADK spans emitted before any provider existed (the tracer stays unbound and
+    binds to MLflow's provider at its next span, so nothing is lost after this call); a
+    ``google.adk.telemetry.tracing`` module with no ``tracer`` attribute (as after an ADK
+    upgrade that renames it: the check then passes); the environment variables having been
+    read by ADK or MLflow before this call with other values; and anything another library
+    does to the global provider afterwards.
+
+    The ADK check runs first, so a call it refuses changes nothing. It runs again once
+    MLflow is set up (a tracer bound by then must be bound to MLflow's provider); a call
+    refused there has already set the environment variables, the tracking URI, the active
+    experiment (created if absent), the trace destination and the Gemini autolog flag.
 
     Args:
         tracking_uri: The MLflow tracking URI.
@@ -86,6 +97,7 @@ def configure_tracing(tracking_uri: str, experiment: str) -> str:
         raise TracingConfigError(
             f"tracing is already set to experiment {_configured[1]!r} at {_configured[0]!r}; one experiment per process"
         )
+    _refuse_stale_adk_tracer(before_setup=True)
     os.environ.update(TRACING_ENV)
 
     import mlflow
@@ -95,12 +107,17 @@ def configure_tracing(tracking_uri: str, experiment: str) -> str:
     experiment_id = mlflow.set_experiment(experiment).experiment_id
     mlflow.tracing.set_destination(MlflowExperimentLocation(experiment_id))
     mlflow.gemini.autolog(disable=True)
-    _refuse_stale_adk_tracer()
+    _refuse_stale_adk_tracer(before_setup=False)
     _configured = (tracking_uri, experiment, experiment_id)
     return experiment_id
 
 
-def _refuse_stale_adk_tracer() -> None:
+def _refuse_stale_adk_tracer(*, before_setup: bool) -> None:
+    """Raise when ADK's tracer is bound to a provider MLflow's traces will not come from.
+
+    Before setup any bound tracer is stale (setup replaces the global provider); after it,
+    only one bound to the current global provider is fine.
+    """
     module = sys.modules.get(_ADK_TRACING_MODULE)
     if module is None:
         return
@@ -108,8 +125,7 @@ def _refuse_stale_adk_tracer() -> None:
     bound = tracer._real_tracer if isinstance(tracer, trace.ProxyTracer) else tracer
     if bound is None:
         return
-    provider = trace.get_tracer_provider()
-    ours = getattr(provider, "_active_span_processor", None)
+    ours = None if before_setup else getattr(trace.get_tracer_provider(), "_active_span_processor", None)
     if ours is None or getattr(bound, "span_processor", None) is not ours:
         raise TracingConfigError(
             "ADK's tracer is already bound to another tracer provider, so its spans would never"

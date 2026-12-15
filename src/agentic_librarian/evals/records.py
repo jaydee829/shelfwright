@@ -13,6 +13,7 @@ functions that query, so scorers can load records as plain data.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, time
@@ -23,6 +24,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import TROPE_APPROVED, Edition, ReadingHistory, Suggestions, Trope, Work, WorkTrope
+
+logger = logging.getLogger(__name__)
 
 TURN_SPAN = "turn"
 TOOL_OPERATION = "execute_tool"
@@ -246,7 +249,7 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         agent=agent_of(span),
                         name=_attr(span, "gen_ai.tool.name") or "",
                         tool_type=tool_type,
-                        args=_attr(span, "gen_ai.tool.call.arguments") or {},
+                        args=_args(_attr(span, "gen_ai.tool.call.arguments")),
                         result=_attr(span, "gen_ai.tool.call.result"),
                     )
                 )
@@ -266,6 +269,14 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
     return turns
 
 
+def _args(value: Any) -> dict:
+    """Tool arguments as a dict. Anything else (a string MLflow could not parse as JSON, or
+    JSON that is not an object) is kept whole under ``"_raw"``."""
+    if value is None:
+        return {}
+    return value if isinstance(value, dict) else {"_raw": value}
+
+
 def _model_facts_by_span(
     spans: Sequence[Any], children: Mapping[str | None, list[Any]]
 ) -> dict[str, tuple[str | None, int | None]]:
@@ -278,7 +289,17 @@ def _model_facts_by_span(
             continue
         calls = [c for c in children.get(parent.span_id, []) if _attr(c, "gen_ai.operation.name") == MODEL_OPERATION]
         if not len(calls) == len(versions) == len(queries):
-            continue  # a call failed before the callback ran: no safe pairing
+            # A call failed before the callback ran, or the callback was not on every call:
+            # no safe pairing, and silently unknown facts would look like "not reported".
+            logger.warning(
+                "model facts dropped for agent %s (span %s): %d versions and %d search counts for %d model calls",
+                _attr(parent, "gen_ai.agent.name") or "?",
+                parent.span_id,
+                len(versions),
+                len(queries),
+                len(calls),
+            )
+            continue
         for call, version, count in zip(calls, versions, queries, strict=True):
             facts[call.span_id] = (version or None, count if isinstance(count, int) and count >= 0 else None)
     return facts
@@ -294,12 +315,15 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
     for call in tool_calls:
         if call.name != PRESENT_TOOL or not isinstance(call.result, dict):
             continue
-        picks = call.args.get("picks")
+        picks = call.args.get("picks") if isinstance(call.args, dict) else None
         picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
         titles = {str(p.get("work_id")): p.get("title") for p in picks if isinstance(p, dict)}
         for refused in call.result.get("refused") or []:
+            if not isinstance(refused, dict):
+                continue
             work_id = str(refused.get("work_id"))
-            refusals.append(Refusal(title=titles.get(work_id) or work_id, reason=str(refused.get("reason"))))
+            reason = refused.get("reason")
+            refusals.append(Refusal(title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason)))
     return tuple(refusals)
 
 

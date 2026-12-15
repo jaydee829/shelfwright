@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -42,7 +42,12 @@ pytestmark = pytest.mark.db_integration
 
 DB_NAME = "eval_test_records"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TODAY = date(2026, 12, 15)
+# Far from the real date, so a rule that read the clock instead of `today` would fail.
+TODAY = date(2031, 3, 10)
+
+
+def _ago(days: int) -> date:
+    return TODAY - timedelta(days=days)
 
 
 def _server_url(db_name: str) -> str:
@@ -109,6 +114,8 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         titles = (
             "Old Favourite",
             "Recent Read",
+            "Just Eligible",
+            "Not Yet Eligible",
             "On The List",
             "Taken Off The List",
             "Not For Me",
@@ -128,14 +135,15 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         session.flush()
         session.add_all(
             [
-                ReadingHistory(
-                    user_id=user.id, edition_id=editions["Old Favourite"].id, date_completed=date(2023, 1, 10)
-                ),
+                ReadingHistory(user_id=user.id, edition_id=editions["Old Favourite"].id, date_completed=_ago(1500)),
                 # Read long ago and again recently: the latest read decides.
-                ReadingHistory(user_id=user.id, edition_id=editions["Recent Read"].id, date_completed=date(2022, 1, 1)),
-                ReadingHistory(user_id=user.id, edition_id=editions["Recent Read"].id, date_completed=date(2026, 6, 1)),
+                ReadingHistory(user_id=user.id, edition_id=editions["Recent Read"].id, date_completed=_ago(2000)),
+                ReadingHistory(user_id=user.id, edition_id=editions["Recent Read"].id, date_completed=_ago(200)),
+                # Either side of "more than 2.0 years" (730.5 days).
+                ReadingHistory(user_id=user.id, edition_id=editions["Just Eligible"].id, date_completed=_ago(731)),
+                ReadingHistory(user_id=user.id, edition_id=editions["Not Yet Eligible"].id, date_completed=_ago(730)),
                 # Another reader's history is not this reader's.
-                ReadingHistory(user_id=other.id, edition_id=editions["Bare Pick"].id, date_completed=date(2020, 1, 1)),
+                ReadingHistory(user_id=other.id, edition_id=editions["Bare Pick"].id, date_completed=_ago(3000)),
             ]
         )
         approved = Trope(id=uuid4(), name="Slow Burn")
@@ -156,9 +164,10 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             session.flush()
             return row
 
-        pitch("Not For Me", "Dismissed", _at(date(2026, 3, 1)), verdict_at=_at(date(2026, 3, 2)))
-        pitch("Cooling Down", "Suggested", _at(date(2026, 11, 20)))
-        pitch("Long Ago Pitch", "Suggested", _at(date(2026, 8, 1)))
+        pitch("Not For Me", "Dismissed", _at(_ago(280)), verdict_at=_at(_ago(279)))
+        # Inside and outside the 60-day cooldown, counted back from TODAY.
+        pitch("Cooling Down", "Suggested", _at(_ago(25)))
+        pitch("Long Ago Pitch", "Suggested", _at(_ago(136)))
         # Written out of order: the rows' turn_position decides what the reader sees first.
         bare = pitch("Bare Pick", "Suggested", _at(TODAY, 10), turn_id=turn_id, turn_position=1)
         tagged_pitch = pitch(
@@ -220,12 +229,12 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         return frozenset(ids[n] for n in names)
 
     assert state == ReaderState(
-        read_work_ids=by_title("Old Favourite", "Recent Read"),
-        reread_eligible_work_ids=by_title("Old Favourite"),
+        read_work_ids=by_title("Old Favourite", "Recent Read", "Just Eligible", "Not Yet Eligible"),
+        reread_eligible_work_ids=by_title("Old Favourite", "Just Eligible"),
         to_read_work_ids=by_title("On The List", "Tagged Pick"),
         dismissed_work_ids=by_title("Not For Me"),
         cooling_work_ids=by_title("Cooling Down", "Bare Pick", "Tagged Pick", "Other Turn"),
-        history_titles=frozenset({"Old Favourite", "Recent Read"}),
+        history_titles=frozenset({"Old Favourite", "Recent Read", "Just Eligible", "Not Yet Eligible"}),
     )
     assert picks == (
         Pick(
