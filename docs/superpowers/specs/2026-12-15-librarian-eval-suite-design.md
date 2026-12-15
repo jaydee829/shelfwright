@@ -205,7 +205,18 @@ same code the app's buttons call. Expectations are stated as sets and properties
   anything else is built. Fallback: the runner records calls itself through ADK's model and
   tool callbacks, which the code already uses (`after_model_callback` on the Explorer).
 - **Configuration**: a file naming the backend, a model per agent (Librarian, Analyst, Critic,
-  Explorer), and any settings. It needs one product change: a model setting per agent, each
+  Explorer), the Gemini transport, and any settings.
+  - **(owner, 2026-12-15)** "Interactions on" is a configuration to measure. ADK 2.14.1 has
+    the switch (`Gemini(use_interactions_api=True)`), which chains turns with
+    `previous_interaction_id` so tool calls and results from earlier turns stay in the model's
+    context. The suite tells us whether that improves results over today's text-only history.
+    - It needs the interaction id stored per conversation and passed into the next turn, which
+      today's "new session every turn" loop does not do. That plumbing is part of the
+      configuration's work, behind a setting that is off by default.
+    - Chaining requires `store=true`: Google then keeps the conversation (55 days by default,
+      configurable down to 7). In the eval that is synthetic and consented data. Turning it on
+      for real readers is a separate owner decision, taken after the results.
+    - The scouts move to the Interactions API separately (project 1), with `store=false`. It needs one product change: a model setting per agent, each
   falling back to today's `GEMINI_MODEL`. Each run logs the configuration, the git revision,
   the snapshot and the case-set version.
 - **Repeats**: 3 per case by default **(call)**.
