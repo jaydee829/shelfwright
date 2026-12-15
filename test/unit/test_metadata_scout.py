@@ -417,3 +417,158 @@ def test_trope_prompt_has_unknown_book_escape(monkeypatch):
     monkeypatch.setattr(scout, "_llm", SimpleNamespace(generate=fake_generate), raising=False)
     scout.search("X", "Y")
     assert "cannot verify" in seen["prompt"].lower()
+
+
+# --- DirectKnowledgeScout on an enforced schema with search (GH #193) ---------------------------------
+
+
+class _JsonLLM:
+    """A GroundedLLM whose generate_json answers come from a queue; records every call."""
+
+    def __init__(self, *answers, prose: str = "", prose_queries=None, prose_record=None):
+        self.answers = list(answers)
+        self.json_calls: list[dict] = []
+        self.prose_calls: list[str] = []
+        self.generate_calls: list[str] = []
+        self._prose = prose
+        self._prose_queries = prose_queries
+        self._prose_record = prose_record
+
+    def generate(self, prompt, grounded=True):
+        self.generate_calls.append(prompt)
+        return self._prose
+
+    def generate_with_grounding(self, prompt):
+        from agentic_librarian.scouts.grounded_llm import GroundedAnswer
+
+        self.prose_calls.append(prompt)
+        return GroundedAnswer(self._prose, self._prose_queries, (), self._prose_record)
+
+    def generate_json(self, prompt, schema, grounded=True, caller="grounded_llm.generate_json"):
+        self.json_calls.append({"prompt": prompt, "schema": schema, "grounded": grounded, "caller": caller})
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _facts(data, searched=True, queries=("project hail mary audiobook",)):
+    from agentic_librarian.scouts.grounded_llm import RECORD_EMPTY, RECORD_PRESENT, StructuredAnswer
+
+    if searched is None:
+        return StructuredAnswer(data, None, None, None, None, "{}")
+    return StructuredAnswer(
+        data, searched, queries if searched else (), (), RECORD_PRESENT if searched else RECORD_EMPTY, "{}"
+    )
+
+
+def _hail_mary():
+    from agentic_librarian.scouts.schemas import AudiobookFacts
+
+    return AudiobookFacts(title="Project Hail Mary", narrators=["Ray Porter"], audio_minutes=970)
+
+
+def _audiobook_scout(llm):
+    return md_scout.DirectKnowledgeScout(api_key="fake-key", llm=llm)
+
+
+def test_audiobook_uses_schema_with_search():
+    from agentic_librarian.scouts.schemas import AudiobookFacts
+
+    llm = _JsonLLM(_facts(_hail_mary()))
+    _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir")
+
+    assert len(llm.json_calls) == 1
+    call = llm.json_calls[0]
+    assert call["schema"] is AudiobookFacts
+    assert call["grounded"] is True
+    assert call["caller"] == "metadata_scout.direct_knowledge"
+    assert "Project Hail Mary" in call["prompt"] and "Andy Weir" in call["prompt"]
+    # schema_search: the schema carries the shape, so the prompt no longer asks for JSON text.
+    assert "json" not in call["prompt"].lower()
+    assert llm.generate_calls == [] and llm.prose_calls == []
+
+
+def test_audiobook_maps_fields():
+    llm = _JsonLLM(_facts(_hail_mary()))
+    result = _audiobook_scout(llm).search("Project Hail Mary", "Andy Weir", format="audiobook")
+
+    assert result == {"title": "Project Hail Mary", "narrator_names": ["Ray Porter"], "audio_minutes": 970}
+
+
+def test_audiobook_answer_without_search_is_not_used():
+    llm = _JsonLLM(_facts(_hail_mary(), searched=False))
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+
+
+def test_audiobook_unknown_search_is_used():
+    """The Claude provider cannot report its searches (None): its answer is used, as today."""
+    llm = _JsonLLM(_facts(_hail_mary(), searched=None))
+    result = _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir")
+
+    assert result == {"title": "Project Hail Mary", "narrator_names": ["Ray Porter"], "audio_minutes": 970}
+
+
+def test_audiobook_no_valid_answer_is_empty():
+    llm = _JsonLLM(_facts(None))
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+
+
+def test_audiobook_answer_with_no_facts_is_empty():
+    """'Leave the fields empty' must not count as a contributing source (GH #98)."""
+    from agentic_librarian.scouts.schemas import AudiobookFacts
+
+    llm = _JsonLLM(_facts(AudiobookFacts(title="Project Hail Mary")))
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+
+
+def test_audiobook_provider_error_still_reaches_scout_manager():
+    """An outage (bad key, quota) is not "no data": it propagates, and ScoutManager reports the
+    scout as failed, as it did before the schema."""
+    llm = _JsonLLM(RuntimeError("API key not valid"))
+    with pytest.raises(RuntimeError, match="API key not valid"):
+        _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir")
+
+
+def test_audiobook_schema_unsupported_falls_back_to_prompt_json():
+    from agentic_librarian.scouts.grounded_llm import RECORD_PRESENT, SchemaUnsupportedError
+
+    llm = _JsonLLM(
+        SchemaUnsupportedError("gemini-x rejected the response schema"),
+        prose='{"title": "Project Hail Mary", "narrators": ["Ray Porter"], "audio_minutes": 970}',
+        prose_queries=("project hail mary audiobook",),
+        prose_record=RECORD_PRESENT,
+    )
+    result = _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir")
+
+    assert result == {"title": "Project Hail Mary", "narrator_names": ["Ray Porter"], "audio_minutes": 970}
+    assert len(llm.json_calls) == 1
+    # Exactly one prompt-JSON call, through the path that reports the search record.
+    assert len(llm.prose_calls) == 1 and llm.generate_calls == []
+    assert "json" in llm.prose_calls[0].lower()
+
+
+def test_audiobook_schema_unsupported_fallback_without_search_is_not_used():
+    from agentic_librarian.scouts.grounded_llm import RECORD_EMPTY, SchemaUnsupportedError
+
+    llm = _JsonLLM(
+        SchemaUnsupportedError("gemini-x rejected the response schema"),
+        prose='{"title": "Project Hail Mary", "narrators": ["Ray Porter"], "audio_minutes": 970}',
+        prose_queries=(),
+        prose_record=RECORD_EMPTY,
+    )
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+    assert len(llm.prose_calls) == 1
+
+
+def test_audiobook_schema_unsupported_fallback_unparseable_is_empty():
+    from agentic_librarian.scouts.grounded_llm import RECORD_PRESENT, SchemaUnsupportedError
+
+    llm = _JsonLLM(
+        SchemaUnsupportedError("gemini-x rejected the response schema"),
+        prose="I could not find it.",
+        prose_queries=("q",),
+        prose_record=RECORD_PRESENT,
+    )
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+    assert len(llm.prose_calls) == 1

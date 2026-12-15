@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from contextlib import suppress
 
 import requests
+from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -18,7 +19,13 @@ from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.grounded_llm import GroundedLLM, get_grounded_llm
+from agentic_librarian.scouts.grounded_llm import (
+    RECORD_PRESENT,
+    GroundedLLM,
+    SchemaUnsupportedError,
+    generate_with_grounding,
+    get_grounded_llm,
+)
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
     AUDIO,
@@ -35,6 +42,7 @@ from agentic_librarian.scouts.record_guard import (
     record_title,
     search_title,
 )
+from agentic_librarian.scouts.schemas import AudiobookFacts
 
 # Load environment variables from .env if present (for local dev)
 try:
@@ -713,8 +721,40 @@ class DirectKnowledgeScout(LLMScout):
     def search(self, title: str, author: str, **kwargs) -> dict:
         return self.scout_audiobook(title, author)
 
+    caller = "metadata_scout.direct_knowledge"
+
     def scout_audiobook(self, title: str, author: str) -> dict:
-        """Uses Gemini with search grounding to find audiobook details."""
+        """Ask the grounded model for an audiobook's narrators and length, as an enforced schema.
+
+        An answer the provider reports as made without any search is not used: narrators and
+        lengths from the model's memory were wrong for indie and Audible-exclusive titles
+        (GH #193). A provider that cannot report its searches (Claude) is trusted as before.
+
+        Returns:
+            ``{"title", "narrator_names", "audio_minutes"}``, or ``{}`` when nothing usable came
+            back. Provider errors (key, quota, outage) propagate, so ScoutManager reports the
+            scout as failed rather than as having found nothing.
+        """
+        prompt = f"""
+        Find the official audiobook duration and narrators for:
+        Title: {title}
+        Author: {author}
+
+        CRITICAL: Use the provided search results to verify these facts.
+        If the information is not definitively found, leave the fields empty.
+        DO NOT guess or provide info from your internal memory if it is not verified by search.
+        """
+        try:
+            answer = self._llm.generate_json(prompt, AudiobookFacts, grounded=True, caller=self.caller)
+        except SchemaUnsupportedError:
+            logger.warning("%s: schema refused; falling back to prompt JSON", self.caller, exc_info=True)
+            return self._prompt_json_fallback(title, author)
+        if answer.data is None or answer.searched is False:
+            return {}
+        return self._facts(answer.data)
+
+    def _prompt_json_fallback(self, title: str, author: str) -> dict:
+        """The pre-schema prompt, sent once through the path that reports the search record."""
         prompt = f"""
         Find the official audiobook duration and narrators for:
         Title: {title}
@@ -729,18 +769,30 @@ class DirectKnowledgeScout(LLMScout):
         If the information is not definitively found, return an empty object {{}}.
         DO NOT guess or provide info from your internal memory if it is not verified by search.
         """
+        answer = generate_with_grounding(self._llm, prompt)
+        if (
+            answer.search_queries is not None
+            and not answer.search_queries
+            and answer.grounding_record != RECORD_PRESENT
+        ):
+            return {}
+        data = self._safe_extract_json(answer.text, title, author)
+        if not data:
+            return {}
+        try:
+            facts = AudiobookFacts.model_validate(data)
+        except ValidationError:
+            logger.warning("%s: fallback answer did not validate", self.caller)
+            return {}
+        return self._facts(facts)
 
-        text = self._llm.generate(prompt, grounded=True)
-        data = self._safe_extract_json(text, title, author)
-        if data is None:
-            prompt += "\n\nSTRICT: Return valid JSON ONLY."
-            text = self._llm.generate(prompt, grounded=True)
-            data = self._safe_extract_json(text, title, author, retry_count=1)
-
-        if data and "narrators" in data:
-            data["narrator_names"] = data.pop("narrators")
-
-        return data or {}
+    @staticmethod
+    def _facts(facts: AudiobookFacts) -> dict:
+        # An answer with neither narrators nor a length says nothing about the audiobook, and a
+        # truthy dict would count the scout as a contributing source (GH #98).
+        if not facts.narrators and facts.audio_minutes is None:
+            return {}
+        return {"title": facts.title, "narrator_names": list(facts.narrators), "audio_minutes": facts.audio_minutes}
 
 
 class LLMTropeScout(LLMScout):
