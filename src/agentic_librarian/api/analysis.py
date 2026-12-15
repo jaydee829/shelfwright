@@ -113,7 +113,7 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
                 tagged_names.append(style_reads.cloud_tag_names(tagged[work.id]))
 
         style_radar = analysis_style.aggregate_radar(tagged_scores)
-        author_style_radars = analysis_style.author_styles(author_reads, style_radar)
+        radars_by_author = analysis_style.author_radars(author_reads, style_radar)
         style_cloud = analysis_style.aggregate_cloud(tagged_names)
 
         return {
@@ -131,5 +131,5 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             "narrators": _ranked(narrators),
             "style_radar": style_radar,
             "style_cloud": style_cloud,
-            "author_styles": author_style_radars,
+            "author_radars": radars_by_author,
         }

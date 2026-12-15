@@ -68,7 +68,7 @@ class AuthorRead:
     scores: Mapping[str, float] | None
 
 
-def author_styles(
+def author_radars(
     reads: Iterable[AuthorRead],
     reader_radar: Mapping[str, float | None],
     top_n: int = TOP_AUTHORS,

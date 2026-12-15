@@ -57,7 +57,7 @@ export default function AnalysisView() {
       </Section>
 
       <Section title="The shape of your reading">
-        <AuthorStyleCompare radar={data.style_radar} authorStyles={data.author_styles} />
+        <AuthorStyleCompare radar={data.style_radar} authorStyles={data.author_radars} />
       </Section>
 
       <Section title="Your signature tropes">

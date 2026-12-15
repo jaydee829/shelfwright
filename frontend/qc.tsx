@@ -126,7 +126,7 @@ const analysis = {
   ],
   // GH #71: top authors for the comparison. Susanna Clarke has too few tagged books, so the
   // defaults skip her (select her to see the not-enough-data note).
-  author_styles: {
+  author_radars: {
     min_tagged_works: 3,
     authors: [
       { author_id: 'a1', author: 'Brandon Sanderson', work_count: 9, tagged_work_count: 9, enough_data: true,

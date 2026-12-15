@@ -126,7 +126,7 @@ export interface Analysis {
   narrators: Ranked[]
   style_radar?: StyleRadar
   style_cloud?: Ranked[]
-  author_styles?: AuthorStyles
+  author_radars?: AuthorStyles
 }
 
 /** One book the Librarian presented in a reply (GH #163): a Save / Not for me row. */

@@ -206,7 +206,7 @@ def test_analysis_empty_user_has_empty_style_fields(client):
     body = client.get("/api/analysis").json()
     assert body["style_cloud"] == []
     assert all(v is None for v in body["style_radar"].values())
-    assert body["author_styles"] == {"min_tagged_works": 3, "authors": []}
+    assert body["author_radars"] == {"min_tagged_works": 3, "authors": []}
 
 
 # --- per-author radars (GH #71) ---------------------------------------------------------------------
@@ -229,7 +229,7 @@ def _read_by(manager, author, n, *, user_id=DEFAULT_USER_ID, styles=None, prefix
         )
 
 
-def test_author_styles_score_each_author_like_the_aggregate_for_this_reader_only(client, db_url):
+def test_author_radars_score_each_author_like_the_aggregate_for_this_reader_only(client, db_url):
     manager = DatabaseManager(db_url)
     other_id = uuid4()
     with manager.get_session() as s:
@@ -243,7 +243,7 @@ def test_author_styles_score_each_author_like_the_aggregate_for_this_reader_only
 
     body = client.get("/api/analysis").json()
 
-    styles = body["author_styles"]
+    styles = body["author_radars"]
     assert styles["min_tagged_works"] == 3
     rows = styles["authors"]
     assert [r["author"] for r in rows] == ["Le Guin", "Butcher", "Sanderson"]
@@ -266,7 +266,7 @@ def test_author_styles_score_each_author_like_the_aggregate_for_this_reader_only
     assert body["style_radar"]["pace"] == pytest.approx(2 / 5)
 
 
-def test_author_styles_add_no_query_per_author(client, db_url):
+def test_author_radars_add_no_query_per_author(client, db_url):
     """The per-author radar reads the contributors the endpoint already loads: the statement
     count of a page load does not grow with the number of authors."""
     from sqlalchemy import event
@@ -291,6 +291,6 @@ def test_author_styles_add_no_query_per_author(client, db_url):
     finally:
         event.remove(engine, "before_cursor_execute", record)
 
-    assert len(body["author_styles"]["authors"]) == 5
-    assert all(r["enough_data"] for r in body["author_styles"]["authors"])
+    assert len(body["author_radars"]["authors"]) == 5
+    assert all(r["enough_data"] for r in body["author_radars"]["authors"])
     assert five_authors == one_author

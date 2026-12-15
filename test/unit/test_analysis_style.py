@@ -91,7 +91,7 @@ def test_a_single_author_reader_gets_the_aggregate_numbers_for_that_author():
     reads = [_read("Le Guin", f"w{i}", s) for i, s in enumerate(scores)]
     reader = m.aggregate_radar(scores)
 
-    row = m.author_styles(reads, reader)["authors"][0]
+    row = m.author_radars(reads, reader)["authors"][0]
 
     assert row["scores"] == reader
     assert row["enough_data"] is True
@@ -105,7 +105,7 @@ def test_scores_are_averaged_per_read_like_the_aggregate_so_a_reread_counts_twic
     reads += [_read("A", "w3", {"pace": 0.0})]
     reader = m.aggregate_radar([r.scores for r in reads])
 
-    row = m.author_styles(reads, reader, min_tagged_works=1)["authors"][0]
+    row = m.author_radars(reads, reader, min_tagged_works=1)["authors"][0]
 
     assert row["scores"]["pace"] == reader["pace"] == 0.5
     assert row["work_count"] == 3  # distinct works, not reads
@@ -114,7 +114,7 @@ def test_scores_are_averaged_per_read_like_the_aggregate_so_a_reread_counts_twic
 def test_an_author_with_too_few_tagged_books_is_flagged_and_gets_no_shape():
     reads = [_read("Few", "w1", _FULL), _read("Few", "w2", _FULL), _read("Few", "w3", None)]
 
-    row = m.author_styles(reads, _READER)["authors"][0]
+    row = m.author_radars(reads, _READER)["authors"][0]
 
     assert m.MIN_TAGGED_WORKS == 3
     assert row["enough_data"] is False
@@ -125,7 +125,7 @@ def test_an_author_with_too_few_tagged_books_is_flagged_and_gets_no_shape():
 def test_a_tagged_book_with_no_scale_tag_is_not_style_data():
     reads = [_read("A", f"w{i}", _FULL) for i in range(2)] + [_read("A", "w2", {})]
 
-    row = m.author_styles(reads, _READER)["authors"][0]
+    row = m.author_radars(reads, _READER)["authors"][0]
 
     assert (row["tagged_work_count"], row["enough_data"]) == (2, False)
 
@@ -135,7 +135,7 @@ def test_an_author_missing_an_axis_the_reader_shape_has_is_flagged():
     without inventing a point."""
     reads = [_read("A", f"w{i}", {"pace": 1.0, "density": 0.5}) for i in range(3)]
 
-    row = m.author_styles(reads, _READER)["authors"][0]
+    row = m.author_radars(reads, _READER)["authors"][0]
 
     assert row["enough_data"] is False
     assert row["scores"] is None
@@ -149,7 +149,7 @@ def test_top_n_by_distinct_works_then_name():
     reads += [_read("Three", "h0", _FULL)] * 4  # rereads do not move an author up
     reads += [_read("One", "o", _FULL)]
 
-    result = m.author_styles(reads, _READER, top_n=3)
+    result = m.author_radars(reads, _READER, top_n=3)
 
     assert [row["author"] for row in result["authors"]] == ["Three", "Alpha", "Two"]
     assert result["min_tagged_works"] == m.MIN_TAGGED_WORKS
@@ -160,7 +160,7 @@ def test_two_authors_with_the_same_name_stay_apart():
     reads = [_read("Smith", f"a{i}", _FULL, author_id="a") for i in range(3)]
     reads += [_read("Smith", "b0", _FULL, author_id="b")]
 
-    rows = m.author_styles(reads, _READER)["authors"]
+    rows = m.author_radars(reads, _READER)["authors"]
 
     assert [(r["author_id"], r["work_count"]) for r in rows] == [("a", 3), ("b", 1)]
 
@@ -168,10 +168,10 @@ def test_two_authors_with_the_same_name_stay_apart():
 def test_a_co_written_book_counts_for_each_author():
     reads = [_read("A", f"w{i}", _FULL) for i in range(3)] + [_read("B", f"w{i}", _FULL) for i in range(3)]
 
-    rows = _by_name(m.author_styles(reads, _READER))
+    rows = _by_name(m.author_radars(reads, _READER))
 
     assert rows["A"]["scores"] == rows["B"]["scores"] == _READER
 
 
 def test_no_reads_means_no_authors():
-    assert m.author_styles([], m.aggregate_radar([])) == {"min_tagged_works": m.MIN_TAGGED_WORKS, "authors": []}
+    assert m.author_radars([], m.aggregate_radar([])) == {"min_tagged_works": m.MIN_TAGGED_WORKS, "authors": []}

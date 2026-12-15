@@ -50,7 +50,7 @@ describe('AnalysisView', () => {
     const scores = { ...base.style_radar!, pace: 0.1 }
     vi.mocked(getAnalysis).mockResolvedValueOnce({
       ...base,
-      author_styles: {
+      author_radars: {
         min_tagged_works: 3,
         authors: [{ author_id: 'a1', author: 'Herbert', work_count: 4, tagged_work_count: 4, enough_data: true, scores }],
       },
