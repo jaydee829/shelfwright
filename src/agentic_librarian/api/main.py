@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
-from sqlalchemy import func, text
+from sqlalchemy import exists, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -40,6 +40,7 @@ from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.migration_guard import check_migrations
 from agentic_librarian.db.models import (
+    Author,
     Edition,
     ReadingHistory,
     Work,
@@ -188,20 +189,67 @@ def _history_options():
     ]
 
 
+HISTORY_SEARCH_MAX_CHARS = 200
+
+
+def _like_contains(term: str) -> str:
+    """`%term%` with the term's own LIKE wildcards (and the escape char) made literal."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _history_filtered_query(session, user_id: UUID, q: str | None):
+    """The reader's history rows, optionally narrowed to those matching every term of `q`.
+
+    A term matches when it is a case-insensitive substring of the work title or of the name of
+    any author the row displays. The author test is an EXISTS rather than a join so a multi-author work
+    cannot multiply rows (which would break LIMIT/OFFSET). There is no normalized title/name
+    column to search; `uq_authors_name_lower` indexes lower(name) but a substring ILIKE cannot
+    use it, so this is a scan of one reader's rows only (user_id scoping runs first).
+    """
+    query = (
+        session.query(ReadingHistory)
+        .join(Edition)
+        .join(Work)
+        .filter(ReadingHistory.user_id == user_id)  # my history, not the commons (ADR-048)
+    )
+    for term in (q or "").split():
+        pattern = _like_contains(term)
+        author_match = (
+            exists()
+            .where(WorkContributor.work_id == Work.id)
+            .where(WorkContributor.author_id == Author.id)
+            .where(WorkContributor.role == "Author")  # the same contributors the row displays
+            .where(Author.name.ilike(pattern, escape="\\"))
+        )
+        query = query.filter(or_(Work.title.ilike(pattern, escape="\\"), author_match))
+    return query
+
+
 @api_router.get("/history")
 def get_history(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    q: str | None = Query(None),
     user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
 ):
-    """Paginated reading log, newest first (INF-029 — mirrors /works)."""
+    """Paginated reading log, newest first (INF-029 — mirrors /works).
+
+    `q` narrows it to books whose title or author matches every whitespace-separated term
+    (GH #107); `limit`/`offset` then page the filtered set.
+    """
+    if q is not None and len(q) > HISTORY_SEARCH_MAX_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "query_too_long",
+                "message": f"Search is too long (max {HISTORY_SEARCH_MAX_CHARS} characters).",
+            },
+        )
     with db_manager.get_session() as session:
         # Query reading history with eager loading for efficiency
         history_entries = (
-            session.query(ReadingHistory)
-            .join(Edition)
-            .join(Work)
-            .filter(ReadingHistory.user_id == user.id)  # my history, not the commons (ADR-048)
+            _history_filtered_query(session, user.id, q)
             # joinedload on the to-many Work.contributors is safe under LIMIT *here* (unlike
             # /works): the paginated root is ReadingHistory and the collection sits two to-one
             # hops below it, so SQLAlchemy subquery-wraps the LIMIT against ReadingHistory rows.

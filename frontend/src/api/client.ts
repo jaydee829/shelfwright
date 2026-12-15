@@ -242,8 +242,10 @@ export async function submitAccessRequest(firstName: string, lastName: string): 
   return readAccessRequest(res, 'request access')
 }
 
-export function getHistory(limit = 50, offset = 0): Promise<HistoryItem[]> {
-  return getJson<HistoryItem[]>(`/history?limit=${limit}&offset=${offset}`)
+/** `q` narrows the log to books whose title or author matches every word (GH #107). */
+export function getHistory(limit = 50, offset = 0, q?: string): Promise<HistoryItem[]> {
+  const search = q ? `&q=${encodeURIComponent(q)}` : ''
+  return getJson<HistoryItem[]>(`/history?limit=${limit}&offset=${offset}${search}`)
 }
 
 export async function deleteHistory(id: string): Promise<void> {

@@ -378,3 +378,72 @@ def test_patch_notes_only_never_enqueues(two_user_client, monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["enrichment_enqueued"] is False
     assert calls == []
+
+
+@pytest.fixture()
+def searchable(two_user_client, db_url):
+    """Three of my reads plus a friend's read of a matching title, to prove scoping."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        butcher = AuthorModel(name="Jim Butcher")
+        sanderson = AuthorModel(name="Brandon Sanderson")
+        wild = AuthorModel(name="Wild_Card 100%")
+        w1 = Work(title="Storm Front", contributors=[WorkContributor(author=butcher, role="Author")])
+        w2 = Work(title="The Way of Kings", contributors=[WorkContributor(author=sanderson, role="Author")])
+        w3 = Work(title="Plain Title", contributors=[WorkContributor(author=wild, role="Author")])
+        editions = [Edition(work=w, format="ebook") for w in (w1, w2, w3)]
+        session.add_all([butcher, sanderson, wild, w1, w2, w3, *editions])
+        session.flush()
+        for i, e in enumerate(editions):
+            session.add(ReadingHistory(edition_id=e.id, user_id=DEFAULT_USER_ID, date_completed=date(2020, 1, 10 + i)))
+        session.add(ReadingHistory(edition_id=editions[0].id, user_id=FRIEND_ID, date_completed=date(2020, 2, 1)))
+        session.flush()
+    return two_user_client(DEFAULT_USER_ID, DEFAULT_USER_EMAIL)
+
+
+def _titles(resp):
+    assert resp.status_code == 200
+    return [h["title"] for h in resp.json()]
+
+
+def test_history_search_matches_title_or_author_case_insensitively(searchable):
+    assert _titles(searchable.get("/api/history", params={"q": "STORM"})) == ["Storm Front"]
+    assert _titles(searchable.get("/api/history", params={"q": "sanderson"})) == ["The Way of Kings"]
+
+
+def test_history_search_terms_are_anded_across_title_and_author(searchable):
+    assert _titles(searchable.get("/api/history", params={"q": "butcher storm"})) == ["Storm Front"]
+    assert _titles(searchable.get("/api/history", params={"q": "butcher kings"})) == []
+
+
+def test_history_search_never_returns_another_users_rows(searchable):
+    # Both users read Storm Front; only mine comes back.
+    rows = searchable.get("/api/history", params={"q": "storm"}).json()
+    assert [r["date_completed"] for r in rows] == ["2020-01-10"]
+
+
+def test_history_search_treats_like_wildcards_literally(searchable):
+    assert _titles(searchable.get("/api/history", params={"q": "%"})) == ["Plain Title"]
+    assert _titles(searchable.get("/api/history", params={"q": "_"})) == ["Plain Title"]
+    assert _titles(searchable.get("/api/history", params={"q": "d_c"})) == ["Plain Title"]
+    assert _titles(searchable.get("/api/history", params={"q": "St_rm"})) == []
+
+
+def test_history_search_blank_q_returns_everything(searchable):
+    # My three seeded reads plus the base fixture's "Shared Book".
+    assert len(_titles(searchable.get("/api/history", params={"q": "  "}))) == 4
+
+
+def test_history_search_paging_applies_to_the_filtered_set(searchable, db_url):
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        edition = session.query(Edition).join(Work).filter(Work.title == "Storm Front").first()
+        for d in (date(2021, 1, 1), date(2022, 1, 1)):
+            session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=d))
+        session.flush()
+    first = searchable.get("/api/history", params={"q": "storm", "limit": 2, "offset": 0}).json()
+    second = searchable.get("/api/history", params={"q": "storm", "limit": 2, "offset": 2}).json()
+    assert [h["date_completed"] for h in first] == ["2022-01-01", "2021-01-01"]
+    assert [h["date_completed"] for h in second] == ["2020-01-10"]
+    # A matched work lists all its authors, not only the matching one.
+    assert second[0]["authors"] == ["Jim Butcher"]
