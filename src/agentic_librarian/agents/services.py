@@ -272,7 +272,7 @@ ADK_LIBRARIAN_INSTRUCTION = """
             - Presenting saves nothing. The reader saves a book with its Save button, or by asking you.
             - A pick returned under "refused" gets no row: leave it out of your reply and recommend
               something else. "cooldown" means you pitched it to this reader recently; "dismissed" means
-              they marked it Not for me.
+              they marked it Not for me; "already_read" means they finished it less than 2 years ago.
             - Set 'reader_asked' to true on a pick only when the reader named or described the book in this
               conversation and asked for it ("tell me about Piranesi again", "that heist one you
               mentioned"). Never set it to get around a refusal.

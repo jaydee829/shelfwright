@@ -6,7 +6,7 @@ from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
@@ -1049,6 +1049,10 @@ _REFUSALS = {
         "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
         " described this book in this conversation, call again with reader_asked=true."
     ),
+    "already_read": (
+        "The reader finished this book less than 2 years ago. Recommend a different book. Only if the reader"
+        " named or described this book in this conversation and asked for it, call again with reader_asked=true."
+    ),
     "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
     "missing_title": (
         "Each pick needs 'title': the title you are using for this book in your reply. Nothing was recorded for"
@@ -1148,7 +1152,7 @@ class RecommendationPick(BaseModel):
         default=False,
         description=(
             "true ONLY when the reader named or described this book in this conversation and asked for it."
-            " It overrides the hold on recently pitched and Not for me books."
+            " It overrides the hold on recently pitched, recently read and Not for me books."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1168,6 +1172,24 @@ class RecommendationPick(BaseModel):
             " the book's card. A title that is not in their history is dropped. Leave empty rather than guess."
         ),
     )
+
+
+def _latest_completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
+    """Each given work's most recent completion by this reader. History rows are per
+    edition, so a work counts as read when any of its editions was finished."""
+    return (
+        select(Edition.work_id, func.max(ReadingHistory.date_completed))
+        .join(Edition, Edition.id == ReadingHistory.edition_id)
+        .where(ReadingHistory.user_id == user_id, Edition.work_id.in_(work_ids))
+        .group_by(Edition.work_id)
+    )
+
+
+def _latest_completions(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
+    """{work_id: latest date_completed} for the works this reader has finished; one query."""
+    if not work_ids:
+        return {}
+    return dict(session.execute(_latest_completions_select(user_id, work_ids)).tuples().all())
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
@@ -1219,7 +1241,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
-    "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
+    "already_read" (the reader finished it less than 2 years ago), "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
     not this work_id's title), "missing_title", "too_many". The other books in the same call
     are still presented.
 
@@ -1256,6 +1278,8 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
             position = _next_turn_position(session, user_id, turn_id)
+            candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
+            last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
@@ -1284,6 +1308,11 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
                     reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    # The candidate-search rule (reread_eligibility), applied here too because
+                    # the model can present ids from anywhere. Unlike block_reason's holds, a
+                    # To Read entry does not lift it: the book is still one they just read.
+                    if reason is None and work_id in last_read and not reread_eligibility(last_read[work_id])[0]:
+                        reason = "already_read"
                     if reason is not None:
                         _refuse(raw_id, reason)
                         continue

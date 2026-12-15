@@ -48,6 +48,8 @@ CHARTER_PARITY_PHRASES = [
     "The book you present must be the book you name",
     "as the pick's 'title'",
     '"title_mismatch"',
+    # #193: the tool refuses a book the reader finished less than 2 years ago.
+    '"already_read" means they finished it less than 2 years ago',
     "get THAT volume's work id with 'enrich_and_persist_work' first and present it",
     "Never present one volume's id while naming another",
     "A different volume is a different work with its own id",

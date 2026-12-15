@@ -5,13 +5,18 @@ test/integration/test_pitch_tools_db.py (db_integration)."""
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from google.adk.tools import FunctionTool
+from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.agents.services import make_async_tool
+from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
 from agentic_librarian.mcp.server import RecommendationPick
 
@@ -295,3 +300,155 @@ def test_new_tools_fail_closed_without_a_user(fn, args):
     with as_user(None), patch("agentic_librarian.mcp.server.db_manager") as db, pytest.raises(RuntimeError):
         getattr(server, fn)(*args)
     db.get_session.assert_not_called()
+
+
+# --- already_read: a book the reader finished recently is refused (#193) -----------------------
+#
+# The session is a mock, so these pin the tool's decision and every side effect it hands to
+# the pitch service. The query that finds the completion dates is pinned by compiling it
+# below and executed for real in test/integration/test_pitch_tools_db.py (db_integration).
+
+_ME = uuid4()
+_RECENT = 30  # days ago: inside the 2-year window
+_LONG_AGO = 3 * 365  # days ago: a legitimate re-read
+
+
+def _days_ago(days: int) -> date:
+    return date.today() - timedelta(days=days)
+
+
+def _present(picks, completions, *, block=None):
+    """Run present_recommendations against a mocked session; returns (result, mocks).
+
+    `completions` is what the batch history query finds: {work_id: date_completed}."""
+
+    def _record(_session, **kw):
+        return SimpleNamespace(turn_position=kw["turn_position"], because_tropes=[], because_title=None), True
+
+    with (
+        as_user(_ME),
+        as_turn(uuid4(), uuid4()),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=0),
+        patch.object(server, "_latest_completions", return_value=completions) as latest,
+        patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
+        patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
+        patch.object(server.pitches, "validate_because", return_value=([], None)),
+        patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        out = server.present_recommendations(picks)
+    mocks = SimpleNamespace(
+        latest=latest, block_reason=block_reason, clear_dismissal=clear_dismissal, record_pitch=record_pitch
+    )
+    return out, mocks
+
+
+def _book(work_id, **extra) -> dict:
+    return {"work_id": str(work_id), "title": "Book", "justification": "why", **extra}
+
+
+def _recorded(record_pitch) -> list[tuple]:
+    return [(c.kwargs["work_id"], c.kwargs["turn_position"]) for c in record_pitch.call_args_list]
+
+
+def _presented_item(work_id) -> dict:
+    return {
+        "work_id": str(work_id),
+        "title": "Book",
+        "authors": ["An Author"],
+        "state": "none",
+        "because_tropes": [],
+        "because_title": None,
+    }
+
+
+def test_present_refuses_a_book_finished_recently_and_records_nothing():
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(_RECENT)})
+
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": str(work), "reason": "already_read", "message": server._REFUSALS["already_read"]}],
+    }
+    assert "less than 2 years ago" in out["refused"][0]["message"]
+    assert "reader_asked=true" in out["refused"][0]["message"]
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+
+
+@pytest.mark.parametrize("days", [_LONG_AGO, None], ids=["read_3_years_ago", "never_read"])
+def test_present_presents_a_book_read_long_ago_or_never(days):
+    work = uuid4()
+    out, mocks = _present([_book(work)], {} if days is None else {work: _days_ago(days)})
+
+    assert out == {"presented": [_presented_item(work)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+
+
+def test_present_asks_for_every_pick_in_one_history_query_for_this_reader():
+    first, second, third = uuid4(), uuid4(), uuid4()
+    _out, mocks = _present([_book(first), _book(second), _book(third)], {})
+
+    mocks.latest.assert_called_once()
+    _session, user_id, work_ids = mocks.latest.call_args.args
+    assert user_id == _ME
+    assert set(work_ids) == {first, second, third}
+
+
+def test_present_mixed_call_refuses_the_recent_read_and_presents_the_rest_in_order():
+    fresh, recent, reread = uuid4(), uuid4(), uuid4()
+    out, mocks = _present(
+        [_book(fresh), _book(recent), _book(reread)],
+        {recent: _days_ago(_RECENT), reread: _days_ago(_LONG_AGO)},
+    )
+
+    assert out["presented"] == [_presented_item(fresh), _presented_item(reread)]
+    assert out["refused"] == [
+        {"work_id": str(recent), "reason": "already_read", "message": server._REFUSALS["already_read"]}
+    ]
+    # the refused pick consumes no position
+    assert _recorded(mocks.record_pitch) == [(fresh, 0), (reread, 1)]
+
+
+def test_present_reader_asked_overrides_already_read_as_it_does_cooldown_and_dismissed():
+    """reader_asked lifts every hold the tool places on a book the reader named and asked
+    for: a reader asking about a book they finished last month gets its row."""
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {work: _days_ago(_RECENT)})
+
+    assert out == {"presented": [_presented_item(work)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+    mocks.block_reason.assert_not_called()
+    mocks.clear_dismissal.assert_called_once()
+
+
+def test_present_existing_refusals_keep_their_reason():
+    """A book that is both dismissed and recently read reports the pitch service's reason."""
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(_RECENT)}, block="dismissed")
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(str(work), "dismissed")]
+    mocks.record_pitch.assert_not_called()
+
+
+def test_latest_completions_query_is_scoped_to_the_reader_and_grouped_by_work():
+    reader, work = uuid4(), uuid4()
+    compiled = server._latest_completions_select(reader, [work]).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert sql.startswith("SELECT editions.work_id, max(reading_history.date_completed)")
+    assert "FROM reading_history JOIN editions ON editions.id = reading_history.edition_id" in sql
+    assert "reading_history.user_id = %(user_id_1)s" in sql
+    assert "editions.work_id IN (__[POSTCOMPILE_work_id_1])" in sql
+    assert sql.endswith("GROUP BY editions.work_id")
+    assert compiled.params["user_id_1"] == reader
+    assert compiled.params["work_id_1"] == [work]
+
+
+def test_present_description_names_already_read():
+    description = " ".join(
+        FunctionTool(make_async_tool(server.present_recommendations))._get_declaration().description.split()
+    )
+    assert '"already_read" (the reader finished it less than 2 years ago)' in description
