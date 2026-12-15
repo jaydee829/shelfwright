@@ -81,7 +81,7 @@ def assert_eval_database(url: str, *, connect: bool = True) -> None:
 
     if not connect:
         return
-    engine = create_engine(url)
+    engine = create_engine(url, hide_parameters=True)
     try:
         with engine.connect() as connection:
             assert_not_cloud_sql(connection)

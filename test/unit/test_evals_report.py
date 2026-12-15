@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,10 @@ PARAMS = {
     "git_dirty": "False",
     "snapshot_id": "20261215",
     "case_set_hash": "f" * 64,
-    "prompt_sha256.librarian": "1" * 64,
+    "prompt.librarian.version": "3",
+    "prompt.librarian.sha256": "ab" * 32,
+    "prompt.analyst.version": "1",
+    "prompt.analyst.sha256": "cd" * 32,
     "today": "2026-12-15",
 }
 
@@ -221,15 +225,15 @@ def test_cost_and_speed_are_weighted_by_message_steps() -> None:
 
 
 def test_untraced_and_early_failed_steps_add_up_missing_metrics_as_zero() -> None:
-    one = RepeatResult("r1", PARAMS, {"steps_calls_not_traced": 2.0}, ())
-    two = RepeatResult("r2", PARAMS, {"steps_failed_before_model_call": 1.0}, ())
+    one = RepeatResult("r1", PARAMS, {"steps_calls_not_traced": 2.0}, (_result(CASES[0], {}),))
+    two = RepeatResult("r2", PARAMS, {"steps_failed_before_model_call": 1.0}, (_result(CASES[0], {}),))
     summary = summarise_repeats([one, two], PRICES)
 
     assert (summary.steps_calls_not_traced, summary.steps_failed_before_model_call) == (2, 1)
     markdown = to_markdown(summary)
     assert "whose model calls were not traced: 2" in markdown
     assert "failed before their first model call: 1" in markdown
-    quiet = to_markdown(summarise_repeats([RepeatResult("r3", PARAMS, {}, ())], PRICES))
+    quiet = to_markdown(summarise_repeats([RepeatResult("r3", PARAMS, {}, (_result(CASES[0], {}),))], PRICES))
     assert "not traced" not in quiet and "before their first model call" not in quiet
 
 
@@ -246,7 +250,11 @@ def test_markdown_names_every_scorer_the_parameters_and_the_not_checkable_counts
     held_back = next(line for line in markdown.splitlines() if line.startswith("| no_held_back "))
     assert [cell.strip() for cell in held_back.strip("|").split("|")][:5] == ["no_held_back", "1", "0", "1", "0"]
     for key, value in PARAMS.items():
-        assert f"| {key} | {value} |" in markdown
+        if not key.startswith("prompt."):
+            assert f"| {key} | {value} |" in markdown
+    # Prompts get their own table: name, version and the digest's first 12 characters.
+    assert "| librarian | 3 | abababababab |" in markdown and "| analyst | 1 | cdcdcdcdcdcd |" in markdown
+    assert "ab" * 32 not in markdown
     assert markdown.index("| config.name |") < markdown.index("| pick_count |")
     assert "run-1" in markdown
 
@@ -282,6 +290,32 @@ def test_markdown_never_names_a_real_readers_titles_or_works() -> None:
     assert "1 failure in the real readers' cases" in markdown
 
 
+def test_each_runs_case_count_is_carried_and_shown() -> None:
+    summary = summarise_repeats(_two_repeats(), PRICES)
+
+    assert summary.cases_read == (5, 5)
+    assert summary.warnings == ()
+    markdown = to_markdown(summary)
+    assert "| run-1 | 5 |" in markdown and "| run-2 | 5 |" in markdown
+    assert markdown.index("Cases read") < markdown.index("## All cases")
+
+
+def test_a_run_with_no_cases_is_refused_naming_the_run() -> None:
+    with pytest.raises(report.EmptyRunError, match="run-empty"):
+        summarise_repeats([_two_repeats()[0], RepeatResult("run-empty", PARAMS, {}, ())], PRICES)
+
+
+def test_repeats_of_one_configuration_reading_different_case_counts_are_warned_about() -> None:
+    first, second = _two_repeats()
+    short = RepeatResult("run-2", PARAMS, {}, second.cases[:3])
+    other_config = RepeatResult("run-3", {**PARAMS, "config.name": "other"}, {}, second.cases[:1])
+    summary = summarise_repeats([first, short, other_config], PRICES)
+
+    (warning,) = summary.warnings
+    assert "baseline" in warning and "run-1: 5" in warning and "run-2: 3" in warning
+    assert f"Warning: {warning}" in to_markdown(summary)
+
+
 def test_the_real_readers_are_the_ones_the_copy_knows() -> None:
     from agentic_librarian.evals.readers import READER_EMAIL_ENV
 
@@ -309,60 +343,106 @@ def mlflow_store(tmp_path: Path) -> Iterator[str]:
         mlflow.tracking.fluent._active_experiment_id = saved_experiment
 
 
-def test_summarise_reads_cases_scores_and_records_back_from_mlflow(mlflow_store: str, tmp_path: Path) -> None:
+def test_summarise_reads_back_what_the_real_suite_writes(
+    mlflow_store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_suite with only the database steps and the case runner faked: the parameters,
+    the prompt artifacts, the cost metrics and the scorer feedback are the suite's own."""
     import mlflow
     from mlflow.genai.scorers import scorer
 
+    from agentic_librarian.evals import runner, suite
+    from agentic_librarian.evals.config import EvalConfig, SpendLedger
     from agentic_librarian.evals.scorers import mlflow_scorers
 
-    mlflow.set_tracking_uri(mlflow_store)
-    mlflow.set_experiment("report-round-trip")
-    os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "True"
+    def configure(uri: str, experiment: str) -> str:
+        os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
+        mlflow.set_tracking_uri(uri)
+        if mlflow.get_experiment_by_name(experiment) is None:
+            mlflow.create_experiment(experiment, artifact_location=(tmp_path / "artifacts").as_uri())
+        return mlflow.set_experiment(experiment).experiment_id
+
+    calls: dict[str, int] = {}
+    model_call = ModelCall("Librarian", "m", None, 1000, 10, None)
+    picks = {"one": 3, "two": 1, "three": 3}
+
+    def fake_run_case(case: Case, **kwargs: object) -> CaseRecord:
+        calls[case.id] = calls.get(case.id, 0) + 1
+        fields: dict[str, object] = {
+            "turn_id": "t",
+            "picks": tuple(_pick(f"{case.id}-w{i}") for i in range(picks[case.id])),
+            "model_calls": (model_call,),
+        }
+        if calls[case.id] == 2 and case.id == "two":
+            fields["model_calls"] = ()  # ran, but the trace caught no model call
+        if calls[case.id] == 2 and case.id == "three":
+            fields.update(model_calls=(), picks=(), error="RuntimeError: failed before the model")
+        return CaseRecord(case_id=case.id, reader=case.reader, steps=(runner._step_record(case, 0, **fields),))
+
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": None}, date.today()))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: type("M", (), {"snapshot_id": "20261215"})())
+    monkeypatch.setattr(suite, "configure_tracing", configure)
+    monkeypatch.setattr(
+        suite, "create_run_database", lambda admin, template, key: f"postgresql://u:p@localhost/eval_run_{key}"
+    )
+    monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: None)
+    monkeypatch.setattr(suite, "run_case", fake_run_case)
+    monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
     prices = tmp_path / "prices.toml"
     prices.write_text(
         'search_per_1000_usd = 10.0\nsearch_source = "t"\nsearch_read_on = 2026-12-01\n'
         '[models.m]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\nsource = "t"\nread_on = 2026-12-01\n',
         encoding="utf-8",
     )
-    cases = {c.id: c for c in (_case("one", tags=("smoke",)), _case("two"))}
-    call = ModelCall("Librarian", "m", None, 1000, 10, None)
-    picks = {"one": (_pick("w1"), _pick("w2"), _pick("w3")), "two": (_pick("w4"),)}
-
-    @mlflow.trace(name="case", span_type="CHAIN")
-    def predict_fn(case_id: str) -> dict:
-        return _record(cases[case_id], picks[case_id], (call,)).to_dict()
 
     @scorer(name="always_breaks")
     def always_breaks(outputs: dict) -> bool:
         raise RuntimeError("scorer bug")
 
-    rows = [
-        {
-            "inputs": {"case_id": c.id},
-            "expectations": {"case": c.model_dump(mode="json")},
-            "tags": {"case_id": c.id, "reader": c.reader},
-        }
-        for c in cases.values()
-    ]
-    run_ids = []
-    for repeat in (1, 2):
-        with mlflow.start_run(run_name=f"t-{repeat}") as run:
-            mlflow.log_params({"config.name": "t", "snapshot_id": "20261215"})
-            mlflow.log_metric("measured_usd", 0.25)
-            mlflow.genai.evaluate(data=rows, scorers=[*mlflow_scorers(), always_breaks], predict_fn=predict_fn)
-        run_ids.append(run.info.run_id)
+    config = EvalConfig(
+        name="t",
+        models=dict.fromkeys(("librarian", "analyst", "critic", "explorer"), "m"),
+        repeats=2,
+        workers=1,
+        max_usd=5.0,
+    )
+    cases = [_case("one", tags=("smoke",)), _case("two"), _case("three")]
+    # The second repeat has unmeasured steps, so the suite stops after it with this error.
+    with pytest.raises(suite.UnmeasuredCallsError):
+        suite.run_suite(
+            config,
+            cases,
+            admin_url="postgresql://u:p@localhost/postgres",
+            template="eval_base_20261215",
+            tracking_uri=mlflow_store,
+            experiment="report-round-trip",
+            scorers=[*mlflow_scorers(), always_breaks],
+            prices_path=prices,
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+    experiment = mlflow.get_experiment_by_name("report-round-trip")
+    runs = mlflow.search_runs([experiment.experiment_id], output_format="list", order_by=["attributes.start_time ASC"])
+    run_ids = [run.info.run_id for run in runs]
 
     summary = report.summarise(run_ids, prices_path=prices)
 
-    assert summary.run_ids == tuple(run_ids)
-    assert summary.params[0]["config.name"] == "t" and summary.measured_usd == pytest.approx(0.5)
-    # "one" presents the 3 picks it should, "two" presents 1: pick_count passes one case per repeat.
+    assert len(run_ids) == 2 and summary.run_ids == tuple(run_ids)
+    assert summary.cases_read == (3, 3)
+    assert summary.params[0]["config.name"] == "t" and summary.measured_usd > 0
+    assert (summary.steps_calls_not_traced, summary.steps_failed_before_model_call) == (1, 1)
+    # Repeat 1: one and three present 3 (pass), two presents 1 (fail). Repeat 2: three errored.
     pick_count = summary.scorers["pick_count"]
-    assert (pick_count.passed, pick_count.failed, pick_count.not_checkable, pick_count.scorer_errors) == (2, 2, 0, 0)
-    assert pick_count.spread == (0.5, 0.5)
+    assert (pick_count.passed, pick_count.failed, pick_count.not_checkable, pick_count.scorer_errors) == (3, 2, 1, 0)
+    assert pick_count.spread == (pytest.approx(0.5), pytest.approx(2 / 3))
     assert summary.by_tag["smoke"]["pick_count"].passed == 2
-    # No step names tools: not checkable, every case, every repeat.
-    assert summary.scorers["tools_expected"].not_checkable == 4
-    assert summary.scorers["always_breaks"].scorer_errors == 4
-    assert summary.measures["message_steps"] == 4
-    assert summary.measures["model_calls_per_step"] == pytest.approx(1.0)
+    assert summary.scorers["always_breaks"].scorer_errors == 6
+
+    markdown = to_markdown(summary)
+    assert "whose model calls were not traced: 1" in markdown
+    assert "failed before their first model call: 1" in markdown
+    assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
+    versions = suite.prompt_versions()
+    assert set(versions) == {"analyst", "explorer", "critic", "critic_verdict", "librarian"}
+    for name, prompt in versions.items():
+        assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown

@@ -20,6 +20,7 @@ Import order matters (see ``suite.py``): this module imports neither ``google.ad
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import sys
@@ -27,9 +28,10 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import URL, Engine, make_url
@@ -53,9 +55,11 @@ from agentic_librarian.evals.snapshot import (
     MANIFEST_FILE,
     RUN_PREFIX,
     TEMPLATE_PREFIX,
+    clone_database,
     drop_run_database,
     load_manifest_file,
     restore_template,
+    snapshot_directory,
     take_snapshot,
 )
 
@@ -66,9 +70,14 @@ DEFAULT_EXPERIMENT = "librarian-eval"
 # evals.readers' READER_EMAIL_ENV keys (a test keeps them equal). Not imported from there: it
 # loads the enrichment stack, which brings MLflow in with it.
 REAL_READERS = ("reader_a", "reader_b")
-# The spike's recommendation turn made 12 model calls (config.py's RECOMMEND_TURN_TOKENS come
-# from the same turn). Nothing in the app caps calls per turn, so this is a planning figure.
+# The spike's recommendation turn, the heaviest turn it saw, made 12 model calls (config.py's
+# RECOMMEND_TURN_TOKENS come from the same turn). Nothing in the app caps calls per turn, so
+# this is a planning figure, not a bound.
 MODEL_CALLS_PER_STEP = 12
+LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
+# The suite's own loggers write case ids, counts and amounts only; every other record (the
+# app's, which can name a real reader's book) goes to the run's log file alone.
+TERMINAL_LOGGER = "agentic_librarian.evals"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 PERSONAS_DIR = _REPO_ROOT / "evals" / "personas"
@@ -238,6 +247,11 @@ def cmd_db_snapshot(args: argparse.Namespace) -> int:
             "db snapshot reads prod: run it with --dry-run, or with --yes once the owner has approved this snapshot"
         )
     prod = _require(os.environ, PROD_URL_ENV)
+    if not args.dry_run:
+        # Checked before prod is read: take_snapshot would only refuse after the dry run.
+        today = snapshot_directory(args.snapshot_root, datetime.now(UTC).strftime("%Y%m%d"))
+        if today.exists():
+            raise RefusedError(f"today's snapshot already exists at {today}; move it aside to take another")
     take_snapshot(prod, args.snapshot_root, dry_run=True)
     if args.dry_run:
         return 0
@@ -279,16 +293,7 @@ def cmd_db_clone(args: argparse.Namespace) -> int:
         )
     admin = admin_url()
     template = resolve_template(admin, args.template)
-    assert_eval_database(_database_url(admin, name), connect=False)
-    engine = make_engine(admin, isolation_level="AUTOCOMMIT")
-    try:
-        with engine.connect() as conn:
-            assert_not_cloud_sql(conn)
-            if conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name}).scalar():
-                raise RefusedError(f"refusing: database {name} already exists")
-            conn.execute(text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
-    finally:
-        engine.dispose()
+    clone_database(admin, template, name)
     print(f"Created {name} from {template}. Drop it with your Postgres tools when done.")
     return 0
 
@@ -429,8 +434,9 @@ def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) ->
 def cmd_run(args: argparse.Namespace) -> int:
     """Print the plan and its cost, then run the cases with every code scorer.
 
-    The worst-case call count assumes every message step makes ``MODEL_CALLS_PER_STEP`` (12)
-    model calls, as the spike's recommendation turn did; it is not a hard limit.
+    The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
+    (12) calls, the heaviest turn seen in the spike. It is not a limit; nothing caps a turn.
+    While the suite runs, log records go to a file under ``LOG_DIR`` (see ``run_logging``).
     """
     config = load_config(args.config)
     repeats = 1 if args.smoke else args.repeats
@@ -456,41 +462,105 @@ def cmd_run(args: argparse.Namespace) -> int:
         " after this estimate."
     )
     print(
-        f"Worst case: {steps * config.repeats * MODEL_CALLS_PER_STEP} model calls, at {MODEL_CALLS_PER_STEP} per"
-        " message step (the spike's recommendation turn, which the estimate is drawn from); the app sets no hard"
-        " limit per turn."
+        f"Model calls: about {steps * config.repeats * MODEL_CALLS_PER_STEP} model calls at {MODEL_CALLS_PER_STEP}"
+        " per message step, the heaviest turn seen in the spike; a planning figure, not a limit."
     )
+    if urlparse(tracking_uri).scheme not in ("http", "https"):
+        print(
+            "MLFLOW_TRACKING_URI is not an MLflow server: run artifacts (the prompt files) go to the experiment's"
+            f" artifact location, for a new experiment {Path.cwd() / 'mlruns'}"
+        )
     sys.stdout.flush()
 
     from agentic_librarian.evals import suite
     from agentic_librarian.evals.scorers import mlflow_scorers
 
-    run_ids = suite.run_suite(
-        config,
-        cases,
-        admin_url=admin,
-        template=template,
-        tracking_uri=tracking_uri,
-        experiment=args.experiment,
-        keep_database=args.keep_database,
-        scorers=mlflow_scorers(),
-        prices_path=args.prices,
-        ledger=ledger,
-    )
+    with run_logging(args.experiment) as log_file:
+        print(f"Log file: {log_file}")
+        sys.stdout.flush()
+        run_ids = suite.run_suite(
+            config,
+            cases,
+            admin_url=admin,
+            template=template,
+            tracking_uri=tracking_uri,
+            experiment=args.experiment,
+            keep_database=args.keep_database,
+            scorers=mlflow_scorers(),
+            prices_path=args.prices,
+            ledger=ledger,
+        )
     print(f"MLflow runs: {' '.join(run_ids)}")
     print(f"Next: librarian-eval report {' '.join(run_ids)}")
     return 0
 
 
+class _TerminalFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING and (
+            record.name == TERMINAL_LOGGER or record.name.startswith(TERMINAL_LOGGER + ".")
+        )
+
+
+@contextmanager
+def run_logging(experiment: str) -> Iterator[Path]:
+    """Route log records for a run: everything to a file, only the suite's own warnings to the terminal.
+
+    The root logger's handlers and level, and the ``agentic_librarian`` logger's, are
+    replaced for the duration and restored afterwards, error or not. Loggers that keep their
+    own handlers and do not propagate (MLflow's) are left as they are.
+
+    Args:
+        experiment: The MLflow experiment, used in the file's name.
+
+    Yields:
+        The log file: ``LOG_DIR/<experiment>-<YYYYmmdd-HHMMSS>.log``.
+    """
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", experiment)
+    path = LOG_DIR / f"{safe_name}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    root, app = logging.getLogger(), logging.getLogger("agentic_librarian")
+    saved = (root.handlers[:], root.level, app.handlers[:], app.level, app.propagate)
+    file_handler = logging.FileHandler(path, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    terminal = logging.StreamHandler(sys.stderr)
+    terminal.addFilter(_TerminalFilter())
+    terminal.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    try:
+        root.handlers = [file_handler, terminal]
+        root.setLevel(logging.INFO)
+        app.handlers, app.propagate = [], True
+        app.setLevel(logging.NOTSET)
+        yield path
+    finally:
+        root.handlers, app.handlers = saved[0], saved[2]
+        root.setLevel(saved[1])
+        app.setLevel(saved[3])
+        app.propagate = saved[4]
+        file_handler.close()
+
+
 def cmd_report(args: argparse.Namespace) -> int:
-    """Print the markdown summary of one or more runs."""
+    """Print the markdown summary of one or more runs, refusing a run MLflow cannot read or that holds no case."""
     tracking_uri = _require(os.environ, TRACKING_URI_ENV)
     import mlflow
+    from mlflow.exceptions import MlflowException
 
     from agentic_librarian.evals import report
 
     mlflow.set_tracking_uri(tracking_uri)
-    print(report.to_markdown(report.summarise(args.run_ids)))
+    repeats = []
+    for run_id in args.run_ids:
+        try:
+            repeats.append(report.read_repeat(run_id))
+        except MlflowException:
+            raise RefusedError(
+                f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
+            ) from None
+    summary = report.summarise_repeats(repeats, load_prices(report.DEFAULT_PRICES))
+    for warning in summary.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(report.to_markdown(summary))
     return 0
 
 

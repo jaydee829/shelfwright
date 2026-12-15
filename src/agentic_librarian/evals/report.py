@@ -34,6 +34,9 @@ from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 REAL_READERS = frozenset({"reader_a", "reader_b"})
 GENERIC_TAG = "generic"
 CASE_EXPECTATION = "case"
+# suite.run_suite logs prompt.<name>.version and prompt.<name>.sha256 for each chat prompt.
+PROMPT_PARAM_PREFIX = "prompt."
+PROMPT_DIGEST_WIDTH = 12
 DEFAULT_PRICES = Path(__file__).resolve().parents[3] / "evals" / "prices.toml"
 # Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
 CALLS_NOT_TRACED = "steps_calls_not_traced"
@@ -149,6 +152,9 @@ class RunSummary:
             lower is more customized. None without such a pair.
         overlap_pairs: The pairs that mean is over.
         failures: Every failed result.
+        cases_read: How many cases (traces) were read back from each run, in run order.
+        warnings: Things that make the numbers suspect, e.g. repeats of one configuration
+            that read different numbers of cases.
     """
 
     run_ids: tuple[str, ...]
@@ -162,6 +168,12 @@ class RunSummary:
     persona_overlap: float | None
     overlap_pairs: int
     failures: tuple[Failure, ...]
+    cases_read: tuple[int, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+class EmptyRunError(LookupError):
+    """A run gave back no case: wrong run id, wrong tracking store, or traces not written."""
 
 
 # --- counting ---------------------------------------------------------------------------------
@@ -254,6 +266,23 @@ def _measures(records: Iterable[CaseRecord], prices: Prices) -> dict[str, float]
     return {key: value if key in _TOTAL_MEASURES else value / steps for key, value in sums.items()}
 
 
+def _case_count_warnings(repeats: Sequence[RepeatResult]) -> tuple[str, ...]:
+    """Repeats of one configuration and case set should read the same number of cases."""
+    groups: dict[tuple[str, str], list[RepeatResult]] = defaultdict(list)
+    for repeat in repeats:
+        key = (str(repeat.params.get("config.name", "")), str(repeat.params.get("case_set_hash", "")))
+        groups[key].append(repeat)
+    warnings = []
+    for (name, _hash), group in groups.items():
+        if len({len(r.cases) for r in group}) > 1:
+            counts = ", ".join(f"{r.run_id}: {len(r.cases)}" for r in group)
+            warnings.append(
+                f"repeats of configuration {name or '(unnamed)'} read different numbers of cases ({counts});"
+                " compare their rates with care"
+            )
+    return tuple(warnings)
+
+
 def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSummary:
     """Count what a set of repeats measured (the pure half of ``summarise``).
 
@@ -263,7 +292,13 @@ def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSum
 
     Returns:
         The summary.
+
+    Raises:
+        EmptyRunError: If a run has no case, naming the first such run.
     """
+    for repeat in repeats:
+        if not repeat.cases:
+            raise EmptyRunError(f"run {repeat.run_id} has no case traces: check the run id and MLFLOW_TRACKING_URI")
     cases = [repeat.cases for repeat in repeats]
     tags = sorted({tag for repeat in cases for result in repeat for tag in result.case.tags})
     by_tag = {tag: _tallies([[r for r in repeat if tag in r.case.tags] for repeat in cases]) for tag in tags}
@@ -287,6 +322,8 @@ def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSum
         persona_overlap=sum(overlaps) / len(overlaps) if overlaps else None,
         overlap_pairs=len(overlaps),
         failures=failures,
+        cases_read=tuple(len(repeat.cases) for repeat in repeats),
+        warnings=_case_count_warnings(repeats),
     )
 
 
@@ -373,12 +410,26 @@ def _scorer_table(tallies: Mapping[str, Tally]) -> list[str]:
     return lines
 
 
+def _joined(params: Sequence[Mapping[str, str]], key: str, width: int | None = None) -> str:
+    """One parameter across runs: its value, or the distinct values joined with " / "."""
+    values = [str(p.get(key, "(missing)")) for p in params]
+    return " / ".join(dict.fromkeys(v[:width] if width else v for v in values))
+
+
 def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
-    keys = sorted({key for p in params for key in p})
+    keys = sorted({key for p in params for key in p if not key.startswith(PROMPT_PARAM_PREFIX)})
     rows = ["| Parameter | Value |", "|---|---|"]
-    for key in keys:
-        values = list(dict.fromkeys(str(p.get(key, "(missing)")) for p in params))
-        rows.append(f"| {key} | {' / '.join(values)} |")
+    rows += [f"| {key} | {_joined(params, key)} |" for key in keys]
+    prompts = sorted(
+        {key.split(".")[1] for p in params for key in p if key.startswith(PROMPT_PARAM_PREFIX) and key.count(".") == 2}
+    )
+    if prompts:
+        rows += ["", "| Prompt | Version | sha256 (first 12) |", "|---|---|---|"]
+        rows += [
+            f"| {name} | {_joined(params, f'prompt.{name}.version')} |"
+            f" {_joined(params, f'prompt.{name}.sha256', PROMPT_DIGEST_WIDTH)} |"
+            for name in prompts
+        ]
     return rows
 
 
@@ -395,7 +446,10 @@ def to_markdown(summary: RunSummary) -> str:
     """
     lines = ["# Librarian eval summary", "", "## What was measured", ""]
     lines += _parameter_rows(summary.params)
-    lines += ["", f"Runs (one per repeat): {', '.join(summary.run_ids)}"]
+    lines += ["", "Cases read:", "", "| Run (one per repeat) | Cases read |", "|---|---|"]
+    lines += [f"| {run_id} | {count} |" for run_id, count in zip(summary.run_ids, summary.cases_read, strict=True)]
+    lines += [f"Warning: {warning}" for warning in summary.warnings]
+    lines += [""]
     lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
     lines += [
         "A result is passed, failed, not checkable (nothing to check) or a scorer error (the scorer",

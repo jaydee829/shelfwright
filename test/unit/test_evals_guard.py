@@ -80,7 +80,7 @@ class _FakeEngine:
 
 def test_guard_checks_the_connected_database_name(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = _FakeEngine("agentic_librarian")
-    monkeypatch.setattr(guard, "create_engine", lambda url: engine)
+    monkeypatch.setattr(guard, "create_engine", lambda url, **kwargs: engine)
     with pytest.raises(NotAnEvalDatabaseError, match="agentic_librarian"):
         assert_eval_database(f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x")
     assert engine.disposed
@@ -88,7 +88,7 @@ def test_guard_checks_the_connected_database_name(monkeypatch: pytest.MonkeyPatc
 
 def test_guard_passes_when_connected_name_is_eval(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = _FakeEngine("eval_x")
-    monkeypatch.setattr(guard, "create_engine", lambda url: engine)
+    monkeypatch.setattr(guard, "create_engine", lambda url, **kwargs: engine)
     assert_eval_database(f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x")
     assert engine.disposed
     assert any("pg_roles" in sql for sql in engine.connection.statements)
@@ -99,7 +99,7 @@ def test_guard_passes_when_connected_name_is_eval(monkeypatch: pytest.MonkeyPatc
 def test_guard_refuses_a_cloud_sql_server_behind_a_local_url(marker: str, monkeypatch: pytest.MonkeyPatch) -> None:
     # The Cloud SQL proxy listens on 127.0.0.1, so a prod URL looks local; the server gives it away.
     engine = _FakeEngine("eval_x", frozenset({marker}))
-    monkeypatch.setattr(guard, "create_engine", lambda url: engine)
+    monkeypatch.setattr(guard, "create_engine", lambda url, **kwargs: engine)
     with pytest.raises(NotAnEvalDatabaseError, match="Cloud SQL") as excinfo:
         assert_eval_database(f"postgresql://u:{_PASSWORD}@127.0.0.1:5433/eval_x")
     assert _PASSWORD not in str(excinfo.value)

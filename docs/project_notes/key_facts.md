@@ -576,11 +576,19 @@ Routine run:
 2. `run --config evals/configs/baseline.toml --smoke` first, then `run --config ...`
    (`--cases <tag or file>`, `--repeats N`, `--keep-database`). Before any model call it prints
    the cases and message steps, the estimate, the month's spend and what is left under the
-   caps, and a worst-case model-call count (12 per message step, from the tracing spike; the
-   app has no hard limit). It refuses a non-eval database or an over-budget run. It ends by
-   printing the MLflow run ids (one per repeat).
-3. `report <run id>...`: markdown summary (pass rates per scorer and tag, spread across
-   repeats, cost and speed, persona overlap). Real readers' cases appear as counts only.
+   caps, and a planning figure for model calls (about 12 per message step, the heaviest turn
+   seen in the tracing spike; not a limit, nothing caps a turn). It refuses a non-eval database
+   or an over-budget run. While it runs, log records go to
+   `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is printed); only the
+   suite's own warnings reach the terminal. It ends by printing the MLflow run ids (one per repeat).
+3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
+   pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
+   Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has
+   no case, and warns when repeats of one configuration read different numbers of cases.
+
+With a local (sqlite) `MLFLOW_TRACKING_URI`, MLflow writes run artifacts (each run's prompt
+files) to `./mlruns` in the directory the command runs from, for a new experiment; `run` says
+so. `mlruns/` is git-ignored.
 
 Commands that need the template take `--template eval_base_<id>`; without it they use the
 newest one and say which. `db clone --as eval_<name>` copies the template; `db drop

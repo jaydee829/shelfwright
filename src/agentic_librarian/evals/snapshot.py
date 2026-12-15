@@ -30,7 +30,12 @@ import psycopg2
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 
-from agentic_librarian.evals.guard import NotAnEvalDatabaseError, assert_eval_database, assert_not_cloud_sql
+from agentic_librarian.evals.guard import (
+    EVAL_DB_PREFIX,
+    NotAnEvalDatabaseError,
+    assert_eval_database,
+    assert_not_cloud_sql,
+)
 from agentic_librarian.evals.tables import CATALOG_TABLES
 
 logger = logging.getLogger(__name__)
@@ -66,6 +71,10 @@ _COLUMNS_SQL = (
     "AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' "
     "ORDER BY c.relname, a.attnum"
 )
+
+
+class DatabaseExistsError(RuntimeError):
+    """Raised when the database a clone would create already exists."""
 
 
 class SchemaDriftError(RuntimeError):
@@ -370,7 +379,7 @@ def restore_template(snapshot_dir: Path, admin_url: str) -> str:
         if not (Path(snapshot_dir) / f"{copy.table}.copy").is_file():
             raise FileNotFoundError(f"snapshot is missing {copy.table}.copy")
 
-    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", hide_parameters=True)
     try:
         with admin.connect() as conn:
             assert_not_cloud_sql(conn)
@@ -395,7 +404,7 @@ def restore_template(snapshot_dir: Path, admin_url: str) -> str:
 def _build_template(directory: Path, url: URL, manifest: Manifest, plan: tuple[TableCopy, ...]) -> None:
     rendered = url.render_as_string(hide_password=False)
     assert_eval_database(rendered)
-    engine = create_engine(rendered)
+    engine = create_engine(rendered, hide_parameters=True)
     try:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -406,7 +415,7 @@ def _build_template(directory: Path, url: URL, manifest: Manifest, plan: tuple[T
     _load(directory, rendered, manifest, plan)
     _alembic_upgrade(url, "head")
 
-    engine = create_engine(rendered)
+    engine = create_engine(rendered, hide_parameters=True)
     try:
         with engine.begin() as conn:
             conn.execute(text("CREATE TABLE eval_manifest (key text PRIMARY KEY, value jsonb NOT NULL)"))
@@ -499,6 +508,55 @@ def _reset_sequences(cur: Any, copy: TableCopy) -> None:
             )
 
 
+def clone_statement(template: str, name: str) -> str:
+    """The DDL that copies ``template`` as ``name``; both must be plain identifiers.
+
+    Raises:
+        ValueError: If a name is not a plain lower-case identifier.
+    """
+    return f"CREATE DATABASE {_quote(name, kind='database')} TEMPLATE {_quote(template, kind='database')}"
+
+
+def clone_database(admin_url: str, template: str, name: str) -> str:
+    """Create database ``name`` as a copy of ``template`` on the local server.
+
+    The one place an eval database is cloned (run databases and ``librarian-eval db clone``).
+    Both names must be plain ``eval_`` identifiers; the server is fingerprinted for Cloud SQL
+    before the DDL runs. Postgres refuses the copy while anything is connected to the template.
+
+    Args:
+        admin_url: URL of a local maintenance database with CREATEDB.
+        template: The database to copy (``eval_...``).
+        name: The new database (``eval_...``).
+
+    Returns:
+        The new database's URL (it carries the admin credentials; never print it).
+
+    Raises:
+        NotAnEvalDatabaseError: If a name is not an ``eval_`` identifier, the admin URL is not
+            local, or the server is Cloud SQL.
+        DatabaseExistsError: If ``name`` already exists.
+    """
+    for database in (template, name):
+        if not (_NAME.fullmatch(database) and database.startswith(EVAL_DB_PREFIX)) or len(database) > _MAX_IDENTIFIER:
+            raise NotAnEvalDatabaseError(f"refusing database name {database!r}: expected eval_<[a-z0-9_]>")
+    _local_eval_url(admin_url, template)
+    url = _local_eval_url(admin_url, name)
+
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", hide_parameters=True)
+    try:
+        with admin.connect() as conn:
+            assert_not_cloud_sql(conn)
+            if conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name}).scalar():
+                raise DatabaseExistsError(f"database {name} already exists")
+            conn.execute(text(clone_statement(template, name)))
+    finally:
+        admin.dispose()
+    rendered = url.render_as_string(hide_password=False)
+    assert_eval_database(rendered)
+    return rendered
+
+
 def create_run_database(admin_url: str, template: str, run_id: str) -> str:
     """Clone the template into a throwaway ``eval_run_<run_id>`` database.
 
@@ -513,23 +571,12 @@ def create_run_database(admin_url: str, template: str, run_id: str) -> str:
     Raises:
         NotAnEvalDatabaseError: If a name is malformed, the admin URL is not local, or the
             server is Cloud SQL.
+        DatabaseExistsError: If the run database already exists.
     """
     _check_identifier(template, _RUN_ID, TEMPLATE_PREFIX)
     name = f"{RUN_PREFIX}{run_id}"
     _check_identifier(name, _RUN_ID, RUN_PREFIX)
-    _local_eval_url(admin_url, template)
-    run_url = _local_eval_url(admin_url, name)
-
-    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as conn:
-            assert_not_cloud_sql(conn)
-            conn.execute(text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
-    finally:
-        admin.dispose()
-    rendered = run_url.render_as_string(hide_password=False)
-    assert_eval_database(rendered)
-    return rendered
+    return clone_database(admin_url, template, name)
 
 
 def drop_run_database(admin_url: str, name: str) -> None:
@@ -545,7 +592,7 @@ def drop_run_database(admin_url: str, name: str) -> None:
     """
     _check_identifier(name, _RUN_ID, RUN_PREFIX)
     _local_eval_url(admin_url, name)
-    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", hide_parameters=True)
     try:
         with admin.connect() as conn:
             assert_not_cloud_sql(conn)
@@ -564,7 +611,7 @@ def read_manifest(url: str) -> Manifest:
         The snapshot's manifest.
     """
     assert_eval_database(url)
-    engine = create_engine(url)
+    engine = create_engine(url, hide_parameters=True)
     try:
         with engine.connect() as conn:
             rows = conn.execute(text("SELECT key, value FROM eval_manifest")).all()

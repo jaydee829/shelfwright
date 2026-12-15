@@ -99,6 +99,7 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     (tmp_path / "config.toml").write_text(CONFIG.format(max_usd=5.0), encoding="utf-8")
     (tmp_path / "prices.toml").write_text(PRICES, encoding="utf-8")
     monkeypatch.setattr(config, "DEFAULT_LEDGER", tmp_path / "spend.json")
+    monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
     for name in (
         "EVAL_PROD_URL",
         "EVAL_ADMIN_URL",
@@ -655,7 +656,11 @@ def test_run_prints_the_plan_then_runs_the_suite_with_every_scorer(
     out = capsys.readouterr().out
     assert "1 cases, 1 message steps per repeat, 2 repeats" in out
     assert "Estimate: $" in out and "Spent this month: $1.25 of $60.00" in out
-    assert "24 model calls" in out and "12 per message step" in out
+    assert "about 24 model calls at 12 per message step" in out and "not a limit" in out
+    assert "worst case" not in out.lower()
+    assert "mlruns" in out and "not an MLflow server" in out
+    log_line = next(line for line in out.splitlines() if line.startswith("Log file: "))
+    assert Path(log_line.removeprefix("Log file: ")).parent == files["root"] / "logs"
     assert out.index("Estimate: $") < out.index("run-a")
     assert "librarian-eval report run-a run-b" in out
     assert "pw-local-123" not in out
@@ -710,20 +715,199 @@ def test_run_without_a_tracking_uri_names_the_variable(
 # --- report -----------------------------------------------------------------------------------
 
 
-def test_report_prints_the_summary_of_the_runs(
-    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _repeat(run_id: str, n_cases: int, name: str = "test") -> Any:
+    from agentic_librarian.evals import report
+    from agentic_librarian.evals.cases import Case
+
+    cases = tuple(
+        report.CaseResult(
+            case=Case.model_validate(
+                {"id": f"c{i}", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]}
+            ),
+            record=None,
+            scores={"presented": True},
+        )
+        for i in range(n_cases)
+    )
+    return report.RepeatResult(run_id, {"config.name": name, "case_set_hash": "h"}, {}, cases)
+
+
+@pytest.fixture()
+def report_runs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """report.read_repeat faked from a dict of run id -> RepeatResult (or an exception)."""
     import mlflow
 
     from agentic_librarian.evals import report
 
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///tracking-marker.db")
+    runs: dict[str, Any] = {}
     uris: list[str] = []
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///tracking-marker.db")
     monkeypatch.setattr(mlflow, "set_tracking_uri", uris.append)
-    asked: list[list[str]] = []
-    monkeypatch.setattr(report, "summarise", lambda run_ids: asked.append(run_ids) or "summary")
-    monkeypatch.setattr(report, "to_markdown", lambda summary: f"# markdown of {summary}")
+
+    def read(run_id: str) -> Any:
+        found = runs[run_id]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(report, "read_repeat", read)
+    return {"runs": runs, "uris": uris}
+
+
+def test_report_prints_the_summary_of_the_runs(report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 2), "r2": _repeat("r2", 2)})
 
     assert cli.main(["report", "r1", "r2"]) == 0
-    assert uris == ["sqlite:///tracking-marker.db"] and asked == [["r1", "r2"]]
-    assert "# markdown of summary" in capsys.readouterr().out
+
+    assert report_runs["uris"] == ["sqlite:///tracking-marker.db"]
+    out = capsys.readouterr()
+    assert "# Librarian eval summary" in out.out and "| r1 | 2 |" in out.out and "| r2 | 2 |" in out.out
+    assert "| presented | 4 | 0 |" in out.out
+    assert "Warning" not in out.err
+
+
+def test_report_refuses_a_run_mlflow_does_not_know_naming_it(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mlflow.exceptions import MlflowException
+
+    report_runs["runs"].update({"r1": _repeat("r1", 2), "nope": MlflowException("Run 'nope' not found")})
+
+    assert cli.main(["report", "r1", "nope"]) == 1
+    err = capsys.readouterr().err
+    assert "nope" in err and "withheld" not in err and "MLFLOW_TRACKING_URI" in err
+
+
+def test_report_refuses_a_run_with_no_cases(report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 2), "r0": _repeat("r0", 0)})
+
+    assert cli.main(["report", "r1", "r0"]) == 1
+    out = capsys.readouterr()
+    assert "EmptyRunError" in out.err and "r0" in out.err
+    assert "# Librarian eval summary" not in out.out
+
+
+def test_report_warns_when_repeats_read_different_numbers_of_cases(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 3), "r2": _repeat("r2", 2)})
+
+    assert cli.main(["report", "r1", "r2"]) == 0
+    out = capsys.readouterr()
+    assert "Warning:" in out.err and "r1: 3" in out.err and "r2: 2" in out.err
+    assert "Warning:" in out.out
+
+
+# --- run logging -------------------------------------------------------------------------------
+
+
+def test_run_sends_app_log_records_to_a_file_and_only_safe_ones_to_the_terminal(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = "MARKER-TITLE-LOG-4b2c"
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    root = logging.getLogger()
+    before = (list(root.handlers), root.level)
+
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        logging.getLogger("agentic_librarian.chat.fake").warning("a pick: %s", marker)
+        logging.getLogger("agentic_librarian.chat.fake").error("an error naming %s", marker)
+        logging.getLogger("some.library").warning("library says %s", marker)
+        logging.getLogger("agentic_librarian.evals.suite").warning("SAFE-EVALS-WARNING")
+        logging.getLogger("agentic_librarian.evals.suite").info("evals info stays in the file")
+        return ["r"]
+
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files, "--smoke")) == 0
+
+    out = capsys.readouterr()
+    assert marker not in out.out and marker not in out.err
+    assert "SAFE-EVALS-WARNING" in out.err and "evals info" not in out.err
+    (log_file,) = (files["root"] / "logs").glob("librarian-eval-*.log")
+    text = log_file.read_text(encoding="utf-8")
+    assert text.count(marker) == 3 and "SAFE-EVALS-WARNING" in text and "evals info stays" in text
+    assert f"Log file: {log_file}" in out.out
+    assert "mlruns" not in out.out
+    assert (list(root.handlers), root.level) == before
+
+
+def test_run_restores_logging_when_the_suite_fails(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    root = logging.getLogger()
+    before = (list(root.handlers), root.level)
+
+    def run_suite(*a: Any, **k: Any) -> list[str]:
+        raise config.OverBudgetError("over")
+
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files, "--smoke")) == 1
+    assert (list(root.handlers), root.level) == before
+    assert "OverBudgetError: over" in capsys.readouterr().err
+
+
+# --- db snapshot, more -------------------------------------------------------------------------
+
+
+def test_db_snapshot_dry_run_reads_prod_once_and_writes_nothing(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_PROD_URL", PROD_MARKER)
+    calls: list[bool] = []
+    root = files["root"] / "snaps"
+
+    def take(url: str, out_dir: Path, *, dry_run: bool) -> Manifest:
+        calls.append(dry_run)
+        print("  works          10 rows")  # take_snapshot prints the counts itself
+        return _manifest()
+
+    monkeypatch.setattr(cli, "take_snapshot", take)
+
+    assert cli.main(["db", "snapshot", "--dry-run", "--snapshot-root", str(root)]) == 0
+
+    assert calls == [True]
+    assert not root.exists()
+    out = capsys.readouterr()
+    assert "10 rows" in out.out and "PROD-PASSWORD-MARKER" not in out.out + out.err
+
+
+def test_db_snapshot_refuses_before_reading_prod_when_todays_snapshot_exists(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime
+
+    monkeypatch.setenv("EVAL_PROD_URL", PROD_MARKER)
+    root = files["root"] / "snaps"
+    existing = root / datetime.now(UTC).strftime("%Y%m%d")
+    existing.mkdir(parents=True)
+    monkeypatch.setattr(cli, "take_snapshot", lambda *a, **k: pytest.fail("read prod"))
+
+    assert cli.main(["db", "snapshot", "--yes", "--snapshot-root", str(root)]) == 1
+    err = capsys.readouterr().err
+    assert str(existing) in err and "withheld" not in err
+
+
+def test_db_clone_goes_through_the_one_clone_function(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals.snapshot import DatabaseExistsError
+
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    cloned: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(cli, "clone_database", lambda admin, t, n: cloned.append((admin, t, n)) or "url")
+
+    assert cli.main(["db", "clone", "--as", "eval_test_look", "--template", TEMPLATE]) == 0
+    assert cloned == [(LOCAL_ADMIN, TEMPLATE, "eval_test_look")]
+    assert "Created eval_test_look from eval_base_20261215" in capsys.readouterr().out
+
+    def exists(*args: Any) -> str:
+        raise DatabaseExistsError("database eval_test_look already exists")
+
+    monkeypatch.setattr(cli, "clone_database", exists)
+    assert cli.main(["db", "clone", "--as", "eval_test_look", "--template", TEMPLATE]) == 1
+    assert "eval_test_look already exists" in capsys.readouterr().err

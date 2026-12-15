@@ -559,3 +559,67 @@ def test_read_only_session_option_reaches_the_driver_last(monkeypatch: pytest.Mo
     assert seen["options"].startswith("-c default_transaction_read_only=off")
     assert seen["options"].endswith("-c default_transaction_read_only=on")
     assert seen["host"] == "127.0.0.1" and seen["dbname"] == "agentic_librarian"
+
+
+# --- Task 11 fix round: one clone path, and hide_parameters on every engine ----------------
+
+
+def test_clone_statement_quotes_both_names() -> None:
+    assert snapshot.clone_statement("eval_base_20261215", "eval_test_x") == (
+        'CREATE DATABASE "eval_test_x" TEMPLATE "eval_base_20261215"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("template", "name"),
+    [
+        ("agentic_librarian", "eval_test_x"),
+        ("eval_base_1", "postgres"),
+        ("eval_base_1", 'eval_x"; --'),
+        ("eval_base_1", "eval_" + "a" * 60),
+    ],
+)
+def test_clone_database_refuses_bad_names_before_connecting(
+    template: str, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(snapshot, "create_engine", _refuse_engine)
+
+    with pytest.raises(NotAnEvalDatabaseError) as excinfo:
+        snapshot.clone_database(_ADMIN_URL, template, name)
+    assert _PASSWORD not in str(excinfo.value)
+
+
+def test_clone_database_refuses_an_existing_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Exists(_FakeServer):
+        def execute(self, statement: object, params: object = None) -> _FakeResult:
+            if "pg_database" in str(statement):
+                self.statements.append(str(statement))
+                return _FakeResult(1)
+            return super().execute(statement, params)
+
+    server = _Exists()
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
+
+    with pytest.raises(snapshot.DatabaseExistsError, match="eval_test_x"):
+        snapshot.clone_database(_ADMIN_URL, "eval_base_20261215", "eval_test_x")
+    assert not [sql for sql in server.statements if _DDL.search(sql)]
+
+
+def test_every_engine_in_the_eval_package_hides_parameters() -> None:
+    import ast
+
+    package = Path(snapshot.__file__).parent
+    calls = []
+    for path in sorted(package.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", getattr(node.func, "attr", None)) == "create_engine"
+            ):
+                hidden = any(
+                    k.arg == "hide_parameters" and isinstance(k.value, ast.Constant) and k.value.value is True
+                    for k in node.keywords
+                )
+                calls.append((path.name, node.lineno, hidden))
+    assert calls, "no create_engine call found"
+    assert [(name, line) for name, line, hidden in calls if not hidden] == []
