@@ -10,7 +10,7 @@ from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 from pydantic import BaseModel
 
-from agentic_librarian.agents import prompts
+from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.schemas import Targets
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
@@ -100,7 +100,7 @@ class AnalystAgent(LlmAgent):
             model=_gemini(_model_name()),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
-            instruction=prompts.ANALYST_INSTRUCTION,
+            instruction=style_tags.analyst_instruction(),
             tools=[FunctionTool(make_async_tool(get_user_trope_preferences))],
             output_schema=Targets,
             output_key="targets",

@@ -11,6 +11,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
+from agentic_librarian.agents import style_tags
 from agentic_librarian.agents.backends import get_backend
 from agentic_librarian.agents.metering import metered_runner, metering_conversation
 from agentic_librarian.agents.services import create_agent_mesh
@@ -120,7 +121,10 @@ async def astart_conversation(
     stored conversation id (so usage rows line up). `history` (oldest first, each
     {'role': 'user'|'assistant', 'content': str}) is seeded into the session as events
     so the mesh has prior context WITHOUT re-running earlier turns (Lift 2)."""
-    runner = runner or build_runner()
+    if runner is None:
+        # GH #220: load the approved style tags off the loop before the sync mesh build reads them.
+        await style_tags.awarm()
+        runner = build_runner()
     session_id = session_id or uuid.uuid4().hex
     session = await runner.session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
     for turn in history or []:

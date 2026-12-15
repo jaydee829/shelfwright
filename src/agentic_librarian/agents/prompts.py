@@ -9,15 +9,41 @@ from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vo
 def style_tag_list(vocabulary: Vocabulary = SEED_VOCABULARY, indent: str = "") -> str:
     """The approved style tags of a book, one line per field ("pacing: Slow-Burn, Measured, ...").
 
-    Built from the seed, not the database, so the prompt is a constant: a tag accepted or
-    removed later is not reflected until the seed is. A style target that is not on this
-    list is still accepted by the search tools, which map it to the nearest tag.
+    The chat agents pass the database's vocabulary (agents/style_tags, GH #220), so a tag
+    accepted or removed later reaches them. A field left with no approved tag is not listed:
+    an empty line would read as "this field has no values" rather than "nothing to offer".
+    A style target that is not on this list is still accepted by the search tools, which map
+    it to the nearest tag.
+
+    Args:
+        vocabulary: The vocabulary to list; the seed by default.
+        indent: Prefix for each line.
+
+    Returns:
+        One line per book field with at least one approved tag.
     """
-    return "\n".join(f"{indent}{f.name}: {', '.join(f.approved_names)}" for f in vocabulary.fields_for(Entity.WORK))
+    return "\n".join(
+        f"{indent}{f.name}: {', '.join(f.approved_names)}"
+        for f in vocabulary.fields_for(Entity.WORK)
+        if f.approved_names
+    )
 
 
-ANALYST_INSTRUCTION = (
+def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY) -> str:
+    """The Analyst's instruction with ``vocabulary``'s approved book tags.
+
+    Args:
+        vocabulary: Where the tag list comes from. The chat agents pass the database's
+            (agents/style_tags.analyst_instruction); the seed gives ``ANALYST_INSTRUCTION``.
+
+    Returns:
+        The instruction text; byte-for-byte ``ANALYST_INSTRUCTION`` when ``vocabulary``'s
+        book tags are the seed's.
     """
+    return _ANALYST_PREAMBLE + style_tag_list(vocabulary, indent="              ") + "\n"
+
+
+_ANALYST_PREAMBLE = """
             You are a literary analyst. Your job is to extract semantic concepts from user requests.
             1. Identify 'Target Vibes' (Tropes/Styles the user wants).
             2. Identify 'Session Constraints' (Moods/Tropes the user wants to avoid *just for now*, e.g., "Nothing too violent today").
@@ -35,9 +61,10 @@ ANALYST_INSTRUCTION = (
             the list fits, keep a short free-text phrase; it is still accepted.
             Approved style tags:
 """
-    + style_tag_list(indent="              ")
-    + "\n"
-)
+
+# The seed's rendering. The agents themselves are built with the database's tags
+# (agents/style_tags); this constant is what they receive while the database holds the seed.
+ANALYST_INSTRUCTION = analyst_instruction()
 
 EXPLORER_INSTRUCTION = """
             You are a book scout. Use your web search tool to find REAL books that
