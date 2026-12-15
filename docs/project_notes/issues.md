@@ -985,3 +985,13 @@ This file tracks work history and ticket references.
   never borrows another recording's narrators, records carry narrator provenance, and a
   Hardcover transport failure raises instead of reading as "no record".
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236
+
+### 2026-12-14 - Narrator repair tool: name-variant merge and Hardcover backfill (GH #193, #236; ADR-091)
+- **Status**: PR open (stacked on the #236 fix). Operator run needs the owner's approval of the
+  reviewed report (`docs/runbooks/narrator-repair.md`).
+- **Description**: `etl/narrator_repair.py` plans, in one report, merges of narrator rows that
+  are the same words in order (catalog-wide), or a looser match on one audiobook edition, and
+  a Hardcover backfill of every audiobook edition's narrators (a verified fill automatically;
+  `fill_unverified`/`add`/`replace` only with a digest-bound approval) and NULL lengths. Built
+  on `etl/merge_repair.py`, now shared with the author repair.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/236

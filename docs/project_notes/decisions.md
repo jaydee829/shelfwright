@@ -4264,3 +4264,99 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   are merged by the narrator repair tool, not here. Still open: no enrichment path has an ISBN
   to pass today; two concurrent first inserts of two spellings of one new narrator can still
   make two rows (the unique index is on `lower(name)`).
+
+### ADR-091: Narrators are repaired by plan → report → apply on the author repair's shared machinery: name variants merged, Hardcover's narrators and length backfilled onto audiobook editions, anything unverified applied only with the owner's digest-bound approval (2026-12-14)
+
+**Context:**
+- GH #193 part A (ADR-090) made Hardcover the catalog source of audiobook narrators, and GH
+  #236 (PR #237) made persist resolve a narrator by the same words in order. Neither touched
+  existing rows: about 130 prod audiobook editions carry narrators from the removed Custom
+  Search scout or the model's memory (or none), and spelling variants of one narrator are
+  separate rows.
+- The author repair (`etl/author_credit_repair.py`, ADR-082) already had the reviewed merge:
+  near-duplicate groups, survivor choice, style-row rules, archive, tagged tokens, drift gate.
+  The owner asked for that machinery to be reused, not copied.
+
+**Decision:**
+- **Shared machinery** (`etl/merge_repair.py`): the refusals, the gate's statements, the
+  report hash and SHA-256 pin, `merge_groups` (ADR-082's grouping and survivor rules), and the
+  style-row plan, fingerprint, archive and apply, parametrised by entity. The author repair now
+  calls them; its behaviour, operation names, report format and tests are unchanged (an
+  independent differential fuzz found no difference).
+- **One tool, two parts** (`etl/narrator_repair.py`, `scripts/repair_narrators.py`, runbook
+  `docs/runbooks/narrator-repair.md`):
+  - **Merge.** Each pair gets a basis (`merge_basis`): `punctuation` (the same words in the
+    same order, ignoring case, accents and punctuation: `narrators.name_words`), `word_order`
+    (the same words, another order), `set_collapse` (the same set of words, a different count:
+    "R. R. Smith" / "R. Smith"), or the author rules `initials` / `spelling` / other
+    `near_duplicate`. **Only `punctuation` merges catalog-wide**: it is the rule persist now
+    resolves every incoming credit with. Every other basis merges only when both rows are
+    credited on the same AUDIOBOOK edition, ADR-082's shared-work condition (a work has one
+    audiobook edition). The report gives each merged row its `basis` and `class`
+    (`punctuation`, `word_order`, `set_collapse`, `near_duplicate`). Survivor: more editions,
+    then ADR-082's rank; a tied spelling pair or a conflicting group is left for `--survivor`
+    / `--exclude-narrators`. Edition links repointed or dropped; `narrator_style_tags` and the
+    scout record follow the house merge rule; merged rows deleted.
+  - **Backfill.** HardcoverScout per audiobook edition (`format ILIKE '%audio%'`): the work's
+    title, its alphabetically first Author credit, audiobook format, the edition's ISBN (that
+    exact edition then wins and lends no other recording's narrators, PR #237). Only a record
+    the guard accepts counts. The answer records the scout's provenance: the selected edition's
+    ISBN, whether it is another production, and where the narrators came from (selected
+    edition, other edition, book credit). Names are compared by `name_words`:
+    - no narrators stored, Hardcover's are the selected edition's own, and that edition is
+      this one (same ISBN) or, for an edition with no ISBN, not a production → `fill`, planned;
+    - no narrators stored otherwise → `fill_unverified`; none of the stored names in
+      Hardcover's list → `replace`; Hardcover has extra names → `add`. These three are
+      planned only for an edition in `--approve`, whose line is `<edition_id> <class>
+      <digest>`; the digest covers the class, the stored narrator ids and Hardcover's names,
+      so an approval binds exactly what was reviewed and any change refuses the plan, naming
+      the edition. The report prints each `approve_line` ready to copy.
+    - Hardcover returns nothing, the guard refuses, or the record names no narrator: the
+      edition is not touched. A failed request (an outage, a bad key: the scout now raises
+      `SourceUnavailableError`) is `failed`, never `no_record`, and the dry run refuses to
+      write a report with more than `--allow-failed` (default 0) of them.
+    - Length only where NULL. ISBN and edition choice never touched. A narrator a replace
+      leaves on nothing is deleted only with no style tags and no scout record.
+  - **Excluded narrators** (`--exclude-narrators`, as `--exclude-authors`): never merged,
+    retired, relinked, removed by a replace or chosen as the row for a Hardcover name. An
+    edition whose change would do any of that is left alone, listed, and never offered for
+    approval.
+- **The gate.** Dry run: REPEATABLE READ, READ ONLY snapshot, closed before Hardcover is
+  called; requests at least 1 s apart (`--request-interval`), counted in the report. Hardcover's
+  answers (with what was asked and the provenance) are inputs, hashed with the tagged
+  operations; the apply re-plans from them and never calls Hardcover. `add_narrator` and
+  `remove_narrator` tokens carry their class, so a fill that became an add is drift. Apply needs
+  `--require-report-sha256`; one transaction: tool lock (namespace 236), refuses beside a
+  style re-scout apply, `LOCK TABLE narrators, edition_narrators, editions`, each listed
+  narrator's style lock, re-plan, refuse unless equal both ways (the refusal lists every
+  differing token); refuses before writing when a narrator it deletes has a live legacy
+  `narrator_styles` row.
+
+**Alternatives considered:**
+- Extending `clean_catalog --contributors` (`contributor_dedup`): it merges case and
+  whitespace variants with no reviewed report; widening its key would make a destructive
+  merge with no gate.
+- Merging `person_key` (set-of-words) variants catalog-wide: rejected in review of PR #238;
+  it makes "R. R. Smith" and "R. Smith", "Lee James" and "James Lee" one person anywhere.
+- Filling every empty edition automatically: rejected in review; a fill borrowed from another
+  edition, a book-level credit or a production describes another recording.
+- Replacing stored narrators whenever Hardcover disagrees: rejected (owner's instruction);
+  `stored_names_hardcover_lacks` is only reported.
+
+**Consequences / residuals:**
+- A `punctuation` merge moves every edition of a merged row: two people with the same name
+  would be merged; the report lists every edition of every row, and `--exclude-narrators` is
+  the escape.
+- Hardcover is asked again by each dry run (about 260 requests at 130 editions), so a second
+  plan can see a different answer; an approval whose digest no longer matches refuses.
+- The author named to Hardcover is the alphabetically first Author credit (no credit order is
+  stored); the record guard accepts any listed author.
+- Hardcover's documented rate limit could not be fetched while building this (the docs site
+  answered 403 to an automated fetch); 1 request a second is a conservative pace, and the
+  scout's adapter retries a 429.
+- **Executed**: unit tests for planning (every class and basis, on and off a shared edition,
+  exclusions, digests), the report, pacing and the Hardcover pass; the author repair's unit
+  tests unchanged and green. The db_integration suite (CLI dry run → approve → dry run →
+  apply; drift refusals asserting the named tokens; style drop with archive; rename;
+  `--survivor`; `--exclude-narrators`; legacy refusal; outage refusal) runs in CI only: no
+  local Postgres. Not run against prod.
