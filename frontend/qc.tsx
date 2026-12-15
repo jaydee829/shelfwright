@@ -162,6 +162,27 @@ const taggedAnalysis = {
   ],
 }
 
+// `?reader=heavy`: a long-time reader (GH #255) — 120 tropes and 60 style tags with long
+// multi-word names and a steep spread of counts, the load that showed the phone clouds cut off.
+// Synthetic names only. `&slow=<ms>` delays the /analysis answer so the clouds mount late.
+const TROPE_WORDS = ['Found', 'Family', 'Enemies', 'Lovers', 'Unreliable', 'Narrator', 'Reveals', 'Truth',
+  'Reluctant', 'Oracle', 'Hidden', 'Heir', 'Chosen', 'Outsider', 'Hero', 'Loyal', 'Rogue', 'Noble', 'Exile',
+  'Gifted', 'Prodigy', 'Slow', 'Burn', 'Court', 'Intrigue', 'Mentor', 'Betrayal', 'Haunted', 'Past']
+const STYLE_WORDS = ['Atmospheric', 'Lyrical', 'Third-Person', 'Limited', 'Rotating', 'POVs', 'Detailed',
+  'Imagery', 'Witty', 'Banter', 'Emotionally', 'Intense', 'Nonlinear', 'Timeline', 'Dark', 'Hopeful']
+const synthetic = (vocab: string[], n: number, top: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    name: Array.from({ length: 1 + (i % 4) }, (_, k) => vocab[(i * 7 + k * 5) % vocab.length]).join(' ') + ` ${i}`,
+    count: Math.max(1, Math.round(top / (1 + i * 0.35))),
+  }))
+const heavyAnalysis = {
+  ...taggedAnalysis,
+  top_tropes: [{ name: 'Found Family', count: 140 }, ...synthetic(TROPE_WORDS, 119, 60)],
+  style_cloud: [{ name: 'Third-Person Limited', count: 90 }, ...synthetic(STYLE_WORDS, 59, 70)],
+}
+const analysisFor = (reader: string | null) =>
+  reader === 'heavy' ? heavyAnalysis : reader === 'tagged' ? taggedAnalysis : analysis
+
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
 // dismissed), plus two long titles, one beside the two choices and one beside a state label.
 const rec = (r: Record<string, unknown>) => ({ state: 'none', entry_id: null, ...r })
@@ -262,7 +283,11 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     return Promise.resolve(json(history.filter((h) =>
       terms.every((t) => h.title.toLowerCase().includes(t) || h.authors.some((a) => a.toLowerCase().includes(t))))))
   }
-  if (path === '/analysis') return Promise.resolve(json(params.get('reader') === 'tagged' ? taggedAnalysis : analysis))
+  if (path === '/analysis') {
+    const answer = json(analysisFor(params.get('reader')))
+    const slow = Number(params.get('slow') ?? 0)
+    return slow > 0 ? new Promise<Response>((r) => setTimeout(() => r(answer), slow)) : Promise.resolve(answer)
+  }
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))

@@ -48,6 +48,9 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?reader=tagged#/analysis` shows Analysis for a reader whose books carry style tags
   (GH #72): the radar from scale positions, and a style cloud of vocabulary tags (hyphenated,
   multi-word, "Single POV"). Without the switch the fixture is a reader with legacy styles.
+- `qc.html?reader=heavy#/analysis` shows a long-time reader (GH #255): 120 tropes and 60 style
+  tags with long names, for checking the word clouds at phone widths. Add `&slow=800` to answer
+  `/analysis` 800 ms late, so the clouds mount after the page has rendered.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
