@@ -162,26 +162,30 @@ const taggedAnalysis = {
   ],
 }
 
-// `?reader=heavy`: a long-time reader (GH #255) — 120 tropes and 60 style tags with long
-// multi-word names and a steep spread of counts, the load that showed the phone clouds cut off.
-// Synthetic names only. `&slow=<ms>` delays the /analysis answer so the clouds mount late.
-const TROPE_WORDS = ['Found', 'Family', 'Enemies', 'Lovers', 'Unreliable', 'Narrator', 'Reveals', 'Truth',
-  'Reluctant', 'Oracle', 'Hidden', 'Heir', 'Chosen', 'Outsider', 'Hero', 'Loyal', 'Rogue', 'Noble', 'Exile',
-  'Gifted', 'Prodigy', 'Slow', 'Burn', 'Court', 'Intrigue', 'Mentor', 'Betrayal', 'Haunted', 'Past']
-const STYLE_WORDS = ['Atmospheric', 'Lyrical', 'Third-Person', 'Limited', 'Rotating', 'POVs', 'Detailed',
-  'Imagery', 'Witty', 'Banter', 'Emotionally', 'Intense', 'Nonlinear', 'Timeline', 'Dark', 'Hopeful']
-const synthetic = (vocab: string[], n: number, top: number) =>
-  Array.from({ length: n }, (_, i) => ({
-    name: Array.from({ length: 1 + (i % 4) }, (_, k) => vocab[(i * 7 + k * 5) % vocab.length]).join(' ') + ` ${i}`,
-    count: Math.max(1, Math.round(top / (1 + i * 0.35))),
-  }))
+// `?reader=heavy`: a long-time reader (GH #255), at the sizes the API sends — its top 10
+// tropes and top 20 style tags — with long names. The trope counts have one runaway trope
+// and nine close together, the shape a real heavy reader has. `?reader=even` keeps the
+// same names with an even slope. Synthetic names only. `&slow=<ms>` delays the /analysis
+// answer so the clouds mount after the page.
+const TROPE_NAMES = ['Found Family', 'Enemies to Lovers', 'Unreliable Narrator Reveals the Truth',
+  'Reluctant Chosen One', 'Morally Grey Mentor', 'Hidden Heir to the Throne', 'Slow-Burn Romance',
+  'Court Intrigue and Betrayal', 'Outsider Hero', 'Prophecy Misread']
+const STYLE_NAMES = ['Third-Person Limited', 'Atmospheric', 'Rotating POVs', 'Dark', 'Detailed Imagery',
+  'Witty Banter', 'Emotionally Intense', 'Single POV', 'Nonlinear Timeline', 'Lyrical', 'Hopeful',
+  'Distinct Character Voices', 'First-Person', 'Earnest', 'Linear', 'Suspenseful', 'Irreverent',
+  'Stream of Consciousness', 'Cinematic', 'Present Tense']
+const ranked = (names: string[], counts: number[]) => names.map((name, i) => ({ name, count: counts[i] }))
+const RUNAWAY_TROPES = [200, 70, 60, 60, 55, 55, 50, 48, 47, 45]
+const EVEN_TROPES = [60, 50, 43, 37, 34, 28, 23, 22, 21, 16]
+const STYLE_COUNTS = STYLE_NAMES.map((_, i) => Math.round(90 - (i * (90 - 12)) / 19))
 const heavyAnalysis = {
   ...taggedAnalysis,
-  top_tropes: [{ name: 'Found Family', count: 140 }, ...synthetic(TROPE_WORDS, 119, 60)],
-  style_cloud: [{ name: 'Third-Person Limited', count: 90 }, ...synthetic(STYLE_WORDS, 59, 70)],
+  top_tropes: ranked(TROPE_NAMES, RUNAWAY_TROPES),
+  style_cloud: ranked(STYLE_NAMES, STYLE_COUNTS),
 }
-const analysisFor = (reader: string | null) =>
-  reader === 'heavy' ? heavyAnalysis : reader === 'tagged' ? taggedAnalysis : analysis
+const evenAnalysis = { ...heavyAnalysis, top_tropes: ranked(TROPE_NAMES, EVEN_TROPES) }
+const readers: Record<string, typeof analysis> = { heavy: heavyAnalysis, even: evenAnalysis, tagged: taggedAnalysis }
+const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
 // dismissed), plus two long titles, one beside the two choices and one beside a state label.
