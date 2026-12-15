@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import UTC, datetime
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import joinedload
@@ -78,6 +79,9 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
         tagged = style_reads.work_style_tags(session, {r.edition.work_id for r in rows})
         tagged_scores: list[dict[str, float]] = []
         tagged_names: list[list[str]] = []
+        # GH #71: built from the contributors already loaded above, so the per-author radar
+        # costs no query beyond the aggregate's, however many authors the reader has.
+        author_reads: list[analysis_style.AuthorRead] = []
 
         for r in rows:
             edition = r.edition
@@ -91,17 +95,25 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             for wt in work.tropes:
                 if wt.trope.status == TROPE_APPROVED:  # GH #204: proposed/rejected tropes are not read
                     tropes[wt.trope.name] += 1
+            work_scores = style_reads.radar_axis_scores(tagged[work.id]) if work.id in tagged else None
+            credited: set[UUID] = set()
             for c in work.contributors:
                 if c.role == "Author":
                     authors[c.author.name] += 1
                     author_names.add(c.author.name)
+                    if c.author_id not in credited:
+                        credited.add(c.author_id)
+                        author_reads.append(
+                            analysis_style.AuthorRead(str(c.author_id), c.author.name, work.id, work_scores)
+                        )
             for narrator in edition.narrators:
                 narrators[narrator.name] += 1
-            if work.id in tagged:
-                tagged_scores.append(style_reads.radar_axis_scores(tagged[work.id]))
+            if work_scores is not None:
+                tagged_scores.append(work_scores)
                 tagged_names.append(style_reads.cloud_tag_names(tagged[work.id]))
 
         style_radar = analysis_style.aggregate_radar(tagged_scores)
+        author_style_radars = analysis_style.author_styles(author_reads, style_radar)
         style_cloud = analysis_style.aggregate_cloud(tagged_names)
 
         return {
@@ -119,4 +131,5 @@ def get_analysis(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: 
             "narrators": _ranked(narrators),
             "style_radar": style_radar,
             "style_cloud": style_cloud,
+            "author_styles": author_style_radars,
         }

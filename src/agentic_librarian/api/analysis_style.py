@@ -3,7 +3,7 @@
 A read work's radar scores come from its scale tags (step / (steps - 1), no embedding;
 `style_vocab/reads.radar_axis_scores`) and its cloud entries are the tags of the cloud
 fields as spelled (`style_vocab/reads.cloud_tag_names`). An untagged work contributes
-nothing. Until ADR-087 an untagged work was scored by projecting the embedding of its legacy
+nothing. The per-author comparison (GH #71) is the same mean, taken over one author's reads. Until ADR-087 an untagged work was scored by projecting the embedding of its legacy
 free-text style onto an anchor pair per axis; that method and its embedding call are gone
 (the anchors survive in `style_vocab/radar.py`, for the trial's old-against-new column).
 """
@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
 # Fixed display order of the radar axes: the keys of `style_radar`, which the frontend draws.
 AXES: tuple[str, ...] = (
@@ -36,6 +37,84 @@ def aggregate_radar(tagged_scores: Sequence[Mapping[str, float]]) -> dict[str, f
             if axis in scores:
                 scores[axis].append(value)
     return {axis: (math.fsum(v) / len(v) if v else None) for axis, v in scores.items()}
+
+
+TOP_AUTHORS = 8
+"""How many of the reader's most-read authors the comparison offers: enough for a choice of
+two or three with usable data, few enough to scan on a phone."""
+
+MIN_TAGGED_WORKS = 3
+"""Distinct books with a scale tag an author needs before their shape is drawn. A radar
+point is a mean of scale steps, so with one book the "author's" shape is that book's tags,
+and with two a single outlier moves every point halfway. From three on, no one book sets
+more than a third of any point (rereads aside), which is the least that reads as how an
+author tends to write rather than how one book is tagged."""
+
+
+@dataclass(frozen=True)
+class AuthorRead:
+    """One reading-history row as seen from one of its work's authors.
+
+    Attributes:
+        author_id: The author's id, so two authors sharing a name stay apart.
+        author: The author's name, as the chart shows it.
+        work_id: The work read.
+        scores: The work's radar scores (`radar_axis_scores`); None when the work is untagged.
+    """
+
+    author_id: str
+    author: str
+    work_id: Hashable
+    scores: Mapping[str, float] | None
+
+
+def author_styles(
+    reads: Iterable[AuthorRead],
+    reader_radar: Mapping[str, float | None],
+    top_n: int = TOP_AUTHORS,
+    min_tagged_works: int = MIN_TAGGED_WORKS,
+) -> dict:
+    """Radar scores per author for the reader's most-read authors (GH #71).
+
+    Each author's scores are `aggregate_radar` over that author's reads only, so they are on
+    the same axes and scale as the reader's own shape, and a reader of one author sees the
+    same numbers twice.
+
+    Args:
+        reads: One entry per (reading-history row, author of its work).
+        reader_radar: The reader's aggregate radar; the axes the chart draws.
+        top_n: How many authors to return.
+        min_tagged_works: Fewest distinct books with radar scores for a drawable shape.
+
+    Returns:
+        ``{"min_tagged_works": n, "authors": [...]}``, authors by distinct works read (most
+        first), then name. An author's ``scores`` is None, and ``enough_data`` False, when
+        fewer than ``min_tagged_works`` of their books carry a scale tag or when they have no
+        score on an axis the reader's shape has.
+    """
+    by_author: dict[str, list[AuthorRead]] = {}
+    for read in reads:
+        by_author.setdefault(read.author_id, []).append(read)
+    drawn_axes = [axis for axis, value in reader_radar.items() if value is not None]
+
+    rows = []
+    for author_id, author_reads in by_author.items():
+        styled = [(r.work_id, r.scores) for r in author_reads if r.scores]
+        radar = aggregate_radar([scores for _, scores in styled])
+        tagged_work_count = len({work_id for work_id, _ in styled})
+        enough = tagged_work_count >= min_tagged_works and all(radar[axis] is not None for axis in drawn_axes)
+        rows.append(
+            {
+                "author_id": author_id,
+                "author": author_reads[0].author,
+                "work_count": len({r.work_id for r in author_reads}),
+                "tagged_work_count": tagged_work_count,
+                "enough_data": enough,
+                "scores": radar if enough else None,
+            }
+        )
+    rows.sort(key=lambda row: (-row["work_count"], row["author"].casefold(), row["author_id"]))
+    return {"min_tagged_works": min_tagged_works, "authors": rows[:top_n]}
 
 
 def aggregate_cloud(tagged_names: Sequence[Sequence[str]], top_n: int = 20) -> list[dict]:

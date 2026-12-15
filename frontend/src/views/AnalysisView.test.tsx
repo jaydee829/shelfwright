@@ -46,6 +46,22 @@ describe('AnalysisView', () => {
     expect(screen.getByRole('img', { name: /shape of your reading/i })).toBeInTheDocument()
   })
 
+  it('overlays the reader’s top authors from the payload on the style radar', async () => {
+    const scores = { ...base.style_radar!, pace: 0.1 }
+    vi.mocked(getAnalysis).mockResolvedValueOnce({
+      ...base,
+      author_styles: {
+        min_tagged_works: 3,
+        authors: [{ author_id: 'a1', author: 'Herbert', work_count: 4, tagged_work_count: 4, enough_data: true, scores }],
+      },
+    })
+    render(<AnalysisView />)
+    expect(await screen.findByRole('checkbox', { name: /herbert/i })).toBeChecked()
+    expect(screen.getByRole('img', { name: /shape of your reading/i }).getAttribute('aria-label')).toMatch(
+      /herbert: pace 10%/i,
+    )
+  })
+
   it('degrades gracefully when style fields are absent', async () => {
     vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, style_radar: undefined, style_cloud: undefined })
     render(<AnalysisView />)

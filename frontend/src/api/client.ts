@@ -95,6 +95,22 @@ export type StyleAxis =
 
 export type StyleRadar = Record<StyleAxis, number | null>
 
+/** One of the reader's most-read authors on the style radar (GH #71). `scores` is null
+ * (and `enough_data` false) when too few of their books have style tags for a fair shape. */
+export interface AuthorStyle {
+  author_id: string
+  author: string
+  work_count: number
+  tagged_work_count: number
+  enough_data: boolean
+  scores: StyleRadar | null
+}
+
+export interface AuthorStyles {
+  min_tagged_works: number
+  authors: AuthorStyle[]
+}
+
 export interface Analysis {
   snapshot: {
     total_read: number
@@ -110,6 +126,7 @@ export interface Analysis {
   narrators: Ranked[]
   style_radar?: StyleRadar
   style_cloud?: Ranked[]
+  author_styles?: AuthorStyles
 }
 
 /** One book the Librarian presented in a reply (GH #163): a Save / Not for me row. */

@@ -1,7 +1,7 @@
+import AuthorStyleCompare from '../components/AuthorStyleCompare'
 import GenreMoodBars from '../components/GenreMoodBars'
 import LoadError from '../components/LoadError'
 import ProportionBar from '../components/ProportionBar'
-import StyleRadar from '../components/StyleRadar'
 import WordCloud from '../components/WordCloud'
 import { getAnalysis, type Ranked } from '../api/client'
 import { useLoad } from '../lib/useLoad'
@@ -57,7 +57,7 @@ export default function AnalysisView() {
       </Section>
 
       <Section title="The shape of your reading">
-        <StyleRadar radar={data.style_radar} />
+        <AuthorStyleCompare radar={data.style_radar} authorStyles={data.author_styles} />
       </Section>
 
       <Section title="Your signature tropes">
