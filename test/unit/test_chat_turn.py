@@ -165,6 +165,10 @@ def test_open_error_propagates_and_stores_nothing(store):
     with pytest.raises(RuntimeError, match="could not open"):
         _run(store)
     assert store["messages"] == []
+    assert store["collect"] == []
+    # No conversation object exists, so there is nothing to close: close runs only after a
+    # successful open.
+    assert store["conv"] is None
 
 
 # --- plan_turn ------------------------------------------------------------------------------
