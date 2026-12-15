@@ -49,3 +49,12 @@ The trial picks between (2) and (3). If neither fires reliably, the fallback is 
 - The exact schema fields per scout (mirror today's prompt fields).
 - Whether google-genai 2.34 sends `response_json_schema` or `response_schema` for this model. Check what the API accepts in the trial.
 - Retry behaviour when the schema answer is empty.
+
+## Amendment, 2026-12-15 (owner decisions after the trials)
+- **Finding:** the model was searching all along. Gemini 3+ leaves searches it does not cite out of `groundingMetadata`, so "0 searched" was a reporting gap (#193 comments 7722620542 and 7734090474).
+- **Variant:** enforced schema plus search, without the exact-search line. Answers were the same in every variant.
+- **Transport:** the scouts' Gemini provider moves from `generateContent` to the **Interactions API**. It reports each search as a step and gives a per-call count, Google recommends it for new work, and its shape is close to OpenAI's Responses API, which keeps later providers (#190, #191) similar. `generateContent` stays behind a setting as the rollback path during rollout.
+- **Evidence rule:** kept, on the Interactions search record: an audiobook answer with no search is not used.
+- **Pages read** cannot be recovered from Gemini under a schema. The answer record keeps an optional list of sources that other providers can fill; no scout may depend on it.
+- **Still unproven:** that the listed searches equal the billed searches. Only the billing SKU settles it.
+- **Parity trial** (about 30 calls, owner-approved) before rollout.
