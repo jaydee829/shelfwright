@@ -4523,3 +4523,50 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
 - **Executed:** unit tests for the provider on both transports (fakes shaped from a real
   captured interaction), each scout and the extraction; the parity trial above. Full suite:
   CI. Not yet run in prod.
+
+### ADR-094: The chat agents read the approved style tags through a per-process cache with a five-minute lifetime, loaded off the turn path and never waited on when a list is cached (2026-12-15)
+
+**Context:**
+- GH #220. The Analyst's prompt carried a fixed style-tag list; tags the discriminator accepts
+  or the owner removes (ADR-085) never reached the chat agents. The enrichment scouts already
+  read the vocabulary per subject (`style_vocab.service.load_vocabulary`), but the chat agents
+  are rebuilt on every turn on the request path, so a query per turn was not wanted.
+- The review of PR #252 found the first design waited on every reload once the lifetime ran
+  out, with no bound on a hung load and no key on the database it read.
+
+**Decision:**
+- `agents/style_tags.ApprovedVocabularyCache`: one immutable entry swapped by assignment,
+  single-flight loads, lifetime `STYLE_TAGS_TTL_SECONDS` = 300. The mesh build reads the
+  cached list only (`analyst_instruction`); it never does I/O.
+- Turn path (`awarm`, awaited before the mesh is built): a fresh list returns at once; a
+  stale list starts the reload in one shared daemon thread and the turn uses the stale list;
+  only with nothing cached does a turn wait, at most `WARM_WAIT_SECONDS` = 2.0, then it uses
+  the seed list (logged at WARNING).
+- The load sets `SET LOCAL statement_timeout` and `lock_timeout` (2 s each) on Postgres, so a
+  stuck query raises. A failed load (raised, timed out, table missing, no approved book tag)
+  caches what it fell back to, the last loaded list or the seed, for the lifetime, logs one
+  warning per outage, and is retried on the first turn after the lifetime.
+- An entry belongs to the database manager it was loaded from (`mcp.server.db_manager`,
+  held weakly); after `set_db_manager` swaps it, the entry is treated as absent.
+- The app lifespan starts the first load fire-and-forget (`style_tags.prime`) once the
+  shared manager is set; it never blocks or fails start-up.
+- Each successful load logs the number of approved tags rendered into the Analyst's prompt.
+
+**Consequences / residuals:**
+- **Staleness per instance:** an accepted or removed tag reaches each instance within about
+  the lifetime plus one load. Edits run in other processes (CLI, discriminator job) and
+  nothing invalidates the cache; `reset()` is process-local and only tests call it.
+  Instances are independent, so two instances can briefly tell the Analyst different lists.
+- **Seed fallback:** until the first load succeeds (cold start with the database slow or
+  down, or after a manager swap), the Analyst gets the seed list. The style tools still
+  accept any phrase and map it to the nearest tag, so the cost is precision, not failure.
+- **While the database is down:** turns use the last loaded list (or the seed) with no
+  delay once anything is cached; one load is attempted per lifetime per instance.
+- **Not bounded by the timeouts:** the connect and the wait for a pooled connection
+  (`pool_timeout`, SQLAlchemy's 30 s default). Until those give up, the in-flight load holds
+  the single-flight slot, the stale list keeps being served and no new load starts; a
+  cold-start turn waits only its 2 s.
+- The Claude backend's sync `start_conversation` calls the blocking `refresh()`, which
+  returns the stale list at once when another caller holds the load; with nothing cached it
+  waits for the whole load (the query bounded by the timeouts, the connect not). That path
+  is the local CLI, not the web chat.
