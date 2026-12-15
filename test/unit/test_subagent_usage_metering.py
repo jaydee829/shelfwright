@@ -247,6 +247,26 @@ def test_plugin_names_the_agents_model_when_the_response_names_none(usage_rows):
     assert _row_tuples(usage_rows) == [("gemini", GROUNDING_MODEL, 3, 1, USER, conversation, "app")]
 
 
+def test_critic_row_carries_critic_model_when_the_response_names_none(monkeypatch, usage_rows):
+    """With a per-agent model, the fallback row name must be the Critic's own setting, not
+    GEMINI_MODEL: the plugin reads it from the calling agent, so runtime.py needs no change."""
+    monkeypatch.setenv("GEMINI_MODEL", "shared-model")
+    monkeypatch.setenv("CRITIC_MODEL", "critic-model")
+    critic = services.CriticAgent()
+    context = SimpleNamespace(_invocation_context=SimpleNamespace(agent=critic))
+    response = _text("ranked", _usage(4, 2), model_version=None)
+    conversation = uuid4()
+
+    async def run() -> None:
+        from agentic_librarian.agents.metering import metering_conversation
+
+        with as_user(USER), metering_conversation(conversation):
+            assert await _after_model(response, context) is None
+
+    asyncio.run(run())
+    assert _row_tuples(usage_rows) == [("gemini", "critic-model", 4, 2, USER, conversation, "app")]
+
+
 def test_plugin_writes_off_the_event_loop_and_never_raises(monkeypatch):
     """The insert is synchronous: it must run in a worker thread that still sees the user.
     A failing insert must not reach ADK, which would turn it into a failed turn."""
