@@ -1,0 +1,15 @@
+# Today's production models: the Librarian, Analyst and Critic on the shared chat model, the
+# Explorer on the grounding model. A run applies these through apply_config (evals/config.py).
+name = "baseline"
+backend = "adk"
+repeats = 3
+workers = 2
+max_usd = 5.0
+
+[models]
+librarian = "gemini-3.1-flash-lite"
+analyst = "gemini-3.1-flash-lite"
+critic = "gemini-3.1-flash-lite"
+explorer = "gemini-3.5-flash-lite"
+
+[settings]

@@ -1,0 +1,308 @@
+"""Eval configuration, prices, the cost estimate and the spend guard.
+
+No model is called and no database is touched: these are pure functions over small
+hand-built cases, prices and a ledger file in a temporary directory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import date
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import (
+    COMPARISON_CAP_USD,
+    MODEL_SETTINGS,
+    MONTH_CAP_USD,
+    OTHER_TURN_TOKENS,
+    RECOMMEND_SHARES,
+    RECOMMEND_TURN_TOKENS,
+    SEARCHES_PER_GROUNDED_REQUEST,
+    EvalConfig,
+    LedgerError,
+    MissingPriceError,
+    ModelPrice,
+    OverBudgetError,
+    Prices,
+    SpendLedger,
+    apply_config,
+    check_budget,
+    estimate_usd,
+    load_config,
+    load_prices,
+    measured_usd,
+)
+from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TODAY = date(2031, 3, 10)
+SOURCE = "https://example.invalid/pricing"
+
+
+def _config(**overrides: object) -> EvalConfig:
+    values: dict[str, object] = {
+        "name": "test",
+        "models": {"librarian": "lib-model", "analyst": "lib-model", "critic": "lib-model", "explorer": "lib-model"},
+        "repeats": 1,
+        "max_usd": 5.0,
+    }
+    values.update(overrides)
+    return EvalConfig.model_validate(values)
+
+
+def _price(input_usd: float, output_usd: float) -> ModelPrice:
+    return ModelPrice(input_per_million_usd=input_usd, output_per_million_usd=output_usd, source=SOURCE, read_on=TODAY)
+
+
+def _prices(**models: ModelPrice) -> Prices:
+    return Prices(models=models, search_per_1000_usd=14.0, search_source=SOURCE, search_read_on=TODAY)
+
+
+def _case(*moves: str, tools_none: list[str] | None = None) -> Case:
+    steps = [
+        {"say": f"message {i}", "expect": {"move": move, "tools_none": tools_none or []}}
+        for i, move in enumerate(moves)
+    ]
+    return Case.model_validate({"id": "c", "reader": "r", "steps": steps})
+
+
+# --- configuration ----------------------------------------------------------------------------
+
+
+def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    for setting in (*MODEL_SETTINGS.values(), "SOME_FLAG"):
+        monkeypatch.setenv(setting, "before")  # monkeypatch restores what was there
+    config = _config(
+        models={"librarian": "m-lib", "analyst": "m-ana", "critic": "m-cri", "explorer": "m-exp"},
+        settings={"SOME_FLAG": "on"},
+    )
+
+    apply_config(config)
+
+    assert os.environ["LIBRARIAN_MODEL"] == "m-lib"
+    assert os.environ["ANALYST_MODEL"] == "m-ana"
+    assert os.environ["CRITIC_MODEL"] == "m-cri"
+    # The Explorer's model is the grounding model (agents/services.py _grounding_model).
+    assert os.environ["GROUNDING_MODEL"] == "m-exp"
+    assert os.environ["SOME_FLAG"] == "on"
+
+
+def test_config_needs_a_model_for_every_agent() -> None:
+    with pytest.raises(ValidationError, match="explorer"):
+        _config(models={"librarian": "m", "analyst": "m", "critic": "m"})
+
+
+@pytest.mark.parametrize("key", ["DATABASE_URL", "LIBRARIAN_MODEL", "GROUNDING_MODEL"])
+def test_settings_may_not_name_the_database_or_a_model_setting(key: str) -> None:
+    with pytest.raises(ValidationError, match=key):
+        _config(settings={key: "x"})
+
+
+def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> None:
+    config = load_config(REPO_ROOT / "evals" / "configs" / "baseline.toml")
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+
+    assert config.models == {
+        "librarian": "gemini-3.1-flash-lite",
+        "analyst": "gemini-3.1-flash-lite",
+        "critic": "gemini-3.1-flash-lite",
+        "explorer": "gemini-3.5-flash-lite",
+    }
+    assert config.max_usd == 5.0
+    for model in set(config.models.values()):
+        price = prices.price_of(model)
+        assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
+        assert price.source.startswith("https://") and price.read_on == date(2026, 12, 15)
+    assert prices.search_per_1000_usd > 0 and prices.search_source.startswith("https://")
+
+
+def test_missing_model_price_is_an_error_not_zero() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 1.0)})
+    with pytest.raises(MissingPriceError, match="other-model"):
+        prices.price_of("other-model")
+    with pytest.raises(MissingPriceError, match="other-model"):
+        estimate_usd([_case("recommend")], _config(models={**_config().models, "critic": "other-model"}), prices)
+
+
+def test_prices_file_without_a_source_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "prices.toml"
+    path.write_text(
+        'search_per_1000_usd = 14.0\nsearch_source = "https://x.invalid"\nsearch_read_on = 2026-12-15\n'
+        '[models."m"]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="source"):
+        load_prices(path)
+
+
+# --- the estimate -----------------------------------------------------------------------------
+
+
+def _turn_usd(tokens: tuple[int, int], price: ModelPrice) -> float:
+    return (tokens[0] * price.input_per_million_usd + tokens[1] * price.output_per_million_usd) / 1e6
+
+
+def test_estimate_scales_with_turns_repeats_and_models() -> None:
+    cheap, dear = _price(1.0, 2.0), _price(10.0, 20.0)
+    prices = _prices(cheap=cheap, dear=dear)
+    all_cheap = {"librarian": "cheap", "analyst": "cheap", "critic": "cheap", "explorer": "cheap"}
+    search = SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000
+
+    one_recommend = estimate_usd([_case("recommend")], _config(models=all_cheap), prices)
+    assert one_recommend == pytest.approx(_turn_usd(RECOMMEND_TURN_TOKENS, cheap) + search)
+
+    # A second turn (not a recommendation) adds the smaller per-turn default and no search.
+    two_turns = estimate_usd([_case("recommend", "answer")], _config(models=all_cheap), prices)
+    assert two_turns == pytest.approx(one_recommend + _turn_usd(OTHER_TURN_TOKENS, cheap))
+
+    # Repeats and cases multiply.
+    assert estimate_usd([_case("recommend")] * 2, _config(models=all_cheap, repeats=3), prices) == pytest.approx(
+        6 * one_recommend
+    )
+
+    # A dearer Explorer costs its share of the recommendation turn at its own price.
+    dear_explorer = estimate_usd([_case("recommend")], _config(models={**all_cheap, "explorer": "dear"}), prices)
+    share = RECOMMEND_SHARES["explorer"]
+    delta = (share * RECOMMEND_TURN_TOKENS[0] * (10.0 - 1.0) + share * RECOMMEND_TURN_TOKENS[1] * (20.0 - 2.0)) / 1e6
+    assert dear_explorer == pytest.approx(one_recommend + delta)
+
+
+def test_recommend_shares_follow_the_spike() -> None:
+    assert sum(RECOMMEND_SHARES.values()) == pytest.approx(1.0)
+    # Spike: about 41k of a recommendation turn's 57k input tokens were the Librarian's own.
+    assert RECOMMEND_SHARES["librarian"] == pytest.approx(41 / 57)
+    assert RECOMMEND_TURN_TOKENS == (57_000, 1_400) and OTHER_TURN_TOKENS == (9_000, 300)
+
+
+def test_estimate_leaves_out_search_only_when_the_case_forbids_the_explorer() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    with_search = estimate_usd([_case("recommend")], _config(), prices)
+    without = estimate_usd([_case("recommend", tools_none=["Explorer"])], _config(), prices)
+    assert with_search - without == pytest.approx(SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000)
+
+
+def test_press_steps_cost_nothing() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    press_case = Case.model_validate(
+        {
+            "id": "c",
+            "reader": "r",
+            "steps": [{"say": "hi", "expect": {"move": "recommend"}}, {"press": "save", "pick": 1}],
+        }
+    )
+    assert estimate_usd([press_case], _config(), prices) == pytest.approx(
+        estimate_usd([_case("recommend")], _config(), prices)
+    )
+
+
+# --- the budget -------------------------------------------------------------------------------
+
+
+def test_budget_refuses_over_run_cap(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    with pytest.raises(OverBudgetError, match="5.00"):
+        check_budget(5.01, _config(max_usd=5.0), ledger, TODAY)
+    # The config cannot raise the cap past the standing per-comparison budget.
+    with pytest.raises(OverBudgetError, match="15.00"):
+        check_budget(COMPARISON_CAP_USD + 0.01, _config(max_usd=100.0), ledger, TODAY)
+    check_budget(5.0, _config(max_usd=5.0), ledger, TODAY)
+
+
+def test_budget_refuses_when_month_would_pass_60(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(56.0, "earlier-run", TODAY.replace(day=1))
+    ledger.add(30.0, "last-month", date(2031, 2, 28))  # another month: not counted
+
+    check_budget(4.0, _config(), ledger, TODAY)
+    with pytest.raises(OverBudgetError, match="60.00"):
+        check_budget(4.01, _config(), ledger, TODAY)
+    assert MONTH_CAP_USD == 60.0
+
+
+def test_missing_ledger_is_zero(tmp_path: Path) -> None:
+    assert SpendLedger(tmp_path / "absent" / "spend.json").month_total(TODAY) == 0.0
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"entries": [{"usd": "lots"}]}', "[]"])
+def test_unreadable_ledger_refuses(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "spend.json"
+    path.write_text(content, encoding="utf-8")
+    ledger = SpendLedger(path)
+    with pytest.raises(LedgerError):
+        ledger.month_total(TODAY)
+    with pytest.raises(LedgerError):
+        check_budget(0.01, _config(), ledger, TODAY)
+    with pytest.raises(LedgerError):
+        ledger.add(1.0, "run", TODAY)
+    assert path.read_text(encoding="utf-8") == content  # a corrupt ledger is never overwritten
+
+
+def test_ledger_add_keeps_every_entry(tmp_path: Path) -> None:
+    path = tmp_path / "dir" / "spend.json"
+    ledger = SpendLedger(path)
+    ledger.add(1.25, "run-1", TODAY)
+    ledger.add(0.5, "run-2", TODAY)
+
+    assert ledger.month_total(TODAY) == pytest.approx(1.75)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["entries"] == [
+        {"date": "2031-03-10", "run": "run-1", "usd": 1.25},
+        {"date": "2031-03-10", "run": "run-2", "usd": 0.5},
+    ]
+
+
+def test_default_ledger_lives_in_the_eval_home() -> None:
+    assert SpendLedger().path == Path.home() / ".shelfwright-eval" / "spend.json"
+
+
+# --- measured cost ----------------------------------------------------------------------------
+
+
+def _state() -> ReaderState:
+    empty: frozenset[str] = frozenset()
+    return ReaderState(empty, empty, empty, empty, empty, empty)
+
+
+def _record(*calls: ModelCall) -> CaseRecord:
+    step = StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hi",
+        reply="hello",
+        tool_calls=(),
+        model_calls=calls,
+        picks=(),
+        refusals=(),
+        state_before=_state(),
+        state_after=_state(),
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    return CaseRecord(case_id="c", reader="r", steps=(step,))
+
+
+def test_measured_cost_prices_each_call_and_bills_explorer_searches() -> None:
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    records = [
+        _record(
+            ModelCall("Librarian", "cheap", None, 1_000_000, 100_000, None),
+            # The grounding record shows one query; a grounded request bills about two.
+            ModelCall("Explorer", "dear", None, 100_000, 10_000, 1),
+        ),
+        _record(ModelCall("Explorer", "dear", None, 0, 0, 5)),
+    ]
+    expected = (1.0 + 0.2) + (1.0 + 0.2) + (2 + 5) * 14.0 / 1000
+    assert measured_usd(records, prices) == pytest.approx(expected)
+
+
+def test_measured_cost_of_an_unpriced_model_uses_the_dearest_price() -> None:
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    record = _record(ModelCall("Librarian", "unlisted", None, 1_000_000, 0, None))
+    assert measured_usd([record], prices) == pytest.approx(10.0)
