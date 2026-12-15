@@ -1,4 +1,10 @@
-"""Response schemas for grounded scouts that ask Gemini for enforced JSON (GH #193)."""
+"""Response schemas for grounded scouts that ask Gemini for enforced JSON (GH #193).
+
+A field is required (no default) when the code downstream needs the model to state it: a
+required field must appear in the answer, while one with a default may be left out by the
+model. A fact that may be unknown is required but nullable (``int | None``), so the model says
+"unknown" rather than omitting the key.
+"""
 
 from pydantic import BaseModel, Field
 
@@ -6,9 +12,10 @@ from pydantic import BaseModel, Field
 class AudiobookFacts(BaseModel):
     """What an audiobook scout reports about one title."""
 
+    # The title is only a cross-check of which book answered; ScoutManager does not need it.
     title: str | None = None
-    narrators: list[str] = Field(default_factory=list)
-    audio_minutes: int | None = None
+    narrators: list[str]
+    audio_minutes: int | None
 
 
 class TropeItem(BaseModel):
@@ -23,7 +30,7 @@ class TropeItem(BaseModel):
 class TropeList(BaseModel):
     """The tropes of one book; empty when the model cannot verify the book exists."""
 
-    tropes: list[TropeItem] = Field(default_factory=list)
+    tropes: list[TropeItem]
 
 
 class WebBookRecord(BaseModel):
@@ -34,9 +41,10 @@ class WebBookRecord(BaseModel):
     answer over a limit is trimmed there rather than refused here.
     """
 
-    found: bool = False
-    title: str = ""
-    author: str = ""
+    # judge() needs all three: an omitted ``found`` would turn an identified book into "not found".
+    found: bool
+    title: str
+    author: str
     first_published_year: int | None = None
     genres: list[str] = Field(default_factory=list)
     description: str = ""

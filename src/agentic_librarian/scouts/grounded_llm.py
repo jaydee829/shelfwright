@@ -58,9 +58,12 @@ class StructuredAnswer(Generic[T]):
 
     Attributes:
         data: The validated model, or None when the model returned nothing valid after the retry.
-        searched: True when the model ran at least one web search; False when the tool reported
-            none (the answer came from memory); None when the provider cannot report. Callers
-            decide whether a memory-only answer is usable.
+        searched: True when the record shows at least one web search. False only when the
+            record proves none ran: the Interactions transport (it lists every search), or no
+            search tool offered. None when the record cannot tell: the generateContent
+            transport (Gemini 3+ leaves uncited searches out of ``groundingMetadata``, so an
+            empty record does not mean no search, GH #193) and the Claude provider. Callers
+            decide whether a memory-only answer is usable, and must treat None as unknown.
         search_queries: The searches run; None when unreported.
         source_uris: Distinct web sources the answer was grounded on; None when unreported.
         grounding_record: ``RECORD_ABSENT``, ``RECORD_EMPTY`` or ``RECORD_PRESENT``; None when
@@ -93,12 +96,17 @@ class GroundedAnswer:
             search: a JSON answer can cite real pages and come back with the record absent
             (ADR-080; observed on calls Google was already answering with 3.5 Flash-Lite,
             ADR-089).
+        record_complete: True when the record lists every search the call ran (the
+            Interactions transport), so an empty one proves no search ran. False for
+            generateContent, whose record leaves uncited searches out on Gemini 3+. Ask
+            ``record_proves_no_search`` rather than reading this directly.
     """
 
     text: str
     search_queries: tuple[str, ...] | None = None
     source_uris: tuple[str, ...] | None = None
     grounding_record: str | None = None
+    record_complete: bool = False
 
 
 RECORD_ABSENT = "absent"
@@ -206,6 +214,17 @@ def _log_grounded_search(model_name: str, response, caller: str) -> None:
 TRANSPORT_INTERACTIONS = "interactions"
 TRANSPORT_GENERATE_CONTENT = "generate_content"
 _TRANSPORTS = (TRANSPORT_INTERACTIONS, TRANSPORT_GENERATE_CONTENT)
+
+
+def record_proves_no_search(answer: GroundedAnswer) -> bool:
+    """Whether ``answer``'s record proves that no web search ran.
+
+    Only a complete record (the Interactions transport) can: generateContent's leaves uncited
+    searches out on Gemini 3+, and the Claude provider reports nothing, so for them an empty
+    record means "cannot tell". A positive tool count with no parsed query still counts as a
+    search (the record is then ``RECORD_PRESENT``).
+    """
+    return answer.record_complete and not answer.search_queries and answer.grounding_record != RECORD_PRESENT
 
 
 def grounded_transport() -> str:
@@ -409,7 +428,9 @@ class GeminiGroundedLLM:
         """
         if grounded_transport() == TRANSPORT_INTERACTIONS:
             result = self._interact(prompt, True, "grounded_llm.generate_with_grounding")
-            return GroundedAnswer(result.text, result.search_queries, result.source_uris, result.grounding_record)
+            return GroundedAnswer(
+                result.text, result.search_queries, result.source_uris, result.grounding_record, record_complete=True
+            )
         response = self._client.models.generate_content(
             model=self.model_name,
             contents=prompt,
@@ -497,7 +518,9 @@ class GeminiGroundedLLM:
                 logger.warning("%s: response did not validate against %s", caller, schema.__name__)
                 continue
             break
-        return StructuredAnswer(data, bool(queries), queries, uris, record, text)
+        # This record can prove a search, never its absence (see StructuredAnswer.searched).
+        searched = True if queries else (None if grounded else False)
+        return StructuredAnswer(data, searched, queries, uris, record, text)
 
 
 class ClaudeGroundedLLM:

@@ -403,8 +403,10 @@ def test_enrich_truthy_when_a_scout_contributes():
 class _JsonLLM:
     """A GroundedLLM whose generate_json answers come from a queue; records every call."""
 
-    def __init__(self, *answers, prose: str = "", prose_queries=None, prose_record=None):
+    def __init__(self, *answers, prose: str = "", prose_queries=None, prose_record=None, prose_complete=True):
         self.answers = list(answers)
+        # True models the Interactions record (lists every search); False the generateContent one.
+        self._prose_complete = prose_complete
         self.json_calls: list[dict] = []
         self.prose_calls: list[str] = []
         self.generate_calls: list[str] = []
@@ -420,7 +422,9 @@ class _JsonLLM:
         from agentic_librarian.scouts.grounded_llm import GroundedAnswer
 
         self.prose_calls.append(prompt)
-        return GroundedAnswer(self._prose, self._prose_queries, (), self._prose_record)
+        return GroundedAnswer(
+            self._prose, self._prose_queries, (), self._prose_record, record_complete=self._prose_complete
+        )
 
     def generate_json(self, prompt, schema, grounded=True, caller="grounded_llm.generate_json"):
         self.json_calls.append({"prompt": prompt, "schema": schema, "grounded": grounded, "caller": caller})
@@ -496,13 +500,13 @@ def test_audiobook_answer_with_no_facts_is_empty():
     """'Leave the fields empty' must not count as a contributing source (GH #98)."""
     from agentic_librarian.scouts.schemas import AudiobookFacts
 
-    llm = _JsonLLM(_facts(AudiobookFacts(title="Project Hail Mary")))
+    llm = _JsonLLM(_facts(AudiobookFacts(title="Project Hail Mary", narrators=[], audio_minutes=None)))
     assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
 
 
 def test_audiobook_provider_error_still_reaches_scout_manager():
-    """An outage (bad key, quota) is not "no data": it propagates, and ScoutManager reports the
-    scout as failed, as it did before the schema."""
+    """An outage (bad key, quota) is not "no data": it propagates, and ScoutManager prints a
+    "scout failed" warning, as it did before the schema."""
     llm = _JsonLLM(RuntimeError("API key not valid"))
     with pytest.raises(RuntimeError, match="API key not valid"):
         _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir")
@@ -550,3 +554,65 @@ def test_audiobook_schema_unsupported_fallback_unparseable_is_empty():
     )
     assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
     assert len(llm.prose_calls) == 1
+
+
+def test_audiobook_schema_unsupported_fallback_invalid_shape_is_empty():
+    """The fallback validates with AudiobookFacts: a list where a number belongs loses the answer."""
+    from agentic_librarian.scouts.grounded_llm import RECORD_PRESENT, SchemaUnsupportedError
+
+    llm = _JsonLLM(
+        SchemaUnsupportedError("gemini-x rejected the response schema"),
+        prose='{"title": "Project Hail Mary", "narrators": ["Ray Porter"], "audio_minutes": ["970"]}',
+        prose_queries=("q",),
+        prose_record=RECORD_PRESENT,
+    )
+    assert _audiobook_scout(llm).scout_audiobook("Project Hail Mary", "Andy Weir") == {}
+    assert len(llm.prose_calls) == 1
+
+
+# --- what the audiobook scout hands on is cleaned (reviewer's probe cases) -----------------------------
+
+
+def _probe(data: dict) -> dict:
+    from agentic_librarian.scouts.schemas import AudiobookFacts
+
+    facts = AudiobookFacts.model_validate({"narrators": [], "audio_minutes": None, **data})
+    return _audiobook_scout(_JsonLLM(_facts(facts))).scout_audiobook("A Title", "An Author")
+
+
+def test_audiobook_html_entities_are_unescaped():
+    """The trial returned "Esm&eacute; Creed-Miles", which would create a second narrator row."""
+    assert _probe({"title": "Tom &amp; Jerry", "narrators": ["Esm&eacute; Creed-Miles"], "audio_minutes": 600}) == {
+        "title": "Tom & Jerry",
+        "narrator_names": ["Esmé Creed-Miles"],
+        "audio_minutes": 600,
+    }
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"narrators": [""]}, id="empty-name"),
+        pytest.param({"narrators": ["Full Cast"]}, id="placeholder"),
+        pytest.param({"narrators": ["  ", "Various Narrators"], "audio_minutes": 0}, id="placeholders-zero"),
+        pytest.param({"narrators": [], "audio_minutes": -5}, id="negative"),
+        pytest.param({"narrators": [], "audio_minutes": 10**9}, id="absurd"),
+    ],
+)
+def test_audiobook_nothing_usable_after_cleaning_is_empty(data):
+    assert _probe(data) == {}
+
+
+def test_audiobook_placeholders_are_dropped_but_real_names_kept():
+    assert _probe({"narrators": ["Full Cast", "Ray Porter", "ray porter", ""], "audio_minutes": 970}) == {
+        "title": None,
+        "narrator_names": ["Ray Porter"],
+        "audio_minutes": 970,
+    }
+
+
+@pytest.mark.parametrize(("minutes", "kept"), [(0, None), (-5, None), (10**9, None), (1, 1), (6000, 6000)])
+def test_audiobook_implausible_length_is_missing(minutes, kept):
+    result = _probe({"narrators": ["Ray Porter"], "audio_minutes": minutes})
+    assert result["audio_minutes"] == kept
+    assert result["narrator_names"] == ["Ray Porter"]

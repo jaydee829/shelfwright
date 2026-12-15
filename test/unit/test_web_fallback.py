@@ -430,3 +430,21 @@ def test_the_marker_read_never_hides_any_other_database_error(monkeypatch):
         monkeypatch.setattr(internal.two_phase, "db_manager", _Manager(error))
         with pytest.raises(type(error)):
             internal._is_web_identified(uuid4())
+
+
+def test_a_mistyped_transport_setting_is_not_found_not_a_500(world, monkeypatch, caplog):
+    """GeminiWebSearch builds the grounded provider, which refuses an unknown
+    GROUNDED_TRANSPORT; rescue must turn that into "not found", logged at error level."""
+    from google import genai
+
+    monkeypatch.setenv("AGENT_BACKEND", "adk")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "interactons")
+    monkeypatch.setattr(genai, "Client", lambda **_kwargs: object())
+
+    with caplog.at_level("ERROR", logger=wf.logger.name):
+        assert _rescue(world, None) is None
+
+    assert (world["reserved"], world["finished"], world["scouted"]) == (0, [], [])
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert errors and "GROUNDED_TRANSPORT" in errors[0].exc_text

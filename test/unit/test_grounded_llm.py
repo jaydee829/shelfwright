@@ -347,10 +347,12 @@ def test_generate_json_returns_validated_model_and_search_record(monkeypatch):
     )
 
 
-def test_generate_json_no_search_record_is_searched_false(monkeypatch):
+def test_generate_json_no_search_record_is_searched_unknown(monkeypatch):
     answer = _gemini_sequence(monkeypatch, [_json_response(_GOOD)], []).generate_json("p", _Audio)
     assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
-    assert answer.searched is False
+    # generateContent's record leaves uncited searches out on Gemini 3+ (GH #193): it can prove a
+    # search ran, never that none did. Only the Interactions record may say False.
+    assert answer.searched is None
     assert answer.search_queries == ()
     assert answer.source_uris == ()
     assert answer.grounding_record == gl.RECORD_ABSENT
@@ -392,7 +394,7 @@ def test_generate_json_empty_response_is_none(monkeypatch):
     assert len(calls) == 2
     assert answer.data is None
     assert answer.raw_text == ""
-    assert answer.searched is False
+    assert answer.searched is None  # generateContent cannot prove no search ran
 
 
 def test_generate_json_surfaces_schema_rejection(monkeypatch):
@@ -774,7 +776,9 @@ def test_interactions_an_unfinished_interaction_is_an_unusable_answer(monkeypatc
 
 def test_interactions_an_unfinished_prose_answer_is_empty(monkeypatch):
     llm = _ix_sequence(monkeypatch, [_ix("Half a no", search_steps=(("q",),), status="incomplete")], [])
-    assert llm.generate_with_grounding("p") == gl.GroundedAnswer("", ("q",), (), gl.RECORD_PRESENT)
+    assert llm.generate_with_grounding("p") == gl.GroundedAnswer(
+        "", ("q",), (), gl.RECORD_PRESENT, record_complete=True
+    )
 
 
 def test_interactions_a_reported_search_without_a_parsed_step_still_counts_as_searched(monkeypatch, capsys):
@@ -816,7 +820,11 @@ def test_interactions_prose_citations_become_source_uris(monkeypatch):
     answer = _ix_sequence(monkeypatch, [resp], calls).generate_with_grounding("p")
 
     assert answer == gl.GroundedAnswer(
-        "Narrated by Ray Porter.", ("q1", "q2"), ("https://redirect/a", "https://redirect/b"), gl.RECORD_PRESENT
+        "Narrated by Ray Porter.",
+        ("q1", "q2"),
+        ("https://redirect/a", "https://redirect/b"),
+        gl.RECORD_PRESENT,
+        record_complete=True,
     )
     assert calls == [
         {
@@ -839,7 +847,9 @@ def test_generate_and_generate_with_grounding_use_interactions(monkeypatch, caps
     assert llm.generate("p2", grounded=False) == "B"
     # The evidence method always offers the tool, even where generate() would not.
     monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
-    assert llm.generate_with_grounding("p3") == gl.GroundedAnswer("C", ("q",), (), gl.RECORD_PRESENT)
+    assert llm.generate_with_grounding("p3") == gl.GroundedAnswer(
+        "C", ("q",), (), gl.RECORD_PRESENT, record_complete=True
+    )
 
     tool = [{"type": "google_search"}]
     assert calls == [
@@ -1028,3 +1038,41 @@ def test_the_interactions_client_keeps_the_shared_timeout_and_sends_each_request
 
     assert config.timeout_ms == GENAI_TIMEOUT_MS
     assert config.retry_config is None
+
+
+def test_generate_content_ungrounded_json_did_not_search(monkeypatch):
+    """No tool offered: "did not search" is certain on either transport."""
+    answer = _gemini_sequence(monkeypatch, [_json_response(_GOOD)], []).generate_json("p", _Audio, grounded=False)
+    assert answer.searched is False
+
+
+def test_generate_content_listed_queries_are_searched(monkeypatch):
+    answer = _gemini_sequence(monkeypatch, [_json_response(_GOOD, ["q"])], []).generate_json("p", _Audio)
+    assert answer.searched is True
+
+
+# --- required fields: what downstream code needs must be required in the generated schema ------------
+
+
+def test_schema_required_fields():
+    from agentic_librarian.scouts.schemas import AudiobookFacts, TropeItem, TropeList, WebBookRecord
+
+    assert sorted(AudiobookFacts.model_json_schema()["required"]) == ["audio_minutes", "narrators"]
+    assert sorted(TropeList.model_json_schema()["required"]) == ["tropes"]
+    assert sorted(TropeItem.model_json_schema()["required"]) == [
+        "description",
+        "justification",
+        "relevance_score",
+        "trope_name",
+    ]
+    assert sorted(WebBookRecord.model_json_schema()["required"]) == ["author", "found", "title"]
+
+
+def test_an_answer_omitting_found_does_not_validate():
+    """found has no default: an omitted found must not read as "not found" silently."""
+    from pydantic import ValidationError
+
+    from agentic_librarian.scouts.schemas import WebBookRecord
+
+    with pytest.raises(ValidationError):
+        WebBookRecord.model_validate({"title": "T", "author": "A"})

@@ -4428,18 +4428,53 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   (a 120 s header inside a 300 s Cloud Run deadline), so its own retry is switched off
   (`without_sdk_retries`) and ours applies the shared `RETRY_OPTIONS`: 5 tries, 429/5xx only,
   every wait capped at 30 s. The timeout still comes from `genai_http_options()`, per try.
-- **The evidence rule** (`DirectKnowledgeScout`): an audiobook answer whose record says no
-  search ran (`searched is False`) returns `{}`; `searched is None` (the Claude provider,
-  which cannot report) is used as before. Tropes do not require a search (well-known books are
+- **A search record says one of three things:** "searched" (True), "did not search" (False)
+  or "cannot tell" (None). The Interactions record lists every search, so it can say all three.
+  The generateContent record leaves uncited searches out on Gemini 3+, so it can prove a search
+  but never its absence: there `generate_json` reports True when queries are listed and None
+  when none are (False only when no search tool was offered). The Claude provider reports None.
+  `GroundedAnswer.record_complete` marks an Interactions answer, and
+  `grounded_llm.record_proves_no_search` is the one question callers ask of it; the existing
+  fields keep their meaning, so the style pipeline's gates are unchanged on both transports.
+- **The evidence rule** (`DirectKnowledgeScout`): an audiobook answer whose record PROVES no
+  search ran returns `{}` and writes one `audiobook_answer_discarded_no_search` line (INFO,
+  `core/search_log`: caller, catalog title, `path` = `schema` or `prompt_json_fallback`). An
+  answer whose record cannot tell is used. Tropes do not require a search (well-known books are
   fine from memory); their search record is still logged under `caller`
   `metadata_scout.tropes`. On `SchemaUnsupportedError` both scouts run the old prompt-JSON
   prompt once; the audiobook fallback reads the record through `generate_with_grounding` and
-  keeps the evidence rule. Provider errors still propagate, so ScoutManager reports the scout
-  as failed, not as having found nothing.
+  applies the same rule. Provider errors propagate; ScoutManager prints a "scout failed"
+  warning and carries on with the other scouts. If both deep scouts fail, the pass is still
+  treated as empty and stamped (existing GH #97 behaviour).
+- **What the audiobook scout hands on is cleaned:** HTML entities unescaped (the trial
+  returned `Esm&eacute; Creed-Miles`), narrators through `narrators.usable_narrators`
+  (placeholders such as "Full Cast", empty names and repeats dropped), and a length outside
+  1 to 30,000 minutes (500 hours, above the longest real collections) treated as missing.
+  "Nothing usable" is judged after cleaning.
+- **Required schema fields:** a field downstream code needs has no default, so it is
+  `required` in the generated JSON schema (`AudiobookFacts.narrators` and `audio_minutes`,
+  nullable; every `TropeItem` field and `TropeList.tropes`; `WebBookRecord.found`, `title` and
+  `author`). Optional facts keep defaults.
 - **web_identify's extraction** goes through `generate_json(grounded=False)` and still returns
   the JSON text its callers parse (`""` when nothing valid came back).
 
 **Consequences / residuals:**
+- **On the rollback transport (`GROUNDED_TRANSPORT=generate_content`) the evidence rule
+  cannot be enforced**: its record cannot prove that no search ran, so memory-only audiobook
+  answers are used there, as they were before this work. The rollback stays safe (it does not
+  discard correct answers it cannot judge) but it is not evidence-checked.
+- **The retry-once inside `generate_json` can double a scout's metered calls.** Worst case
+  per deep pass: 4 calls for an audiobook work (was 3) and 2 otherwise (was 1). Every one counts
+  against the grounded-call budgets (`core/budgets.py`), and each grounded retry adds about 1.9
+  searches. The typical case is unchanged: "cannot verify this book" is a valid empty answer and
+  does not retry.
+- **`USE_SEARCH_GROUNDING=0` no longer affects the audiobook and trope scouts**: `generate_json`
+  always offers search, so that switch no longer turns their searches off.
+- **An interaction that ends `failed` or `incomplete` becomes an empty answer** after the
+  retry: it reads as "found nothing", not as a failure.
+- **All-or-nothing paths (follow-up):** on the Claude backend and in the prompt-JSON
+  fallbacks there is no enforced schema and no retry, so one invalid trope, or a string where a
+  list is expected, loses the whole answer.
 - The `gemini_search_queries` metric will rise to about 2 per grounded call, because it now
   counts searches it could not see; the 500/day alert threshold needs revisiting at rollout.
   At $14 per 1,000 past the free allowance that is about 2.6 cents per grounded call.

@@ -15,20 +15,26 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
   requested. Usage rows keep the REQUESTED name because the grounded budgets count rows by it
   (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
   2026-12-01) gets noticed.
+* ``audiobook_answer_discarded_no_search`` (INFO), when the audiobook scout drops an answer
+  whose record proves no search ran (ADR-092's evidence rule), so an operator can see the
+  rule firing. It names the book's catalog title (not reader data) and the scout path.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
-duplicate nor silence them. Nothing here logs prompt text, query text, titles or reader data.
+duplicate nor silence them. Nothing here logs prompt text, query text or reader data; only the
+discard line carries a title, the catalog title of the book being enriched.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
 
 GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
+AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 
 _write_lock = threading.Lock()
 
@@ -72,6 +78,18 @@ def log_grounded_search(
     if search_queries is not None:
         fields["search_queries"] = int(search_queries)
     _emit("INFO", GROUNDED_SEARCH, fields)
+
+
+def log_audiobook_discarded(*, caller: str, title: str, path: str) -> None:
+    """Write one ``audiobook_answer_discarded_no_search`` line. Never raises.
+
+    Args:
+        caller: The scout, e.g. ``metadata_scout.direct_knowledge``.
+        title: The catalog title the scout was asked about.
+        path: ``schema`` or ``prompt_json_fallback``.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the scout
+        _emit("INFO", AUDIOBOOK_DISCARDED, {"caller": caller, "title": title, "path": path})
 
 
 def response_model_version(response) -> str | None:

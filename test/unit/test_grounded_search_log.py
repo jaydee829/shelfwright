@@ -73,7 +73,7 @@ def _web_search(responses: list, model_name: str = "gemini-3.5-flash-lite") -> w
 
 
 # The extraction asks for a schema, so its answer must be one; prose is retried.
-EXTRACTION = '{"found": false}'
+EXTRACTION = '{"found": false, "title": "", "author": ""}'
 
 
 def _lines(capsys, message: str = search_log.GROUNDED_SEARCH) -> list[dict]:

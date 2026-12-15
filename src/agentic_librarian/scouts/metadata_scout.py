@@ -1,5 +1,6 @@
 """Grab additional metadata to flesh out reading list"""
 
+import html
 import json
 import logging
 import os
@@ -15,16 +16,17 @@ from urllib3.util.retry import Retry
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.search_log import log_audiobook_discarded
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import (
-    RECORD_PRESENT,
     GroundedLLM,
     SchemaUnsupportedError,
     generate_with_grounding,
     get_grounded_llm,
+    record_proves_no_search,
 )
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
@@ -715,6 +717,11 @@ class HardcoverScout(APIScout):
         }
 
 
+# 500 hours. The longest real listings (complete-works collections) run to a few hundred hours;
+# anything past this is a unit mix-up (seconds) or garbage, and a wrong length is never repaired.
+MAX_AUDIO_MINUTES = 500 * 60
+
+
 class DirectKnowledgeScout(LLMScout):
     """Scouts audiobook metadata using direct LLM knowledge and search grounding."""
 
@@ -726,14 +733,17 @@ class DirectKnowledgeScout(LLMScout):
     def scout_audiobook(self, title: str, author: str) -> dict:
         """Ask the grounded model for an audiobook's narrators and length, as an enforced schema.
 
-        An answer the provider reports as made without any search is not used: narrators and
-        lengths from the model's memory were wrong for indie and Audible-exclusive titles
-        (GH #193). A provider that cannot report its searches (Claude) is trusted as before.
+        An answer whose record PROVES no search ran is not used (and is logged as
+        ``audiobook_answer_discarded_no_search``): narrators and lengths from the model's memory
+        were wrong for indie and Audible-exclusive titles (GH #193). Only the Interactions
+        record can prove that. On the generateContent rollback transport and the Claude
+        provider the record cannot tell, so the rule cannot be enforced there and the answer
+        is used, as before ADR-092.
 
         Returns:
-            ``{"title", "narrator_names", "audio_minutes"}``, or ``{}`` when nothing usable came
-            back. Provider errors (key, quota, outage) propagate, so ScoutManager reports the
-            scout as failed rather than as having found nothing.
+            ``{"title", "narrator_names", "audio_minutes"}``, cleaned, or ``{}`` when nothing
+            usable came back. Provider errors (key, quota, outage) propagate; ScoutManager
+            prints a "scout failed" warning and carries on with the other scouts.
         """
         prompt = f"""
         Find the official audiobook duration and narrators for:
@@ -749,7 +759,10 @@ class DirectKnowledgeScout(LLMScout):
         except SchemaUnsupportedError:
             logger.warning("%s: schema refused; falling back to prompt JSON", self.caller, exc_info=True)
             return self._prompt_json_fallback(title, author)
-        if answer.data is None or answer.searched is False:
+        if answer.data is None:
+            return {}
+        if answer.searched is False:
+            log_audiobook_discarded(caller=self.caller, title=title, path="schema")
             return {}
         return self._facts(answer.data)
 
@@ -770,17 +783,16 @@ class DirectKnowledgeScout(LLMScout):
         DO NOT guess or provide info from your internal memory if it is not verified by search.
         """
         answer = generate_with_grounding(self._llm, prompt)
-        if (
-            answer.search_queries is not None
-            and not answer.search_queries
-            and answer.grounding_record != RECORD_PRESENT
-        ):
+        if record_proves_no_search(answer):
+            log_audiobook_discarded(caller=self.caller, title=title, path="prompt_json_fallback")
             return {}
         data = self._safe_extract_json(answer.text, title, author)
         if not data:
             return {}
         try:
-            facts = AudiobookFacts.model_validate(data)
+            # Prompt JSON has no enforced shape: a key the model left out is an empty fact here,
+            # as it was before the schema, not a reason to lose the rest of the answer.
+            facts = AudiobookFacts.model_validate({"narrators": [], "audio_minutes": None, **data})
         except ValidationError:
             logger.warning("%s: fallback answer did not validate", self.caller)
             return {}
@@ -788,11 +800,21 @@ class DirectKnowledgeScout(LLMScout):
 
     @staticmethod
     def _facts(facts: AudiobookFacts) -> dict:
-        # An answer with neither narrators nor a length says nothing about the audiobook, and a
-        # truthy dict would count the scout as a contributing source (GH #98).
-        if not facts.narrators and facts.audio_minutes is None:
+        """The answer as ScoutManager takes it, cleaned: HTML entities unescaped (the trial
+        returned "Esm&eacute; Creed-Miles", which persist would store as a second narrator),
+        placeholder and repeated narrators dropped (`narrators.usable_narrators`), and an
+        implausible length treated as missing."""
+        names = narrators.usable_narrators([html.unescape(n) for n in facts.narrators])
+        minutes = facts.audio_minutes
+        if minutes is not None and not 0 < minutes <= MAX_AUDIO_MINUTES:
+            minutes = None
+        # Judged after cleaning: an answer with neither narrators nor a length says nothing
+        # about the audiobook, and a truthy dict would count the scout as a contributing
+        # source (GH #98).
+        if not names and minutes is None:
             return {}
-        return {"title": facts.title, "narrator_names": list(facts.narrators), "audio_minutes": facts.audio_minutes}
+        title = html.unescape(facts.title).strip() if facts.title else None
+        return {"title": title or None, "narrator_names": names, "audio_minutes": minutes}
 
 
 class LLMTropeScout(LLMScout):

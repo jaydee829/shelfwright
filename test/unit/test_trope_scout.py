@@ -111,3 +111,19 @@ def test_tropes_provider_error_propagates():
     llm = _FakeLLM(_payload(_FOUND_FAMILY), schema_error=RuntimeError("quota exceeded"))
     with pytest.raises(RuntimeError, match="quota exceeded"):
         LLMTropeScout(api_key="fake-key", llm=llm).search("LW", "JSAC")
+
+
+def test_tropes_fallback_invalid_trope_is_empty():
+    """The fallback validates with TropeList: one out-of-range score loses the whole answer
+    (named as a follow-up in ADR-092)."""
+    bad = {**_FOUND_FAMILY, "relevance_score": 1.5}
+    llm = _FakeLLM(_payload(_FOUND_FAMILY, bad), schema_error=SchemaUnsupportedError("rejected"))
+    assert LLMTropeScout(api_key="fake-key", llm=llm).search("LW", "JSAC") == {}
+    assert len(llm.generate_calls) == 1
+
+
+def test_tropes_fallback_empty_list_is_falsy():
+    """GH #98 on the fallback path too."""
+    llm = _FakeLLM(_payload(), schema_error=SchemaUnsupportedError("rejected"))
+    assert LLMTropeScout(api_key="fake-key", llm=llm).search("Ghost Book", "Nobody") == {}
+    assert len(llm.generate_calls) == 1
