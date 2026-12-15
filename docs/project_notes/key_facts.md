@@ -464,7 +464,8 @@ This file tracks important project configuration, constants, and environment det
 - **Grounded model**: `gemini-3.5-flash-lite`, pinned in `core/tiers.DEFAULT_GROUNDING_MODEL`
   (Explorer, scouts, style/trope research and decide). `gemini-2.5-flash` was shut down
   2026-12-01: old projects asking for it are answered by 3.5 Flash-Lite, new projects get 404.
-  Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`); embeddings `gemini-embedding-001`.
+  Chat stays on `gemini-3.1-flash-lite` (`GEMINI_MODEL`; the Librarian, Analyst and Critic can each
+  override it with `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`, blank = unset); embeddings `gemini-embedding-001`.
 - **Grounding billing (Gemini 3+)**: per search query, 5,000 a month free account-wide, then
   $14 per 1,000. Tokens for 3.5 Flash-Lite: $0.30 in / $2.50 out per 1M.
 - **Usage rows keep the REQUESTED model** (the grounded budgets count rows by the configured

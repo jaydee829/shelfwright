@@ -3,6 +3,7 @@ import functools
 import inspect
 import logging
 import os
+from typing import Literal
 
 from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
@@ -49,11 +50,29 @@ def make_async_tool(fn):
     return _async_tool
 
 
-def _model_name() -> str:
-    """Generative model for the NON-grounding mesh agents (Analyst, Critic, Librarian).
-    Defaults to gemini-3.1-flash-lite: stable, high free-tier throughput, no grounding needed here,
-    and it keeps these agents off the grounding model's capacity (REC-020)."""
-    return os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+_AGENT_MODEL_SETTINGS = {
+    "librarian": "LIBRARIAN_MODEL",
+    "analyst": "ANALYST_MODEL",
+    "critic": "CRITIC_MODEL",
+}
+
+
+def model_for(agent: Literal["librarian", "analyst", "critic"]) -> str:
+    """Generative model for one of the NON-grounding mesh agents.
+
+    Reads the agent's own setting (LIBRARIAN_MODEL, ANALYST_MODEL or CRITIC_MODEL), then the
+    shared GEMINI_MODEL, then gemini-3.1-flash-lite: stable, high free-tier throughput, no
+    grounding needed here, and it keeps these agents off the grounding model's capacity
+    (REC-020). A blank setting counts as unset. Read when the agent is built, so the
+    evaluation suite can vary the model per agent without touching the shared setting.
+
+    Args:
+        agent: Which agent the model is for.
+
+    Returns:
+        The model id.
+    """
+    return os.environ.get(_AGENT_MODEL_SETTINGS[agent]) or os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 
 def _grounding_model() -> str:
@@ -97,7 +116,7 @@ class AnalystAgent(LlmAgent):
 
     def __init__(self):
         super().__init__(
-            model=_gemini(_model_name()),
+            model=_gemini(model_for("analyst")),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
             instruction=prompts.ANALYST_INSTRUCTION,
@@ -142,7 +161,7 @@ class CriticAgent(LlmAgent):
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
-            model=_gemini(_model_name()),
+            model=_gemini(model_for("critic")),
             name="Critic",
             description="Ranks book candidates using vector similarity and ensures no duplicates in history.",
             instruction=instruction,
@@ -340,7 +359,7 @@ class LibrarianAgent(LlmAgent):
 
     def __init__(self, analyst, explorer, critic):
         super().__init__(
-            model=_gemini(_model_name()),
+            model=_gemini(model_for("librarian")),
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
             instruction=ADK_LIBRARIAN_INSTRUCTION,
