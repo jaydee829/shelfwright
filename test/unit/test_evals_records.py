@@ -173,6 +173,32 @@ def test_model_facts_are_read_per_call_from_the_agent_span(
     )
 
 
+def test_model_facts_on_a_trace_still_open_are_read_too(trace_json: dict[str, Any]) -> None:
+    # The runner reads the case's trace before it ends, from MLflow's in-memory spans, where a
+    # sequence attribute is still the tuple record_model_facts set (found by the ADK probe test).
+    from types import SimpleNamespace
+
+    trace = Trace.from_json(json.dumps(trace_json))
+    spans = [
+        SimpleNamespace(
+            span_id=s.span_id,
+            parent_id=s.parent_id,
+            name=s.name,
+            start_time_ns=s.start_time_ns,
+            attributes=dict(s.attributes or {}),
+        )
+        for s in trace.data.spans
+    ]
+    for span in spans:
+        if span.name == "invoke_agent Analyst":
+            span.attributes[MODEL_VERSION_ATTRIBUTE] = ("v-1", "v-2")
+            span.attributes[SEARCH_QUERIES_ATTRIBUTE] = (-1, 3)
+
+    ((_tools, models),) = calls_from_trace(SimpleNamespace(data=SimpleNamespace(spans=spans)))
+
+    assert [(m.model_version, m.search_queries) for m in models if m.agent == "Analyst"] == [("v-1", None), ("v-2", 3)]
+
+
 def test_refusals_come_from_present_recommendations_result(
     turn: tuple[list[ToolCall], list[ModelCall]],
 ) -> None:

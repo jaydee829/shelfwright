@@ -15,14 +15,15 @@ from __future__ import annotations
 import json
 import os
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.records import CaseRecord
 
 AgentName = Literal["librarian", "analyst", "critic", "explorer"]
@@ -44,14 +45,9 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
 RECOMMEND_TURN_TOKENS = (57_000, 1_400)
 OTHER_TURN_TOKENS = (9_000, 300)
-# About 41k of the 57k were the Librarian's own calls. The spike did not split the rest, so
-# it is shared equally by the three specialists.
-RECOMMEND_SHARES: dict[AgentName, float] = {
-    "librarian": 41 / 57,
-    "analyst": 16 / 57 / 3,
-    "critic": 16 / 57 / 3,
-    "explorer": 16 / 57 / 3,
-}
+# About 41k of the 57k were the Librarian's own calls. The spike did not split the rest by
+# agent, so the estimate prices it at the dearest configured model.
+RECOMMEND_LIBRARIAN_SHARE = 41 / 57
 # Gemini bills each search a grounded request runs; one request runs about two.
 SEARCHES_PER_GROUNDED_REQUEST = 2
 EXPLORER_AGENT_NAME = "Explorer"
@@ -177,22 +173,62 @@ def _tokens_usd(input_tokens: float, output_tokens: float, price: ModelPrice) ->
     return (input_tokens * price.input_per_million_usd + output_tokens * price.output_per_million_usd) / 1e6
 
 
+def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
+    """The estimated cost of one step of one run (see ``estimate_usd`` for the assumptions).
+
+    Args:
+        step: The step.
+        config: The configuration (models).
+        prices: The prices.
+
+    Returns:
+        Dollars; 0 for a press step.
+
+    Raises:
+        MissingPriceError: If a configured model has no price.
+    """
+    configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
+    if step.expect is None:
+        return 0.0
+    librarian = prices.price_of(config.models["librarian"])
+    dearest_in = max(p.input_per_million_usd for p in configured)
+    dearest_out = max(p.output_per_million_usd for p in configured)
+
+    def at_dearest(input_tokens: float, output_tokens: float) -> float:
+        return (input_tokens * dearest_in + output_tokens * dearest_out) / 1e6
+
+    if step.expect.move != "recommend":
+        return at_dearest(*OTHER_TURN_TOKENS)
+    rest = 1 - RECOMMEND_LIBRARIAN_SHARE
+    usd = _tokens_usd(
+        RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[0],
+        RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[1],
+        librarian,
+    ) + at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
+    if EXPLORER_AGENT_NAME not in step.expect.tools_none:
+        usd += SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
+    return usd
+
+
 def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float:
     """The estimated cost of running the cases with a configuration, before any call.
 
     Assumptions, chosen so the estimate does not come in low without saying so:
 
-    - Each message step whose expected move is ``recommend`` costs ``RECOMMEND_TURN_TOKENS``,
-      split across the agents by ``RECOMMEND_SHARES`` and priced at each agent's model. Every
-      other message step costs ``OTHER_TURN_TOKENS``, all at the Librarian's model. Press
-      steps call no model.
+    - Each message step whose expected move is ``recommend`` costs ``RECOMMEND_TURN_TOKENS``:
+      the Librarian's share (``RECOMMEND_LIBRARIAN_SHARE``) at the Librarian's model, the
+      rest at the dearest configured model. Every other message step costs
+      ``OTHER_TURN_TOKENS`` at the dearest configured model. "Dearest" takes the highest
+      input price and the highest output price separately, so it can price above any one
+      model. Press steps call no model.
     - Each ``recommend`` step calls the Explorer once, billed as
       ``SEARCHES_PER_GROUNDED_REQUEST`` searches, unless the step lists the Explorer in
       ``tools_none``. The monthly free search allowance is ignored: prod's scouts share it.
 
     Residual: these are one spike's averages. A Librarian that loops through several rounds
     of the specialists, or an Explorer called more than once, costs more than estimated; the
-    measured cost (``measured_usd``) is what reaches the ledger.
+    run's measured cost (``run_cost``) is what reaches the ledger, and the runner checks the
+    budget again between repeats.
 
     Args:
         cases: The cases to run.
@@ -205,25 +241,10 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
     Raises:
         MissingPriceError: If a configured model has no price.
     """
-    agent_prices = {agent: prices.price_of(config.models[agent]) for agent in AGENTS}
-    search_usd = SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
-    recommend_usd = sum(
-        _tokens_usd(share * RECOMMEND_TURN_TOKENS[0], share * RECOMMEND_TURN_TOKENS[1], agent_prices[agent])
-        for agent, share in RECOMMEND_SHARES.items()
-    )
-    other_usd = _tokens_usd(*OTHER_TURN_TOKENS, agent_prices["librarian"])
-    total = 0.0
-    for case in cases:
-        for step in case.steps:
-            if step.expect is None:
-                continue
-            if step.expect.move == "recommend":
-                total += recommend_usd
-                if EXPLORER_AGENT_NAME not in step.expect.tools_none:
-                    total += search_usd
-            else:
-                total += other_usd
-    return total * config.repeats
+    for agent in AGENTS:
+        prices.price_of(config.models[agent])
+    per_repeat = sum(step_estimate_usd(step, config, prices) for case in cases for step in case.steps)
+    return per_repeat * config.repeats
 
 
 def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
@@ -252,6 +273,50 @@ def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
                 if call.agent == EXPLORER_AGENT_NAME:
                     searches += max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
     return total + searches * prices.search_per_1000_usd / 1000
+
+
+@dataclass(frozen=True)
+class RunCost:
+    """What a run is charged, and the message steps whose model calls were not recorded.
+
+    Attributes:
+        usd: Measured cost, plus each unmeasured step's estimate.
+        unmeasured_steps: Message steps that ran (have a turn id) with no model call recorded.
+        unmeasured_case_ids: The cases those steps belong to, sorted.
+    """
+
+    usd: float
+    unmeasured_steps: int
+    unmeasured_case_ids: tuple[str, ...]
+
+
+def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> RunCost:
+    """The cost to put in the ledger for a run's records; never $0 for a turn that ran.
+
+    A message step that ran but shows no model call means the trace did not capture its
+    calls (or a turn failed before its first call): it is charged its estimate
+    (``step_estimate_usd``) and counted, so the caller can stop the run.
+
+    Args:
+        records: The run's case records.
+        cases: The cases by id.
+        config: The configuration.
+        prices: The prices.
+
+    Returns:
+        The run's cost.
+    """
+    records = list(records)
+    usd = measured_usd(records, prices)
+    unmeasured = 0
+    case_ids: set[str] = set()
+    for record in records:
+        for step in record.steps:
+            if step.kind == "message" and step.turn_id is not None and not step.model_calls:
+                usd += step_estimate_usd(cases[record.case_id].steps[step.index - 1], config, prices)
+                unmeasured += 1
+                case_ids.add(record.case_id)
+    return RunCost(usd=usd, unmeasured_steps=unmeasured, unmeasured_case_ids=tuple(sorted(case_ids)))
 
 
 # --- the spend guard --------------------------------------------------------------------------
@@ -312,25 +377,33 @@ class SpendLedger:
         os.replace(temporary, self.path)
 
 
-def check_budget(estimate: float, config: EvalConfig, ledger: SpendLedger, today: date) -> None:
-    """Refuse a run whose estimate passes a cap.
+def check_budget(
+    estimate: float, config: EvalConfig, ledger: SpendLedger, today: date, *, spent_in_run: float = 0.0
+) -> None:
+    """Refuse a run (or its next repeat) whose cost would pass a cap.
 
     Args:
-        estimate: The run's estimated dollars (``estimate_usd``).
-        config: The configuration; ``max_usd`` caps this run, never above
+        estimate: Estimated dollars still to spend (``estimate_usd``, or the remaining repeats'
+            share of it between repeats).
+        config: The configuration; ``max_usd`` caps the whole run, never above
             ``COMPARISON_CAP_USD``.
-        ledger: The month's spend so far.
+        ledger: The month's spend so far (including this run's finished repeats).
         today: Which month counts.
+        spent_in_run: What this run's finished repeats cost; already in the ledger, so it
+            counts against the run cap only.
 
     Raises:
-        OverBudgetError: If the estimate passes the run cap, or the month's total with it
-            would pass ``MONTH_CAP_USD``.
+        OverBudgetError: If spent plus estimate passes the run cap, or the month's total
+            plus the estimate would pass ``MONTH_CAP_USD``.
         LedgerError: If the ledger cannot be read.
     """
     spent = ledger.month_total(today)
     cap = min(config.max_usd, COMPARISON_CAP_USD)
-    if estimate > cap:
-        raise OverBudgetError(f"estimated ${estimate:.2f} is over this run's cap of ${cap:.2f}")
+    if spent_in_run + estimate > cap:
+        raise OverBudgetError(
+            f"estimated ${estimate:.2f} more, with ${spent_in_run:.2f} already spent by this run, is over"
+            f" this run's cap of ${cap:.2f}"
+        )
     if spent + estimate > MONTH_CAP_USD:
         raise OverBudgetError(
             f"estimated ${estimate:.2f} with ${spent:.2f} already spent this month passes the"

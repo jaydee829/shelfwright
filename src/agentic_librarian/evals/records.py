@@ -285,7 +285,8 @@ def _model_facts_by_span(
     for parent in spans:
         versions = _attr(parent, _MODEL_VERSION_ATTRIBUTE)
         queries = _attr(parent, _SEARCH_QUERIES_ATTRIBUTE)
-        if not isinstance(versions, list) or not isinstance(queries, list):
+        # Lists once MLflow has stored the trace; still tuples on a trace read while it is open.
+        if not isinstance(versions, (list, tuple)) or not isinstance(queries, (list, tuple)):
             continue
         calls = [c for c in children.get(parent.span_id, []) if _attr(c, "gen_ai.operation.name") == MODEL_OPERATION]
         if not len(calls) == len(versions) == len(queries):

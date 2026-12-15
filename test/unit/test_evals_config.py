@@ -20,7 +20,7 @@ from agentic_librarian.evals.config import (
     MODEL_SETTINGS,
     MONTH_CAP_USD,
     OTHER_TURN_TOKENS,
-    RECOMMEND_SHARES,
+    RECOMMEND_LIBRARIAN_SHARE,
     RECOMMEND_TURN_TOKENS,
     SEARCHES_PER_GROUNDED_REQUEST,
     EvalConfig,
@@ -36,6 +36,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
     measured_usd,
+    run_cost,
 )
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
 
@@ -165,17 +166,35 @@ def test_estimate_scales_with_turns_repeats_and_models() -> None:
         6 * one_recommend
     )
 
-    # A dearer Explorer costs its share of the recommendation turn at its own price.
-    dear_explorer = estimate_usd([_case("recommend")], _config(models={**all_cheap, "explorer": "dear"}), prices)
-    share = RECOMMEND_SHARES["explorer"]
-    delta = (share * RECOMMEND_TURN_TOKENS[0] * (10.0 - 1.0) + share * RECOMMEND_TURN_TOKENS[1] * (20.0 - 2.0)) / 1e6
+    # Every agent but the Librarian, and every turn that is not a recommendation, is priced at
+    # the dearest configured model (input and output separately): the spike did not split them.
+    config = _config(models={**all_cheap, "explorer": "dear"})
+    dear_explorer = estimate_usd([_case("recommend")], config, prices)
+    rest = 1 - RECOMMEND_LIBRARIAN_SHARE
+    delta = rest * (RECOMMEND_TURN_TOKENS[0] * (10.0 - 1.0) + RECOMMEND_TURN_TOKENS[1] * (20.0 - 2.0)) / 1e6
     assert dear_explorer == pytest.approx(one_recommend + delta)
+    assert estimate_usd([_case("recommend", "answer")], config, prices) == pytest.approx(
+        dear_explorer + _turn_usd(OTHER_TURN_TOKENS, dear)
+    )
+
+
+def test_one_dear_specialist_prices_the_shared_part_at_the_dearest_input_and_output() -> None:
+    # Dear input on one model, dear output on another: each side takes its own maximum.
+    prices = _prices(cheap=_price(1.0, 2.0), dear_in=_price(10.0, 2.0), dear_out=_price(1.0, 30.0))
+    config = _config(models={"librarian": "cheap", "analyst": "dear_in", "critic": "dear_out", "explorer": "cheap"})
+    share = RECOMMEND_LIBRARIAN_SHARE
+    expected = (
+        share * (RECOMMEND_TURN_TOKENS[0] * 1.0 + RECOMMEND_TURN_TOKENS[1] * 2.0)
+        + (1 - share) * (RECOMMEND_TURN_TOKENS[0] * 10.0 + RECOMMEND_TURN_TOKENS[1] * 30.0)
+        + OTHER_TURN_TOKENS[0] * 10.0
+        + OTHER_TURN_TOKENS[1] * 30.0
+    ) / 1e6 + SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000
+    assert estimate_usd([_case("recommend", "clarify")], config, prices) == pytest.approx(expected)
 
 
 def test_recommend_shares_follow_the_spike() -> None:
-    assert sum(RECOMMEND_SHARES.values()) == pytest.approx(1.0)
     # Spike: about 41k of a recommendation turn's 57k input tokens were the Librarian's own.
-    assert RECOMMEND_SHARES["librarian"] == pytest.approx(41 / 57)
+    assert abs(RECOMMEND_LIBRARIAN_SHARE - 41 / 57) < 1e-12
     assert RECOMMEND_TURN_TOKENS == (57_000, 1_400) and OTHER_TURN_TOKENS == (9_000, 300)
 
 
@@ -211,6 +230,14 @@ def test_budget_refuses_over_run_cap(tmp_path: Path) -> None:
     with pytest.raises(OverBudgetError, match="15.00"):
         check_budget(COMPARISON_CAP_USD + 0.01, _config(max_usd=100.0), ledger, TODAY)
     check_budget(5.0, _config(max_usd=5.0), ledger, TODAY)
+
+
+def test_budget_counts_what_this_run_already_spent_against_its_cap(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(4.0, "this-run-repeat-1", TODAY)  # already in the ledger, so not added twice for the month
+    check_budget(1.0, _config(max_usd=5.0), ledger, TODAY, spent_in_run=4.0)
+    with pytest.raises(OverBudgetError, match=r"4\.00 already spent"):
+        check_budget(1.01, _config(max_usd=5.0), ledger, TODAY, spent_in_run=4.0)
 
 
 def test_budget_refuses_when_month_would_pass_60(tmp_path: Path) -> None:
@@ -268,11 +295,11 @@ def _state() -> ReaderState:
     return ReaderState(empty, empty, empty, empty, empty, empty)
 
 
-def _record(*calls: ModelCall) -> CaseRecord:
+def _record(*calls: ModelCall, case_id: str = "c", turn_id: str | None = None) -> CaseRecord:
     step = StepRecord(
-        index=0,
+        index=1,
         kind="message",
-        turn_id=None,
+        turn_id=turn_id,
         text="hi",
         reply="hello",
         tool_calls=(),
@@ -285,7 +312,7 @@ def _record(*calls: ModelCall) -> CaseRecord:
         error=None,
         applicable=True,
     )
-    return CaseRecord(case_id="c", reader="r", steps=(step,))
+    return CaseRecord(case_id=case_id, reader="r", steps=(step,))
 
 
 def test_measured_cost_prices_each_call_and_bills_explorer_searches() -> None:
@@ -306,3 +333,24 @@ def test_measured_cost_of_an_unpriced_model_uses_the_dearest_price() -> None:
     prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
     record = _record(ModelCall("Librarian", "unlisted", None, 1_000_000, 0, None))
     assert measured_usd([record], prices) == pytest.approx(10.0)
+
+
+def test_a_turn_that_ran_without_recorded_model_calls_is_charged_its_estimate_never_zero() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    config = _config()
+    cases = {
+        "a": _case("recommend").model_copy(update={"id": "a"}),
+        "b": _case("answer").model_copy(update={"id": "b"}),
+    }
+    measured = ModelCall("Librarian", "lib-model", None, 1_000_000, 0, None)
+    records = [
+        _record(case_id="a", turn_id="t1"),  # ran, but the trace showed no model call
+        _record(measured, case_id="b", turn_id="t2"),  # measured: charged what it used
+        _record(case_id="b"),  # never ran (no turn id): nothing to charge
+    ]
+
+    cost = run_cost(records, cases, config, prices)
+
+    assert cost.usd == pytest.approx(estimate_usd([cases["a"]], config, prices) + 1.0)
+    assert cost.unmeasured_steps == 1
+    assert cost.unmeasured_case_ids == ("a",)

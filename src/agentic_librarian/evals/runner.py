@@ -39,12 +39,14 @@ from agentic_librarian.evals.cases import Case, Step, case_set_hash
 from agentic_librarian.evals.config import (
     MODEL_SETTINGS,
     EvalConfig,
+    Prices,
+    RunCost,
     SpendLedger,
     apply_config,
     check_budget,
     estimate_usd,
     load_prices,
-    measured_usd,
+    run_cost,
 )
 from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.personas import template_email
@@ -98,15 +100,20 @@ class MissingTemplateReaderError(LookupError):
     """A case names a reader the eval template has no template user for."""
 
 
+class UnmeasuredCallsError(RuntimeError):
+    """Turns ran but their trace showed no model call: tracing is not capturing the calls."""
+
+
 # --- the mesh ---------------------------------------------------------------------------------
 
 
 def attach_model_facts(root: Any) -> list[Any]:
-    """Register ``tracing.record_model_facts`` on every agent of a mesh, after its own callbacks.
+    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh.
 
     ADK runs an agent's after-model callbacks in order and stops at the first that returns a
-    response; ``record_model_facts`` and the Explorer's search logger both return None, so
-    both always run. Agents are found from the root through its ``AgentTool`` tools.
+    response. ``record_model_facts`` never returns one, so placed first it always runs and
+    never keeps the agent's own callbacks (the Explorer's search logger) from running.
+    Agents are found from the root through its ``AgentTool`` tools.
 
     Args:
         root: The mesh's root agent (the Librarian).
@@ -125,7 +132,7 @@ def attach_model_facts(root: Any) -> list[Any]:
         reached.append(agent)
         callbacks = list(agent.canonical_after_model_callbacks)
         if record_model_facts not in callbacks:
-            agent.after_model_callback = [*callbacks, record_model_facts]
+            agent.after_model_callback = [record_model_facts, *callbacks]
         pending.extend(tool.agent for tool in getattr(agent, "tools", []) if isinstance(tool, AgentTool))
     return reached
 
@@ -308,9 +315,11 @@ def run_case(
                 message_steps.append(len(steps))
                 with _turn_span(index + 1, step.say):
                     plan = turn.plan_turn(user_id)
+                    # Set before the send: a turn that fails still ran, and is charged.
+                    fields["turn_id"] = str(plan.turn_id)
                     _tag_trace({"case_id": case.id, "conversation_id": str(plan.ctx.conversation_id)})
                     result = asyncio.run(turn.run_turn(plan, step.say, user_id, open_conversation=opener))
-                fields.update(turn_id=str(result.turn_id), reply=result.reply)
+                fields["reply"] = result.reply
                 with _session() as session:
                     fields["picks"] = picks_for_turn(session, user_id, result.turn_id)
             else:
@@ -423,6 +432,8 @@ def run_database(url: str) -> Iterator[DatabaseManager]:
     previous = [m.db_manager for m in modules]
     previous_url = os.environ.get("DATABASE_URL")
     manager = _EvalDatabaseManager(url)
+    # Built now, before any case thread can race to build (and leak) a second engine.
+    engine = manager.engine
     try:
         os.environ["DATABASE_URL"] = url
         for module in modules:
@@ -435,8 +446,7 @@ def run_database(url: str) -> Iterator[DatabaseManager]:
             os.environ.pop("DATABASE_URL", None)
         else:
             os.environ["DATABASE_URL"] = previous_url
-        if manager._engine is not None:
-            manager._engine.dispose()
+        engine.dispose()
 
 
 @contextmanager
@@ -576,10 +586,12 @@ def run_suite(
     seeded) → the estimate is checked against the budget → tracing is configured → the
     configuration and the enrichment recorder are installed → per repeat: a run database is
     copied from the template and checked, the app is pointed at it, ``mlflow.genai.evaluate``
-    runs the cases (``config.workers`` at once), the run's parameters are logged, its
-    measured cost is added to the ledger, and the database is dropped unless
-    ``keep_database``. The environment, the database managers and the enrichment queue are
-    restored afterwards, error or not.
+    runs the cases (``config.workers`` at once), the run's parameters are logged, its cost
+    (``config.run_cost``: measured, and never $0 for a turn that ran) is logged and added to
+    the ledger, and the database is dropped unless ``keep_database``. Before each later
+    repeat the budget is checked again with what the run has spent. The run stops after a
+    repeat in which a turn ran with no model call in its trace. The environment, the
+    database managers and the enrichment queue are restored afterwards, error or not.
 
     Args:
         config: The configuration.
@@ -599,8 +611,15 @@ def run_suite(
     Raises:
         NotAnEvalDatabaseError: If the template or a run database is not a local eval one.
         MissingTemplateReaderError: If a case's reader has no template user.
-        OverBudgetError: If the estimate passes a cap.
+        OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
+            estimate) passes a cap.
+        UnmeasuredCallsError: If a turn ran with no model call in its trace.
+        ValueError: If there are no cases.
+        LedgerError: If the spend cannot be recorded (unless the evaluation failed first:
+            then its own error is raised and the ledger failure is logged).
     """
+    if not cases:
+        raise ValueError("no cases to run")
     template_url = make_url(admin_url).set(database=template).render_as_string(hide_password=False)
     assert_eval_database(template_url, connect=True)
     template_users, seeded_on = _template_readers(template_url, sorted({c.reader for c in cases}))
@@ -609,7 +628,8 @@ def run_suite(
     today = date.today()
     ledger = ledger or SpendLedger()
     prices = load_prices(prices_path)
-    check_budget(estimate_usd(cases, config, prices), config, ledger, today)
+    estimate = estimate_usd(cases, config, prices)
+    check_budget(estimate, config, ledger, today)
 
     configure_tracing(tracking_uri, experiment)
     import mlflow
@@ -643,10 +663,15 @@ def run_suite(
     touched = [*MODEL_SETTINGS.values(), *config.settings, "MLFLOW_GENAI_EVAL_MAX_WORKERS"]
 
     run_ids: list[str] = []
+    spent_in_run = 0.0
     with _environment_restored(touched), recording_enrichment():
         apply_config(config)
         os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
         for repeat in range(1, config.repeats + 1):
+            if repeat > 1:
+                # An overrun stops between repeats: what was spent, plus the rest's estimate.
+                remaining = estimate * (config.repeats - repeat + 1) / config.repeats
+                check_budget(remaining, config, ledger, today, spent_in_run=spent_in_run)
             run_key = f"{today:%Y%m%d}_{uuid4().hex[:8]}_{repeat}"
             run_url = create_run_database(admin_url, template, run_key)
             try:
@@ -654,15 +679,65 @@ def run_suite(
                 predict_fn, records = _predict_fn(by_id, template_users, shift_days, today)
                 with run_database(run_url), mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
                     mlflow.log_params(params)
+                    failed = True
                     try:
                         mlflow.genai.evaluate(data=rows, scorers=list(scorers), predict_fn=predict_fn)
+                        failed = False
                     finally:
                         # Whatever ran was paid for, finished or not.
-                        spent = measured_usd(records, prices)
-                        mlflow.log_metric("measured_usd", spent)
-                        ledger.add(spent, run.info.run_id, today)
+                        cost = _charge(records, by_id, config, prices, ledger, run.info.run_id, today, failed=failed)
                 run_ids.append(run.info.run_id)
             finally:
                 if not keep_database:
                     drop_run_database(admin_url, f"{RUN_PREFIX}{run_key}")
+            spent_in_run += cost.usd
+            if cost.unmeasured_steps:
+                raise UnmeasuredCallsError(
+                    f"{cost.unmeasured_steps} message steps (cases: {', '.join(cost.unmeasured_case_ids)}) ran with"
+                    f" no model call in the trace, so tracing is not capturing the calls; they were charged at the"
+                    f" estimate and the run stopped after repeat {repeat}"
+                )
     return run_ids
+
+
+def _charge(
+    records: list[CaseRecord],
+    cases: Mapping[str, Case],
+    config: EvalConfig,
+    prices: Prices,
+    ledger: SpendLedger,
+    run_id: str,
+    today: date,
+    *,
+    failed: bool,
+) -> RunCost | None:
+    """Log a repeat's cost to its MLflow run and add it to the ledger.
+
+    When the evaluation itself ``failed``, a failure here is logged and swallowed (None is
+    returned) so the evaluation's own error is the one raised; otherwise it is raised.
+    """
+    import mlflow
+
+    cost: RunCost | None = None
+    try:
+        cost = run_cost(records, cases, config, prices)
+        if cost.unmeasured_steps:
+            logger.warning(
+                "%d message steps ran with no model call in the trace (cases: %s); charged at the estimate",
+                cost.unmeasured_steps,
+                ", ".join(cost.unmeasured_case_ids),
+            )
+        mlflow.log_metrics({"measured_usd": cost.usd, "unmeasured_message_steps": cost.unmeasured_steps})
+        ledger.add(cost.usd, run_id, today)
+        return cost
+    except Exception:
+        if not failed:
+            raise
+        amount = "an unknown amount" if cost is None else f"${cost.usd:.2f}"
+        logger.error(
+            "could not record %s of spend for run %s in the ledger; add it by hand. The evaluation's own error follows",
+            amount,
+            run_id,
+            exc_info=True,
+        )
+        return None
