@@ -49,24 +49,62 @@ services:
       timeout: 5s
       retries: 5
 
+  # MLflow keeps its tables in its OWN database on the same server. It and the app
+  # both use Alembic with the default `alembic_version` table, so sharing the app
+  # database makes each one's revision clobber the other's (the server then refuses
+  # to start). An init script under docker-entrypoint-initdb.d would only run on a
+  # fresh volume; this one-shot service also creates the database on an existing one,
+  # and is a no-op once it exists.
+  mlflow-db-init:
+    image: pgvector/pgvector:pg16
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      MLFLOW_DB: ${MLFLOW_DB:-mlflow}
+    command:
+      - sh
+      - -c
+      - psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$$MLFLOW_DB'" | grep -q 1 || createdb "$$MLFLOW_DB"
+
   mlflow:
-    image: ghcr.io/mlflow/mlflow
+    # Pinned to the client version in uv.lock: an older server cannot serve what the
+    # client asks for, and a newer one migrates the store out from under it. Bump this
+    # tag together with mlflow in uv.lock. The `-full` variant is the one that ships a
+    # Postgres driver.
+    image: ghcr.io/mlflow/mlflow:v3.18.1-full
     container_name: agentic_librarian_mlflow
     restart: always
     ports:
       - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
     depends_on:
-      db:
-        condition: service_healthy
+      mlflow-db-init:
+        condition: service_completed_successfully
     volumes:
       - ./mlruns:/app/mlruns
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     # Backend store is constructed from the POSTGRES_* vars (single source of
     # truth, same as the db service) — no duplicated credentials.
+    # --artifacts-destination (not --default-artifact-root) so clients on the host and
+    # in the app container upload artifacts through the server instead of writing to
+    # a container path that only exists here.
+    # --allowed-hosts: the server rejects Host headers outside localhost and private
+    # IPs by default, which would refuse the app container's http://mlflow:5000.
     command: >
       mlflow server
-      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-agentic_librarian}
-      --default-artifact-root /app/mlruns
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${MLFLOW_DB:-mlflow}
+      --artifacts-destination /app/mlruns
       --host 0.0.0.0
+      --allowed-hosts localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow,mlflow:*
 
 volumes:
   pgdata:

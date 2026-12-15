@@ -12,6 +12,17 @@ This file tracks important project configuration, constants, and environment det
   - **Setup**: `cp .env.example .env` and fill in the DB password + API keys *before* opening the container.
   - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` from the committed `uv.lock` (extras `dev` + `claude`), with the project itself editable; there is **no conda env** in the container. Rebuild the image after a relock.
   - **DB host**: inside the container the app reaches Postgres at host `db`; from the Windows/WSL host use `localhost` against the published port.
+- **Dev MLflow server** (compose `mlflow`): image pinned to `ghcr.io/mlflow/mlflow:v3.18.1-full`,
+  matching the `mlflow` client in `uv.lock`; bump both together (the plain `vX.Y.Z` image has
+  no Postgres driver, hence `-full`). Its backend store is its OWN database, `mlflow`
+  (`MLFLOW_DB`), on the compose Postgres, never the app database: both use Alembic's default
+  `alembic_version` table and clobber each other's revision (bugs.md 2026-12-15). The one-shot
+  `mlflow-db-init` service creates that database on fresh AND existing volumes and is a no-op
+  afterwards. Artifacts are proxied (`--artifacts-destination`, `mlflow-artifacts:/` URIs) into
+  `./mlruns`. From the host: `MLFLOW_TRACKING_URI=http://127.0.0.1:5000`; health at `/health`.
+  Start just the eval stack with `docker compose up -d mlflow` (pulls in `db` and the init).
+  Older installs still hold MLflow tables (Default experiment, no runs) in the app database's
+  `public` schema; they are inert and were left in place.
 - **Legacy (deprecated)**: An earlier machine used a Conda env `agentic_librarian` with `conda run -n agentic_librarian <cmd>`. This does **not** apply in the devcontainer. (Docs paths referencing `Justin.Merrick` are from that machine.)
 
 - **Local db_integration runs (Windows)**: point at Postgres with `POSTGRES_HOST=127.0.0.1`,
@@ -42,7 +53,7 @@ This file tracks important project configuration, constants, and environment det
 - **Containerization**: Docker, Docker Compose
   - **Ports**:
     - Postgres: `5432` (Bound to `127.0.0.1`)
-    - MLFlow: `5000` (Bound to `127.0.0.1`)
+    - MLFlow: `5000` (Bound to `127.0.0.1`); server pinned to the locked client version, backend database `mlflow`
 - **Configuration**:
   - `python-dotenv` loads `.env` files.
   - `DB_SSL_MODE`: Support for `sslmode` in SQLAlchemy (e.g., `require`).
