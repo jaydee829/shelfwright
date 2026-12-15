@@ -22,6 +22,10 @@ def test_guard_accepts_local_eval_urls() -> None:
         (f"postgresql://u:{_PASSWORD}@localhost:5432/agentic_librarian_test", "eval_"),
         (f"postgresql://u:{_PASSWORD}@prod.example.com:5432/eval_x", "host"),
         (f"postgresql://u:{_PASSWORD}@/eval_x?host=/cloudsql/proj:region:inst", "host"),
+        (f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x?hostaddr=203.0.113.5", "hostaddr"),
+        (f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x?service=prod", "service"),
+        (f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x?dbname=agentic_librarian", "dbname"),
+        (f"postgresql://u:{_PASSWORD}@/eval_x", "no host"),
         ("", "empty"),
     ],
 )

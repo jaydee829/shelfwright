@@ -7,6 +7,11 @@ EVAL_DB_PREFIX = "eval_"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "db"})
 
 
+# libpq lets these override the URL's host or database, so a URL that passes the
+# host/name checks could still connect elsewhere; a local eval URL never needs them.
+_REDIRECTING_PARAMS = ("host", "hostaddr", "service", "dbname")
+
+
 class NotAnEvalDatabaseError(RuntimeError):
     """Raised when a database URL is not a local database named ``eval_...``."""
 
@@ -32,9 +37,14 @@ def assert_eval_database(url: str, *, connect: bool = True) -> None:
     except Exception as exc:
         raise NotAnEvalDatabaseError("refusing: database URL could not be parsed") from exc
 
+    for param in _REDIRECTING_PARAMS:
+        if param in parsed.query:
+            raise NotAnEvalDatabaseError(f"refusing: URL query parameter {param!r} can redirect the connection")
     host = parsed.host
-    if host not in LOCAL_HOSTS or parsed.query.get("host"):
-        raise NotAnEvalDatabaseError(f"refusing: host {host or parsed.query.get('host')!r} is not a local host")
+    if not host:
+        raise NotAnEvalDatabaseError("refusing: URL names no host (not a local TCP host)")
+    if host not in LOCAL_HOSTS:
+        raise NotAnEvalDatabaseError(f"refusing: host {host!r} is not a local host")
     name = parsed.database or ""
     if not name.startswith(EVAL_DB_PREFIX):
         raise NotAnEvalDatabaseError(f"refusing: database name {name!r} does not start with {EVAL_DB_PREFIX!r}")

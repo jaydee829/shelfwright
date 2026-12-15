@@ -2,6 +2,10 @@
 
 Every table in the app's metadata must appear in exactly one set (enforced by test), so a
 new table cannot silently leak reader data into an eval copy or be silently omitted.
+
+Only ``READER_TABLES`` carries the privacy meaning: those rows never leave prod, except for
+the two consenting eval readers. ``NOT_COPIED_TABLES`` also holds tables that are simply not
+needed locally.
 """
 
 CATALOG_TABLES: frozenset[str] = frozenset(
@@ -51,8 +55,10 @@ READER_TABLES: frozenset[str] = frozenset(
 
 NOT_COPIED_TABLES: frozenset[str] = frozenset(
     {
-        # Time-sensitive cache of live library lookups: a copied snapshot would present
-        # stale holds/availability as current, and evals must not depend on it.
+        # check_availability (the only reader) is not wired to any agent in the chat mesh
+        # (agents/services.py), so no chat tool reads this cache during an eval run, and a
+        # snapshot of live library lookups would be stale anyway. Reconsider if
+        # check_availability is ever given to an agent.
         "availability_cache",
         # Daily-quota ledger for the web fallback; written by enrichment, never read by chat.
         "web_fallback_searches",
