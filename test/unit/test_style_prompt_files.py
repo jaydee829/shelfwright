@@ -28,6 +28,9 @@ from test.unit.style_prompt_cases import CASES
 REPO = Path(__file__).resolve().parents[2]
 GOLDEN = json.loads((REPO / "test" / "data" / "style_prompt_golden.json").read_text(encoding="utf-8"))
 PROMPT_DIR = REPO / "src" / "agentic_librarian" / "style_vocab" / "prompt_files"
+# The other packages whose prompt_files/ the version guard covers (ADR-096); the style
+# scout's folder is the module-level API.
+OTHER_PROMPT_PACKAGES = ["agentic_librarian.agents"]
 
 
 # --- byte-identical to the Python-string builders ------------------------------------------------------
@@ -171,8 +174,11 @@ def test_a_missing_named_value_is_an_error():
 def test_the_committed_manifest_matches_every_prompt_file():
     """FAILS when a prompt file's text changed but its version did not. The message says
     what to do: bump `version:` in the file's front matter, then run
-    `python -m agentic_librarian.style_vocab.prompt_store --update-manifest`."""
+    `python -m agentic_librarian.style_vocab.prompt_store --update-manifest` (with
+    `--package <package>` for another package's folder). Covers every prompt folder."""
     problems = prompt_store.manifest_problems(prompt_store.load_all(), prompt_store.read_manifest())
+    for package in OTHER_PROMPT_PACKAGES:
+        problems += prompt_store.PromptStore(package).problems()
     assert problems == [], "\n".join(problems)
 
 
@@ -192,6 +198,14 @@ def test_every_superseded_version_of_a_current_prompt_has_a_retired_copy():
         for version in manifest.get(prompt.name, {}):
             if int(version) < prompt.version:
                 assert (prompt.name, int(version)) in retired
+    for package in OTHER_PROMPT_PACKAGES:
+        store = prompt_store.PromptStore(package)
+        retired = {(prompt.name, prompt.version) for prompt in store.load_history()}
+        manifest = store.read_manifest()
+        for prompt in store.load_all():
+            for version in manifest.get(prompt.name, {}):
+                if int(version) < prompt.version:
+                    assert (prompt.name, int(version)) in retired, package
 
 
 @pytest.fixture
