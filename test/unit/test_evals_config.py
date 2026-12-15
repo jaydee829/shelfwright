@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -354,3 +355,19 @@ def test_a_turn_that_ran_without_recorded_model_calls_is_charged_its_estimate_ne
     assert cost.usd == pytest.approx(estimate_usd([cases["a"]], config, prices) + 1.0)
     assert cost.unmeasured_steps == 1
     assert cost.unmeasured_case_ids == ("a",)
+    assert (cost.untraced_case_ids, cost.failed_early_case_ids) == (("a",), ())
+
+
+def test_a_turn_that_failed_before_any_model_call_is_told_apart_from_lost_calls() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    cases = {"a": _case("answer").model_copy(update={"id": "a"}), "b": _case("answer").model_copy(update={"id": "b"})}
+    failed = replace(_record(case_id="b", turn_id="t2").steps[0], error="RuntimeError: opener failed")
+    records = [_record(case_id="a", turn_id="t1"), CaseRecord(case_id="b", reader="r", steps=(failed,))]
+
+    cost = run_cost(records, cases, _config(), prices)
+
+    # Both are charged their estimate; only the diagnosis differs.
+    assert cost.usd == pytest.approx(2 * estimate_usd([cases["a"]], _config(), prices))
+    assert (cost.untraced_steps, cost.untraced_case_ids) == (1, ("a",))
+    assert (cost.failed_early_steps, cost.failed_early_case_ids) == (1, ("b",))
+    assert (cost.unmeasured_steps, cost.unmeasured_case_ids) == (2, ("a", "b"))

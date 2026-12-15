@@ -412,11 +412,26 @@ def run_suite(
             spent_in_run += cost.usd
             if cost.unmeasured_steps:
                 raise UnmeasuredCallsError(
-                    f"{cost.unmeasured_steps} message steps (cases: {', '.join(cost.unmeasured_case_ids)}) ran with"
-                    f" no model call in the trace, so tracing is not capturing the calls; they were charged at the"
-                    f" estimate and the run stopped after repeat {repeat}"
+                    f"{_unmeasured_diagnosis(cost)}; they were charged at the estimate and the run stopped after"
+                    f" repeat {repeat}"
                 )
     return run_ids
+
+
+def _unmeasured_diagnosis(cost: RunCost) -> str:
+    """Which kinds of unmeasured step a repeat had, with case ids only."""
+    parts = []
+    if cost.untraced_steps:
+        parts.append(
+            f"{cost.untraced_steps} message steps ran with no model call in the trace (cases:"
+            f" {', '.join(cost.untraced_case_ids)}), so tracing is not capturing the calls"
+        )
+    if cost.failed_early_steps:
+        parts.append(
+            f"{cost.failed_early_steps} message steps failed before their first model call (cases:"
+            f" {', '.join(cost.failed_early_case_ids)})"
+        )
+    return "; ".join(parts)
 
 
 def _charge(
@@ -430,33 +445,54 @@ def _charge(
     *,
     failed: bool,
 ) -> RunCost | None:
-    """Log a repeat's cost to its MLflow run and add it to the ledger.
+    """Add a repeat's cost to the ledger, then log it to the repeat's MLflow run.
 
-    When the evaluation itself ``failed``, a failure here is logged and swallowed (None is
-    returned) so the evaluation's own error is the one raised; otherwise it is raised.
+    The ledger comes first: it is what the budget reads, so paid spend must reach it even
+    when MLflow cannot be written. Every failure after the cost is known logs the amount at
+    ERROR, so it can be added by hand. When the evaluation itself ``failed`` these failures
+    are swallowed (its own error is the one raised); otherwise they are raised.
+
+    Returns:
+        The cost, or None when it could not be worked out (only when ``failed``).
     """
     import mlflow
 
-    cost: RunCost | None = None
     try:
         cost = run_cost(records, cases, config, prices)
-        if cost.unmeasured_steps:
-            logger.warning(
-                "%d message steps ran with no model call in the trace (cases: %s); charged at the estimate",
-                cost.unmeasured_steps,
-                ", ".join(cost.unmeasured_case_ids),
-            )
-        mlflow.log_metrics({"measured_usd": cost.usd, "unmeasured_message_steps": cost.unmeasured_steps})
-        ledger.add(cost.usd, run_id, today)
-        return cost
     except Exception:
-        if not failed:
-            raise
-        amount = "an unknown amount" if cost is None else f"${cost.usd:.2f}"
+        logger.error("could not work out the spend of run %s; record it by hand", run_id, exc_info=True)
+        if failed:
+            return None
+        raise
+    if cost.unmeasured_steps:
+        logger.warning("%s; charged at the estimate", _unmeasured_diagnosis(cost))
+    try:
+        ledger.add(cost.usd, run_id, today)
+    except Exception:
         logger.error(
-            "could not record %s of spend for run %s in the ledger; add it by hand. The evaluation's own error follows",
-            amount,
+            "could not record $%.2f of spend for run %s in the ledger (the ledger write failed); add it by hand",
+            cost.usd,
             run_id,
             exc_info=True,
         )
-        return None
+        if failed:
+            return cost
+        raise
+    try:
+        mlflow.log_metrics(
+            {
+                "measured_usd": cost.usd,
+                "steps_calls_not_traced": cost.untraced_steps,
+                "steps_failed_before_model_call": cost.failed_early_steps,
+            }
+        )
+    except Exception:
+        logger.error(
+            "$%.2f of spend for run %s is in the ledger, but logging it to MLflow failed",
+            cost.usd,
+            run_id,
+            exc_info=True,
+        )
+        if not failed:
+            raise
+    return cost

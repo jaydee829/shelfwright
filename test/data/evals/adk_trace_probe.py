@@ -7,20 +7,34 @@ AgentTool, its spans, and ``records.calls_from_trace`` over the open ``case`` tr
 every agent's model (``services._gemini`` returns ``FakeLlm``; no network), and the database
 layer (the reader copy, reader state, picks, the transcript and the usage rows).
 
+Not covered here: the real Gemini model class (request/response conversion, real usage and
+grounding metadata, so the Explorer's search count); the Explorer is never called, so
+``record_model_facts`` placed before the Explorer's own callback is shown under a real ADK run
+only by the callback-pipeline unit test; the Analyst's output-schema path; a failing model
+call; a turn-span count that does not match the message steps against real ADK spans; the
+shape of real tool arguments and results on an open trace; parallel cases; and
+``mlflow.genai.evaluate`` around ``predict_fn``.
+
+Phase timings (seconds) are printed in the JSON under ``timings``.
+
 Usage: ``python adk_trace_probe.py <scratch dir>``. Prints one JSON object on its last line.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import sys
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import contextmanager
-from datetime import date
-from pathlib import Path
-from typing import Any
-from uuid import UUID, uuid4
+import time
+
+STARTED = time.perf_counter()
+
+import json  # noqa: E402
+import os  # noqa: E402
+import sys  # noqa: E402
+from collections.abc import AsyncGenerator, Iterator  # noqa: E402
+from contextlib import contextmanager  # noqa: E402
+from datetime import date  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
+from uuid import UUID, uuid4  # noqa: E402
 
 SCRATCH = Path(sys.argv[1])
 MODELS = {
@@ -32,11 +46,22 @@ MODELS = {
 # Per model: (input tokens, output tokens) of each response.
 TOKENS = {"fake-librarian": (1000, 10), "fake-critic": (300, 30)}
 
+timings: dict[str, float] = {}
+
+
+def lap(name: str, since: float) -> float:
+    now = time.perf_counter()
+    timings[name] = round(now - since, 2)
+    return now
+
+
 # Tracing first, before anything can import ADK (the runner's own rule).
 from agentic_librarian.evals import runner, suite  # noqa: E402
 from agentic_librarian.evals.tracing import configure_tracing  # noqa: E402
 
+mark = lap("import_evals", STARTED)
 configure_tracing(f"sqlite:///{(SCRATCH / 'mlflow.db').as_posix()}", "adk-probe")
+mark = lap("configure_tracing", mark)
 os.environ.update(MODELS)
 
 from google.adk.models.base_llm import BaseLlm  # noqa: E402
@@ -49,6 +74,8 @@ from agentic_librarian.chat import transcript  # noqa: E402
 from agentic_librarian.core import usage  # noqa: E402
 from agentic_librarian.evals.cases import Case  # noqa: E402
 from agentic_librarian.evals.records import CaseRecord, ReaderState  # noqa: E402
+
+mark = lap("import_adk_and_app", mark)
 
 built: list[str] = []
 calls: list[str] = []
@@ -80,6 +107,23 @@ class FakeLlm(BaseLlm):
             ),
             model_version=f"{self.model}-001",
         )
+
+
+real_create_agent_mesh = services.create_agent_mesh
+
+
+def timed_create_agent_mesh() -> dict:
+    started = time.perf_counter()
+    mesh = real_create_agent_mesh()
+    timings["mesh_build"] = round(timings.get("mesh_build", 0.0) + time.perf_counter() - started, 2)
+    return mesh
+
+
+services.create_agent_mesh = timed_create_agent_mesh
+# runtime imported the name before the patch; point it at the timed one too.
+from agentic_librarian.agents import runtime  # noqa: E402
+
+runtime.create_agent_mesh = timed_create_agent_mesh
 
 
 def fake_gemini(model_name: str) -> FakeLlm:
@@ -129,5 +173,8 @@ usage.db_manager = FakeUsageManager()
 
 case = Case.model_validate({"id": "probe", "reader": "cosy", "steps": [{"say": "hello", "expect": {"move": "answer"}}]})
 predict_fn, records = suite._predict_fn({"probe": case}, {"cosy": UUID(int=1)}, 0, date.today())
+mark = time.perf_counter()
 record = CaseRecord.from_dict(predict_fn("probe"))
-print(json.dumps({"record": record.to_dict(), "built": built, "calls": calls, "metered": metered}))
+mark = lap("case_including_mesh_build", mark)
+timings["total_in_process"] = round(time.perf_counter() - STARTED, 2)
+print(json.dumps({"record": record.to_dict(), "built": built, "calls": calls, "metered": metered, "timings": timings}))

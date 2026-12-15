@@ -279,23 +279,44 @@ def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
 class RunCost:
     """What a run is charged, and the message steps whose model calls were not recorded.
 
+    Such a step (it ran: it has a turn id; no model call recorded) is one of two kinds:
+
+    - untraced: no error on the step, so the turn ran and its calls were lost (tracing is
+      not capturing them);
+    - failed early: the step has its own error, so the turn failed before its first model
+      request (opening the conversation, building the runner, a database read).
+
     Attributes:
         usd: Measured cost, plus each unmeasured step's estimate.
-        unmeasured_steps: Message steps that ran (have a turn id) with no model call recorded.
-        unmeasured_case_ids: The cases those steps belong to, sorted.
+        untraced_steps: Steps of the first kind.
+        untraced_case_ids: Their cases, sorted.
+        failed_early_steps: Steps of the second kind.
+        failed_early_case_ids: Their cases, sorted.
     """
 
     usd: float
-    unmeasured_steps: int
-    unmeasured_case_ids: tuple[str, ...]
+    untraced_steps: int = 0
+    untraced_case_ids: tuple[str, ...] = ()
+    failed_early_steps: int = 0
+    failed_early_case_ids: tuple[str, ...] = ()
+
+    @property
+    def unmeasured_steps(self) -> int:
+        """Steps of either kind."""
+        return self.untraced_steps + self.failed_early_steps
+
+    @property
+    def unmeasured_case_ids(self) -> tuple[str, ...]:
+        """Cases with a step of either kind, sorted."""
+        return tuple(sorted({*self.untraced_case_ids, *self.failed_early_case_ids}))
 
 
 def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> RunCost:
     """The cost to put in the ledger for a run's records; never $0 for a turn that ran.
 
-    A message step that ran but shows no model call means the trace did not capture its
-    calls (or a turn failed before its first call): it is charged its estimate
-    (``step_estimate_usd``) and counted, so the caller can stop the run.
+    A message step that ran but shows no model call is charged its estimate
+    (``step_estimate_usd``) and counted by kind (see ``RunCost``), so the caller can stop
+    the run and say why.
 
     Args:
         records: The run's case records.
@@ -308,15 +329,20 @@ def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: E
     """
     records = list(records)
     usd = measured_usd(records, prices)
-    unmeasured = 0
-    case_ids: set[str] = set()
+    untraced: list[str] = []
+    failed_early: list[str] = []
     for record in records:
         for step in record.steps:
             if step.kind == "message" and step.turn_id is not None and not step.model_calls:
                 usd += step_estimate_usd(cases[record.case_id].steps[step.index - 1], config, prices)
-                unmeasured += 1
-                case_ids.add(record.case_id)
-    return RunCost(usd=usd, unmeasured_steps=unmeasured, unmeasured_case_ids=tuple(sorted(case_ids)))
+                (failed_early if step.error is not None else untraced).append(record.case_id)
+    return RunCost(
+        usd=usd,
+        untraced_steps=len(untraced),
+        untraced_case_ids=tuple(sorted(set(untraced))),
+        failed_early_steps=len(failed_early),
+        failed_early_case_ids=tuple(sorted(set(failed_early))),
+    )
 
 
 # --- the spend guard --------------------------------------------------------------------------

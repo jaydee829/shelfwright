@@ -287,6 +287,7 @@ class Suite:
         self.ledger = SpendLedger(tmp_path / "spend.json")
         self.tokens_per_case = 1_000_000
         self.turn_without_calls = False
+        self.failed_early_case: str | None = None
         self.store = store
         self.tmp_path = tmp_path
         self.experiment = "runner-test"
@@ -319,6 +320,8 @@ class Suite:
                 }
             )
             step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
+            if case.id == self.failed_early_case:
+                step = replace(step, error="RuntimeError: the opener failed")
             if not self.turn_without_calls:
                 step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
             return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
@@ -408,7 +411,8 @@ def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
     }
     # Two cases at 1M input tokens of a $1/M model, per repeat.
     assert run.data.metrics["measured_usd"] == pytest.approx(2.0)
-    assert run.data.metrics["unmeasured_message_steps"] == 0
+    assert run.data.metrics["steps_calls_not_traced"] == 0
+    assert run.data.metrics["steps_failed_before_model_call"] == 0
     assert faked.ledger.month_total(date.today()) == pytest.approx(4.0)
 
     assert [m.db_manager for m in modules] == managers_before
@@ -423,9 +427,14 @@ def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
     from agentic_librarian.evals.config import load_prices, step_estimate_usd
 
     faked.turn_without_calls = True
+    faked.failed_early_case = "b"  # its turn failed before any model call; a's calls were lost
 
-    with pytest.raises(suite.UnmeasuredCallsError, match="a, b"):
+    with pytest.raises(suite.UnmeasuredCallsError) as raised:
         faked.run(TWO_CASES)
+
+    message = str(raised.value)
+    assert "1 message steps ran with no model call in the trace (cases: a)" in message
+    assert "1 message steps failed before their first model call (cases: b)" in message
 
     # Repeat 1 finished, was cleaned up and charged; repeat 2 never started.
     assert len(faked.created) == 1 and len(faked.dropped) == 1
@@ -435,9 +444,12 @@ def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
     assert estimate > 0
     assert faked.ledger.month_total(date.today()) == pytest.approx(estimate)
     (run,) = faked.runs()
-    assert run.data.metrics["unmeasured_message_steps"] == 2
+    assert run.data.metrics["steps_calls_not_traced"] == 1
+    assert run.data.metrics["steps_failed_before_model_call"] == 1
     assert run.data.metrics["measured_usd"] == pytest.approx(estimate)
-    assert any("a, b" in r.getMessage() and r.levelname == "WARNING" for r in caplog.records)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("no model call in the trace (cases: a)" in w for w in warnings)
+    assert any("failed before their first model call (cases: b)" in w for w in warnings)
 
 
 def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> None:
@@ -477,11 +489,33 @@ def test_a_ledger_failure_does_not_hide_the_evaluations_own_error(
     assert len(faked.dropped) == 1
 
 
-def test_a_ledger_failure_is_raised_when_nothing_else_failed(faked: Suite) -> None:
+def test_a_ledger_failure_is_raised_when_nothing_else_failed(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:
     from agentic_librarian.evals.config import LedgerError
 
     with pytest.raises(LedgerError, match="disk full"):
         faked.run(TWO_CASES, ledger=_BrokenLedger(faked.tmp_path / "spend.json"))
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    # Two cases at $1 each: the amount the ledger missed is logged, so it can be added by hand.
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("$2.00" in e and "ledger" in e for e in errors)
+
+
+def test_a_metrics_failure_after_the_ledger_write_loses_no_spend(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def locked(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(mlflow, "log_metrics", locked)
+
+    with pytest.raises(RuntimeError, match="database is locked"):
+        faked.run(TWO_CASES)
+
+    assert faked.ledger.month_total(date.today()) == pytest.approx(2.0)
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("$2.00" in e and "MLflow" in e for e in errors)
     assert len(faked.created) == 1 and len(faked.dropped) == 1
 
 

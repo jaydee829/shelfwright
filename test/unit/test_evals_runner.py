@@ -371,7 +371,9 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
         [sys.executable, str(probe), str(tmp_path)],
         capture_output=True,
         text=True,
-        timeout=300,
+        # Measured 56-105 s on the dev host (most of it importing the app and MLflow's store
+        # set-up, and it varies with load); three times the slowest, rounded up.
+        timeout=360,
         env={**os.environ, "MLFLOW_DISABLE_AGENT_HINT": "1"},
     )
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
