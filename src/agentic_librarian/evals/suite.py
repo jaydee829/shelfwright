@@ -12,7 +12,6 @@ import time; ``run_suite`` configures tracing before anything imports them.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import logging
 import os
@@ -184,29 +183,53 @@ def _environment_restored(names: Sequence[str]) -> Iterator[None]:
 # --- run parameters ---------------------------------------------------------------------------
 
 
-def prompt_fingerprints(prompts: Mapping[str, str]) -> dict[str, str]:
-    """Run parameters naming each prompt by the sha256 of its exact text.
+PROMPT_ARTIFACT_DIR = "prompts"
+
+
+def prompt_versions() -> dict[str, Any]:
+    """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``).
+
+    Imported here, not at module load, so it runs after ``configure_tracing``.
+    """
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+
+    return chat_prompt_versions()
+
+
+def prompt_params(versions: Mapping[str, Any]) -> dict[str, Any]:
+    """Run parameters naming each prompt's version and the sha256 of its rendered text.
 
     Args:
-        prompts: Prompt text by short name.
+        versions: ``PromptVersion`` by name.
 
     Returns:
-        ``{"prompt_sha256.<name>": <hex digest>}``.
+        ``prompt.<name>.version`` (int) and ``prompt.<name>.sha256`` (the full 64-character
+        digest) for every prompt.
     """
-    return {f"prompt_sha256.{name}": hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in prompts.items()}
+    params: dict[str, Any] = {}
+    for name, prompt in versions.items():
+        params[f"prompt.{name}.version"] = prompt.version
+        params[f"prompt.{name}.sha256"] = prompt.sha256
+    return params
 
 
-def chat_prompts() -> dict[str, str]:
-    """The instructions the conversational mesh builds its agents with (imports the mesh)."""
-    from agentic_librarian.agents import prompts
-    from agentic_librarian.agents.services import ADK_LIBRARIAN_INSTRUCTION
+def _attach_prompts(versions: Mapping[str, Any]) -> None:
+    """Attach each prompt's rendered text to the active run as ``prompts/<name>.v<version>.md``.
 
-    return {
-        "librarian": ADK_LIBRARIAN_INSTRUCTION,
-        "analyst": prompts.ANALYST_INSTRUCTION,
-        "critic": prompts.CRITIC_INSTRUCTION,
-        "explorer": prompts.EXPLORER_INSTRUCTION,
-    }
+    Written as bytes and uploaded with ``mlflow.log_artifacts``: ``mlflow.log_text`` writes
+    in text mode, which on Windows would turn every newline into CRLF, and the artifact must
+    be the text byte for byte (its sha256 is the logged one). Goes through the run's
+    artifact repository, so it works for a local store and for a tracking server that
+    serves artifacts itself (the compose service's ``--artifacts-destination``).
+    """
+    import tempfile
+
+    import mlflow
+
+    with tempfile.TemporaryDirectory() as directory:
+        for name, prompt in versions.items():
+            (Path(directory) / f"{name}.v{prompt.version}.md").write_bytes(prompt.text.encode("utf-8"))
+        mlflow.log_artifacts(directory, artifact_path=PROMPT_ARTIFACT_DIR)
 
 
 def _git_state() -> tuple[str, bool]:
@@ -309,7 +332,17 @@ def run_suite(
     (``config.run_cost``: measured, and never $0 for a turn that ran) is logged and added to
     the ledger, and the database is dropped unless ``keep_database``. Before each later
     repeat the budget is checked again with what the run has spent. The run stops after a
-    repeat in which a turn ran with no model call in its trace. The environment, the
+    repeat in which a turn ran with no model call in its trace.
+
+    Run parameters (names are stable; reports read them): ``config.name``,
+    ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
+    ``models.<agent>``, ``settings.<key>``, ``git_revision``, ``git_dirty``, ``snapshot_id``,
+    ``case_set_hash``, ``today``, and for each chat prompt (``analyst``, ``explorer``,
+    ``critic``, ``critic_verdict``, ``librarian``) ``prompt.<name>.version`` and
+    ``prompt.<name>.sha256``. Each prompt's rendered text is attached as the artifact
+    ``prompts/<name>.v<version>.md`` before any case runs; a failure to attach stops the
+    repeat there. Metrics: ``measured_usd``, ``steps_calls_not_traced``,
+    ``steps_failed_before_model_call``. The environment, the
     database managers and the enrichment queue are restored afterwards, error or not.
 
     Args:
@@ -354,6 +387,7 @@ def run_suite(
     import mlflow
 
     revision, dirty = _git_state()
+    versions = prompt_versions()
     params = {
         "config.name": config.name,
         "config.backend": config.backend,
@@ -367,7 +401,7 @@ def run_suite(
         "snapshot_id": snapshot_id,
         "case_set_hash": case_set_hash(cases),
         "today": today.isoformat(),
-        **prompt_fingerprints(chat_prompts()),
+        **prompt_params(versions),
     }
     by_id = {case.id: case for case in cases}
     rows = [
@@ -398,6 +432,12 @@ def run_suite(
                 predict_fn, records = _predict_fn(by_id, template_users, shift_days, today)
                 with run_database(run_url), mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
                     mlflow.log_params(params)
+                    try:
+                        _attach_prompts(versions)
+                    except Exception:
+                        # Before evaluate: no case has run, so nothing has been spent.
+                        logger.error("could not attach the prompt texts to run %s; stopping", run.info.run_id)
+                        raise
                     failed = True
                     try:
                         mlflow.genai.evaluate(data=rows, scorers=list(scorers), predict_fn=predict_fn)

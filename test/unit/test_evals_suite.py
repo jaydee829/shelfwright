@@ -89,21 +89,24 @@ def test_every_module_level_database_manager_is_swapped() -> None:
     assert found == set(suite.DB_MANAGER_MODULES)
 
 
-def test_prompt_fingerprints_name_each_prompt_by_its_sha256() -> None:
-    import hashlib
+PROMPT_NAMES = ("analyst", "critic", "critic_verdict", "explorer", "librarian")
 
-    fingerprints = suite.prompt_fingerprints({"librarian": "be kind", "critic": "rank"})
-    assert fingerprints == {
-        "prompt_sha256.critic": hashlib.sha256(b"rank").hexdigest(),
-        "prompt_sha256.librarian": hashlib.sha256(b"be kind").hexdigest(),
+
+def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> None:
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+
+    expected = chat_prompt_versions()
+    params = suite.prompt_params(suite.prompt_versions())
+
+    assert set(expected) == set(PROMPT_NAMES)
+    assert params == {
+        **{f"prompt.{n}.version": expected[n].version for n in PROMPT_NAMES},
+        **{f"prompt.{n}.sha256": expected[n].sha256 for n in PROMPT_NAMES},
     }
-    assert suite.prompt_fingerprints({"librarian": "be kind "}) != {
-        "prompt_sha256.librarian": fingerprints["prompt_sha256.librarian"]
-    }
+    # A full digest, well inside MLflow's parameter value limit.
+    from mlflow.utils.validation import MAX_PARAM_VAL_LENGTH
 
-
-def test_chat_prompts_cover_every_mesh_agent() -> None:
-    assert set(suite.chat_prompts()) == {"librarian", "analyst", "critic", "explorer"}
+    assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
 
 
 # --- run_suite --------------------------------------------------------------------------------
@@ -297,13 +300,16 @@ class Suite:
             # As configure_tracing does: without it evaluate pre-runs predict_fn once (a paid turn).
             os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
             mlflow.set_tracking_uri(store)
+            if mlflow.get_experiment_by_name(experiment) is None:
+                # Artifacts in the test's own directory, not ./mlruns.
+                mlflow.create_experiment(experiment, artifact_location=(tmp_path / "artifacts").as_uri())
             return mlflow.set_experiment(experiment).experiment_id
 
-        real_prompts = suite.chat_prompts
+        real_prompt_versions = suite.prompt_versions
 
-        def chat_prompts() -> dict[str, str]:
-            self.order.append("chat_prompts")
-            return real_prompts()
+        def prompt_versions() -> dict[str, Any]:
+            self.order.append("prompt_versions")
+            return real_prompt_versions()
 
         def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
             from agentic_librarian.evals.records import ModelCall
@@ -332,7 +338,7 @@ class Suite:
         )
         monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
         monkeypatch.setattr(suite, "configure_tracing", configure)
-        monkeypatch.setattr(suite, "chat_prompts", chat_prompts)
+        monkeypatch.setattr(suite, "prompt_versions", prompt_versions)
         monkeypatch.setattr(
             suite,
             "create_run_database",
@@ -398,7 +404,7 @@ def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
     assert all(s["template_users"] == {"cosy": TEMPLATE_USER} and s["today"] == date.today() for s in seen)
     assert {s["shift_days"] for s in seen} == {(date.today() - date.today().replace(day=1)).days}
     # Tracing is set up before the prompts (which import the mesh) and before any case.
-    assert faked.order[0] == "configure_tracing" and faked.order[1] == "chat_prompts"
+    assert faked.order[0] == "configure_tracing" and faked.order[1] == "prompt_versions"
 
     run = mlflow.get_run(run_ids[0])
     params = run.data.params
@@ -406,9 +412,26 @@ def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
     assert params["git_revision"] == "abc123" and params["git_dirty"] == "False"
     assert params["snapshot_id"] == "20261215" and params["today"] == date.today().isoformat()
     assert len(params["case_set_hash"]) == 64
-    assert {k for k in params if k.startswith("prompt_sha256.")} == {
-        f"prompt_sha256.{a}" for a in ("librarian", "analyst", "critic", "explorer")
-    }
+    # Every chat prompt's version and full digest, and its exact text as an artifact.
+    import hashlib
+
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+
+    versions = chat_prompt_versions()
+    for run_id in run_ids:
+        run_params = mlflow.get_run(run_id).data.params
+        for name, prompt in versions.items():
+            assert run_params[f"prompt.{name}.version"] == str(prompt.version)
+            assert run_params[f"prompt.{name}.sha256"] == prompt.sha256
+        files = {Path(a.path).name for a in mlflow.MlflowClient().list_artifacts(run_id, "prompts")}
+        assert files == {f"{name}.v{prompt.version}.md" for name, prompt in versions.items()}
+    librarian = versions["librarian"]
+    local = mlflow.artifacts.download_artifacts(
+        run_id=run_ids[0], artifact_path=f"prompts/librarian.v{librarian.version}.md", dst_path=str(faked.tmp_path)
+    )
+    data = Path(local).read_bytes()
+    assert data == librarian.text.encode("utf-8")
+    assert hashlib.sha256(data).hexdigest() == params["prompt.librarian.sha256"]
     # Two cases at 1M input tokens of a $1/M model, per repeat.
     assert run.data.metrics["measured_usd"] == pytest.approx(2.0)
     assert run.data.metrics["steps_calls_not_traced"] == 0
@@ -462,6 +485,26 @@ def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> Non
 
     assert len(faked.created) == 1 and len(faked.dropped) == 1
     assert faked.ledger.month_total(date.today()) == pytest.approx(9.8)
+
+
+def test_a_prompt_attach_failure_stops_the_repeat_before_any_case_or_charge(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def unreachable(*args: Any, **kwargs: Any) -> None:
+        raise OSError("artifact store unreachable")
+
+    monkeypatch.setattr(mlflow, "log_artifacts", unreachable)
+
+    with pytest.raises(OSError, match="artifact store unreachable"):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []  # no case ran, so nothing was paid for
+    assert not (faked.tmp_path / "spend.json").exists()
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("prompt" in e for e in errors)
 
 
 class _BrokenLedger(SpendLedger):
