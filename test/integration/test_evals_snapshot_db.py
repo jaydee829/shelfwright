@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
@@ -222,6 +223,71 @@ def test_snapshot_restore_and_run_databases_round_trip(source, tmp_path: Path) -
     assert not _database_exists(admin, f"eval_run_{RUN_B}")
     assert _database_exists(admin, TEMPLATE)
     assert _database_exists(admin, SOURCE_DB)
+
+
+# The revision before a4ff97e8b8da: tropes have no review columns yet and trope_decisions /
+# trope_digests do not exist, so a source here is a prod that is behind the branch.
+EARLIER_REVISION = "7178d520873c"
+
+
+@pytest.fixture()
+def earlier_source(monkeypatch: pytest.MonkeyPatch):
+    """(admin engine, admin URL, source URL) with a source database at EARLIER_REVISION."""
+    admin_url = _server_url("postgres")
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    _drop_ours(admin)
+    with admin.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{SOURCE_DB}"'))
+    source_url = _server_url(SOURCE_DB)
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", source_url)
+    command.upgrade(cfg, EARLIER_REVISION)
+    engine = _engine(source_url)
+    with engine.begin() as conn:
+        # Column-explicit: these models describe head, not this revision (CLAUDE.md rule 11).
+        conn.execute(
+            text(
+                "INSERT INTO works (id, title, genres) VALUES (:a, 'Behind A', ARRAY['Horror']), (:b, 'Behind B', NULL)"
+            ),
+            {"a": uuid4(), "b": uuid4()},
+        )
+        conn.execute(
+            text("INSERT INTO tropes (id, name, embedding) VALUES (:t, 'Old Trope', CAST(:emb AS vector))"),
+            {"t": uuid4(), "emb": _embedding(3)},
+        )
+    engine.dispose()
+    monkeypatch.setattr(snapshot, "_utcnow", lambda: datetime(2000, 1, 1, 12, 0, tzinfo=UTC))
+    yield admin, admin_url, source_url
+    _drop_ours(admin)
+    admin.dispose()
+
+
+def test_restore_from_a_source_behind_head_migrates_to_head(earlier_source, tmp_path: Path) -> None:
+    admin, admin_url, source_url = earlier_source
+
+    manifest = snapshot.take_snapshot(source_url, tmp_path, dry_run=False)
+
+    assert manifest.prod_alembic_revision == EARLIER_REVISION
+    assert manifest.absent_tables == ("trope_decisions", "trope_digests")
+    assert "status" not in manifest.columns["tropes"]
+    assert set(manifest.tables) == CATALOG_TABLES - {"trope_decisions", "trope_digests"}
+
+    template = snapshot.restore_template(tmp_path / SNAPSHOT_ID, admin_url)
+    template_url = _server_url(template)
+
+    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+    assert head != EARLIER_REVISION
+    assert _scalar(template_url, "SELECT version_num FROM alembic_version") == head
+    for table in manifest.tables:
+        expected = _rows(source_url, table, manifest.columns[table])
+        assert len(expected) == manifest.catalog_row_counts[table], table
+        assert _rows(template_url, table, manifest.columns[table]) == expected, table
+    # The head migration ran over the loaded rows: its default reached the copied trope.
+    assert _scalar(template_url, "SELECT status FROM tropes WHERE name = 'Old Trope'") == "approved"
+    assert _scalar(template_url, "SELECT count(*) FROM trope_decisions") == 0
+    for table in READER_TABLES:
+        assert _scalar(template_url, f'SELECT count(*) FROM "public"."{table}"') == 0, table
+    assert snapshot.read_manifest(template_url) == manifest
 
 
 def test_restore_refuses_an_existing_template_and_leaves_it(source, tmp_path: Path) -> None:
