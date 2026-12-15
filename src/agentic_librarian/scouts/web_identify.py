@@ -34,6 +34,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.scouts import scout_prompts
 from agentic_librarian.scouts.record_guard import author_listed, is_derivative, search_title, title_tier
 
 logger = logging.getLogger(__name__)
@@ -203,46 +204,20 @@ def is_book_domain(domain: str | None) -> bool:
 
 def research_prompt(title: str, author: str) -> str:
     """The grounded question. A plain factual question, not a form; no ISBN, no page count."""
-    return (
-        "A reader wants to add a book to their reading list. They typed:\n"
-        f'Title: "{title}"\n'
-        f'Author: "{author}"\n'
-        "The title or the author's name may be misspelled, abbreviated or incomplete.\n\n"
-        "Search the web for this book and answer in plain sentences:\n"
-        "- Is it a published book (not an article, film, game, podcast or fan work)?\n"
-        "- What is its exact title as published, and its author's name as published?\n"
-        "- When was it first published, what genres is it, and what is it about, briefly?\n"
-        "- What kinds of sites list it (publisher, bookshop, library catalogue, reader sites)?\n"
-        "If you cannot find a published book that matches, say so plainly; do not guess.\n\n"
-        "End your answer with exactly one line: VERIFIED: true if the search results show a "
-        "published book with this title and author, otherwise VERIFIED: false."
-    )
+    return scout_prompts.render(scout_prompts.WEB_IDENTIFY_RESEARCH, title=title, author=author)
 
 
 def retry_prompt(title: str, author: str) -> str:
     """The research question again, naming the exact search to run: for a second try when the
     provider recorded no search the first time (live trial 2026-12-13: asked about an invented
     book, the model answered from memory with no search at all; a real obscure book would be
-    lost the same way)."""
-    return (
-        research_prompt(title, author) + "\n\nIMPORTANT: do not answer from memory. Before answering, run this exact "
-        f'web search: "{title}" {author} book\nThen answer from what that search finds.'
-    )
+    lost the same way). Its file holds the research question in full, then the instruction."""
+    return scout_prompts.render(scout_prompts.WEB_IDENTIFY_RETRY, title=title, author=author)
 
 
 def extraction_prompt(note: str) -> str:
     """The extraction, without search: only what the research note says."""
-    return (
-        "Below is a research note about a book. Return ONLY a JSON object with these keys:\n"
-        '"found": true if the note identifies one published book, else false;\n'
-        '"title": its exact title as published ("" if not found);\n'
-        '"author": its author as published ("" if not found);\n'
-        '"first_published_year": a four-digit integer, or null;\n'
-        f'"genres": a list of at most {MAX_GENRES} short genre names;\n'
-        '"description": one paragraph about the book taken from the note, or "".\n'
-        "Use only what the note says. Do not add facts, an ISBN or a page count.\n\n"
-        f"NOTE:\n<<<\n{note}\n>>>"
-    )
+    return scout_prompts.render(scout_prompts.WEB_IDENTIFY_EXTRACTION, max_genres=MAX_GENRES, note=note)
 
 
 # --- reading the answers ------------------------------------------------------------------------------
