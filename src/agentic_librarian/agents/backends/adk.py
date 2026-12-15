@@ -33,7 +33,7 @@ class ADKBackend:
         content = types.Content(role="user", parts=[types.Part(text=prompt)])
         conversation_id = UUID(session_id)
         async for event in runner.run_async(user_id=user_id, session_id=session_id, new_message=content):
-            _record_event_usage(event, conversation_id)
+            await _record_event_usage(event, conversation_id)
         session = await runner.session_service.get_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
         return session.state.get("recommendation") or "(no recommendation)"
 
