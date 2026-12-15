@@ -150,12 +150,22 @@ def _cutoff(now: datetime | None) -> datetime:
     return (now or _now()) - timedelta(days=pitch_cooldown_days())
 
 
+def dismissed_work_ids(session: Session, *, user_id: UUID) -> set[UUID]:
+    """Works whose latest verdict from the user is Not for me (no expiry)."""
+    return set(session.execute(_latest_dismissed_select(user_id)).scalars())
+
+
+def cooling_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
+    """Works pitched to the user within the cooldown and still without a verdict."""
+    return {wid for wid, _turn in session.execute(_cooling_select(user_id, _cutoff(now)))}
+
+
 def excluded_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
     """Works that must not be offered to the user as fresh candidates: on their To Read
     list (saved or reading), dismissed (latest verdict, no expiry), or pitched within the
     cooldown. A book removed from the list is neutral: only its cooldown, if any, applies."""
-    dismissed = set(session.execute(_latest_dismissed_select(user_id)).scalars())
-    cooling = {wid for wid, _turn in session.execute(_cooling_select(user_id, _cutoff(now)))}
+    dismissed = dismissed_work_ids(session, user_id=user_id)
+    cooling = cooling_work_ids(session, user_id=user_id, now=now)
     return toread.active_work_ids(session, user_id=user_id) | dismissed | cooling
 
 
