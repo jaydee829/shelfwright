@@ -1,0 +1,354 @@
+"""``librarian-eval``'s database and reader commands, and the settings and engines they use.
+
+``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy``. The parser,
+``main`` and the other commands live in ``cli.py``, which imports these back. The same rules hold
+here: settings come only from the environment, every engine hides bound parameters, only counts
+and synthetic data are printed, and a failure is shown through ``describe_error``.
+
+Like ``cli.py`` this module imports neither ``google.adk``, the ``agentic_librarian.agents``
+package nor MLflow at import time; ``evals.readers`` (which brings MLflow) is imported inside
+the two ``readers`` commands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import URL, Engine, make_url
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+
+from agentic_librarian.db.models import User
+from agentic_librarian.evals.guard import assert_eval_database, assert_not_cloud_sql
+from agentic_librarian.evals.personas import load_personas, template_email
+from agentic_librarian.evals.snapshot import (
+    MANIFEST_FILE,
+    RUN_PREFIX,
+    TEMPLATE_PREFIX,
+    clone_database,
+    drop_run_database,
+    load_manifest_file,
+    restore_template,
+    snapshot_directory,
+    take_snapshot,
+)
+
+PROD_URL_ENV = "EVAL_PROD_URL"
+ADMIN_URL_ENV = "EVAL_ADMIN_URL"
+# evals.readers' READER_EMAIL_ENV keys (a test keeps them equal). Not imported from there: it
+# loads the enrichment stack, which brings MLflow in with it.
+REAL_READERS = ("reader_a", "reader_b")
+_TEMPLATE_NAME = re.compile(r"eval_base_[a-z0-9_]+")
+_CLONE_NAME = re.compile(r"eval_[a-z0-9_]+")
+_MAX_IDENTIFIER = 63
+_READ_ONLY_SESSION = "-c default_transaction_read_only=on"
+
+
+class SettingError(RuntimeError):
+    """A required environment variable is unset; the message names it, never a value."""
+
+
+class RefusedError(RuntimeError):
+    """The command will not do what was asked; the message says why."""
+
+
+# --- settings, engines and errors -------------------------------------------------------------
+
+
+def require_env(environ: Mapping[str, str], name: str) -> str:
+    """A required setting's value.
+
+    Raises:
+        SettingError: If it is unset or blank (the message names it, never a value).
+    """
+    value = environ.get(name, "").strip()
+    if not value:
+        raise SettingError(f"{name} is not set")
+    return value
+
+
+def admin_url(environ: Mapping[str, str] | None = None) -> str:
+    """The local maintenance-database URL eval databases are created and dropped through.
+
+    ``EVAL_ADMIN_URL`` when set; otherwise built from the app's own ``POSTGRES_USER``,
+    ``POSTGRES_PASSWORD``, ``POSTGRES_HOST`` and ``POSTGRES_PORT`` with the app's defaults
+    (``db/session.py``: localhost, 5432), on the ``postgres`` database. ``DATABASE_URL`` and
+    ``POSTGRES_DB`` are ignored: they name the app's database, not the maintenance one.
+
+    Args:
+        environ: Where to look; defaults to ``os.environ``.
+
+    Returns:
+        The URL (it carries a password; never print it).
+
+    Raises:
+        SettingError: If neither form is complete.
+    """
+    environ = os.environ if environ is None else environ
+    if environ.get(ADMIN_URL_ENV, "").strip():
+        return environ[ADMIN_URL_ENV].strip()
+    url = URL.create(
+        "postgresql",
+        username=require_env(environ, "POSTGRES_USER"),
+        password=require_env(environ, "POSTGRES_PASSWORD"),
+        host=environ.get("POSTGRES_HOST", "localhost"),
+        port=int(environ.get("POSTGRES_PORT", "5432")),
+        database="postgres",
+    )
+    return url.render_as_string(hide_password=False)
+
+
+def make_engine(url: str, **kwargs: Any) -> Engine:
+    """Every engine this command creates: bound parameters stay out of errors and logs.
+
+    Args:
+        url: The database URL.
+        **kwargs: Further ``create_engine`` options.
+
+    Returns:
+        An engine with ``hide_parameters`` on, no echo and no pool kept between uses.
+    """
+    return create_engine(url, hide_parameters=True, echo=False, poolclass=NullPool, **kwargs)
+
+
+def prod_engine(url: str) -> Engine:
+    """An engine on prod whose sessions are read-only at the server, under the copy's own guard."""
+    return make_engine(url, connect_args={"options": _READ_ONLY_SESSION})
+
+
+@contextmanager
+def eval_session(url: str) -> Iterator[Session]:
+    """A session on a local eval database, its engine disposed afterwards."""
+    engine = make_engine(url)
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def prod_session(url: str) -> Iterator[Session]:
+    """A session on prod with no transaction begun, its engine disposed afterwards."""
+    engine = prod_engine(url)
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+def describe_error(error: BaseException) -> str:
+    """An exception as it may be printed: its type, and its message only when that is safe.
+
+    The suite's own errors and ``ValueError`` carry messages written without data; any other
+    message (a driver error quoting bound parameters, say) is withheld.
+    """
+    name = type(error).__name__
+    if isinstance(error, ValueError) or type(error).__module__.startswith("agentic_librarian.evals"):
+        return f"{name}: {error}"
+    return f"{name} (message withheld: it may carry data)"
+
+
+def present_users(session: Session, emails: Sequence[str]) -> set[str]:
+    """Which of these template-user emails exist in the database."""
+    return set(session.execute(select(User.email).where(User.email.in_(list(emails)))).scalars())
+
+
+def _database_url(admin: str, name: str) -> str:
+    return make_url(admin).set(database=name).render_as_string(hide_password=False)
+
+
+def list_templates(admin: str) -> list[str]:
+    """The local ``eval_base_*`` databases, sorted by name (which sorts them by date)."""
+    assert_eval_database(_database_url(admin, f"{TEMPLATE_PREFIX}probe"), connect=False)
+    engine = make_engine(admin)
+    try:
+        with engine.connect() as conn:
+            assert_not_cloud_sql(conn)
+            rows = conn.execute(
+                text(r"SELECT datname FROM pg_database WHERE datname LIKE 'eval\_base\_%' ORDER BY datname")
+            )
+            return [str(name) for (name,) in rows]
+    finally:
+        engine.dispose()
+
+
+def resolve_template(admin: str, name: str | None) -> str:
+    """The template a command works on: the one named, else the newest local one (announced).
+
+    Raises:
+        RefusedError: If the name is not a template's, or there is no template.
+    """
+    if name is not None:
+        if not _TEMPLATE_NAME.fullmatch(name):
+            raise RefusedError(f"refusing template {name!r}: a template is named eval_base_<id>")
+        return name
+    templates = list_templates(admin)
+    if not templates:
+        raise RefusedError("there is no eval_base_* database: run `librarian-eval db restore` first")
+    print(f"Using template {templates[-1]} (the newest eval_base_* database).")
+    return templates[-1]
+
+
+def _template_url(admin: str, name: str | None) -> str:
+    url = _database_url(admin, resolve_template(admin, name))
+    assert_eval_database(url)
+    return url
+
+
+# --- db ---------------------------------------------------------------------------------------
+
+
+def cmd_db_snapshot(args: argparse.Namespace) -> int:
+    """Read prod's catalog: always the dry run's summary, then the copy when ``--yes``."""
+    if not args.dry_run and not args.yes:
+        raise RefusedError(
+            "db snapshot reads prod: run it with --dry-run, or with --yes once the owner has approved this snapshot"
+        )
+    prod = require_env(os.environ, PROD_URL_ENV)
+    if not args.dry_run:
+        # Checked before prod is read: take_snapshot would only refuse after the dry run.
+        today = snapshot_directory(args.snapshot_root, datetime.now(UTC).strftime("%Y%m%d"))
+        if today.exists():
+            raise RefusedError(f"today's snapshot already exists at {today}; move it aside to take another")
+    take_snapshot(prod, args.snapshot_root, dry_run=True)
+    if args.dry_run:
+        return 0
+    manifest = take_snapshot(prod, args.snapshot_root, dry_run=False)
+    print(f"Snapshot {manifest.snapshot_id} written. Next: librarian-eval db restore")
+    return 0
+
+
+def _snapshot_dir(root: Path, snapshot_id: str | None) -> Path:
+    if snapshot_id is not None:
+        return Path(root) / snapshot_id
+    complete = sorted(
+        d for d in Path(root).glob("*") if re.fullmatch(r"[0-9]{8}", d.name) and (d / MANIFEST_FILE).is_file()
+    )
+    if not complete:
+        raise RefusedError("no complete snapshot under the snapshot root: run `librarian-eval db snapshot` first")
+    return complete[-1]
+
+
+def cmd_db_restore(args: argparse.Namespace) -> int:
+    """Build the template database from a snapshot (the newest unless one is named)."""
+    directory = _snapshot_dir(args.snapshot_root, args.snapshot)
+    template = restore_template(directory, admin_url())
+    manifest = load_manifest_file(directory)
+    print(f"Restored snapshot {manifest.snapshot_id} into {template} (Alembic head).")
+    for table in manifest.tables:
+        print(f"  {table:<32} {manifest.catalog_row_counts[table]:>10} rows")
+    print("Next: librarian-eval readers copy --yes, then librarian-eval readers seed")
+    return 0
+
+
+def cmd_db_clone(args: argparse.Namespace) -> int:
+    """Copy the template under a new ``eval_`` name, for inspection or a hand-run check."""
+    name = args.as_name
+    if not _CLONE_NAME.fullmatch(name) or len(name) > _MAX_IDENTIFIER or name.startswith(TEMPLATE_PREFIX):
+        raise RefusedError(
+            f"refusing database name {name!r}: it must be eval_<[a-z0-9_]>, at most {_MAX_IDENTIFIER} characters,"
+            f" and not start {TEMPLATE_PREFIX}"
+        )
+    admin = admin_url()
+    template = resolve_template(admin, args.template)
+    clone_database(admin, template, name)
+    print(f"Created {name} from {template}. Drop it with your Postgres tools when done.")
+    return 0
+
+
+def cmd_db_drop(args: argparse.Namespace) -> int:
+    """Drop a run database; templates and anything not named ``eval_run_`` are refused."""
+    name = args.name
+    if name.startswith(TEMPLATE_PREFIX):
+        raise RefusedError(f"refusing to drop {name}: it is a template")
+    if not name.startswith(RUN_PREFIX):
+        raise RefusedError(f"refusing to drop {name}: only {RUN_PREFIX}* databases are dropped here")
+    drop_run_database(admin_url(), name)
+    print(f"Dropped {name} (if it existed).")
+    return 0
+
+
+# --- readers ----------------------------------------------------------------------------------
+
+
+def cmd_readers_seed(args: argparse.Namespace) -> int:
+    """Seed every persona not yet in the template, on the template's recorded seed date."""
+    from agentic_librarian.evals import readers
+
+    personas = load_personas(args.personas_dir)
+    reserved = sorted(set(personas) & set(REAL_READERS))
+    if reserved:
+        raise RefusedError(f"refusing: persona keys {', '.join(reserved)} belong to the real readers")
+    url = _template_url(admin_url(), args.template)
+    with eval_session(url) as session:
+        recorded = readers.read_seeded_on(session)
+        present = present_users(session, [template_email(key) for key in personas])
+    seeded_on = recorded or date.today()
+    print(f"Seeding on {seeded_on.isoformat()} ({'recorded in the template' if recorded else 'today'}).")
+    failures = 0
+    for key, persona in personas.items():
+        if template_email(key) in present:
+            print(f"{key}: already in the template, skipped")
+            continue
+        with eval_session(url) as session:
+            try:
+                report = readers.seed_template_reader(session, persona, seeded_on=seeded_on)
+                session.commit()
+            except Exception as error:
+                session.rollback()
+                failures += 1
+                print(f"{key}: failed: {describe_error(error)}")
+                continue
+        print(f"{key}: {report.resolved} history books seeded, {len(report.unresolved)} not in the catalog")
+        for title, author in report.unresolved:
+            print(f"    not in the catalog: {title!r} by {author!r}")
+        for title, author in report.ambiguous:
+            print(f"    several works matched (the one with most tropes used): {title!r} by {author!r}")
+    return 1 if failures else 0
+
+
+def cmd_readers_copy(args: argparse.Namespace) -> int:
+    """Copy whichever real reader is not yet in the template from prod, each in its own transaction."""
+    if not args.yes:
+        raise RefusedError("readers copy reads prod: pass --yes once the owner has approved this copy")
+    from agentic_librarian.evals import readers
+
+    prod = require_env(os.environ, PROD_URL_ENV)
+    url = _template_url(admin_url(), args.template)
+    with eval_session(url) as session:
+        present = present_users(session, [template_email(key) for key in REAL_READERS])
+    todo = []
+    for key in REAL_READERS:
+        if template_email(key) in present:
+            print(f"{key}: already in the template, skipped")
+        else:
+            todo.append(key)
+    emails = {key: readers.real_reader_email(key) for key in todo}
+    failures = 0
+    for key in todo:
+        with prod_session(prod) as source, eval_session(url) as session:
+            try:
+                report = readers.copy_real_reader(
+                    source, session, prod_email=emails[key], key=key, copied_on=date.today()
+                )
+                session.commit()
+            except Exception as error:
+                session.rollback()
+                failures += 1
+                print(f"{key}: failed: {describe_error(error)}")
+                continue
+        print(
+            f"{key}: {report.history} history, {report.to_read} To Read, {report.suggestions} pitches,"
+            f" {report.skipped_missing_work} skipped (not in the snapshot)"
+        )
+    return 1 if failures else 0
