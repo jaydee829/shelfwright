@@ -590,3 +590,17 @@ def test_the_run_log_is_private_where_the_platform_allows(files: dict[str, Path]
     if os.name == "posix":
         assert stat.S_IMODE(log.path.parent.stat().st_mode) == 0o700
         assert stat.S_IMODE(log.path.stat().st_mode) == 0o600
+
+
+def test_a_config_that_fails_validation_names_the_field_never_the_value(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = "MARKER-CONFIG-0b8f"
+    files["config"].write_text(CONFIG.format(max_usd=f'"{marker}"'), encoding="utf-8")
+    monkeypatch.setattr(suite, "run_suite", lambda *a, **k: pytest.fail("ran"))
+
+    assert cli.main(_run_argv(files)) == 1
+
+    err = capsys.readouterr().err
+    assert marker not in err
+    assert "ValidationError: 1 error: max_usd (float_parsing)" in err

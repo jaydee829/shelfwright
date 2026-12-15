@@ -13,6 +13,8 @@ the two ``readers`` commands.
 from __future__ import annotations
 
 import argparse
+import ast
+import functools
 import os
 import re
 from collections.abc import Iterator, Mapping, Sequence
@@ -21,6 +23,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.orm import Session
@@ -146,16 +149,59 @@ def prod_session(url: str) -> Iterator[Session]:
         engine.dispose()
 
 
+_EVAL_PACKAGE = "agentic_librarian.evals"
+_WITHHELD = " (message withheld: it may carry data)"
+
+
+@functools.lru_cache(maxsize=64)
+def _raise_spans(filename: str) -> tuple[tuple[int, int], ...]:
+    """The (first, last) line of every ``raise`` statement in a source file."""
+    try:
+        tree = ast.parse(Path(filename).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return ()
+    return tuple(
+        (node.lineno, node.end_lineno or node.lineno) for node in ast.walk(tree) if isinstance(node, ast.Raise)
+    )
+
+
+def _raised_by_eval_code(error: BaseException) -> bool:
+    """Whether the innermost frame is an eval module's own ``raise`` statement.
+
+    A builtin called from eval code (``int(value)``, say) also leaves its caller as the
+    innermost frame, but its line is a call, not a ``raise``, so its message is not trusted.
+    """
+    tb = error.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    module = str(tb.tb_frame.f_globals.get("__name__", ""))
+    if module != _EVAL_PACKAGE and not module.startswith(_EVAL_PACKAGE + "."):
+        return False
+    return any(first <= tb.tb_lineno <= last for first, last in _raise_spans(tb.tb_frame.f_code.co_filename))
+
+
 def describe_error(error: BaseException) -> str:
     """An exception as it may be printed: its type, and its message only when that is safe.
 
-    The suite's own errors and ``ValueError`` carry messages written without data; any other
-    message (a driver error quoting bound parameters, say) is withheld.
+    Shown in full: classes defined in ``agentic_librarian.evals`` (their messages are written
+    without data; ``CaseFileError`` is one), and a ``ValueError`` raised by an eval module's
+    own ``raise`` statement. A pydantic ``ValidationError`` shows each error's location and
+    type only: its message quotes the offending input. Anything else, including a
+    ``ValueError`` from a library or a builtin, shows its type with the message withheld.
     """
     name = type(error).__name__
-    if isinstance(error, ValueError) or type(error).__module__.startswith("agentic_librarian.evals"):
+    module = type(error).__module__
+    if module == _EVAL_PACKAGE or module.startswith(_EVAL_PACKAGE + "."):
         return f"{name}: {error}"
-    return f"{name} (message withheld: it may carry data)"
+    if isinstance(error, PydanticValidationError):
+        problems = error.errors(include_input=False, include_url=False, include_context=False)
+        where = "; ".join(f"{'.'.join(str(part) for part in p['loc']) or '(root)'} ({p['type']})" for p in problems)
+        return f"{name}: {len(problems)} error{'' if len(problems) == 1 else 's'}: {where}"
+    if isinstance(error, ValueError) and _raised_by_eval_code(error):
+        return f"{name}: {error}"
+    return name + _WITHHELD
 
 
 def present_users(session: Session, emails: Sequence[str]) -> set[str]:

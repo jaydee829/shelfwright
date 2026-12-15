@@ -69,8 +69,9 @@ def test_unmeasured_shows_counts_and_case_ids(caplog: pytest.LogCaptureFixture) 
 def test_the_terminal_logger_is_an_ordinary_child_of_the_eval_loggers() -> None:
     # Outside `run` nothing redirects it: it propagates like any other logger.
     logger = logging.getLogger(terminal.TERMINAL_LOGGER)
-    assert logger.parent is logging.getLogger("agentic_librarian.evals") or logger.propagate
-    assert not logger.handlers
+    assert logger.propagate is True
+    assert logger.handlers == []
+    assert logger.name.startswith("agentic_librarian.evals.")
 
 
 # --- structure --------------------------------------------------------------------------------

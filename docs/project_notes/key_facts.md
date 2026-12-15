@@ -580,8 +580,10 @@ Routine run:
    seen in the tracing spike; not a limit, nothing caps a turn). It refuses a non-eval database
    or an over-budget run. While it runs, everything printed or logged (the app's, MLflow's,
    any library's) goes to `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is
-   printed). The terminal shows only short lines naming a case id, a step, an error's type,
-   counts or dollars. It ends by printing the MLflow run ids (one per repeat).
+   printed). That covers Python-level output and logging; a native library writing straight
+   to the process's file descriptors would bypass it (none is known in the eval path), and lines
+   from cases running in parallel can interleave in the file. The terminal shows only short lines
+   naming a case id, a step, an error's type, counts or dollars. It ends by printing the MLflow run ids (one per repeat).
    **The run log may contain real readers' book names.** It stays on this machine (the
    directory is private to your user where the OS supports it). Never paste it into an issue,
    a PR or chat, and never share it.

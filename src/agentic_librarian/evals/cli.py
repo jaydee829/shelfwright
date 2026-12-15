@@ -12,8 +12,8 @@ history or a process list: ``EVAL_PROD_URL`` (only ``db snapshot`` and ``readers
 ``EVAL_READER_A_EMAIL`` / ``EVAL_READER_B_EMAIL``, ``EVAL_ADMIN_URL`` (else the app's
 ``POSTGRES_*`` settings on the ``postgres`` database) and ``MLFLOW_TRACKING_URI``. Nothing
 printed carries a URL, a password, an address or a real reader's data; a failure prints the
-exception's type, and its message only for the suite's own errors and ``ValueError``, whose
-messages are written to carry none.
+exception's type, and its message only when that is written to carry no data (the suite's
+own error classes and its own ``raise ValueError`` statements; see ``describe_error``).
 
 Import order matters (see ``suite.py``): this module imports neither ``google.adk``, the
 ``agentic_librarian.agents`` package nor MLflow at import time.
@@ -231,6 +231,10 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
     file. The ``agentic_librarian`` logger is cleared and propagates. Everything is restored
     afterwards, error or not; an exception leaves the block after the streams are back, so
     ``main`` prints it on the real terminal.
+
+    Covered: Python-level writes to ``sys.stdout`` / ``sys.stderr`` and logging. Not covered:
+    a native library writing to the process's file descriptors 1 and 2 directly (none is known
+    in the eval path). Cases run in parallel threads, so their lines can interleave in the file.
 
     Args:
         experiment: The MLflow experiment, used in the file's name.

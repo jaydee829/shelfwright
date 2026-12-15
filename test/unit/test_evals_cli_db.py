@@ -170,11 +170,66 @@ def test_a_missing_setting_names_the_variable_never_a_value() -> None:
     assert "secret-user-marker" not in str(error.value)
 
 
-def test_describe_error_withholds_messages_of_foreign_exceptions() -> None:
-    assert cli_db.describe_error(ValueError("readable")) == "ValueError: readable"
+def _raised(call: Any) -> BaseException:
+    try:
+        call()
+    except BaseException as error:  # noqa: BLE001 - the test inspects whatever was raised
+        return error
+    raise AssertionError("nothing was raised")
+
+
+def test_describe_error_shows_the_eval_packages_own_messages() -> None:
+    from agentic_librarian.evals.cases import CaseFileError
+
     assert cli_db.describe_error(config.OverBudgetError("over")) == "OverBudgetError: over"
+    assert cli_db.describe_error(CaseFileError("smoke.toml: bad")) == "CaseFileError: smoke.toml: bad"
+    # A plain ValueError raised by an eval module's own `raise` statement (one line, and a
+    # message built over several lines).
+    unset = _raised(lambda: readers.real_reader_email("reader_a", {}))
+    assert cli_db.describe_error(unset) == f"ValueError: {unset}" and "EVAL_READER_A_EMAIL" in str(unset)
+    bad_key = _raised(lambda: readers.clone_email("NOT ok"))
+    assert cli_db.describe_error(bad_key) == f"ValueError: {bad_key}"
+
+    from dataclasses import replace
+
+    from agentic_librarian.evals import runner, scorers
+    from agentic_librarian.evals.cases import Case
+    from agentic_librarian.evals.records import CaseRecord
+
+    case = Case.model_validate({"id": "c", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]})
+    stray = CaseRecord(case_id="c", reader="cosy", steps=(replace(runner._step_record(case, 0), index=5),))
+    outside = _raised(lambda: scorers.pick_count(stray, case))
+    assert "outside the case" in str(outside)
+    assert cli_db.describe_error(outside) == f"ValueError: {outside}"
+
+
+def test_describe_error_withholds_other_messages() -> None:
+    marker = "MARKER-VALUE-91c3"
     foreign = cli_db.describe_error(RuntimeError(f"parameters: {EMAIL_MARKER}"))
     assert EMAIL_MARKER not in foreign and foreign.startswith("RuntimeError")
+    # Built here, raised here, or raised by a builtin an eval module called: all withheld.
+    for error in (
+        ValueError(marker),
+        _raised(lambda: (_ for _ in ()).throw(ValueError(marker))),
+        _raised(lambda: cli_db.admin_url({"POSTGRES_USER": "u", "POSTGRES_PASSWORD": "p", "POSTGRES_PORT": marker})),
+    ):
+        text = cli_db.describe_error(error)
+        assert marker not in text and text.startswith("ValueError") and "withheld" in text
+
+
+def test_describe_error_shows_where_validation_failed_never_the_value() -> None:
+    from pydantic import BaseModel
+
+    class Settings(BaseModel):
+        port: int
+        name: str
+
+    marker = "MARKER-VALUE-5d0e"
+    error = _raised(lambda: Settings.model_validate({"port": marker, "name": 7}))
+    text = cli_db.describe_error(error)
+
+    assert marker not in text
+    assert text == "ValidationError: 2 errors: port (int_parsing); name (string_type)"
 
 
 # --- db ---------------------------------------------------------------------------------------
