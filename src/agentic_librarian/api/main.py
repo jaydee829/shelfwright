@@ -4,7 +4,7 @@ import contextlib
 import logging
 import os
 from datetime import date
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -32,8 +32,7 @@ from agentic_librarian.api.libraries import router as libraries_router
 from agentic_librarian.api.pitches import router as pitches_router
 from agentic_librarian.api.to_read import router as to_read_router
 from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
-from agentic_librarian.chat import stream, transcript
-from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.chat import stream, transcript, turn
 from agentic_librarian.core import budgets, tiers, usage
 from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
 from agentic_librarian.core.user_context import as_user
@@ -487,55 +486,12 @@ async def _open_conversation(*, user_id: str, session_id: str, history: list[dic
     return await astart_conversation(user_id=user_id, session_id=session_id, history=history, on_event=on_event)
 
 
-class _SyncOpener:
-    """The conversation object returned by the factory passed to sse_turn. Lazily opens
-    the async mesh conversation on first asend — deferred so the open runs inside the
-    event loop, not the sync endpoint frame. session_id = conversation_id.hex so usage
-    rows (keyed off the ADK session uuid) FK to the transcript row.
-
-    GH #163: `note` (the app note) is prefixed HERE, to what the agent receives, and nowhere
-    else. sse_turn keeps persisting the reader's own text, so the stored message, the
-    length check and the chat-turn count never see the note. (Seeding it as a history event
-    instead would put two user events in a row.)"""
-
-    def __init__(self, user_id, ctx, on_event, note: str = ""):
-        self._user_id = user_id
-        self._ctx = ctx
-        self._on_event = on_event
-        self._note = note
-        self._conv = None  # opened lazily on first asend
-
-    async def asend(self, message: str) -> str:
-        if self._conv is None:
-            self._conv = await _open_conversation(
-                user_id=self._user_id,
-                session_id=self._ctx.conversation_id.hex,
-                history=self._ctx.history,
-                on_event=self._on_event,
-            )
-        return await self._conv.asend(compose_agent_message(self._note, message))
-
-    def close(self):
-        if self._conv is not None:
-            self._conv.close()
-
-
 @api_router.get("/conversations/current")
 def get_current_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
     with as_user(user.id):
         ctx = transcript.get_or_create_active_conversation()
         messages = transcript.messages_with_recommendations(ctx)
     return {"id": str(ctx.conversation_id), "messages": messages}
-
-
-def _thread_note(conversation_id: UUID) -> str:
-    """The app note for this turn, failing open: without it the Librarian only loses sight
-    of taps and earlier work ids for one turn, which is better than refusing the turn."""
-    try:
-        return transcript.thread_note(conversation_id)
-    except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
-        logger.warning("could not build the app note; sending the turn without it", exc_info=True)
-        return ""
 
 
 @api_router.post("/conversations")
@@ -557,27 +513,9 @@ def chat(user: AuthenticatedUser = Depends(get_current_user), message: str = Bod
     if not allowed:
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    with as_user(user.id):
-        ctx = transcript.get_or_create_active_conversation()
-        note = _thread_note(ctx.conversation_id)
-    adk_user_id = str(user.id)
-    # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
-    # assistant message both carry it, which is what ties book rows to a reply.
-    turn_id = uuid4()
-
-    def _persist(role: str, content: str) -> None:
-        transcript.append_message(ctx.conversation_id, role, content, turn_id=turn_id if role == "assistant" else None)
-
+    plan = turn.plan_turn(user.id)
     return StreamingResponse(
-        stream.sse_turn(
-            message=message,
-            conversation=lambda on_event: _SyncOpener(adk_user_id, ctx, on_event, note=note),
-            on_persist=_persist,
-            user_id=user.id,
-            conversation_id=ctx.conversation_id,
-            turn_id=turn_id,
-            collect_recommendations=lambda: transcript.turn_recommendations(turn_id),
-        ),
+        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation),
         media_type="text/event-stream",
     )
 
