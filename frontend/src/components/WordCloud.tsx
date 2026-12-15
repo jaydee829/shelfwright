@@ -9,7 +9,11 @@ import './WordCloud.css'
 // Keep in sync with `.word-cloud text { font-family }` (var(--font-display)) in WordCloud.css.
 const FONT = "'Literata Variable', Georgia, serif"
 const ASPECT = 0.6
+// Only where ResizeObserver is missing (jsdom); a browser always lays out at the measured width.
 const DEFAULT_WIDTH = 600
+// Each relayout starts a d3-cloud run that cannot be cancelled, so a drag-resize waits for
+// the width to settle instead of starting one run per frame.
+const RESIZE_SETTLE_MS = 150
 
 /** A compact, rotated, frequency-accentuated word cloud. Runs the d3-cloud
  * "Wordle" layout via useWordCloud and renders the SVG <text> itself so color
@@ -18,25 +22,62 @@ const DEFAULT_WIDTH = 600
 export default function WordCloud({ items }: { items: Ranked[] }) {
   const words = useMemo(() => prepareCloudWords(items), [items])
   const ref = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(DEFAULT_WIDTH)
+  const [width, setWidth] = useState<number | null>(() =>
+    typeof ResizeObserver === 'undefined' ? DEFAULT_WIDTH : null,
+  )
+  const measured = useRef(false)
+  const empty = words.length === 0
 
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return
+    let timer: ReturnType<typeof setTimeout> | undefined
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width
+      // A hidden or not-yet-laid-out container reports 0; keep waiting for a real width.
+      if (!w || w <= 0) return
       // Round: d3-cloud measures glyphs on a canvas, and sub-pixel widths drift
       // the measurement vs. the SVG render (overlap).
-      if (w && w > 0) setWidth(Math.round(w))
+      const next = Math.round(w)
+      clearTimeout(timer)
+      if (measured.current) {
+        timer = setTimeout(() => setWidth(next), RESIZE_SETTLE_MS)
+      } else {
+        measured.current = true
+        setWidth(next)
+      }
     })
     ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
+    return () => {
+      clearTimeout(timer)
+      ro.disconnect()
+    }
+    // `empty`: the container only exists once there are words, so observe it when it appears.
+  }, [empty])
 
-  // Spread is safe here: a cloud holds ~10-30 words (tropes/styles), never enough to overflow the call stack.
+  if (empty) return null
+
+  const top = words.slice(0, 3).map((w) => w.name).join(', ')
+  const more = words.length > 3 ? ` and ${words.length - 3} more` : ''
+  const label = `Word cloud of ${words.length} word${words.length === 1 ? '' : 's'}. Most frequent: ${top}${more}.`
+  // useWordCloud@1.3.0 ignores new inputs while a layout is running (its effect bails on
+  // `isLoading`), so a width or word change that lands mid-layout would leave the old layout
+  // drawn into the new canvas — the phone cut-off of #255. Keying the layout on its inputs
+  // gives every change a fresh hook that lays out exactly what it was given.
+  const layoutKey = `${width}|${words.map((w) => `${w.name}:${w.count}`).join('|')}`
+
+  return (
+    <div className="word-cloud" ref={ref} role="img" aria-label={label}>
+      {width !== null && <CloudLayout key={layoutKey} words={words} width={width} />}
+    </div>
+  )
+}
+
+function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
+  // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
   const counts = words.map((w) => w.count)
-  const lo = counts.length ? Math.min(...counts) : 0
-  const hi = counts.length ? Math.max(...counts) : 0
+  const lo = Math.min(...counts)
+  const hi = Math.max(...counts)
   const height = Math.round(width * ASPECT)
 
   // Stabilise every hook input so the d3-cloud layout recomputes only when the words or
@@ -66,30 +107,23 @@ export default function WordCloud({ items }: { items: Ranked[] }) {
     spiral: 'archimedean',
   })
 
-  if (words.length === 0) return null
-
   const colorByText = new Map(words.map((w, i) => [w.name, colorClass(i)]))
-  const top = words.slice(0, 3).map((w) => w.name).join(', ')
-  const more = words.length > 3 ? ` and ${words.length - 3} more` : ''
-  const label = `Word cloud of ${words.length} word${words.length === 1 ? '' : 's'}. Most frequent: ${top}${more}.`
 
   return (
-    <div className="word-cloud" ref={ref} role="img" aria-label={label}>
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-        <g transform={`translate(${width / 2},${height / 2})`}>
-          {computedWords.map((w) => (
-            <text
-              key={w.text}
-              className={`${colorByText.get(w.text) ?? 'cat-1'}${w.size >= LARGE_PX ? ' lg' : ''}`}
-              textAnchor="middle"
-              transform={`translate(${w.x},${w.y}) rotate(${w.rotate})`}
-              style={{ fontSize: `${w.size}px`, fontFamily: FONT }}
-            >
-              {w.text}
-            </text>
-          ))}
-        </g>
-      </svg>
-    </div>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <g transform={`translate(${width / 2},${height / 2})`}>
+        {computedWords.map((w) => (
+          <text
+            key={w.text}
+            className={`${colorByText.get(w.text) ?? 'cat-1'}${w.size >= LARGE_PX ? ' lg' : ''}`}
+            textAnchor="middle"
+            transform={`translate(${w.x},${w.y}) rotate(${w.rotate})`}
+            style={{ fontSize: `${w.size}px`, fontFamily: FONT }}
+          >
+            {w.text}
+          </text>
+        ))}
+      </g>
+    </svg>
   )
 }
