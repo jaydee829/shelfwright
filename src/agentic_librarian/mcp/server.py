@@ -74,7 +74,7 @@ def _parse_uuid(value) -> UUID | None:
 
 def _current_user_id_or_none() -> str | None:
     """Best-effort attribution for the deep-enrichment enqueue (#100): chat tools run inside
-    the turn's as_user(...) scope (chat/stream.py sets it around the driver; make_async_tool's
+    the turn's as_user(...) scope (chat/turn.py sets it around the driver; make_async_tool's
     asyncio.to_thread copies contextvars), so the user is normally present here — but the
     enqueue itself is best-effort by design, so a missing ambient user must never crash it."""
     try:
