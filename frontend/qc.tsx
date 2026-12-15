@@ -96,6 +96,7 @@ const history = [
   { id: 'h1', title: 'Piranesi', authors: ['Susanna Clarke'], date_completed: '2026-06-10', rating: 5, format: 'hardcover', notes: 'Luminous.', genre: 'fantasy', tropes: ['unreliable narrator', 'liminal spaces', 'isolation'] },
   { id: 'h2', title: 'Project Hail Mary', authors: ['Andy Weir'], date_completed: '2026-05-22', rating: 4, format: 'audiobook', notes: null, genre: 'science-fiction', tropes: ['first contact', 'problem solving'] },
   { id: 'h3', title: 'The Spear Cuts Through Water', authors: ['Simon Jimenez'], date_completed: '2026-05-01', rating: 5, format: 'ebook', notes: null, genre: 'fantasy', tropes: ['mythic', 'second person'] },
+  { id: 'h5', title: 'Storm Front', authors: ['Jim Butcher'], date_completed: '2026-04-30', rating: 4, format: 'ebook', notes: null, genre: 'fantasy', tropes: ['wizard detective', 'urban fantasy'] },
   { id: 'h4', title: 'Babel', authors: ['R. F. Kuang'], date_completed: '2026-04-12', rating: 4, format: 'hardcover', notes: null, genre: 'historical', tropes: [] },
 ]
 
@@ -239,7 +240,12 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
       ? { entry: updated, history_id: `h${Date.now()}`, read_number: 1, already_logged: false }
       : updated))
   }
-  if (path === '/history') return Promise.resolve(json(history))
+  if (path === '/history') {
+    // Like the server: every whitespace-separated term must be in the title or an author name.
+    const terms = (new URL(url, location.origin).searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    return Promise.resolve(json(history.filter((h) =>
+      terms.every((t) => h.title.toLowerCase().includes(t) || h.authors.some((a) => a.toLowerCase().includes(t))))))
+  }
   if (path === '/analysis') return Promise.resolve(json(params.get('reader') === 'tagged' ? taggedAnalysis : analysis))
   if (path === '/conversations/current') return Promise.resolve(json(conversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)

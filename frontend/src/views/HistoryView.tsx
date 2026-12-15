@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import {
   deleteHistory,
@@ -19,6 +19,15 @@ import '../components/ToReadCard.css'
 import './HistoryView.css'
 
 const PAGE_SIZE = 50
+/** Typing pauses this long before the server is asked, so a word is one request, not one per key. */
+const SEARCH_DEBOUNCE_MS = 300
+/** Matches the server's cap; longer text would be rejected with a 422. */
+const SEARCH_MAX_CHARS = 200
+
+interface SearchResults {
+  items: HistoryItem[]
+  hasMore: boolean
+}
 
 interface Shelf {
   items: HistoryItem[]
@@ -139,15 +148,66 @@ export default function HistoryView() {
   const [confirm, setConfirm] = useState<HistoryItem | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Search (GH #107). `input` is what is typed; `query` is that text once typing has paused.
+  // `results` is null while a query's first page is in flight (or failed), and unused when
+  // `query` is empty, in which case the full shelf is shown.
+  const [input, setInput] = useState('')
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<SearchResults | null>(null)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const [searchTry, setSearchTry] = useState(0)
+  // Bumped whenever the query changes: a response for an older query sees a stale number and
+  // is dropped, so a slow earlier search cannot overwrite a newer one.
+  const searchGen = useRef(0)
+
+  useEffect(() => {
+    const trimmed = input.trim()
+    if (trimmed === query) return
+    // Clearing is immediate; only typing waits.
+    const wait = trimmed === '' ? 0 : SEARCH_DEBOUNCE_MS
+    const timer = setTimeout(() => {
+      // A new query starts from nothing: the old list is dropped, not appended to.
+      setResults(null)
+      setSearchFailed(false)
+      setMoreFailed(false)
+      setQuery(trimmed)
+    }, wait)
+    return () => clearTimeout(timer)
+  }, [input, query])
+
+  useEffect(() => {
+    const gen = ++searchGen.current
+    if (query === '') return
+    getHistory(PAGE_SIZE, 0, query)
+      .then((page) => {
+        if (gen === searchGen.current) setResults({ items: page, hasMore: page.length === PAGE_SIZE })
+      })
+      .catch(() => {
+        if (gen === searchGen.current) setSearchFailed(true)
+      })
+  }, [query, searchTry])
 
   // "Load more" and delete take turns (#105). The page is requested by offset, so a delete the
   // server applies while that request is in flight shifts every later row up by one and the page
   // would silently skip a row; the client cannot tell which of the two the server handled first.
   async function loadMore() {
     if (shelf.data === null || loadingMore || deleting) return
+    const inSearch = query !== ''
+    if (inSearch && results === null) return
+    const gen = searchGen.current
     setLoadingMore(true)
     setMoreFailed(false)
     try {
+      if (inSearch && results !== null) {
+        const page = await getHistory(PAGE_SIZE, results.items.length, query)
+        if (gen !== searchGen.current) return
+        setResults((cur) => {
+          if (cur === null) return cur
+          const shown = new Set(cur.items.map((h) => h.id))
+          return { items: [...cur.items, ...page.filter((h) => !shown.has(h.id))], hasMore: page.length === PAGE_SIZE }
+        })
+        return
+      }
       const page = await getHistory(PAGE_SIZE, shelf.data.items.length)
       // Skip rows already shown: finishing an in-progress book while this page was in flight
       // adds a row on the server and shifts the page by one, so its first row can be one we have.
@@ -156,7 +216,7 @@ export default function HistoryView() {
         return { ...cur, items: [...cur.items, ...page.filter((h) => !shown.has(h.id))], hasMore: page.length === PAGE_SIZE }
       })
     } catch {
-      setMoreFailed(true)
+      if (gen === searchGen.current) setMoreFailed(true)
     } finally {
       setLoadingMore(false)
     }
@@ -169,6 +229,7 @@ export default function HistoryView() {
     try {
       await deleteHistory(confirm.id)
       shelf.update((cur) => ({ ...cur, items: cur.items.filter((h) => h.id !== confirm.id) }))
+      setResults((cur) => (cur === null ? cur : { ...cur, items: cur.items.filter((h) => h.id !== confirm.id) }))
       setConfirm(null)
     } catch {
       setError("Couldn't delete that entry — try again.")
@@ -196,8 +257,15 @@ export default function HistoryView() {
 
   if (shelf.failed) return <LoadError what="your reading history" onRetry={shelf.retry} />
   if (shelf.data === null) return <p>Loading…</p>
-  const { items, hasMore, reading } = shelf.data
-  if (items.length === 0 && reading.length === 0)
+  const searching = query !== ''
+  const items = searching ? (results?.items ?? []) : shelf.data.items
+  const hasMore = searching ? (results?.hasMore ?? false) : shelf.data.hasMore
+  // In-progress books are not searched, so they step aside while a search is showing.
+  const reading = searching ? [] : shelf.data.reading
+  const awaitingResults = searching && results === null && !searchFailed
+  const noMatches = searching && results !== null && results.items.length === 0
+  const clearSearch = () => setInput('')
+  if (shelf.data.items.length === 0 && shelf.data.reading.length === 0)
     return (
       <div className="history-empty">
         <LineIcon name="shelf" size={56} className="history-empty-seal" />
@@ -229,6 +297,51 @@ export default function HistoryView() {
           Import history
         </Link>
       </header>
+      <div className="history-search" role="search">
+        <LineIcon name="search" size={18} className="history-search-icon" />
+        <input
+          type="search"
+          className="history-search-input"
+          aria-label="Search your history by title or author"
+          placeholder="Search by title or author"
+          value={input}
+          maxLength={SEARCH_MAX_CHARS}
+          autoComplete="off"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') clearSearch()
+          }}
+        />
+        {input !== '' && (
+          <button type="button" className="history-search-clear" aria-label="Clear search" onClick={clearSearch}>
+            <LineIcon name="close" size={16} />
+          </button>
+        )}
+      </div>
+      {awaitingResults && (
+        <p className="history-search-status" role="status">
+          Searching…
+        </p>
+      )}
+      {searchFailed && (
+        <p className="inline-error inline-error--centered" role="alert">
+          Couldn't search your history.{' '}
+          <button type="button" className="btn btn--ghost" onClick={() => {
+              setSearchFailed(false)
+              setSearchTry((n) => n + 1)
+            }}>
+            Try again
+          </button>
+        </p>
+      )}
+      {noMatches && (
+        <div className="history-search-empty" role="status">
+          <p>No books match “{query}”.</p>
+          <button type="button" className="btn btn--ghost" onClick={clearSearch}>
+            Clear search
+          </button>
+        </div>
+      )}
       <ul className="history-list">
         {reading.map((entry) => (
           <InProgressRow key={entry.id} entry={entry} onFinished={(row) => onFinished(entry.id, row)} />
