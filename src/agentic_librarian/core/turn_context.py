@@ -1,6 +1,6 @@
 """Per-turn chat context (GH #163): which conversation and which turn a tool call belongs to.
 
-Set by trusted code only, beside the user id (chat/stream.py enters `as_turn` in the same
+Set by trusted code only, beside the user id (chat/turn.py enters `as_turn` in the same
 frame as `as_user`), and read by the Librarian's tools so a pitch can be tied to the reply
 it was made in. Like the user id it is never a tool parameter: the model cannot supply or
 forge it.

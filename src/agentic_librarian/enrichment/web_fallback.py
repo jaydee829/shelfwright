@@ -196,7 +196,11 @@ def rescue(
     if not allowed:
         logger.info("web search skipped for %r: %s (GH #201)", title, why)
         return None
-    searcher = searcher or default_searcher()
+    try:
+        searcher = searcher or default_searcher()
+    except Exception:  # noqa: BLE001 - e.g. a mistyped GROUNDED_TRANSPORT: "not found", never a 500
+        logger.exception("web search skipped for %r: the search provider could not be built (GH #201)", title)
+        return None
     if searcher is None:
         logger.info("web search skipped for %r: no search provider that reports its searches (GH #201)", title)
         return None

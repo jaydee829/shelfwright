@@ -7,11 +7,13 @@ both names.
 
 from __future__ import annotations
 
+from google.genai.errors import ContinuationInterruptedError
+
+from agentic_librarian.core.provider_errors import mentions_account_problem, status_code_of
+
 # HTTP statuses that mean "the provider, not this subject": rate limit and quota (429),
 # server errors, and a key that is missing, invalid, unpaid or not allowed (401, 403).
 _OUTAGE_STATUS_CODES = frozenset({401, 403, 429, 500, 502, 503, 504})
-# A 400 is normally about the request, except when it is about the key or the account.
-_ACCOUNT_MARKERS = ("api key", "api_key", "billing", "credit", "quota", "permission")
 _TRANSPORT_ERROR_NAMES = ("timeout", "connecterror", "connectionerror", "networkerror", "remoteprotocolerror")
 
 
@@ -23,25 +25,25 @@ class ProviderOutageError(RuntimeError):
 def is_provider_outage(error: BaseException) -> bool:
     """Whether an exception from a model call is the provider's failure, not the subject's.
 
-    The SDK already retries 429 and 5xx with backoff (``llm_retry.RETRY_OPTIONS``), so one
-    of those reaching here has outlasted five attempts.
+    429 and 5xx are retried with backoff before they get here (``llm_retry.RETRY_OPTIONS``,
+    applied by the SDK on generateContent and by ``llm_retry.call_with_retries`` on the
+    Interactions API), so one of those has outlasted the configured attempts.
 
     Args:
-        error: The exception a model call raised.
+        error: The exception a model call raised, from either google-genai API.
 
     Returns:
         True for a rate limit, quota or credit exhaustion, a server error, a rejected key,
-        or a timeout or connection failure.
+        a timeout or connection failure, or an answer the provider broke off mid-way.
     """
-    if isinstance(error, ProviderOutageError):
+    if isinstance(error, ProviderOutageError | ContinuationInterruptedError):
         return True
-    code = getattr(error, "code", None)
-    if isinstance(code, int):
+    code = status_code_of(error)
+    if code is not None:
         if code in _OUTAGE_STATUS_CODES:
             return True
         if code == 400:
-            text = f"{getattr(error, 'status', '')} {getattr(error, 'message', '')} {error}".lower()
-            return any(marker in text for marker in _ACCOUNT_MARKERS)
+            return mentions_account_problem(error)
         return False
     if isinstance(error, TimeoutError | ConnectionError):
         return True

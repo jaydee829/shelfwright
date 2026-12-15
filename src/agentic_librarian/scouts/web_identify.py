@@ -12,9 +12,10 @@ What the search did is read from the provider's own grounding record, never from
 claims: the queries it ran and the web sources it used. On the Gemini API a source's URI is a
 `vertexaisearch.cloud.google.com` redirect and its page `title` is the site's domain
 ("goodreads.com", per the API docs' example); `GroundingChunkWeb.domain` is documented as not
-supported there. `grounded_llm.GroundedAnswer` keeps only the redirect URIs, so this module
-makes its own Gemini call, reusing grounded_llm's helpers (usage metering included) without
-changing that module.
+supported there. `grounded_llm.GroundedAnswer` keeps only the redirect URIs, so the research
+call is this module's own Gemini call (generateContent), reusing grounded_llm's helpers (usage
+metering included). The extraction goes through the grounded provider with an enforced
+schema (GH #193).
 
 The decision rules live here and are pure: `identification` (may the corrected names be used to
 retry the catalog sources?) and `verification` (may a book be created from the web record
@@ -469,17 +470,22 @@ def identify(
 class GeminiWebSearch:
     """Gemini with the google_search tool, reading each source's domain from the grounding
     record. Meters every call through grounded_llm's usage recorder, so these count against
-    the shared grounded budget like every other grounded call."""
+    the shared grounded budget like every other grounded call.
+
+    The extraction goes through ``grounded_llm.GeminiGroundedLLM.generate_json`` (an enforced
+    schema, no search). The search does not: the provider's ``GroundedAnswer`` keeps only the
+    source URIs, which on the Gemini API are redirects, and the verification bar needs each
+    source's domain, which only the page title carries."""
+
+    caller_extract = "web_identify.extract"
 
     def __init__(self, api_key: str | None = None, model_name: str | None = None):
-        from google import genai
+        from agentic_librarian.scouts.grounded_llm import GeminiGroundedLLM
 
-        from agentic_librarian.core.api_keys import gemini_api_key
-        from agentic_librarian.core.tiers import grounding_model_name
-        from agentic_librarian.llm_retry import genai_http_options
-
-        self.model_name = model_name or grounding_model_name()
-        self._client = genai.Client(api_key=api_key or gemini_api_key(), http_options=genai_http_options())
+        self._llm = GeminiGroundedLLM(api_key, model_name)
+        self.model_name = self._llm.model_name
+        # One client for both calls: same key, model and HTTP options as the provider's.
+        self._client = self._llm._client
 
     def search(self, prompt: str) -> WebEvidence:
         from agentic_librarian.scouts import grounded_llm
@@ -499,11 +505,17 @@ class GeminiWebSearch:
         )
 
     def extract(self, prompt: str) -> str:
-        from agentic_librarian.scouts import grounded_llm
+        """The research note as ``WebBookRecord`` JSON, or ``""`` when no valid answer came back
+        after the provider's one retry (``parse_record`` reads that as "not found").
 
-        response = self._client.models.generate_content(model=self.model_name, contents=prompt, config={"tools": []})
-        grounded_llm._record_gemini_usage(self.model_name, response, "web_identify.extract")
-        return grounded_llm._extract_text(response) or ""
+        Raises:
+            SchemaUnsupportedError: The API refused the schema; like any provider error it
+                reaches web_fallback, which records the failure.
+        """
+        from agentic_librarian.scouts.schemas import WebBookRecord
+
+        answer = self._llm.generate_json(prompt, WebBookRecord, grounded=False, caller=self.caller_extract)
+        return answer.data.model_dump_json() if answer.data is not None else ""
 
 
 def sources_of(chunks: Sequence[object]) -> tuple[WebSource, ...]:

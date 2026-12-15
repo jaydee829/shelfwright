@@ -154,3 +154,61 @@ def test_adk_librarian_guarantees_one_new_and_tags_rereads():
     assert "has_unread" in text
     assert "at least one" in text.lower() and "new" in text.lower()
     assert "[New]" in text and "[Re-read" in text
+
+
+_AGENT_SETTINGS = ("LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL", "GEMINI_MODEL")
+
+
+def _clear_model_settings(monkeypatch) -> None:
+    for name in _AGENT_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_each_agent_reads_its_own_setting(monkeypatch):
+    _clear_model_settings(monkeypatch)
+    monkeypatch.setenv("GEMINI_MODEL", "shared-model")
+    monkeypatch.setenv("LIBRARIAN_MODEL", "librarian-model")
+    monkeypatch.setenv("ANALYST_MODEL", "analyst-model")
+    monkeypatch.setenv("CRITIC_MODEL", "critic-model")
+    mesh = create_agent_mesh()
+    assert mesh["librarian"].model.model == "librarian-model"
+    assert mesh["analyst"].model.model == "analyst-model"
+    assert mesh["critic"].model.model == "critic-model"
+
+
+def test_unset_settings_fall_back_to_gemini_model(monkeypatch):
+    _clear_model_settings(monkeypatch)
+    monkeypatch.setenv("GEMINI_MODEL", "shared-model")
+    monkeypatch.setenv("CRITIC_MODEL", "critic-model")
+    mesh = create_agent_mesh()
+    assert mesh["critic"].model.model == "critic-model"
+    assert mesh["librarian"].model.model == "shared-model"
+    assert mesh["analyst"].model.model == "shared-model"
+
+
+def test_all_unset_is_todays_default(monkeypatch):
+    _clear_model_settings(monkeypatch)
+    mesh = create_agent_mesh()
+    for role in ("librarian", "analyst", "critic"):
+        assert mesh[role].model.model == "gemini-3.1-flash-lite", role
+
+
+def test_blank_setting_is_treated_as_unset(monkeypatch):
+    _clear_model_settings(monkeypatch)
+    monkeypatch.setenv("GEMINI_MODEL", "shared-model")
+    for name in ("LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL"):
+        monkeypatch.setenv(name, "")
+    mesh = create_agent_mesh()
+    for role in ("librarian", "analyst", "critic"):
+        assert mesh[role].model.model == "shared-model", role
+    monkeypatch.setenv("GEMINI_MODEL", "")
+    assert create_agent_mesh()["critic"].model.model == "gemini-3.1-flash-lite"
+
+
+def test_the_explorer_ignores_the_per_agent_settings(monkeypatch):
+    _clear_model_settings(monkeypatch)
+    monkeypatch.delenv("GROUNDING_MODEL", raising=False)
+    monkeypatch.delenv("EXPLORER_MODEL", raising=False)
+    for name in ("LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL"):
+        monkeypatch.setenv(name, "other-model")
+    assert create_agent_mesh()["explorer"].model.model == "gemini-3.5-flash-lite"

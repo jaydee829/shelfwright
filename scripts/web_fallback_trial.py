@@ -9,8 +9,9 @@ book-specific sites, the research note and the extraction.
 
 No database, no daily cap, no catalog retry, no writes beyond --out. Each title costs one
 grounded search (two when the provider records no search for the first question and the
-retry fits under the stop) and, when the search answered, one ungrounded extraction; the run
-stops hard after --max-searches searches (default 6), retries included.
+retry fits under the stop) and, when the search answered, one ungrounded extraction (two when
+the first answer does not fit the schema); the run stops hard after --max-searches searches
+(default 6), retries included.
 
   python scripts/web_fallback_trial.py --input titles.json --out result.json [--max-searches N]
 

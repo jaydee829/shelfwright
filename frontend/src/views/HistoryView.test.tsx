@@ -208,3 +208,111 @@ describe('HistoryView pagination', () => {
     expect(titles()).toEqual([...first.slice(1), ...second, { title: 'Book c0' }].map((h) => h.title))
   })
 })
+
+describe('HistoryView search (GH #107)', () => {
+  const searchBox = () => screen.getByRole('searchbox', { name: /search your history/i })
+  const titles = () => Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
+
+  async function loadedWith(rows: client.HistoryItem[]) {
+    vi.mocked(client.getHistory).mockResolvedValueOnce(rows)
+    renderView()
+    await screen.findByText(rows[0].title)
+  }
+
+  it('sends one request with the typed text after the debounce, and the results replace the list', async () => {
+    await loadedWith([item('a', 'Storm Front'), item('b', 'The Way of Kings')])
+    vi.mocked(client.getHistory).mockResolvedValueOnce([item('a', 'Storm Front')])
+
+    await userEvent.type(searchBox(), 'butcher storm')
+    // Typing is not a request per key: nothing has been asked yet.
+    expect(client.getHistory).toHaveBeenCalledTimes(1)
+
+    await waitFor(() => expect(client.getHistory).toHaveBeenCalledTimes(2))
+    expect(client.getHistory).toHaveBeenLastCalledWith(50, 0, 'butcher storm')
+    await waitFor(() => expect(titles()).toEqual(['Storm Front']))
+  })
+
+  it('does not search for whitespace alone', async () => {
+    await loadedWith([item('a', 'Storm Front')])
+    await userEvent.type(searchBox(), '   ')
+    await new Promise((r) => setTimeout(r, 450))
+    expect(client.getHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a no-match state, distinct from the empty shelf, with a way to clear', async () => {
+    await loadedWith([item('a', 'Storm Front')])
+    vi.mocked(client.getHistory).mockResolvedValueOnce([])
+    fireEvent.change(searchBox(), { target: { value: 'zzz' } })
+    expect(await screen.findByText(/no books match/i)).toHaveTextContent('No books match “zzz”.')
+    expect(screen.queryByText(/your shelf is empty/i)).not.toBeInTheDocument()
+
+    // The empty state's own button (the input's "x" has the same accessible name).
+    await userEvent.click(screen.getByText('Clear search'))
+    expect(await screen.findByText('Storm Front')).toBeInTheDocument()
+    expect(screen.queryByText(/no books match/i)).not.toBeInTheDocument()
+    expect(searchBox()).toHaveValue('')
+  })
+
+  it('clearing restores the full list without another request', async () => {
+    await loadedWith([item('a', 'Storm Front'), item('b', 'The Way of Kings')])
+    vi.mocked(client.getHistory).mockResolvedValueOnce([item('a', 'Storm Front')])
+    fireEvent.change(searchBox(), { target: { value: 'storm' } })
+    await waitFor(() => expect(titles()).toEqual(['Storm Front']))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    await waitFor(() => expect(titles()).toEqual(['Storm Front', 'The Way of Kings']))
+    expect(client.getHistory).toHaveBeenCalledTimes(2)
+  })
+
+  it('Escape clears the search from the keyboard', async () => {
+    await loadedWith([item('a', 'Storm Front'), item('b', 'The Way of Kings')])
+    vi.mocked(client.getHistory).mockResolvedValueOnce([item('a', 'Storm Front')])
+    fireEvent.change(searchBox(), { target: { value: 'storm' } })
+    await waitFor(() => expect(titles()).toEqual(['Storm Front']))
+    fireEvent.keyDown(searchBox(), { key: 'Escape' })
+    await waitFor(() => expect(titles()).toHaveLength(2))
+    expect(searchBox()).toHaveValue('')
+  })
+
+  it('a slow response for an older query does not overwrite the newer one', async () => {
+    await loadedWith([item('a', 'Storm Front')])
+    const slow = deferred<client.HistoryItem[]>()
+    vi.mocked(client.getHistory).mockReturnValueOnce(slow.promise).mockResolvedValueOnce([item('k', 'The Way of Kings')])
+
+    fireEvent.change(searchBox(), { target: { value: 'storm' } })
+    await waitFor(() => expect(client.getHistory).toHaveBeenCalledWith(50, 0, 'storm'))
+    fireEvent.change(searchBox(), { target: { value: 'kings' } })
+    await waitFor(() => expect(titles()).toEqual(['The Way of Kings']))
+
+    await act(async () => slow.resolve([item('a', 'Storm Front')]))
+    expect(titles()).toEqual(['The Way of Kings'])
+  })
+
+  it('"Load more" within a search pages the filtered set with the same query', async () => {
+    await loadedWith([item('a', 'Storm Front')])
+    const page1 = Array.from({ length: 50 }, (_, i) => item(`s${i}`, `Storm ${i}`))
+    vi.mocked(client.getHistory)
+      .mockResolvedValueOnce(page1)
+      .mockResolvedValueOnce([item('s50', 'Storm 50')])
+    fireEvent.change(searchBox(), { target: { value: 'storm' } })
+    await screen.findByText('Storm 0')
+
+    fireEvent.click(screen.getByText('Load more'))
+    await screen.findByText('Storm 50')
+    expect(client.getHistory).toHaveBeenLastCalledWith(50, 50, 'storm')
+    expect(titles()).toHaveLength(51)
+    expect(screen.queryByText('Load more')).not.toBeInTheDocument()
+  })
+
+  it('a failed search says so and can be retried', async () => {
+    await loadedWith([item('a', 'Storm Front')])
+    vi.mocked(client.getHistory)
+      .mockRejectedValueOnce(new Error('/history → 500'))
+      .mockResolvedValueOnce([item('a', 'Storm Front')])
+    fireEvent.change(searchBox(), { target: { value: 'storm' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't search/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(titles()).toEqual(['Storm Front'])
+  })
+})

@@ -24,10 +24,10 @@ QUERIES = ["first secret query", "second secret query"]
 USAGE = SimpleNamespace(prompt_token_count=7, candidates_token_count=3)
 
 
-def _response(queries: list[str] | None, model_version: str | None = "gemini-3.5-flash-lite"):
+def _response(queries: list[str] | None, model_version: str | None = "gemini-3.5-flash-lite", text: str = "answer"):
     meta = None if queries is None else SimpleNamespace(web_search_queries=queries, grounding_chunks=[])
     return SimpleNamespace(
-        text="answer",
+        text=text,
         candidates=[SimpleNamespace(grounding_metadata=meta)],
         usage_metadata=USAGE,
         model_version=model_version,
@@ -36,6 +36,13 @@ def _response(queries: list[str] | None, model_version: str | None = "gemini-3.5
 
 def _client(responses: list):
     return SimpleNamespace(models=SimpleNamespace(generate_content=lambda **_kw: responses.pop(0)))
+
+
+@pytest.fixture(autouse=True)
+def generate_content_transport(monkeypatch) -> None:
+    """The responses above are generateContent-shaped, so these tests run the rollback transport;
+    the Interactions transport has its own contract tests at the end of this file."""
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
 
 
 @pytest.fixture(autouse=True)
@@ -60,8 +67,13 @@ def _llm(responses: list, model_name: str = "gemini-2.5-flash") -> grounded_llm.
 def _web_search(responses: list, model_name: str = "gemini-3.5-flash-lite") -> wi.GeminiWebSearch:
     provider = wi.GeminiWebSearch.__new__(wi.GeminiWebSearch)
     provider.model_name = model_name
-    provider._client = _client(responses)
+    provider._llm = _llm(responses, model_name)
+    provider._client = provider._llm._client
     return provider
+
+
+# The extraction asks for a schema, so its answer must be one; prose is retried.
+EXTRACTION = '{"found": false, "title": "", "author": ""}'
 
 
 def _lines(capsys, message: str = search_log.GROUNDED_SEARCH) -> list[dict]:
@@ -131,7 +143,7 @@ def test_generate_with_grounding_logs_the_count_the_record_reports(capsys, meter
 
 
 def test_the_web_fallback_search_logs_and_both_its_calls_are_metered(capsys, metered):
-    provider = _web_search([_response(["one"]), _response(None)])
+    provider = _web_search([_response(["one"]), _response(None, text=EXTRACTION)])
 
     provider.search(PROMPT)
     provider.extract("extract this")
@@ -179,7 +191,7 @@ GROUNDED_CALLS = {
         [_response(["q"], "some-other-model")], model
     ).generate_with_grounding(PROMPT),
     "web_search": lambda model: _web_search([_response(["q"], "some-other-model")], model).search(PROMPT),
-    "web_extract": lambda model: _web_search([_response(None, "some-other-model")], model).extract(PROMPT),
+    "web_extract": lambda model: _web_search([_response(None, "some-other-model", EXTRACTION)], model).extract(PROMPT),
 }
 
 
@@ -304,3 +316,119 @@ def test_the_explorer_agent_carries_the_callback(monkeypatch):
 
     monkeypatch.setenv("GOOGLE_API_KEY", "test-adk-key")
     assert services.ExplorerAgent().after_model_callback is services._log_explorer_search
+
+
+# --- the same contract on the Interactions transport (the default; GH #193 Task 2b) -------------------
+
+
+def _interaction(queries: list[str] | None, model: str = "gemini-3.5-flash-lite", tool_count: int | None = None):
+    """A real SDK Interaction shaped like the 2026-12-15 capture: one google_search_call step per
+    search, then the answer as model_output text."""
+    from google.genai import interactions
+
+    steps: list[dict] = []
+    if queries is not None:
+        steps.append({"type": "google_search_call", "id": "c1", "arguments": {"queries": queries}})
+        steps.append({"type": "google_search_result", "call_id": "c1", "result": []})
+    steps.append({"type": "model_output", "content": [{"type": "text", "text": "answer"}]})
+    usage: dict = {
+        "total_input_tokens": 7,
+        "total_output_tokens": 3,
+        "total_tool_use_tokens": 0,
+        "total_thought_tokens": 0,
+    }
+    if tool_count is not None:
+        usage["grounding_tool_count"] = [{"type": "google_search", "count": tool_count}]
+    return interactions.Interaction.model_validate(
+        {"status": "completed", "model": model, "usage": usage, "steps": steps}
+    )
+
+
+def _ix_llm(monkeypatch, interactions_: list, model_name: str = "gemini-2.5-flash") -> grounded_llm.GeminiGroundedLLM:
+    monkeypatch.delenv("GROUNDED_TRANSPORT", raising=False)  # the default
+    llm = grounded_llm.GeminiGroundedLLM.__new__(grounded_llm.GeminiGroundedLLM)
+    llm.model_name = model_name
+    llm._client = SimpleNamespace(interactions=SimpleNamespace(create=lambda **_kw: interactions_.pop(0)))
+    return llm
+
+
+def test_interactions_generate_logs_one_line_with_the_billed_count_and_both_models(capsys, monkeypatch, metered):
+    monkeypatch.delenv("USE_SEARCH_GROUNDING", raising=False)
+
+    _ix_llm(monkeypatch, [_interaction(QUERIES, tool_count=3)]).generate(PROMPT, grounded=True)
+
+    assert _lines(capsys) == [
+        {
+            "severity": "INFO",
+            "message": "grounded_search",
+            "requested_model": "gemini-2.5-flash",
+            "model_version": "gemini-3.5-flash-lite",
+            "search_queries": 3,
+            "grounding_record": "present",
+            "caller": "grounded_llm.generate",
+        }
+    ]
+    assert metered == [("gemini", "gemini-2.5-flash", 7, 3)]
+
+
+def test_interactions_line_never_carries_the_prompt_or_the_queries(capsys, monkeypatch):
+    monkeypatch.delenv("USE_SEARCH_GROUNDING", raising=False)
+
+    _ix_llm(monkeypatch, [_interaction(QUERIES)]).generate_with_grounding(PROMPT)
+
+    out = capsys.readouterr().out
+    assert out.count("grounded_search") == 1
+    for secret in ("Secret Prompt Title", "Someone Private", *QUERIES):
+        assert secret not in out
+
+
+@pytest.mark.parametrize(("grounded", "env"), [(False, "1"), (True, "0")])
+def test_interactions_ungrounded_generate_logs_no_search_but_is_metered(capsys, monkeypatch, metered, grounded, env):
+    monkeypatch.setenv("USE_SEARCH_GROUNDING", env)
+
+    _ix_llm(monkeypatch, [_interaction(None, model="gemini-2.5-flash")]).generate(PROMPT, grounded=grounded)
+
+    assert capsys.readouterr().out == ""
+    assert metered == [("gemini", "gemini-2.5-flash", 7, 3)]
+
+
+@pytest.mark.parametrize(("queries", "record", "count"), [(None, "empty", 0), (["q"], "present", 1)])
+def test_interactions_generate_with_grounding_logs_the_steps_record(
+    capsys, monkeypatch, metered, queries, record, count
+):
+    llm = _ix_llm(monkeypatch, [_interaction(queries)], "gemini-3.5-flash-lite")
+
+    llm.generate_with_grounding(PROMPT)
+
+    (line,) = _lines(capsys)
+    assert (line["search_queries"], line["grounding_record"]) == (count, record)
+    assert line["caller"] == "grounded_llm.generate_with_grounding"
+    assert metered == [("gemini", "gemini-3.5-flash-lite", 7, 3)]
+
+
+def test_interactions_failure_to_log_never_costs_the_paid_answer_or_its_usage_row(monkeypatch, metered):
+    def broken(**_kwargs):
+        raise RuntimeError("logging is broken")
+
+    monkeypatch.setattr(grounded_llm, "log_grounded_search", broken)
+    monkeypatch.delenv("USE_SEARCH_GROUNDING", raising=False)
+
+    assert _ix_llm(monkeypatch, [_interaction(QUERIES)]).generate(PROMPT) == "answer"
+    assert _ix_llm(monkeypatch, [_interaction(QUERIES)]).generate_with_grounding(PROMPT).text == "answer"
+    assert metered == [("gemini", "gemini-2.5-flash", 7, 3)] * 2
+
+
+@pytest.mark.parametrize("call", ["generate", "generate_with_grounding"])
+def test_interactions_rerouted_call_is_recorded_under_a_name_the_grounded_budgets_count(
+    monkeypatch, capsys, metered, call
+):
+    monkeypatch.delenv("GROUNDING_MODEL", raising=False)
+    monkeypatch.delenv("STYLE_RESEARCH_MODEL", raising=False)
+    model = tiers.grounding_model_name()
+
+    getattr(_ix_llm(monkeypatch, [_interaction(["q"], "some-other-model")], model), call)(PROMPT)
+
+    ((_vendor, recorded, _i, _o),) = metered
+    assert recorded in tiers.grounded_model_names()
+    (warning,) = _lines(capsys, search_log.MODEL_REROUTED)
+    assert (warning["requested_model"], warning["model_version"]) == (model, "some-other-model")

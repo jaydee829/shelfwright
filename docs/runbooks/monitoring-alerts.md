@@ -35,7 +35,7 @@ TS = <https://cloud.google.com/run/docs/troubleshooting>.
 | `sql-disk` | disk utilization > 80% for 10 min | `cloudsql.googleapis.com/database/disk/utilization` (GAUGE DOUBLE, fraction) | 10 GB disk; a full disk stops writes, and PITR logs share it. 80% leaves days, not hours. | M-C |
 | `sql-connections` | > 20 backends for 5 min | `cloudsql.googleapis.com/database/postgresql/num_backends` (GAUGE INT64, summed over databases) | The tier's default `max_connections` is 25 (<https://cloud.google.com/sql/docs/postgres/flags>, "tiny" row); the app is sized for 14 (2 instances x 7). | M-C |
 | `sql-cpu` | CPU utilization > 90% for 15 min | `cloudsql.googleapis.com/database/cpu/utilization` (GAUGE DOUBLE, fraction) | Shared-core tier: bursts during imports are normal, a 15-minute plateau is not. | M-C |
-| `gemini-search-queries-daily` | more than 500 Gemini web searches in the last 24 h | log metric `gemini_search_queries` (DELTA DISTRIBUTION, one point per `grounded_search` line valued at its `search_queries`), PromQL on `_sum` | Gemini 3 grounding is billed per search: 5,000 a month free, then $14 per 1,000 (ADR-089). 500 a day would use the month in ten days. A lower bound: Google can bill searches the response does not list. | PQ-A, PQ-M, PQ-C (below) |
+| `gemini-search-queries-daily` | more than 500 Gemini web searches in the last 24 h | log metric `gemini_search_queries` (DELTA DISTRIBUTION, one point per `grounded_search` line valued at its `search_queries`), PromQL on `_sum` | Gemini 3 grounding is billed per search: 5,000 a month free, then $14 per 1,000 (ADR-089). 500 a day would use the month in ten days. On the grounded scouts' Interactions transport the value is the search count the API reports; on generateContent paths (rollback transport, web_identify, ADK Explorer, style/trope jobs) it is a lower bound: Google can bill searches the response does not list. | PQ-A, PQ-M, PQ-C (below) |
 | `gemini-model-rerouted` | any `gemini_model_rerouted` line in the last hour | log metric `gemini_model_rerouted` (DELTA INT64, labels `requested_model`, `model_version`), PromQL | Google answering with another model is never expected: it is how the 2026-12-01 shutdown of gemini-2.5-flash went unnoticed for two weeks. | PQ-A, PQ-M, PQ-C |
 
 ### PromQL on the two log-based metrics (GH #193)
@@ -282,8 +282,9 @@ tier is too small - a larger shared-core tier roughly doubles the database bill.
 
 Billing (ADR-089): on Gemini 3 models the free allowance is **5,000 searches a month**,
 shared by every Gemini 3 model on the account, then **$14 per 1,000**. Google caps paid
-searches at **1,500 per day per model per project**. The metric is a lower bound: Google can
-bill searches the response does not list.
+searches at **1,500 per day per model per project**. For the grounded scouts' Interactions
+transport the metric is the search count the API reports; for generateContent paths it is a
+lower bound: Google can bill searches the response does not list.
 
 1. **Month to date.** Console > Billing > Reports. Set the time range to the current month,
    filter Services = **Gemini API**, and group by **SKU**. "Generate content search query
