@@ -1,0 +1,444 @@
+"""Summarise eval runs: pass rates per scorer and per tag, spread across repeats, cost and speed.
+
+``summarise`` reads each MLflow run back (one run per repeat, as ``suite.run_suite`` logs
+them): for every trace of the run, the case (the ``case`` expectation), the record (the
+root span's outputs) and each scorer's feedback. ``summarise_repeats`` does the counting
+on what was read, and ``to_markdown`` writes it down.
+
+Counting rules: a scorer value of True passes and False fails; None is "not checkable"; a
+feedback carrying an error is a "scorer error", never a pass or a fail; a number (a rate
+scorer) is averaged. The pass rate is passes over checkable (passes plus fails) and is
+None, shown as "n/a", when nothing was checkable. The spread is the lowest and highest
+per-repeat pass rate.
+
+The real readers' cases count in every total, but the markdown names no title, author,
+work id or case id of theirs.
+
+Like ``suite.py`` this module imports MLflow only inside ``summarise``.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import Prices, load_prices
+from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
+
+REAL_READERS = frozenset({"reader_a", "reader_b"})
+GENERIC_TAG = "generic"
+CASE_EXPECTATION = "case"
+DEFAULT_PRICES = Path(__file__).resolve().parents[3] / "evals" / "prices.toml"
+# Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
+CALLS_NOT_TRACED = "steps_calls_not_traced"
+FAILED_BEFORE_CALL = "steps_failed_before_model_call"
+
+# cost_and_speed's totals; every other measure it returns is a per-step average.
+_TOTAL_MEASURES = ("message_steps", "search_queries_unknown")
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    """One case in one repeat, as read back.
+
+    Attributes:
+        case: The case.
+        record: What it did; None when the case produced no record.
+        scores: Each scorer's value (True, False, a rate, or None when not checkable).
+        errors: Scorers that raised instead of scoring.
+        rationales: Each scorer's rationale.
+    """
+
+    case: Case
+    record: CaseRecord | None
+    scores: Mapping[str, bool | float | None]
+    errors: frozenset[str] = frozenset()
+    rationales: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RepeatResult:
+    """One MLflow run: one repeat of every case.
+
+    Attributes:
+        run_id: The MLflow run id.
+        params: The run's parameters (configuration, models, revision, snapshot, ...).
+        metrics: The run's metrics (``measured_usd``).
+        cases: Each case's result.
+    """
+
+    run_id: str
+    params: Mapping[str, str]
+    metrics: Mapping[str, float]
+    cases: tuple[CaseResult, ...]
+
+
+@dataclass(frozen=True)
+class Tally:
+    """One scorer's results over a set of cases and repeats.
+
+    Attributes:
+        passed: Results that passed.
+        failed: Results that failed.
+        not_checkable: Results that could not be checked.
+        scorer_errors: Results where the scorer raised.
+        values: The values of a rate scorer.
+        repeat_rates: The pass rate of each repeat (None when nothing was checkable in it).
+    """
+
+    passed: int = 0
+    failed: int = 0
+    not_checkable: int = 0
+    scorer_errors: int = 0
+    values: tuple[float, ...] = ()
+    repeat_rates: tuple[float | None, ...] = ()
+
+    @property
+    def pass_rate(self) -> float | None:
+        """Passes over checkable results; None when nothing was checkable."""
+        checkable = self.passed + self.failed
+        return self.passed / checkable if checkable else None
+
+    @property
+    def spread(self) -> tuple[float, float] | None:
+        """The lowest and highest per-repeat pass rate; None when no repeat had one."""
+        rates = [r for r in self.repeat_rates if r is not None]
+        return (min(rates), max(rates)) if rates else None
+
+    @property
+    def mean(self) -> float | None:
+        """The mean of a rate scorer's values; None when there are none."""
+        return sum(self.values) / len(self.values) if self.values else None
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One failed scorer on one case in one repeat."""
+
+    repeat: int
+    case_id: str
+    reader: str
+    scorer: str
+    rationale: str
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """What a set of repeats measured.
+
+    Attributes:
+        run_ids: The MLflow runs, in the order given.
+        params: Each run's parameters.
+        scorers: Each scorer's tally over every case.
+        by_tag: Per tag, each scorer's tally over the cases carrying the tag.
+        measures: Cost and speed per message step over every record (``cost_and_speed``),
+            weighted by message steps; ``message_steps`` and ``search_queries_unknown`` are totals.
+        measured_usd: The runs' ``measured_usd`` metrics added up.
+        steps_calls_not_traced: Message steps whose turn ran but whose model calls the trace
+            did not capture, over every run (a missing metric counts as zero).
+        steps_failed_before_model_call: Message steps whose turn failed before its first model
+            request, over every run (a missing metric counts as zero).
+        persona_overlap: Mean Jaccard overlap of presented work ids between cases of different
+            personas sending the same messages, on cases tagged ``generic``, within a repeat;
+            lower is more customized. None without such a pair.
+        overlap_pairs: The pairs that mean is over.
+        failures: Every failed result.
+    """
+
+    run_ids: tuple[str, ...]
+    params: tuple[Mapping[str, str], ...]
+    scorers: dict[str, Tally]
+    by_tag: dict[str, dict[str, Tally]]
+    measures: dict[str, float]
+    measured_usd: float
+    steps_calls_not_traced: int
+    steps_failed_before_model_call: int
+    persona_overlap: float | None
+    overlap_pairs: int
+    failures: tuple[Failure, ...]
+
+
+# --- counting ---------------------------------------------------------------------------------
+
+
+@dataclass
+class _Counts:
+    passed: int = 0
+    failed: int = 0
+    not_checkable: int = 0
+    scorer_errors: int = 0
+    values: list[float] = field(default_factory=list)
+
+    def add(self, value: bool | float | None, errored: bool) -> None:
+        if errored:
+            self.scorer_errors += 1
+        elif value is None:
+            self.not_checkable += 1
+        elif isinstance(value, bool):
+            if value:
+                self.passed += 1
+            else:
+                self.failed += 1
+        else:
+            self.values.append(float(value))
+
+
+def _scorer_names(results: Iterable[CaseResult]) -> list[str]:
+    seen = {name for r in results for name in (*r.scores, *r.errors)}
+    known = [name for name in SCORER_FUNCTIONS if name in seen]
+    return known + sorted(seen - set(known))
+
+
+def _tallies(repeats: Sequence[Sequence[CaseResult]]) -> dict[str, Tally]:
+    names = _scorer_names(r for repeat in repeats for r in repeat)
+    tallies: dict[str, Tally] = {}
+    for name in names:
+        per_repeat: list[_Counts] = []
+        for repeat in repeats:
+            counts = _Counts()
+            for result in repeat:
+                if name in result.scores or name in result.errors:
+                    counts.add(result.scores.get(name), name in result.errors)
+            per_repeat.append(counts)
+        tallies[name] = Tally(
+            passed=sum(c.passed for c in per_repeat),
+            failed=sum(c.failed for c in per_repeat),
+            not_checkable=sum(c.not_checkable for c in per_repeat),
+            scorer_errors=sum(c.scorer_errors for c in per_repeat),
+            values=tuple(v for c in per_repeat for v in c.values),
+            repeat_rates=tuple(c.passed / (c.passed + c.failed) if c.passed + c.failed else None for c in per_repeat),
+        )
+    return tallies
+
+
+def _presented(record: CaseRecord | None) -> frozenset[str]:
+    if record is None:
+        return frozenset()
+    return frozenset(pick.work_id for step in record.steps for pick in step.picks)
+
+
+def _overlaps(repeat: Sequence[CaseResult]) -> list[float]:
+    """Jaccard overlaps of generic cases with the same messages and different readers."""
+    groups: dict[tuple[str, ...], list[CaseResult]] = defaultdict(list)
+    for result in repeat:
+        if GENERIC_TAG in result.case.tags and result.record is not None:
+            messages = tuple(step.say for step in result.case.steps if step.say is not None)
+            groups[messages].append(result)
+    overlaps: list[float] = []
+    for group in groups.values():
+        for one, other in combinations(group, 2):
+            if one.case.reader == other.case.reader:
+                continue
+            a, b = _presented(one.record), _presented(other.record)
+            if a | b:
+                overlaps.append(len(a & b) / len(a | b))
+    return overlaps
+
+
+def _measures(records: Iterable[CaseRecord], prices: Prices) -> dict[str, float]:
+    sums: dict[str, float] = defaultdict(float)
+    for record in records:
+        measures = cost_and_speed(record, prices)
+        steps = measures.get("message_steps", 0.0)
+        for key, value in measures.items():
+            sums[key] += value if key in _TOTAL_MEASURES else value * steps
+    steps = sums.get("message_steps", 0.0)
+    if not steps:
+        return {}
+    return {key: value if key in _TOTAL_MEASURES else value / steps for key, value in sums.items()}
+
+
+def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSummary:
+    """Count what a set of repeats measured (the pure half of ``summarise``).
+
+    Args:
+        repeats: One result per MLflow run.
+        prices: Token and search prices for the cost measures.
+
+    Returns:
+        The summary.
+    """
+    cases = [repeat.cases for repeat in repeats]
+    tags = sorted({tag for repeat in cases for result in repeat for tag in result.case.tags})
+    by_tag = {tag: _tallies([[r for r in repeat if tag in r.case.tags] for repeat in cases]) for tag in tags}
+    overlaps = [value for repeat in cases for value in _overlaps(repeat)]
+    failures = tuple(
+        Failure(number, result.case.id, result.case.reader, name, result.rationales.get(name, ""))
+        for number, repeat in enumerate(cases, start=1)
+        for result in repeat
+        for name, value in result.scores.items()
+        if value is False and name not in result.errors
+    )
+    return RunSummary(
+        run_ids=tuple(repeat.run_id for repeat in repeats),
+        params=tuple(repeat.params for repeat in repeats),
+        scorers=_tallies(cases),
+        by_tag=by_tag,
+        measures=_measures((r.record for repeat in cases for r in repeat if r.record is not None), prices),
+        measured_usd=sum(float(repeat.metrics.get("measured_usd", 0.0)) for repeat in repeats),
+        steps_calls_not_traced=sum(int(repeat.metrics.get(CALLS_NOT_TRACED, 0)) for repeat in repeats),
+        steps_failed_before_model_call=sum(int(repeat.metrics.get(FAILED_BEFORE_CALL, 0)) for repeat in repeats),
+        persona_overlap=sum(overlaps) / len(overlaps) if overlaps else None,
+        overlap_pairs=len(overlaps),
+        failures=failures,
+    )
+
+
+# --- reading MLflow ---------------------------------------------------------------------------
+
+
+def _case_result(trace: Any) -> CaseResult:
+    expectation = trace.search_assessments(CASE_EXPECTATION, type="expectation")
+    if not expectation:
+        raise ValueError(f"trace {trace.info.trace_id} has no {CASE_EXPECTATION!r} expectation")
+    case = Case.model_validate(expectation[0].expectation.value)
+    root = next((span for span in trace.data.spans if span.parent_id is None), None)
+    outputs = root.outputs if root is not None else None
+    record = CaseRecord.from_dict(outputs) if isinstance(outputs, Mapping) else None
+    scores: dict[str, bool | float | None] = {}
+    errors: set[str] = set()
+    rationales: dict[str, str] = {}
+    for feedback in trace.search_assessments(type="feedback"):
+        if feedback.feedback.error is not None:
+            errors.add(feedback.name)
+        scores[feedback.name] = feedback.feedback.value
+        rationales[feedback.name] = feedback.rationale or ""
+    return CaseResult(case=case, record=record, scores=scores, errors=frozenset(errors), rationales=rationales)
+
+
+def read_repeat(run_id: str) -> RepeatResult:
+    """Read one evaluation run back from the current MLflow tracking store.
+
+    Args:
+        run_id: The MLflow run id.
+
+    Returns:
+        The run's parameters, metrics and per-case results.
+    """
+    import mlflow
+
+    run = mlflow.get_run(run_id)
+    traces = mlflow.search_traces(run_id=run_id, locations=[run.info.experiment_id], return_type="list")
+    results = sorted((_case_result(trace) for trace in traces), key=lambda r: r.case.id)
+    return RepeatResult(
+        run_id=run_id, params=dict(run.data.params), metrics=dict(run.data.metrics), cases=tuple(results)
+    )
+
+
+def summarise(run_ids: list[str], *, prices_path: Path = DEFAULT_PRICES) -> RunSummary:
+    """Summarise one or more runs (one per repeat) from the current MLflow tracking store.
+
+    Args:
+        run_ids: The MLflow run ids, e.g. those ``librarian-eval run`` printed.
+        prices_path: The prices file for the cost measures.
+
+    Returns:
+        The summary.
+    """
+    return summarise_repeats([read_repeat(run_id) for run_id in run_ids], load_prices(prices_path))
+
+
+# --- markdown ---------------------------------------------------------------------------------
+
+
+def _percent(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.1%}"
+
+
+def _spread(tally: Tally) -> str:
+    spread = tally.spread
+    return "n/a" if spread is None else f"{spread[0]:.1%} to {spread[1]:.1%}"
+
+
+def _scorer_table(tallies: Mapping[str, Tally]) -> list[str]:
+    lines = [
+        "| Scorer | Passed | Failed | Not checkable | Scorer errors | Pass rate | Spread across repeats |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, tally in tallies.items():
+        if tally.values:
+            rate = f"mean {tally.mean:.3f} (a rate)"
+            spread = "n/a"
+        else:
+            rate, spread = _percent(tally.pass_rate), _spread(tally)
+        lines.append(
+            f"| {name} | {tally.passed} | {tally.failed} | {tally.not_checkable} | {tally.scorer_errors} | {rate} | {spread} |"
+        )
+    return lines
+
+
+def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
+    keys = sorted({key for p in params for key in p})
+    rows = ["| Parameter | Value |", "|---|---|"]
+    for key in keys:
+        values = list(dict.fromkeys(str(p.get(key, "(missing)")) for p in params))
+        rows.append(f"| {key} | {' / '.join(values)} |")
+    return rows
+
+
+def to_markdown(summary: RunSummary) -> str:
+    """Write a summary as markdown: what was measured first, then the results.
+
+    The real readers' cases appear only in counts and rates.
+
+    Args:
+        summary: The summary.
+
+    Returns:
+        The markdown, ending in a newline.
+    """
+    lines = ["# Librarian eval summary", "", "## What was measured", ""]
+    lines += _parameter_rows(summary.params)
+    lines += ["", f"Runs (one per repeat): {', '.join(summary.run_ids)}"]
+    lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
+    lines += [
+        "A result is passed, failed, not checkable (nothing to check) or a scorer error (the scorer",
+        "raised). Pass rate = passed / (passed + failed); n/a when nothing was checkable. Spread is",
+        "the lowest and highest pass rate of a single repeat.",
+        "",
+        "## All cases",
+        "",
+    ]
+    lines += _scorer_table(summary.scorers)
+    for tag, tallies in summary.by_tag.items():
+        lines += ["", f"## Tag: {tag}", ""]
+        lines += _scorer_table(tallies)
+
+    lines += ["", "## Cost and speed (per message step)", ""]
+    if summary.measures:
+        lines += ["| Measure | Value |", "|---|---|"]
+        lines += [f"| {key} | {value:.4g} |" for key, value in summary.measures.items()]
+    else:
+        lines.append("No message step was recorded.")
+    if summary.steps_calls_not_traced or summary.steps_failed_before_model_call:
+        lines += [
+            "",
+            f"- Message steps that ran but whose model calls were not traced: {summary.steps_calls_not_traced}",
+            f"- Message steps that failed before their first model call: {summary.steps_failed_before_model_call}",
+        ]
+
+    lines += ["", "## Persona overlap", ""]
+    if summary.persona_overlap is None:
+        lines.append("Persona overlap: n/a (no generic request was sent to two different personas)")
+    else:
+        lines.append(
+            f"Persona overlap: {summary.persona_overlap:.3f} (mean Jaccard overlap of presented books over"
+            f" {summary.overlap_pairs} pairs of personas given the same generic request; lower is more customized)"
+        )
+
+    lines += ["", "## Failures", ""]
+    synthetic = [f for f in summary.failures if f.reader not in REAL_READERS]
+    withheld = len(summary.failures) - len(synthetic)
+    lines += [f"- repeat {f.repeat}, `{f.case_id}`, {f.scorer}: {f.rationale}" for f in synthetic]
+    if withheld:
+        plural = "" if withheld == 1 else "s"
+        lines.append(f"- {withheld} failure{plural} in the real readers' cases (details are not written down)")
+    if not summary.failures:
+        lines.append("None.")
+    return "\n".join(lines) + "\n"
