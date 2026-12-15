@@ -1,5 +1,7 @@
 """Refuse to run eval tooling against anything but a local, throwaway eval database."""
 
+from typing import Any
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -14,6 +16,34 @@ _REDIRECTING_PARAMS = ("host", "hostaddr", "service", "dbname")
 
 class NotAnEvalDatabaseError(RuntimeError):
     """Raised when a database URL is not a local database named ``eval_...``."""
+
+
+# Prod is reached through the Cloud SQL proxy on 127.0.0.1, so a prod URL passes every URL
+# check above. Only the server can tell them apart: Cloud SQL always has its cloudsql*
+# admin roles and cloudsql.* settings, which a stock Postgres never does.
+_CLOUD_SQL_PROBES = (
+    ("a role named cloudsql*", "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname LIKE 'cloudsql%' LIMIT 1"),
+    ("a cloudsql.* setting", "SELECT 1 FROM pg_catalog.pg_settings WHERE name LIKE 'cloudsql.%' LIMIT 1"),
+)
+
+
+def assert_not_cloud_sql(conn: Any) -> None:
+    """Raise if the server behind an open connection is a Cloud SQL instance.
+
+    Args:
+        conn: An open SQLAlchemy ``Connection`` or a DB-API cursor.
+
+    Raises:
+        NotAnEvalDatabaseError: If the server has a Cloud SQL role or setting.
+    """
+    for reason, sql in _CLOUD_SQL_PROBES:
+        if hasattr(conn, "fetchone"):
+            conn.execute(sql)
+            hit = conn.fetchone()
+        else:
+            hit = conn.execute(text(sql)).scalar()
+        if hit:
+            raise NotAnEvalDatabaseError(f"refusing: the server is a Cloud SQL instance (it has {reason})")
 
 
 def assert_eval_database(url: str, *, connect: bool = True) -> None:
@@ -54,6 +84,7 @@ def assert_eval_database(url: str, *, connect: bool = True) -> None:
     engine = create_engine(url)
     try:
         with engine.connect() as connection:
+            assert_not_cloud_sql(connection)
             connected = connection.execute(text("SELECT current_database()")).scalar_one()
     finally:
         engine.dispose()

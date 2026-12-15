@@ -285,3 +285,277 @@ def test_run_database_helpers_refuse_a_remote_admin_url(monkeypatch: pytest.Monk
         with pytest.raises(NotAnEvalDatabaseError) as excinfo:
             call()
         assert _PASSWORD not in str(excinfo.value)
+
+
+# --- Fix round 1: Cloud SQL fingerprint, schema drift, cleanup, read-only option ---------
+
+# The Cloud SQL proxy listens on 127.0.0.1, so a prod admin URL passes every URL check.
+_PROXY_ADMIN_URL = f"postgresql://admin:{_PASSWORD}@127.0.0.1:5433/postgres"
+_DDL = re.compile(r"\b(CREATE|DROP|ALTER|TRUNCATE|INSERT|COPY)\b", re.IGNORECASE)
+
+
+class _FakeResult:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def scalar(self) -> object:
+        return self._value
+
+    def scalar_one(self) -> object:
+        return self._value
+
+
+class _FakeServer:
+    """A SQLAlchemy-shaped engine + connection; ``markers`` make it look like Cloud SQL."""
+
+    def __init__(self, markers: frozenset[str] = frozenset(), current: str = "postgres") -> None:
+        self.markers = markers
+        self.current = current
+        self.statements: list[str] = []
+        self.connects = 0
+        self.fail_connect_from: int | None = None
+
+    def execute(self, statement: object, params: object = None) -> _FakeResult:
+        sql = str(statement)
+        self.statements.append(sql)
+        if "pg_roles" in sql:
+            return _FakeResult(1 if "role" in self.markers else None)
+        if "pg_settings" in sql:
+            return _FakeResult(1 if "setting" in self.markers else None)
+        if "current_database" in sql:
+            return _FakeResult(self.current)
+        return _FakeResult(None)
+
+    def connect(self) -> "_FakeServer":
+        self.connects += 1
+        if self.fail_connect_from is not None and self.connects >= self.fail_connect_from:
+            raise RuntimeError("admin connection lost")
+        return self
+
+    def __enter__(self) -> "_FakeServer":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def dispose(self) -> None:
+        pass
+
+
+def _write_snapshot(directory: Path, manifest: Manifest) -> Path:
+    directory.mkdir(parents=True)
+    (directory / "manifest.json").write_text(manifest.to_json(), encoding="utf-8")
+    for table in manifest.tables:
+        (directory / f"{table}.copy").write_bytes(b"PGCOPY-fake")
+    return directory
+
+
+def _small_manifest(columns: tuple[str, ...] = ("id", "title")) -> Manifest:
+    return Manifest(
+        snapshot_id="20261215",
+        taken_at="2026-12-15T09:30:00+00:00",
+        prod_alembic_revision=_REVISION,
+        catalog_row_counts={"works": 1},
+        tables=("works",),
+        columns={"works": columns},
+        absent_tables=tuple(sorted(CATALOG_TABLES - {"works"})),
+    )
+
+
+@pytest.mark.parametrize("marker", ["role", "setting"])
+def test_every_admin_entry_point_refuses_a_cloud_sql_server_before_any_ddl(
+    marker: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _FakeServer(frozenset({marker}))
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
+    from agentic_librarian.evals import guard
+
+    monkeypatch.setattr(guard, "create_engine", lambda *args, **kwargs: server)
+    directory = _write_snapshot(tmp_path / "20261215", _small_manifest())
+
+    for call in (
+        lambda: snapshot.restore_template(directory, _PROXY_ADMIN_URL),
+        lambda: snapshot.create_run_database(_PROXY_ADMIN_URL, "eval_base_20261215", "run1"),
+        lambda: snapshot.drop_run_database(_PROXY_ADMIN_URL, "eval_run_run1"),
+    ):
+        with pytest.raises(NotAnEvalDatabaseError, match="Cloud SQL") as excinfo:
+            call()
+        assert _PASSWORD not in str(excinfo.value)
+        assert "127.0.0.1" not in str(excinfo.value)
+    assert server.statements, "the fingerprint must actually be queried"
+    assert not [sql for sql in server.statements if _DDL.search(sql)]
+
+
+def test_a_plain_local_server_passes_the_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _FakeServer(current="eval_run_run1")
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
+    from agentic_librarian.evals import guard
+
+    monkeypatch.setattr(guard, "create_engine", lambda *args, **kwargs: server)
+
+    url = snapshot.create_run_database(_ADMIN_URL, "eval_base_20261215", "run1")
+    snapshot.drop_run_database(_ADMIN_URL, "eval_run_run1")
+
+    assert url.endswith("/eval_run_run1")
+    ddl = [sql for sql in server.statements if _DDL.search(sql)]
+    assert ddl == [
+        'CREATE DATABASE "eval_run_run1" TEMPLATE "eval_base_20261215"',
+        'DROP DATABASE IF EXISTS "eval_run_run1" WITH (FORCE)',
+    ]
+    first_ddl = server.statements.index(ddl[0])
+    assert any("pg_roles" in sql for sql in server.statements[:first_ddl])
+    assert any("pg_settings" in sql for sql in server.statements[:first_ddl])
+
+
+class _FakeTemplateCursor:
+    def __init__(self, conn: "_FakeTemplate") -> None:
+        self._conn = conn
+        self._result: list[tuple[Any, ...]] = []
+
+    def __enter__(self) -> "_FakeTemplateCursor":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        self._conn.statements.append(sql)
+        if "current_database" in sql:
+            self._result = [("eval_base_20261215",)]
+        elif "pg_roles" in sql or "pg_settings" in sql:
+            self._result = [(1,)] if self._conn.cloud_sql else []
+        elif "pg_attribute" in sql:
+            self._result = [
+                (table, column) for table, columns in sorted(self._conn.columns.items()) for column in columns
+            ]
+        elif "pg_tables" in sql:
+            self._result = [(table,) for table in sorted(self._conn.columns)]
+        elif sql.startswith("SELECT count(*)"):
+            self._result = [(1,)]
+        elif "pg_get_serial_sequence" in sql:
+            self._result = [(None,)]
+        else:
+            self._result = []
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._result[0] if self._result else None
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._result)
+
+    def copy_expert(self, sql: str, file: Any) -> None:
+        self._conn.statements.append(sql)
+
+
+class _FakeTemplate:
+    def __init__(self, columns: dict[str, tuple[str, ...]], *, cloud_sql: bool = False) -> None:
+        self.columns = columns
+        self.cloud_sql = cloud_sql
+        self.statements: list[str] = []
+
+    def cursor(self) -> _FakeTemplateCursor:
+        return _FakeTemplateCursor(self)
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def _run_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, manifest: Manifest, template: _FakeTemplate) -> None:
+    monkeypatch.setattr(snapshot, "_connect", lambda url, **kwargs: template)
+    directory = _write_snapshot(tmp_path / "snap", manifest)
+    snapshot._load(directory, "postgresql://u:p@localhost/eval_base_20261215", manifest, plan_copy(manifest.columns))
+
+
+def test_load_refuses_a_cloud_sql_template_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    template = _FakeTemplate({"works": ("id", "title")}, cloud_sql=True)
+
+    with pytest.raises(NotAnEvalDatabaseError, match="Cloud SQL"):
+        _run_load(monkeypatch, tmp_path, _small_manifest(), template)
+    assert not [sql for sql in template.statements if _DDL.search(sql)]
+
+
+def test_load_refuses_a_table_the_manifest_lists_as_absent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    template = _FakeTemplate({"works": ("id", "title"), "trope_decisions": ("id",)})
+
+    with pytest.raises(snapshot.SchemaDriftError, match="trope_decisions"):
+        _run_load(monkeypatch, tmp_path, _small_manifest(), template)
+    assert not [sql for sql in template.statements if _DDL.search(sql)]
+
+
+def test_load_refuses_column_drift_in_either_direction_and_lists_every_difference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    template = _FakeTemplate({"works": ("id", "title", "only_in_template"), "trope_digests": ("id",)})
+
+    with pytest.raises(snapshot.SchemaDriftError) as excinfo:
+        _run_load(monkeypatch, tmp_path, _small_manifest(("id", "title", "only_in_snapshot")), template)
+    message = str(excinfo.value)
+    for difference in ("only_in_template", "only_in_snapshot", "trope_digests"):
+        assert difference in message
+    assert not [sql for sql in template.statements if _DDL.search(sql)]
+
+
+def test_load_proceeds_when_the_template_matches_the_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    template = _FakeTemplate({"works": ("title", "id")})
+
+    _run_load(monkeypatch, tmp_path, _small_manifest(), template)
+
+    assert any(sql.startswith("TRUNCATE") for sql in template.statements)
+    assert 'COPY "public"."works" ("id", "title") FROM STDIN (FORMAT binary)' in template.statements
+
+
+def test_failed_cleanup_drop_does_not_mask_the_build_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    server = _FakeServer()
+    server.fail_connect_from = 2  # the CREATE succeeds; the cleanup connection fails
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
+
+    def build_fails(*args: object) -> None:
+        raise ValueError("the build failed")
+
+    monkeypatch.setattr(snapshot, "_build_template", build_fails)
+    directory = _write_snapshot(tmp_path / "20261215", _small_manifest())
+
+    with pytest.raises(ValueError, match="the build failed"):
+        snapshot.restore_template(directory, _ADMIN_URL)
+    assert any("eval_base_20261215" in record.getMessage() for record in caplog.records)
+    assert _PASSWORD not in caplog.text
+
+
+def test_failed_rollback_does_not_mask_the_snapshot_error(
+    fake_prod: _FakeProd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_rollback() -> None:
+        raise ConnectionError("connection already closed")
+
+    fake_prod.rollback = broken_rollback  # type: ignore[method-assign]
+    fake_prod.counts = {}  # the first count query fails with KeyError, as a dropped query would
+
+    with pytest.raises(KeyError):
+        snapshot.take_snapshot(_PROD_URL, tmp_path, dry_run=True)
+    assert fake_prod.closed
+
+
+def test_read_only_session_option_reaches_the_driver_last(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    conn = _FakeProd(_columns_for(CATALOG_TABLES))
+    seen: dict[str, Any] = {}
+
+    def fake_driver_connect(**kwargs: Any) -> _FakeProd:
+        seen.update(kwargs)
+        return conn
+
+    monkeypatch.setattr(snapshot.psycopg2, "connect", fake_driver_connect)
+    url = f"{_PROD_URL}?options=-c%20default_transaction_read_only%3Doff"
+
+    snapshot.take_snapshot(url, tmp_path, dry_run=True)
+
+    assert seen["options"].startswith("-c default_transaction_read_only=off")
+    assert seen["options"].endswith("-c default_transaction_read_only=on")
+    assert seen["host"] == "127.0.0.1" and seen["dbname"] == "agentic_librarian"

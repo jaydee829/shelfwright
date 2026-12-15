@@ -11,11 +11,14 @@ prod's catalog, not from the models, because the models describe head and prod m
 behind it (CLAUDE.md rule 11).
 
 Every local database this module creates, loads or drops is checked by
-``assert_eval_database`` or by the ``eval_run_``/``eval_base_`` name rules first. URLs and
-passwords never appear in output or exception messages.
+``assert_eval_database`` or by the ``eval_run_``/``eval_base_`` name rules first, and every
+server it runs DDL on is checked by ``assert_not_cloud_sql`` on the open connection, because
+the prod proxy's URL looks local. URLs and passwords never appear in output or exception
+messages.
 """
 
 import json
+import logging
 import re
 import shutil
 from dataclasses import asdict, dataclass
@@ -27,8 +30,10 @@ import psycopg2
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 
-from agentic_librarian.evals.guard import NotAnEvalDatabaseError, assert_eval_database
+from agentic_librarian.evals.guard import NotAnEvalDatabaseError, assert_eval_database, assert_not_cloud_sql
 from agentic_librarian.evals.tables import CATALOG_TABLES
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SNAPSHOT_ROOT = Path.home() / ".shelfwright-eval" / "snapshots"
 MANIFEST_FILE = "manifest.json"
@@ -61,6 +66,10 @@ _COLUMNS_SQL = (
     "AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' "
     "ORDER BY c.relname, a.attnum"
 )
+
+
+class SchemaDriftError(RuntimeError):
+    """Raised when the template's schema at the snapshot's revision differs from the snapshot's."""
 
 
 @dataclass(frozen=True)
@@ -196,7 +205,15 @@ def _connect_source(url: str, **overrides: str) -> Any:
     return _connect(url, **overrides)
 
 
-def snapshot_dir(root: Path, snapshot_id: str) -> Path:
+def _best_effort(action: str, step: Any) -> None:
+    """Run a cleanup step without letting its failure replace the error being handled."""
+    try:
+        step()
+    except Exception as exc:
+        logger.warning("could not %s (%s); continuing", action, type(exc).__name__)
+
+
+def snapshot_directory(root: Path, snapshot_id: str) -> Path:
     """The directory a snapshot with this id lives in under ``root``."""
     return Path(root) / snapshot_id
 
@@ -225,7 +242,7 @@ def take_snapshot(prod_url: str, out_dir: Path, *, dry_run: bool) -> Manifest:
     """
     now = _utcnow()
     snapshot_id = now.strftime("%Y%m%d")
-    final_dir = snapshot_dir(out_dir, snapshot_id)
+    final_dir = snapshot_directory(out_dir, snapshot_id)
     if not dry_run and final_dir.exists():
         raise FileExistsError(f"snapshot {snapshot_id} already exists at {final_dir}")
 
@@ -233,7 +250,7 @@ def take_snapshot(prod_url: str, out_dir: Path, *, dry_run: bool) -> Manifest:
     try:
         with conn.cursor() as cur:
             cur.execute(READ_ONLY_TRANSACTION)
-            cur.execute("SELECT version_num FROM alembic_version")
+            cur.execute('SELECT version_num FROM "public"."alembic_version"')
             revisions = cur.fetchall()
             if len(revisions) != 1:
                 raise RuntimeError(f"expected one Alembic revision on the source, found {len(revisions)}")
@@ -277,8 +294,8 @@ def take_snapshot(prod_url: str, out_dir: Path, *, dry_run: bool) -> Manifest:
             partial.rename(final_dir)
             return manifest
     finally:
-        conn.rollback()
-        conn.close()
+        _best_effort("roll back the source transaction", conn.rollback)
+        _best_effort("close the source connection", conn.close)
 
 
 def _print_summary(manifest: Manifest, *, dry_run: bool) -> None:
@@ -336,7 +353,9 @@ def restore_template(snapshot_dir: Path, admin_url: str) -> str:
         The template database's name.
 
     Raises:
-        NotAnEvalDatabaseError: If the admin URL is not local or the snapshot id is malformed.
+        NotAnEvalDatabaseError: If the admin URL is not local, the server is Cloud SQL, or the
+            snapshot id is malformed.
+        SchemaDriftError: If the template's columns at the snapshot's revision differ from it.
         FileExistsError: If the template already exists.
     """
     _local_eval_url(admin_url, f"{TEMPLATE_PREFIX}00000000")
@@ -354,14 +373,19 @@ def restore_template(snapshot_dir: Path, admin_url: str) -> str:
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as conn:
+            assert_not_cloud_sql(conn)
             if conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": template}).scalar():
                 raise FileExistsError(f"template database {template} already exists; drop it to rebuild")
             conn.execute(text(f'CREATE DATABASE "{template}"'))
         try:
             _build_template(Path(snapshot_dir), template_url, manifest, plan)
         except BaseException:
-            with admin.connect() as conn:
-                conn.execute(text(f'DROP DATABASE IF EXISTS "{template}" WITH (FORCE)'))
+
+            def drop_half_built() -> None:
+                with admin.connect() as conn:
+                    conn.execute(text(f'DROP DATABASE IF EXISTS "{template}" WITH (FORCE)'))
+
+            _best_effort(f"drop the half-built template {template}; drop it by hand", drop_half_built)
             raise
     finally:
         admin.dispose()
@@ -402,6 +426,8 @@ def _load(directory: Path, url: str, manifest: Manifest, plan: tuple[TableCopy, 
             cur.execute("SELECT current_database()")
             if not str(cur.fetchone()[0]).startswith(TEMPLATE_PREFIX):
                 raise NotAnEvalDatabaseError("refusing to load into a database not named eval_base_")
+            assert_not_cloud_sql(cur)
+            _refuse_schema_drift(cur, manifest)
             # Migrations seed rows (the style vocabulary, the default user); the snapshot
             # carries prod's own copy of every catalog row, and reader tables stay empty.
             cur.execute(
@@ -423,10 +449,41 @@ def _load(directory: Path, url: str, manifest: Manifest, plan: tuple[TableCopy, 
                 _reset_sequences(cur, copy)
         conn.commit()
     except BaseException:
-        conn.rollback()
+        _best_effort("roll back the template load", conn.rollback)
         raise
     finally:
-        conn.close()
+        _best_effort("close the template connection", conn.close)
+
+
+def _refuse_schema_drift(cur: Any, manifest: Manifest) -> None:
+    """Refuse to load unless the template, at the snapshot's revision, has the snapshot's columns.
+
+    Data is copied by explicit column list, so drift would otherwise load a different catalog
+    silently: an extra template column gets its default, and a table prod lacked stays empty.
+    """
+    cur.execute(_COLUMNS_SQL, (sorted(CATALOG_TABLES),))
+    template: dict[str, set[str]] = {}
+    for table, column in cur.fetchall():
+        template.setdefault(table, set()).add(column)
+
+    differences = [
+        f"{table}: in the template but absent on the source" for table in manifest.absent_tables if table in template
+    ]
+    for table in manifest.tables:
+        expected = set(manifest.columns[table])
+        found = template.get(table)
+        if found is None:
+            differences.append(f"{table}: on the source but missing from the template")
+            continue
+        if found - expected:
+            differences.append(f"{table}: columns only in the template: {sorted(found - expected)}")
+        if expected - found:
+            differences.append(f"{table}: columns only in the snapshot: {sorted(expected - found)}")
+    if differences:
+        raise SchemaDriftError(
+            f"template at revision {manifest.prod_alembic_revision} does not match the snapshot: "
+            + "; ".join(differences)
+        )
 
 
 def _reset_sequences(cur: Any, copy: TableCopy) -> None:
@@ -454,7 +511,8 @@ def create_run_database(admin_url: str, template: str, run_id: str) -> str:
         The run database's URL (it carries the admin credentials; never print it).
 
     Raises:
-        NotAnEvalDatabaseError: If a name is malformed or the admin URL is not local.
+        NotAnEvalDatabaseError: If a name is malformed, the admin URL is not local, or the
+            server is Cloud SQL.
     """
     _check_identifier(template, _RUN_ID, TEMPLATE_PREFIX)
     name = f"{RUN_PREFIX}{run_id}"
@@ -465,6 +523,7 @@ def create_run_database(admin_url: str, template: str, run_id: str) -> str:
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as conn:
+            assert_not_cloud_sql(conn)
             conn.execute(text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
     finally:
         admin.dispose()
@@ -481,13 +540,15 @@ def drop_run_database(admin_url: str, name: str) -> None:
         name: The run database's name.
 
     Raises:
-        NotAnEvalDatabaseError: If the name is not a run database's or the admin URL is not local.
+        NotAnEvalDatabaseError: If the name is not a run database's, the admin URL is not
+            local, or the server is Cloud SQL.
     """
     _check_identifier(name, _RUN_ID, RUN_PREFIX)
     _local_eval_url(admin_url, name)
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as conn:
+            assert_not_cloud_sql(conn)
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     finally:
         admin.dispose()

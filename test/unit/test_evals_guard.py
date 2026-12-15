@@ -37,30 +37,42 @@ def test_guard_refuses(url: str, reason: str) -> None:
 
 
 class _FakeResult:
-    def __init__(self, value: str) -> None:
+    def __init__(self, value: object) -> None:
         self._value = value
 
-    def scalar_one(self) -> str:
+    def scalar_one(self) -> object:
+        return self._value
+
+    def scalar(self) -> object:
         return self._value
 
 
 class _FakeConnection:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, markers: frozenset[str] = frozenset()) -> None:
         self._name = name
+        self._markers = markers
+        self.statements: list[str] = []
 
     def execute(self, statement: object) -> _FakeResult:
-        assert "current_database" in str(statement)
+        sql = str(statement)
+        self.statements.append(sql)
+        if "pg_roles" in sql:
+            return _FakeResult(1 if "role" in self._markers else None)
+        if "pg_settings" in sql:
+            return _FakeResult(1 if "setting" in self._markers else None)
+        assert "current_database" in sql
         return _FakeResult(self._name)
 
 
 class _FakeEngine:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, markers: frozenset[str] = frozenset()) -> None:
         self._name = name
         self.disposed = False
+        self.connection = _FakeConnection(name, markers)
 
     @contextmanager
     def connect(self):  # noqa: ANN202
-        yield _FakeConnection(self._name)
+        yield self.connection
 
     def dispose(self) -> None:
         self.disposed = True
@@ -79,3 +91,24 @@ def test_guard_passes_when_connected_name_is_eval(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(guard, "create_engine", lambda url: engine)
     assert_eval_database(f"postgresql://u:{_PASSWORD}@localhost:5432/eval_x")
     assert engine.disposed
+    assert any("pg_roles" in sql for sql in engine.connection.statements)
+    assert any("pg_settings" in sql for sql in engine.connection.statements)
+
+
+@pytest.mark.parametrize("marker", ["role", "setting"])
+def test_guard_refuses_a_cloud_sql_server_behind_a_local_url(marker: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The Cloud SQL proxy listens on 127.0.0.1, so a prod URL looks local; the server gives it away.
+    engine = _FakeEngine("eval_x", frozenset({marker}))
+    monkeypatch.setattr(guard, "create_engine", lambda url: engine)
+    with pytest.raises(NotAnEvalDatabaseError, match="Cloud SQL") as excinfo:
+        assert_eval_database(f"postgresql://u:{_PASSWORD}@127.0.0.1:5433/eval_x")
+    assert _PASSWORD not in str(excinfo.value)
+    assert "127.0.0.1" not in str(excinfo.value)
+    assert engine.disposed
+
+
+@pytest.mark.parametrize("marker", ["role", "setting"])
+def test_assert_not_cloud_sql_on_an_open_connection(marker: str) -> None:
+    with pytest.raises(NotAnEvalDatabaseError, match="Cloud SQL"):
+        guard.assert_not_cloud_sql(_FakeConnection("postgres", frozenset({marker})))
+    guard.assert_not_cloud_sql(_FakeConnection("postgres"))

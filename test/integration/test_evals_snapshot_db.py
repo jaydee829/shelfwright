@@ -20,6 +20,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
 from agentic_librarian.evals import snapshot
+from agentic_librarian.evals.guard import assert_not_cloud_sql
 from agentic_librarian.evals.tables import CATALOG_TABLES, READER_TABLES
 from alembic import command
 
@@ -31,6 +32,16 @@ TEMPLATE = f"eval_base_{SNAPSHOT_ID}"
 RUN_A = "test_snapshot_a"
 RUN_B = "test_snapshot_b"
 OURS = (SOURCE_DB, TEMPLATE, f"eval_run_{RUN_A}", f"eval_run_{RUN_B}")
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _alembic_config() -> Config:
+    """The repo's Alembic config, independent of the directory pytest runs from."""
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    return cfg
 
 
 def _server_url(db_name: str) -> str:
@@ -161,7 +172,7 @@ def source(monkeypatch: pytest.MonkeyPatch):
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{SOURCE_DB}"'))
     source_url = _server_url(SOURCE_DB)
-    cfg = Config("alembic.ini")
+    cfg = _alembic_config()
     cfg.set_main_option("sqlalchemy.url", source_url)
     command.upgrade(cfg, "head")
     engine = _engine(source_url)
@@ -176,6 +187,9 @@ def source(monkeypatch: pytest.MonkeyPatch):
 
 def test_snapshot_restore_and_run_databases_round_trip(source, tmp_path: Path) -> None:
     admin, admin_url, source_url = source
+    # The Cloud SQL fingerprint must pass on a stock local Postgres, or every entry point refuses.
+    with admin.connect() as conn:
+        assert_not_cloud_sql(conn)
     assert _scalar(source_url, "SELECT count(*) FROM reading_history") == 1
     assert _scalar(source_url, "SELECT count(*) FROM users") >= 1
 
@@ -239,7 +253,7 @@ def earlier_source(monkeypatch: pytest.MonkeyPatch):
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{SOURCE_DB}"'))
     source_url = _server_url(SOURCE_DB)
-    cfg = Config("alembic.ini")
+    cfg = _alembic_config()
     cfg.set_main_option("sqlalchemy.url", source_url)
     command.upgrade(cfg, EARLIER_REVISION)
     engine = _engine(source_url)
@@ -275,7 +289,7 @@ def test_restore_from_a_source_behind_head_migrates_to_head(earlier_source, tmp_
     template = snapshot.restore_template(tmp_path / SNAPSHOT_ID, admin_url)
     template_url = _server_url(template)
 
-    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+    head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
     assert head != EARLIER_REVISION
     assert _scalar(template_url, "SELECT version_num FROM alembic_version") == head
     for table in manifest.tables:
