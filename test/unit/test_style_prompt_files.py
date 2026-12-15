@@ -30,7 +30,7 @@ GOLDEN = json.loads((REPO / "test" / "data" / "style_prompt_golden.json").read_t
 PROMPT_DIR = REPO / "src" / "agentic_librarian" / "style_vocab" / "prompt_files"
 # The other packages whose prompt_files/ the version guard covers (ADR-096); the style
 # scout's folder is the module-level API.
-OTHER_PROMPT_PACKAGES = ["agentic_librarian.agents"]
+OTHER_PROMPT_PACKAGES = ["agentic_librarian.agents", "agentic_librarian.scouts"]
 
 
 # --- byte-identical to the Python-string builders ------------------------------------------------------
