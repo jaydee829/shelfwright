@@ -177,12 +177,6 @@ export default function ChatView() {
 
   return (
     <div className="chat">
-      <div className="chat-toolbar">
-        {newChatFailed && (
-          <p className="chat-error chat-error--inline" role="alert">Couldn't start a new chat. Please try again.</p>
-        )}
-        <button className="btn btn--ghost" onClick={() => void startNew()} disabled={busy}>New chat</button>
-      </div>
       <div className="chat-thread">
         {loadState === 'loading' && <p className="chat-loading" role="status">Loading your conversation…</p>}
         {loadState === 'failed' && (
@@ -214,6 +208,10 @@ export default function ChatView() {
           void send()
         }}
       >
+        {newChatFailed && (
+          <p className="chat-error chat-error--inline" role="alert">Couldn't start a new chat. Please try again.</p>
+        )}
+        <button className="btn btn--ghost" type="button" onClick={() => void startNew()} disabled={busy}>New chat</button>
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}

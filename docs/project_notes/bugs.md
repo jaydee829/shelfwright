@@ -12,6 +12,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-15 - The chat message box was hidden behind the phone's bottom tab bar (GH #263)
+- **Issue**: On a phone, mid-thread, the text box and Send were not on screen: the message bar is pinned to the viewport bottom, but the fixed tab bar covers that strip, so the bar showed only when the thread was scrolled to its very end. Found while fixing #263 (New chat scrolled away with a long thread) by measuring `.chat-input` against `.nav` in the visual-QC harness: bar at y 792-844, tab bar from 782.
+- **Root Cause**: `.chat-input` was `position: sticky; bottom: 0`, which pins to the viewport edge, and nothing told it that the shell adds a 62px fixed bar there. The page is the scroll container, so the sticky offset is measured from the viewport, not from the content area.
+- **Solution**: The tab bar's height is one custom property (`--tabbar-h`, Nav.css, 0 on desktop where the nav is a left rail); `.chat-input` pins at `calc(var(--tabbar-h) + env(safe-area-inset-bottom))` on narrow screens. New chat moved into the same bar so it is always in reach.
+- **Prevention**: Anything pinned to the viewport bottom must be positioned against the shell's fixed bars, via a shared token, not against 0. Check pinned elements with bounding boxes against the fixed bars in the harness (`?chat=long`); a screenshot at the end of a thread cannot show this.
+
 ### 2026-12-15 - The dev MLflow server would not start: it shared the app's database and `alembic_version` table
 - **Issue**: `agentic_librarian_mlflow` crash-looped (`restart: always`) with "Detected out-of-date database schema (found version c804d02d6fbb, but expected 7d34483879f0)". `c804d02d6fbb` is the app's multi-user migration, not an MLflow revision. Separately the compose image was the unpinned `ghcr.io/mlflow/mlflow` (the cached `latest` was 3.12.0) while `uv.lock` pins the client at 3.18.1.
 - **Root Cause**: The `mlflow` service's backend store was the app database. Both the app and MLflow run Alembic with the default `alembic_version` table, so whichever migrated last overwrote the other's revision, and MLflow refuses to start on a revision it does not know. Its ~70 tables also sit in the app's `public` schema. The unpinned tag meant the server version was whatever happened to be cached.
