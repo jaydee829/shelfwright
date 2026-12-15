@@ -738,3 +738,19 @@ def test_prime_never_raises(caplog):
         real_prime(_Cache())
     assert started == [True]
     assert any("could not start loading" in r.getMessage() for r in caplog.records)
+
+
+def test_an_outage_on_a_swapped_in_database_warns_for_that_database(caplog):
+    holder = SimpleNamespace(manager=object())
+    loader = _Loader(OSError("first database down"), OSError("second database down"))
+    cache = ApprovedVocabularyCache(loader, source=lambda: holder.manager)
+    with caplog.at_level(logging.INFO, logger=style_tags.__name__):
+        assert cache.refresh() is SEED_VOCABULARY
+        holder.manager = object()
+        assert cache.refresh() is SEED_VOCABULARY
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "first database down" in warnings[0] and "second database down" in warnings[1]
+    # No recovery line: neither database ever answered.
+    assert not any("again" in r.getMessage() for r in caplog.records)
+    assert loader.calls == 2

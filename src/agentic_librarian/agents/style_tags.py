@@ -21,10 +21,11 @@ Two ways in, so building the mesh never does I/O:
 Failing safe: if the load raises (database unreachable, table missing on a pre-migration
 schema, or the Postgres statement or lock timeout below firing) or returns no approved book
 tag, the cache keeps the last vocabulary the database gave, or the seed if it never answered,
-logs one warning per outage, and treats that outcome like a load: it is used for the lifetime
-and the load is retried on the first turn after it. The timeouts bound the query, not the
-connect or the wait for a pooled connection; until those give up, the stale list keeps being
-served and no new load starts. A chat turn never fails because of this module.
+logs one warning per outage of each database, and treats that outcome like a load: it is used
+for the lifetime and the load is retried on the first turn after it. The timeouts bound the
+query, not the connect, the wait for a pooled connection or the pool's pre-ping on checkout
+(it runs before the ``SET LOCAL``); until those give up, the stale list keeps being served
+and no new load starts. A chat turn never fails because of this module.
 
 An accepted or removed tag reaches each instance within about the lifetime plus one load:
 owner and discriminator edits run in other processes, and nothing invalidates this cache.
@@ -125,7 +126,10 @@ class ApprovedVocabularyCache:
         self._source = source
         self._entry: _Entry | None = None
         self._lock = threading.Lock()
-        self._failing = False
+        # The source of the outage being reported, or None when loads are succeeding. Kept per
+        # source so a swapped-in database's outage is warned about, and a recovery line never
+        # refers to another database's outage.
+        self._failing_on: Callable[[], object | None] | None = None
         self._inflight_lock = threading.Lock()
         self._inflight: Future[Vocabulary] | None = None
 
@@ -175,7 +179,7 @@ class ApprovedVocabularyCache:
             entry = self._usable(source)
             if self._is_fresh(entry):
                 return entry.vocabulary
-            vocabulary = self._load(fallback=entry.vocabulary if entry is not None else self._seed)
+            vocabulary = self._load(entry.vocabulary if entry is not None else self._seed, source)
             self._entry = _Entry(vocabulary, self._clock(), _ref(source))
             return vocabulary
         finally:
@@ -211,14 +215,15 @@ class ApprovedVocabularyCache:
         """Forget the cached vocabulary, so the next ``refresh`` loads."""
         self._entry = None
 
-    def _load(self, fallback: Vocabulary) -> Vocabulary:
+    def _load(self, fallback: Vocabulary, source: object | None) -> Vocabulary:
+        failing = self._failing_on is not None and self._failing_on() is source
         try:
             vocabulary = self._loader()
             if not any(f.approved_names for f in vocabulary.fields_for(Entity.WORK)):
                 raise ValueError("the database holds no approved book style tag")
         except Exception as error:  # noqa: BLE001 - see the module docstring: never fail a turn
-            if not self._failing:
-                self._failing = True
+            if not failing:
+                self._failing_on = _ref(source)
                 logger.warning(
                     "chat agents could not load the approved style tags (%s: %s); using the %s until it recovers",
                     type(error).__name__,
@@ -226,9 +231,9 @@ class ApprovedVocabularyCache:
                     "seed list" if fallback is self._seed else "last loaded list",
                 )
             return fallback
-        if self._failing:
-            self._failing = False
+        if failing:
             logger.info("chat agents loaded the approved style tags again")
+        self._failing_on = None
         # The same fields and names prompts.style_tag_list renders into the Analyst's prompt.
         logger.info(
             "chat agents loaded %d approved style tags for the Analyst's prompt",

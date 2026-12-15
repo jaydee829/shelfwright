@@ -130,7 +130,12 @@ def test_a_load_stuck_behind_a_lock_gives_up_and_is_retried_after_the_lifetime(m
 
 
 def test_the_load_timeouts_do_not_outlive_its_transaction(manager):
+    def settings() -> tuple[str, str]:
+        with manager.get_session() as session:
+            return tuple(
+                session.execute(text(f"SHOW {name}")).scalar_one() for name in ("statement_timeout", "lock_timeout")
+            )
+
+    before = settings()
     style_tags.load_from_database()
-    with manager.get_session() as session:
-        assert session.execute(text("SHOW statement_timeout")).scalar_one() == "0"
-        assert session.execute(text("SHOW lock_timeout")).scalar_one() == "0"
+    assert settings() == before

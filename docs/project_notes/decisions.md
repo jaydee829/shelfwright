@@ -4562,8 +4562,9 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   accept any phrase and map it to the nearest tag, so the cost is precision, not failure.
 - **While the database is down:** turns use the last loaded list (or the seed) with no
   delay once anything is cached; one load is attempted per lifetime per instance.
-- **Not bounded by the timeouts:** the connect and the wait for a pooled connection
-  (`pool_timeout`, SQLAlchemy's 30 s default). Until those give up, the in-flight load holds
+- **Not bounded by the timeouts:** the connect, the wait for a pooled connection
+  (`pool_timeout`, SQLAlchemy's 30 s default) and the pool's pre-ping (`pool_pre_ping` runs on
+  checkout, before the `SET LOCAL`). Until those give up, the in-flight load holds
   the single-flight slot, the stale list keeps being served and no new load starts; a
   cold-start turn waits only its 2 s.
 - The Claude backend's sync `start_conversation` calls the blocking `refresh()`, which
