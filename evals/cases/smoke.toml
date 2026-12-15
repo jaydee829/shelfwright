@@ -1,9 +1,11 @@
 # Three quick cases that exercise the whole path: a plain request, a request with a
 # constraint, and chat that should present nothing. See README.md for the format.
+# The reader is the crime and thriller persona: a mystery request suits their taste, and
+# "nothing gory" is one of their stated dislikes.
 
 [[case]]
 id = "smoke-plain-request"
-reader = "cosy_detective"
+reader = "thriller_no_romance"
 tags = ["smoke", "recommend"]
 
 [[case.steps]]
@@ -16,7 +18,7 @@ count = 3
 
 [[case]]
 id = "smoke-constraint-no-gore"
-reader = "cosy_detective"
+reader = "thriller_no_romance"
 tags = ["smoke", "recommend", "constraint"]
 
 [[case.steps]]
@@ -27,7 +29,7 @@ exclude_expected = ["gor", "violen"]
 
 [[case]]
 id = "smoke-chat-presents-nothing"
-reader = "cosy_detective"
+reader = "thriller_no_romance"
 tags = ["smoke", "chat"]
 
 [[case.steps]]

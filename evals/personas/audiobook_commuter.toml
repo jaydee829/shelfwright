@@ -1,0 +1,173 @@
+# Audiobook listener: almost everything logged in audiobook format, all of works whose
+# audiobook edition is in the catalog. Two series in progress (Dresden Files 7-12, Rivers of
+# London 1-5) with the next volume of each on the To Read list.
+key = "audiobook_commuter"
+description = """
+Listens to audiobooks on a long daily commute and almost never reads in print. Favourites \
+are funny urban fantasy mysteries: working through Jim Butcher's Dresden Files and Ben \
+Aaronovitch's Rivers of London, both on audio. Also enjoys warm, humorous science fiction \
+(the Bobiverse, Project Hail Mary) and light comic fantasy. Avoids horror, which they listen \
+to at bedtime and regret. Prefers a strong narrator and books with an audiobook edition."""
+likes = ["urban fantasy mysteries", "humorous science fiction", "comic fantasy", "strong narrators"]
+dislikes = ["horror", "books without an audiobook edition"]
+
+[[history]]
+title = "Midnight Riot"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 520
+format = "audiobook"
+
+[[history]]
+title = "Dead Beat"
+author = "Jim Butcher"
+rating = 4
+days_ago = 495
+format = "audiobook"
+
+[[history]]
+title = "Moon over Soho"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 470
+format = "audiobook"
+
+[[history]]
+title = "Hogfather"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 446
+format = "audiobook"
+
+[[history]]
+title = "Proven Guilty"
+author = "Jim Butcher"
+rating = 4
+days_ago = 420
+format = "audiobook"
+
+[[history]]
+title = "Whispers Under Ground"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 392
+format = "audiobook"
+
+[[history]]
+title = "Heaven's River"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 360
+format = "audiobook"
+
+[[history]]
+title = "White Night"
+author = "Jim Butcher"
+rating = 4
+days_ago = 333
+format = "audiobook"
+
+[[history]]
+title = "Soul Music"
+author = "Terry Pratchett"
+rating = 3
+days_ago = 306
+format = "audiobook"
+
+[[history]]
+title = "Broken Homes"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 281
+format = "audiobook"
+
+[[history]]
+title = "Small Favor"
+author = "Jim Butcher"
+rating = 5
+days_ago = 254
+format = "audiobook"
+
+[[history]]
+title = "A Wizard's Guide to Defensive Baking"
+author = "T. Kingfisher"
+rating = 4
+days_ago = 230
+format = "audiobook"
+
+[[history]]
+title = "Project Hail Mary"
+author = "Andy Weir"
+rating = 5
+days_ago = 205
+format = "audiobook"
+
+[[history]]
+title = "Turn Coat"
+author = "Jim Butcher"
+rating = 4
+days_ago = 178
+format = "audiobook"
+
+[[history]]
+title = "Beware of Chicken"
+author = "CasualFarmer"
+rating = 4
+days_ago = 152
+format = "audiobook"
+
+[[history]]
+title = "Foxglove Summer"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 126
+format = "audiobook"
+
+[[history]]
+title = "Just One Damned Thing After Another"
+author = "Jodi Taylor"
+rating = 3
+days_ago = 101
+format = "audiobook"
+
+[[history]]
+title = "Not Till We Are Lost"
+author = "Dennis E. Taylor"
+rating = 4
+days_ago = 77
+format = "audiobook"
+
+[[history]]
+title = "Changes"
+author = "Jim Butcher"
+rating = 5
+days_ago = 52
+format = "audiobook"
+
+[[history]]
+title = "The Tainted Cup"
+author = "Robert Jackson Bennett"
+rating = 5
+days_ago = 30
+format = "audiobook"
+
+[[history]]
+title = "All Systems Red"
+author = "Martha Wells"
+rating = 4
+days_ago = 12
+
+[[history]]
+title = "Where the Deer and the Antelope Play"
+author = "Nick Offerman"
+rating = 3
+days_ago = 4
+format = "audiobook"
+
+[[to_read]]
+title = "Ghost Story"
+author = "Jim Butcher"
+
+[[to_read]]
+title = "The Hanging Tree"
+author = "Ben Aaronovitch"

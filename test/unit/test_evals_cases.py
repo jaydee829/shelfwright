@@ -16,6 +16,7 @@ from agentic_librarian.evals.cases import (
     case_set_hash,
     load_cases,
 )
+from agentic_librarian.evals.personas import load_personas
 
 _READERS = {"cosy_detective", "reader_a"}
 _REPO = Path(__file__).resolve().parents[2]
@@ -374,11 +375,23 @@ def test_known_tool_names_match_the_mesh_building_code() -> None:
     assert cases_module.KNOWN_TOOL_NAMES is KNOWN_TOOL_NAMES
 
 
-def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
-    smoke = _REPO / "evals" / "cases"
-    persona_keys = {"cosy_detective"}
+def _shipped_cases() -> list[Case]:
+    personas = load_personas(_REPO / "evals" / "personas")
+    return load_cases(_REPO / "evals" / "cases", [*personas, "reader_a", "reader_b"])
 
-    cases = load_cases(smoke, persona_keys)
+
+def test_shipped_cases_load_against_the_shipped_personas() -> None:
+    cases = _shipped_cases()
+
+    assert 30 <= len(cases) <= 40
+    generic = [c for c in cases if "generic" in c.tags and "holdout" not in c.tags]
+    # The overlap measure pairs only identical messages, so the generic request is one text.
+    assert len({c.steps[0].say for c in generic}) == 1
+    assert {c.reader for c in generic} == {*load_personas(_REPO / "evals" / "personas"), "reader_a", "reader_b"}
+
+
+def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
+    cases = [c for c in _shipped_cases() if "smoke" in c.tags]
 
     assert len(cases) == 3
     by_id = {c.id: c for c in cases}
@@ -400,8 +413,7 @@ def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
     chat = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.move == "answer")
     assert chat.steps[0].expect is not None
     assert chat.steps[0].expect.tools_none == ["get_recommendation_candidates", "Explorer"]
-    assert {c.reader for c in cases} == {"cosy_detective"}
-    assert all("smoke" in c.tags for c in cases)
+    assert {c.reader for c in cases} == {"thriller_no_romance"}
 
 
 def test_readme_documents_every_field() -> None:

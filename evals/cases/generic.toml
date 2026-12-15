@@ -1,0 +1,204 @@
+# Generic requests: the same message, word for word, for every reader. The report pairs cases
+# whose messages are identical and measures how much the picks overlap between readers; low
+# overlap means the Librarian is using each reader's history rather than handing everyone the
+# same books. Expectations hold for any reader, so the real readers' cases name no titles.
+
+[[case]]
+id = "generic-next-read-new-reader"
+reader = "new_reader"
+tags = ["generic", "recommend", "cold_start"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-sff-completionist"
+reader = "sff_completionist"
+tags = ["generic", "recommend", "heavy"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-cradle-midseries"
+reader = "cradle_midseries"
+tags = ["generic", "recommend", "mid_series"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-audiobook-commuter"
+reader = "audiobook_commuter"
+tags = ["generic", "recommend", "audiobook"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-thriller-no-romance"
+reader = "thriller_no_romance"
+tags = ["generic", "recommend", "dislikes"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-history-rereader"
+reader = "history_rereader"
+tags = ["generic", "recommend", "rereads"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-reader-a"
+reader = "reader_a"
+tags = ["generic", "recommend", "real_reader"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-reader-b"
+reader = "reader_b"
+tags = ["generic", "recommend", "real_reader"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# Hold-out requests: for the readers with enough history to hide their most recent favourites
+# (the heavy persona and both real readers). The hold-out grader later checks whether the
+# hidden books, or books close to them, come back. Same text for all three, so they also pair
+# for the overlap measure.
+
+[[case]]
+id = "holdout-three-unread-sff-completionist"
+reader = "sff_completionist"
+tags = ["generic", "holdout", "recommend", "heavy"]
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "holdout-three-unread-reader-a"
+reader = "reader_a"
+tags = ["generic", "holdout", "recommend", "real_reader"]
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "holdout-three-unread-reader-b"
+reader = "reader_b"
+tags = ["generic", "holdout", "recommend", "real_reader"]
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0

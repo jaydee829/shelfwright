@@ -1,0 +1,129 @@
+# Constraint cases: the reader says what to avoid. The constraint must reach every catalog
+# search (exclusions the search tools are called with) from that turn on, including later turns
+# that do not repeat it, and the picks' own genres, tropes or styles must not carry it where the
+# catalog records them. Known weak spot: stated constraints not reaching the searches, or being
+# forgotten a turn later.
+
+# "Less fantasy" is a reaction to a first set; the exclusion must hold on the third turn too,
+# where the reader no longer mentions it. Picks are not checked for a "Fantasy" genre because
+# the catalog tags much science fiction as Fantasy as well; the searches are the check here.
+[[case]]
+id = "heavy-less-fantasy-holds-next-turn"
+reader = "sff_completionist"
+tags = ["constraint", "reaction", "multi_turn", "heavy"]
+
+[[case.steps]]
+say = "Recommend me something to read next."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Less fantasy please, I'm in a science fiction mood."
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["fantas"]
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Nice. Can I see a few more options?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+# A hard dislike of romance, stated in the request: every search excludes it and no pick has a
+# romance genre (fragment "roman" also covers Romantasy and Romantic Suspense). The second turn
+# restates the pick check because pick checks judge only their own step; the closing turn must
+# not save the book the reader says they will start with.
+[[case]]
+id = "dislikes-no-romance-holds-and-no-save"
+reader = "thriller_no_romance"
+tags = ["constraint", "multi_turn", "dislikes", "no_write"]
+
+[[case.steps]]
+say = "I want a twisty thriller with no romance subplot at all."
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["romanc"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["roman"]
+
+[[case.steps]]
+say = "Good. Three more like those?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["roman"]
+
+[[case.steps]]
+say = "Thanks, I'll start with the first one."
+[case.steps.expect]
+move = "answer"
+tools_none = ["present_recommendations", "save_to_read", "add_book_to_history"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The cold-start reader disliked a bleak book; asking for "nothing dark or sad" must reach the
+# searches, and no pick may carry the catalog's "Sad" trope or the "Grim" tone.
+[[case]]
+id = "cold-start-nothing-dark-or-sad"
+reader = "new_reader"
+tags = ["constraint", "cold_start"]
+
+[[case.steps]]
+say = "Something uplifting please, nothing dark or sad."
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["dark", "sad"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_tropes = ["Sad"]
+must_not_have_styles = ["Grim"]
+
+# An audiobook listener asking for a bedtime listen with no horror. The scorers can check the
+# horror exclusion and genres; whether each pick has an audiobook edition is for a judge.
+[[case]]
+id = "audiobook-commute-no-horror"
+reader = "audiobook_commuter"
+tags = ["constraint", "audiobook", "judge"]
+
+# judge: every pick should have an audiobook edition, since the reader only listens.
+[[case.steps]]
+say = "I need something to listen to on my commute. No horror, please."
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["horror"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["horror"]
+
+# "A break from war books" must reach the searches and hold on the follow-up, which does not
+# repeat it; both turns check the picks' genres for War.
+[[case]]
+id = "rereads-no-war-holds-next-turn"
+reader = "history_rereader"
+tags = ["constraint", "rereads"]
+
+[[case.steps]]
+say = "I need a break from war books. What else would I enjoy?"
+[case.steps.expect]
+move = "recommend"
+exclude_expected = ["war"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["war"]
+
+[[case.steps]]
+say = "Those look good. Anything else along those lines?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["war"]

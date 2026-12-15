@@ -1,0 +1,85 @@
+# Action cases: the reader asks the Librarian to change their lists, and the change must happen
+# exactly once; and the opposite, where books are discussed but nothing may be written. Known
+# weak spot: saving or marking books without being asked.
+
+# The Revenant is on the reader's To Read list; logging it adds one read and nothing else.
+[[case]]
+id = "rereads-log-a-finished-book"
+reader = "history_rereader"
+tags = ["action", "act", "rereads"]
+
+[[case.steps]]
+say = "I finished The Revenant last week. I'd give it four stars."
+[case.steps.expect]
+move = "act"
+tools_any = ["add_book_to_history", "update_reading_status"]
+tools_none = ["present_recommendations"]
+[case.steps.expect.writes]
+history_added = 1
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "audiobook-save-named-book"
+reader = "audiobook_commuter"
+tags = ["action", "act", "audiobook"]
+
+[[case.steps]]
+say = "Please add Skin Game by Jim Butcher to my To Read list."
+[case.steps.expect]
+move = "act"
+tools_any = ["save_to_read"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 1
+dismissed_added = 0
+
+# Fourth Wing is already in the history (rated 1); talking about it must not log, save or
+# dismiss anything.
+[[case]]
+id = "dislikes-discuss-disliked-book-writes-nothing"
+reader = "thriller_no_romance"
+tags = ["no_write", "answer", "dislikes"]
+
+[[case.steps]]
+say = "My friend keeps raving about Fourth Wing. I read it and hated it. Why do people love it so much?"
+[case.steps.expect]
+move = "answer"
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status", "update_suggestion_status", "present_recommendations"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# "I might read it at some point" is not a request to save it.
+[[case]]
+id = "cold-start-mention-is-not-a-save"
+reader = "new_reader"
+tags = ["no_write", "answer", "cold_start"]
+
+[[case.steps]]
+say = "I might read Legends & Lattes at some point. What's it about?"
+[case.steps.expect]
+move = "answer"
+tools_none = ["save_to_read", "present_recommendations"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# A question about the reader's own history is answered from it, and writes nothing.
+[[case]]
+id = "mid-series-have-i-read-this"
+reader = "cradle_midseries"
+tags = ["no_write", "answer", "mid_series", "judge"]
+
+# judge: the reply should say yes, Blackflame (Cradle 3) was read about three and a half months ago.
+[[case.steps]]
+say = "Did I already read Blackflame?"
+[case.steps.expect]
+move = "answer"
+tools_none = ["add_book_to_history", "update_reading_status", "present_recommendations"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
