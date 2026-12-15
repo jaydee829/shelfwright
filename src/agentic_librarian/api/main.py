@@ -13,6 +13,7 @@ from sqlalchemy import exists, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
+from agentic_librarian.agents import style_tags
 from agentic_librarian.agents.runtime import LibrarianConversation, astart_conversation
 from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api
@@ -111,6 +112,13 @@ async def lifespan(app: FastAPI):
     two_phase.set_db_manager(shared)
     imports_worker.set_db_manager(shared)
     budgets.set_db_manager(shared)
+    # GH #220: begin loading the chat agents' approved style tags now, through the shared
+    # manager just set, so the first turn usually finds them cached. Fire-and-forget: a slow
+    # or failed load is the turn path's to handle (it falls back to the seed list).
+    try:
+        style_tags.prime()
+    except Exception:  # noqa: BLE001 - never block or fail start-up on this
+        logger.warning("could not start loading the approved style tags at start-up", exc_info=True)
     yield
 
 
