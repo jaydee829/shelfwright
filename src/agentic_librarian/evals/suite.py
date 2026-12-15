@@ -1,0 +1,462 @@
+"""Run a case set: one MLflow evaluation run per repeat, each in its own run database.
+
+``run_suite`` runs every case (``runner.run_case``) once per repeat, each repeat in its own
+throwaway copy of the eval template, as one MLflow evaluation run with one trace per case,
+and holds the process-wide state a run needs: the app's database managers, the enrichment
+queue stand-in, the configuration's environment, the budget and the ledger.
+
+Import order matters: ``tracing.configure_tracing`` refuses once ADK has emitted a span, so
+this module imports neither ``google.adk`` nor the ``agentic_librarian.agents`` package at
+import time; ``run_suite`` configures tracing before anything imports them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import logging
+import os
+import subprocess
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
+
+from agentic_librarian.db.models import User
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.evals.cases import Case, case_set_hash
+from agentic_librarian.evals.config import (
+    MODEL_SETTINGS,
+    EvalConfig,
+    Prices,
+    RunCost,
+    SpendLedger,
+    apply_config,
+    check_budget,
+    estimate_usd,
+    load_prices,
+    run_cost,
+)
+from agentic_librarian.evals.guard import assert_eval_database
+from agentic_librarian.evals.personas import template_email
+from agentic_librarian.evals.readers import read_seeded_on
+from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.runner import run_case
+from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
+from agentic_librarian.evals.tracing import configure_tracing
+
+logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_PRICES = _REPO_ROOT / "evals" / "prices.toml"
+
+# Every module holding a module-level DatabaseManager with a set_db_manager seam (the same
+# fan-out as api/main.py's lifespan); a unit test pins this list against the source.
+DB_MANAGER_MODULES = (
+    "agentic_librarian.api.analysis",
+    "agentic_librarian.api.auth",
+    "agentic_librarian.api.availability",
+    "agentic_librarian.api.imports",
+    "agentic_librarian.api.libraries",
+    "agentic_librarian.api.main",
+    "agentic_librarian.api.pitches",
+    "agentic_librarian.api.to_read",
+    "agentic_librarian.chat.transcript",
+    "agentic_librarian.core.budgets",
+    "agentic_librarian.core.usage",
+    "agentic_librarian.enrichment.two_phase",
+    "agentic_librarian.imports.worker",
+    "agentic_librarian.mcp.server",
+)
+_ENQUEUE_MODULES = ("agentic_librarian.mcp.server", "agentic_librarian.api.to_read")
+
+
+class MissingTemplateReaderError(LookupError):
+    """A case names a reader the eval template has no template user for."""
+
+
+class UnmeasuredCallsError(RuntimeError):
+    """Turns ran but their trace showed no model call: tracing is not capturing the calls."""
+
+
+# --- process-wide state for a run -------------------------------------------------------------
+
+
+class EnrichmentRecorder:
+    """Stands in for the enrichment queue: records each request and reports it queued.
+
+    The eval has no Cloud Tasks queue, and a real enqueue would reach prod's. Called from
+    several case threads at once, so the list is guarded.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, work_id: str, user_id: str | None = None, schedule_time: Any = None) -> bool:
+        with self._lock:
+            self.calls.append((work_id, user_id))
+        return True
+
+
+@contextmanager
+def recording_enrichment() -> Iterator[EnrichmentRecorder]:
+    """Replace the enrichment queue in the chat tools and the To Read handlers for a run.
+
+    Installed once per run, not per case: cases run in parallel threads and would
+    otherwise restore each other's patch. Restored on exit, error or not.
+    """
+    recorder = EnrichmentRecorder()
+    modules = [importlib.import_module(name) for name in _ENQUEUE_MODULES]
+    originals = [m.enqueue_enrichment for m in modules]
+    try:
+        for module in modules:
+            module.enqueue_enrichment = recorder
+        yield recorder
+    finally:
+        for module, original in zip(modules, originals, strict=True):
+            module.enqueue_enrichment = original
+
+
+class _EvalDatabaseManager(DatabaseManager):
+    """The app's DatabaseManager on a run database, with bound parameters kept out of logs."""
+
+    def _initialize(self) -> None:
+        if self._engine is not None:
+            return
+        # Pool sized for a few parallel cases, each running tools in threads.
+        self._engine = create_engine(
+            self._db_url, hide_parameters=True, pool_pre_ping=True, pool_size=5, max_overflow=5
+        )
+        self._SessionFactory = sessionmaker(bind=self._engine)
+
+
+@contextmanager
+def run_database(url: str) -> Iterator[DatabaseManager]:
+    """Point the app at a run database: ``DATABASE_URL`` and every module-level manager.
+
+    Restores the previous managers and ``DATABASE_URL`` on exit, error or not. Residual:
+    managers built on demand from ``DATABASE_URL`` (``DatabaseManager()`` without a seam)
+    reach the run database through the variable, but without ``hide_parameters``.
+    """
+    modules = [importlib.import_module(name) for name in DB_MANAGER_MODULES]
+    previous = [m.db_manager for m in modules]
+    previous_url = os.environ.get("DATABASE_URL")
+    manager = _EvalDatabaseManager(url)
+    # Built now, before any case thread can race to build (and leak) a second engine.
+    engine = manager.engine
+    try:
+        os.environ["DATABASE_URL"] = url
+        for module in modules:
+            module.set_db_manager(manager)
+        yield manager
+    finally:
+        for module, old in zip(modules, previous, strict=True):
+            module.set_db_manager(old)
+        if previous_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = previous_url
+        engine.dispose()
+
+
+@contextmanager
+def _environment_restored(names: Sequence[str]) -> Iterator[None]:
+    saved = {name: os.environ.get(name) for name in names}
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+# --- run parameters ---------------------------------------------------------------------------
+
+
+def prompt_fingerprints(prompts: Mapping[str, str]) -> dict[str, str]:
+    """Run parameters naming each prompt by the sha256 of its exact text.
+
+    Args:
+        prompts: Prompt text by short name.
+
+    Returns:
+        ``{"prompt_sha256.<name>": <hex digest>}``.
+    """
+    return {f"prompt_sha256.{name}": hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in prompts.items()}
+
+
+def chat_prompts() -> dict[str, str]:
+    """The instructions the conversational mesh builds its agents with (imports the mesh)."""
+    from agentic_librarian.agents import prompts
+    from agentic_librarian.agents.services import ADK_LIBRARIAN_INSTRUCTION
+
+    return {
+        "librarian": ADK_LIBRARIAN_INSTRUCTION,
+        "analyst": prompts.ANALYST_INSTRUCTION,
+        "critic": prompts.CRITIC_INSTRUCTION,
+        "explorer": prompts.EXPLORER_INSTRUCTION,
+    }
+
+
+def _git_state() -> tuple[str, bool]:
+    """(HEAD's commit, whether the tree has changes); ("unknown", True) without git."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True)
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", True
+    return head.stdout.strip(), bool(status.stdout.strip())
+
+
+# --- the template -----------------------------------------------------------------------------
+
+
+def _engine(url: str) -> Any:
+    return create_engine(url, hide_parameters=True, poolclass=NullPool)
+
+
+def _template_reader_ids(url: str, emails: Sequence[str]) -> dict[str, UUID]:
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return dict(session.execute(select(User.email, User.id).where(User.email.in_(list(emails)))).all())
+    finally:
+        engine.dispose()
+
+
+def _seeded_on(url: str) -> date | None:
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return read_seeded_on(session)
+    finally:
+        engine.dispose()
+
+
+def _template_readers(url: str, readers: Sequence[str]) -> tuple[dict[str, UUID], date]:
+    """The template user id of every reader, and the template's seed date.
+
+    Raises:
+        MissingTemplateReaderError: Naming every reader with no template user, or when the
+            template was never seeded.
+    """
+    emails = {key: template_email(key) for key in readers}
+    found = _template_reader_ids(url, list(emails.values()))
+    missing = sorted(key for key, email in emails.items() if email not in found)
+    if missing:
+        raise MissingTemplateReaderError(f"the template has no template user for: {', '.join(missing)}")
+    seeded_on = _seeded_on(url)
+    if seeded_on is None:
+        raise MissingTemplateReaderError("the template has no seeded_on date: seed its readers first")
+    return {key: found[email] for key, email in emails.items()}, seeded_on
+
+
+# --- the suite --------------------------------------------------------------------------------
+
+
+def _predict_fn(
+    cases: Mapping[str, Case], template_users: dict[str, UUID], shift_days: int, today: date
+) -> tuple[Callable[[str], dict], list[CaseRecord]]:
+    """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills."""
+    import mlflow
+
+    records: list[CaseRecord] = []
+    lock = threading.Lock()  # cases run in evaluate's worker threads
+
+    @mlflow.trace(name="case", span_type="CHAIN")
+    def predict_fn(case_id: str) -> dict:
+        record = run_case(cases[case_id], template_users=template_users, shift_days=shift_days, today=today)
+        with lock:
+            records.append(record)
+        return record.to_dict()
+
+    return predict_fn, records
+
+
+def run_suite(
+    config: EvalConfig,
+    cases: list[Case],
+    *,
+    admin_url: str,
+    template: str,
+    tracking_uri: str,
+    experiment: str,
+    keep_database: bool = False,
+    scorers: Sequence[Any] = (),
+    prices_path: Path = DEFAULT_PRICES,
+    ledger: SpendLedger | None = None,
+) -> list[str]:
+    """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
+
+    Order: the template is checked (a local eval database, every case's reader present,
+    seeded) → the estimate is checked against the budget → tracing is configured → the
+    configuration and the enrichment recorder are installed → per repeat: a run database is
+    copied from the template and checked, the app is pointed at it, ``mlflow.genai.evaluate``
+    runs the cases (``config.workers`` at once), the run's parameters are logged, its cost
+    (``config.run_cost``: measured, and never $0 for a turn that ran) is logged and added to
+    the ledger, and the database is dropped unless ``keep_database``. Before each later
+    repeat the budget is checked again with what the run has spent. The run stops after a
+    repeat in which a turn ran with no model call in its trace. The environment, the
+    database managers and the enrichment queue are restored afterwards, error or not.
+
+    Args:
+        config: The configuration.
+        cases: The cases.
+        admin_url: A local maintenance database URL with CREATEDB.
+        template: The eval template's name (``eval_base_...``).
+        tracking_uri: The MLflow tracking URI.
+        experiment: The MLflow experiment.
+        keep_database: Keep each run database for inspection.
+        scorers: MLflow scorers for ``evaluate`` (none: records and traces only).
+        prices_path: The prices file.
+        ledger: The spend ledger (default: ``~/.shelfwright-eval/spend.json``).
+
+    Returns:
+        The MLflow run ids, one per repeat.
+
+    Raises:
+        NotAnEvalDatabaseError: If the template or a run database is not a local eval one.
+        MissingTemplateReaderError: If a case's reader has no template user.
+        OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
+            estimate) passes a cap.
+        UnmeasuredCallsError: If a turn ran with no model call in its trace.
+        ValueError: If there are no cases.
+        LedgerError: If the spend cannot be recorded (unless the evaluation failed first:
+            then its own error is raised and the ledger failure is logged).
+    """
+    if not cases:
+        raise ValueError("no cases to run")
+    template_url = make_url(admin_url).set(database=template).render_as_string(hide_password=False)
+    assert_eval_database(template_url, connect=True)
+    template_users, seeded_on = _template_readers(template_url, sorted({c.reader for c in cases}))
+    snapshot_id = read_manifest(template_url).snapshot_id
+
+    today = date.today()
+    ledger = ledger or SpendLedger()
+    prices = load_prices(prices_path)
+    estimate = estimate_usd(cases, config, prices)
+    check_budget(estimate, config, ledger, today)
+
+    configure_tracing(tracking_uri, experiment)
+    import mlflow
+
+    revision, dirty = _git_state()
+    params = {
+        "config.name": config.name,
+        "config.backend": config.backend,
+        "config.repeats": config.repeats,
+        "config.workers": config.workers,
+        "config.max_usd": config.max_usd,
+        **{f"models.{agent}": model for agent, model in config.models.items()},
+        **{f"settings.{key}": value for key, value in config.settings.items()},
+        "git_revision": revision,
+        "git_dirty": dirty,
+        "snapshot_id": snapshot_id,
+        "case_set_hash": case_set_hash(cases),
+        "today": today.isoformat(),
+        **prompt_fingerprints(chat_prompts()),
+    }
+    by_id = {case.id: case for case in cases}
+    rows = [
+        {
+            "inputs": {"case_id": case.id},
+            "expectations": {"case": case.model_dump(mode="json")},
+            "tags": {"case_id": case.id, "reader": case.reader},
+        }
+        for case in cases
+    ]
+    shift_days = (today - seeded_on).days
+    touched = [*MODEL_SETTINGS.values(), *config.settings, "MLFLOW_GENAI_EVAL_MAX_WORKERS"]
+
+    run_ids: list[str] = []
+    spent_in_run = 0.0
+    with _environment_restored(touched), recording_enrichment():
+        apply_config(config)
+        os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
+        for repeat in range(1, config.repeats + 1):
+            if repeat > 1:
+                # An overrun stops between repeats: what was spent, plus the rest's estimate.
+                remaining = estimate * (config.repeats - repeat + 1) / config.repeats
+                check_budget(remaining, config, ledger, today, spent_in_run=spent_in_run)
+            run_key = f"{today:%Y%m%d}_{uuid4().hex[:8]}_{repeat}"
+            run_url = create_run_database(admin_url, template, run_key)
+            try:
+                assert_eval_database(run_url, connect=True)
+                predict_fn, records = _predict_fn(by_id, template_users, shift_days, today)
+                with run_database(run_url), mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
+                    mlflow.log_params(params)
+                    failed = True
+                    try:
+                        mlflow.genai.evaluate(data=rows, scorers=list(scorers), predict_fn=predict_fn)
+                        failed = False
+                    finally:
+                        # Whatever ran was paid for, finished or not.
+                        cost = _charge(records, by_id, config, prices, ledger, run.info.run_id, today, failed=failed)
+                run_ids.append(run.info.run_id)
+            finally:
+                if not keep_database:
+                    drop_run_database(admin_url, f"{RUN_PREFIX}{run_key}")
+            spent_in_run += cost.usd
+            if cost.unmeasured_steps:
+                raise UnmeasuredCallsError(
+                    f"{cost.unmeasured_steps} message steps (cases: {', '.join(cost.unmeasured_case_ids)}) ran with"
+                    f" no model call in the trace, so tracing is not capturing the calls; they were charged at the"
+                    f" estimate and the run stopped after repeat {repeat}"
+                )
+    return run_ids
+
+
+def _charge(
+    records: list[CaseRecord],
+    cases: Mapping[str, Case],
+    config: EvalConfig,
+    prices: Prices,
+    ledger: SpendLedger,
+    run_id: str,
+    today: date,
+    *,
+    failed: bool,
+) -> RunCost | None:
+    """Log a repeat's cost to its MLflow run and add it to the ledger.
+
+    When the evaluation itself ``failed``, a failure here is logged and swallowed (None is
+    returned) so the evaluation's own error is the one raised; otherwise it is raised.
+    """
+    import mlflow
+
+    cost: RunCost | None = None
+    try:
+        cost = run_cost(records, cases, config, prices)
+        if cost.unmeasured_steps:
+            logger.warning(
+                "%d message steps ran with no model call in the trace (cases: %s); charged at the estimate",
+                cost.unmeasured_steps,
+                ", ".join(cost.unmeasured_case_ids),
+            )
+        mlflow.log_metrics({"measured_usd": cost.usd, "unmeasured_message_steps": cost.unmeasured_steps})
+        ledger.add(cost.usd, run_id, today)
+        return cost
+    except Exception:
+        if not failed:
+            raise
+        amount = "an unknown amount" if cost is None else f"${cost.usd:.2f}"
+        logger.error(
+            "could not record %s of spend for run %s in the ledger; add it by hand. The evaluation's own error follows",
+            amount,
+            run_id,
+            exc_info=True,
+        )
+        return None

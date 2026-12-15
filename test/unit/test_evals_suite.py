@@ -1,0 +1,544 @@
+"""The run-level machinery: run_suite, the database swap, the enrichment stand-in, run params.
+
+Every database step and the case runner are faked; MLflow is real, on a throwaway sqlite
+store. Nothing here opens a database or calls a model.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from agentic_librarian.evals import runner, suite
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import EvalConfig, SpendLedger
+from agentic_librarian.evals.guard import NotAnEvalDatabaseError
+from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.snapshot import Manifest
+
+TODAY = date(2031, 3, 10)
+TEMPLATE_USER = UUID("00000000-0000-4000-8000-00000000a001")
+SHIFT = 17
+DEV_URL = "postgresql://u:p@localhost:5432/agentic_librarian"
+
+
+def _case(*steps: dict, case_id: str = "case-one", reader: str = "cosy") -> Case:
+    return Case.model_validate({"id": case_id, "reader": reader, "steps": list(steps)})
+
+
+def _say(text: str, move: str = "recommend") -> dict:
+    return {"say": text, "expect": {"move": move}}
+
+
+def test_enrichment_queue_is_replaced_by_a_recorder_that_reports_success() -> None:
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.mcp import server as mcp_server
+
+    originals = (mcp_server.enqueue_enrichment, to_read_api.enqueue_enrichment)
+    with pytest.raises(RuntimeError, match="boom"), suite.recording_enrichment() as recorder:
+        assert mcp_server.enqueue_enrichment is recorder
+        assert to_read_api.enqueue_enrichment is recorder
+        assert recorder("work-1", user_id="user-1") is True
+        assert to_read_api.enqueue_enrichment("work-2", user_id=None) is True
+        assert recorder.calls == [("work-1", "user-1"), ("work-2", None)]
+        raise RuntimeError("boom")
+    assert (mcp_server.enqueue_enrichment, to_read_api.enqueue_enrichment) == originals
+
+
+def test_run_database_swaps_every_manager_and_restores_them_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    modules = [importlib.import_module(name) for name in suite.DB_MANAGER_MODULES]
+    before = [m.db_manager for m in modules]
+    run_url = "postgresql://u:p@localhost:5432/eval_run_x"
+
+    disposed: list[bool] = []
+    with pytest.raises(RuntimeError, match="boom"), suite.run_database(run_url) as manager:
+        # Built before any case thread can race to build its own (and never dispose it).
+        engine = manager._engine
+        assert engine is not None
+        monkeypatch.setattr(engine, "dispose", lambda: disposed.append(True))
+        assert {id(m.db_manager) for m in modules} == {id(manager)}
+        assert manager.engine is engine and manager.engine.url.database == "eval_run_x"
+        assert manager.engine.hide_parameters is True and not manager.engine.echo
+        assert os.environ["DATABASE_URL"] == run_url
+        raise RuntimeError("boom")
+
+    assert [m.db_manager for m in modules] == before
+    assert os.environ["DATABASE_URL"] == DEV_URL
+    assert disposed == [True]
+
+
+def test_every_module_level_database_manager_is_swapped() -> None:
+    src = Path(suite.__file__).resolve().parents[1]
+    found = {
+        ".".join(path.relative_to(src.parent).with_suffix("").parts)
+        for path in src.rglob("*.py")
+        if "def set_db_manager" in path.read_text(encoding="utf-8")
+    }
+    assert found == set(suite.DB_MANAGER_MODULES)
+
+
+def test_prompt_fingerprints_name_each_prompt_by_its_sha256() -> None:
+    import hashlib
+
+    fingerprints = suite.prompt_fingerprints({"librarian": "be kind", "critic": "rank"})
+    assert fingerprints == {
+        "prompt_sha256.critic": hashlib.sha256(b"rank").hexdigest(),
+        "prompt_sha256.librarian": hashlib.sha256(b"be kind").hexdigest(),
+    }
+    assert suite.prompt_fingerprints({"librarian": "be kind "}) != {
+        "prompt_sha256.librarian": fingerprints["prompt_sha256.librarian"]
+    }
+
+
+def test_chat_prompts_cover_every_mesh_agent() -> None:
+    assert set(suite.chat_prompts()) == {"librarian", "analyst", "critic", "explorer"}
+
+
+# --- run_suite --------------------------------------------------------------------------------
+
+
+def _config() -> EvalConfig:
+    return EvalConfig(
+        name="test",
+        models={"librarian": "m", "analyst": "m", "critic": "m", "explorer": "m"},
+        repeats=2,
+        workers=1,
+        max_usd=5.0,
+    )
+
+
+def _prices_file(tmp_path: Path) -> Path:
+    path = tmp_path / "prices.toml"
+    path.write_text(
+        'search_per_1000_usd = 14.0\nsearch_source = "https://x.invalid"\nsearch_read_on = 2026-12-15\n'
+        '[models."m"]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\n'
+        'source = "https://x.invalid"\nread_on = 2026-12-15\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _forbid(name: str) -> Any:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"{name} must not be called")
+
+    return fail
+
+
+def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "before")
+    for name in ("clone_reader", "open_eval_conversation"):
+        monkeypatch.setattr(runner, name, _forbid(name))
+    for name in ("configure_tracing", "create_run_database", "run_database"):
+        monkeypatch.setattr(suite, name, _forbid(name))
+    cases = [_case(_say("one"))]
+
+    # A template that is the dev database is refused before anything else happens.
+    with pytest.raises(NotAnEvalDatabaseError):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="agentic_librarian",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+    # So is a run database that turns out to be the dev database, before the managers move.
+    calls: list[tuple[str, bool]] = []
+    real_guard = suite.assert_eval_database
+
+    def url_checks_only(url: str, *, connect: bool = True) -> None:
+        calls.append((url, connect))
+        real_guard(url, connect=False)
+
+    dropped: list[str] = []
+    monkeypatch.setattr(suite, "assert_eval_database", url_checks_only)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
+    monkeypatch.setattr(suite, "configure_tracing", lambda uri, experiment: "1")
+    monkeypatch.setattr(suite, "create_run_database", lambda admin, template, run_id: DEV_URL)
+    monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+
+    with pytest.raises(NotAnEvalDatabaseError):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+    assert calls[-1] == (DEV_URL, True)
+    assert os.environ["DATABASE_URL"] == DEV_URL
+    assert os.environ["LIBRARIAN_MODEL"] == "before"
+    # The database this repeat asked for is dropped; a name read back from a URL never is.
+    assert len(dropped) == 1 and dropped[0].startswith("eval_run_")
+
+
+def _manifest() -> Manifest:
+    return Manifest(
+        snapshot_id="20261215",
+        taken_at="t",
+        prod_alembic_revision="r",
+        catalog_row_counts={},
+        tables=(),
+        columns={},
+        absent_tables=(),
+    )
+
+
+def test_run_suite_refuses_when_a_template_reader_is_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(
+        suite, "_template_reader_ids", lambda url, emails: {"eval-template+cosy@example.invalid": TEMPLATE_USER}
+    )
+    monkeypatch.setattr(suite, "_seeded_on", lambda url: date(2031, 3, 1))
+    monkeypatch.setattr(suite, "configure_tracing", _forbid("configure_tracing"))
+    cases = [
+        _case(_say("one")),
+        _case(_say("two"), case_id="b", reader="hard_sf"),
+        _case(_say("x"), case_id="c", reader="zz"),
+    ]
+
+    with pytest.raises(suite.MissingTemplateReaderError, match="hard_sf, zz"):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+
+def test_run_suite_refuses_over_budget_before_tracing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+    monkeypatch.setattr(suite, "configure_tracing", _forbid("configure_tracing"))
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(59.99, "earlier", date.today())
+
+    with pytest.raises(OverBudgetError):
+        suite.run_suite(
+            _config(),
+            [_case(_say("one"))],
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=ledger,
+        )
+
+
+@pytest.fixture()
+def mlflow_store(tmp_path: Path) -> Iterator[str]:
+    """A throwaway tracking store, with MLflow's process-wide tracking settings restored."""
+    import mlflow
+    from mlflow.tracking._tracking_service import utils as tracking_utils
+
+    saved_env = dict(os.environ)
+    saved_uri, saved_experiment = tracking_utils._tracking_uri, mlflow.tracking.fluent._active_experiment_id
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    try:
+        yield uri
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        tracking_utils._tracking_uri = saved_uri
+        mlflow.tracking.fluent._active_experiment_id = saved_experiment
+
+
+class Suite:
+    """run_suite with every database step and the case runner faked; MLflow is real (sqlite)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store: str) -> None:
+        import mlflow
+
+        from agentic_librarian.api import to_read as to_read_api
+
+        self.created: list[str] = []
+        self.dropped: list[str] = []
+        self.seen: list[dict] = []
+        self.order: list[str] = []
+        self.ledger = SpendLedger(tmp_path / "spend.json")
+        self.tokens_per_case = 1_000_000
+        self.turn_without_calls = False
+        self.store = store
+        self.tmp_path = tmp_path
+        self.experiment = "runner-test"
+
+        def configure(uri: str, experiment: str) -> str:
+            self.order.append("configure_tracing")
+            # As configure_tracing does: without it evaluate pre-runs predict_fn once (a paid turn).
+            os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
+            mlflow.set_tracking_uri(store)
+            return mlflow.set_experiment(experiment).experiment_id
+
+        real_prompts = suite.chat_prompts
+
+        def chat_prompts() -> dict[str, str]:
+            self.order.append("chat_prompts")
+            return real_prompts()
+
+        def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
+            from agentic_librarian.evals.records import ModelCall
+
+            self.order.append("run_case")
+            self.seen.append(
+                {
+                    "case": case.id,
+                    **kwargs,
+                    "database": os.environ["DATABASE_URL"],
+                    "model": os.environ["LIBRARIAN_MODEL"],
+                    "explorer_model": os.environ["GROUNDING_MODEL"],
+                    "enqueue_is_recorder": isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder),
+                }
+            )
+            step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
+            if not self.turn_without_calls:
+                step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
+            return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
+
+        monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+        monkeypatch.setattr(
+            suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date.today().replace(day=1))
+        )
+        monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+        monkeypatch.setattr(suite, "configure_tracing", configure)
+        monkeypatch.setattr(suite, "chat_prompts", chat_prompts)
+        monkeypatch.setattr(
+            suite,
+            "create_run_database",
+            lambda admin, template, run_id: (
+                self.created.append(run_id) or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
+            ),
+        )
+        monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: self.dropped.append(name))
+        monkeypatch.setattr(suite, "run_case", fake_run_case)
+        monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
+
+    def run(self, cases: list[Case], ledger: SpendLedger | None = None) -> list[str]:
+        return suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri=self.store,
+            experiment=self.experiment,
+            prices_path=_prices_file(self.tmp_path),
+            ledger=ledger or self.ledger,
+        )
+
+    def runs(self) -> list[Any]:
+        import mlflow
+
+        experiment = mlflow.get_experiment_by_name(self.experiment)
+        return mlflow.search_runs([experiment.experiment_id], output_format="list")
+
+
+@pytest.fixture()
+def faked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mlflow_store: str) -> Suite:
+    return Suite(monkeypatch, tmp_path, mlflow_store)
+
+
+TWO_CASES = [_case(_say("one"), case_id="a"), _case(_say("two"), case_id="b")]
+
+
+def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import importlib
+
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "before")
+    monkeypatch.delenv("GROUNDING_MODEL", raising=False)
+    modules = [importlib.import_module(name) for name in suite.DB_MANAGER_MODULES]
+    managers_before = [m.db_manager for m in modules]
+    enqueue_before = to_read_api.enqueue_enrichment
+
+    run_ids = faked.run(TWO_CASES)
+
+    assert len(run_ids) == 2 and len(set(run_ids)) == 2
+    assert len(faked.created) == 2 and faked.dropped == [f"eval_run_{r}" for r in faked.created]
+    seen = faked.seen
+    assert sorted(s["case"] for s in seen) == ["a", "a", "b", "b"]
+    assert {s["database"] for s in seen} == {f"postgresql://u:p@localhost:5432/eval_run_{r}" for r in faked.created}
+    assert all(s["model"] == "m" and s["explorer_model"] == "m" and s["enqueue_is_recorder"] for s in seen)
+    assert all(s["template_users"] == {"cosy": TEMPLATE_USER} and s["today"] == date.today() for s in seen)
+    assert {s["shift_days"] for s in seen} == {(date.today() - date.today().replace(day=1)).days}
+    # Tracing is set up before the prompts (which import the mesh) and before any case.
+    assert faked.order[0] == "configure_tracing" and faked.order[1] == "chat_prompts"
+
+    run = mlflow.get_run(run_ids[0])
+    params = run.data.params
+    assert params["config.name"] == "test" and params["models.librarian"] == "m"
+    assert params["git_revision"] == "abc123" and params["git_dirty"] == "False"
+    assert params["snapshot_id"] == "20261215" and params["today"] == date.today().isoformat()
+    assert len(params["case_set_hash"]) == 64
+    assert {k for k in params if k.startswith("prompt_sha256.")} == {
+        f"prompt_sha256.{a}" for a in ("librarian", "analyst", "critic", "explorer")
+    }
+    # Two cases at 1M input tokens of a $1/M model, per repeat.
+    assert run.data.metrics["measured_usd"] == pytest.approx(2.0)
+    assert run.data.metrics["unmeasured_message_steps"] == 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(4.0)
+
+    assert [m.db_manager for m in modules] == managers_before
+    assert os.environ["DATABASE_URL"] == DEV_URL and os.environ["LIBRARIAN_MODEL"] == "before"
+    assert "GROUNDING_MODEL" not in os.environ
+    assert to_read_api.enqueue_enrichment is enqueue_before
+
+
+def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import load_prices, step_estimate_usd
+
+    faked.turn_without_calls = True
+
+    with pytest.raises(suite.UnmeasuredCallsError, match="a, b"):
+        faked.run(TWO_CASES)
+
+    # Repeat 1 finished, was cleaned up and charged; repeat 2 never started.
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert sorted(s["case"] for s in faked.seen) == ["a", "b"]
+    prices = load_prices(_prices_file(faked.tmp_path))
+    estimate = sum(step_estimate_usd(c.steps[0], _config(), prices) for c in TWO_CASES)
+    assert estimate > 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(estimate)
+    (run,) = faked.runs()
+    assert run.data.metrics["unmeasured_message_steps"] == 2
+    assert run.data.metrics["measured_usd"] == pytest.approx(estimate)
+    assert any("a, b" in r.getMessage() and r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+
+    faked.tokens_per_case = 4_900_000  # $4.90 a case against a $5 cap
+
+    with pytest.raises(OverBudgetError, match="already spent by this run"):
+        faked.run(TWO_CASES)
+
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert faked.ledger.month_total(date.today()) == pytest.approx(9.8)
+
+
+class _BrokenLedger(SpendLedger):
+    def add(self, usd: float, run: str, today: date) -> None:
+        from agentic_librarian.evals.config import LedgerError
+
+        raise LedgerError("disk full")
+
+
+def test_a_ledger_failure_does_not_hide_the_evaluations_own_error(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def broken_evaluate(**kwargs: Any) -> None:
+        raise RuntimeError("evaluate broke")
+
+    monkeypatch.setattr(mlflow.genai, "evaluate", broken_evaluate)
+
+    with pytest.raises(RuntimeError, match="evaluate broke"):
+        faked.run(TWO_CASES, ledger=_BrokenLedger(faked.tmp_path / "spend.json"))
+
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert any("could not record" in r.getMessage() and "$0.00" in r.getMessage() for r in errors)
+    assert len(faked.dropped) == 1
+
+
+def test_a_ledger_failure_is_raised_when_nothing_else_failed(faked: Suite) -> None:
+    from agentic_librarian.evals.config import LedgerError
+
+    with pytest.raises(LedgerError, match="disk full"):
+        faked.run(TWO_CASES, ledger=_BrokenLedger(faked.tmp_path / "spend.json"))
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+
+
+def test_run_suite_refuses_an_empty_case_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in ("assert_eval_database", "_template_readers", "create_run_database", "configure_tracing"):
+        monkeypatch.setattr(suite, name, _forbid(name))
+    with pytest.raises(ValueError, match="no cases"):
+        suite.run_suite(
+            _config(),
+            [],
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+
+def test_tracing_is_configured_before_anything_loads_adk_or_the_agents(tmp_path: Path) -> None:
+    # A fresh process: this one has long since imported ADK through other tests.
+    code = """
+import sys
+from datetime import date
+from pathlib import Path
+from agentic_librarian.evals import suite
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import EvalConfig, SpendLedger
+
+class Reached(Exception):
+    pass
+
+def configure(uri, experiment):
+    loaded = sorted(m for m in sys.modules if m.startswith(("google.adk", "agentic_librarian.agents")))
+    if loaded:
+        print("loaded before tracing:", loaded)
+        sys.exit(3)
+    raise Reached
+
+suite.assert_eval_database = lambda url, connect=True: None
+suite._template_readers = lambda url, readers: ({"cosy": None}, date.today())
+suite.read_manifest = lambda url: type("M", (), {"snapshot_id": "x"})()
+suite.configure_tracing = configure
+case = Case.model_validate({"id": "a", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]})
+config = EvalConfig(name="t", models=dict.fromkeys(("librarian", "analyst", "critic", "explorer"), "m"), max_usd=5.0)
+try:
+    suite.run_suite(config, [case], admin_url="postgresql://u:p@localhost/postgres", template="eval_base_x",
+                     tracking_uri="sqlite:///unused.db", experiment="e", prices_path=Path(sys.argv[1]),
+                     ledger=SpendLedger(Path(sys.argv[2])))
+except Reached:
+    sys.exit(0)
+sys.exit(4)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(_prices_file(tmp_path)), str(tmp_path / "spend.json")],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

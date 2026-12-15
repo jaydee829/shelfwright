@@ -33,7 +33,7 @@ MODELS = {
 TOKENS = {"fake-librarian": (1000, 10), "fake-critic": (300, 30)}
 
 # Tracing first, before anything can import ADK (the runner's own rule).
-from agentic_librarian.evals import runner  # noqa: E402
+from agentic_librarian.evals import runner, suite  # noqa: E402
 from agentic_librarian.evals.tracing import configure_tracing  # noqa: E402
 
 configure_tracing(f"sqlite:///{(SCRATCH / 'mlflow.db').as_posix()}", "adk-probe")
@@ -128,6 +128,6 @@ usage.db_manager = FakeUsageManager()
 # --- one case, as run_suite runs it -------------------------------------------------------------
 
 case = Case.model_validate({"id": "probe", "reader": "cosy", "steps": [{"say": "hello", "expect": {"move": "answer"}}]})
-predict_fn, records = runner._predict_fn({"probe": case}, {"cosy": UUID(int=1)}, 0, date.today())
+predict_fn, records = suite._predict_fn({"probe": case}, {"cosy": UUID(int=1)}, 0, date.today())
 record = CaseRecord.from_dict(predict_fn("probe"))
 print(json.dumps({"record": record.to_dict(), "built": built, "calls": calls, "metered": metered}))

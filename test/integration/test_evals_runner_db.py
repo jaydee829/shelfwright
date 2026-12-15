@@ -37,7 +37,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
     WorkTrope,
 )
-from agentic_librarian.evals import runner
+from agentic_librarian.evals import runner, suite
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.personas import template_email
 from alembic import command
@@ -143,7 +143,7 @@ def test_message_then_save_press_records_picks_and_the_list_change(database: Eng
         }
     )
 
-    with runner.run_database(_server_url(DB_NAME)), runner.recording_enrichment() as recorder:
+    with suite.run_database(_server_url(DB_NAME)), suite.recording_enrichment() as recorder:
         record = runner.run_case(
             case, template_users={"cosy": template_user}, shift_days=3, today=TODAY, open_conversation=open_conversation
         )
