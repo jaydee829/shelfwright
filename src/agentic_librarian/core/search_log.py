@@ -6,8 +6,11 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
 * ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
   grounding per search QUERY, 5,000 a month free across the whole account, then $14 per
   1,000. Usage rows count calls, not searches, so the count is logged here and summed by a
-  log-based metric. ``search_queries`` is the number of queries in the response's grounding
-  record; Google can bill searches the record leaves out, so it is a lower bound.
+  log-based metric. On the scouts' Interactions transport ``search_queries`` is the API's own
+  ``usage.grounding_tool_count`` for google_search (else the queries its search steps list).
+  On generateContent (the rollback transport, web_identify and the ADK Explorer) it is the
+  number of queries in the grounding record, which leaves uncited searches out on Gemini 3+,
+  so there it is a lower bound.
 * ``gemini_model_rerouted`` (WARNING), when a response names a model that is not the one
   requested. Usage rows keep the REQUESTED name because the grounded budgets count rows by it
   (core/budgets); this line is how a silent reroute (gemini-2.5-flash -> 3.5 Flash-Lite,
@@ -54,8 +57,9 @@ def log_grounded_search(
     Args:
         requested_model: The model the call asked for.
         model_version: The model the response says answered; None when it says nothing.
-        search_queries: Queries in the grounding record (0 when it lists none); None, and
-            left out of the line, when the provider cannot report them.
+        search_queries: Searches the call ran, as the transport reports them (see the module
+            docstring); 0 when none; None, and left out of the line, when the provider cannot
+            report them.
         grounding_record: ``absent``, ``empty`` or ``present`` (scouts.grounded_llm).
         caller: The code path that made the call, e.g. ``grounded_llm.generate``.
     """

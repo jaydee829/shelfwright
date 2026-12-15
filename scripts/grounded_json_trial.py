@@ -16,6 +16,7 @@ in memory, so no usage row is written; calls and tokens are counted instead.
 
     python scripts/grounded_json_trial.py --dry-run
     python scripts/grounded_json_trial.py --editions 20 --works 10 --seed 193 --out report.json
+    python scripts/grounded_json_trial.py --variants schema_search --seed 193 --out report.json
 
 DATABASE_URL, GEMINI_API_KEY and HARDCOVER_API_KEY come from the environment; only the
 database host and port are printed.
@@ -370,7 +371,9 @@ def _no_db_metering(tokens: Counter):
     return record
 
 
-def run_trial(items: list[dict[str, Any]], tokens: Counter) -> list[dict[str, Any]]:
+def run_trial(
+    items: list[dict[str, Any]], tokens: Counter, variants: list[str] | tuple[str, ...] = VARIANTS
+) -> list[dict[str, Any]]:
     llm = GeminiGroundedLLM()
     hardcover = HardcoverScout()
     results: list[dict[str, Any]] = []
@@ -379,7 +382,7 @@ def run_trial(items: list[dict[str, Any]], tokens: Counter) -> list[dict[str, An
         if not item["author"]:
             continue
         hc = _hardcover_answer(hardcover, item["title"], item["author"]) if item["kind"] == "audiobook" else None
-        for variant in VARIANTS:
+        for variant in variants:
             time.sleep(PAUSE_SECONDS)
             before = Counter(tokens)
             row: dict[str, Any] = {"variant": variant, "kind": item["kind"], "title": item["title"]}
@@ -488,7 +491,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=193, help="random-sample seed (default 193)")
     parser.add_argument("--out", type=Path, default=Path("grounded_json_trial.json"), help="JSON report path")
     parser.add_argument("--dry-run", action="store_true", help="print the selection only; no model or Hardcover calls")
+    parser.add_argument(
+        "--variants",
+        nargs="+",
+        choices=VARIANTS,
+        default=list(VARIANTS),
+        help="variants to run, e.g. --variants schema_search (default: all)",
+    )
     return parser.parse_args(argv)
+
+
+def build_report(
+    args: argparse.Namespace, tokens: Counter, summary: dict[str, dict[str, Any]], rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The JSON report. The transport is recorded because the searched rate depends on it:
+    generateContent's grounding record leaves uncited searches out (GH #193)."""
+    return {
+        "generated_at": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
+        "args": {"editions": args.editions, "works": args.works, "seed": args.seed, "variants": list(args.variants)},
+        "grounding_model": grounding_model_name(),
+        "transport": grounded_llm.grounded_transport(),
+        "model_calls": dict(tokens),
+        "summary": summary,
+        "items": rows,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -508,17 +534,9 @@ def main(argv: list[str] | None = None) -> int:
 
     tokens: Counter = Counter()
     grounded_llm.record_llm_call = _no_db_metering(tokens)
-    rows = run_trial(items, tokens)
+    rows = run_trial(items, tokens, args.variants)
     summary = summarise(rows)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    report = {
-        "generated_at": stamp,
-        "args": {"editions": args.editions, "works": args.works, "seed": args.seed},
-        "grounding_model": grounding_model_name(),
-        "model_calls": dict(tokens),
-        "summary": summary,
-        "items": rows,
-    }
+    report = build_report(args, tokens, summary, rows)
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"\nReport: {args.out}")
     print_summary(summary)

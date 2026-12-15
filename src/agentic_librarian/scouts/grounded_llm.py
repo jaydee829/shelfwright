@@ -10,9 +10,11 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Generic, Protocol, TypeVar, runtime_checkable
 
 from google import genai
+from google.genai import _interactions as genai_ix_errors
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, ValidationError
 
@@ -200,16 +202,167 @@ def _log_grounded_search(model_name: str, response, caller: str) -> None:
         logger.warning("could not log grounded_search for %s", caller, exc_info=True)
 
 
+TRANSPORT_INTERACTIONS = "interactions"
+TRANSPORT_GENERATE_CONTENT = "generate_content"
+_TRANSPORTS = (TRANSPORT_INTERACTIONS, TRANSPORT_GENERATE_CONTENT)
+
+
+def grounded_transport() -> str:
+    """The Gemini API the scouts' provider calls, from ``GROUNDED_TRANSPORT``.
+
+    ``interactions`` (default) reports every search the model runs; ``generate_content`` is the
+    rollback path for the rollout, because its ``groundingMetadata`` leaves uncited searches out
+    on Gemini 3+ (GH #193). Read per call, so an operator can flip it on a running process.
+
+    Raises:
+        ValueError: The setting names neither transport; a typo must not silently pick one.
+    """
+    value = os.environ.get("GROUNDED_TRANSPORT", TRANSPORT_INTERACTIONS).strip().lower() or TRANSPORT_INTERACTIONS
+    if value not in _TRANSPORTS:
+        raise ValueError(f"Unknown GROUNDED_TRANSPORT={value!r} (expected one of {_TRANSPORTS}).")
+    return value
+
+
+@dataclass(frozen=True)
+class _InteractionResult:
+    """What the scouts need from one interaction, independent of the SDK's response types."""
+
+    text: str
+    searched: bool
+    search_queries: tuple[str, ...]
+    search_count: int
+    source_uris: tuple[str, ...]
+    model: str | None
+    tokens: tuple[int, int] | None
+
+    @property
+    def grounding_record(self) -> str:
+        # A search step is the record itself, so "absent" (no record at all) cannot happen here.
+        return RECORD_PRESENT if self.searched else RECORD_EMPTY
+
+
+def _read_interaction(interaction) -> _InteractionResult:
+    """Normalise a google-genai ``Interaction`` (``client.interactions.create``).
+
+    Searches come from the ``google_search_call`` steps (``arguments.queries``), which list every
+    search, cited or not. The billed count is ``usage.grounding_tool_count`` for
+    ``google_search``, falling back to the listed queries when the API leaves it out. Sources are
+    the ``url_citation`` annotations on the output text; under a response schema there are none.
+    """
+    steps = getattr(interaction, "steps", None) or []
+    queries: list[str] = []
+    search_steps = 0
+    texts: list[str] = []
+    uris: list[str] = []
+    for step in steps:
+        step_type = getattr(step, "type", None)
+        if step_type == "google_search_call":
+            search_steps += 1
+            args = getattr(step, "arguments", None)
+            queries.extend(q for q in (getattr(args, "queries", None) or []) if isinstance(q, str) and q)
+        elif step_type == "model_output":
+            for content in getattr(step, "content", None) or []:
+                if getattr(content, "type", None) != "text":
+                    continue
+                if isinstance(getattr(content, "text", None), str):
+                    texts.append(content.text)
+                for note in getattr(content, "annotations", None) or []:
+                    url = getattr(note, "url", None)
+                    if (
+                        getattr(note, "type", None) == "url_citation"
+                        and isinstance(url, str)
+                        and url
+                        and url not in uris
+                    ):
+                        uris.append(url)
+    output_text = getattr(interaction, "output_text", None)
+    text = output_text if isinstance(output_text, str) and output_text else "".join(texts)
+
+    usage = getattr(interaction, "usage", None)
+    search_count = len(queries)
+    tokens = None
+    if usage is not None:
+        for entry in getattr(usage, "grounding_tool_count", None) or []:
+            if getattr(entry, "type", None) == "google_search" and getattr(entry, "count", None) is not None:
+                search_count = int(entry.count)
+
+        def count(name: str) -> int:
+            return int(getattr(usage, name, 0) or 0)
+
+        # Billed the way gemini_token_counts bills generateContent: search results read back are
+        # input, thinking is output.
+        tokens = (
+            count("total_input_tokens") + count("total_tool_use_tokens"),
+            count("total_output_tokens") + count("total_thought_tokens"),
+        )
+    model = getattr(interaction, "model", None)
+    return _InteractionResult(
+        text=text,
+        searched=search_steps > 0,
+        search_queries=tuple(queries),
+        search_count=search_count,
+        source_uris=tuple(uris),
+        model=model if isinstance(model, str) and model else None,
+        tokens=tokens,
+    )
+
+
+def _validated(schema: type[BaseModel], text: str, caller: str) -> BaseModel | None:
+    """``text`` validated into ``schema``; None when it is empty or does not validate."""
+    if not text:
+        return None
+    try:
+        return schema.model_validate_json(json_payload(text))
+    except ValidationError:
+        logger.warning("%s: response did not validate against %s", caller, schema.__name__)
+        return None
+
+
 class GeminiGroundedLLM:
-    """Grounded generation via Gemini's google_search tool — the prior scout behavior, relocated."""
+    """Grounded generation via Gemini's google_search tool, over the Interactions API by default
+    (``GROUNDED_TRANSPORT``)."""
 
     def __init__(self, api_key: str | None = None, model_name: str | None = None):
         self.api_key = api_key or gemini_api_key()
         self.model_name = model_name or grounding_model_name()
+        # The SDK builds the Interactions client from these same http_options (timeout per
+        # request, retry_options translated to its retry config), so both transports share them.
         self._client = genai.Client(api_key=self.api_key, http_options=genai_http_options())
+
+    def _interact(
+        self, prompt: str, grounded: bool, caller: str, schema: type[BaseModel] | None = None
+    ) -> _InteractionResult:
+        """One metered (and, when grounded, logged) Interactions call."""
+        kwargs: dict = {"model": self.model_name, "input": prompt, "store": False}
+        if grounded:
+            kwargs["tools"] = [{"type": "google_search"}]
+        if schema is not None:
+            kwargs["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": schema.model_json_schema(),
+            }
+        result = _read_interaction(self._client.interactions.create(**kwargs))
+        warn_if_rerouted(self.model_name, SimpleNamespace(model_version=result.model), caller)
+        if result.tokens is not None:
+            record_llm_call("gemini", self.model_name, *result.tokens)
+        if grounded:
+            try:
+                log_grounded_search(
+                    requested_model=self.model_name,
+                    model_version=result.model,
+                    search_queries=result.search_count,
+                    grounding_record=result.grounding_record,
+                    caller=caller,
+                )
+            except Exception:  # noqa: BLE001 - the call is paid for; its answer matters more
+                logger.warning("could not log grounded_search for %s", caller, exc_info=True)
+        return result
 
     def generate(self, prompt: str, grounded: bool = True) -> str:
         use_grounding = grounded and os.environ.get("USE_SEARCH_GROUNDING", "1") == "1"
+        if grounded_transport() == TRANSPORT_INTERACTIONS:
+            return self._interact(prompt, use_grounding, "grounded_llm.generate").text
         response = self._client.models.generate_content(
             model=self.model_name,
             contents=prompt,
@@ -228,6 +381,9 @@ class GeminiGroundedLLM:
         NEED fresh web evidence must check ``search_queries``. Unlike ``generate``, this
         ignores USE_SEARCH_GROUNDING: a caller asking for grounding evidence gets the tool.
         """
+        if grounded_transport() == TRANSPORT_INTERACTIONS:
+            result = self._interact(prompt, True, "grounded_llm.generate_with_grounding")
+            return GroundedAnswer(result.text, result.search_queries, result.source_uris, result.grounding_record)
         response = self._client.models.generate_content(
             model=self.model_name,
             contents=prompt,
@@ -254,6 +410,30 @@ class GeminiGroundedLLM:
             SchemaUnsupportedError: The API answered 400, i.e. rejected the schema or the
                 schema-plus-search combination for this model.
         """
+        if grounded_transport() == TRANSPORT_INTERACTIONS:
+            return self._interact_json(prompt, schema, grounded, caller)
+        return self._generate_content_json(prompt, schema, grounded, caller)
+
+    def _interact_json(self, prompt: str, schema: type[BaseModel], grounded: bool, caller: str) -> StructuredAnswer:
+        def attempt() -> tuple[_InteractionResult, BaseModel | None]:
+            try:
+                result = self._interact(prompt, grounded, caller, schema=schema)
+            except genai_ix_errors.BadRequestError as exc:
+                raise SchemaUnsupportedError(
+                    f"{self.model_name} rejected the response schema (grounded={grounded}): {exc}"
+                ) from exc
+            return result, _validated(schema, result.text, caller)
+
+        result, data = attempt()
+        if data is None:
+            result, data = attempt()
+        return StructuredAnswer(
+            data, result.searched, result.search_queries, result.source_uris, result.grounding_record, result.text
+        )
+
+    def _generate_content_json(
+        self, prompt: str, schema: type[BaseModel], grounded: bool, caller: str
+    ) -> StructuredAnswer:
         config = {
             "response_mime_type": "application/json",
             "response_json_schema": schema.model_json_schema(),

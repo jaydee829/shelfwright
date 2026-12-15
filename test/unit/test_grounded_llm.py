@@ -42,6 +42,7 @@ def test_gemini_generate_grounded_and_plain(monkeypatch):
             self.models = FakeModels()
 
     monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
     monkeypatch.setenv("USE_SEARCH_GROUNDING", "1")
     monkeypatch.setenv("GROUNDING_MODEL", "gemini-test")
 
@@ -69,6 +70,7 @@ def test_gemini_respects_use_search_grounding_flag(monkeypatch):
             self.models = FakeModels()
 
     monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
     monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
     gl.GeminiGroundedLLM(api_key="k").generate("p", grounded=True)
     assert captured["config"]["tools"] == []
@@ -169,6 +171,7 @@ def _gemini_returning(monkeypatch, response, captured):
             self.models = FakeModels()
 
     monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
     monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: None)
     return gl.GeminiGroundedLLM(api_key="k")
 
@@ -310,6 +313,7 @@ def _gemini_sequence(monkeypatch, items, calls, usage=None):
             self.models = FakeModels()
 
     monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
     monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: usage.append(a) if usage is not None else None)
     return gl.GeminiGroundedLLM(api_key="k", model_name="gemini-test")
 
@@ -440,3 +444,367 @@ def test_claude_generate_json_validates_and_reports_unknown_search(monkeypatch):
     assert prompts[0][0].startswith("p")
     assert "narrators" in prompts[0][0]
     assert prompts[0][1] is True
+
+
+# --- the Interactions transport (the default; GH #193 Task 2b) -------------------------------------------
+# Fakes are real SDK ``Interaction`` objects built from wire JSON shaped like the 2026-12-15 capture
+# (schema + google_search, store=false): google_search_call steps carry ``arguments.queries``, a
+# google_search_result and a thought step follow, and the answer is a model_output step's text content.
+
+
+def _ix(
+    text: str | None = _GOOD,
+    search_steps: tuple[tuple[str, ...], ...] = (),
+    tool_count: int | None = None,
+    model: str = "gemini-test",
+    usage: dict | None = None,
+    annotations: list[dict] | None = None,
+):
+    from google.genai import interactions
+
+    steps: list[dict] = []
+    for n, queries in enumerate(search_steps):
+        steps.append(
+            {
+                "type": "google_search_call",
+                "id": f"call_{n}",
+                "arguments": {"queries": list(queries)},
+                "search_type": "web_search",
+            }
+        )
+        steps.append(
+            {"type": "google_search_result", "call_id": f"call_{n}", "result": [{"search_suggestions": "<p/>"}]}
+        )
+    steps.append({"type": "thought", "signature": "sig"})
+    if text is not None:
+        content = {"type": "text", "text": text}
+        if annotations is not None:
+            content["annotations"] = annotations
+        steps.append({"type": "model_output", "content": [content]})
+    wire_usage = {
+        "total_input_tokens": 77,
+        "total_output_tokens": 39,
+        "total_tool_use_tokens": 0,
+        "total_thought_tokens": 0,
+        **(usage or {}),
+    }
+    if tool_count is not None:
+        wire_usage["grounding_tool_count"] = [{"type": "google_search", "count": tool_count}]
+    return interactions.Interaction.model_validate(
+        {"status": "completed", "object": "interaction", "model": model, "usage": wire_usage, "steps": steps}
+    )
+
+
+def _ix_sequence(monkeypatch, items, calls, usage=None, transport="interactions"):
+    """Fake client whose ``interactions.create`` returns (or raises) ``items`` in order and records
+    its kwargs. ``generate_content`` fails the test: this transport must never reach it."""
+    queue = list(items)
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class FakeModels:
+        def generate_content(self, **_kwargs):
+            raise AssertionError("generateContent called on the interactions transport")
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.models = FakeModels()
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    if transport is None:
+        monkeypatch.delenv("GROUNDED_TRANSPORT", raising=False)
+    else:
+        monkeypatch.setenv("GROUNDED_TRANSPORT", transport)
+    monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: usage.append(a) if usage is not None else None)
+    return gl.GeminiGroundedLLM(api_key="k", model_name="gemini-test")
+
+
+def _bad_request(status: int = 400):
+    import httpx
+    from google.genai import _interactions
+
+    response = httpx.Response(status, request=httpx.Request("POST", "https://example.invalid/v1beta/interactions"))
+    cls = _interactions.BadRequestError if status == 400 else _interactions.RateLimitError
+    return cls(f"Error code: {status}", response=response, body={"error": {"code": "invalid_request"}})
+
+
+def _grounded_lines(capsys) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"grounded_search"' in line]
+
+
+@pytest.mark.parametrize("grounded", [True, False])
+def test_interactions_request_carries_schema_tool_and_store_false(monkeypatch, grounded):
+    calls = []
+    llm = _ix_sequence(monkeypatch, [_ix(search_steps=(("q",),))], calls, transport=None)
+    llm.generate_json("the prompt", _Audio, grounded=grounded)
+
+    expected = {
+        "model": "gemini-test",
+        "input": "the prompt",
+        "store": False,
+        "response_format": {"type": "text", "mime_type": "application/json", "schema": _Audio.model_json_schema()},
+    }
+    if grounded:
+        expected["tools"] = [{"type": "google_search"}]
+    assert calls == [expected]
+
+
+def test_interactions_search_steps_become_the_search_record(monkeypatch, capsys):
+    usage = []
+    resp = _ix(search_steps=(("massif audiobook narrators", "massif audible"), ("massif length",)), tool_count=3)
+    answer = _ix_sequence(monkeypatch, [resp], [], usage).generate_json("p", _Audio)
+
+    assert answer == gl.StructuredAnswer(
+        data=_Audio(narrators=["Ray Porter"], audio_minutes=970),
+        searched=True,
+        search_queries=("massif audiobook narrators", "massif audible", "massif length"),
+        source_uris=(),
+        grounding_record=gl.RECORD_PRESENT,
+        raw_text=_GOOD,
+    )
+    assert usage == [("gemini", "gemini-test", 77, 39)]
+    assert len(_grounded_lines(capsys)) == 1
+
+
+def test_interactions_two_queries_in_one_step_keep_their_order(monkeypatch):
+    resp = _ix(search_steps=(("first query", "second query"),), tool_count=2)
+    answer = _ix_sequence(monkeypatch, [resp], []).generate_json("p", _Audio)
+    assert answer.searched is True
+    assert answer.search_queries == ("first query", "second query")
+    assert answer.grounding_record == gl.RECORD_PRESENT
+
+
+def test_interactions_no_search_step_is_searched_false(monkeypatch, capsys):
+    usage = []
+    answer = _ix_sequence(monkeypatch, [_ix()], [], usage).generate_json("p", _Audio, caller="x.y")
+
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert answer.searched is False
+    assert answer.search_queries == ()
+    assert answer.source_uris == ()
+    assert answer.grounding_record == gl.RECORD_EMPTY
+    assert usage == [("gemini", "gemini-test", 77, 39)]
+    (line,) = _grounded_lines(capsys)
+    assert (line["search_queries"], line["grounding_record"], line["caller"]) == (0, gl.RECORD_EMPTY, "x.y")
+
+
+def test_interactions_usage_counts_tool_and_thought_tokens(monkeypatch):
+    usage = []
+    resp = _ix(
+        search_steps=(("q",),),
+        usage={
+            "total_input_tokens": 77,
+            "total_tool_use_tokens": 900,
+            "total_output_tokens": 39,
+            "total_thought_tokens": 120,
+        },
+    )
+    _ix_sequence(monkeypatch, [resp], [], usage).generate_json("p", _Audio)
+    assert usage == [("gemini", "gemini-test", 977, 159)]
+
+
+def test_interactions_reroute_is_warned_and_metered_under_the_requested_name(monkeypatch, capsys):
+    usage = []
+    resp = _ix(search_steps=(("q",),), model="some-other-model")
+    _ix_sequence(monkeypatch, [resp], [], usage).generate_json("p", _Audio, caller="x.y")
+
+    assert [u[1] for u in usage] == ["gemini-test"]
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    (warning,) = [line for line in out if line["message"] == "gemini_model_rerouted"]
+    assert warning == {
+        "severity": "WARNING",
+        "message": "gemini_model_rerouted",
+        "requested_model": "gemini-test",
+        "model_version": "some-other-model",
+        "caller": "x.y",
+    }
+
+
+def test_interactions_grounded_search_line_uses_grounding_tool_count(monkeypatch, capsys):
+    resp = _ix(search_steps=(("q1", "q2"),), tool_count=3)
+    _ix_sequence(monkeypatch, [resp], []).generate_json("p", _Audio, caller="x.y")
+
+    assert _grounded_lines(capsys) == [
+        {
+            "severity": "INFO",
+            "message": "grounded_search",
+            "requested_model": "gemini-test",
+            "model_version": "gemini-test",
+            "search_queries": 3,
+            "grounding_record": gl.RECORD_PRESENT,
+            "caller": "x.y",
+        }
+    ]
+
+
+def test_interactions_grounded_search_line_falls_back_to_the_listed_queries(monkeypatch, capsys):
+    resp = _ix(search_steps=(("q1", "q2"),), tool_count=None)
+    _ix_sequence(monkeypatch, [resp], []).generate_json("p", _Audio)
+    (line,) = _grounded_lines(capsys)
+    assert line["search_queries"] == 2
+
+
+def test_interactions_invalid_then_valid_retries_once(monkeypatch, capsys):
+    calls, usage = [], []
+    items = [
+        _ix('{"narrators": "not a list"}', search_steps=(("q1",),)),
+        _ix(_GOOD, search_steps=(("q2",),)),
+    ]
+    answer = _ix_sequence(monkeypatch, items, calls, usage).generate_json("p", _Audio)
+
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert answer.data == _Audio(narrators=["Ray Porter"], audio_minutes=970)
+    assert answer.search_queries == ("q2",)
+    assert answer.raw_text == _GOOD
+    assert [u[1] for u in usage] == ["gemini-test", "gemini-test"]
+    assert len(_grounded_lines(capsys)) == 2
+
+
+def test_interactions_empty_output_is_none(monkeypatch):
+    calls, usage = [], []
+    answer = _ix_sequence(monkeypatch, [_ix(None), _ix(None)], calls, usage).generate_json("p", _Audio)
+    assert len(calls) == 2
+    assert answer.data is None
+    assert answer.raw_text == ""
+    assert answer.searched is False
+    assert len(usage) == 2
+
+
+def test_interactions_400_is_schema_unsupported(monkeypatch):
+    usage = []
+    llm = _ix_sequence(monkeypatch, [_bad_request(400)], [], usage)
+    with pytest.raises(gl.SchemaUnsupportedError, match="gemini-test"):
+        llm.generate_json("p", _Audio)
+    assert usage == []
+
+
+def test_interactions_other_api_errors_propagate(monkeypatch):
+    from google.genai import _interactions
+
+    with pytest.raises(_interactions.RateLimitError):
+        _ix_sequence(monkeypatch, [_bad_request(429)], []).generate_json("p", _Audio)
+
+
+def test_interactions_prose_citations_become_source_uris(monkeypatch):
+    calls = []
+    annotations = [
+        {"type": "url_citation", "url": "https://redirect/a", "title": "libro.fm", "start_index": 0, "end_index": 64},
+        {
+            "type": "url_citation",
+            "url": "https://redirect/b",
+            "title": "audible.com",
+            "start_index": 66,
+            "end_index": 121,
+        },
+        {
+            "type": "url_citation",
+            "url": "https://redirect/a",
+            "title": "libro.fm",
+            "start_index": 125,
+            "end_index": 271,
+        },
+    ]
+    resp = _ix("Narrated by Ray Porter.", search_steps=(("q1", "q2"),), tool_count=2, annotations=annotations)
+    answer = _ix_sequence(monkeypatch, [resp], calls).generate_with_grounding("p")
+
+    assert answer == gl.GroundedAnswer(
+        "Narrated by Ray Porter.", ("q1", "q2"), ("https://redirect/a", "https://redirect/b"), gl.RECORD_PRESENT
+    )
+    assert calls == [{"model": "gemini-test", "input": "p", "store": False, "tools": [{"type": "google_search"}]}]
+
+
+def test_generate_and_generate_with_grounding_use_interactions(monkeypatch, capsys):
+    calls, usage = [], []
+    items = [_ix("A", search_steps=(("q",),)), _ix("B"), _ix("C", search_steps=(("q",),))]
+    llm = _ix_sequence(monkeypatch, items, calls, usage, transport=None)
+    monkeypatch.setenv("USE_SEARCH_GROUNDING", "1")
+
+    assert llm.generate("p1", grounded=True) == "A"
+    assert llm.generate("p2", grounded=False) == "B"
+    # The evidence method always offers the tool, even where generate() would not.
+    monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
+    assert llm.generate_with_grounding("p3") == gl.GroundedAnswer("C", ("q",), (), gl.RECORD_PRESENT)
+
+    tool = [{"type": "google_search"}]
+    assert calls == [
+        {"model": "gemini-test", "input": "p1", "store": False, "tools": tool},
+        {"model": "gemini-test", "input": "p2", "store": False},
+        {"model": "gemini-test", "input": "p3", "store": False, "tools": tool},
+    ]
+    assert usage == [("gemini", "gemini-test", 77, 39)] * 3
+    lines = _grounded_lines(capsys)
+    assert [line["caller"] for line in lines] == ["grounded_llm.generate", "grounded_llm.generate_with_grounding"]
+
+
+def test_interactions_generate_respects_use_search_grounding_flag(monkeypatch, capsys):
+    calls = []
+    llm = _ix_sequence(monkeypatch, [_ix("x")], calls)
+    monkeypatch.setenv("USE_SEARCH_GROUNDING", "0")
+    llm.generate("p", grounded=True)
+    assert "tools" not in calls[0]
+    assert _grounded_lines(capsys) == []
+
+
+def test_transport_setting_selects_generate_content(monkeypatch):
+    calls = []
+    gc_calls = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            raise AssertionError("interactions.create called on the generate_content transport")
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            gc_calls.append(config)
+            return _json_response(_GOOD, ["q"])
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.models = FakeModels()
+            self.interactions = FakeInteractions()
+
+    monkeypatch.setattr(gl.genai, "Client", FakeClient)
+    monkeypatch.setattr(gl, "record_llm_call", lambda *a, **k: None)
+    llm = gl.GeminiGroundedLLM(api_key="k", model_name="gemini-test")
+    # Read at call time, so an operator can flip it without rebuilding the provider.
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "generate_content")
+
+    llm.generate("p")
+    llm.generate_with_grounding("p")
+    answer = llm.generate_json("p", _Audio)
+
+    assert calls == []
+    assert len(gc_calls) == 3
+    assert answer.grounding_record == gl.RECORD_PRESENT
+
+
+def test_unknown_transport_fails_loudly(monkeypatch):
+    llm = _ix_sequence(monkeypatch, [_ix()], [], transport="interaction")  # typo
+    with pytest.raises(ValueError, match="GROUNDED_TRANSPORT"):
+        llm.generate("p")
+
+
+def test_interactions_calls_carry_the_shared_timeout_and_retry_options(monkeypatch):
+    """The provider builds one genai.Client with genai_http_options(); the SDK must carry its
+    timeout and retry policy into the Interactions resource, or a hung or 503'd scout call would
+    run unbounded or fail on the first blip. Built for real, no network."""
+    from agentic_librarian.llm_retry import GENAI_TIMEOUT_MS, RETRY_OPTIONS
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    config = gl.GeminiGroundedLLM(api_key="test-key")._client.interactions.sdk_configuration
+
+    assert config.timeout_ms == GENAI_TIMEOUT_MS
+    retry = config.retry_config
+    assert retry.max_retries >= RETRY_OPTIONS.attempts - 1
+    assert retry.status_codes_override == [str(code) for code in RETRY_OPTIONS.http_status_codes]
+    assert retry.backoff.initial_interval == int(RETRY_OPTIONS.initial_delay * 1000)
+    assert retry.backoff.max_interval == int(RETRY_OPTIONS.max_delay * 1000)

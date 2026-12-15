@@ -97,3 +97,42 @@ def test_variant_prompts_differ_as_specified():
     assert exact_p.endswith(schema_p)
     trope_exact = trial.build_prompt("schema_exact_search", "trope", "Dune", "Frank Herbert")
     assert '"Dune Frank Herbert tropes themes"' in trope_exact.splitlines()[0]
+
+
+def test_variants_flag_defaults_to_all_and_selects_one():
+    assert trial.parse_args([]).variants == list(trial.VARIANTS)
+    assert trial.parse_args(["--variants", "schema_search"]).variants == ["schema_search"]
+    with pytest.raises(SystemExit):
+        trial.parse_args(["--variants", "schema_serch"])
+
+
+def test_run_trial_asks_only_the_chosen_variants(monkeypatch):
+    asked: list[str] = []
+
+    def fake_ask(llm, variant, schema, prompt):
+        asked.append(variant)
+        return {"data": None, "searched": True, "queries": ["q"], "sources": 0}
+
+    monkeypatch.setattr(trial, "GeminiGroundedLLM", lambda: object())
+    monkeypatch.setattr(trial, "HardcoverScout", lambda: object())
+    monkeypatch.setattr(trial, "_ask", fake_ask)
+    monkeypatch.setattr(trial, "PAUSE_SECONDS", 0)
+    items = [{"kind": "trope", "title": "Dune", "author": "Frank Herbert", "stored_tropes": []}]
+
+    rows = trial.run_trial(items, trial.Counter(), variants=["schema_search"])
+
+    assert asked == ["schema_search"]
+    assert [r["variant"] for r in rows] == ["schema_search"]
+
+
+def test_report_records_the_transport_and_variants(monkeypatch):
+    monkeypatch.setenv("GROUNDED_TRANSPORT", "interactions")
+    args = trial.parse_args(["--variants", "schema_search", "--seed", "7"])
+
+    report = trial.build_report(args, trial.Counter(calls=2), {"schema_search": {}}, [])
+
+    assert report["transport"] == "interactions"
+    assert report["args"] == {"editions": 20, "works": 10, "seed": 7, "variants": ["schema_search"]}
+    assert report["model_calls"] == {"calls": 2}
+    assert report["summary"] == {"schema_search": {}}
+    assert report["items"] == []
