@@ -163,13 +163,13 @@
 ### Task 5: A model setting per agent
 
 **Files:**
-- Modify: `src/agentic_librarian/agents/services.py` (`_model_name`, the three agent constructors), `src/agentic_librarian/agents/runtime.py` (the fallback model name in `_record_event_usage`), `docs/project_notes/key_facts.md`
+- Modify: `src/agentic_librarian/agents/services.py` (`_model_name`, the three agent constructors), `docs/project_notes/key_facts.md`. After PR #246, usage rows take their fallback model name from the calling agent's own model (`agents/metering.py`), so nothing in `runtime.py` needs to change; confirm that with a test that a row for the Critic carries `CRITIC_MODEL` when the response has no model version.
 - Test: `test/unit/test_agent_services.py`
 
 **Interfaces:**
 - Produces: `model_for(agent: Literal["librarian", "analyst", "critic"]) -> str`, reading `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`, each falling back to `GEMINI_MODEL`, then `"gemini-3.1-flash-lite"`. The Explorer keeps `core.tiers.grounding_model_name()`.
 
-- **Order:** start this task after the sub-agent metering PR (`fix/193-meter-subagent-usage`) has merged, since both change `agents/services.py` and `agents/runtime.py`.
+- **Order:** start this task after the sub-agent metering PR (#246) has merged, since both change `agents/services.py`. That PR also builds every runner through `agents.metering.metered_runner`; Task 9's runner must build its mesh runner the same way (`runtime.build_runner`), never a bare `Runner`, or the eval's usage rows go missing.
 
 - [ ] **Step 1: Failing tests.** `test_each_agent_reads_its_own_setting` (three settings, three different models on the built agents); `test_unset_settings_fall_back_to_gemini_model`; `test_all_unset_is_todays_default`; `test_blank_setting_is_treated_as_unset`.
 - [ ] **Step 2:** FAIL. **Step 3:** implement; the settings are read when the mesh is built, as `GEMINI_MODEL` is today. **Step 4:** run `test_agent_services.py`, `test_agent_runtime.py`, `test_runtime_pipeline.py`: PASS. Ruff.
