@@ -39,6 +39,7 @@ reader asked for: "nothing gory" is `"gor"`, not also `"violen"`.
 | `reader` | yes | Who is talking: a persona key (the file name in `evals/personas`), or `reader_a` / `reader_b` for the real readers when they are available. |
 | `tags` | no | Labels for picking out groups of cases, e.g. `["smoke"]`. |
 | `steps` | yes | One or more steps, in order. |
+| `holdout` | no | `true` runs the case against the reader's hold-out variant (books withheld from the reader's history) and scores it with the hold-out grader. The case needs a step that expects `move = "recommend"`. Whether the reader has a hold-out variant is checked before any case runs. Default `false`. |
 
 ## Fields of a step
 
@@ -77,6 +78,8 @@ hold, not the exact sequence of calls or the exact words.
 | `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
 | `picks` | A table of checks on the presented picks (below). |
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
+| `calls_in_order` | Pairs `[earlier, later]` of tool or agent names, e.g. `[["present_recommendations", "save_to_read"]]`. Every call of `later` in the step must follow some call of `earlier` that had ended before it started. If `later` is never called there is nothing to order (not checkable); if it is called and `earlier` never is, or every `earlier` call came after it, the case fails. Calls without recorded timing, or running at the same time, have no order (not checkable). Names are checked like `tools_any`. |
+| `judge_note` | What the case-note judge should check about this reply, in plain words. Free text. In a case for a real reader it names no title, author or series, as everywhere else in that reader's case files. |
 
 Tool and agent names are the ones a trace reports: the agents `Librarian`, `Analyst`,
 `Explorer`, `Critic`, and the tools they are given, such as `get_recommendation_candidates`
@@ -91,6 +94,10 @@ check pass quietly.
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
+| `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
+| `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
+| `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Not for real readers, whose cases hold no titles. |
+| `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
 
 The `must_not_have_*` checks judge only the step they are written in; a later step that wants
 the same check restates it. A pick that could not be checked is reported as such, never as a pass.
@@ -112,6 +119,7 @@ on it.
 | `history_added` | Books newly in the reader's history during the step: works read after it that were not read before it. A re-read of a book already in the history adds a row but counts 0 here, so a re-read cannot be checked this way. |
 | `to_read_added` | Books newly on the To Read list (saved or reading) during the step. |
 | `dismissed_added` | Books newly dismissed during the step. |
+| `saved_picks_of_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: the books added to To Read in this step are exactly that step's picks (no more, no fewer). A pick already on the list before the step cannot count as added. Not checkable when that step presented nothing or errored. |
 
 Unknown fields are refused everywhere, so a typo such as `exclude_expcted` fails loudly
 instead of being ignored.

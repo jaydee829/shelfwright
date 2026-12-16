@@ -17,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from agentic_librarian.core.formats import CANONICAL_FORMATS
 from agentic_librarian.evals.errors import EvalInputError
 
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -65,6 +66,20 @@ class PickExpect(_Strict):
     must_not_have_genres: list[str] = []
     must_not_have_tropes: list[str] = []
     must_not_have_styles: list[str] = []
+    # Canonical format name: a variant spelling would never equal a stored format, so it is refused.
+    must_have_format: str | None = None
+    new_authors_only: bool = False
+    # Fragments matched like the must_not_have_* ones; each must name some pick's title.
+    expect_titles: list[str] = []
+    # 1-based number of an earlier recommending step none of whose picks may be presented again.
+    not_from_step: int | None = Field(default=None, ge=1)
+
+    @field_validator("must_have_format")
+    @classmethod
+    def _canonical_format(cls, value: str | None) -> str | None:
+        if value is not None and value not in CANONICAL_FORMATS:
+            raise EvalInputError(f"unknown format {value!r}; use one of {', '.join(CANONICAL_FORMATS)}")
+        return value
 
 
 class WriteExpect(_Strict):
@@ -73,6 +88,8 @@ class WriteExpect(_Strict):
     history_added: int | None = Field(default=None, ge=0)
     to_read_added: int | None = Field(default=None, ge=0)
     dismissed_added: int | None = Field(default=None, ge=0)
+    # 1-based number of an earlier recommending step: the works added to To Read are exactly its picks.
+    saved_picks_of_step: int | None = Field(default=None, ge=1)
 
 
 class Expect(_Strict):
@@ -84,6 +101,11 @@ class Expect(_Strict):
     exclude_expected: list[str] = []
     picks: PickExpect | None = None
     writes: WriteExpect | None = None
+    # Each [earlier, later]: every call of `later` follows a call of `earlier` that had ended.
+    calls_in_order: list[tuple[str, str]] = []
+    # What the case-note judge checks; free text, and in a real reader's case it names no title,
+    # author or series (see the README).
+    judge_note: str | None = None
 
     @field_validator("tools_any", "tools_none")
     @classmethod
@@ -92,6 +114,14 @@ class Expect(_Strict):
         if unknown:
             raise EvalInputError(f"unknown tool or agent name {', '.join(repr(n) for n in unknown)}")
         return names
+
+    @field_validator("calls_in_order")
+    @classmethod
+    def _known_pairs(cls, pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        unknown = [n for pair in pairs for n in pair if n not in KNOWN_TOOL_NAMES]
+        if unknown:
+            raise EvalInputError(f"unknown tool or agent name {', '.join(repr(n) for n in unknown)}")
+        return pairs
 
 
 class Step(_Strict):
@@ -129,6 +159,9 @@ class Case(_Strict):
     reader: str
     tags: list[str] = []
     steps: list[Step] = Field(min_length=1)
+    # Run against the reader's hold-out variant and scored by the hold-out grader. Whether the
+    # variant exists is the suite's check, made before any case runs.
+    holdout: bool = False
 
     @field_validator("id")
     @classmethod
@@ -153,6 +186,36 @@ class Case(_Strict):
                     )
             elif self.press_target(index) is None:
                 raise EvalInputError(f"step {number}: press has no earlier step that expects move 'recommend'")
+        return self
+
+    @model_validator(mode="after")
+    def _earlier_step_references(self) -> "Case":
+        for index, step in enumerate(self.steps):
+            expect = step.expect
+            if expect is None:
+                continue
+            references = (
+                ("not_from_step", expect.picks.not_from_step if expect.picks else None),
+                ("saved_picks_of_step", expect.writes.saved_picks_of_step if expect.writes else None),
+            )
+            for field, target_number in references:
+                if target_number is None:
+                    continue
+                if target_number > index:
+                    raise EvalInputError(
+                        f"step {index + 1}: {field} must point at an earlier step; got {target_number}"
+                    )
+                target = self.steps[target_number - 1].expect
+                if target is None or target.move != "recommend":
+                    raise EvalInputError(
+                        f"step {index + 1}: {field} {target_number} is not a step that expects move 'recommend'"
+                    )
+        return self
+
+    @model_validator(mode="after")
+    def _holdout_needs_a_recommendation(self) -> "Case":
+        if self.holdout and not any(s.expect is not None and s.expect.move == "recommend" for s in self.steps):
+            raise EvalInputError("field 'holdout': a hold-out case needs a step that expects move 'recommend'")
         return self
 
     def press_target(self, index: int) -> int | None:

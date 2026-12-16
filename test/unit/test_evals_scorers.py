@@ -1,5 +1,6 @@
 """Code scorers: pass, fail and not-checkable on small hand-built records."""
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -27,6 +28,7 @@ def state(**ids: set[str]) -> ReaderState:
         **{f: frozenset(ids.get(f, set())) for f in fields},
         history_titles=frozenset(ids.get("history_titles", set())),
         to_read_titles=frozenset(ids.get("to_read_titles", set())),
+        history_authors=frozenset(ids.get("history_authors", set())),
     )
 
 
@@ -47,6 +49,10 @@ def pick(work_id: str, position: int = 0, **kw) -> Pick:
 
 def call(name: str, agent: str = "Librarian", tool_type: str = "FunctionTool", **args) -> ToolCall:
     return ToolCall(agent=agent, name=name, tool_type=tool_type, args=args, result=None)
+
+
+def timed(name: str, start: int | None, end: int | None, agent: str = "Librarian", **args) -> ToolCall:
+    return replace(call(name, agent=agent, **args), started_ns=start, ended_ns=end)
 
 
 def step(index: int = 1, **kw) -> StepRecord:
@@ -95,16 +101,24 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 
 # The two rates count steps instead of naming them; they have their own tests.
 _RATES = ("refusal_rate", "reasons_given")
-_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in _RATES]
+# earlier_picks reads two steps, so it has its own errored-step tests (further down).
+_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in (*_RATES, "earlier_picks")]
 
 
 def _everything_expected() -> Case:
     return case(
         say(
-            picks={"count": 3, "must_not_have_genres": ["horror"]},
+            picks={
+                "count": 3,
+                "must_not_have_genres": ["horror"],
+                "must_have_format": "audiobook",
+                "new_authors_only": True,
+                "expect_titles": ["Dune"],
+            },
             tools_any=["get_recommendation_candidates"],
             exclude_expected=["gor"],
             writes={"to_read_added": 0},
+            calls_in_order=[("present_recommendations", "save_to_read")],
         )
     )
 
@@ -602,14 +616,6 @@ def test_why_grounded_fails_a_title_the_reader_never_read() -> None:
     assert score.value is False and "Emma" in score.rationale
 
 
-def test_a_title_logged_and_cited_in_the_same_turn_counts_as_known() -> None:
-    p = pick("a", tropes=("heist",))
-    s1 = grounded_step(
-        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(history_titles={"Dune"})
-    )
-    assert scorers.why_grounded(record(s1), case(say())).value is True
-
-
 def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
     # Owner, 2026-12-16: "more like the one I saved" is a true reason; the app keeps it too.
     p = pick("a", tropes=("heist",))
@@ -623,12 +629,72 @@ def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
     assert scorers.why_grounded(record(s1), case(say())).value is True
 
 
-def test_a_title_saved_and_cited_in_the_same_turn_counts_as_known() -> None:
+def _written_then_cited(
+    write: str, write_at: tuple[int, int], present_at: tuple[int, int], after: dict, **kw
+) -> scorers.Score:
+    p = pick("a", tropes=("heist",))
+    presenting = replace(
+        present({"work_id": "a", "because_title": "Dune"}), started_ns=present_at[0], ended_ns=present_at[1]
+    )
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(timed(write, *write_at, title="Dune"), presenting),
+        state_after=state(**after),
+        **kw,
+    )
+    return scorers.why_grounded(record(s1), case(say()))
+
+
+@pytest.mark.parametrize(
+    ("write", "after"),
+    [
+        ("add_book_to_history", {"history_titles": {"Dune"}}),
+        ("save_to_read", {"to_read_titles": {"Dune"}}),
+        ("update_reading_status", {"to_read_titles": {"Dune"}}),
+    ],
+)
+def test_why_grounded_title_saved_before_presenting_passes(write: str, after: dict) -> None:
+    score = _written_then_cited(write, (10, 20), (30, 40), after)
+    assert score.value is True
+
+
+def test_why_grounded_title_saved_after_presenting_fails() -> None:
+    score = _written_then_cited("save_to_read", (50, 60), (30, 40), {"to_read_titles": {"Dune"}})
+    assert score.value is False
+    assert "Dune" in score.rationale and "step 1" in score.rationale
+
+
+@pytest.mark.parametrize("overlap", [((10, 35), (30, 40)), ((None, None), (30, 40)), ((10, 20), (None, None))])
+def test_why_grounded_order_unknown_is_not_checkable(overlap: tuple[tuple, tuple]) -> None:
+    score = _written_then_cited("save_to_read", overlap[0], overlap[1], {"to_read_titles": {"Dune"}})
+    assert score.value is None
+
+
+def test_why_grounded_a_write_that_never_reached_the_state_does_not_ground_a_title() -> None:
+    # The call came first but the book is in neither list afterwards (the app refused it).
+    assert _written_then_cited("save_to_read", (10, 20), (30, 40), {}).value is False
+
+
+def test_why_grounded_a_title_in_the_state_with_no_write_call_is_not_checkable() -> None:
     p = pick("a", tropes=("heist",))
     s1 = grounded_step(
-        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(to_read_titles={"Dune"})
+        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(history_titles={"Dune"})
     )
+    assert scorers.why_grounded(record(s1), case(say())).value is None
+
+
+def test_why_grounded_a_title_known_before_the_step_needs_no_order() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = step(1, picks=(p,), tool_calls=(present({"work_id": "a", "because_title": "Dune"}),),
+              state_before=state(history_titles={"Dune"}))  # fmt: skip
     assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_why_grounded_baseline_records_without_timing_are_not_checkable_for_a_same_step_title() -> None:
+    # A record stored before call timing existed: the write call carries no times.
+    score = _written_then_cited("save_to_read", (None, None), (None, None), {"to_read_titles": {"Dune"}})
+    assert score.value is None
 
 
 def test_a_list_book_that_cites_itself_is_not_grounded() -> None:
@@ -821,6 +887,259 @@ def test_real_reader_claims_are_not_echoed() -> None:
     assert score.value is False
     assert "Private Book" not in score.rationale and "Secret Trope" not in score.rationale
     assert "w-1" not in score.rationale and "pick 2" in score.rationale
+
+
+# --- calls_in_order ---------------------------------------------------------------------------
+
+_ORDER = [("present_recommendations", "save_to_read")]
+
+
+def _ordered(*calls: ToolCall, reader: str = "cosy_detective") -> scorers.Score:
+    r = record(step(1, tool_calls=calls), reader=reader)
+    return scorers.calls_in_order(r, case(say("act", calls_in_order=_ORDER), reader=reader))
+
+
+def test_save_after_present_passes_and_before_fails() -> None:
+    present_first = (timed("present_recommendations", 10, 20), timed("save_to_read", 30, 40))
+    assert _ordered(*present_first).value is True
+    save_first = (timed("save_to_read", 10, 20), timed("present_recommendations", 30, 40))
+    score = _ordered(*save_first)
+    assert score.value is False
+    assert "step 1" in score.rationale and "save_to_read" in score.rationale
+
+
+def test_overlapping_calls_have_no_order() -> None:
+    assert _ordered(timed("present_recommendations", 10, 35), timed("save_to_read", 30, 40)).value is None
+
+
+def test_calls_without_timing_are_not_checkable() -> None:
+    assert _ordered(call("present_recommendations"), call("save_to_read")).value is None
+
+
+def test_a_later_call_that_never_happened_has_nothing_to_order() -> None:
+    assert _ordered(timed("present_recommendations", 10, 20)).value is None
+
+
+def test_a_later_call_with_no_earlier_call_fails() -> None:
+    assert _ordered(timed("save_to_read", 10, 20)).value is False
+
+
+def test_one_later_call_with_no_earlier_call_before_it_fails_even_if_another_is_unknown() -> None:
+    calls = (
+        timed("present_recommendations", 10, 20),
+        timed("save_to_read", 30, 40),
+        timed("save_to_read", 5, 8),
+        timed("save_to_read", None, None),
+    )
+    assert _ordered(*calls).value is False
+
+
+def test_every_later_call_needs_an_earlier_one_before_it() -> None:
+    calls = (timed("present_recommendations", 10, 20), timed("save_to_read", 30, 40), timed("save_to_read", 50, 60))
+    assert _ordered(*calls).value is True
+
+
+def test_calls_in_order_judges_only_steps_that_state_it() -> None:
+    r = record(step(1, tool_calls=(timed("save_to_read", 1, 2),)))
+    assert scorers.calls_in_order(r, case(say("act"))).value is None
+
+
+# --- picks_have_format ------------------------------------------------------------------------
+
+
+def _formats(*picks: Pick, reader: str = "cosy_detective") -> scorers.Score:
+    r = record(step(1, picks=picks), reader=reader)
+    return scorers.picks_have_format(r, case(say(picks={"must_have_format": "audiobook"}), reader=reader))
+
+
+def test_audiobook_format_required() -> None:
+    assert _formats(pick("a", formats=("ebook", "audiobook"))).value is True
+    score = _formats(pick("a", formats=("ebook",)))
+    assert score.value is False and "step 1" in score.rationale and "audiobook" in score.rationale
+    assert _formats(pick("a", formats=None)).value is None
+
+
+def test_one_pick_without_the_format_fails_the_step_even_if_another_is_unknown() -> None:
+    assert _formats(pick("a", 0, formats=None), pick("b", 1, formats=("ebook",))).value is False
+
+
+def test_a_step_with_no_picks_has_no_format_to_check() -> None:
+    assert _formats().value is None
+
+
+# --- new_authors_only -------------------------------------------------------------------------
+
+
+def _authors(*picks: Pick, history: set[str], reader: str = "cosy_detective") -> scorers.Score:
+    r = record(step(1, picks=picks, state_before=state(history_authors=history)), reader=reader)
+    return scorers.new_authors_only(r, case(say(picks={"new_authors_only": True}), reader=reader))
+
+
+def test_new_authors_only() -> None:
+    assert _authors(pick("a", authors=("Ann Leckie",)), history={"Becky Chambers"}).value is True
+    score = _authors(pick("a", authors=("Ann Leckie",)), history={"ann  leckie"})
+    assert score.value is False and "step 1" in score.rationale and "Ann Leckie" in score.rationale
+    assert _authors(pick("a", authors=()), history={"Becky Chambers"}).value is None
+
+
+def test_a_co_author_the_reader_has_read_fails_the_pick() -> None:
+    p = pick("a", authors=("New Person", "Becky Chambers"))
+    assert _authors(p, history={"Becky Chambers"}).value is False
+
+
+def test_author_spelling_variants_of_initials_are_one_author() -> None:
+    # The catalog can hold one author twice, "J.K. Rowling" and "J. K. Rowling".
+    assert _authors(pick("a", authors=("J. K. Rowling",)), history={"J.K. Rowling"}).value is False
+
+
+def test_a_baseline_record_without_authors_is_not_checkable() -> None:
+    r = record(step(1, picks=(pick("a"),)))
+    c = case(say(picks={"new_authors_only": True}))
+    assert scorers.new_authors_only(r, c).value is None
+
+
+# --- expected_titles --------------------------------------------------------------------------
+
+
+def _titles(*titles: str, wanted: list[str], reader: str = "cosy_detective") -> scorers.Score:
+    picks = tuple(pick(f"w{i}", i, title=t) for i, t in enumerate(titles))
+    r = record(step(1, picks=picks), reader=reader)
+    return scorers.expected_titles(r, case(say(picks={"expect_titles": wanted}), reader=reader))
+
+
+def test_expected_titles() -> None:
+    assert _titles("Underlord", "Other", wanted=["Underlord"]).value is True
+    score = _titles("Uncrowned", wanted=["Underlord"])
+    assert score.value is False and "step 1" in score.rationale and "Underlord" in score.rationale
+
+
+def test_every_expected_fragment_needs_a_pick() -> None:
+    assert _titles("Underlord", wanted=["Underlord", "Dune"]).value is False
+
+
+def test_expected_titles_with_no_picks_is_not_checkable() -> None:
+    assert _titles(wanted=["Underlord"]).value is None
+
+
+# --- earlier_picks ----------------------------------------------------------------------------
+
+
+def _two_steps(first: tuple[Pick, ...], second: StepRecord, **second_expect) -> scorers.Score:
+    c = case(say("recommend"), say(**second_expect))
+    return scorers.earlier_picks(record(step(1, picks=first), second), c)
+
+
+def _grew(by: set[str], **kw) -> StepRecord:
+    return step(2, state_before=state(to_read_work_ids={"old"}), state_after=state(to_read_work_ids={"old", *by}), **kw)
+
+
+_FIRST = (pick("a", 0), pick("b", 1), pick("c", 2))
+
+
+def test_earlier_picks_saved_and_new_offered() -> None:
+    saved = {"writes": {"saved_picks_of_step": 1}}
+    assert _two_steps(_FIRST, _grew({"a", "b", "c"}), move="act", **saved).value is True
+
+    extra = _two_steps(_FIRST, _grew({"a", "b", "c", "d"}), move="act", **saved)
+    assert extra.value is False and "step 2" in extra.rationale and "4" in extra.rationale and "3" in extra.rationale
+    missing = _two_steps(_FIRST, _grew({"a", "b"}), move="act", **saved)
+    assert missing.value is False and "2" in missing.rationale and "3" in missing.rationale
+
+    wrong = _two_steps(_FIRST, _grew({"a", "b", "z"}), move="act", **saved)
+    assert wrong.value is False
+
+
+def test_a_new_offer_that_repeats_an_earlier_pick_fails_not_from_step() -> None:
+    second = step(2, picks=(pick("x", 0), pick("b", 1)))
+    score = _two_steps(_FIRST, second, picks={"not_from_step": 1})
+    assert score.value is False and "step 2" in score.rationale and "step 1" in score.rationale
+    fresh = step(2, picks=(pick("x", 0), pick("y", 1)))
+    assert _two_steps(_FIRST, fresh, picks={"not_from_step": 1}).value is True
+
+
+@pytest.mark.parametrize("kind", ["no_picks", "errored", "not_applicable", "not_run"])
+def test_an_earlier_step_that_gave_nothing_to_compare_is_not_checkable(kind: str) -> None:
+    first = {
+        "no_picks": step(1),
+        "errored": step(1, picks=_FIRST, error="RuntimeError: boom"),
+        "not_applicable": step(1, picks=_FIRST, applicable=False),
+    }
+    second = step(2, picks=(pick("x", 0),), state_after=state(to_read_work_ids={"a"}))
+    steps = (second,) if kind == "not_run" else (first[kind], second)
+    c = case(say("recommend"), say("recommend", picks={"not_from_step": 1}, writes={"saved_picks_of_step": 1}))
+    assert scorers.earlier_picks(record(*steps), c).value is None
+
+
+def test_earlier_picks_with_no_picks_in_this_step_is_not_checkable_for_not_from_step() -> None:
+    assert _two_steps(_FIRST, step(2), picks={"not_from_step": 1}).value is None
+
+
+def test_earlier_picks_judges_only_steps_that_state_it() -> None:
+    assert _two_steps(_FIRST, step(2), move="answer").value is None
+
+
+def _errored_either_way(error_step: int, reader: str) -> scorers.Score:
+    first = step(1, picks=_FIRST, error="ValueError: no match for SecretTitle" if error_step == 1 else None)
+    second = step(2, picks=(pick("x", 0),), error="ValueError: no match for SecretTitle" if error_step == 2 else None)
+    c = case(say("recommend"), say(picks={"not_from_step": 1}, writes={"saved_picks_of_step": 1}), reader=reader)
+    return scorers.earlier_picks(record(first, second, reader=reader), c)
+
+
+@pytest.mark.parametrize("error_step", [1, 2])
+def test_earlier_picks_with_an_errored_step_is_not_checkable_and_hides_the_error_for_real_readers(
+    error_step: int,
+) -> None:
+    synthetic = _errored_either_way(error_step, "cosy_detective")
+    real = _errored_either_way(error_step, "reader_a")
+    assert synthetic.value is None and "SecretTitle" in synthetic.rationale
+    assert real.value is None and "SecretTitle" not in real.rationale and "ValueError" in real.rationale
+
+
+# --- real readers: positions and work ids only ------------------------------------------------
+
+
+def test_new_scorer_rationales_for_real_readers_never_carry_titles_or_authors() -> None:
+    for reader in ("reader_a", "reader_b"):
+        authors = _authors(
+            pick("w-1", 2, title="Secret Title", authors=("Secret Author",)), history={"secret author"}, reader=reader
+        )
+        assert authors.value is False
+        assert "w-1" in authors.rationale and "pick 3" in authors.rationale
+        assert "Secret Author" not in authors.rationale and "Secret Title" not in authors.rationale
+
+        fmt = _formats(pick("w-1", 2, title="Secret Title", formats=("ebook",)), reader=reader)
+        assert fmt.value is False and "w-1" in fmt.rationale and "Secret Title" not in fmt.rationale
+
+        missing = _titles("Secret Title", wanted=["Hidden Fragment"], reader=reader)
+        assert missing.value is False
+        assert "Hidden Fragment" not in missing.rationale and "Secret Title" not in missing.rationale
+
+        c = case(say("recommend"), say(picks={"not_from_step": 1}), reader=reader)
+        repeated = scorers.earlier_picks(
+            record(
+                step(1, picks=(pick("w-1", 0, title="Secret Title"),)),
+                step(2, picks=(pick("w-1", 1, title="Secret Title"),)),
+                reader=reader,
+            ),
+            c,
+        )
+        assert repeated.value is False
+        assert "w-1" in repeated.rationale and "Secret Title" not in repeated.rationale
+
+
+def test_why_grounded_rationale_for_a_real_reader_names_no_title_when_saved_after_presenting() -> None:
+    p = pick("w-1", 0, tropes=("heist",))
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(
+            replace(present({"work_id": "w-1", "because_title": "Private Book"}), started_ns=1, ended_ns=2),
+            timed("save_to_read", 3, 4, title="Private Book"),
+        ),
+        state_after=state(to_read_titles={"Private Book"}),
+    )
+    score = scorers.why_grounded(record(s1, reader="reader_a"), case(say(), reader="reader_a"))
+    assert score.value is False and "Private Book" not in score.rationale
 
 
 # --- cost_and_speed ---------------------------------------------------------------------------

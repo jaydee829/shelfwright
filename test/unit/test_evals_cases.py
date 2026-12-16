@@ -13,6 +13,8 @@ from agentic_librarian.evals.cases import (
     Case,
     CaseFileError,
     Expect,
+    PickExpect,
+    WriteExpect,
     case_set_hash,
     load_cases,
 )
@@ -329,6 +331,12 @@ def _mutations() -> list[tuple[str, object]]:
         ("pick", edit(lambda d: d["steps"][1].update(pick=3))),
         ("of_step", edit(lambda d: d["steps"][1].update(of_step=1))),
         ("steps", edit(lambda d: d["steps"].pop())),
+        ("judge_note", edit(lambda d: d["steps"][0]["expect"].update(judge_note="The pitch names a real trope."))),
+        ("calls_in_order", edit(lambda d: d["steps"][0]["expect"].update(calls_in_order=[("Analyst", "Critic")]))),
+        ("must_have_format", edit(lambda d: d["steps"][0]["expect"]["picks"].update(must_have_format="audiobook"))),
+        ("new_authors_only", edit(lambda d: d["steps"][0]["expect"]["picks"].update(new_authors_only=True))),
+        ("expect_titles", edit(lambda d: d["steps"][0]["expect"]["picks"].update(expect_titles=["Dune"]))),
+        ("holdout", edit(lambda d: d.update(holdout=True))),
     ]
 
 
@@ -424,6 +432,7 @@ def test_readme_documents_every_field() -> None:
         "id", "reader", "tags", "steps", "say", "press", "pick", "of_step",
         "count", "must_not_have_genres", "must_not_have_tropes", "must_not_have_styles",
         "history_added", "to_read_added", "dismissed_added",
+        *PickExpect.model_fields, *WriteExpect.model_fields, "holdout",
     ):  # fmt: skip
         assert f"`{field}`" in readme, field
 
@@ -466,3 +475,105 @@ def test_the_no_war_case_accepts_any_war_word_a_search_excludes() -> None:
     assert expect is not None
     for exclusion in ("War", "Warfare", "Wars", "Wartime"):
         assert all(fragment_matches(f, [exclusion]) for f in expect.exclude_expected), exclusion
+
+
+# --- part 2 fields ----------------------------------------------------------------------------
+
+_TWO_RECOMMENDS = _say("recommend") + _say("recommend")
+
+
+def _with_holdout(body: str) -> str:
+    # `holdout` is a case key, so it must sit before the [[case.steps]] tables.
+    return body.replace('reader = "cosy_detective"\n', 'reader = "cosy_detective"\nholdout = true\n', 1)
+
+
+def test_part_two_fields_load(tmp_path: Path) -> None:
+    body = _one_case(
+        _say(
+            "recommend",
+            'judge_note = "The pitch should name something the reader enjoyed."\n'
+            'calls_in_order = [["present_recommendations", "save_to_read"]]\n'
+            "[case.steps.expect.picks]\n"
+            'must_have_format = "audiobook"\nnew_authors_only = true\nexpect_titles = ["Underlord"]\n',
+        )
+        + _say(
+            "act",
+            "[case.steps.expect.writes]\nsaved_picks_of_step = 1\n[case.steps.expect.picks]\nnot_from_step = 1\n",
+        )
+    )
+    _write(tmp_path, _with_holdout(body))
+
+    [case] = load_cases(tmp_path, _READERS)
+
+    first, second = case.steps[0].expect, case.steps[1].expect
+    assert case.holdout is True
+    assert first is not None and second is not None
+    assert first.judge_note == "The pitch should name something the reader enjoyed."
+    assert first.calls_in_order == [("present_recommendations", "save_to_read")]
+    assert first.picks is not None
+    assert first.picks.must_have_format == "audiobook"
+    assert first.picks.new_authors_only is True
+    assert first.picks.expect_titles == ["Underlord"]
+    assert second.writes is not None and second.writes.saved_picks_of_step == 1
+    assert second.picks is not None and second.picks.not_from_step == 1
+    assert Case.model_validate(case.model_dump(mode="json")) == case
+
+
+def test_cases_without_part_two_fields_keep_their_defaults(tmp_path: Path) -> None:
+    _write(tmp_path, _one_case(_say("recommend", "[case.steps.expect.picks]\ncount = 3\n")))
+
+    [case] = load_cases(tmp_path, _READERS)
+
+    expect = case.steps[0].expect
+    assert expect is not None and expect.picks is not None
+    assert case.holdout is False
+    assert expect.calls_in_order == [] and expect.judge_note is None
+    assert expect.picks.must_have_format is None and expect.picks.new_authors_only is False
+    assert expect.picks.expect_titles == [] and expect.picks.not_from_step is None
+
+
+def test_calls_in_order_with_an_unknown_name_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", 'calls_in_order = [["present_recomendations", "save_to_read"]]\n'))
+    _refused(tmp_path, body, "c1", "step 1", "calls_in_order", "present_recomendations")
+
+
+@pytest.mark.parametrize("pair", ['["save_to_read"]', '["Analyst", "Critic", "Explorer"]'])
+def test_calls_in_order_pair_must_have_two_names(tmp_path: Path, pair: str) -> None:
+    _refused(tmp_path, _one_case(_say("recommend", f"calls_in_order = [{pair}]\n")), "c1", "step 1", "calls_in_order")
+
+
+@pytest.mark.parametrize(("field", "table"), [("not_from_step", "picks"), ("saved_picks_of_step", "writes")])
+def test_earlier_step_references_must_point_earlier(tmp_path: Path, field: str, table: str) -> None:
+    body = _one_case(_say("recommend") + _say("act", f"[case.steps.expect.{table}]\n{field} = 2\n"))
+    _refused(tmp_path, body, "c1", "step 2", field, "earlier")
+
+
+@pytest.mark.parametrize(("field", "table"), [("not_from_step", "picks"), ("saved_picks_of_step", "writes")])
+def test_earlier_step_references_to_a_later_step_are_refused(tmp_path: Path, field: str, table: str) -> None:
+    body = _one_case(_say("act", f"[case.steps.expect.{table}]\n{field} = 2\n") + _TWO_RECOMMENDS)
+    _refused(tmp_path, body, "c1", "step 1", field, "earlier")
+
+
+@pytest.mark.parametrize(("field", "table"), [("not_from_step", "picks"), ("saved_picks_of_step", "writes")])
+def test_earlier_step_references_must_point_at_a_recommend_step(tmp_path: Path, field: str, table: str) -> None:
+    body = _one_case(_say("answer") + _say("act", f"[case.steps.expect.{table}]\n{field} = 1\n"))
+    _refused(tmp_path, body, "c1", "step 2", field, "recommend")
+
+
+def test_earlier_step_reference_below_one_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend") + _say("act", "[case.steps.expect.picks]\nnot_from_step = 0\n"))
+    _refused(tmp_path, body, "c1", "not_from_step")
+
+
+def test_unknown_format_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", '[case.steps.expect.picks]\nmust_have_format = "vinyl"\n'))
+    _refused(tmp_path, body, "c1", "step 1", "must_have_format", "vinyl")
+
+
+def test_a_variant_spelling_of_a_format_is_refused_so_the_scorer_compares_canonical_values(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", '[case.steps.expect.picks]\nmust_have_format = "Audio CD"\n'))
+    _refused(tmp_path, body, "c1", "must_have_format")
+
+
+def test_holdout_without_a_recommend_step_is_refused(tmp_path: Path) -> None:
+    _refused(tmp_path, _with_holdout(_one_case(_say("answer"))), "c1", "holdout", "recommend")

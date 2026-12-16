@@ -30,7 +30,15 @@ from agentic_librarian.evals.cases import Case, Expect
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
-from agentic_librarian.evals.records import PRESENT_TOOL, CaseRecord, Pick, ReaderState, StepRecord, ToolCall
+from agentic_librarian.evals.records import (
+    PRESENT_TOOL,
+    CaseRecord,
+    Pick,
+    ReaderState,
+    StepRecord,
+    ToolCall,
+    called_before,
+)
 
 if TYPE_CHECKING:
     from mlflow.genai.scorers import Scorer
@@ -428,15 +436,13 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, applies, check, "no step names a must_not_have attribute")
 
 
-def _sent_picks(step: StepRecord) -> dict[str, list[dict]]:
-    """What the model sent for each presented work, from every ``present_recommendations`` call that accepted it.
+def _accepted_items(step: StepRecord) -> list[tuple[str, ToolCall, dict]]:
+    """Every (work id, presenting call, item the model sent) that a ``present_recommendations`` call accepted.
 
     A call accepted a work when its result lists the work under ``presented``; a call that
-    refused it stored nothing from it, so its reasons are not read. Every accepting call is
-    kept, in order: the app keeps the first reasons it stored when a later call re-sends the
-    book without any (``pitches.service.record_pitch``), so a bare re-send hides nothing.
+    refused it stored nothing from it, so its reasons are not read. Calls are in trace order.
     """
-    sent: dict[str, list[dict]] = {}
+    accepted: list[tuple[str, ToolCall, dict]] = []
     for tool_call in step.tool_calls:
         if tool_call.name != PRESENT_TOOL or not isinstance(tool_call.result, dict) or "_raw" in tool_call.args:
             continue
@@ -445,7 +451,20 @@ def _sent_picks(step: StepRecord) -> dict[str, list[dict]]:
         picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
         for item in picks:
             if isinstance(item, dict) and str(item.get("work_id")) in presented:
-                sent.setdefault(str(item.get("work_id")), []).append(item)
+                accepted.append((str(item.get("work_id")), tool_call, item))
+    return accepted
+
+
+def _sent_picks(step: StepRecord) -> dict[str, list[dict]]:
+    """What the model sent for each presented work, from every ``present_recommendations`` call that accepted it.
+
+    Every accepting call is kept, in order: the app keeps the first reasons it stored when a
+    later call re-sends the book without any (``pitches.service.record_pitch``), so a bare
+    re-send hides nothing.
+    """
+    sent: dict[str, list[dict]] = {}
+    for work_id, _call, item in _accepted_items(step):
+        sent.setdefault(work_id, []).append(item)
     return sent
 
 
@@ -456,6 +475,9 @@ def _sent_claims(item: dict) -> tuple[list[str], str | None]:
     return tropes, title if isinstance(title, str) and title.strip() else None
 
 
+WRITE_TOOLS = frozenset({"save_to_read", "add_book_to_history", "update_reading_status"})
+
+
 def why_grounded(record: CaseRecord, case: Case) -> Score:
     """Each reason the model SENT for a presented book is grounded: its tropes are the book's, its title is read or saved.
 
@@ -463,13 +485,20 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
     accepted the book (``_sent_picks``), not on the stored pitch: the app drops an unsupported claim before storing it
     (``pitches.service.validate_because``), so the stored reasons always pass. A sent trope
     fails when the app's own matcher (``match_because_tropes``) does not find it among the
-    book's tropes; a sent title fails when it is neither in the reader's history nor on
-    their To Read list before the step (normalised as the app does), a book logged or saved
-    during the same step counting too (the owner's rule of 2026-12-16: a saved book is a true
-    reason). A title that names the pick itself fails, as the app drops it. The app is
-    stricter on two points this scorer does not copy: it drops a read book the reader rated
-    1 or 2 stars, and it judges at the moment of the presenting call, so a book saved or
-    logged later in the same step does not count there. A
+    book's tropes.
+
+    A sent title is judged at the presenting call, as the app judges it (the owner's rule of
+    2026-12-16: a saved book is a true reason). It passes when it is in the reader's history or
+    on their To Read list before the step (normalised as the app does), or when a
+    ``save_to_read``, ``add_book_to_history`` or ``update_reading_status`` call that
+    ``called_before`` the presenting call ran and the title is in the history or To Read list
+    after the step. A title that reached the lists only through a call that ran after the
+    presenting call fails; when the order is unknown (no timing, or the calls overlap) or no
+    writing call is in the trace, the title is not checkable for that pick. Named limit: the
+    writing call is not tied to the cited title, so an earlier write of another book plus a
+    later write of the cited one passes wrongly. A title that names the pick itself fails, as
+    the app drops it. The app is stricter on one point this scorer does not copy: it drops a
+    read book the reader rated 1 or 2 stars. A
     book whose tropes are not known yet cannot check its trope claims; a book whose call is
     not in the trace, or that came with no reason, has nothing to check. For the real
     readers the rationale gives pick positions and counts only.
@@ -488,17 +517,22 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
 
     def check(step: StepRecord, _: Expect) -> list[_Item]:
         before, after = step.state_before, step.state_after
-        citable = before.history_titles | after.history_titles | before.to_read_titles | after.to_read_titles
-        known = {_normalize(t) for t in citable}
-        sent = _sent_picks(step)
+        known_before = {_normalize(t) for t in before.history_titles | before.to_read_titles}
+        known_after = {_normalize(t) for t in after.history_titles | after.to_read_titles}
+        writers = [c for c in step.tool_calls if c.name in WRITE_TOOLS]
+        accepted = _accepted_items(step)
         items: list[_Item] = []
         for pick in step.picks:
-            calls = sent.get(pick.work_id)
-            if calls is None:
+            mine = [(c, item) for work_id, c, item in accepted if work_id == pick.work_id]
+            if not mine:
                 continue
-            claims = [_sent_claims(item) for item in calls]
+            claims = [_sent_claims(item) for _c, item in mine]
             tropes = list(dict.fromkeys(t for call_tropes, _title in claims for t in call_tropes))
-            titles = list(dict.fromkeys(title for _tropes, title in claims if title is not None))
+            # The app keeps the first reasons it stored, so a title is judged at the first call that sent it.
+            first_call: dict[str, tuple[str, ToolCall]] = {}
+            for (presenting, _item), (_tropes, title) in zip(mine, claims, strict=True):
+                if title is not None:
+                    first_call.setdefault(_normalize(title), (title, presenting))
             who = f"pick {pick.position + 1}" if real else describe_pick(pick, case.reader)
             if tropes:
                 if pick.tropes is None:
@@ -511,17 +545,32 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                         items.append((False, f"step {step.index}: {who} cites {len(lacking)} trope(s) it lacks"))
                     else:
                         items.append((False, f"step {step.index}: {who} cites tropes it lacks: {', '.join(lacking)}"))
-            for title in titles:
-                if _normalize(title) == _normalize(pick.title):
+            for key, (title, presenting) in first_call.items():
+                cited = "a title" if real else repr(title)
+                if key == _normalize(pick.title):
                     # The app drops a reason naming the pitched book; a list book may always be
                     # presented, so it must not vouch for itself.
                     items.append((False, f"step {step.index}: {who} cites the pick itself as its reason"))
-                elif _normalize(title) in known:
+                elif key in known_before:
                     items.append((True, ""))
-                else:
-                    cited = "a title" if real else repr(title)
+                elif key not in known_after:
                     where = "which is neither in the reader's history nor on their To Read list"
                     items.append((False, f"step {step.index}: {who} cites {cited} {where}"))
+                else:
+                    orders = [called_before(w, presenting) for w in writers]
+                    if any(o is True for o in orders):
+                        items.append((True, ""))
+                    elif any(o is None for o in orders):
+                        items.append(
+                            (None, f"step {step.index}: {who} cites {cited}, saved or logged in an order not recorded")
+                        )
+                    elif orders:
+                        where = "which was saved or logged only after the book was presented"
+                        items.append((False, f"step {step.index}: {who} cites {cited} {where}"))
+                    else:
+                        items.append(
+                            (None, f"step {step.index}: {who} cites {cited}, with no saving call in the trace")
+                        )
         return items
 
     return _over_steps(record, case, _every_step, check, "no pick was sent with a reason")
@@ -756,6 +805,256 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
     )
 
 
+# --- scorers over call order, pick attributes and earlier steps ------------------------------
+
+
+def calls_in_order(record: CaseRecord, case: Case) -> Score:
+    """Each ``expect.calls_in_order`` pair ``[earlier, later]`` holds: every ``later`` call follows an ``earlier`` one.
+
+    A ``later`` call is in order when some ``earlier`` call ended at or before it started
+    (``called_before``). A pair is checked per step, over calls by any agent:
+
+    * ``later`` never called: nothing to order, not checkable for that pair.
+    * ``later`` called but ``earlier`` never: fail.
+    * a ``later`` call that every ``earlier`` call definitely follows: fail.
+    * otherwise, a ``later`` call whose order against some ``earlier`` call is unknown (no
+      timing, as in records stored before it was kept, or overlapping calls): not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the step and tools, or None when no step states an order or none
+        could be told.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        items: list[_Item] = []
+        for earlier, later in expect.calls_in_order:
+            firsts = [c for c in step.tool_calls if c.name == earlier]
+            seconds = [c for c in step.tool_calls if c.name == later]
+            pair = f"step {step.index}: {later} after {earlier}"
+            if not seconds:
+                items.append((None, f"{pair}: {later} was never called"))
+                continue
+            if not firsts:
+                items.append((False, f"{pair}: {later} was called but {earlier} never was"))
+                continue
+            verdicts: list[bool | None] = []
+            for second in seconds:
+                orders = [called_before(first, second) for first in firsts]
+                if any(o is True for o in orders):
+                    verdicts.append(True)
+                elif all(o is False for o in orders):
+                    verdicts.append(False)
+                else:
+                    verdicts.append(None)
+            if any(v is False for v in verdicts):
+                items.append((False, f"{pair}: {later} was called with no {earlier} before it"))
+            elif any(v is None for v in verdicts):
+                items.append((None, f"{pair}: the order is not recorded or the calls overlapped"))
+            else:
+                items.append((True, ""))
+        return items
+
+    return _over_steps(record, case, lambda e: bool(e.calls_in_order), check, "no step states a call order")
+
+
+def picks_have_format(record: CaseRecord, case: Case) -> Score:
+    """Every presented book has an edition in ``expect.picks.must_have_format``.
+
+    A book none of whose editions has a format (``Pick.formats`` is None), or from a record
+    stored before formats were kept, is not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the picks and the formats they have, or None when nothing could be checked.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        spec = expect.picks
+        wanted = spec.must_have_format if spec is not None else None
+        if wanted is None:
+            return []
+        items: list[_Item] = []
+        for pick in step.picks:
+            who = describe_pick(pick, case.reader)
+            if pick.formats is None:
+                items.append((None, f"step {step.index}: {who} has no edition format recorded"))
+            elif wanted in pick.formats:
+                items.append((True, ""))
+            else:
+                items.append(
+                    (False, f"step {step.index}: {who} has no {wanted} edition (formats: {', '.join(pick.formats)})")
+                )
+        return items
+
+    def applies(expect: Expect) -> bool:
+        return expect.picks is not None and expect.picks.must_have_format is not None
+
+    return _over_steps(record, case, applies, check, "no step names a required format")
+
+
+def _author_key(name: str) -> str:
+    # The catalog's own identity for an author (whitespace collapsed, case folded) plus the
+    # full stops and spaces it does not fold, so "J.K. Rowling" and "J. K. Rowling" meet.
+    from agentic_librarian.etl.author_credit_names import name_key
+
+    return "".join(name_key(name).replace(".", "").split())
+
+
+def new_authors_only(record: CaseRecord, case: Case) -> Score:
+    """No presented book has an author the reader has already read (``state_before.history_authors``).
+
+    This is a string match on names, folded as ``_author_key`` says. A catalog duplicate with a
+    differently spelled author (a different surname spelling, a pen name) is a different
+    string, so such a book can pass wrongly: a named limit, not a check on the person. A book
+    with no author recorded, or a record stored before authors were kept, is not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the pick (and, for a synthetic persona, the author), or None when
+        nothing could be checked.
+    """
+
+    def check(step: StepRecord, _: Expect) -> list[_Item]:
+        read = {_author_key(a) for a in step.state_before.history_authors}
+        items: list[_Item] = []
+        for pick in step.picks:
+            who = describe_pick(pick, case.reader)
+            if not pick.authors:
+                items.append((None, f"step {step.index}: {who} has no author recorded"))
+                continue
+            seen = [a for a in pick.authors if _author_key(a) in read]
+            if not seen:
+                items.append((True, ""))
+            elif case.reader in _REAL_READERS:
+                items.append((False, f"step {step.index}: {who} has {len(seen)} author(s) the reader has read"))
+            else:
+                items.append((False, f"step {step.index}: {who} is by an author already read: {', '.join(seen)}"))
+        return items
+
+    def applies(expect: Expect) -> bool:
+        return expect.picks is not None and expect.picks.new_authors_only
+
+    return _over_steps(record, case, applies, check, "no step asks for new authors only")
+
+
+def expected_titles(record: CaseRecord, case: Case) -> Score:
+    """Each fragment of ``expect.picks.expect_titles`` names some presented book's title.
+
+    Fragments match as ``fragment_matches`` says. For the real readers the rationale numbers
+    the fragment instead of quoting it.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the fragments no title matched, or None when no step presented a book.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        fragments = expect.picks.expect_titles if expect.picks is not None else []
+        if not step.picks:
+            return [(None, f"step {step.index}: no picks to match titles against")]
+        titles = [p.title for p in step.picks]
+        items: list[_Item] = []
+        for number, fragment in enumerate(fragments, start=1):
+            if _has(fragment, titles):
+                items.append((True, ""))
+            else:
+                named = f"expected title {number}" if case.reader in _REAL_READERS else repr(fragment)
+                items.append((False, f"step {step.index}: no pick's title matches {named}"))
+        return items
+
+    def applies(expect: Expect) -> bool:
+        return expect.picks is not None and bool(expect.picks.expect_titles)
+
+    return _over_steps(record, case, applies, check, "no step names expected titles")
+
+
+def earlier_picks(record: CaseRecord, case: Case) -> Score:
+    """A step relates to the picks of an earlier recommending step as its expectations say.
+
+    ``picks.not_from_step = N``: no pick of this step was also a pick of step N (by work id).
+    ``writes.saved_picks_of_step = N``: the works added to To Read in this step (growth from
+    ``state_before`` to ``state_after``) are exactly the picks of step N, so a pick that was
+    already on the list before the step cannot count. Step N having presented no picks,
+    errored, not been applicable or not run makes the check not checkable, as does this step's
+    own error; ``not_from_step`` is also not checkable for a step that presented nothing.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the counts or picks, or None when nothing could be checked.
+    """
+    steps = _pair(record, case)
+    items: list[_Item] = []
+    for number, (step, scripted) in enumerate(zip(steps, case.steps, strict=True), start=1):
+        expect = scripted.expect
+        if expect is None:
+            continue
+        not_from = expect.picks.not_from_step if expect.picks is not None else None
+        saved_of = expect.writes.saved_picks_of_step if expect.writes is not None else None
+        if not_from is None and saved_of is None:
+            continue
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
+        if reason:
+            items.append((None, reason))
+            continue
+        for label, target_number in (("not_from_step", not_from), ("saved_picks_of_step", saved_of)):
+            if target_number is None:
+                continue
+            target = steps[target_number - 1]
+            if target is None:
+                items.append((None, f"step {number}: {label} {target_number}: step {target_number} not run"))
+                continue
+            reason = _unusable(target, case.reader)
+            if reason:
+                items.append((None, f"step {number}: {label} {target_number}: {reason}"))
+                continue
+            if not target.picks:
+                items.append((None, f"step {number}: {label} {target_number}: step {target_number} presented no picks"))
+                continue
+            earlier_ids = {p.work_id for p in target.picks}
+            if label == "not_from_step":
+                if not step.picks:
+                    items.append((None, f"step {number}: no picks to compare with step {target_number}"))
+                for pick in step.picks:
+                    if pick.work_id in earlier_ids:
+                        who = describe_pick(pick, case.reader)
+                        items.append((False, f"step {number}: {who} was already presented at step {target_number}"))
+                    else:
+                        items.append((True, ""))
+            else:
+                added = step.state_after.to_read_work_ids - step.state_before.to_read_work_ids
+                if added == earlier_ids:
+                    items.append((True, ""))
+                else:
+                    extra, missing = len(added - earlier_ids), len(earlier_ids - added)
+                    items.append(
+                        (
+                            False,
+                            f"step {number}: {len(added)} added to To Read, expected the {len(earlier_ids)} picks "
+                            f"of step {target_number} ({extra} extra, {missing} missing)",
+                        )
+                    )
+    return _tally(items, "no step relates to an earlier step's picks")
+
+
 SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
     fn.__name__: fn
     for fn in (
@@ -772,6 +1071,11 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         writes_expected,
         no_note_leak,
         refusal_rate,
+        calls_in_order,
+        picks_have_format,
+        new_authors_only,
+        expected_titles,
+        earlier_picks,
     )
 }
 
