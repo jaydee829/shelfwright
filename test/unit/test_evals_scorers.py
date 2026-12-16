@@ -1,12 +1,13 @@
 """Code scorers: pass, fail and not-checkable on small hand-built records."""
 
-from dataclasses import dataclass
+from datetime import date
 
 import pytest
 
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.evals import scorers
 from agentic_librarian.evals.cases import Case, Expect, PickExpect, Step, WriteExpect
+from agentic_librarian.evals.config import ModelPrice, Prices, measured_usd
 from agentic_librarian.evals.records import (
     CaseRecord,
     ModelCall,
@@ -47,7 +48,7 @@ def call(name: str, agent: str = "Librarian", tool_type: str = "FunctionTool", *
     return ToolCall(agent=agent, name=name, tool_type=tool_type, args=args, result=None)
 
 
-def step(index: int = 0, **kw) -> StepRecord:
+def step(index: int = 1, **kw) -> StepRecord:
     defaults = {
         "kind": "message",
         "turn_id": "t",
@@ -633,35 +634,45 @@ def test_real_reader_title_claims_are_not_echoed() -> None:
 # --- cost_and_speed ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _ModelPrice:
-    input_per_million_usd: float
-    output_per_million_usd: float
+def _prices(**models: tuple[float, float]) -> Prices:
+    return Prices(
+        models={
+            name: ModelPrice(
+                input_per_million_usd=i,
+                output_per_million_usd=o,
+                source="https://x.invalid",
+                read_on=date(2026, 12, 15),
+            )
+            for name, (i, o) in models.items()
+        },
+        search_per_1000_usd=14.0,
+        search_source="https://x.invalid",
+        search_read_on=date(2026, 12, 15),
+    )
 
 
-@dataclass(frozen=True)
-class _Prices:
-    models: dict[str, _ModelPrice]
-    search_per_1000_usd: float
-
-
-def _model_call(model: str = "m", inp: int = 1000, out: int = 100, searches: int | None = 0) -> ModelCall:
+def _model_call(
+    model: str = "m", inp: int = 1000, out: int = 100, searches: int | None = 0, agent: str = "Librarian", version=None
+) -> ModelCall:
     return ModelCall(
-        agent="Librarian", model=model, model_version=None, input_tokens=inp, output_tokens=out, search_queries=searches
+        agent=agent, model=model, model_version=version, input_tokens=inp, output_tokens=out, search_queries=searches
     )
 
 
 def test_cost_and_speed_per_message_step() -> None:
-    prices = _Prices({"m": _ModelPrice(1.0, 10.0)}, search_per_1000_usd=14.0)
-    s0 = step(
-        0,
+    prices = _prices(m=(1.0, 10.0))
+    s1 = step(
+        1,
         seconds=2.0,
         tool_calls=(call("a"), call("b")),
-        model_calls=(_model_call(inp=1_000_000, out=100_000, searches=5), _model_call(inp=0, out=0, searches=None)),
+        model_calls=(
+            _model_call(inp=1_000_000, out=100_000, searches=5, agent="Explorer"),
+            _model_call(inp=0, out=0, searches=None),
+        ),
     )
-    s1 = step(2, kind="press", seconds=99.0, tool_calls=(call("z"),), reply=None)
-    s2 = step(3, seconds=4.0)
-    out = scorers.cost_and_speed(record(s0, s1, s2), prices)
+    s2 = step(2, kind="press", seconds=99.0, tool_calls=(call("z"),), reply=None)
+    s3 = step(3, seconds=4.0)
+    out = scorers.cost_and_speed(record(s1, s2, s3), prices)
     # message steps: 2 (the press is not one).
     assert out["message_steps"] == 2
     assert out["model_calls_per_step"] == pytest.approx(1.0)
@@ -671,19 +682,35 @@ def test_cost_and_speed_per_message_step() -> None:
     assert out["seconds_per_step"] == pytest.approx(3.0)
     assert out["search_queries_per_step"] == pytest.approx(2.5)
     assert out["search_queries_unknown"] == 1
+    assert out["unpriced_model_calls"] == 0 and out["rerouted_model_calls"] == 0
     # 1M in * $1 + 100k out * $10/M + 5 searches * $14/1000, over 2 steps.
     assert out["cost_usd_per_step"] == pytest.approx((1.0 + 1.0 + 0.07) / 2)
 
 
-def test_cost_and_speed_unpriced_model_is_an_error_naming_it() -> None:
-    prices = _Prices({"m": _ModelPrice(1.0, 10.0)}, search_per_1000_usd=14.0)
-    with pytest.raises(ValueError, match="gemini-x"):
-        scorers.cost_and_speed(record(step(1, model_calls=(_model_call(model="gemini-x"),))), prices)
+def test_cost_and_speed_agrees_with_the_measured_cost_the_ledger_gets() -> None:
+    prices = _prices(m=(1.0, 10.0), dear=(5.0, 20.0))
+    calls = (
+        _model_call(inp=200_000, out=1_000, searches=1, agent="Explorer"),  # floor: two searches billed
+        _model_call(model="", inp=100_000, out=0),  # no model on the span: at the dearest
+        _model_call(model="m", version="dear-002", inp=100_000, out=0),  # rerouted to a priced model
+    )
+    r = record(step(1, model_calls=calls))
+    out = scorers.cost_and_speed(r, prices)
+    assert out["cost_usd_per_step"] == pytest.approx(measured_usd([r], prices))
+    assert out["unpriced_model_calls"] == 1 and out["rerouted_model_calls"] == 1
+    assert out["search_queries_per_step"] == 2
+
+
+def test_cost_and_speed_never_raises_on_an_unpriced_or_empty_model() -> None:
+    prices = _prices(m=(1.0, 10.0))
+    out = scorers.cost_and_speed(
+        record(step(1, model_calls=(_model_call(model="gemini-x"), _model_call(model="")))), prices
+    )
+    assert out["unpriced_model_calls"] == 2
 
 
 def test_cost_and_speed_empty_without_message_steps() -> None:
-    prices = _Prices({}, search_per_1000_usd=0.0)
-    assert scorers.cost_and_speed(record(step(1, kind="press", reply=None)), prices) == {}
+    assert scorers.cost_and_speed(record(step(1, kind="press", reply=None)), _prices(m=(1.0, 1.0))) == {}
 
 
 # --- MLflow wrapping --------------------------------------------------------------------------

@@ -25,8 +25,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
-from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, error_kind_of
+from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, ModelCall, error_kind_of
 
 AgentName = Literal["librarian", "analyst", "critic", "explorer"]
 AGENTS: tuple[AgentName, ...] = ("librarian", "analyst", "critic", "explorer")
@@ -276,13 +277,84 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
     return per_repeat * config.repeats
 
 
-def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
-    """What the recorded model calls cost.
+@dataclass(frozen=True)
+class CallCost:
+    """How one model call was priced.
 
-    Each call is priced at its requested model; a model missing from the prices file is
-    priced at the dearest listed model rather than at zero. Every Explorer model call is
-    billed at least ``SEARCHES_PER_GROUNDED_REQUEST`` searches, or the queries its grounding
-    record shows when that is more: Gemini 3 leaves uncited searches out of that record.
+    Attributes:
+        usd: Its tokens' dollars (searches are counted apart, in ``searches``).
+        searches: The searches it is billed (``billed_searches``).
+        priced_as: The model whose price was used; None when it was the dearest.
+        rerouted: The answering model (``model_version``) is another model than the one
+            requested (``core.search_log.is_rerouted``).
+        unpriced: Neither the requested nor the answering model is in the prices file (an
+            empty model name included), so the dearest price was used.
+    """
+
+    usd: float
+    searches: int
+    priced_as: str | None
+    rerouted: bool
+    unpriced: bool
+
+
+def billed_searches(call: ModelCall) -> int:
+    """Searches a call is billed: an Explorer call at least ``SEARCHES_PER_GROUNDED_REQUEST``.
+
+    The grounding record's own count is used when it is more; Gemini 3 leaves uncited searches
+    out of that record, so the floor is an assumption (ADR-095). Other agents run no search.
+    """
+    if call.agent != EXPLORER_AGENT_NAME:
+        return 0
+    return max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
+
+
+def _dearest(prices: Prices) -> ModelPrice:
+    return max(prices.models.values(), key=lambda p: p.input_per_million_usd + p.output_per_million_usd)
+
+
+def _priced_name(model: str, prices: Prices) -> str | None:
+    """The prices-file model a model name stands for: itself, or the entry it is a dated build of."""
+    if model in prices.models:
+        return model
+    return next((name for name in prices.models if model and not is_rerouted(name, model)), None)
+
+
+def price_call(call: ModelCall, prices: Prices) -> CallCost:
+    """Price one model call: the single pricing rule the ledger and the report both use.
+
+    The call is priced at the model that answered when it was rerouted to another model
+    the file prices, else at the requested model; a model the file does not price (an
+    empty name included) is priced at the dearest listed model, never at zero, and counted
+    as unpriced. Cached input tokens are priced at the model's cached rate.
+
+    Args:
+        call: The model call.
+        prices: The prices.
+
+    Returns:
+        Its cost and how it was priced.
+    """
+    rerouted = bool(call.model and call.model_version) and is_rerouted(call.model, call.model_version or "")
+    name = _priced_name(call.model_version or "", prices) if rerouted else _priced_name(call.model, prices)
+    price = prices.models[name] if name is not None else _dearest(prices)
+    return CallCost(
+        usd=_tokens_usd(call.input_tokens, call.output_tokens, price, call.cached_input_tokens),
+        searches=billed_searches(call),
+        priced_as=name,
+        rerouted=rerouted,
+        unpriced=name is None,
+    )
+
+
+def calls_usd(calls: Iterable[ModelCall], prices: Prices) -> float:
+    """What a set of model calls cost: their tokens (``price_call``) plus their billed searches."""
+    costs = [price_call(call, prices) for call in calls]
+    return sum(c.usd for c in costs) + sum(c.searches for c in costs) * prices.search_per_1000_usd / 1000
+
+
+def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
+    """What the recorded model calls cost (``calls_usd`` over every step of every record).
 
     Args:
         records: The case records of a run.
@@ -291,17 +363,7 @@ def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
     Returns:
         Dollars.
     """
-    dearest = max(prices.models.values(), key=lambda p: p.input_per_million_usd + p.output_per_million_usd)
-    total = 0.0
-    searches = 0
-    for record in records:
-        for step in record.steps:
-            for call in step.model_calls:
-                price = prices.models.get(call.model, dearest)
-                total += _tokens_usd(call.input_tokens, call.output_tokens, price, call.cached_input_tokens)
-                if call.agent == EXPLORER_AGENT_NAME:
-                    searches += max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
-    return total + searches * prices.search_per_1000_usd / 1000
+    return calls_usd((call for record in records for step in record.steps for call in step.model_calls), prices)
 
 
 @dataclass(frozen=True)

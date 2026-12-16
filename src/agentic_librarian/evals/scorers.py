@@ -22,12 +22,13 @@ access by a module-level ``__getattr__``.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.evals.cases import Case, Expect
+from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord, ToolCall
 
 if TYPE_CHECKING:
@@ -60,26 +61,6 @@ class Score:
 
     value: bool | float | None
     rationale: str
-
-
-class ModelPriceLike(Protocol):
-    """The price of one model's tokens."""
-
-    @property
-    def input_per_million_usd(self) -> float: ...
-
-    @property
-    def output_per_million_usd(self) -> float: ...
-
-
-class PricesLike(Protocol):
-    """What ``cost_and_speed`` needs of ``evals.config.Prices``."""
-
-    @property
-    def models(self) -> Mapping[str, ModelPriceLike]: ...
-
-    @property
-    def search_per_1000_usd(self) -> float: ...
 
 
 # --- shared helpers ---------------------------------------------------------------------------
@@ -653,52 +634,46 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
 # --- measures ---------------------------------------------------------------------------------
 
 
-def cost_and_speed(record: CaseRecord, prices: PricesLike) -> dict[str, float]:
-    """Model calls, tool calls, tokens, estimated dollars and seconds, each per message step.
+def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
+    """Model calls, tool calls, tokens, dollars and seconds, each per message step.
 
+    Dollars follow ``config.price_call``, the rule the ledger is charged by: a rerouted call
+    at the model that answered, an unpriced or unnamed model at the dearest listed price,
+    cached input at the cached rate, and each Explorer call billed at least two searches.
     Averages divide by the message steps that ran (those in the record), not by the case's
     steps; an errored one counts, since what it spent was spent. Press steps are not message
-    steps. ``search_queries_unknown`` is the total number of model calls whose
-    search count was not recorded, so an unknown is not read as free; those calls add no search
-    cost.
+    steps. ``search_queries_unknown`` is the number of model calls whose search count was not
+    recorded, so an unknown is not read as free.
 
     Args:
         record: What the case did.
         prices: Token prices per model and the price of 1000 search queries.
 
     Returns:
-        ``message_steps``, ``search_queries_unknown`` (totals) and ``model_calls_per_step``,
+        ``message_steps``, ``search_queries_unknown``, ``unpriced_model_calls`` and
+        ``rerouted_model_calls`` (totals), and ``model_calls_per_step``,
         ``tool_calls_per_step``, ``input_tokens_per_step``, ``output_tokens_per_step``,
-        ``search_queries_per_step``, ``cost_usd_per_step``, ``seconds_per_step``. Empty when the
-        case has no message step.
-
-    Raises:
-        ValueError: A model call names a model with no entry in ``prices.models``.
+        ``search_queries_per_step`` (searches billed), ``cost_usd_per_step``,
+        ``seconds_per_step``. Empty when the case has no message step.
     """
     steps = [s for s in record.steps if s.kind == "message"]
     if not steps:
         return {}
     model_calls = [m for s in steps for m in s.model_calls]
-    cost = 0.0
-    for m in model_calls:
-        price = prices.models.get(m.model)
-        if price is None:
-            raise ValueError(f"no price for model {m.model!r}")
-        cost += (
-            m.input_tokens / 1e6 * price.input_per_million_usd + m.output_tokens / 1e6 * price.output_per_million_usd
-        )
-    searches = sum(m.search_queries or 0 for m in model_calls)
-    cost += searches / 1000 * prices.search_per_1000_usd
+    costs = [price_call(m, prices) for m in model_calls]
+    searches = sum(c.searches for c in costs)
     n = len(steps)
     return {
         "message_steps": float(n),
         "search_queries_unknown": float(sum(1 for m in model_calls if m.search_queries is None)),
+        "unpriced_model_calls": float(sum(1 for c in costs if c.unpriced)),
+        "rerouted_model_calls": float(sum(1 for c in costs if c.rerouted)),
         "model_calls_per_step": len(model_calls) / n,
         "tool_calls_per_step": sum(len(s.tool_calls) for s in steps) / n,
         "input_tokens_per_step": sum(m.input_tokens for m in model_calls) / n,
         "output_tokens_per_step": sum(m.output_tokens for m in model_calls) / n,
         "search_queries_per_step": searches / n,
-        "cost_usd_per_step": cost / n,
+        "cost_usd_per_step": calls_usd(model_calls, prices) / n,
         "seconds_per_step": sum(s.seconds for s in steps) / n,
     }
 

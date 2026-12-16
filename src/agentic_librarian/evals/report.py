@@ -43,7 +43,7 @@ CALLS_NOT_TRACED = "steps_calls_not_traced"
 FAILED_BEFORE_CALL = "steps_failed_before_model_call"
 
 # cost_and_speed's totals; every other measure it returns is a per-step average.
-_TOTAL_MEASURES = ("message_steps", "search_queries_unknown")
+_TOTAL_MEASURES = ("message_steps", "search_queries_unknown", "unpriced_model_calls", "rerouted_model_calls")
 
 
 @dataclass(frozen=True)

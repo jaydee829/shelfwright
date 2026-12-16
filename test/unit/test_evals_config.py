@@ -472,3 +472,18 @@ def test_a_stored_record_from_before_the_cached_and_kind_fields_still_loads() ->
     loaded = CaseRecord.from_dict(old)
     assert loaded.steps[0].model_calls[0].cached_input_tokens == 0
     assert loaded.steps[0].error_kind is None
+
+
+def test_a_rerouted_call_is_priced_at_the_model_that_answered() -> None:
+    from agentic_librarian.evals.config import price_call
+
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    same = price_call(ModelCall("Librarian", "cheap", "cheap-001", 1_000_000, 0, None), prices)
+    assert (same.usd, same.rerouted, same.unpriced) == (pytest.approx(1.0), False, False)
+    moved = price_call(ModelCall("Librarian", "cheap", "dear-002", 1_000_000, 0, None), prices)
+    assert (moved.usd, moved.rerouted, moved.priced_as, moved.unpriced) == (pytest.approx(10.0), True, "dear", False)
+    # Rerouted to a model the file does not price: the dearest, counted as unpriced.
+    lost = price_call(ModelCall("Librarian", "cheap", "mystery-model", 1_000_000, 0, None), prices)
+    assert (lost.usd, lost.rerouted, lost.unpriced) == (pytest.approx(10.0), True, True)
+    empty = price_call(ModelCall("Librarian", "", None, 1_000_000, 0, None), prices)
+    assert (empty.usd, empty.unpriced) == (pytest.approx(10.0), True)
