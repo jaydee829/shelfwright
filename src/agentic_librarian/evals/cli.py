@@ -60,6 +60,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
 )
+from agentic_librarian.evals.errors import CasesStillRunningError
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
 from agentic_librarian.evals.terminal import TERMINAL_LOGGER
@@ -232,6 +233,10 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
     afterwards, error or not; an exception leaves the block after the streams are back, so
     ``main`` prints it on the real terminal.
 
+    Except while a ``CasesStillRunningError`` propagates: then cases are still mid-turn and
+    nothing is restored, so their output keeps reaching the file; only the terminal logger's
+    lines (which say so) reach the terminal.
+
     Covered: Python-level writes to ``sys.stdout`` / ``sys.stderr`` and logging. Not covered:
     a native library writing to the process's file descriptors 1 and 2 directly (none is known
     in the eval path). Cases run in parallel threads, so their lines can interleave in the file.
@@ -254,6 +259,7 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
     to_terminal.addFilter(_TerminalOnly())
     to_terminal.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
     pointed: list[tuple[logging.StreamHandler, Any]] = []
+    abandoned = False
     try:
         for logger in [logging.getLogger(name) for name in list(logging.root.manager.loggerDict)]:
             for handler in logger.handlers if isinstance(logger, logging.Logger) else []:
@@ -265,15 +271,20 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
         app.setLevel(logging.NOTSET)
         sys.stdout = sys.stderr = log_stream
         yield RunLog(path=path, terminal=real_out)
+    except CasesStillRunningError:
+        # Cases still mid-turn keep writing: their lines must keep landing in the log file.
+        abandoned = True
+        raise
     finally:
-        sys.stdout, sys.stderr = real_out, real_err
-        for handler, stream in pointed:
-            handler.setStream(stream)
-        root.handlers, app.handlers = saved[0], saved[2]
-        root.setLevel(saved[1])
-        app.setLevel(saved[3])
-        app.propagate = saved[4]
-        log_stream.close()
+        if not abandoned:
+            sys.stdout, sys.stderr = real_out, real_err
+            for handler, stream in pointed:
+                handler.setStream(stream)
+            root.handlers, app.handlers = saved[0], saved[2]
+            root.setLevel(saved[1])
+            app.setLevel(saved[3])
+            app.propagate = saved[4]
+            log_stream.close()
 
 
 def cmd_report(args: argparse.Namespace) -> int:

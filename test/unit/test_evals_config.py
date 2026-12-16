@@ -284,6 +284,29 @@ def test_ledger_add_keeps_every_entry(tmp_path: Path) -> None:
     ]
 
 
+def test_a_pending_entry_counts_at_its_estimate_until_settled(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(1.0, "earlier", TODAY)
+    entry = ledger.add_pending(2.5, "eval_run_x", TODAY)
+
+    # A process killed now leaves the estimate counted as spent, and visible as pending.
+    assert ledger.month_total(TODAY) == pytest.approx(3.5)
+    assert [(e["run"], e["usd"]) for e in ledger.pending(TODAY)] == [("eval_run_x", 2.5)]
+
+    ledger.settle(entry, 1.75, "mlflow-run-1")
+    assert ledger.month_total(TODAY) == pytest.approx(2.75)
+    assert ledger.pending(TODAY) == []
+    runs = [e["run"] for e in json.loads((tmp_path / "spend.json").read_text(encoding="utf-8"))["entries"]]
+    assert runs == ["earlier", "mlflow-run-1"]
+
+
+def test_settling_an_unknown_entry_is_refused(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(1.0, "earlier", TODAY)
+    with pytest.raises(LedgerError, match="no entry"):
+        ledger.settle("missing", 1.0, "run")
+
+
 def test_default_ledger_lives_in_the_eval_home() -> None:
     assert SpendLedger().path == Path.home() / ".shelfwright-eval" / "spend.json"
 

@@ -73,6 +73,7 @@ from agentic_librarian.agents import services  # noqa: E402
 from agentic_librarian.chat import transcript  # noqa: E402
 from agentic_librarian.core import usage  # noqa: E402
 from agentic_librarian.evals.cases import Case  # noqa: E402
+from agentic_librarian.evals.config import EvalConfig, ModelPrice, Prices  # noqa: E402
 from agentic_librarian.evals.records import CaseRecord, ReaderState  # noqa: E402
 
 mark = lap("import_adk_and_app", mark)
@@ -172,7 +173,22 @@ usage.db_manager = FakeUsageManager()
 # --- one case, as run_suite runs it -------------------------------------------------------------
 
 case = Case.model_validate({"id": "probe", "reader": "cosy", "steps": [{"say": "hello", "expect": {"move": "answer"}}]})
-predict_fn, records = suite._predict_fn({"probe": case}, {"cosy": UUID(int=1)}, 0, date.today())
+probe_config = EvalConfig(
+    name="probe", models=dict.fromkeys(("librarian", "analyst", "critic", "explorer"), "m"), max_usd=1.0
+)
+probe_price = ModelPrice(input_per_million_usd=1.0, output_per_million_usd=1.0, source="probe", read_on=date.today())
+probe_prices = Prices(
+    models={"m": probe_price}, search_per_1000_usd=1.0, search_source="probe", search_read_on=date.today()
+)
+predict_fn, records = suite._predict_fn(
+    {"probe": case},
+    {"cosy": UUID(int=1)},
+    0,
+    date.today(),
+    suite._RunControl(budget_usd=1e9),
+    probe_config,
+    probe_prices,
+)
 mark = time.perf_counter()
 record = CaseRecord.from_dict(predict_fn("probe"))
 mark = lap("case_including_mesh_build", mark)

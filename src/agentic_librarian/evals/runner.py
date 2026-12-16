@@ -27,6 +27,7 @@ from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
+    NOT_RUN,
     TURN_SPAN,
     CaseRecord,
     Pick,
@@ -178,6 +179,23 @@ def _errored_step(case: Case, error: str) -> StepRecord:
     return _step_record(case, 0, error=error)
 
 
+def not_run_steps(case: Case, start: int, reason: str) -> list[StepRecord]:
+    """The case's steps from ``start`` (0-based) on, each recorded as not run, with the reason.
+
+    Args:
+        case: The case.
+        start: The first step not run.
+        reason: Why, e.g. "the run was stopped".
+
+    Returns:
+        One step record per remaining step, ``error_kind`` ``NOT_RUN``.
+    """
+    return [
+        _step_record(case, index, error=f"not run: {reason}", error_kind=NOT_RUN)
+        for index in range(start, len(case.steps))
+    ]
+
+
 def _press_text(case: Case, index: int) -> str:
     step = case.steps[index]
     return f"press {step.press} on pick {step.pick} of step {case.press_target(index)}"
@@ -209,6 +227,7 @@ def run_case(
     shift_days: int,
     today: date,
     open_conversation: Opener | None = None,
+    stop: Callable[[], str | None] | None = None,
 ) -> CaseRecord:
     """Play one case as a fresh copy of its reader and record every step it attempted.
 
@@ -220,6 +239,10 @@ def run_case(
     step, the case's first, with the error and empty states. Nothing here raises for a
     failing case: the suite goes on.
 
+    ``stop`` is asked before the reader is copied and before every step; once it gives a
+    reason, that step and every later one are recorded as not run (``error_kind``
+    ``NOT_RUN``) and nothing more is called. A step already under way is not interrupted.
+
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
     step); called outside a trace they are empty.
 
@@ -230,6 +253,7 @@ def run_case(
         today: The day reader state is judged on.
         open_conversation: Opens the mesh conversation (``chat.turn.run_turn``'s seam);
             defaults to ``open_eval_conversation``.
+        stop: Says why the case must not go on, or None to go on.
 
     Returns:
         The case record.
@@ -237,6 +261,9 @@ def run_case(
     from agentic_librarian.chat import turn
 
     opener = open_conversation or open_eval_conversation
+    reason = stop() if stop is not None else None
+    if reason is not None:
+        return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, reason)))
     try:
         with _session() as session:
             user_id = clone_reader(session, template_users[case.reader], shift_days=shift_days, label=case.id[:100])
@@ -252,6 +279,10 @@ def run_case(
     steps: list[StepRecord] = []
     message_steps: list[int] = []
     for index, step in enumerate(case.steps):
+        reason = stop() if stop is not None else None
+        if reason is not None:
+            steps.extend(not_run_steps(case, index, reason))
+            break
         started = time.perf_counter()
         fields: dict[str, Any] = {}
         try:

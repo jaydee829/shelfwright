@@ -34,7 +34,9 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, case_set_hash
 from agentic_librarian.evals.config import (
+    COMPARISON_CAP_USD,
     MODEL_SETTINGS,
+    MONTH_CAP_USD,
     EvalConfig,
     Prices,
     RunCost,
@@ -44,12 +46,14 @@ from agentic_librarian.evals.config import (
     estimate_usd,
     load_prices,
     run_cost,
+    step_estimate_usd,
 )
+from agentic_librarian.evals.errors import CasesStillRunningError
 from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
 from agentic_librarian.evals.records import CaseRecord
-from agentic_librarian.evals.runner import run_case
+from agentic_librarian.evals.runner import not_run_steps, run_case
 from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
 from agentic_librarian.evals.tracing import configure_tracing
 
@@ -112,18 +116,24 @@ def recording_enrichment() -> Iterator[EnrichmentRecorder]:
     """Replace the enrichment queue in the chat tools and the To Read handlers for a run.
 
     Installed once per run, not per case: cases run in parallel threads and would
-    otherwise restore each other's patch. Restored on exit, error or not.
+    otherwise restore each other's patch. Restored on exit, error or not, except while a
+    ``CasesStillRunningError`` propagates: a case still mid-turn would reach the real queue.
     """
     recorder = EnrichmentRecorder()
     modules = [importlib.import_module(name) for name in _ENQUEUE_MODULES]
     originals = [m.enqueue_enrichment for m in modules]
+    abandoned = False
     try:
         for module in modules:
             module.enqueue_enrichment = recorder
         yield recorder
+    except CasesStillRunningError:
+        abandoned = True
+        raise
     finally:
-        for module, original in zip(modules, originals, strict=True):
-            module.enqueue_enrichment = original
+        if not abandoned:
+            for module, original in zip(modules, originals, strict=True):
+                module.enqueue_enrichment = original
 
 
 class _EvalDatabaseManager(DatabaseManager):
@@ -143,9 +153,11 @@ class _EvalDatabaseManager(DatabaseManager):
 def run_database(url: str) -> Iterator[DatabaseManager]:
     """Point the app at a run database: ``DATABASE_URL`` and every module-level manager.
 
-    Restores the previous managers and ``DATABASE_URL`` on exit, error or not. Residual:
-    managers built on demand from ``DATABASE_URL`` (``DatabaseManager()`` without a seam)
-    reach the run database through the variable, but without ``hide_parameters``.
+    Restores the previous managers and ``DATABASE_URL`` on exit, error or not, except while
+    a ``CasesStillRunningError`` propagates: then a case still mid-turn would land on the
+    app's default database, so the run database stays the target. Residual: managers built
+    on demand from ``DATABASE_URL`` (``DatabaseManager()`` without a seam) reach the run
+    database through the variable, but without ``hide_parameters``.
     """
     modules = [importlib.import_module(name) for name in DB_MANAGER_MODULES]
     previous = [m.db_manager for m in modules]
@@ -153,28 +165,39 @@ def run_database(url: str) -> Iterator[DatabaseManager]:
     manager = _EvalDatabaseManager(url)
     # Built now, before any case thread can race to build (and leak) a second engine.
     engine = manager.engine
+    abandoned = False
     try:
         os.environ["DATABASE_URL"] = url
         for module in modules:
             module.set_db_manager(manager)
         yield manager
+    except CasesStillRunningError:
+        abandoned = True
+        raise
     finally:
-        for module, old in zip(modules, previous, strict=True):
-            module.set_db_manager(old)
-        if previous_url is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = previous_url
-        engine.dispose()
+        if not abandoned:
+            for module, old in zip(modules, previous, strict=True):
+                module.set_db_manager(old)
+            if previous_url is None:
+                os.environ.pop("DATABASE_URL", None)
+            else:
+                os.environ["DATABASE_URL"] = previous_url
+            engine.dispose()
 
 
 @contextmanager
 def _environment_restored(names: Sequence[str]) -> Iterator[None]:
+    # Not restored while cases are still running: their next turn would build the mesh on
+    # the caller's models and settings.
     saved = {name: os.environ.get(name) for name in names}
+    abandoned = False
     try:
         yield
+    except CasesStillRunningError:
+        abandoned = True
+        raise
     finally:
-        for name, value in saved.items():
+        for name, value in ({} if abandoned else saved).items():
             if value is None:
                 os.environ.pop(name, None)
             else:
@@ -291,10 +314,99 @@ def _template_readers(url: str, readers: Sequence[str]) -> tuple[dict[str, UUID]
 # --- the suite --------------------------------------------------------------------------------
 
 
+STOPPED_REASON = "the run was stopped"
+OVER_BUDGET_REASON = "over budget"
+# How long a stopped repeat waits for its cases beyond one turn's timeout: after the stop
+# each case finishes at most the turn it is in, plus a state read or two.
+STOP_MARGIN_SECONDS = 60.0
+
+
+def _stop_wait_seconds(config: EvalConfig) -> float:
+    """How long a stopped repeat waits for the cases still under way."""
+    return config.turn_timeout_seconds + STOP_MARGIN_SECONDS
+
+
+class _RunControl:
+    """One repeat's stop switch, its count of cases under way, and its running spend.
+
+    ``predict_fn`` runs in MLflow's worker threads, and MLflow abandons them when
+    ``evaluate`` raises (``pool.shutdown(wait=False)``), so the repeat itself must know
+    which cases are still running before it takes their database away. A case is admitted
+    (``enter``) only while the switch is off and the repeat is within budget; once
+    admitted it is counted until ``leave``. Calling the object gives the reason a case must
+    stop before its next step (``runner.run_case``'s ``stop``), or None.
+
+    Args:
+        budget_usd: What this repeat may still spend; once its measured spend passes it,
+            no further case is admitted.
+    """
+
+    def __init__(self, budget_usd: float) -> None:
+        self.budget_usd = budget_usd
+        self.stopped = threading.Event()
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._in_flight = 0
+        self.spent_usd = 0.0
+        self.over_budget = False
+
+    def __call__(self) -> str | None:
+        return STOPPED_REASON if self.stopped.is_set() else None
+
+    def enter(self) -> str | None:
+        """Admit one case: None when admitted, else why it may not start."""
+        with self._lock:
+            if self.stopped.is_set():
+                return STOPPED_REASON
+            if self.over_budget:
+                return OVER_BUDGET_REASON
+            self._in_flight += 1
+            return None
+
+    def leave(self, usd: float) -> None:
+        """An admitted case is done; ``usd`` is what it cost."""
+        with self._lock:
+            self._in_flight -= 1
+            self.spent_usd += usd
+            if self.spent_usd > self.budget_usd:
+                self.over_budget = True
+            self._idle.notify_all()
+
+    def stop_and_wait(self, timeout: float) -> int:
+        """Stop admitting cases, ask the running ones to stop, and wait for them.
+
+        Returns:
+            How many cases are still running when the wait ends (0 when all finished).
+        """
+        self.stopped.set()
+        with self._idle:
+            self._idle.wait_for(lambda: self._in_flight == 0, timeout)
+            return self._in_flight
+
+
+def _record_usd(record: CaseRecord, cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> float:
+    """What one case cost (``config.run_cost``); its estimate when that cannot be worked out."""
+    try:
+        return run_cost([record], cases, config, prices).usd
+    except Exception:  # noqa: BLE001 - the running total must not lose a case over a pricing fault
+        logger.warning("could not work out the cost of case %s; counting its estimate", record.case_id, exc_info=True)
+        return sum(step_estimate_usd(step, config, prices) for step in cases[record.case_id].steps)
+
+
 def _predict_fn(
-    cases: Mapping[str, Case], template_users: dict[str, UUID], shift_days: int, today: date
+    cases: Mapping[str, Case],
+    template_users: dict[str, UUID],
+    shift_days: int,
+    today: date,
+    control: _RunControl,
+    config: EvalConfig,
+    prices: Prices,
 ) -> tuple[Callable[[str], dict], list[CaseRecord]]:
-    """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills."""
+    """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills.
+
+    A case the control does not admit (the repeat was stopped, or is over budget) runs no
+    step: its record holds every step as not run, with the reason.
+    """
     import mlflow
 
     records: list[CaseRecord] = []
@@ -302,9 +414,21 @@ def _predict_fn(
 
     @mlflow.trace(name="case", span_type="CHAIN")
     def predict_fn(case_id: str) -> dict:
-        record = run_case(cases[case_id], template_users=template_users, shift_days=shift_days, today=today)
-        with lock:
-            records.append(record)
+        case = cases[case_id]
+        refused = control.enter()
+        if refused is not None:
+            record = CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, refused)))
+            with lock:
+                records.append(record)
+            return record.to_dict()
+        usd = 0.0
+        try:
+            record = run_case(case, template_users=template_users, shift_days=shift_days, today=today, stop=control)
+            usd = _record_usd(record, cases, config, prices)
+            with lock:
+                records.append(record)
+        finally:
+            control.leave(usd)
         return record.to_dict()
 
     return predict_fn, records
@@ -418,6 +542,8 @@ def run_suite(
 
     run_ids: list[str] = []
     spent_in_run = 0.0
+    cap = min(config.max_usd, COMPARISON_CAP_USD)
+    repeat_estimate = estimate / config.repeats
     with _environment_restored(touched), recording_enrichment():
         apply_config(config)
         os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
@@ -427,10 +553,14 @@ def run_suite(
                 remaining = estimate * (config.repeats - repeat + 1) / config.repeats
                 check_budget(remaining, config, ledger, today, spent_in_run=spent_in_run)
             run_key = f"{today:%Y%m%d}_{uuid4().hex[:8]}_{repeat}"
+            database = f"{RUN_PREFIX}{run_key}"
+            control = _RunControl(min(cap - spent_in_run, MONTH_CAP_USD - ledger.month_total(today)))
             run_url = create_run_database(admin_url, template, run_key)
             try:
                 assert_eval_database(run_url, connect=True)
-                predict_fn, records = _predict_fn(by_id, template_users, shift_days, today)
+                # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
+                pending = ledger.add_pending(repeat_estimate, database, today)
+                predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
                 with run_database(run_url), mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
                     mlflow.log_params(params)
                     try:
@@ -441,18 +571,35 @@ def run_suite(
                             "could not attach the prompt texts to run %s; stopping", run.info.run_id, exc_info=True
                         )
                         terminal.prompts_not_attached(run.info.run_id, error)
+                        _best_effort_settle(ledger, pending, 0.0, run.info.run_id)
                         raise
                     failed = True
                     try:
                         mlflow.genai.evaluate(data=rows, scorers=list(scorers), predict_fn=predict_fn)
                         failed = False
                     finally:
+                        # Nothing below may run while a case is still mid-turn on this database.
+                        _wait_for_cases(control, config, records, by_id, prices, ledger, pending, database)
                         # Whatever ran was paid for, finished or not.
-                        cost = _charge(records, by_id, config, prices, ledger, run.info.run_id, today, failed=failed)
+                        cost = _charge(
+                            records,
+                            by_id,
+                            config,
+                            prices,
+                            ledger,
+                            run.info.run_id,
+                            today,
+                            failed=failed,
+                            pending=pending,
+                            estimate=repeat_estimate,
+                        )
                 run_ids.append(run.info.run_id)
+            except CasesStillRunningError:
+                keep_database = True
+                raise
             finally:
                 if not keep_database:
-                    drop_run_database(admin_url, f"{RUN_PREFIX}{run_key}")
+                    drop_run_database(admin_url, database)
             spent_in_run += cost.usd
             if cost.unmeasured_steps:
                 raise UnmeasuredCallsError(
@@ -478,6 +625,59 @@ def _unmeasured_diagnosis(cost: RunCost) -> str:
     return "; ".join(parts)
 
 
+def _best_effort_settle(ledger: SpendLedger, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
+    """Settle a pending ledger entry without letting a ledger fault replace the error being raised."""
+    try:
+        ledger.settle(entry_id, usd, run, pending=pending)
+    except Exception:  # noqa: BLE001 - the entry stays at its estimate, which counts as spent
+        logger.error("could not update ledger entry %s to $%.2f for %s", entry_id, usd, run, exc_info=True)
+
+
+def _wait_for_cases(
+    control: _RunControl,
+    config: EvalConfig,
+    records: list[CaseRecord],
+    cases: Mapping[str, Case],
+    prices: Prices,
+    ledger: SpendLedger,
+    pending: str,
+    database: str,
+) -> None:
+    """Stop the repeat's cases and wait for those under way, before anything is taken away.
+
+    Bounded by one turn's timeout plus ``STOP_MARGIN_SECONDS``. A second interrupt during
+    the wait ends it as a timeout would.
+
+    Raises:
+        CasesStillRunningError: When cases are still running after the wait. The repeat's
+            pending ledger entry is left pending, at the higher of its estimate and what the
+            finished cases measured plus the running cases' estimates.
+    """
+    waited = _stop_wait_seconds(config)
+    try:
+        still = control.stop_and_wait(waited)
+    except BaseException:  # noqa: BLE001 - a second Ctrl-C: treat the cases as still running
+        still = max(control.stop_and_wait(0), 1)
+    if not still:
+        return
+    finished = {record.case_id for record in records}
+    measured = sum(_record_usd(record, cases, config, prices) for record in list(records))
+    running = sum(
+        step_estimate_usd(step, config, prices)
+        for case_id, case in cases.items()
+        if case_id not in finished
+        for step in case.steps
+    )
+    entry = next((e for e in ledger.pending(date.today()) if e.get("id") == pending), None)
+    held = float(entry["usd"]) if entry is not None else 0.0
+    _best_effort_settle(ledger, pending, max(held, measured + running), database, pending=True)
+    logger.error("%d cases still running after %.0f s; leaving %s in place", still, waited, database)
+    terminal.cases_still_running(still, int(waited), database)
+    raise CasesStillRunningError(
+        f"{still} case(s) still running after the stop; the run database {database} was left in place"
+    )
+
+
 def _charge(
     records: list[CaseRecord],
     cases: Mapping[str, Case],
@@ -488,13 +688,17 @@ def _charge(
     today: date,
     *,
     failed: bool,
+    pending: str,
+    estimate: float,
 ) -> RunCost | None:
-    """Add a repeat's cost to the ledger, then log it to the repeat's MLflow run.
+    """Settle a repeat's pending ledger entry at its cost, then log the cost to its MLflow run.
 
     The ledger comes first: it is what the budget reads, so paid spend must reach it even
-    when MLflow cannot be written. Every failure after the cost is known logs the amount at
-    ERROR, so it can be added by hand. When the evaluation itself ``failed`` these failures
-    are swallowed (its own error is the one raised); otherwise they are raised.
+    when MLflow cannot be written. When the cost cannot be worked out, the repeat's
+    ``estimate`` is recorded in its place. Every failure after the cost is known logs the
+    amount at ERROR, so it can be added by hand; a ledger write that fails leaves the
+    pending entry at the estimate. When the evaluation itself ``failed`` these failures are
+    swallowed (its own error is the one raised); otherwise they are raised.
 
     Returns:
         The cost, or None when it could not be worked out (only when ``failed``).
@@ -504,8 +708,14 @@ def _charge(
     try:
         cost = run_cost(records, cases, config, prices)
     except Exception as error:
-        logger.error("could not work out the spend of run %s; record it by hand", run_id, exc_info=True)
+        logger.error(
+            "could not work out the spend of run %s; its estimate $%.2f is recorded instead",
+            run_id,
+            estimate,
+            exc_info=True,
+        )
         terminal.spend_unknown(run_id, error)
+        _best_effort_settle(ledger, pending, estimate, run_id)
         if failed:
             return None
         raise
@@ -515,7 +725,7 @@ def _charge(
             cost.untraced_steps, cost.untraced_case_ids, cost.failed_early_steps, cost.failed_early_case_ids
         )
     try:
-        ledger.add(cost.usd, run_id, today)
+        ledger.settle(pending, cost.usd, run_id)
     except Exception as error:
         terminal.ledger_write_failed(run_id, cost.usd, error)
         logger.error(

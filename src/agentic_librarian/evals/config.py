@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -71,6 +72,8 @@ class EvalConfig(_Strict):
         repeats: Runs of every case.
         workers: Cases run at once (MLflow's evaluation thread pool).
         max_usd: This run's cap on the estimated cost.
+        turn_timeout_seconds: How long one chat turn may run before it is recorded as timed
+            out (see ``runner.run_case`` for what a timeout can and cannot stop).
         settings: Further environment settings for the run.
     """
 
@@ -80,6 +83,7 @@ class EvalConfig(_Strict):
     repeats: int = Field(default=3, ge=1)
     workers: int = Field(default=2, ge=1)
     max_usd: float = Field(gt=0)
+    turn_timeout_seconds: float = Field(default=300.0, gt=0)
     settings: dict[str, str] = {}
 
     @model_validator(mode="after")
@@ -357,11 +361,15 @@ class LedgerError(RuntimeError):
 
 
 class SpendLedger:
-    """The local running total of what eval runs cost, one entry per run.
+    """The local running total of what eval runs cost, one entry per repeat.
 
-    The file is ``{"entries": [{"date": "YYYY-MM-DD", "run": str, "usd": float}, ...]}``.
-    A missing file means nothing spent yet; a file that does not parse refuses every read
-    and write, so a corrupt ledger can neither hide spend nor be overwritten.
+    The file is ``{"entries": [{"date": "YYYY-MM-DD", "run": str, "usd": float}, ...]}``;
+    an entry may also carry ``"id"`` and ``"pending": true``. A repeat writes a pending entry
+    at its estimate before any case runs and replaces it with the measured cost when it
+    ends (``add_pending`` / ``settle``), so a process killed mid-repeat leaves its estimate
+    behind, and every total counts it as spent. A missing file means nothing spent yet; a
+    file that does not parse refuses every read and write, so a corrupt ledger can neither
+    hide spend nor be overwritten.
     """
 
     def __init__(self, path: Path | None = None) -> None:
@@ -377,30 +385,65 @@ class SpendLedger:
                 date.fromisoformat(entry["date"])
                 if not isinstance(entry["usd"], (int, float)) or not isinstance(entry["run"], str):
                     raise TypeError("an entry has a non-numeric usd or a non-string run")
+                if not isinstance(entry.get("pending", False), bool) or not isinstance(entry.get("id", ""), str):
+                    raise TypeError("an entry has a non-boolean pending or a non-string id")
         except Exception as exc:  # noqa: BLE001 - any unreadable shape is the same refusal
             raise LedgerError(f"the spend ledger {self.path} cannot be read ({exc}); fix or move it") from exc
         return entries
 
+    def _write(self, entries: list[dict]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, self.path)
+
     def month_total(self, today: date) -> float:
-        """Dollars recorded in ``today``'s calendar month."""
+        """Dollars recorded in ``today``'s calendar month, pending entries at their estimate."""
         return sum(
             float(e["usd"])
             for e in self._entries()
             if (d := date.fromisoformat(e["date"])).year == today.year and d.month == today.month
         )
 
-    def add(self, usd: float, run: str, today: date) -> None:
-        """Record one run's measured cost.
+    def pending(self, today: date) -> list[dict]:
+        """The pending entries dated ``today``: a repeat under way, or one whose process died."""
+        return [e for e in self._entries() if e.get("pending") and e["date"] == today.isoformat()]
 
-        The file is replaced atomically. Concurrent writers (two runs at once) are not
-        locked against each other; the runner adds from one thread.
+    def add(self, usd: float, run: str, today: date) -> None:
+        """Record one finished cost.
+
+        The file is replaced atomically.
         """
         entries = self._entries()
         entries.append({"date": today.isoformat(), "run": run, "usd": usd})
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, self.path)
+        self._write(entries)
+
+    def add_pending(self, usd: float, run: str, today: date) -> str:
+        """Record a repeat about to start, at its estimate; returns the entry's id for ``settle``."""
+        entry_id = uuid4().hex
+        entries = self._entries()
+        entries.append({"date": today.isoformat(), "run": run, "usd": usd, "pending": True, "id": entry_id})
+        self._write(entries)
+        return entry_id
+
+    def settle(self, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
+        """Replace a pending entry's amount and run; it stays pending only when asked.
+
+        Raises:
+            LedgerError: If no entry has that id (the amount is then added by hand).
+        """
+        entries = self._entries()
+        for entry in entries:
+            if entry.get("id") == entry_id:
+                entry.update(usd=usd, run=run)
+                if pending:
+                    entry["pending"] = True
+                else:
+                    entry.pop("pending", None)
+                break
+        else:
+            raise LedgerError(f"the spend ledger {self.path} has no entry {entry_id}")
+        self._write(entries)
 
 
 def check_budget(

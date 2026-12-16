@@ -104,9 +104,32 @@ class ReaderState:
     history_titles: frozenset[str]
 
 
+# Why a step carries an error (StepRecord.error_kind). Records stored before the field
+# existed read as None; error_kind_of works their kind out from what they hold.
+FAILED_BEFORE_MODEL_CALL = "failed_before_model_call"
+FAILED_DURING_TURN = "failed_during_turn"
+TIMED_OUT = "timed_out"
+CALL_CEILING = "call_ceiling"
+TRACE_UNREADABLE = "trace_unreadable"
+PRESS_FAILED = "press_failed"
+NOT_RUN = "not_run"
+ERROR_KINDS = (
+    FAILED_BEFORE_MODEL_CALL,
+    FAILED_DURING_TURN,
+    TIMED_OUT,
+    CALL_CEILING,
+    TRACE_UNREADABLE,
+    PRESS_FAILED,
+    NOT_RUN,
+)
+
+
 @dataclass(frozen=True)
 class StepRecord:
-    """One step of a case: a chat message or a button press, and what it did."""
+    """One step of a case: a chat message or a button press, and what it did.
+
+    ``error_kind`` is one of ``ERROR_KINDS`` when ``error`` is set, else None.
+    """
 
     index: int
     kind: Literal["message", "press"]
@@ -122,6 +145,23 @@ class StepRecord:
     seconds: float
     error: str | None
     applicable: bool
+    error_kind: str | None = None
+
+
+def error_kind_of(step: StepRecord) -> str | None:
+    """Why a step errored (one of ``ERROR_KINDS``), or None when it did not.
+
+    A record stored before ``error_kind`` existed carries only the error text: its kind is
+    "failed during the turn" when the step recorded a model call, else "failed before a
+    model call" (a press step: "press failed").
+    """
+    if step.error is None:
+        return None
+    if step.error_kind is not None:
+        return step.error_kind
+    if step.kind == "press":
+        return PRESS_FAILED
+    return FAILED_DURING_TURN if step.model_calls else FAILED_BEFORE_MODEL_CALL
 
 
 @dataclass(frozen=True)
@@ -174,6 +214,7 @@ def _pick(data: Mapping[str, Any]) -> Pick:
 def _step(data: Mapping[str, Any]) -> StepRecord:
     return StepRecord(
         **{
+            "error_kind": None,
             **data,
             "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
             "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),

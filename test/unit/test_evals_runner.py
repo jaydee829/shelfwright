@@ -324,6 +324,52 @@ def test_state_is_read_before_and_after_each_step(app: FakeApp) -> None:
     assert all(s.seconds >= 0 for s in record.steps)
 
 
+def test_a_stop_before_the_case_copies_no_reader_and_runs_no_step(app: FakeApp) -> None:
+    from agentic_librarian.evals.records import NOT_RUN
+
+    record = runner.run_case(
+        _case(_say("one"), {"press": "save", "pick": 1}),
+        template_users={"cosy": TEMPLATE_USER},
+        shift_days=SHIFT,
+        today=TODAY,
+        open_conversation=app.open_conversation,
+        stop=lambda: "the run was stopped",
+    )
+
+    assert app.clones == [] and app.sent == [] and app.state_reads == [] and app.saves == []
+    assert [(s.index, s.kind, s.error, s.error_kind, s.turn_id) for s in record.steps] == [
+        (1, "message", "not run: the run was stopped", NOT_RUN, None),
+        (2, "press", "not run: the run was stopped", NOT_RUN, None),
+    ]
+
+
+def test_a_stop_mid_case_finishes_the_step_under_way_and_runs_no_more(app: FakeApp) -> None:
+    from agentic_librarian.evals.records import NOT_RUN
+
+    asked: list[int] = []
+
+    def stop() -> str | None:
+        asked.append(len(app.sent))
+        return "the run was stopped" if app.sent else None
+
+    app.picks_per_send = [1]
+    record = runner.run_case(
+        _case(_say("one"), {"press": "save", "pick": 1}, _say("two", "answer")),
+        template_users={"cosy": TEMPLATE_USER},
+        shift_days=SHIFT,
+        today=TODAY,
+        open_conversation=app.open_conversation,
+        stop=stop,
+    )
+
+    assert len(app.sent) == 1 and app.saves == []
+    first, press, last = record.steps
+    assert first.error is None and first.reply == "reply 1"
+    assert (press.error_kind, last.error_kind) == (NOT_RUN, NOT_RUN)
+    # Asked before the copy and before each step it reached.
+    assert asked == [0, 0, 1]
+
+
 def test_unknown_reader_is_an_errored_case(app: FakeApp) -> None:
     record = runner.run_case(
         _case(_say("one"), reader="nobody"),

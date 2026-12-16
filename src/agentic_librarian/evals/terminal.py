@@ -28,6 +28,11 @@ UNMEASURED_STEPS = (
     "%d message steps ran with no model call in the trace (cases: %s); %d failed before their first"
     " model call (cases: %s); charged at the estimate"
 )
+CASES_STILL_RUNNING = (
+    "%d case(s) still running %d s after the run was stopped; the run database %s is left in place and"
+    " the app still points at it. This process waits for them before it exits; then drop the database"
+    " with `librarian-eval db drop %s`"
+)
 MESSAGES = (
     CASE_STEP_FAILED,
     CASE_CLONE_FAILED,
@@ -36,6 +41,7 @@ MESSAGES = (
     LEDGER_WRITE_FAILED,
     METRICS_NOT_LOGGED,
     UNMEASURED_STEPS,
+    CASES_STILL_RUNNING,
 )
 
 
@@ -82,3 +88,8 @@ def unmeasured_steps(
 ) -> None:
     """Message steps with no model call in the trace, by kind, with case ids."""
     _terminal.warning(UNMEASURED_STEPS, untraced, _ids(untraced_ids), failed_early, _ids(failed_early_ids))
+
+
+def cases_still_running(count: int, waited_seconds: int, database: str) -> None:
+    """A stopped repeat's cases did not finish in time, so its database is kept."""
+    _terminal.error(CASES_STILL_RUNNING, count, waited_seconds, database, database)
