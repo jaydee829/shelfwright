@@ -4581,6 +4581,11 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   returns the stale list at once when another caller holds the load; with nothing cached it
   waits for the whole load (the query bounded by the timeouts, the connect not). That path
   is the local CLI, not the web chat.
+- **Named limit, Claude command-line backend:** a conversation's options (including the
+  Analyst subagent's prompt) are built once, when it starts, so a long-lived conversation
+  keeps the tag list it began with and does not see a tag accepted mid-conversation. A new
+  conversation reads the cache again. The web chat rebuilds its agents every turn and is not
+  affected.
 - **Prompt files (ADR-096):** the Analyst's text is `prompt_files/analyst.md` with a
   `{style_tags}` placeholder, so this change alters no prompt text and no prompt version:
   only the value rendered into the placeholder moves from the seed's to the database's.
