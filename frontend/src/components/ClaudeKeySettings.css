@@ -71,11 +71,22 @@
 
 /* ---- model and cap ---- */
 .ck__prefs { border: 0; margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--border); min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
-.ck__prefs:disabled { opacity: .55; }
+/* Locked, but the chosen preset stays at full strength so it is still readable as chosen. */
+.ck__prefs:disabled .ck__preset:not(:has(input:checked)),
+.ck__prefs:disabled .ck__cap,
+.ck__prefs:disabled .ck__prefhead { opacity: .55; }
 .ck__prefhead { display: flex; align-items: center; gap: var(--space-2); }
 .ck__presets { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .ck__preset { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; cursor: pointer; }
-.ck__preset input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.ck__preset { padding: 0 var(--space-3) 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-pill); }
+.ck__preset:has(input:checked) { border-color: var(--accent); font-weight: 600; }
+.ck__preset input {
+  appearance: none; width: 20px; height: 20px; margin: 0; border-radius: 50%;
+  border: 2px solid var(--text-muted); background: transparent; display: grid; place-content: center;
+}
+.ck__preset input:checked { border-color: var(--accent); }
+.ck__preset input:checked::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.ck__preset input:disabled:not(:checked) { border-color: var(--border); }
 .ck__preset--later { color: var(--text-muted); cursor: not-allowed; }
 .ck__preset em { font-style: normal; font-size: var(--fs-sm); }
 .ck__cost { font-size: var(--fs-sm); color: var(--text-soft); line-height: 1.5; }

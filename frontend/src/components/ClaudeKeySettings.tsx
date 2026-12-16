@@ -40,19 +40,19 @@ const PRESETS: {
     id: 'economy',
     label: 'Economy',
     detail: 'Claude Haiku 5.5 for all four helpers.',
-    cost: 'Cost estimate to come.',
+    cost: 'cost estimate to come.',
   },
   {
     id: 'balanced',
     label: 'Balanced',
     detail: 'Librarian and Critic on Claude Sonnet 5.5. Analyst and Explorer on Claude Haiku 5.5.',
-    cost: 'About 8 to 17 cents for a set of recommendations (estimate). A web search adds about 1 to 2 cents.',
+    cost: 'about 8 to 17 cents for a set of recommendations (estimate). A web search adds about 1 to 2 cents.',
   },
   {
     id: 'best',
     label: 'Best',
     detail: 'Claude Opus 5.5 for Librarian and Critic.',
-    cost: 'Cost estimate to come.',
+    cost: 'cost estimate to come.',
     comingLater: true,
   },
 ]
@@ -88,8 +88,6 @@ function InfoTip({ id }: { id: string }) {
               <li key={p.id}><b>{p.label}.</b> {p.detail}{p.comingLater ? ' Coming later.' : ''}</li>
             ))}
           </ul>
-          Librarian and Critic write and check your recommendations. Analyst and Explorer look up and
-          compare books.
         </span>
       )}
     </span>
