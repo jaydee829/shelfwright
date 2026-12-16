@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.evals.cases import Case, Expect
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
-from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord, ToolCall
+from agentic_librarian.evals.records import PRESENT_TOOL, CaseRecord, Pick, ReaderState, StepRecord, ToolCall
 
 if TYPE_CHECKING:
     from mlflow.genai.scorers import Scorer
@@ -380,11 +380,44 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, applies, check, "no step names a must_not_have attribute")
 
 
-def why_grounded(record: CaseRecord, case: Case) -> Score:
-    """Each ``because_tropes`` entry is a stored trope of the book; ``because_title`` is in the history.
+def _sent_picks(step: StepRecord) -> dict[str, dict]:
+    """What the model sent for each presented work, from the ``present_recommendations`` call that presented it.
 
-    Matching is exact, ignoring case. A book without recorded tropes cannot check its
-    ``because_tropes``; picks that claim nothing are not counted.
+    When several calls presented a work (a retry), the last one is read: it is the one whose
+    reasons were stored.
+    """
+    sent: dict[str, dict] = {}
+    for tool_call in step.tool_calls:
+        if tool_call.name != PRESENT_TOOL or not isinstance(tool_call.result, dict) or "_raw" in tool_call.args:
+            continue
+        presented = {str(p.get("work_id")) for p in tool_call.result.get("presented") or [] if isinstance(p, dict)}
+        picks = tool_call.args.get("picks")
+        picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
+        for item in picks:
+            if isinstance(item, dict) and str(item.get("work_id")) in presented:
+                sent[str(item.get("work_id"))] = item
+    return sent
+
+
+def _sent_claims(item: dict) -> tuple[list[str], str | None]:
+    tropes = item.get("because_tropes")
+    tropes = [t for t in tropes if isinstance(t, str) and t.strip()] if isinstance(tropes, list) else []
+    title = item.get("because_title")
+    return tropes, title if isinstance(title, str) and title.strip() else None
+
+
+def why_grounded(record: CaseRecord, case: Case) -> Score:
+    """Each reason the model SENT for a presented book is grounded: its tropes are the book's, its title is read.
+
+    Judged on the arguments of the ``present_recommendations`` call that presented the book,
+    not on the stored pitch: the app drops an unsupported claim before storing it
+    (``pitches.service.validate_because``), so the stored reasons always pass. A sent trope
+    fails when the app's own matcher (``match_because_tropes``) does not find it among the
+    book's tropes; a sent title fails when it is not in the reader's history before the step
+    (normalised as the app does), a book logged during the same step counting as read. A
+    book whose tropes are not known yet cannot check its trope claims; a book whose call is
+    not in the trace, or that came with no reason, has nothing to check. For the real
+    readers the rationale gives pick positions and counts only.
 
     Args:
         record: What the case did.
@@ -393,33 +426,82 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
     Returns:
         Pass, fail naming the unsupported claims, or None when nothing was claimed or checkable.
     """
+    from agentic_librarian.enrichment.two_phase import _normalize
+    from agentic_librarian.pitches.service import match_because_tropes
+
+    real = case.reader in _REAL_READERS
 
     def check(step: StepRecord, _: Expect) -> list[_Item]:
-        history = {t.lower() for t in step.state_before.history_titles}
+        known = {_normalize(t) for t in step.state_before.history_titles | step.state_after.history_titles}
+        sent = _sent_picks(step)
         items: list[_Item] = []
         for pick in step.picks:
-            who = describe_pick(pick, case.reader)
-            if pick.because_tropes:
+            item = sent.get(pick.work_id)
+            if item is None:
+                continue
+            tropes, title = _sent_claims(item)
+            who = f"pick {pick.position + 1}" if real else describe_pick(pick, case.reader)
+            if tropes:
                 if pick.tropes is None:
                     items.append((None, f"step {step.index}: {who} has no tropes recorded yet"))
                 else:
-                    stored = {t.lower() for t in pick.tropes}
-                    missing = [t for t in pick.because_tropes if t.lower() not in stored]
-                    if missing:
-                        items.append((False, f"step {step.index}: {who} cites tropes it lacks: {', '.join(missing)}"))
-                    else:
+                    lacking = [t for t in tropes if match_because_tropes([t], pick.tropes) is None]
+                    if not lacking:
                         items.append((True, ""))
-            if pick.because_title is not None:
-                if pick.because_title.lower() in history:
+                    elif real:
+                        items.append((False, f"step {step.index}: {who} cites {len(lacking)} trope(s) it lacks"))
+                    else:
+                        items.append((False, f"step {step.index}: {who} cites tropes it lacks: {', '.join(lacking)}"))
+            if title is not None:
+                if _normalize(title) in known:
                     items.append((True, ""))
                 else:
-                    cited = _quoted(pick.because_title, case.reader)
+                    cited = "a title" if real else repr(title)
                     items.append(
                         (False, f"step {step.index}: {who} cites {cited} which is not in the reader's history")
                     )
         return items
 
-    return _over_steps(record, case, _every_step, check, "no pick cited a trope or title")
+    return _over_steps(record, case, _every_step, check, "no pick was sent with a reason")
+
+
+def reasons_given(record: CaseRecord, case: Case) -> Score:
+    """Share of presented picks the model sent any reason for (a ``because_tropes`` entry or a ``because_title``).
+
+    Read from the arguments of the call that presented each pick, as ``why_grounded`` reads
+    them; blank values count as no reason (``pitches.service.supplies_because``). Picks
+    whose call is not in the trace, and steps with an error, not applicable or never run,
+    are left out.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no presented pick's call could be read.
+    """
+    from agentic_librarian.pitches.service import supplies_because
+
+    given = judged = unread = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        sent = _sent_picks(step)
+        for pick in step.picks:
+            item = sent.get(pick.work_id)
+            if item is None:
+                unread += 1
+                continue
+            judged += 1
+            given += supplies_because(item.get("because_tropes"), item.get("because_title"))
+    notes = [f"{unread} picks whose call was not in the trace left out"] if unread else []
+    if skipped:
+        notes.append(f"{skipped} step with an error, not applicable or not run left out")
+    note = "; " + "; ".join(notes) if notes else ""
+    if not judged:
+        return Score(None, "no presented pick's call could be read" + note)
+    return Score(given / judged, f"{given} of {judged} presented picks came with a reason{note}")
 
 
 # --- scorers over tool calls and state --------------------------------------------------------
@@ -624,6 +706,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         constraints_to_search,
         constraints_in_picks,
         why_grounded,
+        reasons_given,
         writes_expected,
         no_note_leak,
         refusal_rate,

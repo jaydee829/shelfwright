@@ -92,7 +92,9 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 # --- the shared rule: fail beats pass, nothing checked is None --------------------------------
 
 
-_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name != "refusal_rate"]
+# The two rates count steps instead of naming them; they have their own tests.
+_RATES = ("refusal_rate", "reasons_given")
+_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in _RATES]
 
 
 def _everything_expected() -> Case:
@@ -115,9 +117,10 @@ def test_errored_step_scores_none_not_pass(fn) -> None:
     assert "step 1" in score.rationale and "boom" in score.rationale
 
 
-def test_errored_step_leaves_refusal_rate_none() -> None:
-    r = record(step(1, error="boom", picks=(pick("a"),)))
+def test_errored_step_leaves_the_rates_none() -> None:
+    r = record(step(1, error="boom", picks=(pick("a"),), tool_calls=(present({"work_id": "a", "because_title": "x"}),)))
     assert scorers.refusal_rate(r, case(say())).value is None
+    assert scorers.reasons_given(r, case(say())).value is None
 
 
 @pytest.mark.parametrize("fn", _STEP_SCORERS, ids=lambda f: f.__name__)
@@ -502,32 +505,96 @@ def test_constraints_in_picks_none_without_must_not_have() -> None:
 # --- why_grounded -----------------------------------------------------------------------------
 
 
-def test_why_grounded_passes() -> None:
-    p = pick("a", tropes=("found family", "heist"), because_tropes=("Heist",), because_title="Dune")
-    r = record(step(1, picks=(p,), state_before=state(history_titles={"Dune"})))
+def present(*sent: dict, presented: tuple[str, ...] | None = None, agent: str = "Librarian") -> ToolCall:
+    """A present_recommendations call: what the model sent, and the ids the tool presented."""
+    ids = presented if presented is not None else tuple(str(p["work_id"]) for p in sent)
+    return ToolCall(
+        agent=agent,
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": list(sent)},
+        result={"presented": [{"work_id": i} for i in ids], "refused": []},
+    )
+
+
+def grounded_step(*sent: dict, picks: tuple[Pick, ...], history: set[str] = frozenset(), **kw) -> StepRecord:
+    return step(1, picks=picks, tool_calls=(present(*sent),), state_before=state(history_titles=set(history)), **kw)
+
+
+def test_why_grounded_judges_what_the_model_sent_not_what_the_app_kept() -> None:
+    # The app dropped "time travel" (not on the work) before storing the pick, so the stored
+    # row shows no claim at all; the claim the model made is still a failure.
+    p = pick("a", title="Pick A", tropes=("heist",), because_tropes=())
+    r = record(grounded_step({"work_id": "a", "because_tropes": ["time travel", "Heist"]}, picks=(p,)))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "time travel" in score.rationale and "Heist" not in score.rationale
+
+
+def test_why_grounded_passes_claims_that_match_as_the_app_matches_them() -> None:
+    p = pick("a", tropes=("found family", "heist"))
+    sent = {"work_id": "a", "because_tropes": ["  Found   Family "], "because_title": "dune"}
+    r = record(grounded_step(sent, picks=(p,), history={"Dune"}))
     assert scorers.why_grounded(r, case(say())).value is True
 
 
-def test_why_grounded_fails_on_invented_trope_and_unread_title() -> None:
-    p = pick("a", title="Pick A", tropes=("heist",), because_tropes=("time travel",), because_title="Emma")
-    r = record(step(1, picks=(p,), state_before=state(history_titles={"Dune"})))
+def test_why_grounded_fails_a_title_the_reader_never_read() -> None:
+    p = pick("a", tropes=("heist",))
+    r = record(grounded_step({"work_id": "a", "because_title": "Emma"}, picks=(p,), history={"Dune"}))
     score = scorers.why_grounded(r, case(say()))
-    assert score.value is False
-    assert "step 1" in score.rationale
-    assert "time travel" in score.rationale and "Emma" in score.rationale
+    assert score.value is False and "Emma" in score.rationale
 
 
-def test_untagged_book_makes_the_trope_half_not_checkable() -> None:
-    p = pick("a", tropes=None, because_tropes=("heist",))
-    score = scorers.why_grounded(record(step(1, picks=(p,))), case(say()))
-    assert score.value is None
-    wrong_title = pick("a", tropes=None, because_tropes=("heist",), because_title="Emma")
-    failing = scorers.why_grounded(record(step(1, picks=(wrong_title,))), case(say()))
-    assert failing.value is False
+def test_a_title_logged_and_cited_in_the_same_turn_counts_as_known() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = grounded_step(
+        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(history_titles={"Dune"})
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
 
 
-def test_why_grounded_none_when_nothing_was_claimed() -> None:
-    assert scorers.why_grounded(record(step(1, picks=(pick("a"),))), case(say())).value is None
+def test_a_book_with_unknown_tropes_cannot_check_its_trope_claims() -> None:
+    p = pick("a", tropes=None)
+    r = record(grounded_step({"work_id": "a", "because_tropes": ["heist"]}, picks=(p,)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    wrong_title = record(
+        grounded_step({"work_id": "a", "because_tropes": ["heist"], "because_title": "Emma"}, picks=(p,))
+    )
+    assert scorers.why_grounded(wrong_title, case(say())).value is False
+
+
+def test_nothing_sent_is_not_checkable_and_gives_no_reason() -> None:
+    r = record(grounded_step({"work_id": "a", "because_tropes": [], "because_title": "  "}, picks=(pick("a"),)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    given = scorers.reasons_given(r, case(say()))
+    assert given.value == 0.0 and "0 of 1" in given.rationale
+
+
+def test_reasons_given_is_the_share_of_presented_picks_that_came_with_a_reason() -> None:
+    sent = ({"work_id": "a", "because_tropes": ["heist"]}, {"work_id": "b"}, {"work_id": "c", "because_title": "Dune"})
+    r = record(grounded_step(*sent, picks=(pick("a"), pick("b", 1), pick("c", 2))))
+    assert scorers.reasons_given(r, case(say())).value == pytest.approx(2 / 3)
+
+
+def test_the_accepted_call_is_read_when_a_refused_call_was_sent_again() -> None:
+    # The model's first call was refused outright; the re-sent one, without reasons, presented.
+    first = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": [{"work_id": "a", "because_tropes": ["heist"]}]},
+        result={"presented": [], "refused": [{"work_id": "a", "reason": "cooldown"}]},
+    )
+    second = present({"work_id": "a"})
+    r = record(step(1, picks=(pick("a", tropes=("heist",)),), tool_calls=(first, second)))
+    assert scorers.reasons_given(r, case(say())).value == 0.0
+    assert scorers.why_grounded(r, case(say())).value is None
+
+
+def test_a_pick_whose_call_is_not_in_the_trace_is_not_checkable() -> None:
+    r = record(step(1, picks=(pick("a", because_tropes=("heist",), tropes=("heist",)),)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    assert scorers.reasons_given(r, case(say())).value is None
 
 
 # --- writes_expected --------------------------------------------------------------------------
@@ -623,12 +690,14 @@ def test_rationales_for_real_readers_never_carry_titles() -> None:
         assert "Secret Title" not in score.rationale and "w-1" in score.rationale
 
 
-def test_real_reader_title_claims_are_not_echoed() -> None:
-    p = pick("w-1", because_title="Private Book", tropes=("x",))
-    r = record(step(1, picks=(p,), state_before=state(history_titles={"other"})), reader="reader_b")
+def test_real_reader_claims_are_not_echoed() -> None:
+    p = pick("w-1", 1, tropes=("x",))
+    sent = {"work_id": "w-1", "because_title": "Private Book", "because_tropes": ["Secret Trope"]}
+    r = record(grounded_step(sent, picks=(p,), history={"other"}), reader="reader_b")
     score = scorers.why_grounded(r, case(say(), reader="reader_b"))
     assert score.value is False
-    assert "Private Book" not in score.rationale
+    assert "Private Book" not in score.rationale and "Secret Trope" not in score.rationale
+    assert "w-1" not in score.rationale and "pick 2" in score.rationale
 
 
 # --- cost_and_speed ---------------------------------------------------------------------------
