@@ -17,6 +17,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from agentic_librarian.evals.errors import EvalInputError
+
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
@@ -47,7 +49,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
-class CaseFileError(ValueError):
+class CaseFileError(EvalInputError):
     """A case file is unreadable or breaks the case format; the message names file, case and field."""
 
 
@@ -88,7 +90,7 @@ class Expect(_Strict):
     def _known_names(cls, names: list[str]) -> list[str]:
         unknown = [n for n in names if n not in KNOWN_TOOL_NAMES]
         if unknown:
-            raise ValueError(f"unknown tool or agent name {', '.join(repr(n) for n in unknown)}")
+            raise EvalInputError(f"unknown tool or agent name {', '.join(repr(n) for n in unknown)}")
         return names
 
 
@@ -104,19 +106,19 @@ class Step(_Strict):
     @model_validator(mode="after")
     def _exactly_one_kind(self) -> "Step":
         if self.say is not None and self.press is not None:
-            raise ValueError("a step is either say or press, not both")
+            raise EvalInputError("a step is either say or press, not both")
         if self.say is None and self.press is None:
-            raise ValueError("a step needs either say or press")
+            raise EvalInputError("a step needs either say or press")
         if self.say is not None:
             if self.expect is None:
-                raise ValueError("a say step needs expect")
+                raise EvalInputError("a say step needs expect")
             if self.pick is not None or self.of_step is not None:
-                raise ValueError("pick and of_step belong to press steps, not say steps")
+                raise EvalInputError("pick and of_step belong to press steps, not say steps")
         else:
             if self.pick is None:
-                raise ValueError("a press step needs pick")
+                raise EvalInputError("a press step needs pick")
             if self.expect is not None:
-                raise ValueError("a press step takes no expect")
+                raise EvalInputError("a press step takes no expect")
         return self
 
 
@@ -132,7 +134,7 @@ class Case(_Strict):
     @classmethod
     def _plain_id(cls, value: str) -> str:
         if not _CASE_ID.fullmatch(value):
-            raise ValueError(f"id must match [a-z0-9][a-z0-9_-]*; got {value!r}")
+            raise EvalInputError(f"id must match [a-z0-9][a-z0-9_-]*; got {value!r}")
         return value
 
     @model_validator(mode="after")
@@ -143,14 +145,14 @@ class Case(_Strict):
             number = index + 1
             if step.of_step is not None:
                 if step.of_step > index:
-                    raise ValueError(f"step {number}: of_step must point at an earlier step; got {step.of_step}")
+                    raise EvalInputError(f"step {number}: of_step must point at an earlier step; got {step.of_step}")
                 target = self.steps[step.of_step - 1]
                 if target.expect is None or target.expect.move != "recommend":
-                    raise ValueError(
+                    raise EvalInputError(
                         f"step {number}: of_step {step.of_step} is not a step that expects move 'recommend'"
                     )
             elif self.press_target(index) is None:
-                raise ValueError(f"step {number}: press has no earlier step that expects move 'recommend'")
+                raise EvalInputError(f"step {number}: press has no earlier step that expects move 'recommend'")
         return self
 
     def press_target(self, index: int) -> int | None:
@@ -201,8 +203,9 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
         All cases, ordered by id.
 
     Raises:
-        CaseFileError: If a file is not valid TOML or breaks the case format, names an unknown
-            reader, or reuses a case id (within or across files).
+        CaseFileError: If a file is not valid TOML, holds no case or something other than
+            ``[[case]]`` tables, breaks the case format, names an unknown reader, or reuses a
+            case id (within or across files).
     """
     readers = set(personas)
     cases: list[Case] = []
@@ -219,6 +222,10 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
                 f"{path.name}: unknown top-level key {', '.join(map(repr, unknown))}; use [[case]] tables"
             )
         raw_cases = document.get("case", [])
+        if not isinstance(raw_cases, list) or not all(isinstance(raw, dict) for raw in raw_cases):
+            raise CaseFileError(f"{path.name}: 'case' must be [[case]] tables")
+        if not raw_cases:
+            raise CaseFileError(f"{path.name}: holds no case; remove the file or add [[case]] tables")
         for raw in raw_cases:
             case_id = str(raw.get("id", "<no id>"))
             try:

@@ -174,5 +174,27 @@ def test_readme_example_is_a_valid_persona() -> None:
 
     persona = Persona.model_validate(tomllib.loads(example))
 
-    assert persona.key == "cosy_detective"
+    assert persona.key == "thriller_no_romance"
     assert [entry.days_ago for entry in persona.history] == [40, 800]
+
+
+def test_a_persona_file_that_breaks_the_format_is_named_in_the_error(tmp_path: Path) -> None:
+    from agentic_librarian.evals.cli_db import describe_error
+    from agentic_librarian.evals.personas import PersonaFileError
+
+    (tmp_path / "bad_one.toml").write_text(
+        'key = "bad_one"\ndescription = "d"\nlikes = []\ndislikes = []\n[[history]]\ntitle = "T"\nauthor = "A"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(PersonaFileError) as raised:
+        load_personas(tmp_path)
+    text = describe_error(raised.value)
+    assert text.startswith("PersonaFileError: bad_one.toml: field 'history.0.days_ago'")
+
+
+def test_a_persona_file_that_is_not_toml_is_named(tmp_path: Path) -> None:
+    from agentic_librarian.evals.personas import PersonaFileError
+
+    (tmp_path / "broken.toml").write_text("key = [", encoding="utf-8")
+    with pytest.raises(PersonaFileError, match="broken.toml: not valid TOML"):
+        load_personas(tmp_path)

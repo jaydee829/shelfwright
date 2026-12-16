@@ -51,7 +51,8 @@ from agentic_librarian.evals.config import (
     run_cost,
     step_estimate_usd,
 )
-from agentic_librarian.evals.errors import CasesStillRunningError
+from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
+from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputError
 from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
@@ -63,9 +64,7 @@ from agentic_librarian.evals.usage_check import compare_usage, read_usage
 
 logger = logging.getLogger(__name__)
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PRICES = _REPO_ROOT / "evals" / "prices.toml"
-DEFAULT_PERSONAS = _REPO_ROOT / "evals" / "personas"
+_REPO_ROOT = REPO_ROOT
 
 # Every module holding a module-level DatabaseManager with a set_db_manager seam (the same
 # fan-out as api/main.py's lifespan); a unit test pins this list against the source.
@@ -619,7 +618,7 @@ def run_suite(
             then its own error is raised and the ledger failure is logged).
     """
     if not cases:
-        raise ValueError("no cases to run")
+        raise EvalInputError("no cases to run")
     template_url = make_url(admin_url).set(database=template).render_as_string(hide_password=False)
     assert_eval_database(template_url, connect=True)
     template_users, seeded_on = _template_readers(template_url, sorted({c.reader for c in cases}))

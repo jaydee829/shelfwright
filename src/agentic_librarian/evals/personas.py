@@ -10,9 +10,10 @@ import re
 import tomllib
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
+from agentic_librarian.evals.errors import EvalInputError
 
 _KEY = re.compile(r"[a-z0-9_]+")
 
@@ -48,7 +49,7 @@ class HistoryEntry(BaseModel):
     def _canonical_format(cls, value: str) -> str:
         canonical = canonical_format(value)
         if canonical is None:
-            raise ValueError(f"format must be one of {FORMAT_CHOICES}; got {value!r}")
+            raise EvalInputError(f"format must be one of {FORMAT_CHOICES}; got {value!r}")
         return canonical
 
 
@@ -60,7 +61,7 @@ def _refuse_duplicates(keys: list[tuple[object, ...]], describe: list[str], what
             duplicates.append(text)
         seen.add(key)
     if duplicates:
-        raise ValueError(f"duplicate {what}: {'; '.join(duplicates)}")
+        raise EvalInputError(f"duplicate {what}: {'; '.join(duplicates)}")
 
 
 class Persona(BaseModel):
@@ -80,7 +81,7 @@ class Persona(BaseModel):
     @classmethod
     def _plain_key(cls, value: str) -> str:
         if not _KEY.fullmatch(value):
-            raise ValueError(f"key must match [a-z0-9_]+; got {value!r}")
+            raise EvalInputError(f"key must match [a-z0-9_]+; got {value!r}")
         return value
 
     @field_validator("history")
@@ -104,6 +105,19 @@ class Persona(BaseModel):
         return value
 
 
+class PersonaFileError(EvalInputError):
+    """A persona file is unreadable or breaks the persona format; the message names the file and field."""
+
+
+def _explain(error: ValidationError, path: Path) -> PersonaFileError:
+    lines = []
+    for item in error.errors(include_input=False, include_url=False):
+        where = ".".join(str(part) for part in item["loc"])
+        message = item["msg"].removeprefix("Value error, ")
+        lines.append(f"{path.name}: {'field ' + repr(where) + ': ' if where else ''}{message}")
+    return PersonaFileError("\n".join(lines))
+
+
 def template_email(key: str) -> str:
     """The email of the template user a persona (or a consenting reader) is seeded as.
 
@@ -117,7 +131,7 @@ def template_email(key: str) -> str:
         ValueError: If ``key`` is not ``[a-z0-9_]+``.
     """
     if not _KEY.fullmatch(key):
-        raise ValueError(f"persona key must match [a-z0-9_]+; got {key!r}")
+        raise EvalInputError(f"persona key must match [a-z0-9_]+; got {key!r}")
     return f"eval-template+{key}@example.invalid"
 
 
@@ -131,16 +145,21 @@ def load_personas(directory: Path) -> dict[str, Persona]:
         Personas by key, in key order.
 
     Raises:
-        ValueError: If a file's name is not ``<key>.toml``.
-        pydantic.ValidationError: If a file breaks the persona model.
+        PersonaFileError: If a file is not valid TOML, breaks the persona model (naming the
+            file and the field), or its name is not ``<key>.toml``.
     """
     personas: dict[str, Persona] = {}
     for path in sorted(Path(directory).glob("*.toml")):
-        with path.open("rb") as handle:
-            persona = Persona.model_validate(tomllib.load(handle))
+        try:
+            with path.open("rb") as handle:
+                persona = Persona.model_validate(tomllib.load(handle))
+        except tomllib.TOMLDecodeError as error:
+            raise PersonaFileError(f"{path.name}: not valid TOML: {error}") from error
+        except ValidationError as error:
+            raise _explain(error, path) from error
         # Case files name personas by key; tying the key to the file name keeps one obvious
         # place to find each, and makes two files claiming one key impossible.
         if path.stem != persona.key:
-            raise ValueError(f"{path.name}: key {persona.key!r} must match the file name ({path.stem}.toml)")
+            raise PersonaFileError(f"{path.name}: key {persona.key!r} must match the file name ({path.stem}.toml)")
         personas[persona.key] = persona
     return dict(sorted(personas.items()))

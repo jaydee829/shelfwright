@@ -29,14 +29,15 @@ from typing import TYPE_CHECKING, Any
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.evals.cases import Case, Expect
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
+from agentic_librarian.evals.constants import REAL_READERS
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import PRESENT_TOOL, CaseRecord, Pick, ReaderState, StepRecord, ToolCall
 
 if TYPE_CHECKING:
     from mlflow.genai.scorers import Scorer
 
-# Readers whose titles must stay out of anything written down. Kept here rather than imported
-# from evals.readers, which pulls in the database stack; a test compares it with that module.
-_REAL_READERS = frozenset({"reader_a", "reader_b"})
+# Readers whose titles must stay out of anything written down.
+_REAL_READERS = frozenset(REAL_READERS)
 
 SEARCH_TOOLS = frozenset({"get_recommendation_candidates", "search_internal_database"})
 # The negative-target arguments both search tools accept (mcp/server.py).
@@ -132,14 +133,14 @@ def _pair(record: CaseRecord, case: Case) -> list[StepRecord | None]:
     by_index: dict[int, StepRecord] = {}
     for recorded in record.steps:
         if not 1 <= recorded.index <= len(case.steps):
-            raise ValueError(
+            raise EvalInputError(
                 f"case {case.id!r}: record step index {recorded.index} is outside the case's {len(case.steps)} steps"
             )
         if recorded.index in by_index:
-            raise ValueError(f"case {case.id!r}: record has step {recorded.index} twice")
+            raise EvalInputError(f"case {case.id!r}: record has step {recorded.index} twice")
         kind = "message" if case.steps[recorded.index - 1].say is not None else "press"
         if recorded.kind != kind:
-            raise ValueError(
+            raise EvalInputError(
                 f"case {case.id!r}: step {recorded.index} is a {kind} step but the record says {recorded.kind}"
             )
         by_index[recorded.index] = recorded

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, ModelCall, error_kind_of
 
 AgentName = Literal["librarian", "analyst", "critic", "explorer"]
@@ -96,10 +97,10 @@ class EvalConfig(_Strict):
     def _complete(self) -> EvalConfig:
         missing = [agent for agent in AGENTS if agent not in self.models]
         if missing:
-            raise ValueError(f"models needs a model for every agent; missing: {', '.join(missing)}")
+            raise EvalInputError(f"models needs a model for every agent; missing: {', '.join(missing)}")
         reserved = sorted(set(self.settings) & _RESERVED_SETTINGS)
         if reserved:
-            raise ValueError(f"settings may not set {', '.join(reserved)}")
+            raise EvalInputError(f"settings may not set {', '.join(reserved)}")
         return self
 
 

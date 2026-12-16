@@ -13,7 +13,7 @@ history or a process list: ``EVAL_PROD_URL`` (only ``db snapshot`` and ``readers
 ``POSTGRES_*`` settings on the ``postgres`` database) and ``MLFLOW_TRACKING_URI``. Nothing
 printed carries a URL, a password, an address or a real reader's data; a failure prints the
 exception's type, and its message only when that is written to carry no data (the suite's
-own error classes and its own ``raise ValueError`` statements; see ``describe_error``).
+own error classes, ``EvalInputError`` included; see ``describe_error``).
 
 Import order matters (see ``suite.py``): this module imports neither ``google.adk``, the
 ``agentic_librarian.agents`` package nor MLflow at import time.
@@ -40,7 +40,6 @@ from urllib.parse import urlparse
 
 from agentic_librarian.evals.cases import Case, case_set_hash, load_cases
 from agentic_librarian.evals.cli_db import (
-    REAL_READERS,
     RefusedError,
     admin_url,
     cmd_db_clone,
@@ -61,6 +60,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
 )
+from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, REAL_READERS
 from agentic_librarian.evals.errors import CasesStillRunningError
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
@@ -74,10 +74,9 @@ DEFAULT_EXPERIMENT = "librarian-eval"
 MODEL_CALLS_PER_STEP = 12
 LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-PERSONAS_DIR = _REPO_ROOT / "evals" / "personas"
-CASES_DIR = _REPO_ROOT / "evals" / "cases"
-PRICES_FILE = _REPO_ROOT / "evals" / "prices.toml"
+PERSONAS_DIR = DEFAULT_PERSONAS
+CASES_DIR = DEFAULT_CASES
+PRICES_FILE = DEFAULT_PRICES
 
 
 # --- cases, run, report -----------------------------------------------------------------------

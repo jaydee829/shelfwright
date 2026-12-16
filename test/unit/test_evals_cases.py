@@ -443,3 +443,16 @@ def test_the_rehearsal_set_covers_multi_turn_a_press_and_a_real_reader() -> None
     assert any(sum(1 for s in c.steps if s.say is not None) >= 3 for c in rehearsal)
     assert any(s.press is not None for c in rehearsal for s in c.steps)
     assert any(c.reader in ("reader_a", "reader_b") for c in rehearsal)
+
+
+@pytest.mark.parametrize("content", ['case = "not a table"', "case = [1, 2]", '[case]\nid = "x"'])
+def test_a_case_key_of_the_wrong_type_is_a_case_file_error_naming_the_file(tmp_path: Path, content: str) -> None:
+    (tmp_path / "odd.toml").write_text(content, encoding="utf-8")
+    with pytest.raises(CaseFileError, match="odd.toml"):
+        load_cases(tmp_path, ["cosy"])
+
+
+def test_a_case_file_with_no_case_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "empty.toml").write_text("# nothing yet\n", encoding="utf-8")
+    with pytest.raises(CaseFileError, match="empty.toml: holds no case"):
+        load_cases(tmp_path, ["cosy"])

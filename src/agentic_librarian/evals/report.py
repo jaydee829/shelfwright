@@ -28,18 +28,20 @@ from pathlib import Path
 from typing import Any
 
 from agentic_librarian.core.search_log import is_rerouted
+from agentic_librarian.evals import constants
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 
-REAL_READERS = frozenset({"reader_a", "reader_b"})
+REAL_READERS = frozenset(constants.REAL_READERS)
 GENERIC_TAG = "generic"
 CASE_EXPECTATION = "case"
 # suite.run_suite logs prompt.<name>.version and prompt.<name>.sha256 for each chat prompt.
 PROMPT_PARAM_PREFIX = "prompt."
 PROMPT_DIGEST_WIDTH = 12
-DEFAULT_PRICES = Path(__file__).resolve().parents[3] / "evals" / "prices.toml"
+DEFAULT_PRICES = constants.DEFAULT_PRICES
 # Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
 CALLS_NOT_TRACED = "steps_calls_not_traced"
 FAILED_BEFORE_CALL = "steps_failed_before_model_call"
@@ -434,7 +436,7 @@ def summarise_repeats(
 def _case_result(trace: Any) -> CaseResult:
     expectation = trace.search_assessments(CASE_EXPECTATION, type="expectation")
     if not expectation:
-        raise ValueError(f"trace {trace.info.trace_id} has no {CASE_EXPECTATION!r} expectation")
+        raise EvalInputError(f"trace {trace.info.trace_id} has no {CASE_EXPECTATION!r} expectation")
     case = Case.model_validate(expectation[0].expectation.value)
     root = next((span for span in trace.data.spans if span.parent_id is None), None)
     outputs = root.outputs if root is not None else None

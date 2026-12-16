@@ -179,6 +179,7 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "create_run_database", lambda admin, template, run_id: DEV_URL)
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
     monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+    monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
 
     with pytest.raises(NotAnEvalDatabaseError):
         suite.run_suite(

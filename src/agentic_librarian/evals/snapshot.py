@@ -31,6 +31,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import OperationalError
 
+from agentic_librarian.evals.constants import READ_ONLY_SESSION, REPO_ROOT
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.guard import (
     EVAL_DB_PREFIX,
     NotAnEvalDatabaseError,
@@ -46,7 +48,7 @@ MANIFEST_FILE = "manifest.json"
 TEMPLATE_PREFIX = "eval_base_"
 RUN_PREFIX = "eval_run_"
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = REPO_ROOT
 _NAME = re.compile(r"[a-z_][a-z0-9_]*")
 _RUN_ID = re.compile(r"[a-z0-9_]+")
 _SNAPSHOT_ID = re.compile(r"[0-9]{8}")
@@ -54,7 +56,7 @@ _SNAPSHOT_ID = re.compile(r"[0-9]{8}")
 _MAX_IDENTIFIER = 63
 
 READ_ONLY_TRANSACTION = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-_READ_ONLY_SESSION = "-c default_transaction_read_only=on"
+_READ_ONLY_SESSION = READ_ONLY_SESSION
 # Binary COPY round-trips every type exactly (vectors, JSONB, arrays, timestamptz) without
 # depending on either server's DateStyle, TimeZone or float settings; both ends are at the
 # same Alembic revision, so the column types match as binary COPY requires. Residual: a
@@ -138,7 +140,7 @@ class TableCopy:
 def _quote(name: str, *, kind: str) -> str:
     # Names are interpolated into SQL, so only plain lower-case identifiers are accepted.
     if not _NAME.fullmatch(name) or len(name) > _MAX_IDENTIFIER:
-        raise ValueError(f"refusing {kind} name {name!r}: only [a-z0-9_] identifiers are allowed")
+        raise EvalInputError(f"refusing {kind} name {name!r}: only [a-z0-9_] identifiers are allowed")
     return f'"{name}"'
 
 
@@ -166,17 +168,17 @@ def plan_copy(
     """
     outside = tables - CATALOG_TABLES
     if outside:
-        raise ValueError(f"refusing to plan non-catalog tables: {sorted(outside)}")
+        raise EvalInputError(f"refusing to plan non-catalog tables: {sorted(outside)}")
     for table, columns in columns_by_table.items():
         _quote(table, kind="table")
         if not columns:
-            raise ValueError(f"table {table!r} has no columns to copy")
+            raise EvalInputError(f"table {table!r} has no columns to copy")
         if len(set(columns)) != len(columns):
-            raise ValueError(f"table {table!r} lists a column twice")
+            raise EvalInputError(f"table {table!r} lists a column twice")
         for column in columns:
             _quote(column, kind="column")
         if table not in tables:
-            raise ValueError(f"refusing to copy {table!r}: it is not a catalog table")
+            raise EvalInputError(f"refusing to copy {table!r}: it is not a catalog table")
 
     order = {name: index for index, name in enumerate(_load_order())}
     planned = sorted(columns_by_table, key=lambda name: (order.get(name, len(order)), name))
@@ -383,7 +385,7 @@ def restore_template(snapshot_dir: Path, admin_url: str) -> str:
     template_url = _local_eval_url(admin_url, template)
     plan = plan_copy(manifest.columns)
     if tuple(copy.table for copy in plan) != manifest.tables:
-        raise ValueError("manifest tables do not match its column lists")
+        raise EvalInputError("manifest tables do not match its column lists")
     for copy in plan:
         if not (Path(snapshot_dir) / f"{copy.table}.copy").is_file():
             raise FileNotFoundError(f"snapshot is missing {copy.table}.copy")

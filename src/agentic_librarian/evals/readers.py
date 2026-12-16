@@ -68,6 +68,8 @@ from agentic_librarian.db.models import (
 
 # The app's own title/author normalisation for "is this book already in the catalog".
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.evals.constants import REAL_READERS
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.guard import EVAL_DB_PREFIX, NotAnEvalDatabaseError, assert_not_cloud_sql
 from agentic_librarian.evals.personas import BookRef, HistoryEntry, Persona, template_email
 from agentic_librarian.evals.snapshot import READ_ONLY_TRANSACTION
@@ -316,16 +318,16 @@ def seed_template_reader(session: Session, persona: Persona, *, seeded_on: date)
         completed = seeded_on - timedelta(days=entry.days_ago)
         previous = same_day.setdefault((book.edition_id, completed), entry)
         if previous is not entry:
-            raise ValueError(
+            raise EvalInputError(
                 f"persona {persona.key!r}: {previous.title!r} and {entry.title!r} resolve to the same edition "
                 f"on the same day ({completed.isoformat()})"
             )
 
     if _user_exists(session, email):
-        raise ValueError(f"persona {persona.key!r} is already seeded in this template")
+        raise EvalInputError(f"persona {persona.key!r} is already seeded in this template")
     recorded = read_seeded_on(session)
     if recorded is not None and recorded != seeded_on:
-        raise ValueError(
+        raise EvalInputError(
             f"this template was seeded on {recorded.isoformat()}; every persona in it must use that date, "
             f"not {seeded_on.isoformat()}"
         )
@@ -387,7 +389,7 @@ def clone_email(label: str) -> str:
         ``eval-case+<label>-<uuid4 hex>@example.invalid``.
     """
     if not _LABEL.fullmatch(label):
-        raise ValueError(f"label must match {_LABEL.pattern}; got {label!r}")
+        raise EvalInputError(f"label must match {_LABEL.pattern}; got {label!r}")
     return f"eval-case+{label}-{uuid4().hex}@example.invalid"
 
 
@@ -469,14 +471,14 @@ def clone_reader(
         NotAnEvalDatabaseError: If the session is not on a local eval database.
     """
     if shift_days < 0:
-        raise ValueError(f"shift_days must be zero or more; got {shift_days}")
+        raise EvalInputError(f"shift_days must be zero or more; got {shift_days}")
     email = clone_email(label)
     _check_eval_session(session)
     template = session.execute(select(User.email, User.display_name).where(User.id == template_user_id)).first()
     if template is None:
-        raise ValueError(f"no user with id {template_user_id}")
+        raise EvalInputError(f"no user with id {template_user_id}")
     if not template.email.startswith(TEMPLATE_EMAIL_PREFIX):
-        raise ValueError(f"user {template_user_id} is not a template reader")
+        raise EvalInputError(f"user {template_user_id} is not a template reader")
 
     new_id = uuid4()
     session.add(User(id=new_id, email=email, display_name=template.display_name))
@@ -490,7 +492,7 @@ def clone_reader(
 EVAL_READER_A_EMAIL = "EVAL_READER_A_EMAIL"
 EVAL_READER_B_EMAIL = "EVAL_READER_B_EMAIL"
 RealReaderKey = Literal["reader_a", "reader_b"]
-READER_EMAIL_ENV: dict[str, str] = {"reader_a": EVAL_READER_A_EMAIL, "reader_b": EVAL_READER_B_EMAIL}
+READER_EMAIL_ENV: dict[str, str] = dict(zip(REAL_READERS, (EVAL_READER_A_EMAIL, EVAL_READER_B_EMAIL), strict=True))
 
 # What is read from prod, by name (CLAUDE.md rule 11: never entity-load a prod row). Left
 # out on purpose: ids and user_id (the copy gets new ones), the free text user_notes and
@@ -572,10 +574,10 @@ def real_reader_email(key: str, environ: Mapping[str, str] | None = None) -> str
     """
     variable = READER_EMAIL_ENV.get(key)
     if variable is None:
-        raise ValueError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
+        raise EvalInputError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
     value = (os.environ if environ is None else environ).get(variable, "").strip()
     if not value:
-        raise ValueError(f"{variable} is not set; it must hold the prod email of eval reader {key}")
+        raise EvalInputError(f"{variable} is not set; it must hold the prod email of eval reader {key}")
     return value
 
 
@@ -740,10 +742,10 @@ def copy_real_reader(
         NotAnEvalDatabaseError: If ``eval_session`` is not on a local eval database.
     """
     if key not in READER_EMAIL_ENV:
-        raise ValueError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
+        raise EvalInputError(f"unknown eval reader {key!r}; expected one of {sorted(READER_EMAIL_ENV)}")
     _check_eval_session(eval_session)
     if _user_exists(eval_session, template_email(key)):
-        raise ValueError(f"eval reader {key!r} is already in this template")
+        raise EvalInputError(f"eval reader {key!r} is already in this template")
     recorded = read_seeded_on(eval_session)
     delta = recorded - copied_on if recorded is not None else timedelta(0)
 

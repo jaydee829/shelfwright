@@ -183,12 +183,12 @@ def test_describe_error_shows_the_eval_packages_own_messages() -> None:
 
     assert cli_db.describe_error(config.OverBudgetError("over")) == "OverBudgetError: over"
     assert cli_db.describe_error(CaseFileError("smoke.toml: bad")) == "CaseFileError: smoke.toml: bad"
-    # A plain ValueError raised by an eval module's own `raise` statement (one line, and a
-    # message built over several lines).
+    # The package's own refusals are EvalInputError (a ValueError), shown by their class.
     unset = _raised(lambda: readers.real_reader_email("reader_a", {}))
-    assert cli_db.describe_error(unset) == f"ValueError: {unset}" and "EVAL_READER_A_EMAIL" in str(unset)
+    assert isinstance(unset, ValueError)
+    assert cli_db.describe_error(unset) == f"EvalInputError: {unset}" and "EVAL_READER_A_EMAIL" in str(unset)
     bad_key = _raised(lambda: readers.clone_email("NOT ok"))
-    assert cli_db.describe_error(bad_key) == f"ValueError: {bad_key}"
+    assert cli_db.describe_error(bad_key) == f"EvalInputError: {bad_key}"
 
     from dataclasses import replace
 
@@ -200,7 +200,7 @@ def test_describe_error_shows_the_eval_packages_own_messages() -> None:
     stray = CaseRecord(case_id="c", reader="cosy", steps=(replace(runner._step_record(case, 0), index=5),))
     outside = _raised(lambda: scorers.pick_count(stray, case))
     assert "outside the case" in str(outside)
-    assert cli_db.describe_error(outside) == f"ValueError: {outside}"
+    assert cli_db.describe_error(outside) == f"EvalInputError: {outside}"
 
 
 def test_describe_error_withholds_other_messages() -> None:
@@ -588,3 +588,19 @@ def test_db_clone_goes_through_the_one_clone_function(
     monkeypatch.setattr(cli_db, "clone_database", exists)
     assert cli.main(["db", "clone", "--as", "eval_test_look", "--template", TEMPLATE]) == 1
     assert "eval_test_look already exists" in capsys.readouterr().err
+
+
+def test_the_eval_package_raises_no_plain_value_error() -> None:
+    import ast
+
+    package = Path(cli_db.__file__).parent
+    plain = [
+        f"{path.name}:{node.lineno}"
+        for path in sorted(package.glob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Raise)
+        and isinstance(node.exc, ast.Call)
+        and isinstance(node.exc.func, ast.Name)
+        and node.exc.func.id == "ValueError"
+    ]
+    assert plain == []
