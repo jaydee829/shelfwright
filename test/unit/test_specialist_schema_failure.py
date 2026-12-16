@@ -238,3 +238,103 @@ def test_one_shot_pipeline_critic_prose_still_ends_the_run(scripted, usage_rows,
 
     assert raised.value.title == "CriticVerdict"
     assert sorted((r.input_tokens, r.output_tokens) for r in usage_rows) == [(10, 1), (20, 2), (30, 3)]
+
+
+ERROR_RESULT = {
+    "error": "The Analyst returned no result: its answer was not in its required format. Carry on without it."
+}
+WARNING_LINE = (
+    logging.WARNING,
+    "specialist Analyst answered outside its output schema Targets (json_invalid); "
+    "the Librarian is told it returned no result",
+)
+
+
+@pytest.mark.parametrize("answer", ["", '{"tropes": ["cosy"'], ids=["empty", "truncated_json"])
+def test_empty_or_truncated_analyst_answer_is_caught_like_prose(scripted, usage_rows, caplog, answer):  # noqa: F811
+    """An empty answer skips the save-to-state check and fails at AgentTool's own
+    validate_schema call instead; truncated JSON fails at the first. Both are the same failure."""
+    caplog.set_level(logging.DEBUG)
+    scripted["Librarian"] = [
+        _call("Analyst", {"request": ANALYST_REQUEST}, _usage(100, 10), CHAT_MODEL),
+        _text("Here are some cosy picks.", _usage(200, 20), CHAT_MODEL),
+    ]
+    scripted["Analyst"] = [_text(answer, _usage(11, 1), CHAT_MODEL)]
+
+    reply, conversation_id = _turn()
+
+    assert reply == "Here are some cosy picks."
+    assert _analyst_result_seen_by_librarian() == ERROR_RESULT
+    assert _row_tuples(usage_rows) == sorted(
+        [
+            ("gemini", CHAT_MODEL, 100, 10, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 200, 20, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 11, 1, USER, conversation_id, "app"),
+        ]
+    )
+    ours = [r for r in caplog.records if r.name == SERVICES_LOGGER]
+    assert [(r.levelno, r.getMessage()) for r in ours] == [WARNING_LINE]
+
+
+def test_matcher_refuses_a_schema_check_for_another_schema():
+    """The identity check is what keeps a nested agent's schema failure (another schema) from
+    being mistaken for this specialist's own."""
+    from google.adk.utils._schema_utils import validate_schema
+
+    from agentic_librarian.agents.schemas import Targets
+
+    try:
+        validate_schema(_Probe, "not json")
+    except ValidationError as error:
+        other = error
+    else:
+        raise AssertionError("expected a ValidationError")
+
+    assert services._raised_by_schema_check(other, Targets) is False
+    assert services._raised_by_schema_check(other, _Probe) is True
+
+
+def test_two_analyst_failures_in_one_turn(scripted, usage_rows, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    scripted["Librarian"] = [
+        _call("Analyst", {"request": ANALYST_REQUEST}, _usage(100, 10), CHAT_MODEL),
+        _call("Analyst", {"request": ANALYST_REQUEST}, _usage(200, 20), CHAT_MODEL),
+        _text("Here are some cosy picks.", _usage(300, 30), CHAT_MODEL),
+    ]
+    scripted["Analyst"] = [
+        _text(ANALYST_PROSE, _usage(11, 1), CHAT_MODEL),
+        _text('{"tropes": ["cosy"', _usage(22, 2), CHAT_MODEL),
+    ]
+
+    async def run():
+        with as_user(USER):
+            runner = runtime.build_runner()
+            conv = await runtime.astart_conversation(user_id=str(USER), runner=runner)
+            reply = await conv.asend(READER_MESSAGE)
+            session = await runner.session_service.get_session(
+                app_name=runtime.APP_NAME, user_id=str(USER), session_id=conv.session_id
+            )
+            return reply, conv.conversation_id, session
+
+    reply, conversation_id, session = asyncio.run(run())
+
+    assert reply == "Here are some cosy picks."
+    analyst_results = [
+        part.function_response.response
+        for content in _REQUESTS["Librarian"][2].contents
+        for part in content.parts or []
+        if part.function_response is not None and part.function_response.name == "Analyst"
+    ]
+    assert analyst_results == [ERROR_RESULT, ERROR_RESULT]
+    assert _row_tuples(usage_rows) == sorted(
+        [
+            ("gemini", CHAT_MODEL, 100, 10, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 200, 20, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 300, 30, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 11, 1, USER, conversation_id, "app"),
+            ("gemini", CHAT_MODEL, 22, 2, USER, conversation_id, "app"),
+        ]
+    )
+    ours = [r for r in caplog.records if r.name == SERVICES_LOGGER]
+    assert [(r.levelno, r.getMessage()) for r in ours] == [WARNING_LINE, WARNING_LINE]
+    assert "targets" not in session.state
