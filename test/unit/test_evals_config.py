@@ -487,3 +487,46 @@ def test_a_rerouted_call_is_priced_at_the_model_that_answered() -> None:
     assert (lost.usd, lost.rerouted, lost.unpriced) == (pytest.approx(10.0), True, True)
     empty = price_call(ModelCall("Librarian", "", None, 1_000_000, 0, None), prices)
     assert (empty.usd, empty.unpriced) == (pytest.approx(10.0), True)
+
+
+def test_two_writers_at_once_lose_no_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    ledger = SpendLedger(tmp_path / "spend.json")
+    real_write = SpendLedger._write
+    inside, release = threading.Event(), threading.Event()
+    first = threading.Lock()
+
+    def paused_write(self: SpendLedger, entries: list[dict]) -> None:
+        # The first writer stops between reading the file and replacing it.
+        if first.acquire(blocking=False):
+            inside.set()
+            assert release.wait(30)
+        real_write(self, entries)
+
+    monkeypatch.setattr(SpendLedger, "_write", paused_write)
+    a = threading.Thread(target=ledger.add, args=(1.0, "run-a", TODAY))
+    b = threading.Thread(target=SpendLedger(tmp_path / "spend.json").add, args=(2.0, "run-b", TODAY))
+    a.start()
+    assert inside.wait(30)
+    b.start()
+    b.join(0.5)  # with the lock, b waits for a; without it, b would write now and be overwritten
+    release.set()
+    a.join(30)
+    b.join(30)
+
+    assert sorted(e["run"] for e in json.loads((tmp_path / "spend.json").read_text(encoding="utf-8"))["entries"]) == [
+        "run-a",
+        "run-b",
+    ]
+    assert not list(tmp_path.glob("*.tmp")) and not list(tmp_path.glob("*.lock"))
+
+
+def test_a_lock_held_too_long_is_refused_not_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals import config as config_module
+
+    monkeypatch.setattr(config_module, "LEDGER_LOCK_TIMEOUT_SECONDS", 0.05)
+    ledger = SpendLedger(tmp_path / "spend.json")
+    (tmp_path / "spend.json.lock").write_text("", encoding="utf-8")
+    with pytest.raises(LedgerError, match="locked"):
+        ledger.add(1.0, "run", TODAY)

@@ -39,6 +39,10 @@ USAGE_OVER_TRACED = (
     "%d model(s) show more tokens in the app's usage table than in the traces (largest gap %.0f%%; -1 when"
     " none were traced): paid calls the traces missed; see the run's usage_table_* metrics"
 )
+PENDING_ENTRIES = (
+    "the ledger holds %d pending entries from today ($%.2f at their estimates): another run is under way, or"
+    " one was killed before it was charged; they count as spent"
+)
 MESSAGES = (
     CASE_STEP_FAILED,
     CASE_CLONE_FAILED,
@@ -51,6 +55,7 @@ MESSAGES = (
     REPEAT_CHARGED,
     TRACE_UNREADABLE,
     USAGE_OVER_TRACED,
+    PENDING_ENTRIES,
 )
 
 
@@ -117,3 +122,8 @@ def trace_unreadable(count: int, case_ids: tuple[str, ...]) -> None:
 def usage_over_traced(models: int, largest_percent: float) -> None:
     """The usage table shows more tokens than the traces for some models (counts and a percentage only)."""
     _terminal.warning(USAGE_OVER_TRACED, models, largest_percent)
+
+
+def pending_entries(count: int, usd: float) -> None:
+    """Pending ledger entries from today exist when a run starts."""
+    _terminal.warning(PENDING_ENTRIES, count, usd)

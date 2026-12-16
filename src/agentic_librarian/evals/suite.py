@@ -614,6 +614,10 @@ def run_suite(
     prices = load_prices(prices_path)
     estimate = estimate_usd(cases, config, prices)
     check_budget(estimate, config, ledger, today)
+    pending = ledger.pending(today)
+    if pending:
+        # Another run under way, or one that was killed: either way it counts as spent.
+        terminal.pending_entries(len(pending), sum(float(e["usd"]) for e in pending))
 
     configure_tracing(tracking_uri, experiment)
     import mlflow

@@ -156,6 +156,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"Spent this month: ${spent:.2f} of ${MONTH_CAP_USD:.2f}; ${MONTH_CAP_USD - spent - estimate:.2f} left"
         " after this estimate."
     )
+    pending = ledger.pending(today)
+    if pending:
+        print(
+            f"Of that, ${sum(float(e['usd']) for e in pending):.2f} is {len(pending)} pending entr"
+            f"{'y' if len(pending) == 1 else 'ies'} from today at the estimate: a run under way, or one that"
+            " was killed before it was charged."
+        )
     print(
         f"Model calls: about {steps * config.repeats * MODEL_CALLS_PER_STEP} model calls at {MODEL_CALLS_PER_STEP}"
         " per message step, the heaviest turn seen in the spike; a planning figure, not a limit."

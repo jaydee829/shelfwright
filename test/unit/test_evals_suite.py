@@ -659,6 +659,19 @@ def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
     assert any(line.startswith("1 model(s) show more tokens in the app's usage table") for line in said)
 
 
+def test_a_run_started_beside_a_pending_entry_says_so(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.ledger.add_pending(1.25, "eval_run_other", date.today())
+
+    faked.run(TWO_CASES)
+
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(line.startswith("the ledger holds 1 pending entries from today ($1.25") for line in said)
+    # The other run's entry is untouched: it still counts.
+    assert [e["run"] for e in faked.ledger.pending(date.today())] == ["eval_run_other"]
+
+
 def test_each_case_gets_the_configured_turn_timeout(faked: Suite) -> None:
     faked.run(TWO_CASES)
     assert {s["turn_timeout"] for s in faked.seen} == {_config().turn_timeout_seconds}

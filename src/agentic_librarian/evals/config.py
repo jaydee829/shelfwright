@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import tomllib
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -58,6 +60,8 @@ EXPLORER_AGENT_NAME = "Explorer"
 COMPARISON_CAP_USD = 15.0
 MONTH_CAP_USD = 60.0
 DEFAULT_LEDGER = Path.home() / ".shelfwright-eval" / "spend.json"
+LEDGER_LOCK_TIMEOUT_SECONDS = 10.0
+LEDGER_LOCK_POLL_SECONDS = 0.05
 
 
 class _Strict(BaseModel):
@@ -519,10 +523,38 @@ class SpendLedger:
         return entries
 
     def _write(self, entries: list[dict]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
+        # A temporary file per writer: two processes never share one.
+        temporary = self.path.with_name(f"{self.path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
         temporary.write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary, self.path)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the ledger's lock file around one read-modify-write.
+
+        The lock is a file created exclusively beside the ledger, so two runs at once (two
+        processes, or two threads) take turns. Residual: a process killed while holding it
+        (a few milliseconds per write) leaves the file behind; later writes then refuse with
+        ``LedgerError`` after ``LEDGER_LOCK_TIMEOUT_SECONDS``, naming it, rather than
+        guessing that it is stale.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock = self.path.with_name(self.path.name + ".lock")
+        deadline = time.monotonic() + LEDGER_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise LedgerError(
+                        f"the spend ledger is locked by {lock}; if no eval run is writing, delete that file"
+                    ) from None
+                time.sleep(LEDGER_LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            lock.unlink(missing_ok=True)
 
     def month_total(self, today: date) -> float:
         """Dollars recorded in ``today``'s calendar month, pending entries at their estimate."""
@@ -539,18 +571,20 @@ class SpendLedger:
     def add(self, usd: float, run: str, today: date) -> None:
         """Record one finished cost.
 
-        The file is replaced atomically.
+        The file is replaced atomically, under the ledger's lock (``_locked``).
         """
-        entries = self._entries()
-        entries.append({"date": today.isoformat(), "run": run, "usd": usd})
-        self._write(entries)
+        with self._locked():
+            entries = self._entries()
+            entries.append({"date": today.isoformat(), "run": run, "usd": usd})
+            self._write(entries)
 
     def add_pending(self, usd: float, run: str, today: date) -> str:
         """Record a repeat about to start, at its estimate; returns the entry's id for ``settle``."""
         entry_id = uuid4().hex
-        entries = self._entries()
-        entries.append({"date": today.isoformat(), "run": run, "usd": usd, "pending": True, "id": entry_id})
-        self._write(entries)
+        with self._locked():
+            entries = self._entries()
+            entries.append({"date": today.isoformat(), "run": run, "usd": usd, "pending": True, "id": entry_id})
+            self._write(entries)
         return entry_id
 
     def settle(self, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
@@ -559,18 +593,19 @@ class SpendLedger:
         Raises:
             LedgerError: If no entry has that id (the amount is then added by hand).
         """
-        entries = self._entries()
-        for entry in entries:
-            if entry.get("id") == entry_id:
-                entry.update(usd=usd, run=run)
-                if pending:
-                    entry["pending"] = True
-                else:
-                    entry.pop("pending", None)
-                break
-        else:
-            raise LedgerError(f"the spend ledger {self.path} has no entry {entry_id}")
-        self._write(entries)
+        with self._locked():
+            entries = self._entries()
+            for entry in entries:
+                if entry.get("id") == entry_id:
+                    entry.update(usd=usd, run=run)
+                    if pending:
+                        entry["pending"] = True
+                    else:
+                        entry.pop("pending", None)
+                    break
+            else:
+                raise LedgerError(f"the spend ledger {self.path} has no entry {entry_id}")
+            self._write(entries)
 
 
 def check_budget(
