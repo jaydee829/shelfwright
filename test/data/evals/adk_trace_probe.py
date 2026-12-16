@@ -126,6 +126,13 @@ from agentic_librarian.agents import runtime  # noqa: E402
 
 runtime.create_agent_mesh = timed_create_agent_mesh
 
+# The eval opener loads the run database's style tags itself (style_tags.load_strict) and raises
+# when it cannot; this probe has no database, so it answers with the seed.
+from agentic_librarian.agents import style_tags  # noqa: E402
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY  # noqa: E402
+
+style_tags.load_from_database = lambda: SEED_VOCABULARY
+
 
 def fake_gemini(model_name: str) -> FakeLlm:
     built.append(model_name)

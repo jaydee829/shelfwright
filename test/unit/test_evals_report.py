@@ -18,6 +18,7 @@ from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import ModelPrice, Prices
 from agentic_librarian.evals.records import CaseRecord, ModelCall, Pick, ReaderState, StepRecord
 from agentic_librarian.evals.report import CaseResult, RepeatResult, summarise_repeats, to_markdown
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
 EMPTY = ReaderState(*(frozenset() for _ in range(6)))
 PRICES = Prices(
@@ -383,6 +384,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": None}, date.today()))
     monkeypatch.setattr(suite, "read_manifest", lambda url: type("M", (), {"snapshot_id": "20261215"})())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
+    monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
     monkeypatch.setattr(suite, "_check_usage", lambda manager, records: None)
     monkeypatch.setattr(suite, "configure_tracing", configure)
     monkeypatch.setattr(
@@ -444,7 +446,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     assert "whose model calls were not traced: 1" in markdown
     assert "failed before their first model call: 1" in markdown
     assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
-    versions = suite.prompt_versions()
+    versions = suite.prompt_versions(SEED_VOCABULARY)
     assert set(versions) == {"analyst", "explorer", "critic", "critic_verdict", "librarian"}
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown
