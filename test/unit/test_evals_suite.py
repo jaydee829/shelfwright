@@ -524,6 +524,14 @@ def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
     assert any("failed before their first model call (cases: b)" in w for w in warnings)
 
 
+MESSAGE_KINDS = (
+    "failed_before_model_call",
+    "failed_during_turn",
+    "timed_out",
+    "call_ceiling",
+    "trace_unreadable",
+    "not_run",
+)
 SIX_CASES = [_case(_say(f"message {n}"), case_id=f"case-{n}") for n in range(6)]
 
 
@@ -538,6 +546,11 @@ def test_a_few_steps_that_failed_before_a_model_call_are_charged_but_do_not_stop
         assert run.data.metrics["steps_failed_before_model_call"] == 1
         assert run.data.metrics["message_steps"] == 6
         assert run.data.metrics["steps_errored_failed_before_model_call"] == 1
+        # Errored-step metrics are about message steps; a press is not one, so no metric for it.
+        assert "steps_errored_press_failed" not in run.data.metrics
+        assert {k for k in run.data.metrics if k.startswith("steps_errored_")} == {
+            f"steps_errored_{kind}" for kind in MESSAGE_KINDS
+        }
 
 
 def test_more_than_a_fifth_of_a_repeats_steps_errored_stops_the_run_after_it(

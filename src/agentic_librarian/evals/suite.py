@@ -56,7 +56,7 @@ from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputErro
 from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
-from agentic_librarian.evals.records import ERROR_KINDS, CaseRecord
+from agentic_librarian.evals.records import MESSAGE_ERROR_KINDS, CaseRecord
 from agentic_librarian.evals.runner import not_run_steps, run_case
 from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
 from agentic_librarian.evals.tracing import configure_tracing
@@ -589,8 +589,11 @@ def run_suite(
 
     When ``evaluate`` raises (Ctrl-C included), cases still running are asked to stop
     before their next step and waited for, up to one turn timeout plus
-    ``STOP_MARGIN_SECONDS``, before anything is restored, charged or dropped; if some are
-    still running after that, ``CasesStillRunningError`` leaves everything in place.
+    ``STOP_MARGIN_SECONDS``, before anything is restored, charged or dropped. Every
+    restoration and the drop then ask ``in_flight`` (``InFlight``) at that moment: while a
+    case is in flight none of them happens, whatever exception is leaving, and when the wait
+    ends with cases in flight the run raises ``CasesStillRunningError`` unless a later fault
+    replaces it.
 
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
@@ -606,8 +609,9 @@ def run_suite(
     case runs; a failure to attach stops the repeat there. Metrics: ``measured_usd``,
     ``steps_calls_not_traced``, ``steps_failed_before_model_call``,
     ``steps_trace_unreadable``, ``message_steps`` and ``steps_errored_<kind>`` for every
-    ``records.ERROR_KINDS``. The environment, the database managers and the enrichment
-    queue are restored afterwards, error or not (except as above).
+    ``records.MESSAGE_ERROR_KINDS`` (message steps only; a failed press is not counted
+    there). The environment, the database managers and the enrichment queue are restored
+    afterwards, whatever the exit, unless a case is still in flight (``InFlight``).
 
     Args:
         config: The configuration.
@@ -621,6 +625,8 @@ def run_suite(
         prices_path: The prices file.
         ledger: The spend ledger (default: ``~/.shelfwright-eval/spend.json``).
         personas_dir: The persona files, whose digest is a run parameter.
+        in_flight: Says whether a case is in flight; pass the one the caller's own
+            restorations ask (``cli.run_logging``). A new one when None.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -979,7 +985,7 @@ def _charge(
                 "steps_failed_before_model_call": cost.failed_early_steps,
                 "steps_trace_unreadable": cost.trace_unreadable_steps,
                 "message_steps": cost.message_steps,
-                **{f"steps_errored_{kind}": cost.errored_steps.get(kind, 0) for kind in ERROR_KINDS},
+                **{f"steps_errored_{kind}": cost.errored_steps.get(kind, 0) for kind in MESSAGE_ERROR_KINDS},
             }
         )
     except Exception as error:

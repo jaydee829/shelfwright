@@ -131,6 +131,11 @@ ERROR_KINDS = (
 )
 
 
+# The kinds a message step can have: what the run's errored-step metrics and the report
+# count. A failed press is a press step's kind; it shows in a record, not in those counts.
+MESSAGE_ERROR_KINDS = tuple(kind for kind in ERROR_KINDS if kind != PRESS_FAILED)
+
+
 @dataclass(frozen=True)
 class StepRecord:
     """One step of a case: a chat message or a button press, and what it did.
