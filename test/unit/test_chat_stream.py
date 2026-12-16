@@ -331,4 +331,10 @@ def test_a_route_to_an_unknown_provider_ends_the_stream_with_the_generic_error(s
     assert _events(lines) == ["conversation", "error"]
     assert json.loads(lines[-1].split("data: ", 1)[1]) == {"detail": "The Librarian hit a problem. Please try again."}
     assert store["recorded"] == []
-    assert any(r.getMessage() == "chat turn failed" and r.exc_info[0] is ValueError for r in caplog.records)
+    # The registry's refusal, not the Gemini adapter's own route check (also a ValueError).
+    assert any(
+        r.getMessage() == "chat turn failed"
+        and r.exc_info[0] is ValueError
+        and "unknown chat provider" in str(r.exc_info[1])
+        for r in caplog.records
+    )

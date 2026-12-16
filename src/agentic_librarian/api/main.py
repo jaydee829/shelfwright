@@ -13,6 +13,10 @@ from sqlalchemy import exists, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
+# Imported at startup although the chat backend registry would import it lazily: lazily, the
+# first turn on a cold instance would block the event loop (and every other request) for the
+# ADK import, and a broken import would fail each turn instead of the deploy.
+import agentic_librarian.agents.gemini_chat  # noqa: F401
 from agentic_librarian.agents import style_tags
 from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api

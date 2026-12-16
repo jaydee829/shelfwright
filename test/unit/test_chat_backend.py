@@ -92,6 +92,23 @@ def test_importing_the_interface_loads_no_adk_and_no_agents() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+def test_importing_the_web_app_loads_adk_and_the_gemini_backend_at_startup() -> None:
+    """The registry imports a backend lazily, on the event loop. The web app must import it at
+    startup instead: on a cold instance the first turn would otherwise block every request for
+    the ADK import, and a broken import would surface per turn, not at deploy. A fresh process
+    so that modules other tests loaded cannot make this pass."""
+    code = (
+        "import sys\n"
+        "import agentic_librarian.api.main\n"
+        "wanted = ('agentic_librarian.agents.gemini_chat', 'agentic_librarian.agents.runtime', 'google.adk')\n"
+        "missing = [m for m in wanted if m not in sys.modules]\n"
+        "print(missing)\n"
+        "sys.exit(1 if missing else 0)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_gemini_is_the_only_registered_backend() -> None:
     assert chat_backend_names() == ("gemini",)
 
