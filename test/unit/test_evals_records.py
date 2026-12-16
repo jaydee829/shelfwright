@@ -400,3 +400,28 @@ def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
     )
 
     assert refusals_from_calls([call]) == (Refusal(title="w1", reason="unknown_work"),)
+
+
+def test_reader_state_judges_the_cooldown_on_the_apps_own_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, date, datetime
+    from uuid import uuid4
+
+    from agentic_librarian.evals.records import reader_state
+    from agentic_librarian.pitches import service as pitches
+    from agentic_librarian.toread import service as toread
+
+    seen: list[object] = []
+    monkeypatch.setattr(toread, "active_work_ids", lambda session, *, user_id: set())
+    monkeypatch.setattr(pitches, "dismissed_work_ids", lambda session, *, user_id: set())
+    monkeypatch.setattr(pitches, "cooling_work_ids", lambda session, *, user_id, now=None: seen.append(now) or set())
+
+    class _Session:
+        def execute(self, statement: object) -> object:
+            return type("R", (), {"all": lambda self: []})()
+
+    reader_state(_Session(), uuid4(), today=date(2031, 3, 10))  # type: ignore[arg-type]
+    given = datetime(2031, 3, 10, 15, tzinfo=UTC)
+    reader_state(_Session(), uuid4(), today=date(2031, 3, 10), now=given)  # type: ignore[arg-type]
+
+    # None: the app's own current time, as present_recommendations uses, not midnight.
+    assert seen == [None, given]

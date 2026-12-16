@@ -29,6 +29,7 @@ from typing import Any
 import psycopg2
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import OperationalError
 
 from agentic_librarian.evals.guard import (
     EVAL_DB_PREFIX,
@@ -75,6 +76,14 @@ _COLUMNS_SQL = (
 
 class DatabaseExistsError(RuntimeError):
     """Raised when the database a clone would create already exists."""
+
+
+class TemplateInUseError(RuntimeError):
+    """Postgres refused to copy the template because something is connected to it (SQLSTATE 55006)."""
+
+
+# Postgres's "object in use": CREATE DATABASE ... TEMPLATE refuses while the template has sessions.
+OBJECT_IN_USE = "55006"
 
 
 class SchemaDriftError(RuntimeError):
@@ -536,6 +545,7 @@ def clone_database(admin_url: str, template: str, name: str) -> str:
         NotAnEvalDatabaseError: If a name is not an ``eval_`` identifier, the admin URL is not
             local, or the server is Cloud SQL.
         DatabaseExistsError: If ``name`` already exists.
+        TemplateInUseError: If anything is connected to the template.
     """
     for database in (template, name):
         if not (_NAME.fullmatch(database) and database.startswith(EVAL_DB_PREFIX)) or len(database) > _MAX_IDENTIFIER:
@@ -549,7 +559,15 @@ def clone_database(admin_url: str, template: str, name: str) -> str:
             assert_not_cloud_sql(conn)
             if conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name}).scalar():
                 raise DatabaseExistsError(f"database {name} already exists")
-            conn.execute(text(clone_statement(template, name)))
+            try:
+                conn.execute(text(clone_statement(template, name)))
+            except OperationalError as error:
+                if getattr(error.orig, "pgcode", None) != OBJECT_IN_USE:
+                    raise
+                raise TemplateInUseError(
+                    f"cannot copy {template}: another session is connected to it (another eval run, or an open"
+                    " psql or GUI); close it and run again"
+                ) from None
     finally:
         admin.dispose()
     rendered = url.render_as_string(hide_password=False)

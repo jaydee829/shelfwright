@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Column,
+    Date,
     DateTime,
     Integer,
     MetaData,
@@ -400,7 +401,9 @@ def clone_statements(template_user_id: UUID, new_user_id: UUID) -> tuple[tuple[s
     """The INSERT ... SELECT statements that copy a reader's rows to a new user.
 
     Every column is copied; ids are new, ``user_id`` is the new user, and every column in
-    ``SHIFTED_COLUMNS`` moves forward by the ``shift_days`` bind parameter.
+    ``SHIFTED_COLUMNS`` moves forward by the ``shift_days`` bind parameter, but never past the
+    ``now`` (timestamps) or ``today`` (dates) bind parameters: a real reader's row copied at a
+    later hour of its day would otherwise land in the future on a later run. NULL stays NULL.
 
     Args:
         template_user_id: The reader being copied.
@@ -410,6 +413,8 @@ def clone_statements(template_user_id: UUID, new_user_id: UUID) -> tuple[tuple[s
         ``(table name, statement)`` pairs, in the order they must run.
     """
     shift = bindparam("shift_days", type_=Integer)
+    now = bindparam("now", type_=DateTime(timezone=True))
+    today = bindparam("today", type_=Date)
     new_user = bindparam("new_user_id", new_user_id, type_=PG_UUID(as_uuid=True))
     template_user = bindparam("template_user_id", template_user_id, type_=PG_UUID(as_uuid=True))
     # make_interval(years, months, weeks, days): calendar days, as the module docstring says.
@@ -427,9 +432,10 @@ def clone_statements(template_user_id: UUID, new_user_id: UUID) -> tuple[tuple[s
             elif column.name == "suggestion_id":
                 value = case((column.is_(None), null()), else_=_derived_id(column, new_user))
             elif column.name in shifted and isinstance(column.type, DateTime):
-                value = column + func.make_interval(zero, zero, zero, shift, type_=INTERVAL)
+                moved = column + func.make_interval(zero, zero, zero, shift, type_=INTERVAL)
+                value = case((column.is_(None), null()), else_=func.least(moved, now))
             elif column.name in shifted:
-                value = column + shift
+                value = case((column.is_(None), null()), else_=func.least(column + shift, today))
             else:
                 value = column
             expressions.append(value.label(column.name))
@@ -438,17 +444,21 @@ def clone_statements(template_user_id: UUID, new_user_id: UUID) -> tuple[tuple[s
     return tuple(statements)
 
 
-def clone_reader(session: Session, template_user_id: UUID, *, shift_days: int, label: str) -> UUID:
+def clone_reader(
+    session: Session, template_user_id: UUID, *, shift_days: int, label: str, now: datetime | None = None
+) -> UUID:
     """Copy a template reader into a new user for one case.
 
     The copy gets the template's reading history, To Read list and pitches, with every date
-    and timestamp moved forward by ``shift_days``. Flushes but does not commit.
+    and timestamp moved forward by ``shift_days`` and clamped to ``now`` (``clone_statements``).
+    Flushes but does not commit.
 
     Args:
         session: A session on a run database.
         template_user_id: The template user to copy.
         shift_days: Days to move every date forward (``today - seeded_on``).
         label: Names the copy in its email, e.g. the case id.
+        now: The run's clock, no shifted value may pass it; defaults to the current UTC time.
 
     Returns:
         The copy's user id.
@@ -471,8 +481,9 @@ def clone_reader(session: Session, template_user_id: UUID, *, shift_days: int, l
     new_id = uuid4()
     session.add(User(id=new_id, email=email, display_name=template.display_name))
     session.flush()
+    now = now or datetime.now(UTC)
     for _table, statement in clone_statements(template_user_id, new_id):
-        session.execute(statement, {"shift_days": shift_days})
+        session.execute(statement, {"shift_days": shift_days, "now": now, "today": now.date()})
     return new_id
 
 

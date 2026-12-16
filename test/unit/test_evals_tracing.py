@@ -294,3 +294,16 @@ def test_model_facts_reach_the_records_through_mlflow(clean_tracing: str, tmp_pa
         ModelCall("Explorer", "gemini", "gemini-a", 10, 1, 2),
         ModelCall("Explorer", "gemini", "gemini-b", 20, 1, None),
     ]
+
+
+def test_a_second_experiment_is_refused_without_printing_the_tracking_uris_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        tracing, "_configured", ("https://user:hunter2@mlflow.example.invalid/path?token=t0k", "a", "1")
+    )
+    with pytest.raises(tracing.TracingConfigError) as raised:
+        tracing.configure_tracing("sqlite:///other.db", "b")
+    message = str(raised.value)
+    assert "https://mlflow.example.invalid" in message
+    assert "hunter2" not in message and "user" not in message and "t0k" not in message and "/path" not in message

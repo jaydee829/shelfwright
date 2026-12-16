@@ -623,3 +623,42 @@ def test_every_engine_in_the_eval_package_hides_parameters() -> None:
                 calls.append((path.name, node.lineno, hidden))
     assert calls, "no create_engine call found"
     assert [(name, line) for name, line, hidden in calls if not hidden] == []
+
+
+def test_a_template_in_use_is_named_as_such_not_a_withheld_operational_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from agentic_librarian.evals.cli_db import describe_error
+
+    class _InUseError(Exception):
+        pgcode = "55006"
+
+    class _Busy(_FakeServer):
+        def execute(self, statement: object, params: object = None) -> _FakeResult:
+            if "CREATE DATABASE" in str(statement):
+                raise OperationalError("CREATE DATABASE", {}, _InUseError("source database is being accessed"))
+            return super().execute(statement, params)
+
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: _Busy())
+
+    with pytest.raises(snapshot.TemplateInUseError) as raised:
+        snapshot.clone_database(_ADMIN_URL, "eval_base_20261215", "eval_test_x")
+    printed = describe_error(raised.value)
+    assert "eval_base_20261215" in printed and "withheld" not in printed and _PASSWORD not in printed
+
+
+def test_another_clone_failure_is_not_called_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    class _OtherError(Exception):
+        pgcode = "53100"
+
+    class _Full(_FakeServer):
+        def execute(self, statement: object, params: object = None) -> _FakeResult:
+            if "CREATE DATABASE" in str(statement):
+                raise OperationalError("CREATE DATABASE", {}, _OtherError("disk full"))
+            return super().execute(statement, params)
+
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: _Full())
+    with pytest.raises(OperationalError):
+        snapshot.clone_database(_ADMIN_URL, "eval_base_20261215", "eval_test_x")

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -381,18 +381,20 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
 # --- from the database ------------------------------------------------------------------------
 
 
-def reader_state(session: Session, user_id: UUID, *, today: date) -> ReaderState:
+def reader_state(session: Session, user_id: UUID, *, today: date, now: datetime | None = None) -> ReaderState:
     """The reader's state as the app's own rules see it on ``today``.
 
     Re-read eligibility is ``mcp.server.reread_eligibility`` applied to each work's latest
     read; held-back books are the three parts of ``pitches.service.excluded_work_ids``
-    (To Read list, dismissed, cooling down), with the cooldown measured from the start of
-    ``today`` (UTC).
+    (To Read list, dismissed, cooling down). The cooldown is judged on the app's own clock
+    (``pitches.service``'s current UTC time) unless ``now`` is given, exactly as the presenting
+    tool judges it, so a pitch just past its window does not read as cooling.
 
     Args:
         session: An open session on the eval database.
         user_id: The reader.
-        today: The day the rules are applied on.
+        today: The day the re-read rule is applied on.
+        now: The cooldown's clock; None for the app's own.
 
     Returns:
         The reader's state.
@@ -410,7 +412,6 @@ def reader_state(session: Session, user_id: UUID, *, today: date) -> ReaderState
         .where(ReadingHistory.user_id == user_id)
         .group_by(Work.id, Work.title)
     ).all()
-    now = datetime.combine(today, time.min, tzinfo=UTC)
     return ReaderState(
         read_work_ids=frozenset(str(work_id) for work_id, _title, _last in reads),
         reread_eligible_work_ids=frozenset(

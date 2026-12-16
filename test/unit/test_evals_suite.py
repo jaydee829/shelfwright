@@ -1045,3 +1045,10 @@ def test_an_exc_info_failure_in_charging_reaches_only_the_log_file(
     (log_file,) = (tmp_path / "logs").glob("*.log")
     text = log_file.read_text(encoding="utf-8")
     assert marker in text and "Traceback" in text
+
+
+@pytest.mark.parametrize(("workers", "size"), [(1, 5), (2, 8), (6, 24)])
+def test_the_run_databases_pool_grows_with_the_workers(workers: int, size: int) -> None:
+    with suite.run_database("postgresql://u:p@localhost:5432/eval_run_x", workers) as manager:
+        assert manager.engine.pool.size() == size
+        assert manager.engine.pool._max_overflow == size  # noqa: SLF001

@@ -150,21 +150,37 @@ def recording_enrichment() -> Iterator[EnrichmentRecorder]:
                 module.enqueue_enrichment = original
 
 
+# Sessions one case can hold at once: the runner's own (state reads, the reader copy), the
+# turn's transcript write, a tool or two running in threads (ADK runs a response's parallel
+# function calls together), and the metering plugin's usage row.
+SESSIONS_PER_CASE = 4
+MIN_POOL = 5
+
+
+def pool_size(workers: int) -> int:
+    """The run database's pool size (and its overflow) for ``workers`` cases at once."""
+    return max(MIN_POOL, SESSIONS_PER_CASE * workers)
+
+
 class _EvalDatabaseManager(DatabaseManager):
     """The app's DatabaseManager on a run database, with bound parameters kept out of logs."""
+
+    def __init__(self, db_url: str, workers: int = 1) -> None:
+        super().__init__(db_url)
+        self._workers = workers
 
     def _initialize(self) -> None:
         if self._engine is not None:
             return
-        # Pool sized for a few parallel cases, each running tools in threads.
+        size = pool_size(self._workers)
         self._engine = create_engine(
-            self._db_url, hide_parameters=True, pool_pre_ping=True, pool_size=5, max_overflow=5
+            self._db_url, hide_parameters=True, pool_pre_ping=True, pool_size=size, max_overflow=size
         )
         self._SessionFactory = sessionmaker(bind=self._engine)
 
 
 @contextmanager
-def run_database(url: str) -> Iterator[DatabaseManager]:
+def run_database(url: str, workers: int = 1) -> Iterator[DatabaseManager]:
     """Point the app at a run database: ``DATABASE_URL`` and every module-level manager.
 
     Restores the previous managers and ``DATABASE_URL`` on exit, error or not, except while
@@ -176,7 +192,7 @@ def run_database(url: str) -> Iterator[DatabaseManager]:
     modules = [importlib.import_module(name) for name in DB_MANAGER_MODULES]
     previous = [m.db_manager for m in modules]
     previous_url = os.environ.get("DATABASE_URL")
-    manager = _EvalDatabaseManager(url)
+    manager = _EvalDatabaseManager(url, workers)
     # Built now, before any case thread can race to build (and leak) a second engine.
     engine = manager.engine
     abandoned = False
@@ -682,7 +698,10 @@ def run_suite(
                 # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
                 pending = ledger.add_pending(repeat_estimate, database, today)
                 predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
-                with run_database(run_url) as manager, mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
+                with (
+                    run_database(run_url, config.workers) as manager,
+                    mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
+                ):
                     mlflow.log_params(params)
                     try:
                         _attach_prompts(versions)

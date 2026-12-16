@@ -18,7 +18,10 @@ import logging
 import os
 import sys
 from typing import Any
+from urllib.parse import urlparse
 
+# opentelemetry is not a direct dependency: it comes locked through MLflow and ADK (uv.lock),
+# and this module needs its global tracer provider, the one both of them use.
 from opentelemetry import trace
 
 from agentic_librarian.core.search_log import response_model_version
@@ -95,7 +98,8 @@ def configure_tracing(tracking_uri: str, experiment: str) -> str:
         if _configured[:2] == (tracking_uri, experiment):
             return _configured[2]
         raise TracingConfigError(
-            f"tracing is already set to experiment {_configured[1]!r} at {_configured[0]!r}; one experiment per process"
+            f"tracing is already set to experiment {_configured[1]!r} at {_where(_configured[0])}; one experiment"
+            " per process"
         )
     _refuse_stale_adk_tracer(before_setup=True)
     os.environ.update(TRACING_ENV)
@@ -110,6 +114,12 @@ def configure_tracing(tracking_uri: str, experiment: str) -> str:
     _refuse_stale_adk_tracer(before_setup=False)
     _configured = (tracking_uri, experiment, experiment_id)
     return experiment_id
+
+
+def _where(tracking_uri: str) -> str:
+    """A tracking URI as it may be printed: scheme and host only (the rest can carry credentials)."""
+    parsed = urlparse(tracking_uri)
+    return f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else f"a {parsed.scheme or 'local'} store"
 
 
 def _refuse_stale_adk_tracer(*, before_setup: bool) -> None:

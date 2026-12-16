@@ -305,18 +305,18 @@ def test_clone_shifts_every_date() -> None:
     compiled = {table: str(stmt.compile(dialect=postgresql.dialect())) for table, stmt in statements}
     # Parents before children: to_read points at the clone's suggestions.
     assert [table for table, _ in statements] == ["reading_history", "suggestions", "to_read"]
+    # Moved by shift_days, never past the run's clock, NULL kept NULL.
     expected = {
-        "reading_history.date_started + %(shift_days)s AS date_started",
-        "reading_history.date_completed + %(shift_days)s AS date_completed",
-        "suggestions.suggested_at + make_interval(0, 0, 0, %(shift_days)s) AS suggested_at",
-        "suggestions.verdict_at + make_interval(0, 0, 0, %(shift_days)s) AS verdict_at",
-        "to_read.started_at + make_interval(0, 0, 0, %(shift_days)s) AS started_at",
-        "to_read.resolved_at + make_interval(0, 0, 0, %(shift_days)s) AS resolved_at",
-        "to_read.created_at + make_interval(0, 0, 0, %(shift_days)s) AS created_at",
-        "to_read.updated_at + make_interval(0, 0, 0, %(shift_days)s) AS updated_at",
+        "reading_history.date_started": "least(reading_history.date_started + %(shift_days)s, %(today)s)",
+        "reading_history.date_completed": "least(reading_history.date_completed + %(shift_days)s, %(today)s)",
     }
-    for fragment in expected:
-        assert fragment in compiled[fragment.split(".")[0]], fragment
+    for table, columns in (("suggestions", ("suggested_at", "verdict_at")), ("to_read", SHIFTED_COLUMNS["to_read"])):
+        for column in columns:
+            expected[f"{table}.{column}"] = f"least({table}.{column} + make_interval(0, 0, 0, %(shift_days)s), %(now)s)"
+    for qualified, fragment in expected.items():
+        table, column = qualified.split(".")
+        sql = compiled[table]
+        assert f"CASE WHEN ({qualified} IS NULL) THEN NULL ELSE {fragment} END AS {column}" in sql, qualified
     for table, sql in compiled.items():
         assert sql.startswith(f"INSERT INTO {table} ("), table
         assert sql.endswith(f"WHERE {table}.user_id = %(template_user_id)s::UUID"), table
@@ -371,3 +371,67 @@ def test_clone_email_names_the_label() -> None:
     assert email.startswith("eval-case+smoke_1-")
     assert email.endswith("@example.invalid")
     assert len(UUID(email.removeprefix("eval-case+smoke_1-").removesuffix("@example.invalid")).hex) == 32
+
+
+def test_the_real_reader_copy_shifts_exactly_the_shifted_columns() -> None:
+    """_write_reader moves every SHIFTED_COLUMNS column of each row it writes, and no other."""
+    from datetime import UTC, datetime, timedelta
+    from datetime import date as date_type
+
+    from agentic_librarian.evals import readers
+
+    work, edition, pitch = uuid4(), uuid4(), uuid4()
+    when, day = datetime(2026, 1, 1, 9, tzinfo=UTC), date_type(2026, 1, 1)
+    rows = {
+        "suggestions": [
+            {
+                "id": pitch,
+                "work_id": work,
+                "suggested_at": when,
+                "justification": "j",
+                "status": "Dismissed",
+                "because_tropes": None,
+                "because_title": None,
+                "verdict_at": when,
+                "turn_position": None,
+            }
+        ],
+        "to_read": [
+            {
+                "work_id": work,
+                "source": "reader",
+                "state": "saved",
+                "suggestion_id": pitch,
+                "format": None,
+                "started_at": when,
+                "resolved_at": when,
+                "created_at": when,
+                "updated_at": when,
+            }
+        ],
+        "reading_history": [{"edition_id": edition, "date_started": day, "date_completed": day, "user_rating": 4}],
+    }
+
+    class _Session:
+        def __init__(self) -> None:
+            self.added: list[object] = []
+
+        def execute(self, statement: object, params: object = None) -> object:
+            ids = [work] if "works" in str(statement) else [edition]
+            return type("R", (), {"scalars": lambda self: type("S", (), {"all": lambda self: ids})()})()
+
+        def add(self, row: object) -> None:
+            self.added.append(row)
+
+        def flush(self) -> None:
+            pass
+
+    session = _Session()
+    readers._write_reader(session, "reader_a", rows, timedelta(days=3), None)  # type: ignore[arg-type]
+
+    by_table = {type(row).__table__.name: row for row in session.added if type(row).__name__ != "User"}
+    for table, columns in SHIFTED_COLUMNS.items():
+        row = by_table[table]
+        for column in columns:
+            original = rows[table][0][column]
+            assert getattr(row, column) == original + timedelta(days=3), (table, column)
