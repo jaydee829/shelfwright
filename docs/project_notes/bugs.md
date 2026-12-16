@@ -12,6 +12,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-16 - The Librarian's own earlier replies reached the model as another agent's transcript (GH #271)
+- **Issue**: From the second message of a web chat on, the model did not get its earlier replies as its own turns. Each one arrived inside a user-role message framed "For context: below is a transcript of what another agent did ... [librarian] said: ...". Confirmed in an eval rehearsal trace (a three-turn case: turn 1 normal, turns 2 and 3 quoted blocks). Plausible effects on follow-through across turns; not measured.
+- **Root Cause**: Stored history is seeded into a fresh ADK session each turn (`runtime.astart_conversation`) and the replies were seeded with the author `"librarian"`, while the agent is named `"Librarian"`. ADK compares an event's author with the running agent's name exactly and treats any other author as a different agent. ADK also logged "Event from an unknown agent: librarian" on every such turn; nobody read that warning.
+- **Solution**: The seeded replies carry `runner.agent.name`, read from the runner, so the two names cannot drift.
+- **Prevention**: The old unit test asserted the wrong author (`["user", "librarian"]`), so it certified the bug. The new test drives the real runner and mesh with a recording model and asserts on what the model call receives (roles and text of every message). When seeding a framework's state by hand, test what the framework then sends, not the values you seeded.
+
 ### 2026-12-15 - The chat message box was hidden behind the phone's bottom tab bar (GH #263)
 - **Issue**: On a phone, mid-thread, the text box and Send were not on screen: the message bar is pinned to the viewport bottom, but the fixed tab bar covers that strip, so the bar showed only when the thread was scrolled to its very end. Found while fixing #263 (New chat scrolled away with a long thread) by measuring `.chat-input` against `.nav` in the visual-QC harness: bar at y 792-844, tab bar from 782.
 - **Root Cause**: `.chat-input` was `position: sticky; bottom: 0`, which pins to the viewport edge, and nothing told it that the shell adds a 62px fixed bar there. The page is the scroll container, so the sticky offset is measured from the viewport, not from the content area.
