@@ -141,6 +141,9 @@ export interface ChatRec {
   state: 'none' | 'saved' | 'reading' | 'finished' | 'dismissed'
   /** The reader's active To Read entry for the book, when it is on the list. */
   entry_id: string | null
+  /** ISO date the reader last finished this book, from their history when the reply was
+   *  loaded; the row then marks it as a re-read (#282). Absent from older servers. */
+  finished_on?: string | null
 }
 
 const CHAT_REC_STATES: ReadonlySet<string> = new Set(['none', 'saved', 'reading', 'finished', 'dismissed'])
