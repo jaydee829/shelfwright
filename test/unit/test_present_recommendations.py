@@ -320,7 +320,7 @@ def _days_ago(days: int) -> date:
 _ASKED = ["Can I have Book again? I loved it."]  # the reader wrote the catalog title, "Book"
 
 
-def _present(picks, completions, *, block=None, reader_texts=()):
+def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
     """Run present_recommendations against a mocked session; returns (result, mocks).
 
     `completions` is what the batch history query finds: {work_id: date_completed}.
@@ -342,6 +342,7 @@ def _present(picks, completions, *, block=None, reader_texts=()):
         patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
         patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}) as rec_item,
         patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
+        patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
     ):
         session = db.get_session.return_value.__enter__.return_value
         session.execute.return_value.scalar_one_or_none.return_value = "Book"
@@ -353,6 +354,7 @@ def _present(picks, completions, *, block=None, reader_texts=()):
         record_pitch=record_pitch,
         rec_item=rec_item,
         texts=texts,
+        siblings=sibling_titles,
     )
     return out, mocks
 
@@ -465,7 +467,7 @@ def test_present_existing_refusals_keep_their_reason():
 
 def test_latest_completions_query_is_scoped_to_the_reader_and_joins_works_of_the_same_title():
     reader, work = uuid4(), uuid4()
-    compiled = server._latest_completions_select(reader, [work]).compile(dialect=postgresql.dialect())
+    compiled = server.pitches.completions_select(reader, [work]).compile(dialect=postgresql.dialect())
     sql = " ".join(str(compiled).split())
     assert "FROM works AS works_1 JOIN works AS works_2 ON trim(regexp_replace(lower(works_2.title)" in sql
     assert "= trim(regexp_replace(lower(works_1.title)" in sql
@@ -473,7 +475,7 @@ def test_latest_completions_query_is_scoped_to_the_reader_and_joins_works_of_the
     assert "JOIN reading_history ON reading_history.edition_id = editions.id" in sql
     assert "reading_history.user_id = %(user_id_1)s" in sql
     assert "works_1.id IN (__[POSTCOMPILE_id_2])" in sql
-    assert "max(reading_history.date_completed)" in sql
+    assert "array_agg(reading_history.date_completed)" in sql
     assert sql.endswith("GROUP BY works_1.id, works_2.id")
     assert compiled.params["user_id_1"] == reader
     assert compiled.params["id_2"] == [work]
@@ -481,7 +483,7 @@ def test_latest_completions_query_is_scoped_to_the_reader_and_joins_works_of_the
 
 def _completions(rows):
     """What `_latest_completions` returns for a session whose one query yields `rows`:
-    (pick work, work the reader read, latest finish, pick's authors, read work's authors)."""
+    (pick work, work the reader read, its finishes, pick's authors, read work's authors)."""
     session = MagicMock()
     session.execute.return_value.all.return_value = rows
     return server._latest_completions(session, _ME, list({row[0] for row in rows}) or [uuid4()]), session
@@ -490,34 +492,34 @@ def _completions(rows):
 def test_a_duplicate_work_with_the_same_author_counts_as_read():
     pick, read_work = uuid4(), uuid4()
     finished = _days_ago(_RECENT)
-    found, session = _completions([(pick, read_work, finished, ["James S.A. Corey"], ["James S. A. Corey"])])
+    found, session = _completions([(pick, read_work, [finished], ["James S.A. Corey"], ["James S. A. Corey"])])
     assert found == {pick: finished}
     session.execute.assert_called_once()
 
 
 def test_a_title_shared_with_a_different_author_does_not_count_as_read():
     pick, read_work = uuid4(), uuid4()
-    found, _ = _completions([(pick, read_work, _days_ago(_RECENT), ["Ann Leckie"], ["James S. A. Corey"])])
+    found, _ = _completions([(pick, read_work, [_days_ago(_RECENT)], ["Ann Leckie"], ["James S. A. Corey"])])
     assert found == {}
 
 
 def test_the_picks_own_work_counts_with_no_author_check():
     pick = uuid4()
     finished = _days_ago(_RECENT)
-    found, _ = _completions([(pick, pick, finished, [], [])])
+    found, _ = _completions([(pick, pick, [finished], [], [])])
     assert found == {pick: finished}
 
 
 def test_a_duplicate_with_no_author_to_compare_does_not_count():
     pick, read_work = uuid4(), uuid4()
-    found, _ = _completions([(pick, read_work, _days_ago(_RECENT), [], ["James S. A. Corey"])])
+    found, _ = _completions([(pick, read_work, [_days_ago(_RECENT)], [], ["James S. A. Corey"])])
     assert found == {}
 
 
 def test_the_latest_finish_across_the_work_and_its_duplicate_decides():
     pick, dup = uuid4(), uuid4()
     old, new = _days_ago(_LONG_AGO), _days_ago(_RECENT)
-    found, _ = _completions([(pick, pick, old, ["A B"], ["A B"]), (pick, dup, new, ["A B"], ["A. B."])])
+    found, _ = _completions([(pick, pick, [old], ["A B"], ["A B"]), (pick, dup, [new, old], ["A B"], ["A. B."])])
     assert found == {pick: new}
 
 
@@ -526,7 +528,7 @@ def test_present_refuses_a_pick_whose_duplicate_work_was_finished_recently():
     pick, read_work = uuid4(), uuid4()
     finished = _days_ago(_RECENT)
     session = MagicMock()
-    session.execute.return_value.all.return_value = [(pick, read_work, finished, ["J. S. A. Corey"], ["J S A Corey"])]
+    session.execute.return_value.all.return_value = [(pick, read_work, [finished], ["J. S. A. Corey"], ["J S A Corey"])]
     completions = server._latest_completions(session, _ME, [pick])
     out, mocks = _present([_book(pick)], completions)
     assert [r["reason"] for r in out["refused"]] == ["already_read"]
@@ -537,7 +539,7 @@ def _duplicate_completions(pick):
     """What the real matcher finds when the reader finished a duplicate of `pick` recently."""
     session = MagicMock()
     session.execute.return_value.all.return_value = [
-        (pick, uuid4(), _days_ago(_RECENT), ["James S.A. Corey"], ["James S. A. Corey"])
+        (pick, uuid4(), [_days_ago(_RECENT)], ["James S.A. Corey"], ["James S. A. Corey"])
     ]
     return server._latest_completions(session, _ME, [pick])
 
@@ -580,17 +582,8 @@ def test_present_says_which_accepted_pick_is_a_reread_and_when_it_was_finished()
     assert out["presented"] == [_presented_item(reread, finished.isoformat()), _presented_item(fresh)]
     assert out["presented"][0]["re_read"] is True and out["presented"][1]["re_read"] is False
     # the row is built from the same lookup: no second history query per pick
-    assert [c.kwargs["completions"] for c in mocks.rec_item.call_args_list] == [{reread: finished}] * 2
+    assert [c.kwargs["history"] for c in mocks.rec_item.call_args_list] == [{reread: [finished]}] * 2
     mocks.latest.assert_called_once()
-
-
-def test_present_marks_a_pick_whose_duplicate_work_was_finished_long_ago():
-    pick, read_work = uuid4(), uuid4()
-    finished = _days_ago(_LONG_AGO)
-    session = MagicMock()
-    session.execute.return_value.all.return_value = [(pick, read_work, finished, ["Ida Quill"], ["Ida  Quill"])]
-    out, _mocks = _present([_book(pick)], server._latest_completions(session, _ME, [pick]))
-    assert out["presented"] == [_presented_item(pick, finished.isoformat())]
 
 
 def test_present_description_tells_the_librarian_about_rereads():
@@ -669,10 +662,15 @@ def test_the_conversation_is_read_once_however_many_picks_need_it():
 def test_reader_texts_are_the_running_turns_message_and_the_stored_ones():
     conversation = uuid4()
     session = MagicMock()
-    session.execute.return_value.scalars.return_value = ["an earlier message"]
+    session.execute.return_value.all.return_value = [
+        ("assistant", "a reply naming Book"),
+        ("user", "an earlier message"),
+        ("user", "an older message"),
+    ]
     with as_turn(conversation, uuid4(), reader_message="this turn's message"):
         texts = server._reader_texts(session, _ME, conversation)
-    assert texts == ["this turn's message", "an earlier message"]
+    # the Librarian's own words never count as the reader's
+    assert texts == ["this turn's message", "an earlier message", "an older message"]
     session.execute.assert_called_once()
 
 
@@ -684,17 +682,53 @@ def test_reader_texts_without_a_conversation_query_nothing():
     session.execute.assert_not_called()
 
 
-def test_reader_messages_query_is_scoped_to_the_readers_own_conversation():
+def test_reader_messages_query_is_scoped_to_the_readers_own_conversation_and_the_models_window(monkeypatch):
+    """The window is the history the model is seeded with (transcript's seed limit): the
+    newest messages of either role, so the reader's words are judged on what the model saw."""
+    monkeypatch.setenv("CHAT_HISTORY_SEED_LIMIT", "12")
     reader, conversation = uuid4(), uuid4()
     compiled = server._reader_messages_select(reader, conversation).compile(dialect=postgresql.dialect())
     sql = " ".join(str(compiled).split())
     assert sql.startswith(
-        "SELECT messages.content FROM messages JOIN conversations ON conversations.id = messages.conversation_id"
+        "SELECT messages.role, messages.content FROM messages"
+        " JOIN conversations ON conversations.id = messages.conversation_id"
     )
     assert "messages.conversation_id = %(conversation_id_1)s" in sql
     assert "conversations.user_id = %(user_id_1)s" in sql
-    assert "messages.role = %(role_1)s" in sql
-    assert compiled.params == {"conversation_id_1": conversation, "user_id_1": reader, "role_1": "user"}
+    assert sql.endswith("ORDER BY messages.created_at DESC, messages.id DESC LIMIT %(param_1)s")
+    assert compiled.params == {"conversation_id_1": conversation, "user_id_1": reader, "param_1": 12}
+
+
+def test_a_sequel_by_the_same_author_named_in_place_of_the_book_is_refused():
+    """The reader named "Book Two"; the pick is "Book", by the same author."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        reader_texts=["Can I read Book Two next?"],
+        siblings=["Book Two"],
+    )
+    assert [(r["reason"], r["message"]) for r in out["refused"]] == [("already_read", server._UNNAMED_READ)]
+    mocks.siblings.assert_called_once()
+    assert mocks.siblings.call_args.args[1] == work
+    mocks.record_pitch.assert_not_called()
+
+
+def test_sibling_titles_are_not_looked_up_unless_a_pick_needs_the_check():
+    work = uuid4()
+    _out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
+    mocks.siblings.assert_not_called()
+
+
+def test_sibling_titles_query_is_other_works_sharing_an_author_with_the_pick():
+    work = uuid4()
+    compiled = server._sibling_titles_select(work).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert sql.startswith("SELECT DISTINCT works.title FROM works JOIN work_contributors")
+    assert "works.id != %(id_1)s" in sql
+    assert "work_contributors.role = %(role_1)s" in sql
+    assert "work_contributors.author_id IN (SELECT work_contributors_1.author_id" in sql
+    assert compiled.params["id_1"] == work and compiled.params["role_1"] == "Author"
 
 
 def test_reader_asked_field_says_a_recent_read_needs_its_title_written():

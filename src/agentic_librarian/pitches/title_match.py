@@ -68,6 +68,16 @@ def _fold_char(ch: str) -> str:
     return ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " "
 
 
+def _fold(text: object, *, strip_article: bool) -> str:
+    chars = _compat(text).replace("&", " and ").translate(_APOSTROPHES)
+    folded = _normalize("".join(_fold_char(ch) for ch in chars).casefold())
+    if strip_article:
+        for article in _ARTICLES:
+            if folded.startswith(article):
+                return folded[len(article) :]
+    return folded
+
+
 def fold_title(text: object) -> str:
     """A title reduced to what identifies it: the repo's `_normalize` (lowercase, collapsed
     whitespace) after dropping Latin accents, apostrophes, punctuation and one leading
@@ -76,12 +86,7 @@ def fold_title(text: object) -> str:
     Returns:
         The folded title; "" for a non-string or a title with no letter or digit.
     """
-    chars = _compat(text).replace("&", " and ").translate(_APOSTROPHES)
-    folded = _normalize("".join(_fold_char(ch) for ch in chars).casefold())
-    for article in _ARTICLES:
-        if folded.startswith(article):
-            return folded[len(article) :]
-    return folded
+    return _fold(text, strip_article=True)
 
 
 def _without_brackets(form: str) -> list[str]:
@@ -134,30 +139,111 @@ def match_strength(given: object, catalog: object) -> int:
     return NO_MATCH
 
 
-def names_title(texts: Iterable[object], catalog: object) -> bool:
-    """Whether any of `texts` (what the reader wrote) contains the title `catalog` as whole
-    words, both folded (`fold_title`). The title counts in full or without its trailing
-    series parentheticals, never cut at a colon: the part before a colon is often the series
-    name, and naming a series is not naming the book (GH #282).
+# --- did the reader write this book's title? (GH #282) ----------------------------------------
+#
+# Used to check `reader_asked` on a book the reader finished recently. Words, not substrings,
+# folded as titles are; the reader's text keeps its articles. A title match does not count
+# when it is the series (a series word follows it) or part of a longer title by the same
+# author that the reader wrote there ("Dune" inside "Dune Messiah").
+
+SERIES_WORDS = frozenset(
+    {"book", "books", "series", "saga", "trilogy", "cycle", "novels", "universe", "sequel", "sequels", "chronicles"}
+)
+_NUMBER = r"(?:[0-9]+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+# What follows a colon that says nothing about which book it is (folded, article kept).
+_GENERIC_SUBTITLE = re.compile(rf"^(?:a (?:novel|memoir|thriller)|stories|or .+|(?:book|volume|part) {_NUMBER})$")
+# The numbering inside a series parenthetical: "#1", "Book 2", "Vol. 3", "4".
+_VOLUME_NUMBER = re.compile(r"(?:\b(?:book|vol|volume|part)\b\.?)?\s*#?\s*\d+(?:\.\d+)?", re.IGNORECASE)
+_BRACKETS = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+
+
+def _title_variants(form: str) -> set[str]:
+    """How a reader may write one form of a title. A title that begins with an article keeps
+    it when only one word follows ("the road", never "road"); with two or more words after
+    the article, the words without it match as well."""
+    with_article, without = _fold(form, strip_article=False), _fold(form, strip_article=True)
+    if not without:
+        return set()
+    if with_article != without and len(without.split()) < 2:
+        return {with_article}
+    return {without}
+
+
+def _numbered_series_name(title: str, head: str) -> bool:
+    """Whether `head` (the part before a colon) is the series name in the title's own
+    numbered series parenthetical: "Mistborn" in "Mistborn: The Final Empire (Mistborn, #1)"."""
+    folded_head = fold_title(head)
+    for content in _BRACKETS.findall(title):
+        if re.search(r"\d", content) and fold_title(_VOLUME_NUMBER.sub(" ", content)) == folded_head:
+            return True
+    return False
+
+
+def _named_forms(catalog: str, sibling_titles: set[str]) -> set[str]:
+    """The folded strings that name the work titled `catalog`: the title in full and without
+    trailing series parentheticals, and the part before its first colon when what follows is
+    a generic subtitle ("Project Hail Mary: A Novel") or when that part is neither another
+    same-author work's title (`sibling_titles`, folded) nor the series name of a numbered
+    volume."""
+    full = _compat(catalog)
+    raw = [full, *_without_brackets(full)]
+    heads = []
+    for form in raw:
+        if ":" not in form:
+            continue
+        head, tail = form.split(":", 1)
+        generic = bool(_GENERIC_SUBTITLE.match(_fold(tail, strip_article=False)))
+        if generic or (fold_title(head) not in sibling_titles and not _numbered_series_name(full, head)):
+            heads.append(head)
+    return {variant for form in (*raw, *heads) for variant in _title_variants(form)}
+
+
+def _positions(tokens: list[str], needle: list[str]) -> list[int]:
+    width = len(needle)
+    return [i for i in range(len(tokens) - width + 1) if tokens[i : i + width] == needle]
+
+
+def names_title(texts: Iterable[object], catalog: object, siblings: Iterable[object] = ()) -> bool:
+    """Whether any of `texts` (what the reader wrote) names the book titled `catalog`.
+
+    The title, in one of its `_named_forms`, must appear as whole words in the folded text,
+    and that place must not be:
+    - followed by a series word (`SERIES_WORDS`, a lone "s" skipped): "the next Red Rising
+      book" names the series;
+    - inside a longer title of another work by the same author written there
+      (`siblings`): "Dune Messiah" names that book, not "Dune".
 
     Args:
         texts: The reader's messages. Non-strings are skipped.
         catalog: The work's title in the catalog.
+        siblings: Titles of other catalog works that share an author with this one.
 
     Returns:
         False for a title that folds to nothing or is over-long.
     """
     if not isinstance(catalog, str) or len(catalog) > MAX_TITLE_CHARS:
         return False
-    forms = _forms(catalog, colons=False)
-    if not forms:
-        return False
+    sibling_list = [t for t in siblings if isinstance(t, str) and len(t) <= MAX_TITLE_CHARS]
+    sibling_forms = {fold_title(f) for t in sibling_list for f in (t, *_without_brackets(_compat(t)))} - {""}
+    forms = [form.split() for form in _named_forms(catalog, sibling_forms)]
+    longer = [form.split() for form in sibling_forms]
     for text in texts:
         if not isinstance(text, str):
             continue
-        folded = f" {fold_title(text)} "
-        if any(f" {form} " in folded for form in forms):
-            return True
+        tokens = _fold(text, strip_article=False).split()
+        for form in forms:
+            for start in _positions(tokens, form):
+                end = start + len(form)
+                after = tokens[end + 1 : end + 2] if tokens[end : end + 1] == ["s"] else tokens[end : end + 1]
+                if after and after[0] in SERIES_WORDS:
+                    continue
+                if any(
+                    len(other) > len(form)
+                    and any(o <= start and o + len(other) >= end for o in _positions(tokens, other))
+                    for other in longer
+                ):
+                    continue
+                return True
     return False
 
 

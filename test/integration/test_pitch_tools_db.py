@@ -754,9 +754,19 @@ def _conversation_with(manager, *texts, user_id=ME):
         conv = Conversation(user_id=user_id)
         s.add(conv)
         s.flush()
-        for text in texts:
-            s.add(Message(conversation_id=conv.id, role="user", content=text))
-            s.add(Message(conversation_id=conv.id, role="assistant", content="A reply naming Pitched Book."))
+        start = datetime.now(UTC) - timedelta(hours=1)
+        for index, text in enumerate(texts):
+            # explicit times: one transaction would give every row the same now()
+            at = start + timedelta(minutes=2 * index)
+            s.add(Message(conversation_id=conv.id, role="user", content=text, created_at=at))
+            s.add(
+                Message(
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content="A reply naming Pitched Book.",
+                    created_at=at + timedelta(minutes=1),
+                )
+            )
         s.flush()
         return conv.id
 
@@ -781,6 +791,22 @@ def test_present_says_a_book_finished_long_ago_is_a_reread_and_its_row_agrees(ma
     assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(reread, 0), (fresh, 1)]
     assert _entries(manager) == []
     assert _history_rows(manager) == 1
+
+
+def test_present_marks_a_duplicate_work_of_a_book_finished_long_ago(manager):
+    """The real matcher end to end: the reader's history is on the other copy of the book."""
+    read_work, duplicate = _duplicate_pair(manager)
+    _read(manager, read_work, 3 * 365)
+    turn = uuid4()
+
+    with as_turn(uuid4(), turn):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    finished = (date.today() - timedelta(days=3 * 365)).isoformat()
+    assert [(p["work_id"], p["re_read"], p["finished_on"]) for p in out["presented"]] == [(duplicate, True, finished)]
+    with manager.get_session() as s:
+        (row,) = pitches_service.recommendations_for_turns(s, user_id=ME, turn_ids=[turn])[turn]
+    assert (row["work_id"], row["finished_on"]) == (duplicate, finished)
 
 
 def test_present_reader_asked_with_the_title_in_an_earlier_message_presents_a_recent_read(manager):
@@ -825,6 +851,48 @@ def test_present_reader_asked_does_not_count_another_readers_words(manager):
     theirs = _conversation_with(manager, "Show me Pitched Book again", user_id=other)
 
     with as_turn(theirs, uuid4(), reader_message="what should I read next?"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
+    assert _pitches(manager) == []
+
+
+def test_present_reader_asked_refuses_when_the_reader_named_a_sequel_by_the_same_author(manager):
+    work_id = _work(manager, "The Glass Orchard", "Ida Quill")
+    _work(manager, "The Glass Orchard Returns", "Ida Quill")  # same author row: a sibling
+    _read(manager, work_id, 30)
+
+    with as_turn(uuid4(), uuid4(), reader_message="I'd love The Glass Orchard Returns next"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": work_id, "reason": "already_read", "message": mcp_server._UNNAMED_READ}],
+    }
+    assert _pitches(manager) == []
+
+
+def test_present_reader_asked_a_longer_title_by_another_author_does_not_interfere(manager):
+    work_id = _work(manager, "The Glass Orchard", "Ida Quill")
+    _work(manager, "The Glass Orchard Returns", "Someone Else")
+    _read(manager, work_id, 30)
+
+    with as_turn(uuid4(), uuid4(), reader_message="I'd love The Glass Orchard Returns next"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [work_id]
+
+
+def test_present_reader_asked_reads_only_the_window_the_model_sees(manager, monkeypatch):
+    """The title was written, but longer ago than the history the model is seeded with."""
+    monkeypatch.setenv("CHAT_HISTORY_SEED_LIMIT", "2")
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    # each reader message is followed by a reply, so the window holds only the newest pair
+    conversation = _conversation_with(manager, "Show me Pitched Book again", "anything else?")
+
+    with as_turn(conversation, uuid4(), reader_message="ok"):
         out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
 
     assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
@@ -883,6 +951,9 @@ def test_present_stores_validated_because_fields(manager):
                 "state": "none",
                 "because_tropes": ["Found Family", "Heist"],
                 "because_title": "The Martian",
+                # the pitched book is not in the reader's history (The Martian is a different work)
+                "re_read": False,
+                "finished_on": None,
             }
         ],
         "refused": [],

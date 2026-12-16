@@ -232,3 +232,61 @@ def test_names_title_finds_the_title_in_what_the_reader_wrote(texts, catalog):
 )
 def test_names_title_refuses_what_does_not_name_the_book(texts, catalog):
     assert names_title(texts, catalog) is False
+
+
+# Review of #289: a series named after its first book, a sequel containing the first book's
+# title, a one-word title after "The", and catalog subtitles.
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings",
+    [
+        # a series word right after the title makes it the series, not the book
+        (["What is the next Red Rising book?"], "Red Rising", ()),
+        (["next in the Foundation series"], "Foundation (Foundation, #1)", ()),
+        (["any more Hollow Orrery novels?"], "The Hollow Orrery", ()),
+        # the reader named a longer title by the same author that contains this one
+        (["I want Dune Messiah"], "Dune", ("Dune Messiah", "Children of Dune")),
+        # "The" + one word: the article must be written
+        (["what should I read on a road trip"], "The Road", ()),
+        (["I can not stand slow books"], "The Stand", ()),
+        # the part before the colon is another work's title by the same author
+        (["Dune again please"], "Dune: House of Sand", ("Dune",)),
+        # ... or the series name of a numbered volume
+        (["the next mistborn please"], "Mistborn: The Final Empire (Mistborn, #1)", ()),
+    ],
+)
+def test_names_title_refuses_a_series_a_sequel_and_a_bare_common_word(texts, catalog, siblings):
+    assert names_title(texts, catalog, siblings) is False
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings",
+    [
+        (["show me Dune again"], "Dune", ("Dune Messiah",)),
+        (["I'd like to re-read Red Rising"], "Red Rising", ()),
+        # a longer title that is NOT given as a sibling (another author's) does not interfere
+        (["I want Dune Messiah"], "Dune", ()),
+        (["I want to reread The Road"], "The Road", ()),
+        (["the stand, again please"], "The Stand", ()),
+        # two or more words after the article may match without it
+        (["memory called empire again"], "A Memory Called Empire", ()),
+        # a generic subtitle: the part before the colon is the title
+        (["I loved Project Hail Mary"], "Project Hail Mary: A Novel", ()),
+        (["Babel please"], "Babel: Or the Necessity of Violence", ()),
+        (["Saltglass Harbour again"], "Saltglass Harbour: Book 2", ()),
+        # not generic, but no other work by the author has that title
+        (["can I have Wayfarers again"], "Wayfarers: A Long Way Out", ("Record of a Spaceborn Few",)),
+        # the full title still counts
+        (["Mistborn: The Final Empire again"], "Mistborn: The Final Empire (Mistborn, #1)", ()),
+        (["The Final Empire please"], "The Final Empire (Mistborn, #1)", ()),
+    ],
+)
+def test_names_title_still_finds_a_named_book(texts, catalog, siblings):
+    assert names_title(texts, catalog, siblings) is True
+
+
+def test_names_title_residual_the_article_and_word_in_ordinary_prose():
+    """A named limit (ADR-100): the article rule needs "the road" written, and ordinary
+    prose can contain exactly that ("on the road trip"). Words alone cannot tell them apart."""
+    assert names_title(["what should I read on the road trip"], "The Road") is True

@@ -7,11 +7,12 @@ from uuid import UUID
 import numpy as np
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
+from agentic_librarian.chat import transcript
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import get_required_user_id
@@ -1187,20 +1188,18 @@ class RecommendationPick(BaseModel):
     )
 
 
-_latest_completions_select = pitches.latest_completions_select
 _latest_completions = pitches.latest_completions
 
 
 def _reader_messages_select(user_id: UUID, conversation_id: UUID) -> Select:
-    """The stored messages the reader wrote in one of their own conversations."""
+    """The newest stored messages of one of the reader's own conversations, as many as the
+    model is seeded with (`transcript.seed_limit`), newest first, with their role."""
     return (
-        select(Message.content)
+        select(Message.role, Message.content)
         .join(Conversation, Conversation.id == Message.conversation_id)
-        .where(
-            Message.conversation_id == conversation_id,
-            Conversation.user_id == user_id,
-            Message.role == "user",
-        )
+        .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(transcript.seed_limit())
     )
 
 
@@ -1211,8 +1210,36 @@ def _reader_texts(session, user_id: UUID, conversation_id: UUID | None) -> list[
     current = turn_context.get_reader_message()
     texts = [current] if current else []
     if conversation_id is not None:
-        texts.extend(session.execute(_reader_messages_select(user_id, conversation_id)).scalars())
+        rows = session.execute(_reader_messages_select(user_id, conversation_id)).all()
+        texts.extend(content for role, content in rows if role == "user")
     return texts
+
+
+_SIBLING_POOL = 500  # other works by the pick's authors looked at; more than any author has
+
+
+def _sibling_titles_select(work_id: UUID) -> Select:
+    """Titles of the other catalog works that share an author with `work_id`."""
+    by_pick = aliased(WorkContributor)
+    return (
+        select(Work.title)
+        .distinct()
+        .join(WorkContributor, WorkContributor.work_id == Work.id)
+        .where(
+            Work.id != work_id,
+            WorkContributor.role == "Author",
+            WorkContributor.author_id.in_(
+                select(by_pick.author_id).where(by_pick.work_id == work_id, by_pick.role == "Author")
+            ),
+        )
+        .limit(_SIBLING_POOL)
+    )
+
+
+def _sibling_titles(session, work_id: UUID) -> list[str]:
+    """`_sibling_titles_select`, run: what `names_title` needs to tell "Dune" from "Dune
+    Messiah" and a series name before a colon from a title."""
+    return list(session.execute(_sibling_titles_select(work_id)).scalars())
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
@@ -1343,7 +1370,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 if reader_asked and recently_read:
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
-                    if not names_title(reader_texts, title):
+                    if not names_title(reader_texts, title, _sibling_titles(session, work_id)):
                         _refuse(raw_id, "already_read", _UNNAMED_READ)
                         continue
                 if reader_asked:
@@ -1379,7 +1406,8 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1
-                row = pitches.rec_item(session, pitch, completions=last_read)
+                # the pitch is made today, so the latest finish is the one on or before it
+                row = pitches.rec_item(session, pitch, history={w: [d] for w, d in last_read.items()})
                 finished_on = last_read.get(work_id)
                 item = {
                     "work_id": str(work_id),
