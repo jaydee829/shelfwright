@@ -136,6 +136,7 @@ describe('ToReadCard — why this rec (#68)', () => {
   it.each([
     ['loved', 'Because you loved The Martian'],
     ['read', 'Because you read The Martian'],
+    ['saved', 'Because you saved The Martian'],
   ] as const)('words the line by the reader’s rating: %s → "%s"', (because_kind, text) => {
     renderCard(toReadEntry({ because_title: 'The Martian', because_kind }))
     const line = document.querySelector('.because')
