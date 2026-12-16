@@ -217,3 +217,46 @@ def test_plan_turn_fails_open_to_no_note(monkeypatch):
 
     plan = turn.plan_turn(_USER)
     assert (plan.ctx, plan.note) == (ctx, "")
+
+
+def test_plan_turn_continues_the_conversation_the_reader_asked_for(monkeypatch):
+    """GH #264: a turn sent after Continue names the earlier conversation; the transcript
+    decides whether it may still take the message (it is tested against the database)."""
+    asked = uuid4()
+    ctx = transcript.TurnContext(conversation_id=asked, history=_HISTORY)
+    seen = []
+
+    def _continue(conversation_id):
+        seen.append(("continue", current_user_id.get(), conversation_id))
+        return ctx
+
+    def _active():
+        raise AssertionError("a turn that names a conversation must not take the active-conversation path")
+
+    def _note(conversation_id):
+        seen.append(("note", current_user_id.get(), conversation_id))
+        return _NOTE
+
+    monkeypatch.setattr(transcript, "continue_conversation", _continue)
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", _active)
+    monkeypatch.setattr(transcript, "thread_note", _note)
+
+    plan = turn.plan_turn(_USER, continue_conversation=asked)
+
+    assert (plan.ctx, plan.note) == (ctx, _NOTE)
+    assert seen == [("continue", _USER, asked), ("note", _USER, asked)]
+
+
+def test_plan_turn_without_a_conversation_takes_the_active_path(monkeypatch):
+    """The eval runner calls plan_turn(user_id) alone: that must not touch the continue path."""
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
+
+    def _continue(conversation_id):
+        raise AssertionError("no conversation was named")
+
+    monkeypatch.setattr(transcript, "continue_conversation", _continue)
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
+    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id: "")
+
+    assert turn.plan_turn(_USER, continue_conversation=None).ctx == ctx
+    assert turn.plan_turn(_USER).ctx == ctx
