@@ -4990,3 +4990,47 @@ Numbering: ADR-097 is the highest on main when written; renumber if another PR l
   100,000 works.
 - The duplicate works themselves are tracked in issue #285.
 - `reader_asked` cannot be verified by the tool; the wording is the only guard.
+
+### ADR-099: A chat specialist's answer that fails its output schema becomes a short error result for the Librarian, not a failed turn (2026-12-16)
+
+Numbering: ADR-098 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- GH #279. ADK 2.14.1 enforces an `output_schema` only after the model answers. On the Gemini
+  API an agent with both tools and a schema gets ADK's `set_model_response` tool, which the
+  model may ignore and answer in prose. `LlmAgent.__maybe_save_output_to_state` then calls
+  `_schema_utils.validate_schema`, pydantic raises `ValidationError`, and it leaves the
+  Analyst's nested Runner, `AgentTool.run_async`, the Librarian's tool call and the turn. The
+  eval baseline saw 4 of 168 turns end this way.
+
+**Decision:**
+- The Librarian has an `on_tool_error_callback` (`services._specialist_schema_failure`). It acts
+  only when the tool is an `AgentTool` whose agent has an `output_schema` and the error is a
+  `ValidationError` raised from ADK's `validate_schema` frame for that very schema (read off
+  the traceback). It returns `{"error": "The <name> returned no result: its answer was not in
+  its required format. Carry on without it."}` and logs one warning naming the specialist, the
+  schema and the pydantic error kinds; never the request (the reader's words) or the prose.
+- Every other error returns None, so ADK re-raises the same object: tool errors, model errors,
+  a pydantic error from one of the specialist's own tools, `LlmCallsLimitExceededError` (the
+  eval matches it by class name), and cancellation (ADK ignores callback results for it).
+- Not chosen: enforcing the schema at the API. ADK sends a native `response_schema` with tools
+  only on Vertex (`gemini_output_schema_and_tools`); forcing it on the Gemini API means
+  overriding model capabilities and changes every Analyst request. Not chosen: a built-in
+  retry. It doubles the cost of each failure, and the Librarian, told the call failed, may call
+  the specialist again itself under the call ceiling.
+- No prompt change. librarian.md has no sentence about a specialist that fails; the closest are
+  "If nothing survives, recommend from internal candidates" (step 5) and the permission to run
+  several rounds. The error result itself says to carry on.
+
+**Consequences / residuals (named limits):**
+- Usage metering is unchanged: the failed answer was already metered by the plugin's
+  `after_model_callback` before ADK validated it.
+- The one-shot pipeline (`agents/pipeline.py`, used by `run_recommendation` and the CLI, not
+  the chat) runs the Analyst (`Targets`) and the Critic (`CriticVerdict`) as SequentialAgent
+  steps, not AgentTools, so no tool error callback sees them; a prose answer still ends that
+  run. Pinned by `test_one_shot_pipeline_critic_prose_still_ends_the_run`.
+- The traceback check depends on ADK's private `validate_schema` name and its `schema` local.
+  If ADK renames them the callback stops matching and the error propagates as before (the safe
+  direction); the tests would show it.
+- Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
+  given one later.
