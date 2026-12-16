@@ -1,0 +1,111 @@
+.ck {
+  display: flex; flex-direction: column; gap: var(--space-3);
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: var(--space-4); box-shadow: var(--shadow-card);
+}
+.ck h3 { margin: 0; font-size: var(--fs-title); }
+.ck p { margin: 0; }
+.ck__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.ck__lead { color: var(--text-muted); font-size: var(--fs-sm); line-height: 1.5; }
+.ck__note { font-size: var(--fs-sm); color: var(--text-soft); line-height: 1.5; }
+.ck__fine { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; }
+.ck__muted { color: var(--text-muted); font-size: var(--fs-sm); }
+.ck__ok { color: var(--ok); font-weight: 600; font-size: var(--fs-sm); }
+.ck__bad { color: var(--danger); font-weight: 600; font-size: var(--fs-sm); }
+.ck__mono { font-variant-numeric: tabular-nums; font-weight: 600; }
+.ck__label { font-weight: 600; font-size: var(--fs-sm); }
+.ck__sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.ck a { color: var(--accent); }
+.ck__steps { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--fs-sm); line-height: 1.5; }
+
+/* ---- switch ---- */
+.ck__switch { display: flex; align-items: center; gap: var(--space-2); }
+.ck__state { font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); min-width: 2ch; }
+.ck-switch {
+  background: none; border: 0; padding: 0; min-width: 52px; min-height: 44px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-pill);
+}
+.ck-switch:disabled { cursor: not-allowed; opacity: .55; }
+.ck-switch__track {
+  width: 46px; height: 26px; border-radius: var(--radius-pill); position: relative;
+  background: var(--surface-2); border: 1px solid var(--border);
+  transition: background-color .15s ease;
+}
+.ck-switch__thumb {
+  position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--text-muted); transition: transform .15s ease, background-color .15s ease;
+}
+.ck-switch--on .ck-switch__track { background: var(--accent); border-color: var(--gilt); }
+.ck-switch--on .ck-switch__thumb { transform: translateX(20px); background: var(--on-accent); }
+
+/* ---- saved key row ---- */
+.ck__keyrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.ck__keyinfo { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-width: 0; }
+.ck__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.ck .btn { min-height: 44px; }
+.ck__confirm {
+  display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--fs-sm);
+  padding: var(--space-3); border: 1px solid var(--danger); border-radius: var(--radius);
+}
+
+/* ---- paste form ---- */
+.ck__paste { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: stretch; }
+.ck__input {
+  padding: 8px 10px; min-height: 44px; box-sizing: border-box;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  font: var(--fs-body) / 1.4 var(--font-body);
+}
+.ck__paste .ck__input { flex: 1 1 14rem; min-width: 0; }
+.ck__input::placeholder { color: var(--text-faint); }
+.ck__input:disabled { opacity: .55; cursor: not-allowed; }
+.ck__input[aria-invalid="true"] { border-color: var(--danger); }
+.ck__input--num { width: 6rem; }
+.ck__reject {
+  font-size: var(--fs-sm); color: var(--danger); font-weight: 600; line-height: 1.5;
+  border-left: 3px solid var(--danger); padding-left: var(--space-3);
+}
+
+/* ---- model and cap ---- */
+.ck__prefs { border: 0; margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--border); min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.ck__prefs:disabled { opacity: .55; }
+.ck__prefhead { display: flex; align-items: center; gap: var(--space-2); }
+.ck__presets { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.ck__preset { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; cursor: pointer; }
+.ck__preset input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.ck__preset--later { color: var(--text-muted); cursor: not-allowed; }
+.ck__preset em { font-style: normal; font-size: var(--fs-sm); }
+.ck__cost { font-size: var(--fs-sm); color: var(--text-soft); line-height: 1.5; }
+.ck__cap { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.ck__cap .ck__muted { flex: 1 1 14rem; line-height: 1.5; }
+
+/* ---- info tooltip ---- */
+.ck__prefhead { position: relative; }
+.ck-tip { display: inline-flex; }
+.ck-tip__btn {
+  min-width: 44px; min-height: 44px; background: none; border: 0; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--text);
+}
+.ck-tip__btn span {
+  width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid currentColor;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: italic 700 .8rem/1 var(--font-display);
+}
+.ck-tip__pop {
+  position: absolute; z-index: 5; top: 100%; left: 0; right: 0; max-width: 26rem;
+  background: var(--strong-bg); color: var(--strong-fg);
+  border-radius: var(--radius); padding: var(--space-3) var(--space-4);
+  box-shadow: 0 8px 24px -8px var(--menu-shadow);
+  font-size: var(--fs-sm); line-height: 1.5;
+}
+.ck-tip__pop ul { margin: var(--space-2) 0; padding-left: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
+
+/* ---- label under a chat reply ---- */
+.reply-label { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); }
+.reply-label__link {
+  background: none; border: 0; padding: 0; font: inherit; color: var(--accent);
+  text-decoration: underline; cursor: pointer;
+}
