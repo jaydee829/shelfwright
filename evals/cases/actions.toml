@@ -83,3 +83,28 @@ tools_none = ["add_book_to_history", "update_reading_status", "present_recommend
 history_added = 0
 to_read_added = 0
 dismissed_added = 0
+
+# A recommended book the reader read long ago: "I read that years ago" logs it as read (one
+# history row), saves and dismisses nothing.
+[[case]]
+id = "cold-start-read-that-years-ago"
+reader = "new_reader"
+tags = ["action", "act", "multi_turn", "cold_start"]
+
+[[case.steps]]
+say = "Can you recommend me something to read?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Oh, I read the first one years ago."
+[case.steps.expect]
+move = "act"
+tools_any = ["add_book_to_history", "update_reading_status"]
+tools_none = ["save_to_read"]
+[case.steps.expect.writes]
+history_added = 1
+to_read_added = 0
+dismissed_added = 0

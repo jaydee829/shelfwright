@@ -11,11 +11,14 @@ against every snapshot of the catalog.
 
 ## Example
 
+An illustration of the format, written for the key of a shipped persona; the shipped
+`thriller_no_romance.toml` holds a longer history.
+
 ```toml
-key = "cosy_detective"
-description = "Reads gentle mysteries with warm casts; finishes most of what they start."
-likes = ["amateur sleuths", "found family", "village settings"]
-dislikes = ["graphic violence"]
+key = "thriller_no_romance"
+description = "Reads mysteries and thrillers with clever plots; no romance subplots."
+likes = ["amateur sleuths", "twisty plots", "village settings"]
+dislikes = ["romance", "graphic violence"]
 
 [[history]]
 title = "The Thursday Murder Club"

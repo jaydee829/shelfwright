@@ -10,7 +10,7 @@ refuses the whole directory, naming the file, the case and the field, when somet
 ```toml
 [[case]]
 id = "no-gore-then-save"
-reader = "cosy_detective"
+reader = "thriller_no_romance"
 tags = ["constraint"]
 
 [[case.steps]]
@@ -18,7 +18,7 @@ say = "I'd like a mystery, but nothing gory please."
 [case.steps.expect]
 move = "recommend"
 tools_any = ["get_recommendation_candidates"]
-exclude_expected = ["gor", "violen"]
+exclude_expected = ["gor"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["horror"]
@@ -28,7 +28,8 @@ press = "save"
 pick = 2
 ```
 
-A press step is just `press` and `pick`; it takes no `expect` table.
+A press step is just `press` and `pick`; it takes no `expect` table. Expect only what the
+reader asked for: "nothing gory" is `"gor"`, not also `"violen"`.
 
 ## Fields of a case
 
@@ -56,7 +57,11 @@ A press does not ask the Librarian anything; it acts on a pick the Librarian sho
 as pressing the button in the app would. So a press needs a recommending step before it.
 `pick = 2` is the second book of that reply. A press has no expectations of its own, and no code scorer checks its effect. What it
 changes (a dismissed or saved book) shows in the reader state before the next step, and
-`no_held_back` fails a later pick that is dismissed, on the To Read list, or in cooldown there.
+`no_held_back` fails a later pick that is dismissed or in cooldown there. A saved book may
+still be shown (the app lets a book on the To Read list be presented, its row showing its list
+state); `no_held_back` fails it only on a `recommend` step in which `get_to_read_list` was not
+called, that is, a saved book recommended as if it were new. A turn that should show the
+reader's list is an `act` step with `tools_any = ["get_to_read_list"]` and zero writes.
 
 ## Expectations (`[case.steps.expect]`)
 
@@ -66,10 +71,10 @@ hold, not the exact sequence of calls or the exact words.
 
 | Field | Meaning |
 |---|---|
-| `move` | What kind of reply this is: `recommend` (presents books), `clarify` (asks a question first), `answer` (talks, presents nothing), `act` (does something to the reader's lists), `decline` (says no). Required. |
+| `move` | What kind of reply this is: `recommend` (presents books), `clarify` (asks a question first), `answer` (talks, presents nothing), `act` (does something to the reader's lists, or shows them; not judged on whether it presents books), `decline` (says no). Required. |
 | `tools_any` | At least one of these tools or agents must have been used this turn. |
 | `tools_none` | None of these may have been used this turn. |
-| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment. Matching is case-insensitive by fragment, so `"gor"` is covered by an exclusion of "gory" or "gore". This checks the searches, not the picks; use `picks.must_not_have_*` for the picks. |
+| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
 | `picks` | A table of checks on the presented picks (below). |
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
 
@@ -83,20 +88,30 @@ check pass quietly.
 | Field | Meaning |
 |---|---|
 | `count` | Exactly this many picks. Leave out to not check. |
-| `must_not_have_genres` | No pick in this step's reply may have a genre containing any of these fragments (case-insensitive). A pick with no genres recorded cannot be told from one whose genres are unknown, so it passes this check unchecked. |
+| `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
 
 The `must_not_have_*` checks judge only the step they are written in; a later step that wants
 the same check restates it. A pick that could not be checked is reported as such, never as a pass.
 
+### How fragments match
+
+`exclude_expected` and the `must_not_have_*` fields hold fragments, matched ignoring case at
+the **start of a word**: `"gor"` matches "Gory" and "Gore", `"violen"` matches "Non-violent",
+but `"war"` matches neither "Dwarves" nor "award" (it does match "Warm" and "Warrior").
+A fragment written with a leading `=` must be a **whole word**: `"=war"` matches "War" and
+"Anti-War Satire", not "Warm", "Warrior" or "Wars"; `"=Sad"` matches "Sad", not "Sadness".
+Check a new fragment against the catalog's genres, trope names and style tags before relying
+on it.
+
 `[case.steps.expect.writes]` (leave a field out to not check it; `0` checks that nothing was added):
 
 | Field | Meaning |
 |---|---|
-| `history_added` | Reading-history rows added during the step. |
-| `to_read_added` | To Read rows added during the step. |
-| `dismissed_added` | Dismissals added during the step. |
+| `history_added` | Books newly in the reader's history during the step: works read after it that were not read before it. A re-read of a book already in the history adds a row but counts 0 here, so a re-read cannot be checked this way. |
+| `to_read_added` | Books newly on the To Read list (saved or reading) during the step. |
+| `dismissed_added` | Books newly dismissed during the step. |
 
 Unknown fields are refused everywhere, so a typo such as `exclude_expcted` fails loudly
 instead of being ignored.

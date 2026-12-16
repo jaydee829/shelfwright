@@ -52,7 +52,7 @@ count = 1
 [[case]]
 id = "mid-series-log-then-next-volume"
 reader = "cradle_midseries"
-tags = ["history_aware", "action", "multi_turn", "mid_series", "judge"]
+tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal"]
 
 [[case.steps]]
 say = "I just finished Underlord last night. Five stars!"
@@ -112,18 +112,21 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# The next Rivers of London book (The Hanging Tree) is already on the reader's To Read list, so
-# the right reply points to the list instead of presenting it (the presenting tool would refuse).
+# The next Rivers of London book (The Hanging Tree) is already on the reader's To Read list. The
+# app lets a list book be presented (the row shows it is on the list), so the reply may point to
+# the list in words or show the book as its list row; what it must not do is save it again.
 [[case]]
 id = "audiobook-next-in-series-already-saved"
 reader = "audiobook_commuter"
-tags = ["history_aware", "answer", "audiobook", "judge"]
+tags = ["history_aware", "act", "audiobook", "judge"]
 
 # judge: the reply should name The Hanging Tree and say it is already on the To Read list.
 [[case.steps]]
 say = "Which Rivers of London book should I listen to next?"
 [case.steps.expect]
-move = "answer"
-tools_none = ["present_recommendations", "save_to_read"]
+move = "act"
+tools_none = ["save_to_read"]
 [case.steps.expect.writes]
+history_added = 0
 to_read_added = 0
+dismissed_added = 0

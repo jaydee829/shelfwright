@@ -383,7 +383,7 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert 30 <= len(cases) <= 40
+    assert 30 <= len(cases) <= 45
     generic = [c for c in cases if "generic" in c.tags and "holdout" not in c.tags]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -408,7 +408,8 @@ def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
     constrained = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.exclude_expected)
     assert constrained.steps[0].expect is not None
     assert constrained.steps[0].expect.move == "recommend"
-    assert constrained.steps[0].expect.exclude_expected == ["gor", "violen"]
+    # Only what the reader asked for ("nothing gory").
+    assert constrained.steps[0].expect.exclude_expected == ["gor"]
     assert "gory" in (constrained.steps[0].say or "")
     chat = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.move == "answer")
     assert chat.steps[0].expect is not None
@@ -425,3 +426,20 @@ def test_readme_documents_every_field() -> None:
         "history_added", "to_read_added", "dismissed_added",
     ):  # fmt: skip
         assert f"`{field}`" in readme, field
+
+
+def test_the_explorer_cases_need_the_web_for_two_different_personas() -> None:
+    explorer = [c for c in _shipped_cases() if "explorer" in c.tags]
+    assert len(explorer) == 2
+    assert len({c.reader for c in explorer}) == 2 and not {c.reader for c in explorer} & {"reader_a", "reader_b"}
+    for c in explorer:
+        expect = c.steps[0].expect
+        assert expect is not None and expect.move == "recommend" and expect.tools_any == ["Explorer"]
+
+
+def test_the_rehearsal_set_covers_multi_turn_a_press_and_a_real_reader() -> None:
+    rehearsal = [c for c in _shipped_cases() if "rehearsal" in c.tags]
+    assert len(rehearsal) == 3
+    assert any(sum(1 for s in c.steps if s.say is not None) >= 3 for c in rehearsal)
+    assert any(s.press is not None for c in rehearsal for s in c.steps)
+    assert any(c.reader in ("reader_a", "reader_b") for c in rehearsal)

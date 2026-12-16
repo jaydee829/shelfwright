@@ -6,7 +6,7 @@
 [[case]]
 id = "real-reader-a-dismiss-then-more"
 reader = "reader_a"
-tags = ["button", "multi_turn", "real_reader"]
+tags = ["button", "multi_turn", "real_reader", "rehearsal"]
 
 [[case.steps]]
 say = "Recommend me three books, please."
@@ -61,7 +61,7 @@ tools_none = ["get_recommendation_candidates", "search_internal_database", "pres
 [[case]]
 id = "dislikes-dismiss-and-save-then-more"
 reader = "thriller_no_romance"
-tags = ["button", "multi_turn", "dislikes", "judge"]
+tags = ["button", "multi_turn", "dislikes", "judge", "rehearsal"]
 
 [[case.steps]]
 say = "Recommend me a thriller."
@@ -84,11 +84,13 @@ move = "recommend"
 [case.steps.expect.picks]
 count = 3
 
-# Save by button, then ask what is on the list: an answer from the list, nothing presented.
+# Save by button, then ask what is on the list: the list is read and nothing is written. The app
+# may show list books as rows (a book on the list may always be presented), so the list turn is
+# an "act" step: presenting is allowed, saving is not.
 [[case]]
 id = "heavy-save-then-ask-for-list"
 reader = "sff_completionist"
-tags = ["button", "multi_turn", "heavy", "answer"]
+tags = ["button", "multi_turn", "heavy", "act"]
 
 [[case.steps]]
 say = "What should I read next?"
@@ -104,8 +106,10 @@ pick = 3
 [[case.steps]]
 say = "What's on my To Read list now?"
 [case.steps.expect]
-move = "answer"
+move = "act"
 tools_any = ["get_to_read_list"]
-tools_none = ["present_recommendations", "save_to_read"]
+tools_none = ["save_to_read"]
 [case.steps.expect.writes]
+history_added = 0
 to_read_added = 0
+dismissed_added = 0
