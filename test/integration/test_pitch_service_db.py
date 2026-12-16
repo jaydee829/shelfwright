@@ -981,20 +981,28 @@ def test_a_row_marks_a_duplicate_work_of_a_book_the_reader_finished(session):
     assert _finished_on(session, turn) == [("The Mercy of Clocks", "2020-06-01"), ("The Mercy of Clocks", None)]
 
 
-def test_a_book_finished_after_it_was_pitched_is_not_marked(session):
-    """The normal success path: pitched, saved, finished through the To Read list. The book
-    was new when it was offered, so its row shows Finished and no re-read mark."""
+def test_a_book_finished_after_it_was_pitched_is_not_marked(session, manager, monkeypatch):
+    """The normal success path: pitched, saved, then finished, through the real history write
+    (two_phase.add_read_event writes the read and finishes the entry in one transaction). The
+    book was new when it was offered, so its row shows Finished and no re-read mark."""
+    from agentic_librarian.core.user_context import as_user
+    from agentic_librarian.enrichment import two_phase
+
+    monkeypatch.setattr(two_phase, "db_manager", manager)
     turn = uuid4()
     work = make_work(session, "Pitched Then Read", "Ida Quill")
     session.commit()
     pitch_id = _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
     toread.save(session, user_id=ME, work_id=work, source="chat", suggestion_id=pitch_id)
-    toread.mark_finished(session, user_id=ME, work_id=work)
     session.commit()
+
+    with as_user(ME):
+        event = two_phase.add_read_event(work, completed=NOW.date(), rating=None, notes=None, fmt="ebook")
+
+    assert event["to_read_resolved"] is True
+    session.expire_all()
     assert history_count(session) == 1  # the finish really is in the reader's history
-
     (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
-
     assert (item["state"], item["finished_on"]) == ("finished", None)
     assert service.rec_item(session, session.get(Suggestions, pitch_id))["finished_on"] is None
 
