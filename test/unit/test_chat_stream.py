@@ -1,10 +1,15 @@
 import asyncio
 import json
+import logging
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
 
+from agentic_librarian.agents import runtime
+from agentic_librarian.api import main as api_main
 from agentic_librarian.chat import stream, transcript
+from agentic_librarian.chat.backend import Route
 from agentic_librarian.chat.turn import TurnPlan
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
@@ -54,8 +59,8 @@ class _FailingConversation:
 
 
 def _opener(conversation):
-    async def _open(*, user_id, session_id, history, on_event):
-        return conversation(on_event)
+    async def _open(request):
+        return conversation(request.on_event)
 
     return _open
 
@@ -304,3 +309,26 @@ def test_a_moved_turn_carries_the_thread_it_moved_into(store):
         "messages": prior,
     }
     assert store["recorded"] == [("user", "hi"), ("assistant", "reply to: hi")]
+
+
+# --- GH #189: the turn opens its backend through the route --------------------------------
+
+
+def test_a_route_to_an_unknown_provider_ends_the_stream_with_the_generic_error(store, monkeypatch, caplog):
+    """Review Focus 3: a provider nobody registered (a typo) fails before any runner or model,
+    stores nothing, and ends the stream exactly as any other failed turn does."""
+    monkeypatch.setattr(runtime, "build_runner", lambda: pytest.fail("no runner may be built"))
+    plan = replace(_plan(), route=Route(provider="claud", key_source="app"))
+
+    async def run():
+        return [
+            line async for line in stream.sse_turn(plan, "hi", _USER, open_conversation=api_main._open_conversation)
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="agentic_librarian.chat.stream"):
+        lines = asyncio.run(run())
+
+    assert _events(lines) == ["conversation", "error"]
+    assert json.loads(lines[-1].split("data: ", 1)[1]) == {"detail": "The Librarian hit a problem. Please try again."}
+    assert store["recorded"] == []
+    assert any(r.getMessage() == "chat turn failed" and r.exc_info[0] is ValueError for r in caplog.records)

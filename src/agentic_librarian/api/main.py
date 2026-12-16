@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
 from agentic_librarian.agents import style_tags
-from agentic_librarian.agents.runtime import LibrarianConversation, astart_conversation
 from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
@@ -33,7 +32,8 @@ from agentic_librarian.api.libraries import router as libraries_router
 from agentic_librarian.api.pitches import router as pitches_router
 from agentic_librarian.api.to_read import router as to_read_router
 from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
-from agentic_librarian.chat import stream, transcript, turn
+from agentic_librarian.chat import backend, stream, transcript, turn
+from agentic_librarian.chat.backend import ChatConversation, TurnRequest
 from agentic_librarian.core import budgets, tiers, usage
 from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
 from agentic_librarian.core.user_context import as_user
@@ -489,9 +489,9 @@ def get_works(
 # ---------------------------------------------------------------------------
 
 
-async def _open_conversation(*, user_id: str, session_id: str, history: list[dict], on_event) -> LibrarianConversation:
-    """Open the mesh conversation for one turn (seam: tests replace this)."""
-    return await astart_conversation(user_id=user_id, session_id=session_id, history=history, on_event=on_event)
+async def _open_conversation(request: TurnRequest) -> ChatConversation:
+    """Open the conversation for one turn on the backend its route names (seam: tests replace this)."""
+    return await backend.open_backend(request)
 
 
 @api_router.get("/conversations/current")
