@@ -53,6 +53,10 @@ URL switches, for screenshots and for states the nav cannot reach:
   and nine close together (200, 70, 60, … 45); `?reader=even` has the same names with an even
   slope (60 down to 16). Add `&slow=800` to answer `/analysis` 800 ms late, so the clouds mount
   after the page has rendered.
+- `qc.html?reader=runaway|flat|long#/analysis` are the three count shapes of the
+  no-word-dropped check (GH #265), each 10 tropes and 20 style tags: one leader far ahead,
+  every count within 20% of the largest, and several labels of 30+ characters. The fixtures
+  live in `src/test/cloudShapes.ts`, shared with the unit tests.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
@@ -139,6 +143,28 @@ for (const v of views) {
 console.log('CONSOLE_ERRORS', JSON.stringify(errors))
 await browser.close()
 ```
+
+### No word dropped from the word clouds (GH #265)
+
+d3-cloud silently leaves out a word it cannot place, and a screenshot does not show what is
+missing. `frontend/qc-cloud-check.mjs` (committed; Playwright stays uninstalled) loads each
+count shape at 360, 390 and 412 px wide, waits for both clouds to settle, and compares the
+words drawn with the words given (the cloud's `aria-label`), and checks every word lies inside
+the visible svg (a phone cloud is trimmed to its words' height). It exits 1 if any word is
+missing or clipped, and names them.
+
+```bash
+cd frontend
+npm i --no-save playwright && npx playwright install chromium   # once
+npm run dev -- --port 5180 --strictPort                         # another shell
+BASE=http://localhost:5180/qc.html node qc-cloud-check.mjs 5    # 5 loads per shape and width
+```
+
+`WIDTHS=1280` checks a desktop, `SHAPES=heavy,even,tagged` the other readers, and `SIZES=1`
+prints each word's size in rank order (`v` = drawn vertically). Run it after any change to
+`wordCloudLayout.ts`, the cloud's CSS width or the font. The unit tests check the same
+property on a browserless model of d3-cloud (`src/test/cloudPacker.ts`), which is stricter
+than the real layout and is evidence, not proof.
 
 ### Inspect computed styles (debugging a CSS issue)
 

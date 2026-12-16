@@ -18,6 +18,7 @@ import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
 import ToReadView from './src/views/ToReadView'
+import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 
 // ---- fixtures ----
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
@@ -165,26 +166,18 @@ const taggedAnalysis = {
 // `?reader=heavy`: a long-time reader (GH #255), at the sizes the API sends — its top 10
 // tropes and top 20 style tags — with long names. The trope counts have one runaway trope
 // and nine close together, the shape a real heavy reader has. `?reader=even` keeps the
-// same names with an even slope. Synthetic names only. `&slow=<ms>` delays the /analysis
-// answer so the clouds mount after the page.
-const TROPE_NAMES = ['Found Family', 'Enemies to Lovers', 'Unreliable Narrator Reveals the Truth',
-  'Reluctant Chosen One', 'Morally Grey Mentor', 'Hidden Heir to the Throne', 'Slow-Burn Romance',
-  'Court Intrigue and Betrayal', 'Outsider Hero', 'Prophecy Misread']
-const STYLE_NAMES = ['Third-Person Limited', 'Atmospheric', 'Rotating POVs', 'Dark', 'Detailed Imagery',
-  'Witty Banter', 'Emotionally Intense', 'Single POV', 'Nonlinear Timeline', 'Lyrical', 'Hopeful',
-  'Distinct Character Voices', 'First-Person', 'Earnest', 'Linear', 'Suspenseful', 'Irreverent',
-  'Stream of Consciousness', 'Cinematic', 'Present Tense']
-const ranked = (names: string[], counts: number[]) => names.map((name, i) => ({ name, count: counts[i] }))
-const RUNAWAY_TROPES = [200, 70, 60, 60, 55, 55, 50, 48, 47, 45]
-const EVEN_TROPES = [60, 50, 43, 37, 34, 28, 23, 22, 21, 16]
-const STYLE_COUNTS = STYLE_NAMES.map((_, i) => Math.round(90 - (i * (90 - 12)) / 19))
-const heavyAnalysis = {
-  ...taggedAnalysis,
-  top_tropes: ranked(TROPE_NAMES, RUNAWAY_TROPES),
-  style_cloud: ranked(STYLE_NAMES, STYLE_COUNTS),
+// same names with an even slope. `?reader=runaway|flat|long` are the three count shapes the
+// no-word-dropped check runs (GH #265; `src/test/cloudShapes.ts`). Synthetic names only.
+// `&slow=<ms>` delays the /analysis answer so the clouds mount after the page.
+const withClouds = (shape: CloudShape) => ({ ...taggedAnalysis, top_tropes: shape.tropes, style_cloud: shape.styles })
+const readers: Record<string, typeof analysis> = {
+  tagged: taggedAnalysis,
+  heavy: withClouds(HEAVY_SHAPE),
+  even: withClouds(EVEN_SHAPE),
+  runaway: withClouds(CLOUD_SHAPES.runaway),
+  flat: withClouds(CLOUD_SHAPES.flat),
+  long: withClouds(CLOUD_SHAPES.long),
 }
-const evenAnalysis = { ...heavyAnalysis, top_tropes: ranked(TROPE_NAMES, EVEN_TROPES) }
-const readers: Record<string, typeof analysis> = { heavy: heavyAnalysis, even: evenAnalysis, tagged: taggedAnalysis }
 const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
