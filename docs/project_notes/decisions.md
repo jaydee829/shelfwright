@@ -4959,3 +4959,34 @@ Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval
 - Two tabs both on the blank chat sending at the same moment create two conversations: nothing
   locks between reading the most recent conversation and inserting a new one. The reader's
   later messages then follow the moved rule above and converge on the newer one.
+
+### ADR-098: `present_recommendations` refuses a book finished less than 2 years ago ("already_read"), also when the pick is a duplicate work of it (2026-12-16)
+
+Numbering: ADR-097 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- Only the Librarian's instructions kept it from presenting a book the reader had just read
+  (GH #193 "Known gaps"). The eval rerun showed three recently read books still presented:
+  twice because `reader_asked` was set for a series the reader named, once because the catalog
+  holds a second work for the same book and the model presented that id.
+
+**Decision:**
+- The tool refuses a pick with reason `already_read` when `reread_eligibility` says the
+  latest finish is inside the window (so 730 days is refused, 731 is a re-read). It runs
+  after `pitches.block_reason` (dismissed and cooldown keep their reasons); `reader_asked`
+  skips it, and a To Read entry does not lift it.
+- "Finished" covers the pick's own work and any work with the same normalized title
+  (`_normalize`) that shares an author with it (`author_listed`). One query for all picks,
+  scoped to the reader; the latest finish across matches decides.
+- The Librarian prompt (version 3) and the `reader_asked` description say that naming a
+  series, an author or a genre is not naming the book.
+
+**Consequences / residuals (named limits):**
+- A duplicate work with no author rows is not refused (nothing to compare).
+- An initials-only spelling is not matched ("J. K. Rowling" against "Joanne Rowling").
+- A variant title is not matched ("Mercy of Gods" against "The Mercy of Gods", or a UK
+  against a US title).
+- The title join has no functional index. Fine at today's catalog size; revisit at about
+  100,000 works.
+- The duplicate works themselves are tracked in issue #285.
+- `reader_asked` cannot be verified by the tool; the wording is the only guard.

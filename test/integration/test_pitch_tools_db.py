@@ -486,6 +486,248 @@ def test_present_is_user_scoped(manager):
     assert _pitches(manager, other) == [theirs]
 
 
+# --- present_recommendations: already_read (#193) --------------------------------------------------
+
+
+def _read(manager, work_id, days_ago, *, user_id=ME, fmt="ebook") -> None:
+    """A finished read of one edition (by format) of the work."""
+    with manager.get_session() as s:
+        make_read(s, mcp_server._parse_uuid(work_id), date.today() - timedelta(days=days_ago), user_id=user_id, fmt=fmt)
+
+
+def _history_rows(manager) -> int:
+    with manager.get_session() as s:
+        return history_count(s)
+
+
+@pytest.mark.parametrize(
+    "reads,refused",
+    [
+        pytest.param([("ebook", 30)], True, id="finished_30_days_ago"),
+        pytest.param([("ebook", 3 * 365)], False, id="finished_3_years_ago"),
+        pytest.param([], False, id="never_read"),
+        pytest.param([("ebook", 730)], True, id="finished_two_years_to_the_day"),
+        pytest.param([("ebook", 731)], False, id="finished_a_day_past_two_years"),
+        # history rows are per edition: the latest finish of ANY edition decides
+        pytest.param([("ebook", 3 * 365), ("audiobook", 30)], True, id="old_ebook_recent_audiobook"),
+        pytest.param([("ebook", 30), ("audiobook", 3 * 365)], True, id="recent_ebook_old_audiobook"),
+        pytest.param([("ebook", 3 * 365), ("audiobook", 4 * 365)], False, id="both_editions_long_ago"),
+    ],
+)
+def test_present_refuses_a_book_finished_less_than_two_years_ago(manager, reads, refused):
+    work_id = _work(manager)
+    for fmt, days_ago in reads:
+        _read(manager, work_id, days_ago, fmt=fmt)
+    history_before = _history_rows(manager)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id)])
+
+    if refused:
+        assert out == {
+            "presented": [],
+            "refused": [
+                {"work_id": work_id, "reason": "already_read", "message": mcp_server._REFUSALS["already_read"]}
+            ],
+        }
+        assert _pitches(manager) == []
+    else:
+        assert out["refused"] == []
+        assert [p["work_id"] for p in out["presented"]] == [work_id]
+        assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(work_id, 0)]
+    assert _entries(manager) == []
+    assert _history_rows(manager) == history_before
+
+
+def test_present_reader_asked_presents_a_book_finished_recently(manager):
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    turn = uuid4()
+
+    with as_turn(uuid4(), turn):
+        out = mcp_server.present_recommendations([_pick(work_id, "You asked about it.", reader_asked=True)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [work_id]
+    (row,) = _pitches(manager)
+    assert (str(row["work_id"]), row["turn_id"], row["turn_position"], row["justification"]) == (
+        work_id,
+        turn,
+        0,
+        "You asked about it.",
+    )
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
+def test_present_already_read_does_not_block_the_other_picks(manager):
+    fresh, recent, reread = _work(manager, "Fresh"), _work(manager, "Recent"), _work(manager, "Reread")
+    _read(manager, recent, 30)
+    _read(manager, reread, 3 * 365)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(fresh), _pick(recent), _pick(reread)])
+
+    assert [p["title"] for p in out["presented"]] == ["Fresh", "Reread"]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(recent, "already_read")]
+    assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(fresh, 0), (reread, 1)]
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 2
+
+
+def test_present_refuses_a_saved_book_finished_recently(manager):
+    """Unlike cooldown and Not for me, a To Read entry does not lift already_read: a book
+    saved and then finished (or finished and saved again) is still one they just read."""
+    work_id = _work(manager)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=mcp_server._parse_uuid(work_id), source="reader")
+    _read(manager, work_id, 30)
+    before = _entries(manager)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id)])
+
+    assert out["presented"] == []
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
+    assert _pitches(manager) == []
+    assert _entries(manager) == before
+
+
+def _duplicate_pair(manager, *, second_author="James S.A. Corey"):
+    """The catalog's second work for one book: the reader's history is on `first`; `second`
+    is the copy the model presents (same title, the author spelled differently)."""
+    first = _work(manager, "The Mercy of Gods", "James S. A. Corey")
+    second = _work(manager, "The Mercy of Gods", second_author)
+    return first, second
+
+
+@pytest.mark.parametrize(
+    "days_ago,refused",
+    [(30, True), (730, True), (731, False)],
+    ids=["finished_recently", "two_years_to_the_day", "a_day_past_two_years"],
+)
+def test_present_refuses_a_duplicate_work_of_a_book_finished_recently(manager, days_ago, refused):
+    read_work, duplicate = _duplicate_pair(manager)
+    _read(manager, read_work, days_ago)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    if refused:
+        assert out["presented"] == []
+        assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(duplicate, "already_read")]
+        assert _pitches(manager) == []
+    else:
+        assert out["refused"] == []
+        assert [p["work_id"] for p in out["presented"]] == [duplicate]
+
+
+def test_present_a_title_shared_with_a_different_author_is_not_refused(manager):
+    read_work = _work(manager, "Shared Title", "First Author")
+    other_book = _work(manager, "Shared Title", "Second Author")
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(other_book)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [other_book]
+
+
+def test_present_refuses_a_saved_pick_whose_duplicate_was_finished_recently(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=mcp_server._parse_uuid(duplicate), source="reader")
+    _read(manager, read_work, 30)
+    before = _entries(manager)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(duplicate, "already_read")]
+    assert _pitches(manager) == []
+    assert _entries(manager) == before
+
+
+def test_present_a_dismissed_pick_whose_duplicate_was_read_reports_dismissed(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    _seed_pitch(manager, duplicate, status="Dismissed", days_ago=1)
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(duplicate, "dismissed")]
+
+
+def test_present_reader_asked_presents_a_pick_whose_duplicate_was_read_recently(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate, reader_asked=True)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [duplicate]
+
+
+def test_present_two_read_duplicates_one_old_one_recent_is_refused(manager):
+    """The latest finish across every matching work decides."""
+    old_copy, pick = _duplicate_pair(manager)
+    recent_copy = _work(manager, "The Mercy of Gods", "James S A Corey")
+    _read(manager, old_copy, 3 * 365)
+    _read(manager, recent_copy, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(pick)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(pick, "already_read")]
+    assert _pitches(manager) == []
+
+
+def test_present_another_readers_read_of_the_duplicate_does_not_refuse_mine(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _read(manager, read_work, 30, user_id=other)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [duplicate]
+
+
+def test_present_duplicate_and_original_in_one_call_both_refuse_from_one_history_lookup(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    fresh = _work(manager, "Fresh", "Fresh Author")
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(read_work), _pick(duplicate), _pick(fresh)])
+
+    assert [p["work_id"] for p in out["presented"]] == [fresh]
+    assert sorted((r["work_id"], r["reason"]) for r in out["refused"]) == sorted(
+        [(read_work, "already_read"), (duplicate, "already_read")]
+    )
+    assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(fresh, 0)]
+
+
+def test_present_another_readers_recent_read_does_not_refuse_mine(manager):
+    work_id = _work(manager)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _read(manager, work_id, 30, user_id=other)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(work_id)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [work_id]
+    assert len(_pitches(manager)) == 1
+    assert _pitches(manager, other) == []
+
+
 # --- present_recommendations: "why this rec" (GH #68) ---------------------------------------------
 
 
