@@ -584,7 +584,8 @@ Routine run:
    (`--cases <tag or file>`, `--repeats N`, `--keep-database`). Before any model call it prints
    the cases and message steps, the estimate, the month's spend and what is left under the
    caps, and a planning figure for model calls (about 12 per message step, the heaviest turn
-   seen in the tracing spike; not a limit, nothing caps a turn). It refuses a non-eval database
+   seen in the tracing spike; a planning figure: a turn is bounded by the configuration's
+   `ADK_MAX_LLM_CALLS` and `turn_timeout_seconds`). It refuses a non-eval database
    or an over-budget run. While it runs, everything printed or logged (the app's, MLflow's,
    any library's) goes to `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is
    printed). That covers Python-level output and logging; a native library writing straight
@@ -594,6 +595,11 @@ Routine run:
    **The run log may contain real readers' book names.** It stays on this machine (the
    directory is private to your user where the OS supports it). Never paste it into an issue,
    a PR or chat, and never share it.
+   - **To stop a run, press Ctrl-C once, then wait** (up to 6 minutes: one turn timeout plus 60 s)
+     while the cases under way finish their current step; the terminal says how many and for how
+     long. Do not press it again.
+   - **Run one `librarian-eval` process at a time**: the spend ledger's reads are not locked
+     against another process's writes.
 3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
    pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
    Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has

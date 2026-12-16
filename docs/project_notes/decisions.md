@@ -4595,10 +4595,20 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   stops when a turn ran with no model call traced (tracing broken), when the repeat passed
   its share of the caps, or when more than 20% of its message steps errored. Steps that
   failed before a model call or whose trace could not be read are charged their estimate
-  and counted by kind. On Ctrl-C or an evaluate failure the cases under way are asked to
-  stop before their next step and waited for (one turn timeout plus 60 s) before anything
-  is restored, charged or dropped; if they are still running, nothing is restored or
-  dropped and the command exits non-zero.
+  and counted by kind. On Ctrl-C or an evaluate failure the terminal says how many cases
+  are under way and how long it will wait; they are asked to stop before their next step
+  and waited for (one turn timeout plus 60 s) before anything is restored, charged or
+  dropped. Each restoration (database managers and `DATABASE_URL`, the enrichment
+  stand-in, the run's settings, the run log's redirection) and the run database's drop
+  asks at that moment whether a case is in flight (`suite.InFlight`), whatever exception
+  is leaving: while one is, that thing is left in place. When the wait ends with cases in
+  flight, the terminal is told what is left in place before any bookkeeping, and the
+  command exits non-zero. Not guaranteed: the five checks are made one after another, so a
+  case that finishes between two of them leaves some things restored and others in place
+  (harmless: the process is exiting, and the operator drops the database with `db drop`);
+  the measured cost of cases that finish after the wait is not settled (the pending entry
+  stands in for it); and a third Ctrl-C after the cleanup ends interrupts the process's
+  final wait for those cases, killing them mid-turn.
 - **"Not checkable" never passes.** A scorer that could not check (an errored, inapplicable
   or never-run step, a book whose tropes, styles or genres are unknown, a pick whose call is
   not in the trace) returns None, reported apart from passes and fails.
@@ -4653,6 +4663,17 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   running in a worker thread; such a step ends when the tool returns.
 - A run whose stopped cases outlive the wait leaves its run database and the process's
   redirection in place; the operator drops the database with `librarian-eval db drop`.
+- Ledger reads are not locked: on Windows a read during another process's write can fail
+  (and make that write fail, leaving its `.tmp` file). Only one `librarian-eval` process
+  may run at a time.
+- Rows the clone clamps to the run's `now` all get that one timestamp, so their order falls
+  to the id tie-break; dates are clamped to the UTC date while the run's `today` is the local
+  date.
+- Pending ledger entries from earlier days are counted in the month's total but are not
+  listed as pending by `run` (only today's are).
+- Case fragments match at a word start (`=word` for a whole word). A word-start fragment
+  also accepts longer words that start the same way ("war" accepts "Warrior" and "Warm"),
+  and a whole-word one rejects plurals and compounds ("=war" rejects "Wars", "Warfare").
 
 ### ADR-096: The chat agents' prompts are versioned files in the style scout's format; the Librarian's two copies become one file rendered per backend (2026-12-15)
 
