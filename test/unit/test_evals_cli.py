@@ -616,3 +616,17 @@ def test_a_config_that_fails_validation_names_the_field_never_the_value(
     err = capsys.readouterr().err
     assert marker not in err
     assert "ValidationError: 1 error: max_usd (float_parsing)" in err
+
+
+@pytest.mark.parametrize("content", ['case = "oops"', "case = [1]"])
+def test_run_with_a_case_file_of_the_wrong_shape_names_the_file(
+    files: dict[str, Path], tmp_path: Path, content: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    odd = tmp_path / "elsewhere" / "odd.toml"
+    odd.parent.mkdir()
+    odd.write_text(content, encoding="utf-8")
+
+    assert cli.main(_run_argv(files, "--cases", str(odd))) == 1
+
+    err = capsys.readouterr().err
+    assert "CaseFileError: odd.toml: 'case' must be [[case]] tables" in err and "withheld" not in err

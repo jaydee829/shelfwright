@@ -28,7 +28,6 @@ import logging
 import os
 import re
 import sys
-import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -38,7 +37,7 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
-from agentic_librarian.evals.cases import Case, case_set_hash, load_cases
+from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
 from agentic_librarian.evals.cli_db import (
     RefusedError,
     admin_url,
@@ -114,8 +113,8 @@ def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) ->
         selected = cases
     elif Path(selector).is_file():
         path = Path(selector)
-        with path.open("rb") as handle:
-            ids = {str(raw.get("id")) for raw in tomllib.load(handle).get("case", [])}
+        # Read through the loader's own check, so a malformed file is the same CaseFileError.
+        ids = {str(raw.get("id")) for raw in read_case_file(path)}
         selected = [case for case in _load_cases(personas_dir, path.parent) if case.id in ids]
     else:
         selected = [case for case in cases if selector in case.tags]

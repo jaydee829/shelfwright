@@ -191,6 +191,35 @@ def _explain(error: ValidationError, path: Path, case_id: str) -> CaseFileError:
     return CaseFileError("\n".join(lines))
 
 
+def read_case_file(path: Path) -> list[dict]:
+    """The raw ``[[case]]`` tables of one case file, before validation.
+
+    Args:
+        path: A ``*.toml`` case file.
+
+    Returns:
+        The case tables, as TOML parsed them.
+
+    Raises:
+        CaseFileError: If the file is not valid TOML, has a top-level key other than ``case``,
+            holds something other than ``[[case]]`` tables there, or holds no case.
+    """
+    try:
+        with Path(path).open("rb") as handle:
+            document = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as error:
+        raise CaseFileError(f"{path.name}: not valid TOML: {error}") from error
+    unknown = sorted(set(document) - {"case"})
+    if unknown:
+        raise CaseFileError(f"{path.name}: unknown top-level key {', '.join(map(repr, unknown))}; use [[case]] tables")
+    raw_cases = document.get("case", [])
+    if not isinstance(raw_cases, list) or not all(isinstance(raw, dict) for raw in raw_cases):
+        raise CaseFileError(f"{path.name}: 'case' must be [[case]] tables")
+    if not raw_cases:
+        raise CaseFileError(f"{path.name}: holds no case; remove the file or add [[case]] tables")
+    return raw_cases
+
+
 def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
     """Load and validate every ``*.toml`` case file in a directory.
 
@@ -211,22 +240,7 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
     cases: list[Case] = []
     origin: dict[str, str] = {}
     for path in sorted(Path(directory).glob("*.toml")):
-        try:
-            with path.open("rb") as handle:
-                document = tomllib.load(handle)
-        except tomllib.TOMLDecodeError as error:
-            raise CaseFileError(f"{path.name}: not valid TOML: {error}") from error
-        unknown = sorted(set(document) - {"case"})
-        if unknown:
-            raise CaseFileError(
-                f"{path.name}: unknown top-level key {', '.join(map(repr, unknown))}; use [[case]] tables"
-            )
-        raw_cases = document.get("case", [])
-        if not isinstance(raw_cases, list) or not all(isinstance(raw, dict) for raw in raw_cases):
-            raise CaseFileError(f"{path.name}: 'case' must be [[case]] tables")
-        if not raw_cases:
-            raise CaseFileError(f"{path.name}: holds no case; remove the file or add [[case]] tables")
-        for raw in raw_cases:
+        for raw in read_case_file(path):
             case_id = str(raw.get("id", "<no id>"))
             try:
                 case = Case.model_validate(raw)
