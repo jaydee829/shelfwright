@@ -38,12 +38,19 @@ copy against the manifest's pin for its version, so an old text cannot drift eit
 
 Files are read through ``importlib.resources``, which is how the installed wheel in the
 production image finds them.
+
+OTHER FOLDERS. ``PromptStore(package)`` serves another package's ``prompt_files/`` with the
+same format, manifest and history rules (the chat agents' prompts, ADR-096); the CLI takes
+``--package <package>``. The module-level functions remain the style scout's store. The
+module lives here because the style scout's folder came first, not because the others
+depend on the style scout.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -52,6 +59,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
 PACKAGE = "agentic_librarian.style_vocab"
@@ -161,10 +169,50 @@ def _folder():
     return resources.files(PACKAGE).joinpath(FOLDER)
 
 
+def _names_in(folder: Traversable) -> tuple[str, ...]:
+    return tuple(sorted(entry.name[: -len(SUFFIX)] for entry in folder.iterdir() if entry.name.endswith(SUFFIX)))
+
+
+def _load_from(folder: Traversable, where: str, known: Sequence[str], name: str, version: int | None) -> PromptFile:
+    if name not in known:
+        raise PromptFileError(f"no prompt file {name}{SUFFIX} in {where}")
+    current = parse(name, folder.joinpath(f"{name}{SUFFIX}").read_text(encoding="utf-8"))
+    if version is None or version == current.version:
+        return current
+    retired = folder.joinpath(HISTORY, f"{name}.v{version}{SUFFIX}")
+    if not retired.is_file():
+        raise PromptFileError(
+            f"{name} version {version} has no file: the current file is version {current.version} and "
+            f"{FOLDER}/{HISTORY}/{name}.v{version}{SUFFIX} does not exist"
+        )
+    prompt = parse(name, retired.read_text(encoding="utf-8"))
+    if prompt.version != version:
+        raise PromptFileError(f"{HISTORY}/{name}.v{version}{SUFFIX} says it is version {prompt.version}")
+    return prompt
+
+
+def _history_in(folder: Traversable) -> list[PromptFile]:
+    folder = folder.joinpath(HISTORY)
+    if not folder.is_dir():
+        return []
+    retired = []
+    for entry in folder.iterdir():
+        if not entry.name.endswith(SUFFIX):
+            continue
+        match = _RETIRED_NAME.match(entry.name)
+        if match is None:
+            raise PromptFileError(f"{HISTORY}/{entry.name} is not named <prompt>.v<version>{SUFFIX}")
+        prompt = parse(match.group(1), entry.read_text(encoding="utf-8"))
+        if prompt.version != int(match.group(2)):
+            raise PromptFileError(f"{HISTORY}/{entry.name} says it is version {prompt.version}")
+        retired.append(prompt)
+    return sorted(retired, key=lambda prompt: (prompt.name, prompt.version))
+
+
 @cache
 def names() -> tuple[str, ...]:
     """Every prompt file's name, sorted."""
-    return tuple(sorted(entry.name[: -len(SUFFIX)] for entry in _folder().iterdir() if entry.name.endswith(SUFFIX)))
+    return _names_in(_folder())
 
 
 def load(name: str, version: int | None = None) -> PromptFile:
@@ -185,21 +233,7 @@ def load(name: str, version: int | None = None) -> PromptFile:
 
 @cache
 def _load(name: str, version: int | None) -> PromptFile:
-    if name not in names():
-        raise PromptFileError(f"no prompt file {name}{SUFFIX} in {PACKAGE}.{FOLDER}")
-    current = parse(name, _folder().joinpath(f"{name}{SUFFIX}").read_text(encoding="utf-8"))
-    if version is None or version == current.version:
-        return current
-    retired = _folder().joinpath(HISTORY, f"{name}.v{version}{SUFFIX}")
-    if not retired.is_file():
-        raise PromptFileError(
-            f"{name} version {version} has no file: the current file is version {current.version} and "
-            f"{FOLDER}/{HISTORY}/{name}.v{version}{SUFFIX} does not exist"
-        )
-    prompt = parse(name, retired.read_text(encoding="utf-8"))
-    if prompt.version != version:
-        raise PromptFileError(f"{HISTORY}/{name}.v{version}{SUFFIX} says it is version {prompt.version}")
-    return prompt
+    return _load_from(_folder(), f"{PACKAGE}.{FOLDER}", names(), name, version)
 
 
 @contextmanager
@@ -223,21 +257,7 @@ def load_history() -> list[PromptFile]:
         PromptFileError: A file there is not named ``<name>.v<version>.md`` or its front
             matter gives another version.
     """
-    folder = _folder().joinpath(HISTORY)
-    if not folder.is_dir():
-        return []
-    retired = []
-    for entry in folder.iterdir():
-        if not entry.name.endswith(SUFFIX):
-            continue
-        match = _RETIRED_NAME.match(entry.name)
-        if match is None:
-            raise PromptFileError(f"{HISTORY}/{entry.name} is not named <prompt>.v<version>{SUFFIX}")
-        prompt = parse(match.group(1), entry.read_text(encoding="utf-8"))
-        if prompt.version != int(match.group(2)):
-            raise PromptFileError(f"{HISTORY}/{entry.name} says it is version {prompt.version}")
-        retired.append(prompt)
-    return sorted(retired, key=lambda prompt: (prompt.name, prompt.version))
+    return _history_in(_folder())
 
 
 def load_all() -> list[PromptFile]:
@@ -274,11 +294,20 @@ def _latest(pinned: Mapping[str, str]) -> int:
     return max((int(version) for version in pinned), default=0)
 
 
-def manifest_problems(files: Sequence[PromptFile], manifest: Mapping[str, Mapping[str, str]]) -> list[str]:
+def manifest_problems(
+    files: Sequence[PromptFile],
+    manifest: Mapping[str, Mapping[str, str]],
+    update_command: str = UPDATE_COMMAND,
+) -> list[str]:
     """What is wrong between the prompt files and the manifest; empty when nothing is.
 
     A file is fine when the manifest pins its current version with its current hash and
     no later version. Versions of a file that no longer exists are history and are kept.
+
+    Args:
+        files: The current prompt files.
+        manifest: ``{name: {version: sha256}}``.
+        update_command: The command each problem tells the reader to run (the folder's own).
     """
     problems = []
     for prompt in files:
@@ -289,15 +318,15 @@ def manifest_problems(files: Sequence[PromptFile], manifest: Mapping[str, Mappin
         if prompt.version < latest:
             problems.append(
                 f"{file} is at version {prompt.version}, but the manifest already pins version {latest}: "
-                f"versions only go up. Set 'version: {latest + 1}' in its front matter, then run {UPDATE_COMMAND}."
+                f"versions only go up. Set 'version: {latest + 1}' in its front matter, then run {update_command}."
             )
         elif expected is None:
-            problems.append(f"{file} version {prompt.version} is not in the manifest yet: run {UPDATE_COMMAND}.")
+            problems.append(f"{file} version {prompt.version} is not in the manifest yet: run {update_command}.")
         elif expected != prompt.sha256:
             problems.append(
                 f"{file} changed but its version is still {prompt.version}. A prompt's text may only change "
-                f"with a new version, because scout records name the version that produced them: set "
-                f"'version: {latest + 1}' in its front matter, then run {UPDATE_COMMAND}."
+                f"with a new version, because records name the version that produced them: set "
+                f"'version: {latest + 1}' in its front matter, then run {update_command}."
             )
     return problems
 
@@ -363,27 +392,118 @@ def update_manifest(files: Sequence[PromptFile], path: Path | None = None) -> li
     return added
 
 
+# --- another package's prompt folder ------------------------------------------------------------------
+
+
+class PromptStore:
+    """The same file format, version guard and history rules for a ``prompt_files/`` folder in
+    another package (the chat agents' prompts, ADR-096).
+
+    The module-level functions above stay the style scout's store. A ``PromptStore`` is not
+    affected by ``pinned``: those pins name style prompts, and a name may exist in both folders.
+    Each instance reads a file at most once.
+    """
+
+    def __init__(self, package: str) -> None:
+        """Args:
+        package: The importable package whose ``prompt_files/`` folder this store serves.
+        """
+        self.package = package
+        self._names: tuple[str, ...] | None = None
+        self._loaded: dict[tuple[str, int | None], PromptFile] = {}
+
+    @property
+    def update_command(self) -> str:
+        """The command that pins this folder's new versions."""
+        if self.package == PACKAGE:
+            return UPDATE_COMMAND
+        return f"python -m {__name__} --package {self.package} --update-manifest"
+
+    def files(self) -> Traversable:
+        """The folder, through ``importlib.resources`` (how the installed wheel finds it)."""
+        return resources.files(self.package).joinpath(FOLDER)
+
+    def names(self) -> tuple[str, ...]:
+        """Every prompt file's name, sorted."""
+        if self._names is None:
+            self._names = _names_in(self.files())
+        return self._names
+
+    def load(self, name: str, version: int | None = None) -> PromptFile:
+        """One prompt file, parsed; a retired ``version`` is read from ``history/``.
+
+        Raises:
+            PromptFileError: No such prompt, or no file for the version asked.
+        """
+        key = (name, version)
+        if key not in self._loaded:
+            self._loaded[key] = _load_from(self.files(), f"{self.package}.{FOLDER}", self.names(), name, version)
+        return self._loaded[key]
+
+    def load_all(self) -> list[PromptFile]:
+        """Every current prompt file, parsed."""
+        return [self.load(name) for name in self.names()]
+
+    def load_history(self) -> list[PromptFile]:
+        """Every retired version in ``history/``, sorted by name and version."""
+        return _history_in(self.files())
+
+    def versions(self, prompt_names: Iterable[str]) -> dict[str, int]:
+        """``{name: version}`` for the named prompts."""
+        return {name: self.load(name).version for name in prompt_names}
+
+    def manifest_path(self) -> Path:
+        """The manifest in the source tree, where the update command writes it.
+
+        Found through the package's search path, not ``resources.files``: for a namespace
+        package (``agentic_librarian.scouts`` has no ``__init__.py``) that is a
+        ``MultiplexedPath``, which is not a filesystem path.
+        """
+        spec = importlib.util.find_spec(self.package)
+        if spec is None or not spec.submodule_search_locations:
+            raise PromptFileError(f"{self.package} is not an importable package")
+        return Path(next(iter(spec.submodule_search_locations))) / FOLDER / MANIFEST
+
+    def read_manifest(self) -> dict[str, dict[str, str]]:
+        """``{name: {version: sha256}}`` as the package ships it."""
+        return json.loads(self.files().joinpath(MANIFEST).read_text(encoding="utf-8"))
+
+    def problems(self, manifest: Mapping[str, Mapping[str, str]] | None = None) -> list[str]:
+        """Every manifest and history problem of this folder; empty when there is none."""
+        manifest = self.read_manifest() if manifest is None else manifest
+        files = self.load_all()
+        return manifest_problems(files, manifest, self.update_command) + history_problems(
+            self.load_history(), files, manifest
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print each prompt's version and any manifest problem; ``--update-manifest`` pins new versions.
 
     Returns:
         0 when the manifest matches (after an update, if asked), 1 otherwise.
     """
-    parser = argparse.ArgumentParser(description="Style scout prompt files: versions and the manifest guard.")
+    parser = argparse.ArgumentParser(description="Prompt files: versions and the manifest guard.")
     parser.add_argument("--update-manifest", action="store_true", help="Pin new (file, version) pairs.")
+    parser.add_argument(
+        "--package", default=PACKAGE, help=f"The package whose {FOLDER}/ to check (default: the style scout's)."
+    )
     args = parser.parse_args(argv)
-    files = load_all()
+    store = PromptStore(args.package)
+    files = load_all() if args.package == PACKAGE else store.load_all()
+    path = manifest_path() if args.package == PACKAGE else store.manifest_path()
     if args.update_manifest:
         try:
-            added = update_manifest(files)
+            added = update_manifest(files, path)
         except PromptFileError as error:
             print(f"REFUSED: {error}")
             return 1
         print("Pinned: " + (", ".join(added) if added else "nothing new"))
     for prompt in files:
         print(f"  {prompt.name}: version {prompt.version}")
-    manifest = read_manifest(manifest_path())
-    problems = manifest_problems(files, manifest) + history_problems(load_history(), files, manifest)
+    manifest = read_manifest(path)
+    history = load_history() if args.package == PACKAGE else store.load_history()
+    problems = manifest_problems(files, manifest, store.update_command) + history_problems(history, files, manifest)
     for problem in problems:
         print(f"PROBLEM: {problem}")
     return 1 if problems else 0

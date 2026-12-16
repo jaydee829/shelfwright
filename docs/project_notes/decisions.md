@@ -4523,3 +4523,111 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
 - **Executed:** unit tests for the provider on both transports (fakes shaped from a real
   captured interaction), each scout and the extraction; the parity trial above. Full suite:
   CI. Not yet run in prod.
+
+### ADR-096: The chat agents' prompts are versioned files in the style scout's format; the Librarian's two copies become one file rendered per backend (2026-12-15)
+
+Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval suite's ADR
+on another branch.
+
+**Context:**
+- GH #14 asks for every prompt in versioned files. ADR-079 did it for the style scout; the
+  chat agents' instructions were still Python strings: the Analyst, Explorer, Critic and the
+  one-shot Critic's verdict format in `agents/prompts.py`, and the Librarian twice, once in
+  `agents/services.py` for the web chat (ADK) and once in `agents/prompts.py` for the Claude
+  command-line backend, kept in step by a "charter parity" test.
+- An eval baseline (ADR-095) is about to be measured and needs to record which prompt text a
+  run used. The owner ruled (2026-12-15): reuse ADR-079's mechanism, no MLflow prompt
+  registry, no migration, and not one character of what the web chat sends may change.
+
+**Decision:**
+- **Files**: `src/agentic_librarian/agents/prompt_files/{analyst,explorer,critic,critic_verdict,librarian}.md`,
+  all `version: 1`, with their own `manifest.json` and `history/`. Same format, render rules
+  and version guard as ADR-079. Rendered by `agents/prompts.py`; the old names
+  (`prompts.ANALYST_INSTRUCTION` ... `prompts.LIBRARIAN_INSTRUCTION`,
+  `services.ADK_LIBRARIAN_INSTRUCTION`) are the renderings, computed at import.
+- **The store serves a second folder** with the least change: `PromptStore(package)` in
+  `style_vocab/prompt_store.py` reuses the same parse, load, history and guard code; the
+  module-level functions stay the style scout's store, unchanged in behaviour. The CLI takes
+  `--package`. `pinned` applies to the style store only (its pins are style prompt names).
+  The module stays in `style_vocab/` for now although two packages use it; moving it to a
+  neutral package is a separate refactor.
+- **One Librarian file.** Its text is the ADK instruction exactly as it was (indentation and
+  line breaks included), with six placeholders for the 15 spots where the two copies
+  differed: `{analyst}`, `{critic}`, `{explorer}`, `{delegate}`, `{delegate_lowercase}`,
+  `{agent_suffix}`. `prompts.LIBRARIAN_TERMS` holds both backends' words. The terms live in
+  Python, not front matter, because the Claude suffix is " agent" with a leading space and
+  front-matter values are stripped.
+- **The Analyst's style-tag list** stays computed from the seed vocabulary and fills
+  `{style_tags}`.
+- **Proof of identity**: `test/unit/test_chat_prompt_files.py` holds the sha256 of each
+  prompt as main built it at 183e103, before the move, and renders version 1 of each file
+  against it: byte-identical for the four specialist prompts and the web-chat Librarian;
+  for the Claude Librarian, identical words (`" ".join(text.split())`).
+- **Braces**: the Explorer and verdict prompts contain JSON examples. The store's placeholder
+  pattern (`{lower_case}`) does not match them, so they render unchanged. ADK's own
+  session-state templating (`inject_session_state`, pattern `{+[^{}]*}+`) does match them, as
+  it did before, and leaves them as they are because the text inside is not a valid state
+  name. ADK receives the same bytes as before, so its handling is unchanged; a unit test pins
+  that no chat prompt contains a `{identifier}` ADK would substitute.
+- **`prompts.chat_prompt_versions()`** returns `{name: PromptVersion(name, version, sha256,
+  text)}` for the five prompts as the web chat renders them (the sha256 is of the rendered
+  text), for the eval runner to record.
+- **Packaging**: the folder is package data inside `src/agentic_librarian`, which the hatch
+  wheel ships whole; the image workflow loads the five files from the built production image
+  and checks the manifest. The whitespace pre-commit hooks skip the folder.
+
+**Alternatives considered:**
+- MLflow's prompt registry: rejected by the owner (another store to run and to keep in step
+  with the code).
+- Two Librarian files, one per backend: rejected; it keeps the drift the parity test existed
+  to catch.
+- Whole-phrase placeholders (`{call_analyst}` = "Call the 'Analyst'" / "Delegate to the
+  'analyst' agent") with both backends' terms in front matter, where the file's version would
+  cover them: seven placeholders instead of six. Rejected to keep the placeholder set the
+  smallest the differences allow; the cost is the residual below.
+
+**Consequences / residuals:**
+- **The Claude backend's Librarian changed whitespace only**: it now has the ADK copy's
+  12-space indentation and line wrapping. Its words are unchanged.
+- `LIBRARIAN_TERMS` and the seed vocabulary behind `{style_tags}` are outside the files'
+  versions: a change there changes the rendered text (the web-chat golden digests fail) with
+  no version bump unless the author bumps the file. `chat_prompt_versions()` records the
+  rendered text's hash, so a run's record is exact either way.
+- Chat turns record no prompt version; only tools that call `chat_prompt_versions()` do.
+- **Executed**: locally the new and changed unit files and the prompt, agent-services, Claude
+  backend, scout and style unit tests; no model call. The full suite and the image build:
+  CI.
+
+**Part 2: the metadata and web-identification scouts' prompts (PR B, same ADR):**
+- **Files**: `src/agentic_librarian/scouts/prompt_files/`: `audiobook_facts.md` and
+  `tropes.md` (the enforced-schema prompts, ADR-093), `audiobook_facts_json.md` and
+  `tropes_json.md` (the pre-schema prompts still sent when a provider refuses the schema),
+  `web_identify_research.md`, `web_identify_retry.md` and `web_identify_extraction.md`
+  (ADR-084). All `version: 1`, own manifest and `history/`. Rendered by
+  `scouts/scout_prompts.py` (`render(name, **values)`), served by
+  `PromptStore("agentic_librarian.scouts")`.
+- **Fixed text plus placeholders**: `{title}` and `{author}` everywhere, and `{note}` and
+  `{max_genres}` (from `web_identify.MAX_GENRES`) in the extraction. None of these prompts had
+  a conditional fragment. Values are formatted as the f-strings formatted them (`f"{value}"`),
+  so even a `None` title renders as before.
+- **The retry is a whole prompt**: its file repeats the research question, then adds the
+  instruction (ADR-079's "whole prompts, not shared fragments"); a unit test checks that it
+  still starts with the research file's text.
+- **Proof of identity**: `test/unit/test_scout_prompt_files.py` holds 46 sha256 digests, one
+  per (prompt, input) case in `test/unit/scout_prompt_cases.py`, captured from main at
+  183e103 before the move. The cases drive the real scouts with a recording fake model (so the
+  digest is of what the model would receive) over plain, braces, quotes, newline, non-ASCII,
+  empty and `None` inputs, and four research notes for the extraction.
+- **`agentic_librarian.scouts` is a namespace package** (no `__init__.py`).
+  `importlib.resources` reads its folder (a `MultiplexedPath`); `PromptStore.manifest_path`
+  uses the package's search path instead, because that is not a filesystem path.
+
+**Residuals (part 2):**
+- **No catalog row records which prompt version produced it** (tropes, narrators, audiobook
+  length, web-identified books). That needs a migration and the owner ruled it out for now;
+  the files' versions and git history are the record.
+- Provider wrapper text stays in code: the Claude provider's system prompt and the "Return
+  ONLY a JSON object matching this JSON Schema" suffix in `scouts/grounded_llm.py` are
+  transport, not scout prompts.
+- **Executed (part 2)**: the 46 golden cases and the store tests locally, plus the prompt,
+  agent-services, Claude, scout and style unit tests; no model call. Full suite and image: CI.

@@ -16,6 +16,10 @@ on:
       - "frontend/package-lock.json"
       - "src/agentic_librarian/style_vocab/prompt_files/**"
       - "src/agentic_librarian/style_vocab/prompt_store.py"
+      - "src/agentic_librarian/agents/prompt_files/**"
+      - "src/agentic_librarian/agents/prompts.py"
+      - "src/agentic_librarian/scouts/prompt_files/**"
+      - "src/agentic_librarian/scouts/scout_prompts.py"
       - ".github/workflows/images.yml"
 
 permissions:
@@ -77,6 +81,28 @@ jobs:
           assert not prompt_store.history_problems(prompt_store.load_history(), files, manifest)
           print(research.build_work_research_prompt('Title', ['Author'])[:60])
           print(research.build_work_research_prompt('Title', ['Author'], as_json=True)[:60])
+          "
+
+      # The chat agents' prompt files (ADR-096) ship the same way.
+      - name: Prod image carries the chat prompt files
+        run: |
+          docker run --rm librarian-api:pr python -c "
+          from agentic_librarian.agents import prompts
+          chat_files = prompts.CHAT_PROMPTS.load_all()
+          assert len(chat_files) == 5, [f.name for f in chat_files]
+          assert not prompts.CHAT_PROMPTS.problems()
+          print({name: v.version for name, v in prompts.chat_prompt_versions().items()})
+          "
+
+      # And the metadata and web-identification scouts' (ADR-096).
+      - name: Prod image carries the scout prompt files
+        run: |
+          docker run --rm librarian-api:pr python -c "
+          from agentic_librarian.scouts import scout_prompts, web_identify
+          scout_files = scout_prompts.SCOUT_PROMPTS.load_all()
+          assert len(scout_files) == 7, [f.name for f in scout_files]
+          assert not scout_prompts.SCOUT_PROMPTS.problems()
+          print(web_identify.research_prompt('Title', 'Author')[:60])
           "
 
   dev-image:

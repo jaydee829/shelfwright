@@ -1,0 +1,17 @@
+{
+  "analyst": {
+    "1": "b62a8064fce9a3429be940a47667300a0c6bb70f5b1cb5a95758d3078ec6be97"
+  },
+  "critic": {
+    "1": "b126cb7499d8869fd6b4568e2e9e09c00b792dc1be38f46418c10b96c4be2acc"
+  },
+  "critic_verdict": {
+    "1": "ed4fb39ac0c105d7b3fc3d50110e61812248e2acd2fef62d7d65126fcfaa98d8"
+  },
+  "explorer": {
+    "1": "f3b490b3e988d7b655659788df54c104bcc27d881f023ac2a77ec13ad6a2205c"
+  },
+  "librarian": {
+    "1": "92f21dce1885a8e189a11410a3a997af532d378b242f9c3c6354318fad3d973d"
+  }
+}
