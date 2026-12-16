@@ -981,6 +981,41 @@ def test_a_row_marks_a_duplicate_work_of_a_book_the_reader_finished(session):
     assert _finished_on(session, turn) == [("The Mercy of Clocks", "2020-06-01"), ("The Mercy of Clocks", None)]
 
 
+def test_a_book_finished_after_it_was_pitched_is_not_marked(session):
+    """The normal success path: pitched, saved, finished through the To Read list. The book
+    was new when it was offered, so its row shows Finished and no re-read mark."""
+    turn = uuid4()
+    work = make_work(session, "Pitched Then Read", "Ida Quill")
+    session.commit()
+    pitch_id = _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    toread.save(session, user_id=ME, work_id=work, source="chat", suggestion_id=pitch_id)
+    toread.mark_finished(session, user_id=ME, work_id=work)
+    session.commit()
+    assert history_count(session) == 1  # the finish really is in the reader's history
+
+    (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+
+    assert (item["state"], item["finished_on"]) == ("finished", None)
+    assert service.rec_item(session, session.get(Suggestions, pitch_id))["finished_on"] is None
+
+
+def test_a_row_keeps_the_mark_of_a_read_before_the_pitch_when_read_again_after(session):
+    turn = uuid4()
+    before_pitch = (NOW - timedelta(days=4 * 365)).date()
+    work = make_work(session, "Read Twice", "Ida Quill")
+    imported = make_work(session, "Imported Later", "Ida Quill Two")
+    session.commit()
+    _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    _pitch(session, imported, turn_id=turn, turn_position=1, days_ago=30)
+    make_read(session, work, before_pitch)
+    make_read(session, work, (NOW + timedelta(days=5)).date(), fmt="audiobook")
+    # a history import after the pitch, of a finish after the pitch, does not mark the old row
+    make_read(session, imported, (NOW - timedelta(days=10)).date())
+    session.commit()
+
+    assert _finished_on(session, turn) == [("Read Twice", before_pitch.isoformat()), ("Imported Later", None)]
+
+
 def test_rows_look_up_history_in_a_fixed_number_of_queries(session, manager):
     """One history lookup for every row of every turn, never one per row."""
     from sqlalchemy import event
