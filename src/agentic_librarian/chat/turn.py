@@ -115,7 +115,7 @@ async def run_turn(
     """
     conv = None
     try:
-        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id):
+        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message):
             # Opened here, not by the caller, so the open runs inside the event loop, not the
             # sync endpoint frame.
             # session_id = conversation_id.hex so usage rows (keyed off the ADK session uuid)

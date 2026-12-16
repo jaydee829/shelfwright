@@ -13,6 +13,7 @@ from agentic_librarian.pitches.title_match import (
     NO_MATCH,
     fold_title,
     match_strength,
+    names_title,
     titles_match,
 )
 
@@ -187,3 +188,47 @@ def test_a_pathological_title_is_cheap_to_compare(title):
     match_strength("b", title)
     match_strength(title, title)
     assert time.perf_counter() - started < 0.5
+
+
+# --- names_title: did the reader write this book's title? (GH #282) -------------------------------
+
+
+@pytest.mark.parametrize(
+    "texts,catalog",
+    [
+        (["Tell me about The Hollow Orrery again"], "The Hollow Orrery"),
+        # folded as the app folds titles: case, punctuation, apostrophes, a leading article
+        (["can I reread the hollow orrery?"], "The Hollow Orrery"),
+        (["I want to re-read  HOLLOW ORRERY!"], "The Hollow Orrery"),
+        (["Saint Ives's Clockwork, please"], "Saint Ives’s Clockwork"),
+        # a trailing series parenthetical is not something a reader writes
+        (["What about Unsung Gears"], "Unsung Gears (The Brass Cycle, #2)"),
+        # any of the reader's messages in the conversation counts
+        (["hello", "I loved Unsung Gears", "what next?"], "Unsung Gears (The Brass Cycle, #2)"),
+        (["The Hollow Orrery"], "The Hollow Orrery"),
+    ],
+)
+def test_names_title_finds_the_title_in_what_the_reader_wrote(texts, catalog):
+    assert names_title(texts, catalog) is True
+
+
+@pytest.mark.parametrize(
+    "texts,catalog",
+    [
+        # the eval's failure: a series named, a volume already read presented
+        (["What's the next Brass Cycle book I should read?"], "Unsung Gears (The Brass Cycle, #2)"),
+        # a series name in front of a colon is the series, not the book
+        (["Which Brass Cycle book should I listen to next?"], "Brass Cycle: Unsung Gears"),
+        # only whole words: a title inside a longer word is not named
+        (["I adore orreries"], "Orrer"),
+        (["the hollow orrerys"], "The Hollow Orrery"),
+        # described, not named
+        (["the one with the clockwork observatory"], "The Hollow Orrery"),
+        ([], "The Hollow Orrery"),
+        ([None, "", "   "], "The Hollow Orrery"),
+        (["anything"], ""),
+        (["!!!"], "!!!"),
+    ],
+)
+def test_names_title_refuses_what_does_not_name_the_book(texts, catalog):
+    assert names_title(texts, catalog) is False

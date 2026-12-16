@@ -17,11 +17,22 @@ from sqlalchemy import select
 
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
-from agentic_librarian.db.models import Author, Suggestions, ToRead, Trope, Work, WorkContributor, WorkTrope
+from agentic_librarian.db.models import (
+    Author,
+    Conversation,
+    Message,
+    Suggestions,
+    ToRead,
+    Trope,
+    Work,
+    WorkContributor,
+    WorkTrope,
+)
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.mcp.server import RecommendationPick
+from agentic_librarian.pitches import service as pitches_service
 from agentic_librarian.toread import service as toread
 from test.integration.toread_helpers import count, history_count, make_read, make_user, make_work
 
@@ -140,6 +151,8 @@ def test_present_records_pitches_in_order_and_never_creates_to_read_entry(manage
                 "state": "none",
                 "because_tropes": [],
                 "because_title": None,
+                "re_read": False,
+                "finished_on": None,
             },
             {
                 "work_id": second,
@@ -148,6 +161,8 @@ def test_present_records_pitches_in_order_and_never_creates_to_read_entry(manage
                 "state": "none",
                 "because_tropes": [],
                 "because_title": None,
+                "re_read": False,
+                "finished_on": None,
             },
         ],
         "refused": [],
@@ -225,6 +240,8 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
                 "state": "none",
                 "because_tropes": [],
                 "because_title": None,
+                "re_read": False,
+                "finished_on": None,
             }
         ],
         "refused": [],
@@ -544,7 +561,7 @@ def test_present_reader_asked_presents_a_book_finished_recently(manager):
     _read(manager, work_id, 30)
     turn = uuid4()
 
-    with as_turn(uuid4(), turn):
+    with as_turn(uuid4(), turn, reader_message="Can you show me Pitched Book again?"):
         out = mcp_server.present_recommendations([_pick(work_id, "You asked about it.", reader_asked=True)])
 
     assert out["refused"] == []
@@ -664,7 +681,7 @@ def test_present_reader_asked_presents_a_pick_whose_duplicate_was_read_recently(
     read_work, duplicate = _duplicate_pair(manager)
     _read(manager, read_work, 30)
 
-    with as_turn(uuid4(), uuid4()):
+    with as_turn(uuid4(), uuid4(), reader_message="I want to reread The Mercy of Gods"):
         out = mcp_server.present_recommendations([_pick(duplicate, reader_asked=True)])
 
     assert out["refused"] == []
@@ -726,6 +743,102 @@ def test_present_another_readers_recent_read_does_not_refuse_mine(manager):
     assert [p["work_id"] for p in out["presented"]] == [work_id]
     assert len(_pitches(manager)) == 1
     assert _pitches(manager, other) == []
+
+
+# --- present_recommendations: re-reads stated from history, reader_asked needs the title (GH #282) --
+
+
+def _conversation_with(manager, *texts, user_id=ME):
+    """A conversation of `user_id` whose stored reader messages are `texts`."""
+    with manager.get_session() as s:
+        conv = Conversation(user_id=user_id)
+        s.add(conv)
+        s.flush()
+        for text in texts:
+            s.add(Message(conversation_id=conv.id, role="user", content=text))
+            s.add(Message(conversation_id=conv.id, role="assistant", content="A reply naming Pitched Book."))
+        s.flush()
+        return conv.id
+
+
+def test_present_says_a_book_finished_long_ago_is_a_reread_and_its_row_agrees(manager):
+    reread, fresh = _work(manager, "Old Read"), _work(manager, "New Book")
+    _read(manager, reread, 3 * 365)
+    turn = uuid4()
+
+    with as_turn(uuid4(), turn):
+        out = mcp_server.present_recommendations([_pick(reread), _pick(fresh)])
+
+    finished = (date.today() - timedelta(days=3 * 365)).isoformat()
+    assert [(p["title"], p["re_read"], p["finished_on"]) for p in out["presented"]] == [
+        ("Old Read", True, finished),
+        ("New Book", False, None),
+    ]
+    assert out["refused"] == []
+    with manager.get_session() as s:
+        rows = pitches_service.recommendations_for_turns(s, user_id=ME, turn_ids=[turn])[turn]
+    assert [(r["title"], r["finished_on"]) for r in rows] == [("Old Read", finished), ("New Book", None)]
+    assert [(str(r["work_id"]), r["turn_position"]) for r in _pitches(manager)] == [(reread, 0), (fresh, 1)]
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
+def test_present_reader_asked_with_the_title_in_an_earlier_message_presents_a_recent_read(manager):
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    conversation = _conversation_with(manager, "I finished Pitched Book last month.", "Show it to me again?")
+
+    with as_turn(conversation, uuid4(), reader_message="yes please"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert out["refused"] == []
+    assert [(p["work_id"], p["re_read"]) for p in out["presented"]] == [(work_id, True)]
+    assert len(_pitches(manager)) == 1
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
+def test_present_reader_asked_with_only_the_series_named_refuses_and_writes_nothing(manager):
+    work_id = _work(manager, "Unsung Gears", "Ida Quill")
+    _read(manager, work_id, 30)
+    dismissed = _seed_pitch(manager, work_id, status="Dismissed", days_ago=100)
+    conversation = _conversation_with(manager, "I love the Brass Cycle books.")
+
+    with as_turn(conversation, uuid4(), reader_message="What's the next Brass Cycle book I should read?"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": work_id, "reason": "already_read", "message": mcp_server._UNNAMED_READ}],
+    }
+    # nothing written, and reader_asked did not take back the Not for me
+    assert _pitches(manager) == [dismissed]
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
+def test_present_reader_asked_does_not_count_another_readers_words(manager):
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    with manager.get_session() as s:
+        other = make_user(s)
+    theirs = _conversation_with(manager, "Show me Pitched Book again", user_id=other)
+
+    with as_turn(theirs, uuid4(), reader_message="what should I read next?"):
+        out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
+    assert _pitches(manager) == []
+
+
+def test_present_reader_asked_without_a_turn_cannot_lift_already_read(manager):
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+
+    out = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
+    assert _pitches(manager) == []
 
 
 # --- present_recommendations: "why this rec" (GH #68) ---------------------------------------------

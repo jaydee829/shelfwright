@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from itertools import islice
 
 from agentic_librarian.enrichment.two_phase import _normalize
@@ -131,6 +132,33 @@ def match_strength(given: object, catalog: object) -> int:
         if given_full in _forms(catalog, colons=colons) or catalog_full in _forms(given, colons=colons):
             return strength
     return NO_MATCH
+
+
+def names_title(texts: Iterable[object], catalog: object) -> bool:
+    """Whether any of `texts` (what the reader wrote) contains the title `catalog` as whole
+    words, both folded (`fold_title`). The title counts in full or without its trailing
+    series parentheticals, never cut at a colon: the part before a colon is often the series
+    name, and naming a series is not naming the book (GH #282).
+
+    Args:
+        texts: The reader's messages. Non-strings are skipped.
+        catalog: The work's title in the catalog.
+
+    Returns:
+        False for a title that folds to nothing or is over-long.
+    """
+    if not isinstance(catalog, str) or len(catalog) > MAX_TITLE_CHARS:
+        return False
+    forms = _forms(catalog, colons=False)
+    if not forms:
+        return False
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        folded = f" {fold_title(text)} "
+        if any(f" {form} " in folded for form in forms):
+            return True
+    return False
 
 
 def titles_match(given: object, catalog: object) -> bool:

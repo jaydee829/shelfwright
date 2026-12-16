@@ -61,3 +61,30 @@ def test_concurrent_turns_do_not_see_each_other():
         return await asyncio.gather(*(_one(c, t) for c, t in turns))
 
     assert asyncio.run(_all()) == turns
+
+
+# GH #282: the reader's own text of the running turn, for the reader_asked check. It is not
+# stored until after the reply, so the tools cannot read it from the transcript.
+
+
+def test_reader_message_outside_a_turn_is_none():
+    assert turn_context.get_reader_message() is None
+
+
+def test_as_turn_carries_the_readers_message_and_restores_it():
+    with as_turn(uuid4(), uuid4(), reader_message="Tell me about Brass Meridian again"):
+        assert turn_context.get_reader_message() == "Tell me about Brass Meridian again"
+        with as_turn(uuid4(), uuid4()):
+            assert turn_context.get_reader_message() is None
+        assert turn_context.get_reader_message() == "Tell me about Brass Meridian again"
+    assert turn_context.get_reader_message() is None
+
+
+def test_reader_message_reaches_to_thread():
+    tool = make_async_tool(turn_context.get_reader_message)
+
+    async def _inside():
+        with as_turn(uuid4(), uuid4(), reader_message="the one with the clockwork city"):
+            return await tool()
+
+    assert asyncio.run(_inside()) == "the one with the clockwork city"

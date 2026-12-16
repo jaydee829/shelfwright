@@ -120,6 +120,23 @@ def test_run_turn_sets_user_and_turn_during_asend_and_clears_them_after(store):
     assert store["conv"].context_during_asend == (_USER, (_CONVERSATION, _TURN))
 
 
+def test_run_turn_gives_the_tools_the_readers_own_text_not_the_note(store, monkeypatch):
+    """GH #282: present_recommendations checks reader_asked against what the reader wrote.
+    The message is stored only after the reply, so the turn hands it to the tools; the app
+    note (which names pitched books) must not count as the reader's words."""
+    seen = []
+    original = _Conv.asend
+
+    async def _asend(self, message):
+        seen.append(turn_context.get_reader_message())
+        return await original(self, message)
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    _run(store, message="Tell me about Brass Meridian again")
+    assert seen == ["Tell me about Brass Meridian again"]
+    assert turn_context.get_reader_message() is None
+
+
 def test_run_turn_without_a_note_sends_the_message_alone(store):
     _run(store, message="hello", note="")
     assert store["conv"].received == ["hello"]
