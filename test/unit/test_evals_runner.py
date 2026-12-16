@@ -76,7 +76,6 @@ class FakeApp:
         self.sessions = 0
         self.conversations: dict[UUID, UUID] = {}
         self.emit_spans = False
-        self.sub_agent_result: str | None = None
 
     # session layer
     @contextmanager
@@ -124,7 +123,7 @@ class FakeApp:
                     raise RuntimeError(app.error_text or "model unavailable")
                 _conversation, turn_id = turn_context.get_turn()
                 if app.emit_spans:
-                    _emit_adk_like_spans(len(app.sent), app.sub_agent_result)
+                    _emit_adk_like_spans(len(app.sent))
                 count = app.picks_per_send[len(app.sent) - 1] if len(app.sent) <= len(app.picks_per_send) else 0
                 app.picks_by_turn[turn_id] = tuple(_pick(i, uuid4()) for i in range(count))
                 return f"reply {len(app.sent)}"
@@ -146,22 +145,9 @@ class FakeApp:
         return {"pitch_id": str(pitch_id), "state": "dismissed"}
 
 
-def _emit_adk_like_spans(turn: int, sub_agent_result: str | None = None) -> None:
+def _emit_adk_like_spans(turn: int) -> None:
     """Spans shaped like ADK's (design spec, "Spike results"), under the current turn span."""
     import mlflow
-
-    if sub_agent_result is not None:
-        with mlflow.start_span(name="execute_tool Critic") as sub_agent:
-            sub_agent.set_attributes(
-                {
-                    "gen_ai.agent.name": "Librarian",
-                    "gen_ai.operation.name": "execute_tool",
-                    "gen_ai.tool.name": "Critic",
-                    "gen_ai.tool.type": "AgentTool",
-                    "gen_ai.tool.call.arguments": {"request": "check these"},
-                    "gen_ai.tool.call.result": sub_agent_result,
-                }
-            )
 
     with mlflow.start_span(name="invoke_agent Librarian") as agent:
         agent.set_attributes({"gen_ai.agent.name": "Librarian"})
@@ -461,27 +447,6 @@ def test_a_turn_that_hits_the_model_call_ceiling_is_recorded_as_such(app: FakeAp
         open_conversation=runaway,
     )
     assert record.steps[0].error_kind == CALL_CEILING
-
-
-def test_a_sub_agent_that_hits_the_ceiling_errors_the_step_although_the_turn_answered(
-    app: FakeApp, mlflow_store: str
-) -> None:
-    import mlflow
-
-    from agentic_librarian.evals.records import CALL_CEILING
-
-    mlflow.set_tracking_uri(mlflow_store)
-    mlflow.set_experiment("runner-ceiling")
-    app.emit_spans = True
-    app.sub_agent_result = "Error running sub-agent: Max number of llm calls limit of `60` exceeded"
-
-    @mlflow.trace(name="case", span_type="CHAIN")
-    def predict() -> CaseRecord:
-        return _run(app, _case(_say("one")))
-
-    (step,) = predict().steps
-    assert step.reply == "reply 1"
-    assert step.error_kind == CALL_CEILING and "ceiling" in (step.error or "")
 
 
 def test_the_baseline_ceiling_reaches_adk_through_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

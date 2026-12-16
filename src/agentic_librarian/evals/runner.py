@@ -218,10 +218,10 @@ def _describe(error: BaseException) -> str:
 
 
 # ADK's error when a run passes RunConfig.max_llm_calls (ADK_MAX_LLM_CALLS), matched by name
-# so this module need not import ADK; and the text an AgentTool returns when a nested run
-# hits it (the nested runner's error becomes the tool's result, and the turn goes on).
+# so this module need not import ADK. In ADK 2.14.1 a hit inside a sub-agent (the mesh's
+# AgentTool runs it in a nested Runner) raises through the caller's run as well, so the whole
+# turn ends with this error, whichever agent hit the ceiling.
 CALL_CEILING_ERROR = "LlmCallsLimitExceededError"
-CALL_CEILING_TEXT = "Max number of llm calls limit of"
 
 
 class TurnTimeoutError(TimeoutError):
@@ -254,10 +254,6 @@ def _error_kind(step: Step, error: BaseException) -> str | None:
     if step.say is None:
         return PRESS_FAILED
     return None
-
-
-def _hit_ceiling(tools: list[Any]) -> bool:
-    return any(CALL_CEILING_TEXT in str(call.result) for call in tools if call.result is not None)
 
 
 def _press(step: Step, pick: Pick, user_id: UUID) -> None:
@@ -303,7 +299,7 @@ def run_case(
     and recorded as ``TIMED_OUT``; the limit: a tool already running in a worker thread
     cannot be cancelled, so ``asyncio.run`` still waits for it, and the step can take longer
     than the timeout. A turn in which ADK's model-call ceiling (``ADK_MAX_LLM_CALLS``) was
-    hit, by the Librarian or by a sub-agent whose error came back as a tool result, is
+    hit, by the Librarian or by a sub-agent (whose error raises through the whole turn), is
     recorded as ``CALL_CEILING``.
 
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
@@ -415,18 +411,10 @@ def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int])
     if turns is None:
         return steps
     for position, (tools, models) in zip(message_steps, turns, strict=True):
-        filled = replace(
+        steps[position] = replace(
             steps[position],
             tool_calls=tuple(tools),
             model_calls=tuple(models),
             refusals=refusals_from_calls(tools),
         )
-        if filled.error is None and _hit_ceiling(tools):
-            # The turn answered, but a sub-agent stopped at the ceiling: its work is incomplete.
-            filled = replace(
-                filled,
-                error=f"{CALL_CEILING_ERROR}: a sub-agent hit the model-call ceiling",
-                error_kind=CALL_CEILING,
-            )
-        steps[position] = filled
     return steps
