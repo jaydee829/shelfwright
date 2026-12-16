@@ -1136,6 +1136,27 @@ def test_the_stop_says_how_many_cases_it_waits_for_and_for_how_long(
     )
 
 
+def test_an_interrupt_while_the_stop_is_announced_still_closes_the_door_to_new_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MLflow cancels only the futures no worker has picked up; a worker that has picked one up
+    # but not yet been admitted would otherwise start its case after everything was restored.
+    control = suite._RunControl(budget_usd=1.0)
+    assert control.enter() is None
+
+    def interrupted(*args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite.terminal, "stopping", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        suite._wait_for_cases(control, _config(), [], {}, None, None, "pending", "eval_run_x", date(2026, 12, 15))  # type: ignore[arg-type]
+
+    assert control.stopped.is_set()
+    assert control.enter() == suite.STOPPED_REASON
+    assert control.in_flight == 1
+
+
 def test_a_second_interrupt_after_every_case_finished_cleans_up_normally(
     monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
 ) -> None:

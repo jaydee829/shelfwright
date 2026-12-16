@@ -880,6 +880,9 @@ def _wait_for_cases(
             measured plus the running cases' estimates, when the ledger can be written.
             Whatever exception leaves instead, ``InFlight`` keeps everything in place.
     """
+    # First, before anything an interrupt could cut short: MLflow cancels only the futures no
+    # worker has picked up, and a worker that has one but is not yet admitted must be refused.
+    control.stopped.set()
     waited = _stop_wait_seconds(config)
     under_way = control.in_flight
     if under_way:

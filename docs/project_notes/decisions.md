@@ -4663,6 +4663,14 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   running in a worker thread; such a step ends when the tool returns.
 - A run whose stopped cases outlive the wait leaves its run database and the process's
   redirection in place; the operator drops the database with `librarian-eval db drop`.
+- The stop switch is set as the first statement of the wait. An interrupt that lands between
+  `evaluate` failing and that statement (a few bytecodes) could still let a worker that has
+  picked up a case, but is not yet admitted, start it after the cleanup. Press Ctrl-C once.
+- The "left in place" message names the terminal redirection, but the redirection is checked
+  again when the command exits and is restored if the case has finished by then.
+- `why_grounded` decides "accepted" per call, not per item: when one call sends the same book
+  twice and only one of the two is refused, the refused item's reasons are judged as well.
+  It errs towards failing.
 - Ledger reads are not locked: on Windows a read during another process's write can fail
   (and make that write fail, leaving its `.tmp` file). Only one `librarian-eval` process
   may run at a time.
