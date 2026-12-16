@@ -428,13 +428,15 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, applies, check, "no step names a must_not_have attribute")
 
 
-def _sent_picks(step: StepRecord) -> dict[str, dict]:
-    """What the model sent for each presented work, from the ``present_recommendations`` call that presented it.
+def _sent_picks(step: StepRecord) -> dict[str, list[dict]]:
+    """What the model sent for each presented work, from every ``present_recommendations`` call that accepted it.
 
-    When several calls presented a work (a retry), the last one is read: it is the one whose
-    reasons were stored.
+    A call accepted a work when its result lists the work under ``presented``; a call that
+    refused it stored nothing from it, so its reasons are not read. Every accepting call is
+    kept, in order: the app keeps the first reasons it stored when a later call re-sends the
+    book without any (``pitches.service.record_pitch``), so a bare re-send hides nothing.
     """
-    sent: dict[str, dict] = {}
+    sent: dict[str, list[dict]] = {}
     for tool_call in step.tool_calls:
         if tool_call.name != PRESENT_TOOL or not isinstance(tool_call.result, dict) or "_raw" in tool_call.args:
             continue
@@ -443,7 +445,7 @@ def _sent_picks(step: StepRecord) -> dict[str, dict]:
         picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
         for item in picks:
             if isinstance(item, dict) and str(item.get("work_id")) in presented:
-                sent[str(item.get("work_id"))] = item
+                sent.setdefault(str(item.get("work_id")), []).append(item)
     return sent
 
 
@@ -457,8 +459,8 @@ def _sent_claims(item: dict) -> tuple[list[str], str | None]:
 def why_grounded(record: CaseRecord, case: Case) -> Score:
     """Each reason the model SENT for a presented book is grounded: its tropes are the book's, its title is read.
 
-    Judged on the arguments of the ``present_recommendations`` call that presented the book,
-    not on the stored pitch: the app drops an unsupported claim before storing it
+    Judged on the arguments of every ``present_recommendations`` call in the step that
+    accepted the book (``_sent_picks``), not on the stored pitch: the app drops an unsupported claim before storing it
     (``pitches.service.validate_because``), so the stored reasons always pass. A sent trope
     fails when the app's own matcher (``match_because_tropes``) does not find it among the
     book's tropes; a sent title fails when it is not in the reader's history before the step
@@ -484,10 +486,12 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
         sent = _sent_picks(step)
         items: list[_Item] = []
         for pick in step.picks:
-            item = sent.get(pick.work_id)
-            if item is None:
+            calls = sent.get(pick.work_id)
+            if calls is None:
                 continue
-            tropes, title = _sent_claims(item)
+            claims = [_sent_claims(item) for item in calls]
+            tropes = list(dict.fromkeys(t for call_tropes, _title in claims for t in call_tropes))
+            titles = list(dict.fromkeys(title for _tropes, title in claims if title is not None))
             who = f"pick {pick.position + 1}" if real else describe_pick(pick, case.reader)
             if tropes:
                 if pick.tropes is None:
@@ -500,7 +504,7 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                         items.append((False, f"step {step.index}: {who} cites {len(lacking)} trope(s) it lacks"))
                     else:
                         items.append((False, f"step {step.index}: {who} cites tropes it lacks: {', '.join(lacking)}"))
-            if title is not None:
+            for title in titles:
                 if _normalize(title) in known:
                     items.append((True, ""))
                 else:
@@ -516,8 +520,8 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
 def reasons_given(record: CaseRecord, case: Case) -> Score:
     """Share of presented picks the model sent any reason for (a ``because_tropes`` entry or a ``because_title``).
 
-    Read from the arguments of the call that presented each pick, as ``why_grounded`` reads
-    them; blank values count as no reason (``pitches.service.supplies_because``). Picks
+    Read from the arguments of every call that accepted each pick, as ``why_grounded`` reads
+    them (a refused call's reasons were never stored, so they do not count); blank values count as no reason (``pitches.service.supplies_because``). Picks
     whose call is not in the trace, and steps with an error, not applicable or never run,
     are left out.
 
@@ -537,12 +541,12 @@ def reasons_given(record: CaseRecord, case: Case) -> Score:
             continue
         sent = _sent_picks(step)
         for pick in step.picks:
-            item = sent.get(pick.work_id)
-            if item is None:
+            calls = sent.get(pick.work_id)
+            if calls is None:
                 unread += 1
                 continue
             judged += 1
-            given += supplies_because(item.get("because_tropes"), item.get("because_title"))
+            given += any(supplies_because(item.get("because_tropes"), item.get("because_title")) for item in calls)
     notes = [f"{unread} picks whose call was not in the trace left out"] if unread else []
     if skipped:
         notes.append(f"{skipped} step with an error, not applicable or not run left out")

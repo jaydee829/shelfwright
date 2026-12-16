@@ -647,6 +647,18 @@ def test_the_accepted_call_is_read_when_a_refused_call_was_sent_again() -> None:
     assert scorers.why_grounded(r, case(say())).value is None
 
 
+def test_a_bare_re_send_does_not_hide_the_reasons_an_accepted_call_sent() -> None:
+    # Call 1 presents the book with an invented trope; the app asks for a shorter
+    # justification and call 2 re-sends it bare. The app keeps call 1's reasons, so they are judged.
+    p = pick("a", tropes=("heist",))
+    first = present({"work_id": "a", "because_tropes": ["time travel"]})
+    second = present({"work_id": "a"})
+    r = record(step(1, picks=(p,), tool_calls=(first, second)))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False and "time travel" in score.rationale
+    assert scorers.reasons_given(r, case(say())).value == 1.0
+
+
 def test_a_pick_whose_call_is_not_in_the_trace_is_not_checkable() -> None:
     r = record(step(1, picks=(pick("a", because_tropes=("heist",), tropes=("heist",)),)))
     assert scorers.why_grounded(r, case(say())).value is None
