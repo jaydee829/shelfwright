@@ -14,12 +14,14 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Callable
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
 from google.adk.tools import AgentTool
 
-from agentic_librarian.agents import runtime, services
+from agentic_librarian.agents import runtime, services, style_tags
 from agentic_librarian.api import main as api_main
 from agentic_librarian.chat import stream, turn
 from agentic_librarian.chat.thread_note import compose_agent_message
@@ -29,6 +31,7 @@ from agentic_librarian.evals import runner as runner_mod
 from agentic_librarian.evals.cases import Step
 from agentic_librarian.evals.records import CALL_CEILING
 from agentic_librarian.evals.tracing import record_model_facts
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Tag, Vocabulary
 from test.unit.adk_scripted import (
     CHAT_MODEL,
     GROUNDING_MODEL,
@@ -65,7 +68,7 @@ ITEMS = [{"pitch_id": "p-1", "title": "The Lantern Keeper"}]
 RECALLED = [{"title": "The Quiet Orchard", "status": "pitched"}]
 HISTORY_CHECK = {"read": False}
 
-LIBRARIAN_SYSTEM_SHA256 = "ffc261fdf4ef1d769178e985648ffde32d6c65000d933d61e97523c4106517a5"
+LIBRARIAN_SYSTEM_SHA256 = "edb7b7689abfdf11709e95bc31442c3395d65f98353f98defd385fcecebc4c73"
 # What each agent's model call is told before the conversation: its instruction plus what ADK
 # adds (its identity; the Analyst's set_model_response note). Taken on main.
 SYSTEM_SHA256 = {
@@ -74,6 +77,21 @@ SYSTEM_SHA256 = {
     "Critic": "22ee9a5bd763dba9cc8f0534297fe8fcefefb88334d3032996f56645861e32f9",
     "Explorer": "09243bee6769c3c1abf75649643cc84e5287d5c9079b9479442e523e2561a1bc",
 }
+
+# The eval loads the run database's approved style tags before it builds the agents (GH #220),
+# and the Analyst's prompt lists them. The scripted "database" answers with the seed plus one
+# invented tag, so the Analyst's digest shows which vocabulary the eval's agents were built on.
+INVENTED_TAG = "Lantern Lit"
+
+
+def _with_invented_tag(vocabulary: Vocabulary) -> Vocabulary:
+    target = next(f for f in vocabulary.fields_for(Entity.WORK) if not f.is_scale)
+    tag = Tag(INVENTED_TAG, "An invented tag for the golden tests.")
+    return Vocabulary(tuple(replace(f, tags=(*f.tags, tag)) if f is target else f for f in vocabulary.fields))
+
+
+EVAL_VOCABULARY = _with_invented_tag(SEED_VOCABULARY)
+EVAL_ANALYST_SYSTEM_SHA256 = "6ac804196ec0050bfb02cd3a36731177414a69eb17c384a7fa6214da4facb47b"
 
 EIGHT_ROWS = sorted(
     [
@@ -139,9 +157,10 @@ EXPECTED_CALLS = [
 ]
 
 
-def _assert_calls_as_on_main() -> None:
+def _assert_calls_as_on_main(analyst_sha256: str = SYSTEM_SHA256["Analyst"]) -> None:
+    expected = {**SYSTEM_SHA256, "Analyst": analyst_sha256}
     assert [(r.agent, r.contents) for r in RECEIVED] == EXPECTED_CALLS
-    assert [_sha256(r.system_instruction) for r in RECEIVED] == [SYSTEM_SHA256[r.agent] for r in RECEIVED]
+    assert [_sha256(r.system_instruction) for r in RECEIVED] == [expected[r.agent] for r in RECEIVED]
 
 
 def _script(s: dict[str, list]) -> None:
@@ -221,6 +240,37 @@ def search_log(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return lines
 
 
+@pytest.fixture(autouse=True)
+def _seed_vocabulary_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh style-tags cache that answers with the seed, set here rather than left to the
+    unit conftest, so the web path's warm-up never needs a database and these frozen tests do
+    not change with that file. Answering with the seed keeps the web turn's result the same
+    whether its bounded warm-up finishes in time or falls back."""
+    monkeypatch.setattr(style_tags, "_CACHE", style_tags.ApprovedVocabularyCache(lambda: SEED_VOCABULARY))
+
+
+def _record_build_order(monkeypatch: pytest.MonkeyPatch, load: Callable[[], Vocabulary]) -> list[str]:
+    """Log, in order, each load of the database's style tags and each agent model built.
+
+    Every mesh agent's model comes from `services._gemini`, so "model built" marks the mesh
+    being built, whichever code builds it. Call after `scripted`, whose model factory this wraps.
+    """
+    order: list[str] = []
+    build_model = services._gemini
+
+    def loader() -> Vocabulary:
+        order.append("vocabulary loaded")
+        return load()
+
+    def model(name: str) -> object:
+        order.append("model built")
+        return build_model(name)
+
+    monkeypatch.setattr(style_tags, "load_from_database", loader)
+    monkeypatch.setattr(services, "_gemini", model)
+    return order
+
+
 def test_a_scripted_turn_through_the_web_opener_streams_stores_and_meters_as_on_main(monkeypatch, search_log):
     _script(scripted(monkeypatch))
     rows = capture_usage(monkeypatch)
@@ -264,6 +314,7 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     stored = capture_transcript(monkeypatch, ITEMS)
     recall_seen = record_tool(monkeypatch, "recall_pitches", RECALLED)
     history_seen = record_tool(monkeypatch, "check_reading_history", HISTORY_CHECK)
+    order = _record_build_order(monkeypatch, lambda: EVAL_VOCABULARY)
     runners: list = []
     callbacks_at_open: list = []
     real_start = runtime.astart_conversation
@@ -304,7 +355,12 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     assert [line["caller"] for line in search_log] == ["adk.explorer"]
     assert RECEIVED[0].contents[-1] == ("user", [compose_agent_message(NOTE, MESSAGE)])
     assert _sha256(RECEIVED[0].system_instruction) == LIBRARIAN_SYSTEM_SHA256
-    _assert_calls_as_on_main()
+    # The vocabulary is loaded once, strictly, before the one mesh (four agent models) is
+    # built, and the Analyst is told the loaded tags, not the seed's.
+    assert order == ["vocabulary loaded"] + ["model built"] * 4
+    (analyst_call,) = [r for r in RECEIVED if r.agent == "Analyst"]
+    assert INVENTED_TAG in analyst_call.system_instruction
+    _assert_calls_as_on_main(analyst_sha256=EVAL_ANALYST_SYSTEM_SHA256)
     (spied_runner,) = runners
     (at_open,) = callbacks_at_open
     assert [(name, [cb.__qualname__ for cb in callbacks]) for name, callbacks in at_open] == [
@@ -318,6 +374,32 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     agents = runner_mod.attach_model_facts(spied_runner.agent)
     assert [a.name for a in agents] == ["Librarian", "Analyst", "Explorer", "Critic"]
     assert _mesh_callbacks(spied_runner.agent) == at_open
+    _assert_scripts_spent()
+
+
+def test_the_eval_opener_raises_a_failed_vocabulary_load_before_building_any_agent(monkeypatch, search_log):
+    """A measurement must not run on the seed list when the run database's tags cannot be
+    read (GH #220): the load's own error reaches the caller, and no agent is built or called."""
+    scripts = scripted(monkeypatch)
+    rows = capture_usage(monkeypatch)
+    stored = capture_transcript(monkeypatch, ITEMS)
+    unreadable = RuntimeError("scripted: the vocabulary table cannot be read")
+
+    def failing_load() -> Vocabulary:
+        raise unreadable
+
+    order = _record_build_order(monkeypatch, failing_load)
+    scripts["Librarian"] = [text(REPLY, usage(400, 40), CHAT_MODEL)]
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(turn.run_turn(_plan(), MESSAGE, USER, open_conversation=runner_mod.open_eval_conversation))
+
+    assert raised.value is unreadable
+    assert order == ["vocabulary loaded"]
+    assert RECEIVED == []
+    assert len(SCRIPTS["Librarian"]) == 1  # the turn never reached a model
+    SCRIPTS["Librarian"].clear()
+    assert stored == [] and rows == [] and search_log == []
     _assert_scripts_spent()
 
 
