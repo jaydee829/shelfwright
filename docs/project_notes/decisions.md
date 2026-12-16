@@ -4676,7 +4676,9 @@ Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval
   `get_or_create_active_conversation` reuses the most recent only if it is active, else creates
   one. The stream's first event is `conversation` `{id, started_new, moved}`, plus `messages`
   (the thread before this turn, with book rows) when `moved`, so the client shows that thread
-  without a second request that could race the turn's own writes. A client that was showing a
+  without a second request that could race the turn's own writes. If loading that thread
+  fails, the event still says `moved` but has no `messages` key, and the client shows this
+  exchange alone. A client that was showing a
   thread shows: the moved-into thread plus this exchange (`moved`), or the new thread with only
   this exchange (`started_new`).
 - **`plan_turn(user_id, *, continue_conversation=None)`**: the new argument is optional;
@@ -4685,8 +4687,11 @@ Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval
   chat shows a quiet "Continue your earlier chat · from yesterday" line at the top of the
   thread (calendar days on the reader's clock); a reload before sending shows the offer again.
   The offer is withdrawn when the stream's opening event arrives, not when Send is pressed: a
-  send refused before planning (the daily limit, the length limit) or lost to the network
-  created nothing, so the offer stands. Continue moves focus to the message box.
+  send refused before planning (the daily limit, the length limit) created nothing, so the
+  offer stands. A send lost to the network also leaves the offer up, though if the request
+  reached the server before the connection dropped the new conversation already exists; the
+  reader's next send from the offered thread then follows the moved rule. Continue moves
+  focus to the message box.
 - **New chat** is unchanged: it creates a conversation at once.
 
 **Alternatives considered:**

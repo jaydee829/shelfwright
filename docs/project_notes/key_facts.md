@@ -574,7 +574,8 @@ This file tracks important project configuration, constants, and environment det
 - **API**: `GET /api/conversations/current` returns `{id|null, messages, resumable|null}`;
   `resumable` = `{id, last_active_at, messages}`. `POST /api/chat` takes an optional
   `conversation_id` (the shown thread); the stream opens with
-  `conversation {id, started_new, moved}` (+ `messages` when moved).
+  `conversation {id, started_new, moved}` (+ `messages` when moved; the key is absent if
+  loading that thread failed, and the client then shows this exchange alone).
 - **Code**: `chat/transcript.py` (`conversation_state`, `current_conversation`,
   `get_or_create_active_conversation`, `continue_conversation`);
   `plan_turn(user_id, *, continue_conversation=None)`. QC harness: `qc.html?chat=dormant#/`
