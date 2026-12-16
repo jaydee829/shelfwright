@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1113,10 +1114,18 @@ def test_the_stop_says_how_many_cases_it_waits_for_and_for_how_long(
     entered = threading.Event()
     said_before_the_case_ended: list[str] = []
 
+    def terminal_lines() -> list[str]:
+        return [r.getMessage() for r in list(caplog.records) if r.name == TERMINAL_LOGGER]
+
     def case_under_way(case: Case, **kwargs: Any) -> CaseRecord:
         entered.set()
         assert kwargs["stop"].stopped.wait(30)
-        said_before_the_case_ended.extend(r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER)
+        # The switch is set first and the line follows it, so give the line a moment; the
+        # wait cannot end while this case has not returned.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any(line.startswith("stopping:") for line in terminal_lines()):
+            time.sleep(0.01)
+        said_before_the_case_ended.extend(terminal_lines())
         return _paid_record(case)
 
     monkeypatch.setattr(suite, "run_case", case_under_way)
