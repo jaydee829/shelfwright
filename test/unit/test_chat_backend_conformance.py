@@ -11,12 +11,14 @@ import asyncio
 import subprocess
 import sys
 from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
 from agentic_librarian.agents.tool_registry import AGENT_TOOLS, WebSearchSpec, declaration
-from agentic_librarian.chat.backend import ChatBackendError, TurnRequest
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import usage as usage_mod
 from test.unit.chat_conformance import (
@@ -43,9 +45,11 @@ from test.unit.conformance_gemini import GeminiHarness
 
 HARNESSES = [GeminiHarness]
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 USER_B = UUID("00000000-0000-4000-8000-0000000000b2")
 CONVERSATION_B = UUID("00000000-0000-4000-8000-0000000000c2")
 TURN_B = UUID("00000000-0000-4000-8000-0000000000d2")
+B_MESSAGE = "A different book, please."
 RECORDED = ("recall_pitches", "get_to_read_list", "check_reading_history")
 
 
@@ -157,7 +161,7 @@ def test_two_turns_at_once_keep_their_own_context_and_rows(harness: BackendHarne
                     turn_id=TURN_B,
                     history=[],
                     note="",
-                    message="A different book, please.",
+                    message=B_MESSAGE,
                 ),
             )
         )
@@ -180,12 +184,26 @@ def test_two_turns_at_once_keep_their_own_context_and_rows(harness: BackendHarne
         [
             (CONVERSATION, "user", MESSAGE, None),
             (CONVERSATION, "assistant", REPLY, TURN),
-            (CONVERSATION_B, "user", "A different book, please.", None),
+            (CONVERSATION_B, "user", B_MESSAGE, None),
             (CONVERSATION_B, "assistant", REPLY, TURN_B),
         ],
         key=lambda m: (str(m[0]), m[1]),
     )
     assert (first.closed, second.closed) == (1, 1)
+    # A cross-wired callback or a history bleed would show in the events or in what B was sent.
+    assert first.events == second.events == [("agent", "Librarian"), ("tool", "recall_pitches")]
+    b_message = ("user", [compose_agent_message("", B_MESSAGE)])
+    librarian_calls = [r for r in harness.received() if r.agent == "Librarian"]
+    b_calls = [r for r in librarian_calls if r.contents[0] == b_message]
+    assert [r.contents for r in b_calls][0] == [b_message]  # its first call holds its own message alone
+    assert len(b_calls) == 2
+    assert not any(
+        B_MESSAGE in part
+        for r in librarian_calls
+        if r.contents[0] != b_message
+        for _, parts in r.contents
+        for part in parts
+    )
 
 
 def test_4_the_app_note_reaches_the_model_and_no_stored_message(harness: BackendHarness) -> None:
@@ -241,8 +259,11 @@ def test_7_one_usage_row_per_model_call_and_a_failed_write_keeps_the_turn(
         (harness.vendor, harness.model_for(r.agent), "app", CONVERSATION, USER) for r in received
     )
 
+    write_attempts: list[None] = []
+
     class UnwritableUsage:
         def get_session(self) -> None:
+            write_attempts.append(None)
             raise RuntimeError("scripted: the usage table is unreachable")
 
     monkeypatch.setattr(usage_mod, "db_manager", UnwritableUsage())
@@ -250,6 +271,7 @@ def test_7_one_usage_row_per_model_call_and_a_failed_write_keeps_the_turn(
 
     failing = _turn(harness)
 
+    assert write_attempts, "the failing usage write was never attempted"
     assert failing.reply == REPLY and failing.error is None
     assert failing.rows == []
     assert failing.stored == [(CONVERSATION, "user", MESSAGE, None), (CONVERSATION, "assistant", REPLY, TURN)]
@@ -278,7 +300,7 @@ def test_9_a_model_that_never_stops_is_cut_off_at_the_call_ceiling(harness: Back
     assert outcome.error is not None
     assert harness.classify(outcome.error) == "call_ceiling"
     assert not isinstance(outcome.error, ChatBackendError)  # stage 1 wraps nothing: ADK's own error
-    assert len([r for r in harness.received() if r.agent == "Librarian"]) <= 3
+    assert 1 <= len([r for r in harness.received() if r.agent == "Librarian"]) <= 3
     assert outcome.stored == []
     assert outcome.reply is None and outcome.closed == 1
 
@@ -321,6 +343,11 @@ def test_10_cancelling_the_turn_stops_further_model_calls(harness: BackendHarnes
 def test_11_a_provider_failure_carries_no_secret(harness: BackendHarness) -> None:
     if not harness.handed_a_credential:
         pytest.skip("this backend is handed no credential in this arc (appendix H, item 11)")
+    pytest.fail(
+        "item 11 is not written yet: with the first backend that is handed a credential, fail a "
+        "scripted provider call carrying a canary key and assert the key is in no ChatBackendError "
+        "message, repr or args, nor in a chained exception"
+    )
 
 
 def test_12_the_spans_produce_the_expected_eval_records(harness: BackendHarness) -> None:
@@ -329,6 +356,25 @@ def test_12_the_spans_produce_the_expected_eval_records(harness: BackendHarness)
             "run in its own process by test_evals_runner.py::"
             "test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps"
         )
+    pytest.fail(
+        "item 12 is not written yet: with the first non-Gemini backend, run a scripted turn with "
+        "tracing configured and assert the spans it emits produce the expected eval records "
+        "(appendix A), in a process of their own as the Gemini equivalent does"
+    )
+
+
+def test_items_11_and_12_fail_for_a_backend_that_does_not_meet_their_skip_condition() -> None:
+    # Without this, the first harness that is handed a credential or is not named "gemini"
+    # would pass both items with an empty body.
+    credentialed = SimpleNamespace(name="claude", handed_a_credential=True)
+    with pytest.raises(pytest.fail.Exception, match="item 11 is not written yet"):
+        test_11_a_provider_failure_carries_no_secret(credentialed)  # type: ignore[arg-type]
+    with pytest.raises(pytest.fail.Exception, match="item 12 is not written yet"):
+        test_12_the_spans_produce_the_expected_eval_records(credentialed)  # type: ignore[arg-type]
+    with pytest.raises(pytest.skip.Exception):
+        test_11_a_provider_failure_carries_no_secret(SimpleNamespace(name="gemini", handed_a_credential=False))  # type: ignore[arg-type]
+    with pytest.raises(pytest.skip.Exception):
+        test_12_the_spans_produce_the_expected_eval_records(SimpleNamespace(name="gemini"))  # type: ignore[arg-type]
 
 
 def test_13_close_twice_is_harmless(harness: BackendHarness) -> None:
@@ -344,5 +390,19 @@ def test_13_close_twice_is_harmless(harness: BackendHarness) -> None:
 def test_the_shared_conformance_module_loads_no_adk() -> None:
     # A harness for a backend without ADK imports this module; it must not drag ADK in.
     code = "import sys, test.unit.chat_conformance; sys.exit(1 if 'google.adk' in sys.modules else 0)"
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, timeout=120, cwd=_REPO_ROOT
+    )
     assert result.returncode == 0, result.stderr or "google.adk was loaded"
+
+
+def test_a_turn_request_repr_carries_no_reader_text() -> None:
+    request = TurnRequest(
+        user_id=str(USER),
+        session_id=CONVERSATION.hex,
+        history=[{"role": "user", "content": "A private worry about my divorce."}],
+        on_event=None,
+        route=GEMINI_APP_ROUTE,
+    )
+    assert "divorce" not in repr(request) and "private" not in repr(request)
+    assert repr(request.route) == "Route(provider='gemini', key_source='app')"

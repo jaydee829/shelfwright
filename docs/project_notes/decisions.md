@@ -5093,7 +5093,9 @@ first; renumber if the order changes.
 - Item 11 (no secret in a provider failure) is skipped because Gemini is handed no credential
   in this arc; item 12 (spans to eval records) is skipped here because it needs its own
   process and is run by `test_evals_runner.py::test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps`.
-  Neither is proven by this suite on any backend yet. No item is `xfail`: items 1 to 10 and 13
+  Neither is proven by this suite on any backend yet. Each skip is followed by `pytest.fail`,
+  and a test proves a harness that does not meet the skip condition fails both items, so the
+  first backend handed a credential, or not named `gemini`, cannot pass them with an empty body. No item is `xfail`: items 1 to 10 and 13
   passed on Gemini, including item 5 with a history that starts with an assistant message and
   item 10.
 - Item 9 passes with ADK's own `LlmCallsLimitExceededError` classified by name: the interface's
@@ -5117,3 +5119,18 @@ first; renumber if the order changes.
 - Executed locally with the database unreachable: the conformance suite, the chat, Gemini
   backend, golden, snapshot, tool-registry and eval-runner unit tests. CI is the gate for the
   full unit suite and for the `db_integration` fakes, which patch the opener seam.
+- Notes for stage 2:
+  - The registry imports a provider lazily. A second backend must be imported eagerly at web
+    startup, as `gemini_chat` is in `api/main.py`, or its SDK import lands on the event loop on a
+    cold instance's first turn.
+  - Build a `ChatBackendError` outside the `except` block, or coerce an unknown kind: a
+    constructor that raises inside `except SdkError:` chains the SDK exception as `__context__`.
+  - The suite is Gemini-shaped in places: item 5 asserts ADK's one `(role, [text])` entry per
+    stored message; the recorders live in the ADK-importing `adk_scripted.py` and `record_tool`
+    patches `agents.services`; item 3 does not prove two same-step calls overlapped. A Claude
+    harness needs its own recorders and an expectation hook, not a weakened Gemini assertion.
+  - A bad or mis-cased route raises a bare `ValueError` inside `run_turn` today (a generic SSE
+    error, nothing left open). Classify it as `ChatBackendError` once routing exists (#190).
+  - `TurnRequest.history` is reader text and is left out of `repr`; `Route` carries only the
+    provider and key source today. A route that carries a key must not be `repr`'d into a log
+    line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).

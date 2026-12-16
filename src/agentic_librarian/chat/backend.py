@@ -4,16 +4,23 @@ A chat backend turns a :class:`TurnRequest` into a :class:`ChatConversation` tha
 the reader's message. Every backend follows the same five rules, so the caller never needs
 to know which provider is behind a turn:
 
-1. Events: the backend reports progress (tool use, thinking) through ``request.on_event``
-   in the same vocabulary for every provider.
+1. Events: the backend reports progress through ``request.on_event`` in one vocabulary for
+   every provider: ``("agent", "Librarian")`` first, then ``("tool", name)`` for each tool
+   the Librarian calls, specialists included. A specialist's own tool calls are not
+   reported, and there are no thinking events.
 2. Tools from one source: the tools a model may call come from one shared definition, not a
    per-provider copy, so a provider cannot drift from the others.
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
-4. Turn context: the reader, conversation and turn a call belongs to travel with the
-   request. A backend holds no state shared between turns, so two readers' turns can run
-   at once on one instance.
+4. Turn context: ``run_turn`` sets the reader, conversation and turn ContextVars before it
+   opens the backend (the request carries no turn id), and the backend runs every tool,
+   sub-agents' tools and parallel calls included, in a context that inherits them. A
+   backend holds no state shared between turns, so two readers' turns can run at once on
+   one instance.
 5. Errors: a provider failure surfaces as a :class:`ChatBackendError` with a kind from
-   :data:`ERROR_KINDS` and a message safe to show a reader.
+   :data:`ERROR_KINDS` and a message that is safe to log.
+
+``run_turn`` can only close what ``open`` returned, so an adapter releases whatever it
+acquired itself when ``open`` raises or is cancelled.
 
 Stage 1 puts only the existing Gemini turn behind this contract. ADK is not wrapped: it
 raises what it raises today, and nothing here changes that.
@@ -26,7 +33,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
 KeySource = Literal["app", "reader"]
@@ -56,13 +63,14 @@ class TurnRequest:
         user_id: The reader the turn belongs to.
         session_id: The conversation the turn belongs to.
         history: Prior messages of that conversation, oldest first; empty on a first turn.
+            Reader text, so it is left out of ``repr`` and must stay out of logs.
         on_event: Progress callback taking an event name and its detail, or None.
         route: The provider and key source chosen for this turn.
     """
 
     user_id: str
     session_id: str
-    history: list[dict]
+    history: list[dict] = field(repr=False)
     on_event: Callable[[str, str], None] | None
     route: Route
 
@@ -72,11 +80,11 @@ class ChatConversation(Protocol):
     """An open conversation that answers messages until it is closed."""
 
     async def asend(self, message: str) -> str:
-        """Sends the reader's message and returns the reply text."""
+        """Sends the reader's message and returns the reply text; one call per turn."""
         ...
 
     def close(self) -> None:
-        """Releases whatever the conversation holds."""
+        """Releases whatever the conversation holds; calling it again is harmless."""
         ...
 
 
@@ -121,7 +129,7 @@ ERROR_KINDS: frozenset[str] = frozenset(
 
 
 class ChatBackendError(Exception):
-    """A provider failure, classified, with a message that is safe to show a reader.
+    """A provider failure, classified, with a message that is safe to log.
 
     Adapters must raise this ``from None`` and never chain a provider exception: the
     request or client behind it can hold the reader's API key, and a chained traceback
@@ -131,7 +139,7 @@ class ChatBackendError(Exception):
         kind: One of :data:`ERROR_KINDS`.
         tools_ran: Whether any tool had already run, so the caller knows if a retry could
             repeat a side effect.
-        message: Text safe to show the reader.
+        message: Text safe to log.
     """
 
     def __init__(self, kind: ErrorKind, message: str, *, tools_ran: bool) -> None:
@@ -139,7 +147,7 @@ class ChatBackendError(Exception):
 
         Args:
             kind: One of :data:`ERROR_KINDS`.
-            message: Text safe to show the reader.
+            message: Text safe to log.
             tools_ran: Whether any tool had already run in the turn.
 
         Raises:

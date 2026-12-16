@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,8 @@ from agentic_librarian.agents.tool_registry import (
 )
 from test.unit.adk_tools import adk_declaration
 from test.unit.test_adk_mesh_declarations import SNAPSHOT, mesh_env  # noqa: F401 - a fixture
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 pytestmark = pytest.mark.usefixtures("mesh_env")
 
@@ -81,5 +84,7 @@ def test_importing_the_registry_loads_no_adk() -> None:
         "bad = sorted(m for m in sys.modules if m == 'google.adk' or m.startswith('google.adk.')); "
         "print(bad); sys.exit(1 if bad else 0)"
     )
-    result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, timeout=120, cwd=_REPO_ROOT
+    )
     assert result.returncode == 0, result.stdout + result.stderr
