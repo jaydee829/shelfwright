@@ -182,6 +182,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             scorers=mlflow_scorers(),
             prices_path=args.prices,
             ledger=ledger,
+            personas_dir=args.personas_dir,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
     print(f"Next: librarian-eval report {' '.join(run_ids)}")

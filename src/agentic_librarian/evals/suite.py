@@ -12,7 +12,9 @@ import time; ``run_suite`` configures tracing before anything imports them.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 import logging
 import os
 import subprocess
@@ -63,6 +65,7 @@ logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PRICES = _REPO_ROOT / "evals" / "prices.toml"
+DEFAULT_PERSONAS = _REPO_ROOT / "evals" / "personas"
 
 # Every module holding a module-level DatabaseManager with a set_db_manager seam (the same
 # fan-out as api/main.py's lifespan); a unit test pins this list against the source.
@@ -279,6 +282,44 @@ def _git_state() -> tuple[str, bool]:
     return head.stdout.strip(), bool(status.stdout.strip())
 
 
+# Settings the chat path reads at run time that no configuration field names; logged as
+# env.<NAME> (or "(unset)") so two runs that differ in one of them can be told apart.
+AMBIENT_SETTINGS = (
+    "WEB_FALLBACK_MODE",
+    "PITCH_COOLDOWN_DAYS",
+    "CHAT_HISTORY_SEED_LIMIT",
+    "STYLE_SCOUT_MODE",
+    "GROUNDED_TRANSPORT",
+    "ADK_MAX_LLM_CALLS",
+)
+# Where ADK and the scouts find the Gemini key, in the order they look (google-genai reads
+# GOOGLE_API_KEY first; agents/runtime.py fills it from the others when both are unset).
+GEMINI_KEY_SOURCES = ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_SEARCH_API_KEY")
+UNSET = "(unset)"
+
+
+def _files_sha256(paths: Sequence[Path]) -> str:
+    """One digest over files' names and bytes, in name order."""
+    digest = hashlib.sha256()
+    for path in sorted(paths, key=lambda p: p.name):
+        digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def ambient_params(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """``env.<NAME>`` for every ``AMBIENT_SETTINGS`` entry, and a fingerprint of the Gemini key.
+
+    The key itself is never logged: ``gemini_key.sha256_8`` is the first 8 hex characters of
+    its sha256, and ``gemini_key.source`` the variable it came from (``(none)`` without one).
+    """
+    environ = os.environ if environ is None else environ
+    params = {f"env.{name}": environ.get(name, UNSET) for name in AMBIENT_SETTINGS}
+    source = next((name for name in GEMINI_KEY_SOURCES if environ.get(name)), None)
+    params["gemini_key.source"] = source or "(none)"
+    params["gemini_key.sha256_8"] = hashlib.sha256(environ[source].encode()).hexdigest()[:8] if source else "(none)"
+    return params
+
+
 # --- the template -----------------------------------------------------------------------------
 
 
@@ -300,6 +341,30 @@ def _seeded_on(url: str) -> date | None:
     try:
         with Session(engine) as session:
             return read_seeded_on(session)
+    finally:
+        engine.dispose()
+
+
+def _template_reader_counts(url: str, users: Mapping[str, UUID]) -> dict[str, tuple[int, int, int]]:
+    """Per reader key: its template user's history, To Read and pitch row counts."""
+    from sqlalchemy import func
+
+    from agentic_librarian.db.models import ReadingHistory, Suggestions, ToRead
+
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return {
+                key: tuple(
+                    int(
+                        session.execute(
+                            select(func.count()).select_from(model).where(model.user_id == user)
+                        ).scalar_one()
+                    )
+                    for model in (ReadingHistory, ToRead, Suggestions)
+                )
+                for key, user in sorted(users.items())
+            }
     finally:
         engine.dispose()
 
@@ -464,6 +529,7 @@ def run_suite(
     scorers: Sequence[Any] = (),
     prices_path: Path = DEFAULT_PRICES,
     ledger: SpendLedger | None = None,
+    personas_dir: Path = DEFAULT_PERSONAS,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -494,7 +560,11 @@ def run_suite(
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
     ``config.turn_timeout_seconds``, ``models.<agent>``, ``settings.<key>``,
-    ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``, and for
+    ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``,
+    ``seeded_on``, ``template``, ``personas_sha256`` (the persona files),
+    ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
+    (the prices file's bytes), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
+    ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
     each chat prompt (``analyst``, ``explorer``, ``critic``, ``critic_verdict``,
     ``librarian``) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
     rendered text is attached as the artifact ``prompts/<name>.v<version>.md`` before any
@@ -515,6 +585,7 @@ def run_suite(
         scorers: MLflow scorers for ``evaluate`` (none: records and traces only).
         prices_path: The prices file.
         ledger: The spend ledger (default: ``~/.shelfwright-eval/spend.json``).
+        personas_dir: The persona files, whose digest is a run parameter.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -563,6 +634,13 @@ def run_suite(
         "snapshot_id": snapshot_id,
         "case_set_hash": case_set_hash(cases),
         "today": today.isoformat(),
+        "seeded_on": seeded_on.isoformat(),
+        "template": template,
+        "personas_sha256": _files_sha256(list(Path(personas_dir).glob("*.toml"))),
+        "template_readers_sha256": hashlib.sha256(
+            json.dumps(_template_reader_counts(template_url, template_users), sort_keys=True).encode()
+        ).hexdigest(),
+        "prices_sha256": hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
         **prompt_params(versions),
     }
     by_id = {case.id: case for case in cases}
@@ -584,6 +662,8 @@ def run_suite(
     with _environment_restored(touched), recording_enrichment():
         apply_config(config)
         os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
+        # Read once the configuration is applied: what the cases will actually run with.
+        params.update(ambient_params())
         for repeat in range(1, config.repeats + 1):
             if repeat > 1:
                 # An overrun stops between repeats: what was spent, plus the rest's estimate.

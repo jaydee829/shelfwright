@@ -348,6 +348,9 @@ class Suite:
             suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date.today().replace(day=1))
         )
         monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+        monkeypatch.setattr(
+            suite, "_template_reader_counts", lambda url, users: dict.fromkeys(sorted(users), (3, 1, 0))
+        )
         monkeypatch.setattr(suite, "configure_tracing", configure)
         monkeypatch.setattr(suite, "prompt_versions", prompt_versions)
         monkeypatch.setattr(
@@ -456,6 +459,34 @@ def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
     assert os.environ["DATABASE_URL"] == DEV_URL and os.environ["LIBRARIAN_MODEL"] == "before"
     assert "GROUNDING_MODEL" not in os.environ
     assert to_read_api.enqueue_enrichment is enqueue_before
+
+
+def test_run_parameters_pin_what_changes_behaviour_and_never_the_key(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import hashlib
+
+    import mlflow
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-key-value")
+    monkeypatch.setenv("PITCH_COOLDOWN_DAYS", "45")
+    monkeypatch.delenv("CHAT_HISTORY_SEED_LIMIT", raising=False)
+
+    run_ids = faked.run(TWO_CASES)
+
+    params = mlflow.get_run(run_ids[0]).data.params
+    assert params["seeded_on"] == date.today().replace(day=1).isoformat()
+    assert params["template"] == "eval_base_20261215"
+    assert params["prices_sha256"] == hashlib.sha256(_prices_file(faked.tmp_path).read_bytes()).hexdigest()
+    assert len(params["personas_sha256"]) == 64 and len(params["template_readers_sha256"]) == 64
+    assert params["env.PITCH_COOLDOWN_DAYS"] == "45" and params["env.CHAT_HISTORY_SEED_LIMIT"] == "(unset)"
+    for name in ("WEB_FALLBACK_MODE", "STYLE_SCOUT_MODE", "GROUNDED_TRANSPORT", "ADK_MAX_LLM_CALLS"):
+        assert f"env.{name}" in params
+    assert params["config.turn_timeout_seconds"] == "300.0"
+    assert params["gemini_key.source"] == "GEMINI_API_KEY"
+    assert params["gemini_key.sha256_8"] == hashlib.sha256(b"secret-key-value").hexdigest()[:8]
+    assert "secret-key-value" not in str(params)
 
 
 def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
