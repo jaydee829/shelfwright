@@ -377,7 +377,6 @@ def test_a_turn_that_ran_without_recorded_model_calls_is_charged_its_estimate_ne
 
     assert cost.usd == pytest.approx(estimate_usd([cases["a"]], config, prices) + 1.0)
     assert cost.unmeasured_steps == 1
-    assert cost.unmeasured_case_ids == ("a",)
     assert (cost.untraced_case_ids, cost.failed_early_case_ids) == (("a",), ())
 
 
@@ -393,4 +392,34 @@ def test_a_turn_that_failed_before_any_model_call_is_told_apart_from_lost_calls(
     assert cost.usd == pytest.approx(2 * estimate_usd([cases["a"]], _config(), prices))
     assert (cost.untraced_steps, cost.untraced_case_ids) == (1, ("a",))
     assert (cost.failed_early_steps, cost.failed_early_case_ids) == (1, ("b",))
-    assert (cost.unmeasured_steps, cost.unmeasured_case_ids) == (2, ("a", "b"))
+    assert cost.unmeasured_steps == 2
+    assert cost.message_steps == 2 and cost.errored_steps == {"failed_before_model_call": 1}
+
+
+def test_a_trace_that_could_not_be_read_is_its_own_kind_and_charged_its_estimate() -> None:
+    from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE
+
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    cases = {
+        "a": _case("answer", "answer").model_copy(update={"id": "a"}),
+        "b": _case("answer").model_copy(update={"id": "b"}),
+    }
+    unreadable = replace(
+        _record(case_id="a", turn_id="t1").steps[0], error="could not read the trace", error_kind=TRACE_UNREADABLE
+    )
+    not_run = replace(
+        _record(case_id="b").steps[0], error="not run: the run was stopped", error_kind=NOT_RUN, reply=None
+    )
+    records = [
+        CaseRecord(case_id="a", reader="r", steps=(unreadable,)),  # its second step never ran
+        CaseRecord(case_id="b", reader="r", steps=(not_run,)),
+    ]
+
+    cost = run_cost(records, cases, _config(), prices)
+
+    assert cost.usd == pytest.approx(estimate_usd([cases["b"]], _config(), prices))
+    assert (cost.trace_unreadable_steps, cost.trace_unreadable_case_ids) == (1, ("a",))
+    assert (cost.untraced_steps, cost.failed_early_steps) == (0, 0)
+    # Three scripted message steps: one unreadable, two that never ran (one recorded, one missing).
+    assert cost.message_steps == 3
+    assert cost.errored_steps == {TRACE_UNREADABLE: 1, NOT_RUN: 2}

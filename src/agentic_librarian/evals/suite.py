@@ -53,7 +53,7 @@ from agentic_librarian.evals.errors import CasesStillRunningError
 from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
-from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.records import ERROR_KINDS, CaseRecord
 from agentic_librarian.evals.runner import not_run_steps, run_case
 from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
 from agentic_librarian.evals.tracing import configure_tracing
@@ -90,6 +90,15 @@ class MissingTemplateReaderError(LookupError):
 
 class UnmeasuredCallsError(RuntimeError):
     """Turns ran but their trace showed no model call: tracing is not capturing the calls."""
+
+
+class TooManyErroredStepsError(RuntimeError):
+    """More than ``ERRORED_STOP_SHARE`` of a repeat's message steps errored; the run stops after it."""
+
+
+# A repeat in which more than this share of the scripted message steps errored (any kind,
+# including steps that never ran) stops the run, and the command exits non-zero.
+ERRORED_STOP_SHARE = 0.2
 
 
 # --- process-wide state for a run -------------------------------------------------------------
@@ -460,23 +469,39 @@ def run_suite(
     Order: the template is checked (a local eval database, every case's reader present,
     seeded) → the estimate is checked against the budget → tracing is configured → the
     configuration and the enrichment recorder are installed → per repeat: a run database is
-    copied from the template and checked, the app is pointed at it, ``mlflow.genai.evaluate``
-    runs the cases (``config.workers`` at once), the run's parameters are logged, its cost
-    (``config.run_cost``: measured, and never $0 for a turn that ran) is logged and added to
-    the ledger, and the database is dropped unless ``keep_database``. Before each later
-    repeat the budget is checked again with what the run has spent. The run stops after a
-    repeat in which a turn ran with no model call in its trace.
+    copied from the template and checked, a pending ledger entry is written at the repeat's
+    estimate, the app is pointed at the database, ``mlflow.genai.evaluate`` runs the cases
+    (``config.workers`` at once), the cases still under way are stopped and waited for, the
+    pending entry is settled at the repeat's cost (``config.run_cost``: measured, and never
+    $0 for a turn that ran) and the cost logged, and the database is dropped unless
+    ``keep_database``. Before each later repeat the budget is checked again with what the
+    run has spent.
+
+    Stop rules, each after the repeat is charged (its run id and cost are on the terminal):
+    a turn ran with no model call in its trace (``UnmeasuredCallsError``: tracing is
+    broken); the repeat's running measured total passed what the run had left under its
+    caps, after which no new case started (``OverBudgetError``); more than
+    ``ERRORED_STOP_SHARE`` of its message steps errored (``TooManyErroredStepsError``).
+    Steps that failed before their first model call, or whose trace could not be read, are
+    charged their estimate and counted, and stop the run only through the last rule.
+
+    When ``evaluate`` raises (Ctrl-C included), cases still running are asked to stop
+    before their next step and waited for, up to one turn timeout plus
+    ``STOP_MARGIN_SECONDS``, before anything is restored, charged or dropped; if some are
+    still running after that, ``CasesStillRunningError`` leaves everything in place.
 
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
-    ``models.<agent>``, ``settings.<key>``, ``git_revision``, ``git_dirty``, ``snapshot_id``,
-    ``case_set_hash``, ``today``, and for each chat prompt (``analyst``, ``explorer``,
-    ``critic``, ``critic_verdict``, ``librarian``) ``prompt.<name>.version`` and
-    ``prompt.<name>.sha256``. Each prompt's rendered text is attached as the artifact
-    ``prompts/<name>.v<version>.md`` before any case runs; a failure to attach stops the
-    repeat there. Metrics: ``measured_usd``, ``steps_calls_not_traced``,
-    ``steps_failed_before_model_call``. The environment, the
-    database managers and the enrichment queue are restored afterwards, error or not.
+    ``config.turn_timeout_seconds``, ``models.<agent>``, ``settings.<key>``,
+    ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``, and for
+    each chat prompt (``analyst``, ``explorer``, ``critic``, ``critic_verdict``,
+    ``librarian``) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
+    rendered text is attached as the artifact ``prompts/<name>.v<version>.md`` before any
+    case runs; a failure to attach stops the repeat there. Metrics: ``measured_usd``,
+    ``steps_calls_not_traced``, ``steps_failed_before_model_call``,
+    ``steps_trace_unreadable``, ``message_steps`` and ``steps_errored_<kind>`` for every
+    ``records.ERROR_KINDS``. The environment, the database managers and the enrichment
+    queue are restored afterwards, error or not (except as above).
 
     Args:
         config: The configuration.
@@ -497,8 +522,10 @@ def run_suite(
         NotAnEvalDatabaseError: If the template or a run database is not a local eval one.
         MissingTemplateReaderError: If a case's reader has no template user.
         OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
-            estimate) passes a cap.
+            estimate) passes a cap, or a repeat's measured spend did.
         UnmeasuredCallsError: If a turn ran with no model call in its trace.
+        TooManyErroredStepsError: If too many of a repeat's message steps errored.
+        CasesStillRunningError: If stopped cases did not finish in time.
         ValueError: If there are no cases.
         LedgerError: If the spend cannot be recorded (unless the evaluation failed first:
             then its own error is raised and the ledger failure is logged).
@@ -611,7 +638,8 @@ def run_suite(
                 if not keep_database:
                     drop_run_database(admin_url, database)
             spent_in_run += cost.usd
-            if cost.unmeasured_steps:
+            if cost.untraced_steps:
+                # Tracing itself is broken: every later repeat would be charged blind.
                 raise UnmeasuredCallsError(
                     f"{_unmeasured_diagnosis(cost)}; they were charged at the estimate and the run stopped after"
                     f" repeat {repeat}"
@@ -620,6 +648,13 @@ def run_suite(
                 raise OverBudgetError(
                     f"repeat {repeat} measured ${control.spent_usd:.2f}, past the ${control.budget_usd:.2f} the run"
                     " had left under its caps; the cases after that were not run and the run stopped"
+                )
+            if cost.errored_share > ERRORED_STOP_SHARE:
+                errored = sum(cost.errored_steps.values())
+                kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(cost.errored_steps.items()))
+                raise TooManyErroredStepsError(
+                    f"{errored} of {cost.message_steps} message steps errored in repeat {repeat} ({kinds}), more"
+                    f" than {ERRORED_STOP_SHARE:.0%}; the run stopped after it"
                 )
     return run_ids
 
@@ -636,6 +671,11 @@ def _unmeasured_diagnosis(cost: RunCost) -> str:
         parts.append(
             f"{cost.failed_early_steps} message steps failed before their first model call (cases:"
             f" {', '.join(cost.failed_early_case_ids)})"
+        )
+    if cost.trace_unreadable_steps:
+        parts.append(
+            f"{cost.trace_unreadable_steps} message steps whose trace could not be read (cases:"
+            f" {', '.join(cost.trace_unreadable_case_ids)})"
         )
     return "; ".join(parts)
 
@@ -737,9 +777,12 @@ def _charge(
         raise
     if cost.unmeasured_steps:
         logger.warning("%s; charged at the estimate", _unmeasured_diagnosis(cost))
-        terminal.unmeasured_steps(
-            cost.untraced_steps, cost.untraced_case_ids, cost.failed_early_steps, cost.failed_early_case_ids
-        )
+        if cost.untraced_steps or cost.failed_early_steps:
+            terminal.unmeasured_steps(
+                cost.untraced_steps, cost.untraced_case_ids, cost.failed_early_steps, cost.failed_early_case_ids
+            )
+        if cost.trace_unreadable_steps:
+            terminal.trace_unreadable(cost.trace_unreadable_steps, cost.trace_unreadable_case_ids)
     try:
         ledger.settle(pending, cost.usd, run_id)
         terminal.repeat_charged(repeat, run_id, cost.usd)
@@ -760,6 +803,9 @@ def _charge(
                 "measured_usd": cost.usd,
                 "steps_calls_not_traced": cost.untraced_steps,
                 "steps_failed_before_model_call": cost.failed_early_steps,
+                "steps_trace_unreadable": cost.trace_unreadable_steps,
+                "message_steps": cost.message_steps,
+                **{f"steps_errored_{kind}": cost.errored_steps.get(kind, 0) for kind in ERROR_KINDS},
             }
         )
     except Exception as error:

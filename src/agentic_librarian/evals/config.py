@@ -15,8 +15,9 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -25,7 +26,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_librarian.evals.cases import Case, Step
-from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, error_kind_of
 
 AgentName = Literal["librarian", "analyst", "critic", "explorer"]
 AGENTS: tuple[AgentName, ...] = ("librarian", "analyst", "critic", "explorer")
@@ -281,12 +282,15 @@ def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
 
 @dataclass(frozen=True)
 class RunCost:
-    """What a run is charged, and the message steps whose model calls were not recorded.
+    """What a run is charged, the message steps whose model calls were not recorded, and its errors.
 
-    Such a step (it ran: it has a turn id; no model call recorded) is one of two kinds:
+    A message step that ran (it has a turn id) with no model call recorded is one of three
+    kinds:
 
     - untraced: no error on the step, so the turn ran and its calls were lost (tracing is
       not capturing them);
+    - trace unreadable: the case's trace could not be read back, or its turn spans did not
+      match its message steps, so the calls are unknown;
     - failed early: the step has its own error, so the turn failed before its first model
       request (opening the conversation, building the runner, a database read).
 
@@ -294,8 +298,14 @@ class RunCost:
         usd: Measured cost, plus each unmeasured step's estimate.
         untraced_steps: Steps of the first kind.
         untraced_case_ids: Their cases, sorted.
-        failed_early_steps: Steps of the second kind.
+        failed_early_steps: Steps of the third kind.
         failed_early_case_ids: Their cases, sorted.
+        trace_unreadable_steps: Steps of the second kind.
+        trace_unreadable_case_ids: Their cases, sorted.
+        message_steps: The message steps the cases script.
+        errored_steps: Errored message steps by ``records.error_kind_of``; a scripted
+            message step missing from its record (the case ended earlier) counts as
+            ``NOT_RUN``.
     """
 
     usd: float
@@ -303,16 +313,34 @@ class RunCost:
     untraced_case_ids: tuple[str, ...] = ()
     failed_early_steps: int = 0
     failed_early_case_ids: tuple[str, ...] = ()
+    trace_unreadable_steps: int = 0
+    trace_unreadable_case_ids: tuple[str, ...] = ()
+    message_steps: int = 0
+    errored_steps: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def unmeasured_steps(self) -> int:
-        """Steps of either kind."""
-        return self.untraced_steps + self.failed_early_steps
+        """Steps of any of the three kinds."""
+        return self.untraced_steps + self.failed_early_steps + self.trace_unreadable_steps
 
     @property
-    def unmeasured_case_ids(self) -> tuple[str, ...]:
-        """Cases with a step of either kind, sorted."""
-        return tuple(sorted({*self.untraced_case_ids, *self.failed_early_case_ids}))
+    def errored_share(self) -> float:
+        """Errored message steps over scripted message steps; 0 when there are none."""
+        return sum(self.errored_steps.values()) / self.message_steps if self.message_steps else 0.0
+
+
+def errored_message_steps(record: CaseRecord, case: Case) -> Counter[str]:
+    """One case's errored message steps by kind; scripted ones missing from the record are ``NOT_RUN``."""
+    counts: Counter[str] = Counter()
+    recorded = {step.index: step for step in record.steps}
+    for number, scripted in enumerate(case.steps, start=1):
+        if scripted.say is None:
+            continue
+        step = recorded.get(number)
+        kind = NOT_RUN if step is None else error_kind_of(step)
+        if kind is not None:
+            counts[kind] += 1
+    return counts
 
 
 def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> RunCost:
@@ -333,19 +361,32 @@ def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: E
     """
     records = list(records)
     usd = measured_usd(records, prices)
-    untraced: list[str] = []
-    failed_early: list[str] = []
+    unmeasured: dict[str, list[str]] = {"untraced": [], "unreadable": [], "failed_early": []}
+    errored: Counter[str] = Counter()
+    message_steps = 0
     for record in records:
+        case = cases[record.case_id]
+        message_steps += sum(1 for scripted in case.steps if scripted.say is not None)
+        errored += errored_message_steps(record, case)
         for step in record.steps:
             if step.kind == "message" and step.turn_id is not None and not step.model_calls:
-                usd += step_estimate_usd(cases[record.case_id].steps[step.index - 1], config, prices)
-                (failed_early if step.error is not None else untraced).append(record.case_id)
+                usd += step_estimate_usd(case.steps[step.index - 1], config, prices)
+                if step.error is None:
+                    unmeasured["untraced"].append(record.case_id)
+                elif step.error_kind == TRACE_UNREADABLE:
+                    unmeasured["unreadable"].append(record.case_id)
+                else:
+                    unmeasured["failed_early"].append(record.case_id)
     return RunCost(
         usd=usd,
-        untraced_steps=len(untraced),
-        untraced_case_ids=tuple(sorted(set(untraced))),
-        failed_early_steps=len(failed_early),
-        failed_early_case_ids=tuple(sorted(set(failed_early))),
+        untraced_steps=len(unmeasured["untraced"]),
+        untraced_case_ids=tuple(sorted(set(unmeasured["untraced"]))),
+        failed_early_steps=len(unmeasured["failed_early"]),
+        failed_early_case_ids=tuple(sorted(set(unmeasured["failed_early"]))),
+        trace_unreadable_steps=len(unmeasured["unreadable"]),
+        trace_unreadable_case_ids=tuple(sorted(set(unmeasured["unreadable"]))),
+        message_steps=message_steps,
+        errored_steps=dict(errored),
     )
 
 

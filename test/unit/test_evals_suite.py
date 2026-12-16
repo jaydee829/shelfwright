@@ -292,6 +292,8 @@ class Suite:
         self.tokens_per_case = 1_000_000
         self.turn_without_calls = False
         self.failed_early_case: str | None = None
+        self.failed_early_cases: set[str] = set()
+        self.unreadable_cases: set[str] = set()
         self.store = store
         self.tmp_path = tmp_path
         self.experiment = "runner-test"
@@ -327,9 +329,11 @@ class Suite:
                 }
             )
             step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
-            if case.id == self.failed_early_case:
-                step = replace(step, error="RuntimeError: the opener failed")
-            if not self.turn_without_calls:
+            if case.id == self.failed_early_case or case.id in self.failed_early_cases:
+                step = replace(step, error="RuntimeError: the opener failed", error_kind="failed_before_model_call")
+            elif case.id in self.unreadable_cases:
+                step = replace(step, error="trace unreadable: gone", error_kind="trace_unreadable")
+            elif not self.turn_without_calls:
                 step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
             return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
 
@@ -476,6 +480,64 @@ def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
     assert any("failed before their first model call (cases: b)" in w for w in warnings)
 
 
+SIX_CASES = [_case(_say(f"message {n}"), case_id=f"case-{n}") for n in range(6)]
+
+
+def test_a_few_steps_that_failed_before_a_model_call_are_charged_but_do_not_stop_the_run(faked: Suite) -> None:
+    faked.tokens_per_case = 300_000
+    faked.failed_early_cases = {"case-0"}  # 1 of 6 message steps: under the 20% line
+
+    run_ids = faked.run(SIX_CASES)
+
+    assert len(run_ids) == 2 and len(faked.dropped) == 2
+    for run in faked.runs():
+        assert run.data.metrics["steps_failed_before_model_call"] == 1
+        assert run.data.metrics["message_steps"] == 6
+        assert run.data.metrics["steps_errored_failed_before_model_call"] == 1
+
+
+def test_more_than_a_fifth_of_a_repeats_steps_errored_stops_the_run_after_it(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    caplog.set_level(logging.INFO, logger=TERMINAL_LOGGER)
+    faked.tokens_per_case = 300_000
+    faked.failed_early_cases = {"case-0", "case-1"}  # 2 of 6: past the 20% line
+
+    with pytest.raises(suite.TooManyErroredStepsError, match="2 of 6 message steps"):
+        faked.run(SIX_CASES)
+
+    (run,) = faked.runs()
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(run.info.run_id in line for line in said)
+
+
+def test_an_unreadable_trace_has_its_own_count_metric_and_terminal_line(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import load_prices, step_estimate_usd
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.tokens_per_case = 300_000
+    faked.unreadable_cases = {"case-0"}
+
+    faked.run(SIX_CASES)
+
+    run = faked.runs()[0]
+    assert run.data.metrics["steps_trace_unreadable"] == 1
+    assert run.data.metrics["steps_calls_not_traced"] == 0
+    assert run.data.metrics["steps_failed_before_model_call"] == 0
+    prices = load_prices(_prices_file(faked.tmp_path))
+    estimate = step_estimate_usd(SIX_CASES[0].steps[0], _config(), prices)
+    assert run.data.metrics["measured_usd"] == pytest.approx(1.5 + estimate)
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert "1 message steps whose trace could not be read (cases: case-0); charged at the estimate" in said
+
+
 def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> None:
     from agentic_librarian.evals.config import OverBudgetError
 
@@ -523,9 +585,9 @@ def test_once_a_repeat_has_spent_past_the_cap_no_new_case_starts_and_the_run_sto
 def test_each_charged_repeat_names_its_run_and_cost_on_the_terminal_even_when_the_run_stops(
     faked: Suite, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
-
     import logging
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
 
     caplog.set_level(logging.INFO, logger=TERMINAL_LOGGER)
     faked.turn_without_calls = True  # repeat 1 is charged, then the run stops

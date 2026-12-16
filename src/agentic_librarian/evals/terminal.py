@@ -34,6 +34,7 @@ CASES_STILL_RUNNING = (
     " with `librarian-eval db drop %s`"
 )
 REPEAT_CHARGED = "repeat %d: MLflow run %s, $%.2f charged"
+TRACE_UNREADABLE = "%d message steps whose trace could not be read (cases: %s); charged at the estimate"
 MESSAGES = (
     CASE_STEP_FAILED,
     CASE_CLONE_FAILED,
@@ -44,6 +45,7 @@ MESSAGES = (
     UNMEASURED_STEPS,
     CASES_STILL_RUNNING,
     REPEAT_CHARGED,
+    TRACE_UNREADABLE,
 )
 
 
@@ -100,3 +102,8 @@ def cases_still_running(count: int, waited_seconds: int, database: str) -> None:
 def repeat_charged(repeat: int, run_id: str, usd: float) -> None:
     """A repeat's cost reached the ledger: its MLflow run id, so a stopped run still names it."""
     _terminal.info(REPEAT_CHARGED, repeat, run_id, usd)
+
+
+def trace_unreadable(count: int, case_ids: tuple[str, ...]) -> None:
+    """Message steps whose case trace could not be read back, with case ids."""
+    _terminal.warning(TRACE_UNREADABLE, count, _ids(case_ids))

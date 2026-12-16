@@ -538,6 +538,68 @@ def test_calls_and_refusals_come_from_the_cases_trace(app: FakeApp, mlflow_store
     assert trace.info.tags["conversation_id"] == str(app.conversations[app.clone_ids[0]])
 
 
+def test_an_evicted_trace_errors_every_message_step_never_reads_as_no_calls(
+    app: FakeApp, mlflow_store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager as cm
+
+    import mlflow
+    from mlflow.tracing.trace_manager import InMemoryTraceManager
+
+    from agentic_librarian.evals.records import TRACE_UNREADABLE
+
+    mlflow.set_tracking_uri(mlflow_store)
+    mlflow.set_experiment("runner-evicted")
+    app.emit_spans = True
+    app.picks_per_send = [1]
+
+    original = InMemoryTraceManager.get_trace
+
+    @cm
+    def evicted_for_the_reader(self: Any, trace_id: str) -> Iterator[Any]:
+        # Only the runner's read finds it gone; MLflow's own bookkeeping still sees the trace.
+        if sys._getframe(2).f_code.co_name == "_calls_by_turn":
+            yield None
+        else:
+            with original(self, trace_id) as trace:
+                yield trace
+
+    monkeypatch.setattr(InMemoryTraceManager, "get_trace", evicted_for_the_reader)
+
+    @mlflow.trace(name="case", span_type="CHAIN")
+    def predict() -> CaseRecord:
+        return _run(app, _case(_say("one"), {"press": "save", "pick": 1}, _say("two", "answer")))
+
+    first, press, second = predict().steps
+    for step in (first, second):
+        assert step.error_kind == TRACE_UNREADABLE and step.tool_calls == () and step.model_calls == ()
+        assert "no longer holds" in (step.error or "")
+    assert press.error is None
+
+
+def test_a_trace_that_raises_on_read_is_unreadable(
+    app: FakeApp, mlflow_store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.records import TRACE_UNREADABLE
+
+    mlflow.set_tracking_uri(mlflow_store)
+    mlflow.set_experiment("runner-unreadable")
+
+    def broken(trace: Any) -> Any:
+        raise KeyError("span")
+
+    monkeypatch.setattr(runner, "calls_from_trace", broken)
+
+    @mlflow.trace(name="case", span_type="CHAIN")
+    def predict() -> CaseRecord:
+        return _run(app, _case(_say("one")))
+
+    (step,) = predict().steps
+    assert step.error_kind == TRACE_UNREADABLE and step.reply == "reply 1"
+
+
 def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
     """The premise of measured cost, without a model: real tracing setup, real opener and mesh,
     real ADK runner and AgentTool, fake models (test/data/evals/adk_trace_probe.py)."""

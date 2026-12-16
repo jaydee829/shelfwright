@@ -31,6 +31,7 @@ from agentic_librarian.evals.records import (
     NOT_RUN,
     PRESS_FAILED,
     TIMED_OUT,
+    TRACE_UNREADABLE,
     TURN_SPAN,
     CaseRecord,
     Pick,
@@ -139,11 +140,18 @@ def _tag_trace(tags: Mapping[str, str]) -> None:
         mlflow.update_current_trace(tags=dict(tags))
 
 
+class TraceUnreadableError(LookupError):
+    """The case's trace is active but MLflow's in-memory trace manager no longer holds it."""
+
+
 def _calls_by_turn() -> list[tuple[list, list]] | None:
-    """The tool and model calls of each finished turn span of the active trace, or None.
+    """The tool and model calls of each finished turn span of the active trace; None outside a trace.
 
     The trace is still open (its root is the running case span), so it is read from MLflow's
     in-memory trace manager, an internal API; ``records.calls_from_trace`` reads the copy.
+
+    Raises:
+        TraceUnreadableError: Inside a trace the manager no longer holds (evicted).
     """
     if not _in_trace():
         return None
@@ -152,7 +160,7 @@ def _calls_by_turn() -> list[tuple[list, list]] | None:
 
     with InMemoryTraceManager.get_instance().get_trace(mlflow.get_active_trace_id()) as trace:
         if trace is None:
-            return None
+            raise TraceUnreadableError("MLflow's in-memory trace manager no longer holds the case's trace")
         return calls_from_trace(trace.to_mlflow_trace())
 
 
@@ -396,8 +404,14 @@ def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int])
             turns = None
     if reason is not None:
         logger.warning("case %s: %s", case_id, reason)
-        # Unknown calls must not read as "no calls": the scorers skip errored steps.
-        return [replace(s, error=s.error or reason) if i in message_steps else s for i, s in enumerate(steps)]
+        # Unknown calls must not read as "no calls" (tools_none would pass vacuously): every
+        # message step gets an error, and the scorers skip errored steps.
+        return [
+            replace(s, error=s.error or f"trace unreadable: {reason}", error_kind=TRACE_UNREADABLE)
+            if i in message_steps
+            else s
+            for i, s in enumerate(steps)
+        ]
     if turns is None:
         return steps
     for position, (tools, models) in zip(message_steps, turns, strict=True):
