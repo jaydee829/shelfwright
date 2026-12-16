@@ -33,6 +33,7 @@ CASES_STILL_RUNNING = (
     " the app still points at it. This process waits for them before it exits; then drop the database"
     " with `librarian-eval db drop %s`"
 )
+REPEAT_CHARGED = "repeat %d: MLflow run %s, $%.2f charged"
 MESSAGES = (
     CASE_STEP_FAILED,
     CASE_CLONE_FAILED,
@@ -42,6 +43,7 @@ MESSAGES = (
     METRICS_NOT_LOGGED,
     UNMEASURED_STEPS,
     CASES_STILL_RUNNING,
+    REPEAT_CHARGED,
 )
 
 
@@ -93,3 +95,8 @@ def unmeasured_steps(
 def cases_still_running(count: int, waited_seconds: int, database: str) -> None:
     """A stopped repeat's cases did not finish in time, so its database is kept."""
     _terminal.error(CASES_STILL_RUNNING, count, waited_seconds, database, database)
+
+
+def repeat_charged(repeat: int, run_id: str, usd: float) -> None:
+    """A repeat's cost reached the ledger: its MLflow run id, so a stopped run still names it."""
+    _terminal.info(REPEAT_CHARGED, repeat, run_id, usd)

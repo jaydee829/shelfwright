@@ -601,6 +601,7 @@ def run_suite(
                             failed=failed,
                             pending=pending,
                             estimate=repeat_estimate,
+                            repeat=repeat,
                         )
                 run_ids.append(run.info.run_id)
             except CasesStillRunningError:
@@ -704,6 +705,7 @@ def _charge(
     failed: bool,
     pending: str,
     estimate: float,
+    repeat: int = 0,
 ) -> RunCost | None:
     """Settle a repeat's pending ledger entry at its cost, then log the cost to its MLflow run.
 
@@ -740,6 +742,7 @@ def _charge(
         )
     try:
         ledger.settle(pending, cost.usd, run_id)
+        terminal.repeat_charged(repeat, run_id, cost.usd)
     except Exception as error:
         terminal.ledger_write_failed(run_id, cost.usd, error)
         logger.error(

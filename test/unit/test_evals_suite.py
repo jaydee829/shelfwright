@@ -520,6 +520,25 @@ def test_once_a_repeat_has_spent_past_the_cap_no_new_case_starts_and_the_run_sto
     )
 
 
+def test_each_charged_repeat_names_its_run_and_cost_on_the_terminal_even_when_the_run_stops(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    import logging
+
+    caplog.set_level(logging.INFO, logger=TERMINAL_LOGGER)
+    faked.turn_without_calls = True  # repeat 1 is charged, then the run stops
+
+    with pytest.raises(suite.UnmeasuredCallsError):
+        faked.run(TWO_CASES)
+
+    (run,) = faked.runs()
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    usd = run.data.metrics["measured_usd"]
+    assert f"repeat 1: MLflow run {run.info.run_id}, ${usd:.2f} charged" in said
+
+
 def test_each_case_gets_the_configured_turn_timeout(faked: Suite) -> None:
     faked.run(TWO_CASES)
     assert {s["turn_timeout"] for s in faked.seen} == {_config().turn_timeout_seconds}
