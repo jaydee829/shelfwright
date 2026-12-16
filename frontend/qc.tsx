@@ -18,6 +18,8 @@ import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
 import ToReadView from './src/views/ToReadView'
+import ClaudeKeyMock from './qc-claude-key'
+import './qc-claude-key.css'
 
 // ---- fixtures ----
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
@@ -331,7 +333,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
       {/* `#/history` (any route) opens the harness there; the default is the To Read tab */}
-      <MemoryRouter initialEntries={[location.hash.slice(1) || '/to-read']}>
+      <MemoryRouter initialEntries={[location.hash.slice(1) || (params.get('settings') === 'claude-key' ? '/claude-key' : '/to-read')]}>
         <Routes>
           <Route element={<AppShell />}>
             <Route index element={<ChatView />} />
@@ -341,6 +343,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="analysis" element={<AnalysisView />} />
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />
+            {/* #192 mock-up only: `?settings=claude-key&state=...` (see qc-claude-key.tsx) */}
+            <Route path="claude-key" element={<ClaudeKeyMock />} />
           </Route>
         </Routes>
       </MemoryRouter>

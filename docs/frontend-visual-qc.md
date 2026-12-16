@@ -53,6 +53,9 @@ URL switches, for screenshots and for states the nav cannot reach:
   and nine close together (200, 70, 60, … 45); `?reader=even` has the same names with an even
   slope (60 down to 16). Add `&slow=800` to answer `/analysis` 800 ms late, so the clouds mount
   after the page has rendered.
+- `qc.html?settings=claude-key&state=none|checking|saved|off|broken|rejected` opens the #192 mock-up of the
+  "Your own Claude key" settings section (add `&reject=admin|org|bad` with `rejected`). It is a mock state
+  driver (`qc-claude-key.tsx`), not wired to any API; typed text starting `admin`, `org` or `bad` is refused.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 

@@ -1,0 +1,13 @@
+.ckmock { display: flex; flex-direction: column; gap: var(--space-4); max-width: 46rem; }
+.ckmock .view-head { margin-bottom: 0; }
+.ckmock__panel {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3);
+}
+.ckmock__panel h3 { margin: 0; font-size: var(--fs-body); }
+.ckmock__panel p, .ckmock__panel ul { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; }
+.ckmock__panel ul { padding-left: var(--space-5); }
+.ckmock__reply { display: flex; flex-direction: column; gap: var(--space-1); }
+.ckmock__reply .bubble { align-self: flex-start; background: var(--strong-bg); color: var(--strong-fg); padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); max-width: 80%; }
+.ckmock__jump a { margin-left: var(--space-3); color: var(--accent); display: inline-block; padding: 10px 0; }
+.ckmock code { color: var(--text); }
