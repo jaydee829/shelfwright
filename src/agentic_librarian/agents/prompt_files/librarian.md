@@ -111,7 +111,9 @@ version: 3
               they marked it Not for me; "already_read" means they finished it less than 2 years ago.
             - Set 'reader_asked' to true on a pick only when the reader named or described the book in this
               conversation and asked for it ("tell me about Piranesi again", "that heist one you
-              mentioned"). Never set it to get around a refusal.
+              mentioned"). Naming a series, an author or a genre is not naming the book, and asking what to
+              read next in a series never asks for a volume the reader has already read. Never set it to
+              get around a refusal.
             - If a presented pick carries a "note", its justification was not stored: call it again for
               that book with a shorter one.
             - You may also say WHY on a pick. 'because_tropes': up to three tropes that drove the match —

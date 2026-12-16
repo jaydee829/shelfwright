@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -450,17 +450,80 @@ def test_present_existing_refusals_keep_their_reason():
     mocks.record_pitch.assert_not_called()
 
 
-def test_latest_completions_query_is_scoped_to_the_reader_and_grouped_by_work():
+def test_latest_completions_query_is_scoped_to_the_reader_and_joins_works_of_the_same_title():
     reader, work = uuid4(), uuid4()
     compiled = server._latest_completions_select(reader, [work]).compile(dialect=postgresql.dialect())
     sql = " ".join(str(compiled).split())
-    assert sql.startswith("SELECT editions.work_id, max(reading_history.date_completed)")
-    assert "FROM reading_history JOIN editions ON editions.id = reading_history.edition_id" in sql
+    assert "FROM works AS works_1 JOIN works AS works_2 ON trim(regexp_replace(lower(works_2.title)" in sql
+    assert "= trim(regexp_replace(lower(works_1.title)" in sql
+    assert "JOIN editions ON editions.work_id = works_2.id" in sql
+    assert "JOIN reading_history ON reading_history.edition_id = editions.id" in sql
     assert "reading_history.user_id = %(user_id_1)s" in sql
-    assert "editions.work_id IN (__[POSTCOMPILE_work_id_1])" in sql
-    assert sql.endswith("GROUP BY editions.work_id")
+    assert "works_1.id IN (__[POSTCOMPILE_id_2])" in sql
+    assert "max(reading_history.date_completed)" in sql
+    assert sql.endswith("GROUP BY works_1.id, works_2.id")
     assert compiled.params["user_id_1"] == reader
-    assert compiled.params["work_id_1"] == [work]
+    assert compiled.params["id_2"] == [work]
+
+
+def _completions(rows):
+    """What `_latest_completions` returns for a session whose one query yields `rows`:
+    (pick work, work the reader read, latest finish, pick's authors, read work's authors)."""
+    session = MagicMock()
+    session.execute.return_value.all.return_value = rows
+    return server._latest_completions(session, _ME, list({row[0] for row in rows}) or [uuid4()]), session
+
+
+def test_a_duplicate_work_with_the_same_author_counts_as_read():
+    pick, read_work = uuid4(), uuid4()
+    finished = _days_ago(_RECENT)
+    found, session = _completions([(pick, read_work, finished, ["James S.A. Corey"], ["James S. A. Corey"])])
+    assert found == {pick: finished}
+    session.execute.assert_called_once()
+
+
+def test_a_title_shared_with_a_different_author_does_not_count_as_read():
+    pick, read_work = uuid4(), uuid4()
+    found, _ = _completions([(pick, read_work, _days_ago(_RECENT), ["Ann Leckie"], ["James S. A. Corey"])])
+    assert found == {}
+
+
+def test_the_picks_own_work_counts_with_no_author_check():
+    pick = uuid4()
+    finished = _days_ago(_RECENT)
+    found, _ = _completions([(pick, pick, finished, [], [])])
+    assert found == {pick: finished}
+
+
+def test_a_duplicate_with_no_author_to_compare_does_not_count():
+    pick, read_work = uuid4(), uuid4()
+    found, _ = _completions([(pick, read_work, _days_ago(_RECENT), [], ["James S. A. Corey"])])
+    assert found == {}
+
+
+def test_the_latest_finish_across_the_work_and_its_duplicate_decides():
+    pick, dup = uuid4(), uuid4()
+    old, new = _days_ago(_LONG_AGO), _days_ago(_RECENT)
+    found, _ = _completions([(pick, pick, old, ["A B"], ["A B"]), (pick, dup, new, ["A B"], ["A. B."])])
+    assert found == {pick: new}
+
+
+def test_present_refuses_a_pick_whose_duplicate_work_was_finished_recently():
+    """End to end through the tool with the real matcher: the model presented the second work."""
+    pick, read_work = uuid4(), uuid4()
+    finished = _days_ago(_RECENT)
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(pick, read_work, finished, ["J. S. A. Corey"], ["J S A Corey"])]
+    completions = server._latest_completions(session, _ME, [pick])
+    out, mocks = _present([_book(pick)], completions)
+    assert [r["reason"] for r in out["refused"]] == ["already_read"]
+    mocks.record_pitch.assert_not_called()
+
+
+def test_reader_asked_field_says_a_series_is_not_a_book():
+    description = " ".join(server.RecommendationPick.model_fields["reader_asked"].description.split())
+    assert "Naming a series, an author or a genre is not naming the book" in description
+    assert "asking what to read next in a series never asks for a volume already read" in description
 
 
 def test_present_description_names_already_read():

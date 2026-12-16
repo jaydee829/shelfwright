@@ -7,7 +7,7 @@ from uuid import UUID
 import numpy as np
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
@@ -36,6 +36,7 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
+from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -1153,7 +1154,8 @@ class RecommendationPick(BaseModel):
         default=False,
         description=(
             "true ONLY when the reader named or described this book in this conversation and asked for it."
-            " It overrides the hold on recently pitched, recently read and Not for me books."
+            " Naming a series, an author or a genre is not naming the book, and asking what to read next in a"
+            " series never asks for a volume already read. It overrides the hold on recently pitched, recently read and Not for me books."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1176,22 +1178,60 @@ class RecommendationPick(BaseModel):
     )
 
 
-def _latest_completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
-    """Each given work's most recent completion by this reader. History rows are per
-    edition, so a work counts as read when any of its editions was finished."""
+def _author_names(work):
+    """The work's author names as one array, in the same statement as the rest."""
     return (
-        select(Edition.work_id, func.max(ReadingHistory.date_completed))
-        .join(Edition, Edition.id == ReadingHistory.edition_id)
-        .where(ReadingHistory.user_id == user_id, Edition.work_id.in_(work_ids))
-        .group_by(Edition.work_id)
+        select(func.array_agg(Author.name))
+        .select_from(WorkContributor)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id == work.id)
+        .scalar_subquery()
+    )
+
+
+def _latest_completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
+    """For each given work, every work of the same normalized title that this reader has
+    finished (the work itself included) with its most recent completion and both works'
+    author names. History rows are per edition, so a work counts as read when any of its
+    editions was finished. Whether a same-title work is the same book is decided by
+    `_latest_completions`, which compares the authors."""
+    pick = aliased(Work)
+    read = aliased(Work)
+    return (
+        select(
+            pick.id,
+            read.id,
+            func.max(ReadingHistory.date_completed),
+            _author_names(pick),
+            _author_names(read),
+        )
+        .select_from(pick)
+        .join(read, _normalized_col(read.title) == _normalized_col(pick.title))
+        .join(Edition, Edition.work_id == read.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, pick.id.in_(work_ids))
+        .group_by(pick.id, read.id)
     )
 
 
 def _latest_completions(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
-    """{work_id: latest date_completed} for the works this reader has finished; one query."""
+    """{work_id: latest date_completed} for the picks this reader has finished; one query.
+
+    A pick counts as finished when the reader finished it or another work with the same
+    normalized title that shares an author with it: the catalog can hold one book twice
+    (the author spelled "James S.A. Corey" and "James S. A. Corey"), and the model may
+    present the copy the reader has no history on. Same title with no author in common is
+    a different book. Authors are compared as the scouts compare them (`author_listed`)."""
     if not work_ids:
         return {}
-    return dict(session.execute(_latest_completions_select(user_id, work_ids)).tuples().all())
+    latest: dict[UUID, date] = {}
+    for pick_id, read_id, finished, pick_authors, read_authors in session.execute(
+        _latest_completions_select(user_id, work_ids)
+    ).all():
+        same_book = pick_id == read_id or any(author_listed(name, read_authors or []) for name in (pick_authors or []))
+        if same_book and (pick_id not in latest or finished > latest[pick_id]):
+            latest[pick_id] = finished
+    return latest
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
