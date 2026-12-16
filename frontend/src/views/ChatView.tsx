@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { getCurrentConversation, newConversation, streamChat, type ChatMessage, type ChatRec } from '../api/client'
+import {
+  getCurrentConversation,
+  newConversation,
+  streamChat,
+  type ChatMessage,
+  type ChatRec,
+  type ResumableConversation,
+} from '../api/client'
 import { labelForActivity, type ActivityStep } from '../api/activityLabels'
 import ChatBookRows from '../components/ChatBookRows'
+import { lastActiveLabel } from '../lib/lastActive'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
 
@@ -40,6 +48,10 @@ function FormattedText({ text }: { text: string }) {
 
 export default function ChatView() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  // The conversation on screen, sent with each message so the turn continues it (#264); null on a
+  // blank chat. `resumable` is the dormant conversation the blank chat offers to continue.
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [resumable, setResumable] = useState<ResumableConversation | null>(null)
   const [input, setInput] = useState('')
   const [liveSteps, setLiveSteps] = useState<ActivityStep[]>([])
   const [sending, setSending] = useState(false)
@@ -69,6 +81,8 @@ export default function ChatView() {
       .then((c) => {
         if (!live) return
         setMessages(c.messages)
+        setConversationId(c.id)
+        setResumable(c.resumable ?? null)
         setLoadState('ready')
       })
       .catch(() => {
@@ -85,6 +99,15 @@ export default function ChatView() {
     setLoadAttempt((n) => n + 1)
   }
 
+  // Continue needs no request: the offer carried the messages. Nothing is stored until the reader
+  // sends, so a reload before then shows the blank chat and the offer again.
+  function continueEarlier() {
+    if (!resumable || busy) return
+    setMessages(resumable.messages)
+    setConversationId(resumable.id)
+    setResumable(null)
+  }
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
   }, [messages, liveSteps])
@@ -95,6 +118,9 @@ export default function ChatView() {
     setNewChatFailed(false)
     setInput('')
     setSending(true)
+    // Sending in the blank chat starts a new conversation, after which the earlier one is out of reach.
+    setResumable(null)
+    const showing = conversationId
     setLiveSteps([])
     stepId.current = 0
     let steps: ActivityStep[] = []
@@ -113,6 +139,13 @@ export default function ChatView() {
       setMessages((m) => [...m.slice(0, -1), inFlight()])
     }
     const turn = streamChat(text, {
+      conversationId: showing,
+      onConversation: (id, startedNew) => {
+        setConversationId(id)
+        // The thread on screen could not take the message (it expired, or another tab started a
+        // newer one): show the new thread, which holds only this turn.
+        if (startedNew && showing !== null) setMessages((m) => m.slice(-2))
+      },
       onActivity: (kind, detail) => {
         const label = labelForActivity(kind, detail)
         if (!label) return
@@ -165,6 +198,8 @@ export default function ChatView() {
     try {
       const c = await newConversation()
       setMessages(c.messages)
+      setConversationId(c.id)
+      setResumable(null)
       setLiveSteps([])
       // Also the way out of a failed load: the thread is now the one the server just created.
       setLoadState('ready')
@@ -184,6 +219,14 @@ export default function ChatView() {
             <p>Couldn't load your conversation. Try again, or start a new chat.</p>
             <button className="btn btn--ghost" onClick={retryLoad} disabled={busy}>Try again</button>
           </div>
+        )}
+        {loadState === 'ready' && resumable && messages.length === 0 && (
+          <p className="chat-resume">
+            <button className="link-btn link-btn--accent" type="button" onClick={continueEarlier} disabled={busy}>
+              Continue your earlier chat
+            </button>
+            <span className="chat-resume__when">{lastActiveLabel(resumable.last_active_at)}</span>
+          </p>
         )}
         {messages.map((m, i) => (
           <div key={i} className="msg-row">

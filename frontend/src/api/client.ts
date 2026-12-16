@@ -151,9 +151,20 @@ export interface ChatMessage {
   recommendations?: ChatRec[]
 }
 
-export interface Conversation {
+/** A dormant conversation the blank chat offers to continue (#264). */
+export interface ResumableConversation {
   id: string
+  /** ISO time of its newest message. */
+  last_active_at: string
   messages: ChatMessage[]
+}
+
+export interface Conversation {
+  /** null when chat opens blank: the most recent conversation is dormant or expired (#264). */
+  id: string | null
+  messages: ChatMessage[]
+  /** Present (non-null) only on a blank chat with a dormant conversation to continue. */
+  resumable?: ResumableConversation | null
 }
 
 export interface BookLink {
@@ -408,6 +419,12 @@ export async function addBook(input: AddBookInput): Promise<AddBookResult> {
 }
 
 export interface ChatHandlers {
+  /** The conversation the view shows, sent so the turn continues it (#264); null or absent from
+   *  a blank chat. The server decides whether it may still take the message. */
+  conversationId?: string | null
+  /** The conversation that took the message, before any other event. `startedNew` is true when
+   *  the server started one (the blank chat's first message, or a Continue that came too late). */
+  onConversation?: (id: string, startedNew: boolean) => void
   onActivity: (kind: string, detail: string) => void
   onText: (text: string) => void
   onError: (detail: string) => void
@@ -420,15 +437,17 @@ const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
 
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
- *  buffers across network chunk boundaries. Events: activity, text, recommendations, error,
- *  done. */
+ *  buffers across network chunk boundaries. Events: conversation (first), activity, text,
+ *  recommendations, error, done. */
 export async function streamChat(message: string, handlers: ChatHandlers): Promise<void> {
   let res: Response
   try {
     res = await authedFetchRaw('/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(
+        handlers.conversationId ? { message, conversation_id: handlers.conversationId } : { message },
+      ),
       signal: handlers.signal,
     })
   } catch {
@@ -638,7 +657,10 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
     }
   }
   const text = (key: string, fallback = '') => (typeof payload[key] === 'string' ? (payload[key] as string) : fallback)
-  if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
+  if (event === 'conversation') {
+    const id = text('id')
+    if (id) handlers.onConversation?.(id, payload.started_new === true)
+  } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
   else if (event === 'error') handlers.onError(text('detail', GENERIC_CHAT_ERROR))
   else if (event === 'recommendations') {

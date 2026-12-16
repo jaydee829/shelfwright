@@ -41,6 +41,9 @@ function openStream() {
     return done.promise
   })
   return {
+    /** What the view passed for this turn (the conversation it continues, #264). */
+    sentFor: () => handlers!.conversationId ?? null,
+    conversation: (id: string, startedNew: boolean) => act(() => handlers!.onConversation?.(id, startedNew)),
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
     books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
     error: (detail: string) => act(() => handlers!.onError(detail)),
@@ -542,6 +545,139 @@ describe('ChatView', () => {
       await userEvent.click(newChatButton())
 
       await waitFor(() => expect(bookGroups()).toHaveLength(0))
+    })
+  })
+
+  describe('a dormant conversation (#264)', () => {
+    const yesterday = () => {
+      const d = new Date()
+      d.setDate(d.getDate() - 1)
+      return d.toISOString()
+    }
+    const earlier = [
+      { role: 'user' as const, content: 'something with dragons' },
+      { role: 'assistant' as const, content: 'Try Temeraire.' },
+    ]
+    const dormant = (): Conversation => ({
+      id: null,
+      messages: [],
+      resumable: { id: 'c0', last_active_at: yesterday(), messages: earlier },
+    })
+    const continueButton = () => screen.queryByRole('button', { name: /continue your earlier chat/i })
+
+    it('opens blank with a quiet offer to continue, saying when, and not the earlier messages', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      expect(await screen.findByRole('button', { name: /continue your earlier chat/i })).toBeInTheDocument()
+      expect(screen.getByText('from yesterday')).toBeInTheDocument()
+      expect(bubbles()).toEqual([])
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(sendButton()).toBeEnabled()
+      expect(newChatButton()).toBeEnabled()
+    })
+
+    it('Continue shows the earlier messages, and the next message continues that conversation', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+
+      expect(bubbles()).toEqual(['user: something with dragons', 'assistant: Try Temeraire.'])
+      expect(continueButton()).not.toBeInTheDocument()
+      expect(getCurrentConversation).toHaveBeenCalledTimes(1) // the offer carried the messages
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'more like that{enter}')
+      expect(turn.sentFor()).toBe('c0')
+      await turn.conversation('c0', false)
+      await turn.text('Try Uprooted.')
+      await turn.finish()
+      expect(bubbles()).toEqual([
+        'user: something with dragons',
+        'assistant: Try Temeraire.',
+        'user: more like that',
+        'assistant: Try Uprooted.',
+      ])
+    })
+
+    it('a message in the blank chat starts a new conversation and withdraws the offer', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      const first = openStream()
+      await userEvent.type(composer(), 'a fresh question{enter}')
+      expect(first.sentFor()).toBeNull()
+      expect(continueButton()).not.toBeInTheDocument()
+      await first.conversation('c7', true)
+      await first.text('Happy to help.')
+      await first.finish()
+      expect(bubbles()).toEqual(['user: a fresh question', 'assistant: Happy to help.'])
+
+      // the next message carries on in the conversation the server started
+      const second = openStream()
+      await userEvent.type(composer(), 'and another{enter}')
+      expect(second.sentFor()).toBe('c7')
+      await second.finish()
+    })
+
+    it('a Continue that arrived too late shows the new thread with only the new message', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'still there?{enter}')
+      await turn.conversation('c8', true)
+      await turn.text('A new chat, then.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual(['user: still there?', 'assistant: A new chat, then.'])
+      const next = openStream()
+      await userEvent.type(composer(), 'ok{enter}')
+      expect(next.sentFor()).toBe('c8')
+      await next.finish()
+    })
+
+    it('an active conversation keeps sending its own id', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+      expect(continueButton()).not.toBeInTheDocument()
+      const turn = openStream()
+      await userEvent.type(composer(), 'hello{enter}')
+      expect(turn.sentFor()).toBe('c1')
+      await turn.finish()
+    })
+
+    it('an expired conversation opens blank with no offer', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: null, messages: [], resumable: null })
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(continueButton()).not.toBeInTheDocument()
+      expect(bubbles()).toEqual([])
+    })
+
+    it('New chat withdraws the offer and continues the conversation it created', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      await userEvent.click(newChatButton())
+      await waitFor(() => expect(continueButton()).not.toBeInTheDocument())
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      expect(turn.sentFor()).toBe('c2')
+      await turn.finish()
+    })
+
+    it('offers nothing until the conversation has loaded', async () => {
+      const load = deferred<Conversation>()
+      vi.mocked(getCurrentConversation).mockReturnValueOnce(load.promise)
+      render(<ChatView />)
+      expect(continueButton()).not.toBeInTheDocument() // nothing offered before the load answers
+      await act(async () => load.resolve(dormant()))
+      expect(continueButton()).toBeEnabled()
     })
   })
 })
