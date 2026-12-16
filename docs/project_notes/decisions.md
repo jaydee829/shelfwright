@@ -4989,7 +4989,8 @@ Numbering: ADR-097 is the highest on main when written; renumber if another PR l
 - The title join has no functional index. Fine at today's catalog size; revisit at about
   100,000 works.
 - The duplicate works themselves are tracked in issue #285.
-- `reader_asked` cannot be verified by the tool; the wording is the only guard.
+- `reader_asked` cannot be verified by the tool; the wording is the only guard. (Superseded
+  by ADR-100: for a recent read the tool now checks that the reader wrote the title.)
 
 ### ADR-099: A chat specialist's answer that fails its output schema becomes a short error result for the Librarian, not a failed turn (2026-12-16)
 
@@ -5034,3 +5035,55 @@ Numbering: ADR-098 is the highest on main when written; renumber if another PR l
   direction); the tests would show it.
 - Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
   given one later.
+
+### ADR-100: A re-read is stated on the book's row from the reader's history, and `reader_asked` lifts "already_read" only when the reader wrote the book's title (2026-12-16)
+
+Numbering: ADR-099 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- GH #282. A book finished more than two years ago may be offered again, and the reader is to
+  be told it is a re-read. That lived only in the reply's wording ("[Re-read: last read
+  YYYY]"), which the Librarian often dropped: in the 2026-12-16 eval baseline it was the bulk
+  of the "already-read book offered as new" failures. The row showed nothing (its `state` is
+  the reader's To Read and verdict state, "finished" only for a book finished through the list).
+- After ADR-098 and a tighter prompt, the Librarian still set `reader_asked` when the reader
+  had only named a series ("What's the next Cradle book?") and presented volumes they had read.
+
+**Decision:**
+- One matcher, moved from `mcp/server.py` to `pitches.service`: `reread_eligibility` and
+  `latest_completions` (the work itself, or a same-normalized-title work sharing an author).
+  `mcp.server` keeps its old names as aliases.
+- Every chat row carries `finished_on`: the latest date the reader finished the book (any
+  date, not only outside the window). It is judged when the row is read, like the "because"
+  line, so no column or migration: `recommendations_for_turns` makes one history lookup for
+  all rows of all turns; `rec_item` takes the caller's lookup (present_recommendations passes
+  its own) or makes one. The row shows "Re-read · finished YYYY" on a line of its own.
+- `present_recommendations` returns `re_read` and `finished_on` on every presented pick, and
+  its docstring tells the Librarian to say so in the reply. The prompts are unchanged: their
+  "[Re-read: last read YYYY]" instruction is still true and now backed by the row.
+- The eval's `Pick` records `reread_marked`; `no_already_read` passes an eligible re-read when
+  its row marked it. Records stored before the field (None) keep the tag-count rule.
+- `reader_asked` on a pick the reader finished less than 2 years ago lifts the refusal only
+  when the pick's catalog title appears, as whole words and folded as `fold_title` folds it,
+  in what the reader wrote in this conversation: the running turn's message (handed to the
+  tools through `turn_context`, since it is stored only after the reply; never the app note)
+  and their stored messages of this conversation (one query, scoped to their own
+  conversation, run only when a pick needs it). The title counts in full or without trailing
+  series parentheticals, never cut at a colon (the part before a colon is often the series).
+  Otherwise the pick is refused as `already_read` with a message saying the reader has to
+  name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+
+**Consequences / residuals (named limits):**
+- A book the reader described without naming it ("the one with the clockwork city"), or
+  named by a short form ("House Atreides" for "Dune: House Atreides"), a nickname, a
+  translation or a misspelling, is refused; the message lets the Librarian ask them to name it.
+- Naming is not asking: a reader who mentions a recently read title in passing ("I loved
+  Dune") lets `reader_asked` through for it. A title that is a common word ("It", "Book") is
+  found in ordinary text the same way.
+- Without a conversation (the CLI, the Claude backend today) only a turn message given to
+  `as_turn` counts, so there `reader_asked` cannot lift `already_read`.
+- The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
+  author rows, an initials-only author spelling or a variant title is not marked.
+- A book finished through the To Read list still shows the row state "Finished" with no Save,
+  even when it is offered again as a re-read (unchanged here).
+- The mark is in the chat row only; the To Read card and the app note do not show it.
