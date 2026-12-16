@@ -57,6 +57,7 @@ from agentic_librarian.evals.records import ERROR_KINDS, CaseRecord
 from agentic_librarian.evals.runner import not_run_steps, run_case
 from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
 from agentic_librarian.evals.tracing import configure_tracing
+from agentic_librarian.evals.usage_check import compare_usage, read_usage
 
 logger = logging.getLogger(__name__)
 
@@ -597,7 +598,7 @@ def run_suite(
                 # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
                 pending = ledger.add_pending(repeat_estimate, database, today)
                 predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
-                with run_database(run_url), mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
+                with run_database(run_url) as manager, mlflow.start_run(run_name=f"{config.name}-{repeat}") as run:
                     mlflow.log_params(params)
                     try:
                         _attach_prompts(versions)
@@ -630,6 +631,7 @@ def run_suite(
                             estimate=repeat_estimate,
                             repeat=repeat,
                         )
+                        _check_usage(manager, records)
                 run_ids.append(run.info.run_id)
             except CasesStillRunningError:
                 keep_database = True
@@ -678,6 +680,29 @@ def _unmeasured_diagnosis(cost: RunCost) -> str:
             f" {', '.join(cost.trace_unreadable_case_ids)})"
         )
     return "; ".join(parts)
+
+
+def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
+    """Compare the run database's ``usage`` table with the traces (``usage_check``) and log both.
+
+    Never raises: a failed check is logged, and the run goes on. Warns through the terminal
+    logger, with counts and a percentage only, when any model's usage-table tokens exceed
+    its traced tokens by more than ``usage_check.TOLERANCE``: a paid call the traces missed.
+    """
+    import mlflow
+
+    try:
+        with manager.get_session() as session:
+            rows, searches = read_usage(session)
+        comparison = compare_usage(rows, records, searches)
+        mlflow.log_metrics(comparison.metrics)
+    except Exception:  # noqa: BLE001 - a cross-check, not the charge: it must not stop the run
+        logger.warning("could not compare the usage table with the traces", exc_info=True)
+        return
+    if comparison.over_traced:
+        largest = max(comparison.over_traced.values())
+        logger.warning("usage table above the traced tokens: %s", comparison.over_traced)
+        terminal.usage_over_traced(len(comparison.over_traced), largest * 100 if largest != float("inf") else -1.0)
 
 
 def _best_effort_settle(ledger: SpendLedger, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:

@@ -35,6 +35,10 @@ CASES_STILL_RUNNING = (
 )
 REPEAT_CHARGED = "repeat %d: MLflow run %s, $%.2f charged"
 TRACE_UNREADABLE = "%d message steps whose trace could not be read (cases: %s); charged at the estimate"
+USAGE_OVER_TRACED = (
+    "%d model(s) show more tokens in the app's usage table than in the traces (largest gap %.0f%%; -1 when"
+    " none were traced): paid calls the traces missed; see the run's usage_table_* metrics"
+)
 MESSAGES = (
     CASE_STEP_FAILED,
     CASE_CLONE_FAILED,
@@ -46,6 +50,7 @@ MESSAGES = (
     CASES_STILL_RUNNING,
     REPEAT_CHARGED,
     TRACE_UNREADABLE,
+    USAGE_OVER_TRACED,
 )
 
 
@@ -107,3 +112,8 @@ def repeat_charged(repeat: int, run_id: str, usd: float) -> None:
 def trace_unreadable(count: int, case_ids: tuple[str, ...]) -> None:
     """Message steps whose case trace could not be read back, with case ids."""
     _terminal.warning(TRACE_UNREADABLE, count, _ids(case_ids))
+
+
+def usage_over_traced(models: int, largest_percent: float) -> None:
+    """The usage table shows more tokens than the traces for some models (counts and a percentage only)."""
+    _terminal.warning(USAGE_OVER_TRACED, models, largest_percent)

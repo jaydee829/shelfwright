@@ -60,7 +60,10 @@ NOT_COPIED_TABLES: frozenset[str] = frozenset(
         # snapshot of live library lookups would be stale anyway. Reconsider if
         # check_availability is ever given to an agent.
         "availability_cache",
-        # Daily-quota ledger for the web fallback; written by enrichment, never read by chat.
+        # Daily-quota ledger for the web fallback. Chat can reach it: the enrich_and_persist_work
+        # tool runs the fast pass, whose web fallback (WEB_FALLBACK_MODE=on) reads this cap and
+        # writes a row per search in the run database. Not copied, so a run starts at zero
+        # searches; the baseline pins the fallback off (evals/configs/baseline.toml).
         "web_fallback_searches",
         # Operator review queue for the dedup gate; not read by any chat tool.
         "detected_duplicates",

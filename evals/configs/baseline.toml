@@ -20,3 +20,8 @@ explorer = "gemini-3.5-flash-lite"
 # AgentTool run gets its own count against the same ceiling, so one turn can make up to
 # 60 calls in the Librarian plus 60 in each sub-agent call.
 ADK_MAX_LLM_CALLS = "60"
+# The fast pass's web fallback (a grounded search plus an extraction call, made directly with
+# genai, outside any ADK span) when every catalog scout misses. Prod runs it on; the eval pins
+# it off so the measured cost stays traced. Where prod has it on, a book the catalog lacks
+# reaches prod's Librarian by the web and the eval's by nothing (ADR-095).
+WEB_FALLBACK_MODE = "off"

@@ -423,3 +423,16 @@ def test_a_trace_that_could_not_be_read_is_its_own_kind_and_charged_its_estimate
     # Three scripted message steps: one unreadable, two that never ran (one recorded, one missing).
     assert cost.message_steps == 3
     assert cost.errored_steps == {TRACE_UNREADABLE: 1, NOT_RUN: 2}
+
+
+def test_the_baseline_pins_the_web_fallback_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.enrichment import web_fallback
+
+    config = load_config(REPO_ROOT / "evals" / "configs" / "baseline.toml")
+    assert config.settings["WEB_FALLBACK_MODE"] == "off"
+    monkeypatch.setenv("WEB_FALLBACK_MODE", "on")  # prod's value
+    for setting in MODEL_SETTINGS.values():
+        monkeypatch.setenv(setting, "")
+    monkeypatch.setenv("ADK_MAX_LLM_CALLS", "")
+    apply_config(config)
+    assert web_fallback.enabled() is False

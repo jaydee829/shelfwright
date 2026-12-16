@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -276,6 +277,11 @@ def mlflow_store(tmp_path: Path) -> Iterator[str]:
         mlflow.tracking.fluent._active_experiment_id = saved_experiment
 
 
+@contextmanager
+def _no_session(self: Any) -> Iterator[None]:
+    yield None
+
+
 class Suite:
     """run_suite with every database step and the case runner faked; MLflow is real (sqlite)."""
 
@@ -354,6 +360,9 @@ class Suite:
         monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: self.dropped.append(name))
         monkeypatch.setattr(suite, "run_case", fake_run_case)
         monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
+        self.usage_rows: list[tuple[str, int, int, int]] = []
+        monkeypatch.setattr(suite, "read_usage", lambda session: (self.usage_rows, 0))
+        monkeypatch.setattr(suite._EvalDatabaseManager, "get_session", _no_session)
 
     def run(self, cases: list[Case], ledger: SpendLedger | None = None) -> list[str]:
         return suite.run_suite(
@@ -599,6 +608,24 @@ def test_each_charged_repeat_names_its_run_and_cost_on_the_terminal_even_when_th
     said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
     usd = run.data.metrics["measured_usd"]
     assert f"repeat 1: MLflow run {run.info.run_id}, ${usd:.2f} charged" in said
+
+
+def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    # Each case traced 1M input tokens of "m"; the usage table holds a model no trace saw.
+    faked.usage_rows = [("m", 2_000_000, 0, 2), ("web-fallback-model", 5_000, 100, 2)]
+
+    faked.run(TWO_CASES)
+
+    run = faked.runs()[0]
+    assert run.data.metrics["usage_table_models_over_traced"] == 1
+    assert run.data.metrics["usage_table_input_tokens.web-fallback-model"] == 5_000
+    assert run.data.metrics["traced_input_tokens.m"] == 2_000_000
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(line.startswith("1 model(s) show more tokens in the app's usage table") for line in said)
 
 
 def test_each_case_gets_the_configured_turn_timeout(faked: Suite) -> None:
