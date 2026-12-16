@@ -1955,7 +1955,8 @@ This file documents key architectural decisions, their context, and trade-offs.
   de-duplicated, at most `MAX_BECAUSE_TROPES` = 3, NULL rather than `[]` when none survive)
   and keeps a title only when a work with that title is in THIS reader's history, their
   latest rating of it is not 1 or 2 stars, and it is not the pitched book itself (stored as
-  the catalog title). Anything else, including a wrong type, drops that field. The pick is
+  the catalog title). Amended 2026-12-16: a book on THIS reader's To Read list (state `saved`
+  or `reading`) also counts when it is not in their history; see "Saved books" below. Anything else, including a wrong type, drops that field. The pick is
   never refused over it, and `presented[*]` reports what was kept so the Librarian does not
   give the reader a dropped reason.
 - **Existence only.** Both values are checked for existence, never for truth. What reaches
@@ -1974,6 +1975,15 @@ This file documents key architectural decisions, their context, and trade-offs.
   later rating changes. `because_title` in the payload is null whenever `because_kind` is.
   "Latest rating" is the rating on the most recent read that has one, so an unrated re-read
   does not hide an earlier rating.
+- **Saved books (owner decision 2026-12-16, GH #193).** A title on the reader's To Read list
+  is a valid `because_title`, worded `because_kind: "saved"` ("Because you saved"). Counted:
+  `to_read.state` in `saved` or `reading` (`TO_READ_ACTIVE_STATES`, the entries a reader calls
+  "on my list"); not `finished` (it is in history then) or `removed`. History decides whenever
+  the book is in it (a 1-2 star rating drops the reason even when it is also saved; a read and
+  saved book is `loved`/`read`); the list is consulted only for titles history did not find, in
+  one extra query. When two saved works share a title the most recently saved is named. Judged
+  at read time like the rest: removed and never read, no line; read since, `loved`/`read`.
+  Librarian prompt version 2 (ADR-096) allows the To Read list in `because_title`.
 - **Highlighted first.** `GET /api/to-read` returns `because_tropes` filtered to names
   still linked to the work (in ranked order, spelled as the catalog does now) and puts them
   first in `tropes`, even when they rank below the top five; five chips in total, no

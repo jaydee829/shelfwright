@@ -118,3 +118,15 @@ HITS = {
 )
 def test_because_line_is_decided_at_read_time(stored, expected):
     assert pitches.because_line(HITS, stored) == expected
+
+
+def test_a_saved_book_is_a_reason_worded_saved():
+    """Owner decision 2026-12-16: a book on the To Read list echoes a pick like a read one,
+    and its rating is not consulted (it has none: it is not in the reader's history)."""
+    hits = {"the left hand of darkness": pitches.HistoryTitle(None, "The Left Hand of Darkness", None, saved=True)}
+    assert pitches.because_line(hits, "the left hand of DARKNESS") == ("The Left Hand of Darkness", "saved")
+
+
+def test_a_history_hit_is_never_worded_saved():
+    assert not pitches.HistoryTitle(None, "Artemis", None).saved
+    assert pitches.because_line(HITS, "Artemis") == ("Artemis", "read")

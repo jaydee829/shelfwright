@@ -76,7 +76,19 @@ def test_the_public_names_are_the_current_renderings():
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
     assert prompts.render_librarian("claude") == prompts.LIBRARIAN_INSTRUCTION
     assert prompts.render_librarian("adk") == services.ADK_LIBRARIAN_INSTRUCTION
-    assert _sha(services.ADK_LIBRARIAN_INSTRUCTION) == GOLDEN_SHA256["librarian_adk"]
+
+
+def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
+    """2026-12-16: a saved book may be a pick's reason. Version 1 stays byte-identical to main's
+    (the golden tests above render it from history/); nothing else in the prompt moved."""
+    old = _words(prompts.render_librarian("adk", version=1))
+    new = _words(prompts.render_librarian("adk", version=2))
+    assert new == old.replace(
+        "only a book from the reader's history, by its exact title.",
+        "only a book from the reader's history or their To Read list, by its exact title.",
+    )
+    assert new != old
+    assert prompts.chat_prompt_versions()["librarian"].version == 2
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------

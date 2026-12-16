@@ -63,7 +63,7 @@ MAX_BECAUSE_TROPES = 3
 # Longer than any real title: a longer string is the model's prose, not a title to look up.
 MAX_BECAUSE_TITLE_CHARS = 300
 
-BecauseKind = Literal["loved", "read"]
+BecauseKind = Literal["loved", "read", "saved"]
 
 ROW_STATES = ("none", "saved", "reading", "finished", "dismissed")
 
@@ -198,16 +198,19 @@ def block_reason(
 #
 # `because_tropes` and `because_title` are the Librarian's own account of a pitch. They are
 # checked for EXISTENCE only (the trope is on the work; the title is in this reader's
-# history), never for truth. A value that fails the check is dropped; the pick is never
+# history or on their To Read list), never for truth. A value that fails the check is dropped; the pick is never
 # refused over it.
 
 
 class HistoryTitle(NamedTuple):
-    """A title in the reader's history, as `history_titles` found it."""
+    """A title that can be a pick's reason, as `history_titles` found it: a book in the
+    reader's history (`saved` False, `rating` their latest) or, failing that, one on their
+    To Read list (`saved` True, no rating)."""
 
     work_id: UUID | None
     title: str
     rating: int | None
+    saved: bool = False
 
 
 def because_kind(rating: int | None) -> BecauseKind | None:
@@ -259,8 +262,13 @@ def supplies_because(because_tropes: Any, because_title: Any) -> bool:
 
 
 def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
-    """Which of `titles` are books this reader has read, keyed by normalized title. One
-    query however many titles.
+    """Which of `titles` are books this reader has read, or failing that has on their To
+    Read list (saved or being read), keyed by normalized title. One query however many
+    titles, plus one more for those not found in history.
+
+    History decides whenever the book is in it, so a book both read and saved is judged by
+    its rating. Only a title not in history is looked up on the list (owner decision
+    2026-12-16); when two saved works share a title, the most recently saved one is named.
 
     The rating is the reader's LATEST rating: that of their most recent read that carries
     one, so an unrated re-read does not hide an earlier five stars. When two catalog works
@@ -284,15 +292,30 @@ def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) ->
             found[key] = HistoryTitle(work_id, title, rating)
         elif hit.rating is None and rating is not None:
             found[key] = hit._replace(rating=rating)
+    unread = keys - found.keys()
+    if unread:
+        listed = session.execute(
+            select(Work.id, Work.title)
+            .join(ToRead, ToRead.work_id == Work.id)
+            .where(
+                ToRead.user_id == user_id,
+                ToRead.state.in_(TO_READ_ACTIVE_STATES),
+                _normalized_col(Work.title).in_(unread),
+            )
+            .order_by(ToRead.created_at.desc(), ToRead.id)
+        )
+        for work_id, title in listed:
+            found.setdefault(_normalize(title), HistoryTitle(work_id, title, None, saved=True))
     return found
 
 
 def because_line(hits: dict[str, HistoryTitle], stored_title: Any) -> tuple[str | None, BecauseKind | None]:
     """(title, kind) of the "because" line for a pitch's stored `because_title`, judged
     against the reader's history as it is NOW (`hits` from `history_titles`). Both are
-    None when the book has left their history or they have since rated it 1 or 2."""
+    None when the book has left their history (or their list, if it was only saved) or they
+    have since rated it 1 or 2."""
     hit = hits.get(_normalize(stored_title)) if isinstance(stored_title, str) else None
-    kind = because_kind(hit.rating) if hit else None
+    kind = ("saved" if hit.saved else because_kind(hit.rating)) if hit else None
     return (hit.title, kind) if hit and kind else (None, None)
 
 
@@ -308,8 +331,9 @@ def validate_because(
 
     Returns:
         (tropes, title). Tropes as `match_because_tropes` against the work's tropes. The
-        title as the catalog spells it, when it is in this reader's history, their latest
-        rating of it is not 1 or 2 stars, and it is not the pitched book itself; else None.
+        title as the catalog spells it, when it is in this reader's history (their latest
+        rating of it not 1 or 2 stars) or, if not in history, on their To Read list, and it
+        is not the pitched book itself; else None.
     """
     tropes = None
     if isinstance(because_tropes, list) and because_tropes:

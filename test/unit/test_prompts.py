@@ -43,7 +43,7 @@ CHARTER_PARITY_PHRASES = [
     "only tropes the tools returned for that book",
     "Copy them from that book's 'tropes' list in the tool result, spelled exactly",
     "If its 'tropes' list is empty, send none",
-    "only a book from the reader's history",
+    "only a book from the reader's history or their To Read list",
     "never give the reader a reason that was dropped",
     # ADR-073: the book presented or saved is the book named.
     "The book you present must be the book you name",
