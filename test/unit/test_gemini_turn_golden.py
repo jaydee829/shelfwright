@@ -377,6 +377,37 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     _assert_scripts_spent()
 
 
+def test_the_web_opener_warms_the_vocabulary_once_before_building_any_agent(monkeypatch, search_log):
+    """The web chat's turn awaits the style-tag warm-up before the mesh is built (GH #220), so
+    the Analyst's prompt lists the database's tags, not the seed, whenever they load in time.
+    The warm-up is replaced by a recorder: no database and no bounded wait are involved."""
+    scripts = scripted(monkeypatch)
+    rows = capture_usage(monkeypatch)
+    stored = capture_transcript(monkeypatch, ITEMS)
+
+    def strict_load() -> Vocabulary:
+        raise AssertionError("the web path must not load the vocabulary strictly")
+
+    order = _record_build_order(monkeypatch, strict_load)
+
+    async def warm(*args: object, **kwargs: object) -> None:
+        order.append("vocabulary warmed")
+
+    monkeypatch.setattr(style_tags, "awarm", warm)
+    scripts["Librarian"] = [text(REPLY, usage(400, 40), CHAT_MODEL)]
+
+    result = asyncio.run(turn.run_turn(_plan(), MESSAGE, USER, open_conversation=api_main._open_conversation))
+
+    assert order == ["vocabulary warmed"] + ["model built"] * 4
+    assert result.reply == REPLY and result.items == ITEMS
+    assert stored == [(CONVERSATION, "user", MESSAGE, None), (CONVERSATION, "assistant", REPLY, TURN)]
+    assert row_tuples(rows) == [("gemini", CHAT_MODEL, 400, 40, USER, CONVERSATION, "app")]
+    assert [(r.agent, r.contents) for r in RECEIVED] == [("Librarian", _SEEN)]
+    assert _sha256(RECEIVED[0].system_instruction) == LIBRARIAN_SYSTEM_SHA256
+    assert search_log == []
+    _assert_scripts_spent()
+
+
 def test_the_eval_opener_raises_a_failed_vocabulary_load_before_building_any_agent(monkeypatch, search_log):
     """A measurement must not run on the seed list when the run database's tags cannot be
     read (GH #220): the load's own error reaches the caller, and no agent is built or called."""
