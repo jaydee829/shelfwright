@@ -1109,8 +1109,8 @@ def test_thread_state_ignores_a_user_message_that_carries_a_turn_id(session, wor
 # --- a saved book is a reason too (2026-12-16) ---------------------------------------------------
 
 
-def _save(session, title, *, user_id=ME, state="saved", work_id=None):
-    wid = work_id or make_work(session, title)
+def _save(session, title, *, user_id=ME, state="saved", work_id=None, author=None):
+    wid = work_id or make_work(session, title, author)
     session.add(ToRead(user_id=user_id, work_id=wid, source="reader", state=state))
     session.commit()
     return wid
@@ -1159,8 +1159,8 @@ def test_a_book_both_read_and_saved_gets_the_history_kind(session, work_id):
 
 
 def test_two_saved_works_sharing_a_title_name_the_most_recently_saved(session, work_id):
-    older = _save(session, "Twin Title")
-    newer = _save(session, "Twin Title")
+    older = _save(session, "Twin Title", author="First Author")
+    newer = _save(session, "Twin Title", author="Second Author")
     hit = service.history_titles(session, user_id=ME, titles=["Twin Title"])["twin title"]
     assert hit.work_id == newer != older
 
