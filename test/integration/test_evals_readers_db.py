@@ -297,8 +297,11 @@ def test_seed_then_clone_twice_isolates_each_case(template: Engine) -> None:
             )
             for t in _to_read(session, report.user_id)
         ]
-        clone_a = clone_reader(session, report.user_id, shift_days=14, label="case_a")
-        clone_b = clone_reader(session, report.user_id, shift_days=45, label="case-b")
+        # The run's clock is set past every shifted value: this test pins the shift itself
+        # (test_a_clone_never_dates_a_row_in_the_future pins the clamp).
+        later = datetime(2030, 1, 1, tzinfo=UTC)
+        clone_a = clone_reader(session, report.user_id, shift_days=14, label="case_a", now=later)
+        clone_b = clone_reader(session, report.user_id, shift_days=45, label="case-b", now=later)
         session.commit()
 
     assert len({report.user_id, clone_a, clone_b}) == 3
@@ -390,3 +393,39 @@ def test_seeding_refuses_a_database_not_named_eval() -> None:
             seed_template_reader(session, PERSONA, seeded_on=SEEDED_ON)
     finally:
         engine.dispose()
+
+
+def test_a_clone_never_dates_a_row_in_the_future(template: Engine) -> None:
+    """A real reader copied at 15:00 has rows from that afternoon; cloned a day later at 09:00
+    with a one-day shift they would land six hours ahead of the run's clock."""
+    with Session(template) as session:
+        books = _catalog(session)
+        user = User(id=uuid4(), email=template_email("late_reader"), display_name="t")
+        session.add(user)
+        session.flush()
+        copied_at = datetime(2031, 3, 9, 15, tzinfo=UTC)
+        session.add(
+            Suggestions(id=uuid4(), user_id=user.id, work_id=books["salt"], status="Suggested", suggested_at=copied_at)
+        )
+        session.add(
+            ReadingHistory(
+                id=uuid4(),
+                user_id=user.id,
+                edition_id=_edition(session, books["lanterns"], "ebook"),
+                date_completed=date(2031, 3, 9),
+            )
+        )
+        session.commit()
+        template_id = user.id
+
+    now = datetime(2031, 3, 10, 9, tzinfo=UTC)
+    with Session(template) as session:
+        clone = clone_reader(session, template_id, shift_days=1, label="late", now=now)
+        session.commit()
+
+    with Session(template) as session:
+        (pitch,) = _pitches(session, clone)
+        assert pitch.suggested_at == now
+        assert pitch.verdict_at is None  # NULL stays NULL, not the run's clock
+        ((_edition_id, started, completed, _rating, _notes),) = _history(session, clone)
+        assert completed == date(2031, 3, 10) and started is None

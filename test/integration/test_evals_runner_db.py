@@ -184,3 +184,25 @@ def test_message_then_save_press_records_picks_and_the_list_change(database: Eng
         assert session.execute(select(func.count()).where(ReadingHistory.user_id == template_user)).scalar_one() == 1
         saved = session.execute(select(ToRead).where(ToRead.user_id == clone.id)).scalar_one()
         assert saved.work_id == works["Second Pick"] and saved.source == "chat"
+
+
+def test_the_usage_check_reads_the_run_databases_usage_table(database: Engine) -> None:
+    from agentic_librarian.db.models import Usage, WebFallbackSearch
+    from agentic_librarian.evals.usage_check import read_usage
+
+    with Session(database) as session:
+        user = User(id=uuid4(), email="eval-case+usage@example.invalid", display_name="u")
+        session.add(user)
+        session.flush()
+        for model, tokens_in, tokens_out in (("m-001", 100, 10), ("m-001", 50, 5), ("gemini-embedding-001", 7, 0)):
+            session.add(
+                Usage(user_id=user.id, vendor="gemini", model=model, input_tokens=tokens_in, output_tokens=tokens_out)
+            )
+        session.add(WebFallbackSearch(outcome="pending"))
+        session.commit()
+
+    with Session(database) as session:
+        rows, searches = read_usage(session)
+
+    assert rows == [("gemini-embedding-001", 7, 0, 1), ("m-001", 150, 15, 2)]
+    assert searches == 1

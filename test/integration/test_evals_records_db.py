@@ -42,7 +42,8 @@ pytestmark = pytest.mark.db_integration
 
 DB_NAME = "eval_test_records"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Far from the real date, so a rule that read the clock instead of `today` would fail.
+# Far from the real date, so a rule that read the clock instead of `today` (or the `now`
+# given for the cooldown) would fail.
 TODAY = date(2031, 3, 10)
 
 
@@ -219,7 +220,8 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         bare_id, tagged_id = str(bare.id), str(tagged_pitch.id)
 
     with Session(database) as session:
-        state = reader_state(session, user_id, today=TODAY)
+        # The cooldown is judged on the clock given here, as the app judges it on its own.
+        state = reader_state(session, user_id, today=TODAY, now=_at(TODAY, 12))
         picks = picks_for_turn(session, user_id, turn_id)
         # Another reader asking about this turn sees none of its books.
         assert picks_for_turn(session, UUID(int=0), turn_id) == ()
