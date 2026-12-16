@@ -83,7 +83,9 @@ def capture_mesh_declarations() -> dict:
 def write_snapshot() -> None:
     """Write the mesh's declarations to the snapshot file (run with `mesh_env`'s environment)."""
     SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
-    SNAPSHOT.write_text(json.dumps(capture_mesh_declarations(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    SNAPSHOT.write_text(
+        json.dumps(capture_mesh_declarations(), indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def test_every_agent_and_tool_declaration_matches_the_snapshot_taken_on_main(mesh_env: None) -> None:
