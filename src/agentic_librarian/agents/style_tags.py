@@ -211,6 +211,10 @@ class ApprovedVocabularyCache:
         threading.Thread(target=run, name="style-tags-refresh", daemon=True).start()
         return future
 
+    def install(self, vocabulary: Vocabulary) -> None:
+        """Cache ``vocabulary`` as loaded from the current source, as if a load had returned it."""
+        self._entry = _Entry(vocabulary, self._clock(), _ref(self._current_source()))
+
     def reset(self) -> None:
         """Forget the cached vocabulary, so the next ``refresh`` loads."""
         self._entry = None
@@ -218,9 +222,7 @@ class ApprovedVocabularyCache:
     def _load(self, fallback: Vocabulary, source: object | None) -> Vocabulary:
         failing = self._failing_on is not None and self._failing_on() is source
         try:
-            vocabulary = self._loader()
-            if not any(f.approved_names for f in vocabulary.fields_for(Entity.WORK)):
-                raise ValueError("the database holds no approved book style tag")
+            vocabulary = require_approved_book_tag(self._loader())
         except Exception as error:  # noqa: BLE001 - see the module docstring: never fail a turn
             if not failing:
                 self._failing_on = _ref(source)
@@ -240,6 +242,17 @@ class ApprovedVocabularyCache:
             sum(len(f.approved_names) for f in vocabulary.fields_for(Entity.WORK)),
         )
         return vocabulary
+
+
+def require_approved_book_tag(vocabulary: Vocabulary) -> Vocabulary:
+    """``vocabulary``, or ValueError when no book field has an approved tag.
+
+    The cache treats such a vocabulary as a failed load; so does the eval, which must record
+    the text the agents were given.
+    """
+    if not any(f.approved_names for f in vocabulary.fields_for(Entity.WORK)):
+        raise ValueError("the database holds no approved book style tag")
+    return vocabulary
 
 
 def database_manager() -> object:
@@ -272,6 +285,19 @@ _CACHE = ApprovedVocabularyCache(load_from_database, source=database_manager)
 def current() -> Vocabulary:
     """The process cache's vocabulary. Never loads."""
     return _CACHE.current()
+
+
+def load_strict() -> Vocabulary:
+    """Load the current database's vocabulary into the process cache, or raise.
+
+    For a measurement (the eval harness), where the web path's fallback to the seed after a
+    failed or slow load would make the agents run on text other than the one recorded. No
+    time bound beyond the query's own timeouts; any failure propagates and nothing is cached.
+    Blocking: call it off the event loop.
+    """
+    vocabulary = require_approved_book_tag(load_from_database())
+    _CACHE.install(vocabulary)
+    return vocabulary
 
 
 def analyst_instruction() -> str:

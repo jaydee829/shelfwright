@@ -251,15 +251,17 @@ def _template_vocabulary(url: str) -> Any:
     """The style vocabulary of the template database; a run database is a copy of it.
 
     Raises when the database cannot give one (say, a snapshot from before the vocabulary
-    table): the chat agents would fall back to the seed list, and a run must not record a
-    prompt it did not use.
+    table) or it holds no approved book tag: the web chat would fall back to the seed list,
+    and a run must not record a prompt it did not use. The runner's opener loads the same
+    way (``style_tags.load_strict``), so every turn gets the text recorded here.
     """
+    from agentic_librarian.agents.style_tags import require_approved_book_tag
     from agentic_librarian.style_vocab.service import load_vocabulary
 
     engine = _engine(url)
     try:
         with Session(engine) as session:
-            return load_vocabulary(session)
+            return require_approved_book_tag(load_vocabulary(session))
     finally:
         engine.dispose()
 

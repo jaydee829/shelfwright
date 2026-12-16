@@ -4584,10 +4584,15 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
 - **Prompt files (ADR-096):** the Analyst's text is `prompt_files/analyst.md` with a
   `{style_tags}` placeholder, so this change alters no prompt text and no prompt version:
   only the value rendered into the placeholder moves from the seed's to the database's.
-- **Eval runs (ADR-095):** `run_suite` loads the template database's vocabulary and records
-  the Analyst's text rendered from it (`chat_prompt_versions(vocabulary)`), not the seed's.
-  Each run database swaps `mcp.server.db_manager`, so the cache treats its entry as absent
-  and the first turn of a run loads from that database (a copy of the template).
+- **Eval runs (ADR-095):** a measurement never runs on the seed fallback. `open_eval_conversation`
+  builds the runner itself, which skips the web path's `awarm`, so it first calls
+  `style_tags.load_strict()` (off the loop): the run database's vocabulary is loaded without
+  the 2 s bound and installed in the cache for the run's manager (`run_database` swaps
+  `mcp.server.db_manager`). A failed load, or one with no approved book tag, raises and the
+  step is recorded as failed. `run_suite` records the Analyst's text rendered from the template
+  database's vocabulary (`_template_vocabulary`, which applies the same no-approved-tag check
+  and raises), and a run database is a copy of the template, so the recorded and the received
+  text agree. The web path is unchanged.
 
 ### ADR-095: The Librarian eval suite (part 1): scripted cases on throwaway local copies of a catalog snapshot, measured from MLflow traces, under spend caps that hold while a repeat runs (2026-12-15)
 

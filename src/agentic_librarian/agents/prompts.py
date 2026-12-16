@@ -167,7 +167,9 @@ def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, 
 
 
 # The seed's rendering. The agents themselves are built with the database's tags
-# (agents/style_tags); this constant is what they receive while the database holds the seed.
+# (agents/style_tags): the web chat's turn warms them with a bounded wait and falls back to
+# the seed list, the eval opener loads them without that fallback or raises. This constant is
+# what the agents receive only while the database holds the seed (or on the web fallback).
 ANALYST_INSTRUCTION = analyst_instruction()
 EXPLORER_INSTRUCTION = render_chat_prompt("explorer")
 CRITIC_INSTRUCTION = render_chat_prompt("critic")

@@ -1385,3 +1385,44 @@ def test_the_run_databases_pool_grows_with_the_workers(workers: int, size: int) 
     with suite.run_database("postgresql://u:p@localhost:5432/eval_run_x", workers) as manager:
         assert manager.engine.pool.size() == size
         assert manager.engine.pool._max_overflow == size  # noqa: SLF001
+
+
+def test_the_template_vocabulary_raises_on_a_failed_load_and_disposes_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disposed: list[bool] = []
+
+    class Engine:
+        def dispose(self) -> None:
+            disposed.append(True)
+
+    monkeypatch.setattr(suite, "_engine", lambda url: Engine())
+
+    class Boom:
+        def __init__(self, engine: Any) -> None: ...
+        def __enter__(self) -> Any:
+            raise ConnectionError("no database")
+
+        def __exit__(self, *exc: Any) -> None: ...
+
+    monkeypatch.setattr(suite, "Session", Boom)
+    with pytest.raises(ConnectionError):
+        suite._template_vocabulary("postgresql://u:p@localhost/x")
+    assert disposed == [True]
+
+
+def test_the_template_vocabulary_refuses_one_with_no_approved_book_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from agentic_librarian.style_vocab import service
+    from agentic_librarian.style_vocab.service import vocabulary_from_rows
+
+    disposed: list[bool] = []
+    engine = type("E", (), {"dispose": lambda self: disposed.append(True)})()
+    monkeypatch.setattr(suite, "_engine", lambda url: engine)
+    monkeypatch.setattr(suite, "Session", lambda e: nullcontext(object()))
+    monkeypatch.setattr(service, "load_vocabulary", lambda session: vocabulary_from_rows([]))
+
+    with pytest.raises(ValueError, match="no approved book style tag"):
+        suite._template_vocabulary("postgresql://u:p@localhost/x")
+    assert disposed == [True]
