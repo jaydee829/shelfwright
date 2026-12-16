@@ -17,6 +17,7 @@ import logging
 from uuid import UUID
 
 import pytest
+from google.adk.tools import AgentTool
 
 from agentic_librarian.agents import runtime, services
 from agentic_librarian.api import main as api_main
@@ -43,6 +44,12 @@ from test.unit.adk_scripted import (
     text,
     usage,
 )
+from test.unit.test_adk_mesh_declarations import mesh_env  # noqa: F401 - a fixture, used by pytestmark
+
+# Every test starts from the default environment, as the snapshot does: a developer's `.env`
+# setting ADK_MAX_LLM_CALLS, a model or an ADK flag would otherwise fail these tests for a
+# reason that is not a change in behaviour.
+pytestmark = pytest.mark.usefixtures("mesh_env")
 
 USER = UUID("00000000-0000-4000-8000-0000000000b1")
 CONVERSATION = UUID("00000000-0000-4000-8000-0000000000c1")
@@ -188,6 +195,20 @@ def _stream(plan: TurnPlan, open_conversation: object) -> list[tuple[str, dict]]
     return _frames(asyncio.run(collect()))
 
 
+def _mesh_callbacks(root: object) -> list[tuple[str, list]]:
+    """Each agent of the mesh with its after-model callbacks, root first, through the
+    `AgentTool` tools: a read-only walk, unlike `attach_model_facts`, which also attaches."""
+    reached: list = []
+    pending = [root]
+    while pending:
+        agent = pending.pop(0)
+        if any(agent is seen for seen in reached):
+            continue
+        reached.append(agent)
+        pending.extend(tool.agent for tool in agent.tools if isinstance(tool, AgentTool))
+    return [(agent.name, list(agent.canonical_after_model_callbacks)) for agent in reached]
+
+
 def _assert_scripts_spent() -> None:
     leftovers = {agent: len(entries) for agent, entries in SCRIPTS.items() if entries}
     assert not leftovers, f"scripted answers never requested: {leftovers}"
@@ -244,10 +265,14 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     recall_seen = record_tool(monkeypatch, "recall_pitches", RECALLED)
     history_seen = record_tool(monkeypatch, "check_reading_history", HISTORY_CHECK)
     runners: list = []
+    callbacks_at_open: list = []
     real_start = runtime.astart_conversation
 
     async def spy_start(**kwargs: object) -> object:
         runners.append(kwargs["runner"])
+        # Read before the turn runs and before this test calls attach_model_facts itself,
+        # so only the opener can have put the callback there.
+        callbacks_at_open.append(_mesh_callbacks(kwargs["runner"].agent))
         return await real_start(**kwargs)
 
     monkeypatch.setattr(runtime, "astart_conversation", spy_start)
@@ -281,15 +306,18 @@ def test_the_eval_opener_runs_the_same_turn_with_model_facts_first_on_every_agen
     assert _sha256(RECEIVED[0].system_instruction) == LIBRARIAN_SYSTEM_SHA256
     _assert_calls_as_on_main()
     (spied_runner,) = runners
-    agents = runner_mod.attach_model_facts(spied_runner.agent)  # walk only; attaching twice adds nothing
-    assert [a.name for a in agents] == ["Librarian", "Analyst", "Explorer", "Critic"]
-    assert all(a.canonical_after_model_callbacks[0] is record_model_facts for a in agents)
-    assert [[cb.__qualname__ for cb in a.canonical_after_model_callbacks] for a in agents] == [
-        ["record_model_facts"],
-        ["record_model_facts"],
-        ["record_model_facts", "_log_explorer_search"],
-        ["record_model_facts"],
+    (at_open,) = callbacks_at_open
+    assert [(name, [cb.__qualname__ for cb in callbacks]) for name, callbacks in at_open] == [
+        ("Librarian", ["record_model_facts"]),
+        ("Analyst", ["record_model_facts"]),
+        ("Explorer", ["record_model_facts", "_log_explorer_search"]),
+        ("Critic", ["record_model_facts"]),
     ]
+    assert all(callbacks[0] is record_model_facts for _, callbacks in at_open)
+    # Attaching again walks the same agents in the same order and adds nothing.
+    agents = runner_mod.attach_model_facts(spied_runner.agent)
+    assert [a.name for a in agents] == ["Librarian", "Analyst", "Explorer", "Critic"]
+    assert _mesh_callbacks(spied_runner.agent) == at_open
     _assert_scripts_spent()
 
 
