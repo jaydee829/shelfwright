@@ -479,13 +479,50 @@ def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
 def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> None:
     from agentic_librarian.evals.config import OverBudgetError
 
-    faked.tokens_per_case = 4_900_000  # $4.90 a case against a $5 cap
+    # $2.45 a case: $4.90 in repeat 1, under the $5 cap, leaving less than repeat 2's estimate.
+    faked.tokens_per_case = 2_450_000
 
     with pytest.raises(OverBudgetError, match="already spent by this run"):
         faked.run(TWO_CASES)
 
     assert len(faked.created) == 1 and len(faked.dropped) == 1
-    assert faked.ledger.month_total(date.today()) == pytest.approx(9.8)
+    assert faked.ledger.month_total(date.today()) == pytest.approx(4.9)
+
+
+def test_once_a_repeat_has_spent_past_the_cap_no_new_case_starts_and_the_run_stops(faked: Suite) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+    from agentic_librarian.evals.records import NOT_RUN
+
+    faked.tokens_per_case = 6_000_000  # $6 for the first case against a $5 cap
+    cases = [*TWO_CASES, _case(_say("three"), case_id="c")]
+
+    with pytest.raises(OverBudgetError, match=r"repeat 1 measured \$6.00"):
+        faked.run(cases)
+
+    # workers=1: the first case ran and passed the cap, so the other two never started.
+    assert [s["case"] for s in faked.seen] == ["a"]
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert faked.ledger.month_total(date.today()) == pytest.approx(6.0)
+    assert faked.ledger.pending(date.today()) == []
+    (run,) = faked.runs()
+    assert run.data.metrics["measured_usd"] == pytest.approx(6.0)
+    import mlflow
+
+    traces = mlflow.search_traces(run_id=run.info.run_id, return_type="list")
+    skipped = [
+        CaseRecord.from_dict(t.data.spans[0].outputs)
+        for t in traces
+        if t.data.spans[0].outputs and t.data.spans[0].outputs["case_id"] != "a"
+    ]
+    assert sorted(r.case_id for r in skipped) == ["b", "c"]
+    assert all(
+        s.error_kind == NOT_RUN and s.error == f"not run: {suite.OVER_BUDGET_REASON}" for r in skipped for s in r.steps
+    )
+
+
+def test_each_case_gets_the_configured_turn_timeout(faked: Suite) -> None:
+    faked.run(TWO_CASES)
+    assert {s["turn_timeout"] for s in faked.seen} == {_config().turn_timeout_seconds}
 
 
 def test_a_prompt_attach_failure_stops_the_repeat_before_any_case_or_charge(

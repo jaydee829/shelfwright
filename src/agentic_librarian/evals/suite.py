@@ -38,6 +38,7 @@ from agentic_librarian.evals.config import (
     MODEL_SETTINGS,
     MONTH_CAP_USD,
     EvalConfig,
+    OverBudgetError,
     Prices,
     RunCost,
     SpendLedger,
@@ -423,7 +424,14 @@ def _predict_fn(
             return record.to_dict()
         usd = 0.0
         try:
-            record = run_case(case, template_users=template_users, shift_days=shift_days, today=today, stop=control)
+            record = run_case(
+                case,
+                template_users=template_users,
+                shift_days=shift_days,
+                today=today,
+                stop=control,
+                turn_timeout=config.turn_timeout_seconds,
+            )
             usd = _record_usd(record, cases, config, prices)
             with lock:
                 records.append(record)
@@ -519,6 +527,7 @@ def run_suite(
         "config.repeats": config.repeats,
         "config.workers": config.workers,
         "config.max_usd": config.max_usd,
+        "config.turn_timeout_seconds": config.turn_timeout_seconds,
         **{f"models.{agent}": model for agent, model in config.models.items()},
         **{f"settings.{key}": value for key, value in config.settings.items()},
         "git_revision": revision,
@@ -605,6 +614,11 @@ def run_suite(
                 raise UnmeasuredCallsError(
                     f"{_unmeasured_diagnosis(cost)}; they were charged at the estimate and the run stopped after"
                     f" repeat {repeat}"
+                )
+            if control.over_budget:
+                raise OverBudgetError(
+                    f"repeat {repeat} measured ${control.spent_usd:.2f}, past the ${control.budget_usd:.2f} the run"
+                    " had left under its caps; the cases after that were not run and the run stopped"
                 )
     return run_ids
 

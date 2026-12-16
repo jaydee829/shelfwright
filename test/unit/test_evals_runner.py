@@ -76,6 +76,7 @@ class FakeApp:
         self.sessions = 0
         self.conversations: dict[UUID, UUID] = {}
         self.emit_spans = False
+        self.sub_agent_result: str | None = None
 
     # session layer
     @contextmanager
@@ -123,7 +124,7 @@ class FakeApp:
                     raise RuntimeError(app.error_text or "model unavailable")
                 _conversation, turn_id = turn_context.get_turn()
                 if app.emit_spans:
-                    _emit_adk_like_spans(len(app.sent))
+                    _emit_adk_like_spans(len(app.sent), app.sub_agent_result)
                 count = app.picks_per_send[len(app.sent) - 1] if len(app.sent) <= len(app.picks_per_send) else 0
                 app.picks_by_turn[turn_id] = tuple(_pick(i, uuid4()) for i in range(count))
                 return f"reply {len(app.sent)}"
@@ -145,9 +146,22 @@ class FakeApp:
         return {"pitch_id": str(pitch_id), "state": "dismissed"}
 
 
-def _emit_adk_like_spans(turn: int) -> None:
+def _emit_adk_like_spans(turn: int, sub_agent_result: str | None = None) -> None:
     """Spans shaped like ADK's (design spec, "Spike results"), under the current turn span."""
     import mlflow
+
+    if sub_agent_result is not None:
+        with mlflow.start_span(name="execute_tool Critic") as sub_agent:
+            sub_agent.set_attributes(
+                {
+                    "gen_ai.agent.name": "Librarian",
+                    "gen_ai.operation.name": "execute_tool",
+                    "gen_ai.tool.name": "Critic",
+                    "gen_ai.tool.type": "AgentTool",
+                    "gen_ai.tool.call.arguments": {"request": "check these"},
+                    "gen_ai.tool.call.result": sub_agent_result,
+                }
+            )
 
     with mlflow.start_span(name="invoke_agent Librarian") as agent:
         agent.set_attributes({"gen_ai.agent.name": "Librarian"})
@@ -368,6 +382,122 @@ def test_a_stop_mid_case_finishes_the_step_under_way_and_runs_no_more(app: FakeA
     assert (press.error_kind, last.error_kind) == (NOT_RUN, NOT_RUN)
     # Asked before the copy and before each step it reached.
     assert asked == [0, 0, 1]
+
+
+def test_a_turn_past_its_timeout_is_an_errored_step_and_ends_the_case(app: FakeApp) -> None:
+    import asyncio
+
+    from agentic_librarian.evals.records import TIMED_OUT
+
+    async def never_answers(**kwargs: Any) -> Any:
+        class Conversation:
+            async def asend(self, message: str) -> str:
+                await asyncio.Event().wait()
+                return "unreachable"
+
+            def close(self) -> None:
+                pass
+
+        return Conversation()
+
+    record = runner.run_case(
+        _case(_say("one"), _say("two", "answer")),
+        template_users={"cosy": TEMPLATE_USER},
+        shift_days=SHIFT,
+        today=TODAY,
+        open_conversation=never_answers,
+        turn_timeout=0.05,
+    )
+
+    (step,) = record.steps
+    assert step.error_kind == TIMED_OUT and step.turn_id is not None
+    assert step.error is not None and "timeout" in step.error
+
+
+def test_a_timeout_raised_inside_the_turn_is_not_the_turns_own_timeout(app: FakeApp) -> None:
+    from agentic_librarian.evals.records import FAILED_BEFORE_MODEL_CALL
+
+    async def opener(**kwargs: Any) -> Any:
+        class Conversation:
+            async def asend(self, message: str) -> str:
+                raise TimeoutError("an HTTP read timed out")
+
+            def close(self) -> None:
+                pass
+
+        return Conversation()
+
+    record = runner.run_case(
+        _case(_say("one")),
+        template_users={"cosy": TEMPLATE_USER},
+        shift_days=SHIFT,
+        today=TODAY,
+        open_conversation=opener,
+        turn_timeout=60,
+    )
+    assert record.steps[0].error_kind == FAILED_BEFORE_MODEL_CALL
+
+
+def test_a_turn_that_hits_the_model_call_ceiling_is_recorded_as_such(app: FakeApp) -> None:
+    from google.adk.agents.invocation_context import LlmCallsLimitExceededError
+
+    from agentic_librarian.evals.records import CALL_CEILING
+
+    async def runaway(**kwargs: Any) -> Any:
+        class Conversation:
+            async def asend(self, message: str) -> str:
+                raise LlmCallsLimitExceededError("Max number of llm calls limit of `60` exceeded")
+
+            def close(self) -> None:
+                pass
+
+        return Conversation()
+
+    record = runner.run_case(
+        _case(_say("one")),
+        template_users={"cosy": TEMPLATE_USER},
+        shift_days=SHIFT,
+        today=TODAY,
+        open_conversation=runaway,
+    )
+    assert record.steps[0].error_kind == CALL_CEILING
+
+
+def test_a_sub_agent_that_hits_the_ceiling_errors_the_step_although_the_turn_answered(
+    app: FakeApp, mlflow_store: str
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.records import CALL_CEILING
+
+    mlflow.set_tracking_uri(mlflow_store)
+    mlflow.set_experiment("runner-ceiling")
+    app.emit_spans = True
+    app.sub_agent_result = "Error running sub-agent: Max number of llm calls limit of `60` exceeded"
+
+    @mlflow.trace(name="case", span_type="CHAIN")
+    def predict() -> CaseRecord:
+        return _run(app, _case(_say("one")))
+
+    (step,) = predict().steps
+    assert step.reply == "reply 1"
+    assert step.error_kind == CALL_CEILING and "ceiling" in (step.error or "")
+
+
+def test_the_baseline_ceiling_reaches_adk_through_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from google.adk.agents.run_config import RunConfig
+
+    from agentic_librarian.evals.config import apply_config, load_config
+
+    config = load_config(Path(__file__).resolve().parents[2] / "evals" / "configs" / "baseline.toml")
+    assert config.settings["ADK_MAX_LLM_CALLS"] == "60"
+    monkeypatch.setenv("ADK_MAX_LLM_CALLS", "")
+    for setting in ("LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL", "GROUNDING_MODEL", "WEB_FALLBACK_MODE"):
+        monkeypatch.setenv(setting, "")
+    apply_config(config)
+    # runtime.LibrarianConversation passes no RunConfig, so ADK builds the default one per
+    # run, and AgentTool hands the caller's to each nested run.
+    assert RunConfig().max_llm_calls == 60
 
 
 def test_unknown_reader_is_an_errored_case(app: FakeApp) -> None:

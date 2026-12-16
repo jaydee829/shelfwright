@@ -27,13 +27,17 @@ from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
+    CALL_CEILING,
     NOT_RUN,
+    PRESS_FAILED,
+    TIMED_OUT,
     TURN_SPAN,
     CaseRecord,
     Pick,
     ReaderState,
     StepRecord,
     calls_from_trace,
+    error_kind_of,
     picks_for_turn,
     reader_state,
     refusals_from_calls,
@@ -205,6 +209,49 @@ def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+# ADK's error when a run passes RunConfig.max_llm_calls (ADK_MAX_LLM_CALLS), matched by name
+# so this module need not import ADK; and the text an AgentTool returns when a nested run
+# hits it (the nested runner's error becomes the tool's result, and the turn goes on).
+CALL_CEILING_ERROR = "LlmCallsLimitExceededError"
+CALL_CEILING_TEXT = "Max number of llm calls limit of"
+
+
+class TurnTimeoutError(TimeoutError):
+    """A turn ran past the run's ``turn_timeout_seconds``."""
+
+
+async def _bounded(awaitable: Awaitable[Any], seconds: float | None) -> Any:
+    """Await with a timeout; only this timeout becomes ``TurnTimeoutError``.
+
+    A ``TimeoutError`` raised inside the turn (an HTTP read, say) stays what it was.
+    """
+    if seconds is None:
+        return await awaitable
+    scope = asyncio.timeout(seconds)
+    try:
+        async with scope:
+            return await awaitable
+    except TimeoutError:
+        if scope.expired():
+            raise TurnTimeoutError(f"the turn ran past its {seconds:g} s timeout") from None
+        raise
+
+
+def _error_kind(step: Step, error: BaseException) -> str | None:
+    """The kind of a step's failure when the error itself tells; None when the trace must."""
+    if isinstance(error, TurnTimeoutError):
+        return TIMED_OUT
+    if any(cls.__name__ == CALL_CEILING_ERROR for cls in type(error).__mro__):
+        return CALL_CEILING
+    if step.say is None:
+        return PRESS_FAILED
+    return None
+
+
+def _hit_ceiling(tools: list[Any]) -> bool:
+    return any(CALL_CEILING_TEXT in str(call.result) for call in tools if call.result is not None)
+
+
 def _press(step: Step, pick: Pick, user_id: UUID) -> None:
     """Press a button through the app's own handler, as the signed-in reader."""
     from agentic_librarian.api import pitches as pitches_api
@@ -228,6 +275,7 @@ def run_case(
     today: date,
     open_conversation: Opener | None = None,
     stop: Callable[[], str | None] | None = None,
+    turn_timeout: float | None = None,
 ) -> CaseRecord:
     """Play one case as a fresh copy of its reader and record every step it attempted.
 
@@ -243,6 +291,13 @@ def run_case(
     reason, that step and every later one are recorded as not run (``error_kind``
     ``NOT_RUN``) and nothing more is called. A step already under way is not interrupted.
 
+    Every errored step carries an ``error_kind``. A turn past ``turn_timeout`` is cancelled
+    and recorded as ``TIMED_OUT``; the limit: a tool already running in a worker thread
+    cannot be cancelled, so ``asyncio.run`` still waits for it, and the step can take longer
+    than the timeout. A turn in which ADK's model-call ceiling (``ADK_MAX_LLM_CALLS``) was
+    hit, by the Librarian or by a sub-agent whose error came back as a tool result, is
+    recorded as ``CALL_CEILING``.
+
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
     step); called outside a trace they are empty.
 
@@ -254,6 +309,7 @@ def run_case(
         open_conversation: Opens the mesh conversation (``chat.turn.run_turn``'s seam);
             defaults to ``open_eval_conversation``.
         stop: Says why the case must not go on, or None to go on.
+        turn_timeout: Seconds one turn may run; None for no limit.
 
     Returns:
         The case record.
@@ -295,7 +351,9 @@ def run_case(
                     # Set before the send: a turn that fails still ran, and is charged.
                     fields["turn_id"] = str(plan.turn_id)
                     _tag_trace({"case_id": case.id, "conversation_id": str(plan.ctx.conversation_id)})
-                    result = asyncio.run(turn.run_turn(plan, step.say, user_id, open_conversation=opener))
+                    result = asyncio.run(
+                        _bounded(turn.run_turn(plan, step.say, user_id, open_conversation=opener), turn_timeout)
+                    )
                 fields["reply"] = result.reply
                 with _session() as session:
                     fields["picks"] = picks_for_turn(session, user_id, result.turn_id)
@@ -310,13 +368,19 @@ def run_case(
         except Exception as error:  # noqa: BLE001 - recorded on the step, the case ends here
             logger.warning("case %s step %d failed: %s", case.id, index + 1, error, exc_info=True)
             terminal.case_step_failed(case.id, index + 1, error)
-            fields.update(error=_describe(error), reply=None, picks=())
+            fields.update(error=_describe(error), error_kind=_error_kind(step, error), reply=None, picks=())
             fields.setdefault("state_after", fields.get("state_before", EMPTY_STATE))
         steps.append(_step_record(case, index, seconds=time.perf_counter() - started, **fields))
         if steps[-1].error is not None:
             break
 
-    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_calls(case.id, steps, message_steps)))
+    steps = _with_calls(case.id, steps, message_steps)
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)))
+
+
+def _with_kinds(steps: list[StepRecord]) -> list[StepRecord]:
+    """Give every errored step its kind; the calls the trace held decide what the error could not."""
+    return [replace(s, error_kind=error_kind_of(s)) if s.error is not None else s for s in steps]
 
 
 def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int]) -> list[StepRecord]:
@@ -337,10 +401,18 @@ def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int])
     if turns is None:
         return steps
     for position, (tools, models) in zip(message_steps, turns, strict=True):
-        steps[position] = replace(
+        filled = replace(
             steps[position],
             tool_calls=tuple(tools),
             model_calls=tuple(models),
             refusals=refusals_from_calls(tools),
         )
+        if filled.error is None and _hit_ceiling(tools):
+            # The turn answered, but a sub-agent stopped at the ceiling: its work is incomplete.
+            filled = replace(
+                filled,
+                error=f"{CALL_CEILING_ERROR}: a sub-agent hit the model-call ceiling",
+                error_kind=CALL_CEILING,
+            )
+        steps[position] = filled
     return steps

@@ -5,6 +5,8 @@ backend = "adk"
 repeats = 3
 workers = 2
 max_usd = 5.0
+# A turn still running after this long is cancelled and recorded as timed out.
+turn_timeout_seconds = 300
 
 [models]
 librarian = "gemini-3.1-flash-lite"
@@ -13,3 +15,8 @@ critic = "gemini-3.1-flash-lite"
 explorer = "gemini-3.5-flash-lite"
 
 [settings]
+# ADK's ceiling on model calls per run (RunConfig.max_llm_calls, read from this variable
+# whenever a run starts; ADK's own default is 500). Prod does not set it. Each nested
+# AgentTool run gets its own count against the same ceiling, so one turn can make up to
+# 60 calls in the Librarian plus 60 in each sub-agent call.
+ADK_MAX_LLM_CALLS = "60"
