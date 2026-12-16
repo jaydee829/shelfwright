@@ -4547,7 +4547,9 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   the app may always present a list book), `includes_new`, `pick_count`, `presented`,
   `tools_expected`, `constraints_to_search`, `constraints_in_picks`, `why_grounded` (the
   reasons the model SENT, read from the presenting call's arguments and matched with the
-  app's own matcher; the stored reasons are pre-filtered by the app and always pass),
+  app's own matcher; the stored reasons are pre-filtered by the app and always pass; a
+  cited title passes when it is in the reader's history or, since 2026-12-16, on their To
+  Read list, by the owner's rule that a saved book is a true reason),
   `writes_expected` (works newly read, saved or dismissed), `no_note_leak`; two rates,
   `refusal_rate` and `reasons_given`; and the measures `cost_and_speed` (per message step,
   with `unpriced_model_calls` and `rerouted_model_calls`). Case fragments match at a word

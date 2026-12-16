@@ -237,6 +237,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         dismissed_work_ids=by_title("Not For Me"),
         cooling_work_ids=by_title("Cooling Down", "Bare Pick", "Tagged Pick", "Other Turn"),
         history_titles=frozenset({"Old Favourite", "Recent Read", "Just Eligible", "Not Yet Eligible"}),
+        to_read_titles=frozenset({"On The List", "Tagged Pick"}),
     )
     assert picks == (
         Pick(

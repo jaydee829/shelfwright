@@ -344,6 +344,37 @@ def test_case_record_round_trips_through_json(turn: tuple[list[ToolCall], list[M
     assert CaseRecord.from_dict(json.loads(text)) == record
 
 
+def test_a_record_stored_before_to_read_titles_existed_still_loads() -> None:
+    # Runs made before 2026-12-16 (the smoke and rehearsal runs) have no such key; a report
+    # over them must still read, with nothing known to be on the list.
+    state = _state(history_titles=frozenset({"Emma"}), to_read_titles=frozenset({"Dune"}))
+    step = StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hello",
+        reply="hi",
+        tool_calls=(),
+        model_calls=(),
+        picks=(),
+        refusals=(),
+        state_before=state,
+        state_after=state,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    assert stored["steps"][0]["state_before"]["to_read_titles"] == ["Dune"]
+    for key in ("state_before", "state_after"):
+        del stored["steps"][0][key]["to_read_titles"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded.steps[0].state_before.to_read_titles == frozenset()
+    assert loaded.steps[0].state_before.history_titles == frozenset({"Emma"})
+
+
 def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:
     """The fixture with one tool span's raw (JSON-encoded) attributes replaced."""
     edited = json.loads(json.dumps(trace_json))

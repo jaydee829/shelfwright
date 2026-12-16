@@ -109,6 +109,9 @@ class ReaderState:
     dismissed_work_ids: frozenset[str]
     cooling_work_ids: frozenset[str]
     history_titles: frozenset[str]
+    # Titles on the To Read list (saved or being read): a pick may cite one as its reason.
+    # Defaulted because records stored before 2026-12-16 do not carry it.
+    to_read_titles: frozenset[str] = frozenset()
 
 
 # Why a step carries an error (StepRecord.error_kind). Records stored before the field
@@ -207,7 +210,8 @@ def _jsonable(value: Any) -> Any:
 
 
 def _state(data: Mapping[str, Any]) -> ReaderState:
-    return ReaderState(**{f.name: frozenset(data[f.name]) for f in fields(ReaderState)})
+    # `.get`: a field added after a record was stored (to_read_titles) reads as empty.
+    return ReaderState(**{f.name: frozenset(data.get(f.name, ())) for f in fields(ReaderState)})
 
 
 def _pick(data: Mapping[str, Any]) -> Pick:
@@ -417,15 +421,18 @@ def reader_state(session: Session, user_id: UUID, *, today: date, now: datetime 
         .where(ReadingHistory.user_id == user_id)
         .group_by(Work.id, Work.title)
     ).all()
+    on_list = toread.active_work_ids(session, user_id=user_id)
+    list_titles = session.execute(select(Work.title).where(Work.id.in_(on_list))).scalars().all() if on_list else []
     return ReaderState(
         read_work_ids=frozenset(str(work_id) for work_id, _title, _last in reads),
         reread_eligible_work_ids=frozenset(
             str(work_id) for work_id, _title, last in reads if reread_eligibility(last, today=today)[0]
         ),
-        to_read_work_ids=_ids(toread.active_work_ids(session, user_id=user_id)),
+        to_read_work_ids=_ids(on_list),
         dismissed_work_ids=_ids(pitches.dismissed_work_ids(session, user_id=user_id)),
         cooling_work_ids=_ids(pitches.cooling_work_ids(session, user_id=user_id, now=now)),
         history_titles=frozenset(title for _work_id, title, _last in reads),
+        to_read_titles=frozenset(list_titles),
     )
 
 

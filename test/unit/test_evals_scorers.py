@@ -26,6 +26,7 @@ def state(**ids: set[str]) -> ReaderState:
     return ReaderState(
         **{f: frozenset(ids.get(f, set())) for f in fields},
         history_titles=frozenset(ids.get("history_titles", set())),
+        to_read_titles=frozenset(ids.get("to_read_titles", set())),
     )
 
 
@@ -607,6 +608,38 @@ def test_a_title_logged_and_cited_in_the_same_turn_counts_as_known() -> None:
         {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(history_titles={"Dune"})
     )
     assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
+    # Owner, 2026-12-16: "more like the one I saved" is a true reason; the app keeps it too.
+    p = pick("a", tropes=("heist",))
+    saved = state(to_read_titles={"The Lies of Locke Lamora"})
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(present({"work_id": "a", "because_title": "the lies of  locke lamora"}),),
+        state_before=saved,
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_title_saved_and_cited_in_the_same_turn_counts_as_known() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = grounded_step(
+        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(to_read_titles={"Dune"})
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_title_neither_read_nor_saved_fails_and_says_both() -> None:
+    p = pick("a", tropes=("heist",))
+    before = state(history_titles={"Dune"}, to_read_titles={"Emma"})
+    s1 = step(
+        1, picks=(p,), tool_calls=(present({"work_id": "a", "because_title": "Persuasion"}),), state_before=before
+    )
+    score = scorers.why_grounded(record(s1), case(say()))
+    assert score.value is False
+    assert "Persuasion" in score.rationale and "history" in score.rationale and "To Read" in score.rationale
 
 
 def test_a_book_with_unknown_tropes_cannot_check_its_trope_claims() -> None:

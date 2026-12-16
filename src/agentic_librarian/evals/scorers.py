@@ -457,14 +457,17 @@ def _sent_claims(item: dict) -> tuple[list[str], str | None]:
 
 
 def why_grounded(record: CaseRecord, case: Case) -> Score:
-    """Each reason the model SENT for a presented book is grounded: its tropes are the book's, its title is read.
+    """Each reason the model SENT for a presented book is grounded: its tropes are the book's, its title is read or saved.
 
     Judged on the arguments of every ``present_recommendations`` call in the step that
     accepted the book (``_sent_picks``), not on the stored pitch: the app drops an unsupported claim before storing it
     (``pitches.service.validate_because``), so the stored reasons always pass. A sent trope
     fails when the app's own matcher (``match_because_tropes``) does not find it among the
-    book's tropes; a sent title fails when it is not in the reader's history before the step
-    (normalised as the app does), a book logged during the same step counting as read. A
+    book's tropes; a sent title fails when it is neither in the reader's history nor on
+    their To Read list before the step (normalised as the app does), a book logged or saved
+    during the same step counting too (the owner's rule of 2026-12-16: a saved book is a true
+    reason). The app is stricter on one point this scorer does not copy: it drops a read
+    book the reader rated 1 or 2 stars. A
     book whose tropes are not known yet cannot check its trope claims; a book whose call is
     not in the trace, or that came with no reason, has nothing to check. For the real
     readers the rationale gives pick positions and counts only.
@@ -482,7 +485,9 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
     real = case.reader in _REAL_READERS
 
     def check(step: StepRecord, _: Expect) -> list[_Item]:
-        known = {_normalize(t) for t in step.state_before.history_titles | step.state_after.history_titles}
+        before, after = step.state_before, step.state_after
+        citable = before.history_titles | after.history_titles | before.to_read_titles | after.to_read_titles
+        known = {_normalize(t) for t in citable}
         sent = _sent_picks(step)
         items: list[_Item] = []
         for pick in step.picks:
@@ -509,9 +514,8 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                     items.append((True, ""))
                 else:
                     cited = "a title" if real else repr(title)
-                    items.append(
-                        (False, f"step {step.index}: {who} cites {cited} which is not in the reader's history")
-                    )
+                    where = "which is neither in the reader's history nor on their To Read list"
+                    items.append((False, f"step {step.index}: {who} cites {cited} {where}"))
         return items
 
     return _over_steps(record, case, _every_step, check, "no pick was sent with a reason")
