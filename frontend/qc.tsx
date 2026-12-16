@@ -45,6 +45,13 @@ const seedToRead = [
     tropes: ['Generation ship', 'Ship as narrator', 'Fragile ecosystems'],
   }),
   entry({
+    // reason is a book on the To Read list, not yet read (because_kind 'saved')
+    id: 't9', work_id: 'w9', title: 'Station Eleven', authors: ['Emily St. John Mandel'], genres: ['science-fiction'],
+    justification: 'A travelling theatre company crosses a ruined continent. Quiet and elegiac, like the book you saved last week.',
+    tropes: ['Post-apocalyptic', 'Interwoven timelines', 'Art survives'],
+    because_title: 'The Dispossessed', because_kind: 'saved',
+  }),
+  entry({
     id: 't1', work_id: 'w1', title: 'Project Hail Mary', authors: ['Andy Weir'], genres: ['science-fiction'],
     justification: 'A lone scientist wakes up light-years from home with a problem only patience and chemistry can solve. The same joyful, step-by-step competence you asked for, with a friendship at its centre.',
     tropes: ['Lone problem-solver', 'Hard science', 'First contact', 'Unlikely friendship', 'Amnesia'],

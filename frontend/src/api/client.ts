@@ -52,11 +52,13 @@ export interface ToReadEntry {
   /** The tropes the Librarian said drove the pick (#68): at most three, each also in
    *  `tropes`, where they come first. Null when there are none. */
   because_tropes: string[] | null
-  /** A book from the reader's history this pick echoes; null whenever `because_kind` is. */
+  /** A book from the reader's history or To Read list this pick echoes; null whenever
+   *  `because_kind` is. */
   because_title: string | null
   /** By the reader's current rating of that book: 'loved' (4–5 stars), 'read' (unrated or
-   *  3), or null (1–2 stars, or no such book): no line is shown. */
-  because_kind: 'loved' | 'read' | null
+   *  3), 'saved' (not read, but on their To Read list), or null (1–2 stars, or no such book):
+   *  no line is shown. */
+  because_kind: 'loved' | 'read' | 'saved' | null
   /** Display order is the server's: render as given, never re-sort. */
   tropes: string[]
   read_status: 'new' | 'reread'
