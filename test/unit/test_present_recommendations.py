@@ -520,6 +520,29 @@ def test_present_refuses_a_pick_whose_duplicate_work_was_finished_recently():
     mocks.record_pitch.assert_not_called()
 
 
+def _duplicate_completions(pick):
+    """What the real matcher finds when the reader finished a duplicate of `pick` recently."""
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [
+        (pick, uuid4(), _days_ago(_RECENT), ["James S.A. Corey"], ["James S. A. Corey"])
+    ]
+    return server._latest_completions(session, _ME, [pick])
+
+
+def test_a_dismissed_pick_whose_duplicate_was_read_reports_dismissed():
+    pick = uuid4()
+    out, mocks = _present([_book(pick)], _duplicate_completions(pick), block="dismissed")
+    assert [r["reason"] for r in out["refused"]] == ["dismissed"]
+    mocks.record_pitch.assert_not_called()
+
+
+def test_reader_asked_bypasses_a_refusal_that_comes_from_a_duplicate():
+    pick = uuid4()
+    out, mocks = _present([_book(pick, reader_asked=True)], _duplicate_completions(pick))
+    assert out == {"presented": [_presented_item(pick)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(pick, 0)]
+
+
 def test_reader_asked_field_says_a_series_is_not_a_book():
     description = " ".join(server.RecommendationPick.model_fields["reader_asked"].description.split())
     assert "Naming a series, an author or a genre is not naming the book" in description

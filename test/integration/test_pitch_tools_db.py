@@ -634,6 +634,57 @@ def test_present_a_title_shared_with_a_different_author_is_not_refused(manager):
     assert [p["work_id"] for p in out["presented"]] == [other_book]
 
 
+def test_present_refuses_a_saved_pick_whose_duplicate_was_finished_recently(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    with manager.get_session() as s:
+        toread.save(s, user_id=ME, work_id=mcp_server._parse_uuid(duplicate), source="reader")
+    _read(manager, read_work, 30)
+    before = _entries(manager)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(duplicate, "already_read")]
+    assert _pitches(manager) == []
+    assert _entries(manager) == before
+
+
+def test_present_a_dismissed_pick_whose_duplicate_was_read_reports_dismissed(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    _seed_pitch(manager, duplicate, status="Dismissed", days_ago=1)
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(duplicate, "dismissed")]
+
+
+def test_present_reader_asked_presents_a_pick_whose_duplicate_was_read_recently(manager):
+    read_work, duplicate = _duplicate_pair(manager)
+    _read(manager, read_work, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(duplicate, reader_asked=True)])
+
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [duplicate]
+
+
+def test_present_two_read_duplicates_one_old_one_recent_is_refused(manager):
+    """The latest finish across every matching work decides."""
+    old_copy, pick = _duplicate_pair(manager)
+    recent_copy = _work(manager, "The Mercy of Gods", "James S A Corey")
+    _read(manager, old_copy, 3 * 365)
+    _read(manager, recent_copy, 30)
+
+    with as_turn(uuid4(), uuid4()):
+        out = mcp_server.present_recommendations([_pick(pick)])
+
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(pick, "already_read")]
+    assert _pitches(manager) == []
+
+
 def test_present_another_readers_read_of_the_duplicate_does_not_refuse_mine(manager):
     read_work, duplicate = _duplicate_pair(manager)
     with manager.get_session() as s:

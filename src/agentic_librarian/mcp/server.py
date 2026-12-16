@@ -6,7 +6,7 @@ from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import ScalarSelect, Select, func, select
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
@@ -1155,7 +1155,8 @@ class RecommendationPick(BaseModel):
         description=(
             "true ONLY when the reader named or described this book in this conversation and asked for it."
             " Naming a series, an author or a genre is not naming the book, and asking what to read next in a"
-            " series never asks for a volume already read. It overrides the hold on recently pitched, recently read and Not for me books."
+            " series never asks for a volume already read. It overrides the hold on recently pitched, recently"
+            " read and Not for me books."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1178,8 +1179,16 @@ class RecommendationPick(BaseModel):
     )
 
 
-def _author_names(work):
-    """The work's author names as one array, in the same statement as the rest."""
+def _author_names(work: type[Work]) -> ScalarSelect:
+    """A correlated subquery for one work's author names.
+
+    Args:
+        work: The (aliased) `Work` entity whose contributors are collected.
+
+    Returns:
+        A scalar subquery yielding the names as one array (NULL when the work has no
+        author rows), so the names ride in the same statement as the history lookup.
+    """
     return (
         select(func.array_agg(Author.name))
         .select_from(WorkContributor)
