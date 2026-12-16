@@ -28,7 +28,9 @@ jobs:
       id-token: write   # WIF: exchange the GitHub OIDC token for GCP credentials
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # Pulled through Google's mirror of Docker Hub: anonymous pulls from Docker Hub by
+        # GitHub's runners were refused for hours on 2026-12-16 (GH #286), which blocked a deploy.
+        image: mirror.gcr.io/pgvector/pgvector:pg16
         env:
           POSTGRES_USER: librarian
           POSTGRES_PASSWORD: librarian_secret_password
