@@ -265,11 +265,42 @@ def test_stream_opens_with_the_conversation_that_took_the_message(store, started
     lines = asyncio.run(run())
 
     assert _events(lines) == ["conversation", "activity", "activity", "text", "done"]
-    assert json.loads(lines[0].split("data: ", 1)[1]) == {"id": str(_CONVERSATION), "started_new": started_new}
+    assert json.loads(lines[0].split("data: ", 1)[1]) == {
+        "id": str(_CONVERSATION),
+        "started_new": started_new,
+        "moved": False,
+    }
     assert store["recorded"] == [("user", "hi"), ("assistant", "reply to: hi")]
 
 
 def test_a_failed_turn_still_names_its_conversation_first(store):
     lines = _collect_turn(conversation=_FailingConversation)
     assert _events(lines) == ["conversation", "activity", "error"]
-    assert json.loads(lines[0].split("data: ", 1)[1]) == {"id": str(_CONVERSATION), "started_new": False}
+    assert json.loads(lines[0].split("data: ", 1)[1]) == {
+        "id": str(_CONVERSATION),
+        "started_new": False,
+        "moved": False,
+    }
+
+
+def test_a_moved_turn_carries_the_thread_it_moved_into(store):
+    """Review F1: the id the client sent named an older conversation and the reader's newest is
+    active, so the turn went there; the event carries that thread as it stood before the turn."""
+    prior = [{"role": "user", "content": "from the other device"}, {"role": "assistant", "content": "a reply"}]
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=prior, moved=True)
+    plan = TurnPlan(ctx=ctx, note="", turn_id=_TURN)
+
+    async def run():
+        gen = stream.sse_turn(plan, "hi", _USER, open_conversation=_opener(_FakeConversation), prior_messages=prior)
+        return [line async for line in gen]
+
+    lines = asyncio.run(run())
+
+    assert _events(lines) == ["conversation", "activity", "activity", "text", "done"]
+    assert json.loads(lines[0].split("data: ", 1)[1]) == {
+        "id": str(_CONVERSATION),
+        "started_new": False,
+        "moved": True,
+        "messages": prior,
+    }
+    assert store["recorded"] == [("user", "hi"), ("assistant", "reply to: hi")]

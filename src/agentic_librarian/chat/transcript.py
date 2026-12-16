@@ -12,7 +12,7 @@ rows."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -48,6 +48,9 @@ class TurnContext:
     # GH #264: True when the call that returned this context created the conversation. The chat
     # stream tells the client, so a Continue that arrived too late shows the new thread.
     started_new: bool = False
+    # True when the client named an older conversation of the reader's and the turn went into
+    # their newest, active one instead (two devices, or New chat in another tab).
+    moved: bool = False
 
 
 @dataclass(frozen=True)
@@ -213,9 +216,16 @@ def get_or_create_active_conversation(*, now: datetime | None = None) -> TurnCon
 
 def continue_conversation(conversation_id: UUID, *, now: datetime | None = None) -> TurnContext:
     """The conversation a turn goes into when the client continues `conversation_id` (GH #264):
-    that one if it is still the reader's own most recent conversation and not expired;
-    otherwise a new one, marked `started_new` so the client shows the new thread. Never a
-    conversation that is not the reader's most recent, so never another reader's.
+
+    - that one, if it is still the reader's own most recent conversation and not expired;
+    - the reader's most recent conversation, marked `moved`, if `conversation_id` is an older
+      conversation of the reader's own and the most recent is active. Two devices showing
+      different threads then keep writing into one conversation instead of starting a new one
+      on every alternate message;
+    - otherwise a new one, marked `started_new`. An unknown id, or another reader's, always
+      lands here: it is only ever compared with the caller's own rows.
+
+    Only ever the caller's most recent conversation (as of this call) or a new one.
 
     Args:
         conversation_id: The conversation the client is showing.
@@ -225,9 +235,23 @@ def continue_conversation(conversation_id: UUID, *, now: datetime | None = None)
     now = now or datetime.now(UTC)
     with db_manager.get_session() as session:
         conv, last_activity, _ = _latest(session, user_id)
-        if conv is not None and conv.id == conversation_id and conversation_state(last_activity, now) != "expired":
+        if conv is None:
+            return _new(session, user_id)
+        state = conversation_state(last_activity, now)
+        if conv.id == conversation_id and state != "expired":
             return _context(session, conv.id)
+        if state == "active" and _owns(session, user_id, conversation_id):
+            return replace(_context(session, conv.id), moved=True)
         return _new(session, user_id)
+
+
+def _owns(session: Session, user_id: UUID, conversation_id: UUID) -> bool:
+    return (
+        session.execute(
+            select(Conversation.id).where(Conversation.id == conversation_id, Conversation.user_id == user_id)
+        ).first()
+        is not None
+    )
 
 
 def start_new_conversation() -> TurnContext:

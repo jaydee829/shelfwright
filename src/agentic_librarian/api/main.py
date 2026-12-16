@@ -520,8 +520,10 @@ def chat(
     conversation_id: UUID | None = Body(None, embed=True),  # noqa: B008
 ):
     """One chat turn as an SSE stream. `conversation_id` is the conversation the client is
-    showing (GH #264); the turn goes there only while it is the reader's most recent and not
-    expired, otherwise into a new conversation, and the stream's first event says which."""
+    showing (GH #264); the turn goes there while it is the reader's most recent and not
+    expired; into the reader's newest conversation when the id is an older one of theirs and
+    the newest is active (`moved`); otherwise into a new conversation. The stream's first
+    event says which."""
     max_chars = tiers.chat_message_max_chars()
     if len(message) > max_chars:
         raise HTTPException(
@@ -533,8 +535,17 @@ def chat(
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
     plan = turn.plan_turn(user.id, continue_conversation=conversation_id)
+    prior = None
+    if plan.ctx.moved:
+        # The thread the turn was moved into, with its book rows, for the opening event. A failure
+        # here costs only that view (the client shows this turn alone; a reload shows the thread).
+        try:
+            with as_user(user.id):
+                prior = transcript.messages_with_recommendations(plan.ctx)
+        except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
+            logger.warning("could not load the thread a turn was moved into", exc_info=True)
     return StreamingResponse(
-        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation),
+        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation, prior_messages=prior),
         media_type="text/event-stream",
     )
 

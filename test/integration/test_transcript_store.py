@@ -428,8 +428,8 @@ def test_continue_after_expiry_starts_a_new_conversation(store_db, idle):
     assert _contents(store_db, seeded) == ["seeded 1", "seeded 2"]
 
 
-def test_continue_an_older_conversation_starts_a_new_one(store_db):
-    """Another tab started a conversation since: the earlier one is out of reach."""
+def test_continue_an_older_conversation_starts_a_new_one_when_the_newest_is_dormant(store_db):
+    """Another tab started a conversation since, and it has gone quiet too: a new one starts."""
     older, _ = _seed_conversation(store_db, idle=timedelta(days=2))
     newer, _ = _seed_conversation(store_db, idle=timedelta(days=1))
 
@@ -437,6 +437,7 @@ def test_continue_an_older_conversation_starts_a_new_one(store_db):
 
     assert ctx.conversation_id not in (older, newer)
     assert ctx.started_new is True
+    assert ctx.moved is False
     assert _counts(store_db) == (3, 4)
     assert _contents(store_db, older) == ["seeded 1", "seeded 2"]
     assert _contents(store_db, newer) == ["seeded 1", "seeded 2"]
@@ -466,3 +467,83 @@ def test_continue_an_unknown_conversation_starts_a_new_one(store_db):
     assert ctx.conversation_id != mine
     assert ctx.started_new is True
     assert _counts(store_db) == (2, 2)
+
+
+# --- review F1: two devices showing different conversations -----------------------------------
+
+
+def test_two_devices_alternating_share_the_newest_active_conversation(store_db):
+    """The laptop was left on X; the phone opens the blank chat next day. Four sends, alternating:
+    every one lands in the phone's new conversation P, and no further rows are created."""
+    x, _ = _seed_conversation(store_db, idle=timedelta(days=1))
+
+    phone_1 = transcript.get_or_create_active_conversation(now=_NOW)  # blank chat: no id
+    assert phone_1.started_new is True and phone_1.moved is False
+    p = phone_1.conversation_id
+    transcript.append_message(p, "user", "phone one")
+
+    laptop_1 = transcript.continue_conversation(x, now=_NOW)  # still showing X
+    assert laptop_1.conversation_id == p
+    assert (laptop_1.started_new, laptop_1.moved) == (False, True)
+    assert laptop_1.history == [{"role": "user", "content": "phone one"}]
+    transcript.append_message(p, "user", "laptop one")
+
+    phone_2 = transcript.continue_conversation(p, now=_NOW)
+    assert (phone_2.conversation_id, phone_2.started_new, phone_2.moved) == (p, False, False)
+    transcript.append_message(p, "user", "phone two")
+
+    laptop_2 = transcript.continue_conversation(p, now=_NOW)  # the laptop now shows P
+    assert (laptop_2.conversation_id, laptop_2.started_new, laptop_2.moved) == (p, False, False)
+
+    assert _counts(store_db) == (2, 5)
+    assert _contents(store_db, x) == ["seeded 1", "seeded 2"]
+    assert _contents(store_db, p) == ["phone one", "laptop one", "phone two"]
+
+
+def test_new_chat_in_another_tab_moves_the_next_message_there(store_db):
+    shown, _ = _seed_conversation(store_db, idle=timedelta(hours=1))
+    fresh = transcript.start_new_conversation()  # New chat pressed in another tab
+
+    ctx = transcript.continue_conversation(shown, now=_NOW)
+
+    assert ctx.conversation_id == fresh.conversation_id
+    assert (ctx.started_new, ctx.moved) == (False, True)
+    assert ctx.history == []
+    assert _counts(store_db) == (2, 2)
+
+
+def test_continue_an_older_conversation_starts_a_new_one_when_the_newest_is_expired(store_db):
+    older, _ = _seed_conversation(store_db, idle=timedelta(days=9))
+    newer, _ = _seed_conversation(store_db, idle=timedelta(days=8))
+
+    ctx = transcript.continue_conversation(older, now=_NOW)
+
+    assert ctx.conversation_id not in (older, newer)
+    assert (ctx.started_new, ctx.moved) == (True, False)
+    assert _counts(store_db) == (3, 4)
+
+
+def test_an_unknown_id_starts_a_new_conversation_even_beside_an_active_one(store_db):
+    from uuid import uuid4
+
+    active, _ = _seed_conversation(store_db, idle=timedelta(hours=1))
+    ctx = transcript.continue_conversation(uuid4(), now=_NOW)
+    assert ctx.conversation_id != active
+    assert (ctx.started_new, ctx.moved) == (True, False)
+    assert ctx.history == []
+    assert _counts(store_db) == (2, 2)
+
+
+def test_another_readers_id_starts_a_new_conversation_even_beside_an_active_one(store_db):
+    with store_db.get_session() as s:
+        s.add(User(id=OTHER_USER, email="other@example.test"))
+    active, _ = _seed_conversation(store_db, idle=timedelta(hours=1))
+    theirs, _ = _seed_conversation(store_db, idle=timedelta(hours=2), user_id=OTHER_USER)
+
+    ctx = transcript.continue_conversation(theirs, now=_NOW)
+
+    assert ctx.conversation_id not in (active, theirs)
+    assert (ctx.started_new, ctx.moved) == (True, False)
+    assert ctx.history == []
+    assert _counts(store_db) == (2, 2)
+    assert _counts(store_db, OTHER_USER) == (1, 2)

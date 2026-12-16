@@ -690,7 +690,7 @@ def test_continuing_puts_the_message_in_the_earlier_conversation(client, db_url)
 
     events = _stream(client, {"message": "back again", "conversation_id": str(earlier)})
 
-    assert events[0] == ("conversation", {"id": str(earlier), "started_new": False})
+    assert events[0] == ("conversation", {"id": str(earlier), "started_new": False, "moved": False})
     assert [name for name, _ in events] == ["conversation", "text", "done"]
     assert _rows(db_url) == {earlier: ["an earlier question", "an earlier answer", "back again", "echo:back again"]}
     reopened = client.get("/api/conversations/current").json()
@@ -769,7 +769,7 @@ def test_another_readers_dormant_conversation_is_never_offered(client, db_url):
 def test_an_active_chat_streams_its_own_id(client, db_url):
     active = _seed_idle(db_url, idle=timedelta(hours=1))
     events = _stream(client, {"message": "still here", "conversation_id": str(active)})
-    assert events[0] == ("conversation", {"id": str(active), "started_new": False})
+    assert events[0] == ("conversation", {"id": str(active), "started_new": False, "moved": False})
     assert _rows(db_url) == {active: ["an earlier question", "an earlier answer", "still here", "echo:still here"]}
 
 
@@ -777,3 +777,85 @@ def test_a_malformed_conversation_id_is_rejected_before_the_turn(client, db_url)
     resp = client.post("/api/chat", json={"message": "hi", "conversation_id": "not-a-uuid"})
     assert resp.status_code == 422
     assert _rows(db_url) == {}
+
+
+# --- review F1: two devices showing different conversations -----------------------------------
+
+
+def test_two_devices_alternating_keep_writing_into_one_conversation(client, db_url):
+    """Laptop left on X, phone opens the blank chat next day, then four alternating sends."""
+    x = _seed_idle(db_url, idle=timedelta(days=1))
+    assert client.get("/api/conversations/current").json()["resumable"]["id"] == str(x)
+
+    phone_1 = _stream(client, {"message": "phone one"})
+    (name, frame) = phone_1[0]
+    assert name == "conversation" and frame["started_new"] is True and frame["moved"] is False
+    p = frame["id"]
+
+    laptop_1 = _stream(client, {"message": "laptop one", "conversation_id": str(x)})
+    assert laptop_1[0] == (
+        "conversation",
+        {
+            "id": p,
+            "started_new": False,
+            "moved": True,
+            # the thread it was moved into, as it stood before this turn
+            "messages": [{"role": "user", "content": "phone one"}, {"role": "assistant", "content": "echo:phone one"}],
+        },
+    )
+
+    phone_2 = _stream(client, {"message": "phone two", "conversation_id": p})
+    assert phone_2[0] == ("conversation", {"id": p, "started_new": False, "moved": False})
+    laptop_2 = _stream(client, {"message": "laptop two", "conversation_id": p})
+    assert laptop_2[0] == ("conversation", {"id": p, "started_new": False, "moved": False})
+
+    assert _rows(db_url) == {
+        x: ["an earlier question", "an earlier answer"],
+        UUID(p): [
+            "phone one",
+            "echo:phone one",
+            "laptop one",
+            "echo:laptop one",
+            "phone two",
+            "echo:phone two",
+            "laptop two",
+            "echo:laptop two",
+        ],
+    }
+
+
+def test_new_chat_in_another_tab_moves_the_next_message_into_it(client, db_url):
+    shown = _seed_idle(db_url, idle=timedelta(hours=1))
+    fresh = client.post("/api/conversations").json()["id"]
+
+    events = _stream(client, {"message": "still on the old tab", "conversation_id": str(shown)})
+
+    assert events[0] == ("conversation", {"id": fresh, "started_new": False, "moved": True, "messages": []})
+    assert _rows(db_url) == {
+        shown: ["an earlier question", "an earlier answer"],
+        UUID(fresh): ["still on the old tab", "echo:still on the old tab"],
+    }
+
+
+def test_an_unknown_id_beside_an_active_conversation_starts_a_new_one(client, db_url):
+    active = _seed_idle(db_url, idle=timedelta(hours=1))
+    events = _stream(client, {"message": "hi", "conversation_id": str(uuid4())})
+    (name, frame) = events[0]
+    assert name == "conversation" and frame["started_new"] is True and frame["moved"] is False
+    assert "messages" not in frame
+    assert set(_rows(db_url)) == {active, UUID(frame["id"])}
+
+
+def test_another_readers_id_beside_an_active_conversation_starts_a_new_one(client, db_url):
+    active = _seed_idle(db_url, idle=timedelta(hours=1))
+    theirs = _seed_idle(db_url, idle=timedelta(hours=2), user_id=_OTHER_READER)
+
+    events = _stream(client, {"message": "hi", "conversation_id": str(theirs)})
+
+    (name, frame) = events[0]
+    assert name == "conversation" and frame["started_new"] is True and frame["moved"] is False
+    assert "messages" not in frame
+    mine = UUID(frame["id"])
+    assert mine not in (active, theirs)
+    assert _rows(db_url) == {active: ["an earlier question", "an earlier answer"], mine: ["hi", "echo:hi"]}
+    assert _rows(db_url, _OTHER_READER) == {theirs: ["an earlier question", "an earlier answer"]}
