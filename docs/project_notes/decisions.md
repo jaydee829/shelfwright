@@ -4662,17 +4662,31 @@ Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval
   chat writes nothing except for a reader with no conversation at all, who gets one as before.
 - **`POST /api/chat`** takes an optional `conversation_id`: the conversation the client is
   showing (after Continue, after New chat, or an active thread it loaded).
-  `transcript.continue_conversation` puts the turn there only if it is still the reader's most
-  recent conversation and not expired; otherwise it creates a new conversation. Without
-  `conversation_id` (the blank chat, and the eval runner) `get_or_create_active_conversation`
-  reuses the most recent only if it is active, else creates one. Either way the stream's
-  first event is `conversation` `{id, started_new}`; a client that was showing a thread and
-  gets `started_new: true` shows the new thread (only this turn).
+  `transcript.continue_conversation` decides, at the moment the turn starts:
+  - the named conversation, if it is still the reader's most recent and not expired;
+  - the reader's most recent conversation, marked `moved`, if the named one is an older
+    conversation of the reader's own and the most recent is **active** (review F1, 2026-12-16:
+    otherwise two devices showing different threads, or a tab still on X after New chat in
+    another, started a new conversation on every alternate message);
+  - otherwise a new conversation (`started_new`). An unknown id or another reader's id always
+    lands here, beside an active conversation too: the id is only compared with the caller's
+    own rows.
+
+  Without `conversation_id` (the blank chat, and the eval runner)
+  `get_or_create_active_conversation` reuses the most recent only if it is active, else creates
+  one. The stream's first event is `conversation` `{id, started_new, moved}`, plus `messages`
+  (the thread before this turn, with book rows) when `moved`, so the client shows that thread
+  without a second request that could race the turn's own writes. A client that was showing a
+  thread shows: the moved-into thread plus this exchange (`moved`), or the new thread with only
+  this exchange (`started_new`).
 - **`plan_turn(user_id, *, continue_conversation=None)`**: the new argument is optional;
   `run_turn` is unchanged. The Librarian is told nothing special on resume.
 - **The client** keeps the shown conversation's id and sends it with every message. The blank
   chat shows a quiet "Continue your earlier chat · from yesterday" line at the top of the
   thread (calendar days on the reader's clock); a reload before sending shows the offer again.
+  The offer is withdrawn when the stream's opening event arrives, not when Send is pressed: a
+  send refused before planning (the daily limit, the length limit) or lost to the network
+  created nothing, so the offer stands. Continue moves focus to the message box.
 - **New chat** is unchanged: it creates a conversation at once.
 
 **Alternatives considered:**
@@ -4698,3 +4712,9 @@ Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval
   another row beside it.
 - One extra `max(messages.created_at)` query per chat open and per turn, on the indexed
   `messages.conversation_id`.
+- "Only the reader's most recent conversation" holds **at the moment the turn starts**.
+  `run_turn` stores both messages after the reply; a New chat pressed elsewhere in that window
+  makes them land in a conversation that is no longer the most recent (still the reader's own).
+- Two tabs both on the blank chat sending at the same moment create two conversations: nothing
+  locks between reading the most recent conversation and inserting a new one. The reader's
+  later messages then follow the moved rule above and converge on the newer one.

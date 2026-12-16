@@ -562,11 +562,19 @@ This file tracks important project configuration, constants, and environment det
 - **States**: idle < 12 h active; 12 h <= idle < 7 days dormant (blank chat + Continue offer);
   >= 7 days expired (blank, no offer). Env `CHAT_DORMANT_AFTER_HOURS` (default 12) and
   `CHAT_RESUMABLE_DAYS` (default 7), read per call. Neither is in `deploy.yml`: the deploy
-  replaces the whole env, so add them there to change them in prod.
-- **Only the most recent conversation** is ever offered or continued; no stored flag.
+  replaces the whole env, so add them there to change them in prod. A dormant setting at or
+  beyond the resumable one is accepted and means a conversation goes straight from active to
+  expired: nothing is ever offered.
+- **Only the most recent conversation** is ever offered or continued (as of the turn's start);
+  no stored flag. A sent id naming an older conversation of the reader's goes into the most
+  recent one if that is active (`moved`, e.g. two devices); otherwise, and for an unknown or
+  foreign id, a new conversation starts.
+- **Opening chat writes nothing**, except that a reader with no conversation at all gets one
+  created by the GET, as before #264.
 - **API**: `GET /api/conversations/current` returns `{id|null, messages, resumable|null}`;
   `resumable` = `{id, last_active_at, messages}`. `POST /api/chat` takes an optional
-  `conversation_id` (the shown thread); the stream opens with `conversation {id, started_new}`.
+  `conversation_id` (the shown thread); the stream opens with
+  `conversation {id, started_new, moved}` (+ `messages` when moved).
 - **Code**: `chat/transcript.py` (`conversation_state`, `current_conversation`,
   `get_or_create_active_conversation`, `continue_conversation`);
   `plan_turn(user_id, *, continue_conversation=None)`. QC harness: `qc.html?chat=dormant#/`
