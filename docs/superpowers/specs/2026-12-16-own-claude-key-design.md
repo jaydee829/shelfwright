@@ -375,7 +375,8 @@ own, which Shelfwright would pay for.
 **Recommended: a (call),** the basic version, called directly, with `max_uses: 2` to match
 the prompt's search budget. The Explorer's request holds only the search tool, so server
 tools and ours never share a request. [V: Server tools] Its JSON is not enforced, as
-today: the Gemini Explorer already returns JSON as plain text. [V: `agents/services.py`]
+today: the Gemini chat Explorer returns JSON as plain text (an ADK limit, not Gemini's; see
+"The Gemini Explorer" below). [V: `agents/services.py`]
 The pages imply that JSON output cannot be combined with web search's citations but do not
 say so outright (appendix G). If the eval shows malformed lists, add a second, search-free
 call that puts the notes into the schema.
@@ -441,9 +442,16 @@ holds over many calls; the stage 2 smoke run looks at both. The Analyst's shape 
 accepted; its final answer under the schema is exercised in stage 2's unit and smoke
 tests.
 
-The Gemini Explorer stays as it is (Gemini refuses a schema together with its search
-tool), so on this one point the two providers differ, and the stage 3 report names it
-with the other differences in appendix K.
+**The Gemini Explorer (corrected 2026-12-16).** Gemini itself accepts a schema together
+with search: the grounded scouts have run that way since PR #248 (schema plus search on
+the Interactions API, ADR-093). The chat Explorer still returns its list as plain text for
+a narrower reason: ADK enforces `output_schema` through function calling, and one request
+cannot carry function calling and the built-in search tool. [V: `agents/services.py`,
+`ExplorerAgent`] Moving the chat Explorer to an enforced list is an open follow-up from
+#248 and belongs with the "Interactions on" eval configuration in eval part 2. If that
+lands before stage 3, both Explorers are enforced and the comparison is like for like on
+this point. If it does not, the stage 3 report names the difference with the others in
+appendix K.
 
 ### 4. Where the key lives and how it is protected
 
