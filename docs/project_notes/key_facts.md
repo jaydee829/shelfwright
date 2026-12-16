@@ -248,10 +248,11 @@ This file tracks important project configuration, constants, and environment det
 
 ## Why this rec (ADR-072, GH #68, 2026-12-10)
 - **Columns**: `suggestions.because_tropes` (JSONB list of catalog trope names, max 3, NULL
-  never `[]`) and `suggestions.because_title` (a catalog title from the reader's history).
+  never `[]`) and `suggestions.because_title` (a catalog title from the reader's history, or, if not in history, on their To Read list).
   Written only by `pitches.service.record_pitch`, after `validate_because`.
-- **Not stored**: `because_kind` (`loved` 4-5 stars / `read` unrated or 3 / `null` 1-2 stars
-  or no longer in history). `api/to_read._entry_payload` derives it on every read through
+- **Not stored**: `because_kind` (`loved` 4-5 stars / `read` unrated or 3 / `saved` on the To Read
+  list (saved or reading), never read / `null` 1-2 stars or no longer in history or on the list;
+  history decides whenever the book is in it, so a read-and-saved book is never `saved`). `api/to_read._entry_payload` derives it on every read through
   `pitches.history_titles` + `because_line`; `because_title` is null in the payload whenever
   the kind is.
 - **Entry payload**: `because_tropes` = stored names still on the work, in ranked order;

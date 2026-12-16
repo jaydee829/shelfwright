@@ -1104,3 +1104,84 @@ def test_thread_state_ignores_a_user_message_that_carries_a_turn_id(session, wor
     assert service.thread_state(session, user_id=ME, conversation_id=conv, since=None) == []
     _assistant_message(session, conv, turn, NOW)
     assert len(service.thread_state(session, user_id=ME, conversation_id=conv, since=None)) == 1
+
+
+# --- a saved book is a reason too (2026-12-16) ---------------------------------------------------
+
+
+def _save(session, title, *, user_id=ME, state="saved", work_id=None):
+    wid = work_id or make_work(session, title)
+    session.add(ToRead(user_id=user_id, work_id=wid, source="reader", state=state))
+    session.commit()
+    return wid
+
+
+def test_validate_because_keeps_a_title_on_the_to_read_list(session, work_id):
+    _save(session, "Saved For Later")
+    assert _validated_title(session, work_id, "saved  for LATER") == "Saved For Later"
+    hit = service.history_titles(session, user_id=ME, titles=["Saved For Later"])["saved for later"]
+    assert hit.saved is True and hit.rating is None
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("saved", "Listed"), ("reading", "Listed"), ("finished", None), ("removed", None)]
+)
+def test_validate_because_counts_only_entries_still_on_the_list(session, work_id, state, expected):
+    _save(session, "Listed", state=state)
+    assert _validated_title(session, work_id, "Listed") == expected
+
+
+def test_validate_because_ignores_another_readers_saved_book(session, work_id):
+    other = make_user(session)
+    _save(session, "Theirs To Read", user_id=other)
+    assert _validated_title(session, work_id, "Theirs To Read") is None
+    assert _validated_title(session, work_id, "Theirs To Read", user_id=other) == "Theirs To Read"
+
+
+def test_validate_because_never_names_the_pitched_book_even_when_saved(session):
+    wid = _save(session, "Saved And Pitched")
+    assert _validated_title(session, wid, "Saved And Pitched") is None
+
+
+@pytest.mark.parametrize("rating", [1, 2])
+def test_history_decides_a_low_rating_wins_over_a_saved_entry(session, work_id, rating):
+    wid = _read(session, "Read And Saved", rating=rating)
+    _save(session, "Read And Saved", work_id=wid)
+    assert _validated_title(session, work_id, "Read And Saved") is None
+
+
+def test_a_book_both_read_and_saved_gets_the_history_kind(session, work_id):
+    wid = _read(session, "Read And Saved", rating=5)
+    _save(session, "Read And Saved", work_id=wid)
+    hit = service.history_titles(session, user_id=ME, titles=["Read And Saved"])["read and saved"]
+    assert hit.saved is False and hit.rating == 5
+    assert service.because_line({"read and saved": hit}, "Read And Saved") == ("Read And Saved", "loved")
+
+
+def test_two_saved_works_sharing_a_title_name_the_most_recently_saved(session, work_id):
+    older = _save(session, "Twin Title")
+    newer = _save(session, "Twin Title")
+    hit = service.history_titles(session, user_id=ME, titles=["Twin Title"])["twin title"]
+    assert hit.work_id == newer != older
+
+
+def test_the_saved_lookup_runs_only_for_titles_history_did_not_find(session, work_id):
+    from sqlalchemy import event
+
+    _read(session, "Already Read", rating=5)
+    _save(session, "On The List")
+    seen: list[str] = []
+
+    def record(_c, _cur, statement, *_r):
+        seen.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", record)
+    try:
+        service.history_titles(session, user_id=ME, titles=["Already Read"])
+        assert len(seen) == 1
+        seen.clear()
+        found = service.history_titles(session, user_id=ME, titles=["Already Read", "On The List", "Nowhere"])
+        assert len(seen) == 2
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", record)
+    assert sorted(found) == ["already read", "on the list"]
