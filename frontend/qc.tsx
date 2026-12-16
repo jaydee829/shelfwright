@@ -233,7 +233,16 @@ const conversation = {
           ? []
           : baseConversation.messages,
 }
-const chatBooks = conversation.messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
+// #264: `?chat=dormant` opens a blank chat offering to continue the conversation above (last
+// active yesterday); `?chat=expired` opens a blank chat with nothing to continue.
+const yesterday = new Date(Date.now() - 24 * 3600 * 1000).toISOString()
+const currentConversation =
+  chatMode === 'dormant'
+    ? { id: null, messages: [], resumable: { id: 'c0', last_active_at: yesterday, messages: baseConversation.messages } }
+    : chatMode === 'expired'
+      ? { id: null, messages: [], resumable: null }
+      : { ...conversation, resumable: null }
+const chatBooks = (chatMode === 'dormant' ? baseConversation : conversation).messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 
 // ---- fetch stub ----
 const json = (data: unknown, status = 200) =>
@@ -309,7 +318,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     const slow = Number(params.get('slow') ?? 0)
     return slow > 0 ? new Promise<Response>((r) => setTimeout(() => r(answer), slow)) : Promise.resolve(answer)
   }
-  if (path === '/conversations/current') return Promise.resolve(json(conversation))
+  if (path === '/conversations/current') return Promise.resolve(json(currentConversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))
   // other POST mutations (add / new conversation) — benign OK so the UI doesn't error

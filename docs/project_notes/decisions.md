@@ -4631,3 +4631,95 @@ on another branch.
   transport, not scout prompts.
 - **Executed (part 2)**: the 46 golden cases and the store tests locally, plus the prompt,
   agent-services, Claude, scout and style unit tests; no model call. Full suite and image: CI.
+
+### ADR-097: A chat conversation goes dormant after 12 hours idle and can be continued until 7 days, judged from its newest message, with no stored flag (2026-12-16)
+
+Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval suite (PR #253).
+
+**Context:**
+- GH #264: a reader had one chat thread until they pressed New chat, and every turn carried up
+  to 30 old messages. The owner specified (2026-12-15): idle under 12 hours, nothing changes;
+  12 hours to 7 days, chat opens blank with a way to continue the earlier conversation;
+  7 days or more, blank with nothing offered. The new conversation is created only when the
+  reader sends the first message in the blank chat, and the earlier one is never deleted.
+- `conversations.updated_at` does not record activity: nothing updates the row after it is
+  created (issue comment, 2026-12-16).
+
+**Decision:**
+- **Last activity** is the newest message's `created_at`, or the conversation's own
+  `created_at` when it has none. `updated_at` is not read.
+- **States** (`chat/transcript.conversation_state`, clock injected): idle `< dormant_after()`
+  active; `dormant_after() <= idle < resumable_for()` dormant; idle `>= resumable_for()`
+  expired. Settings: env `CHAT_DORMANT_AFTER_HOURS` (12) and `CHAT_RESUMABLE_DAYS` (7), read per
+  call, invalid or non-positive falls back to the default.
+- **No schema change.** Only the reader's MOST RECENT conversation is ever offered or
+  continued, so once a newer conversation exists every earlier one is out of reach; "can no
+  longer be resumed" needs no flag.
+- **`GET /api/conversations/current`** returns `{id, messages, resumable}`. Active: as before,
+  `resumable` null. Dormant (with messages): `id` null, `messages` [], `resumable` =
+  `{id, last_active_at, messages}` (the messages come with the offer, so Continue needs no
+  second request). Expired, or dormant with no messages: `id` null, `resumable` null. Opening
+  chat writes nothing except for a reader with no conversation at all, who gets one as before.
+- **`POST /api/chat`** takes an optional `conversation_id`: the conversation the client is
+  showing (after Continue, after New chat, or an active thread it loaded).
+  `transcript.continue_conversation` decides, at the moment the turn starts:
+  - the named conversation, if it is still the reader's most recent and not expired;
+  - the reader's most recent conversation, marked `moved`, if the named one is an older
+    conversation of the reader's own and the most recent is **active** (review F1, 2026-12-16:
+    otherwise two devices showing different threads, or a tab still on X after New chat in
+    another, started a new conversation on every alternate message);
+  - otherwise a new conversation (`started_new`). An unknown id or another reader's id always
+    lands here, beside an active conversation too: the id is only compared with the caller's
+    own rows.
+
+  Without `conversation_id` (the blank chat, and the eval runner)
+  `get_or_create_active_conversation` reuses the most recent only if it is active, else creates
+  one. The stream's first event is `conversation` `{id, started_new, moved}`, plus `messages`
+  (the thread before this turn, with book rows) when `moved`, so the client shows that thread
+  without a second request that could race the turn's own writes. If loading that thread
+  fails, the event still says `moved` but has no `messages` key, and the client shows this
+  exchange alone. A client that was showing a
+  thread shows: the moved-into thread plus this exchange (`moved`), or the new thread with only
+  this exchange (`started_new`).
+- **`plan_turn(user_id, *, continue_conversation=None)`**: the new argument is optional;
+  `run_turn` is unchanged. The Librarian is told nothing special on resume.
+- **The client** keeps the shown conversation's id and sends it with every message. The blank
+  chat shows a quiet "Continue your earlier chat · from yesterday" line at the top of the
+  thread (calendar days on the reader's clock); a reload before sending shows the offer again.
+  The offer is withdrawn when the stream's opening event arrives, not when Send is pressed: a
+  send refused before planning (the daily limit, the length limit) created nothing, so the
+  offer stands. A send lost to the network also leaves the offer up, though if the request
+  reached the server before the connection dropped the new conversation already exists; the
+  reader's next send from the offered thread then follows the moved rule. Continue moves
+  focus to the message box.
+- **New chat** is unchanged: it creates a conversation at once.
+
+**Alternatives considered:**
+- Touching `conversations.updated_at` on every turn: an extra write per turn, and the column's
+  history is already wrong for existing rows. Rejected for the message-time read.
+- A stored "closed" flag: needs a migration, and the most-recent rule already gives the
+  behaviour.
+- Showing the earlier messages above a divider in the blank chat: the lead engineer chose the
+  plain offer (owner to confirm).
+- Sending `conversation_id` only on the first message after Continue: an active thread left
+  open past 12 hours would then send its next message into a new conversation while the screen
+  showed the old one. Sending the shown id always keeps what the reader sees and where the
+  message lands the same.
+
+**Consequences / residuals:**
+- A turn that fails still leaves the conversation `plan_turn` chose; if that was a new one (the
+  blank chat's first message), it is now the most recent and the earlier conversation is no
+  longer offered, though no message was stored. Same as New chat today.
+- A blank-chat message sent while another tab has just made the most recent conversation
+  active again goes into that conversation (the no-id path reuses an active one), not a new
+  one; the reader sees only their turn until a reload.
+- An idle empty conversation is never offered (nothing to continue); the next message creates
+  another row beside it.
+- One extra `max(messages.created_at)` query per chat open and per turn, on the indexed
+  `messages.conversation_id`.
+- "Only the reader's most recent conversation" holds **at the moment the turn starts**.
+  `run_turn` stores both messages after the reply; a New chat pressed elsewhere in that window
+  makes them land in a conversation that is no longer the most recent (still the reader's own).
+- Two tabs both on the blank chat sending at the same moment create two conversations: nothing
+  locks between reading the most recent conversation and inserting a new one. The reader's
+  later messages then follow the moved rule above and converge on the newer one.

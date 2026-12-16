@@ -63,7 +63,7 @@ with Undo, including one long title beside the two choices and one beside a stat
 Undo, Undo returns the row to undecided, and a saved book then appears on the To Read tab.
 
 `qc.html?chat=long#/` repeats that conversation to 38 messages (the page scrolls; use it to check
-anything pinned in the thread, such as the message bar with New chat above the phone tab bar) `?chat=short` is two plain messages and `?chat=empty` has none. The
+anything pinned in the thread, such as the message bar with New chat above the phone tab bar) `?chat=short` is two plain messages and `?chat=empty` has none. `?chat=dormant` opens the blank chat that offers to continue a conversation last active yesterday (GH #264; press Continue to load it), and `?chat=expired` the blank chat with nothing to continue. The
 page, not the thread, is the scroll container: scroll with `scrollTo({ top, behavior: 'instant' })`.
 
 The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
