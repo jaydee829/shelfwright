@@ -5111,7 +5111,17 @@ Numbering: ADR-099 is the highest on main when written; renumber if another PR l
   `as_turn` counts, so there `reader_asked` cannot lift `already_read`.
 - The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
   author rows, an initials-only author spelling or a variant title is not marked. A book
-  pitched and finished on the same day is marked (the bound is the pitch's day, not its time).
+  pitched and finished on the same day is marked (the bound is the pitch's day, not its time):
+  history holds dates without times, so a same-day finish cannot be ordered against the pitch,
+  and marking errs toward telling the reader they have read it, which is never false.
+- Time zones: the finish date is the reader's local date and the pitch day is the pitch's UTC
+  date. West of UTC, a book pitched in the local evening (already the next UTC day) and
+  finished the next local day is still marked; east of UTC, a book finished early in the local
+  day and pitched before the UTC date rolls over is not.
+- Known false refusals, each costing the reader one retry with the title: "the Dune book"
+  (the series-word rule reads it as the series), "The Hobbit" for "The Hobbit, or There and
+  Back Again" (a comma is not treated like a colon), and a CJK title written without the
+  spaces the catalog title has.
 - A book finished through the To Read list still shows the row state "Finished" with no Save,
   even when it is offered again as a re-read (unchanged here).
 - The mark is in the chat row only; the To Read card and the app note do not show it.

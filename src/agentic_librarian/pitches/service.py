@@ -295,7 +295,7 @@ def _finished_by_pitch(history: dict[UUID, list[date]], pitch: Suggestions) -> s
     days = history.get(pitch.work_id)
     if not days:
         return None
-    finished = latest_on_or_before(days, pitch.suggested_at.date())
+    finished = latest_on_or_before(days, pitch.suggested_at.astimezone(UTC).date())
     return finished.isoformat() if finished is not None else None
 
 

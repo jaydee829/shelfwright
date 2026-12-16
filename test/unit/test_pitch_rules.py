@@ -246,3 +246,17 @@ def test_the_history_query_collects_every_finish_per_matching_work():
     assert "array_agg(reading_history.date_completed)" in sql
     assert "reading_history.user_id = %(user_id_1)s" in sql
     assert sql.endswith("GROUP BY works_1.id, works_2.id")
+
+
+def test_the_pitch_day_is_the_utc_date_whatever_offset_the_datetime_carries(monkeypatch):
+    """ADR-100: the bound is the pitch's UTC date. 23:30 on Jan 14 at UTC-5 is Jan 15 in UTC,
+    so a finish on Jan 15 is on the pitch day and marks the row."""
+    from datetime import date, timedelta, timezone
+
+    work = uuid4()
+    session, _lookup, pitch = _one_pitch(monkeypatch, {work: [date(2026, 1, 15)]})
+    pitch.suggested_at = datetime(2026, 1, 14, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
+    assert service.rec_item(session, pitch, history={work: [date(2026, 1, 15)]})["finished_on"] == "2026-01-15"
+    # and the other way: 00:30 on Jan 16 at UTC+5 is still Jan 15 in UTC
+    pitch.suggested_at = datetime(2026, 1, 16, 0, 30, tzinfo=timezone(timedelta(hours=5)))
+    assert service.rec_item(session, pitch, history={work: [date(2026, 1, 16)]})["finished_on"] is None

@@ -254,6 +254,9 @@ def test_names_title_refuses_what_does_not_name_the_book(texts, catalog):
         (["Dune again please"], "Dune: House of Sand", ("Dune",)),
         # ... or the series name of a numbered volume
         (["the next mistborn please"], "Mistborn: The Final Empire (Mistborn, #1)", ()),
+        # a volume-number subtitle whose head is also a sibling's head: the head is the series
+        (["what's next in Saltglass Harbour?"], "Saltglass Harbour: Book 2", ("Saltglass Harbour: Book 1",)),
+        (["more Cradle please"], "Cradle: Volume 2", ("Cradle: Volume 1",)),
     ],
 )
 def test_names_title_refuses_a_series_a_sequel_and_a_bare_common_word(texts, catalog, siblings):

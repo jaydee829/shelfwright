@@ -1406,7 +1406,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1
-                # the pitch is made today, so the latest finish is the one on or before it
+                # Only the latest finish is at hand. The pitch is made today, so it is the one on
+                # or before the pitch; this row is read for authors and state only, and the
+                # result's finished_on comes from last_read below.
                 row = pitches.rec_item(session, pitch, history={w: [d] for w, d in last_read.items()})
                 finished_on = last_read.get(work_id)
                 item = {

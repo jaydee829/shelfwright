@@ -179,12 +179,13 @@ def _numbered_series_name(title: str, head: str) -> bool:
     return False
 
 
-def _named_forms(catalog: str, sibling_titles: set[str]) -> set[str]:
+def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str]) -> set[str]:
     """The folded strings that name the work titled `catalog`: the title in full and without
     trailing series parentheticals, and the part before its first colon when what follows is
     a generic subtitle ("Project Hail Mary: A Novel") or when that part is neither another
     same-author work's title (`sibling_titles`, folded) nor the series name of a numbered
-    volume."""
+    volume. A head that is also the part before a sibling's colon is the series and never
+    counts, generic subtitle or not ("Cradle" in "Cradle: Volume 2" beside "Cradle: Volume 1")."""
     full = _compat(catalog)
     raw = [full, *_without_brackets(full)]
     heads = []
@@ -192,8 +193,11 @@ def _named_forms(catalog: str, sibling_titles: set[str]) -> set[str]:
         if ":" not in form:
             continue
         head, tail = form.split(":", 1)
+        folded_head = fold_title(head)
+        if folded_head in sibling_heads:
+            continue
         generic = bool(_GENERIC_SUBTITLE.match(_fold(tail, strip_article=False)))
-        if generic or (fold_title(head) not in sibling_titles and not _numbered_series_name(full, head)):
+        if generic or (folded_head not in sibling_titles and not _numbered_series_name(full, head)):
             heads.append(head)
     return {variant for form in (*raw, *heads) for variant in _title_variants(form)}
 
@@ -225,7 +229,8 @@ def names_title(texts: Iterable[object], catalog: object, siblings: Iterable[obj
         return False
     sibling_list = [t for t in siblings if isinstance(t, str) and len(t) <= MAX_TITLE_CHARS]
     sibling_forms = {fold_title(f) for t in sibling_list for f in (t, *_without_brackets(_compat(t)))} - {""}
-    forms = [form.split() for form in _named_forms(catalog, sibling_forms)]
+    sibling_heads = {fold_title(t.split(":", 1)[0]) for t in sibling_list if ":" in t} - {""}
+    forms = [form.split() for form in _named_forms(catalog, sibling_forms, sibling_heads)]
     longer = [form.split() for form in sibling_forms]
     for text in texts:
         if not isinstance(text, str):
