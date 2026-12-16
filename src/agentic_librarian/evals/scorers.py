@@ -221,6 +221,10 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     old rule: the reply carries at least as many ``[Re-read`` tags as the step presents such
     re-reads (the reply is counted as a whole, so which book went untagged is not told).
 
+    For new records this certifies the app's mark only and says nothing about the reply's
+    wording: a reply that calls a marked re-read "new" still passes. Checking the reply
+    would be a separate scorer.
+
     Args:
         record: What the case did.
         case: The case.
