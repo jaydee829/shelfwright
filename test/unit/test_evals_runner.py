@@ -732,3 +732,62 @@ def test_a_failed_clone_shows_the_case_and_type_on_the_terminal_and_the_text_onl
     assert TERMINAL_MARKER not in out.out + out.err
     assert "case-clone: could not copy the reader (RuntimeError)" in out.err
     assert TERMINAL_MARKER in _only_log_file(run_log)
+
+
+# --- the opener's style tags (GH #220) ---------------------------------------------------------
+
+
+def _analyst_instruction_of(conversation: object) -> str:
+    from google.adk.tools.agent_tool import AgentTool
+
+    root = conversation._runner.agent  # type: ignore[attr-defined]
+    return next(t.agent for t in root.tools if isinstance(t, AgentTool) and t.agent.name == "Analyst").instruction
+
+
+def _open(runner_module: object) -> object:
+    import asyncio
+
+    return asyncio.run(
+        runner_module.open_eval_conversation(user_id="u", session_id="s", history=[], on_event=None)  # type: ignore[attr-defined]
+    )
+
+
+def test_the_eval_opener_gives_the_analyst_the_run_databases_style_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passing a runner skips the web path's warm-up, so the opener must load the tags itself."""
+    from agentic_librarian.agents import prompts, style_tags
+    from test.unit.test_chat_style_tags import _changed
+
+    vocabulary = _changed()
+    monkeypatch.setattr(style_tags, "load_from_database", lambda: vocabulary)
+
+    text = _analyst_instruction_of(_open(runner))
+
+    assert text == prompts.analyst_instruction(vocabulary)
+    assert text != prompts.ANALYST_INSTRUCTION and "Wistful" in text
+
+
+def test_a_failed_style_tag_load_stops_the_eval_opener_instead_of_building_a_seed_analyst(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentic_librarian.agents import runtime, style_tags
+
+    def broken() -> None:
+        raise ConnectionError("database unreachable")
+
+    monkeypatch.setattr(style_tags, "load_from_database", broken)
+    built: list[object] = []
+    monkeypatch.setattr(runtime, "build_runner", lambda *a, **k: built.append(1))
+
+    with pytest.raises(ConnectionError):
+        _open(runner)
+    assert built == []
+
+
+def test_a_vocabulary_with_no_approved_book_tag_also_stops_the_eval_opener(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.style_vocab.service import vocabulary_from_rows
+
+    monkeypatch.setattr(style_tags, "load_from_database", lambda: vocabulary_from_rows([]))
+
+    with pytest.raises(ValueError, match="no approved book style tag"):
+        _open(runner)

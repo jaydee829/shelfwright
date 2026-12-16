@@ -51,26 +51,58 @@ LIBRARIAN_TERMS: dict[Backend, dict[str, str]] = {
 def style_tag_list(vocabulary: Vocabulary = SEED_VOCABULARY, indent: str = "") -> str:
     """The approved style tags of a book, one line per field ("pacing: Slow-Burn, Measured, ...").
 
-    Built from the seed, not the database, so the prompt is a constant: a tag accepted or
-    removed later is not reflected until the seed is. A style target that is not on this
-    list is still accepted by the search tools, which map it to the nearest tag.
+    The chat agents pass the database's vocabulary (agents/style_tags, GH #220), so a tag
+    accepted or removed later reaches them. A field left with no approved tag is not listed:
+    an empty line would read as "this field has no values" rather than "nothing to offer".
+    A style target that is not on this list is still accepted by the search tools, which map
+    it to the nearest tag.
+
+    Args:
+        vocabulary: The vocabulary to list; the seed by default.
+        indent: Prefix for each line.
+
+    Returns:
+        One line per book field with at least one approved tag.
     """
-    return "\n".join(f"{indent}{f.name}: {', '.join(f.approved_names)}" for f in vocabulary.fields_for(Entity.WORK))
+    return "\n".join(
+        f"{indent}{f.name}: {', '.join(f.approved_names)}"
+        for f in vocabulary.fields_for(Entity.WORK)
+        if f.approved_names
+    )
 
 
 def render_chat_prompt(
-    name: Literal["analyst", "explorer", "critic", "critic_verdict"], version: int | None = None
+    name: Literal["analyst", "explorer", "critic", "critic_verdict"],
+    version: int | None = None,
+    vocabulary: Vocabulary = SEED_VOCABULARY,
 ) -> str:
     """A specialist's instruction, rendered from its file.
 
     Args:
         name: The prompt file's name.
         version: A specific version (a retired one is read from ``history/``); None is current.
+        vocabulary: Where the Analyst's style-tag list comes from; ignored by the other
+            prompts. The chat agents pass the database's (agents/style_tags, GH #220); the
+            seed gives ``ANALYST_INSTRUCTION``.
     """
     prompt = CHAT_PROMPTS.load(name, version)
     if name == "analyst":
-        return prompt.render(style_tags=style_tag_list(indent=_STYLE_TAG_INDENT))
+        return prompt.render(style_tags=style_tag_list(vocabulary, indent=_STYLE_TAG_INDENT))
     return prompt.render()
+
+
+def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY) -> str:
+    """The current Analyst prompt file rendered with ``vocabulary``'s approved book tags.
+
+    Args:
+        vocabulary: Where the tag list comes from. The chat agents pass the database's
+            (agents/style_tags.analyst_instruction); the seed gives ``ANALYST_INSTRUCTION``.
+
+    Returns:
+        The instruction text; byte-for-byte ``ANALYST_INSTRUCTION`` when ``vocabulary``'s
+        book tags are the seed's.
+    """
+    return render_chat_prompt("analyst", vocabulary=vocabulary)
 
 
 def render_librarian(backend: Backend, version: int | None = None) -> str:
@@ -105,14 +137,19 @@ class PromptVersion:
     text: str
 
 
-def chat_prompt_versions() -> dict[str, PromptVersion]:
+def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, PromptVersion]:
     """The current chat prompts as the web chat renders them, for a tool to record.
+
+    Args:
+        vocabulary: The style tags the Analyst's text lists. The web chat renders the
+            database's (agents/style_tags), so a tool recording a run passes the vocabulary of
+            the database the run reads; the seed is right only while the database holds it.
 
     Keys: ``analyst``, ``explorer``, ``critic``, ``critic_verdict`` and ``librarian`` (the ADK
     rendering). The one-shot pipeline's Critic sends ``critic`` followed by ``critic_verdict``.
     """
     texts = {
-        "analyst": render_chat_prompt("analyst"),
+        "analyst": analyst_instruction(vocabulary),
         "explorer": render_chat_prompt("explorer"),
         "critic": render_chat_prompt("critic"),
         "critic_verdict": render_chat_prompt("critic_verdict"),
@@ -129,7 +166,11 @@ def chat_prompt_versions() -> dict[str, PromptVersion]:
     }
 
 
-ANALYST_INSTRUCTION = render_chat_prompt("analyst")
+# The seed's rendering. The agents themselves are built with the database's tags
+# (agents/style_tags): the web chat's turn warms them with a bounded wait and falls back to
+# the seed list, the eval opener loads them without that fallback or raises. This constant is
+# what the agents receive only while the database holds the seed (or on the web fallback).
+ANALYST_INSTRUCTION = analyst_instruction()
 EXPLORER_INSTRUCTION = render_chat_prompt("explorer")
 CRITIC_INSTRUCTION = render_chat_prompt("critic")
 # Appended to CRITIC_INSTRUCTION in the one-shot pipeline only (GH #128). There the pipeline, not

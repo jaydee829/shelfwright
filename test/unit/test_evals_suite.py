@@ -27,6 +27,7 @@ from agentic_librarian.evals.config import EvalConfig, SpendLedger
 from agentic_librarian.evals.guard import NotAnEvalDatabaseError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.snapshot import Manifest
+from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
 TODAY = date(2031, 3, 10)
 TEMPLATE_USER = UUID("00000000-0000-4000-8000-00000000a001")
@@ -99,7 +100,7 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
     expected = chat_prompt_versions()
-    params = suite.prompt_params(suite.prompt_versions())
+    params = suite.prompt_params(suite.prompt_versions(SEED_VOCABULARY))
 
     assert set(expected) == set(PROMPT_NAMES)
     assert params == {
@@ -181,6 +182,7 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
     monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
+    monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
 
     with pytest.raises(NotAnEvalDatabaseError):
         suite.run_suite(
@@ -318,9 +320,10 @@ class Suite:
 
         real_prompt_versions = suite.prompt_versions
 
-        def prompt_versions() -> dict[str, Any]:
+        def prompt_versions(vocabulary: Any) -> dict[str, Any]:
             self.order.append("prompt_versions")
-            return real_prompt_versions()
+            self.vocabulary_seen = vocabulary
+            return real_prompt_versions(vocabulary)
 
         def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
             from agentic_librarian.evals.records import ModelCall
@@ -355,6 +358,8 @@ class Suite:
         )
         monkeypatch.setattr(suite, "configure_tracing", configure)
         monkeypatch.setattr(suite, "prompt_versions", prompt_versions)
+        self.vocabulary = SEED_VOCABULARY
+        monkeypatch.setattr(suite, "_template_vocabulary", lambda url: self.vocabulary)
         monkeypatch.setattr(
             suite,
             "create_run_database",
@@ -397,6 +402,32 @@ def faked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mlflow_store: str) ->
 
 
 TWO_CASES = [_case(_say("one"), case_id="a"), _case(_say("two"), case_id="b")]
+
+
+def test_a_run_records_the_analyst_prompt_with_the_run_databases_style_tags(faked: Suite) -> None:
+    """The Analyst's text lists the database's approved tags (GH #220); a run records that text."""
+    import hashlib
+
+    import mlflow
+
+    from agentic_librarian.agents import prompts
+    from test.unit.test_chat_style_tags import _changed
+
+    faked.vocabulary = _changed()
+    run_id = faked.run(TWO_CASES)[0]
+
+    recorded = mlflow.artifacts.download_artifacts(
+        run_id=run_id, artifact_path="prompts/analyst.v1.md", dst_path=str(faked.tmp_path)
+    )
+    text = Path(recorded).read_bytes().decode("utf-8")
+    assert text == prompts.analyst_instruction(faked.vocabulary)
+    assert text != prompts.ANALYST_INSTRUCTION and "Wistful" in text and "Grim" not in text
+    assert mlflow.get_run(run_id).data.params["prompt.analyst.sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    # The other prompts do not depend on the vocabulary.
+    assert (
+        mlflow.get_run(run_id).data.params["prompt.explorer.sha256"]
+        == prompts.chat_prompt_versions()["explorer"].sha256
+    )
 
 
 def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
@@ -1274,6 +1305,7 @@ def configure(uri, experiment):
 suite.assert_eval_database = lambda url, connect=True: None
 suite._template_readers = lambda url, readers: ({"cosy": None}, date.today())
 suite.read_manifest = lambda url: type("M", (), {"snapshot_id": "x"})()
+suite._template_vocabulary = lambda url: None
 suite.configure_tracing = configure
 sys.exit(4 + cli.main(sys.argv[1:]))
 """
@@ -1353,3 +1385,44 @@ def test_the_run_databases_pool_grows_with_the_workers(workers: int, size: int) 
     with suite.run_database("postgresql://u:p@localhost:5432/eval_run_x", workers) as manager:
         assert manager.engine.pool.size() == size
         assert manager.engine.pool._max_overflow == size  # noqa: SLF001
+
+
+def test_the_template_vocabulary_raises_on_a_failed_load_and_disposes_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disposed: list[bool] = []
+
+    class Engine:
+        def dispose(self) -> None:
+            disposed.append(True)
+
+    monkeypatch.setattr(suite, "_engine", lambda url: Engine())
+
+    class Boom:
+        def __init__(self, engine: Any) -> None: ...
+        def __enter__(self) -> Any:
+            raise ConnectionError("no database")
+
+        def __exit__(self, *exc: Any) -> None: ...
+
+    monkeypatch.setattr(suite, "Session", Boom)
+    with pytest.raises(ConnectionError):
+        suite._template_vocabulary("postgresql://u:p@localhost/x")
+    assert disposed == [True]
+
+
+def test_the_template_vocabulary_refuses_one_with_no_approved_book_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from agentic_librarian.style_vocab import service
+    from agentic_librarian.style_vocab.service import vocabulary_from_rows
+
+    disposed: list[bool] = []
+    engine = type("E", (), {"dispose": lambda self: disposed.append(True)})()
+    monkeypatch.setattr(suite, "_engine", lambda url: engine)
+    monkeypatch.setattr(suite, "Session", lambda e: nullcontext(object()))
+    monkeypatch.setattr(service, "load_vocabulary", lambda session: vocabulary_from_rows([]))
+
+    with pytest.raises(ValueError, match="no approved book style tag"):
+        suite._template_vocabulary("postgresql://u:p@localhost/x")
+    assert disposed == [True]

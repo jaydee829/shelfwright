@@ -226,6 +226,17 @@ def _no_real_catalog_lookups(request, monkeypatch):
     monkeypatch.setattr(APIScout, "_send", _refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_style_tags_prime_at_startup(monkeypatch):
+    """GH #220: the app lifespan starts loading the approved style tags in a background thread.
+    A test driving the lifespan would otherwise query whatever database DATABASE_URL (or .env)
+    names, and leave a thread filling the process cache after the test ends. Tests of the
+    start-up wiring install their own recorder over this."""
+    from agentic_librarian.agents import style_tags
+
+    monkeypatch.setattr(style_tags, "prime", lambda *args, **kwargs: None)
+
+
 def pytest_collection_modifyitems(config, items):
     if is_db_reachable():
         return

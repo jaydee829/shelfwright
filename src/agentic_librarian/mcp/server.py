@@ -6,8 +6,8 @@ from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy import ScalarSelect, Select, func, select
+from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
@@ -36,6 +36,7 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
+from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -1050,6 +1051,10 @@ _REFUSALS = {
         "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
         " described this book in this conversation, call again with reader_asked=true."
     ),
+    "already_read": (
+        "The reader finished this book less than 2 years ago. Recommend a different book. Only if the reader"
+        " named or described this book in this conversation and asked for it, call again with reader_asked=true."
+    ),
     "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
     "missing_title": (
         "Each pick needs 'title': the title you are using for this book in your reply. Nothing was recorded for"
@@ -1149,7 +1154,9 @@ class RecommendationPick(BaseModel):
         default=False,
         description=(
             "true ONLY when the reader named or described this book in this conversation and asked for it."
-            " It overrides the hold on recently pitched and Not for me books."
+            " Naming a series, an author or a genre is not naming the book, and asking what to read next in a"
+            " series never asks for a volume already read. It overrides the hold on recently pitched, recently"
+            " read and Not for me books."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1170,6 +1177,70 @@ class RecommendationPick(BaseModel):
             " rather than guess."
         ),
     )
+
+
+def _author_names(work: type[Work]) -> ScalarSelect:
+    """A correlated subquery for one work's author names.
+
+    Args:
+        work: The (aliased) `Work` entity whose contributors are collected.
+
+    Returns:
+        A scalar subquery yielding the names as one array (NULL when the work has no
+        author rows), so the names ride in the same statement as the history lookup.
+    """
+    return (
+        select(func.array_agg(Author.name))
+        .select_from(WorkContributor)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id == work.id)
+        .scalar_subquery()
+    )
+
+
+def _latest_completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
+    """For each given work, every work of the same normalized title that this reader has
+    finished (the work itself included) with its most recent completion and both works'
+    author names. History rows are per edition, so a work counts as read when any of its
+    editions was finished. Whether a same-title work is the same book is decided by
+    `_latest_completions`, which compares the authors."""
+    pick = aliased(Work)
+    read = aliased(Work)
+    return (
+        select(
+            pick.id,
+            read.id,
+            func.max(ReadingHistory.date_completed),
+            _author_names(pick),
+            _author_names(read),
+        )
+        .select_from(pick)
+        .join(read, _normalized_col(read.title) == _normalized_col(pick.title))
+        .join(Edition, Edition.work_id == read.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, pick.id.in_(work_ids))
+        .group_by(pick.id, read.id)
+    )
+
+
+def _latest_completions(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
+    """{work_id: latest date_completed} for the picks this reader has finished; one query.
+
+    A pick counts as finished when the reader finished it or another work with the same
+    normalized title that shares an author with it: the catalog can hold one book twice
+    (the author spelled "James S.A. Corey" and "James S. A. Corey"), and the model may
+    present the copy the reader has no history on. Same title with no author in common is
+    a different book. Authors are compared as the scouts compare them (`author_listed`)."""
+    if not work_ids:
+        return {}
+    latest: dict[UUID, date] = {}
+    for pick_id, read_id, finished, pick_authors, read_authors in session.execute(
+        _latest_completions_select(user_id, work_ids)
+    ).all():
+        same_book = pick_id == read_id or any(author_listed(name, read_authors or []) for name in (pick_authors or []))
+        if same_book and (pick_id not in latest or finished > latest[pick_id]):
+            latest[pick_id] = finished
+    return latest
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
@@ -1221,8 +1292,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
-    "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
-    not this work_id's title), "missing_title", "too_many". The other books in the same call
+    "already_read" (the reader finished it less than 2 years ago), "unknown_work" /
+    "invalid_work_id" (not a catalog id), "title_mismatch" (the title is not this
+    work_id's title), "missing_title", "too_many". The other books in the same call
     are still presented.
 
     Args:
@@ -1258,6 +1330,8 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
             position = _next_turn_position(session, user_id, turn_id)
+            candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
+            last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
@@ -1286,6 +1360,11 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
                     reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    # The candidate-search rule (reread_eligibility), applied here too because
+                    # the model can present ids from anywhere. Unlike block_reason's holds, a
+                    # To Read entry does not lift it: the book is still one they just read.
+                    if reason is None and work_id in last_read and not reread_eligibility(last_read[work_id])[0]:
+                        reason = "already_read"
                     if reason is not None:
                         _refuse(raw_id, reason)
                         continue
