@@ -456,3 +456,30 @@ def test_reader_state_judges_the_cooldown_on_the_apps_own_clock(monkeypatch: pyt
 
     # None: the app's own current time, as present_recommendations uses, not midnight.
     assert seen == [None, given]
+
+
+def test_a_record_missing_a_field_that_always_existed_does_not_load_as_empty() -> None:
+    # Only to_read_titles may be absent. A record without read_work_ids is damaged, and
+    # reading it as "nothing read" would let the already-read scorers pass quietly.
+    state = _state(read_work_ids=frozenset({"w1"}))
+    step = StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hello",
+        reply="hi",
+        tool_calls=(),
+        model_calls=(),
+        picks=(),
+        refusals=(),
+        state_before=state,
+        state_after=state,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    del stored["steps"][0]["state_before"]["read_work_ids"]
+
+    with pytest.raises(KeyError):
+        CaseRecord.from_dict(stored)

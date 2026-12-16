@@ -1,8 +1,7 @@
 # Commuter: listens to audiobooks on the way to work and reads ebooks at home. Every audiobook
 # read is of a work whose audiobook edition is in the catalog. One series in progress on audio
 # (Rivers of London 1-5) with the next volume on the To Read list. Built on 2026-12-16 to
-# replace audiobook_commuter: the catalog's audiobook editions are nearly all of books one real
-# eval reader has listened to, so the print half of this reader comes from books neither has read.
+# replace audiobook_commuter.
 key = "commute_listener"
 description = """
 Listens to audiobooks on a long daily commute and reads ebooks at home in the evening. On \

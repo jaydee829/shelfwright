@@ -466,8 +466,10 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
     book's tropes; a sent title fails when it is neither in the reader's history nor on
     their To Read list before the step (normalised as the app does), a book logged or saved
     during the same step counting too (the owner's rule of 2026-12-16: a saved book is a true
-    reason). The app is stricter on one point this scorer does not copy: it drops a read
-    book the reader rated 1 or 2 stars. A
+    reason). A title that names the pick itself fails, as the app drops it. The app is
+    stricter on two points this scorer does not copy: it drops a read book the reader rated
+    1 or 2 stars, and it judges at the moment of the presenting call, so a book saved or
+    logged later in the same step does not count there. A
     book whose tropes are not known yet cannot check its trope claims; a book whose call is
     not in the trace, or that came with no reason, has nothing to check. For the real
     readers the rationale gives pick positions and counts only.
@@ -510,7 +512,11 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                     else:
                         items.append((False, f"step {step.index}: {who} cites tropes it lacks: {', '.join(lacking)}"))
             for title in titles:
-                if _normalize(title) in known:
+                if _normalize(title) == _normalize(pick.title):
+                    # The app drops a reason naming the pitched book; a list book may always be
+                    # presented, so it must not vouch for itself.
+                    items.append((False, f"step {step.index}: {who} cites the pick itself as its reason"))
+                elif _normalize(title) in known:
                     items.append((True, ""))
                 else:
                     cited = "a title" if real else repr(title)

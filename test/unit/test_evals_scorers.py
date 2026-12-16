@@ -631,6 +631,28 @@ def test_a_title_saved_and_cited_in_the_same_turn_counts_as_known() -> None:
     assert scorers.why_grounded(record(s1), case(say())).value is True
 
 
+def test_a_list_book_that_cites_itself_is_not_grounded() -> None:
+    # The app drops a reason that names the pitched book itself; a book on the To Read list
+    # may always be presented, so without this check it would vouch for itself.
+    p = pick("a", title="The Hanging Tree", tropes=("heist",))
+    before = state(to_read_titles={"The Hanging Tree"})
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(present({"work_id": "a", "because_title": "the hanging  tree"}),),
+        state_before=before,
+    )
+    score = scorers.why_grounded(record(s1), case(say()))
+    assert score.value is False and "itself" in score.rationale
+
+
+def test_a_reread_pick_that_cites_itself_is_not_grounded() -> None:
+    p = pick("a", title="Dune", tropes=("heist",))
+    r = record(grounded_step({"work_id": "a", "because_title": "Dune"}, picks=(p,), history={"Dune"}))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False and "itself" in score.rationale
+
+
 def test_a_title_neither_read_nor_saved_fails_and_says_both() -> None:
     p = pick("a", tropes=("heist",))
     before = state(history_titles={"Dune"}, to_read_titles={"Emma"})

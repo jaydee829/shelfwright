@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -210,8 +210,14 @@ def _jsonable(value: Any) -> Any:
 
 
 def _state(data: Mapping[str, Any]) -> ReaderState:
-    # `.get`: a field added after a record was stored (to_read_titles) reads as empty.
-    return ReaderState(**{f.name: frozenset(data.get(f.name, ())) for f in fields(ReaderState)})
+    # Only a field with a default (to_read_titles, added after records were first stored) may
+    # be absent; a record missing any other field is damaged and must not read as "nothing".
+    return ReaderState(
+        **{
+            f.name: frozenset(data[f.name] if f.default is MISSING else data.get(f.name, f.default))
+            for f in fields(ReaderState)
+        }
+    )
 
 
 def _pick(data: Mapping[str, Any]) -> Pick:

@@ -1,7 +1,6 @@
 # Heavy reader: about two hundred books over six and a half years, so "something new to me" is a
 # real constraint and a generic pick is likely to be something already read. Built on
-# 2026-12-16 to replace sff_completionist: most of the history is books neither real eval
-# reader has read, so this reader's taste is its own.
+# 2026-12-16 to replace sff_completionist.
 key = "sff_omnivore"
 description = """
 A science fiction and fantasy omnivore who has logged about two hundred books in six and \
