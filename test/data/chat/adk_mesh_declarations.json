@@ -1,0 +1,823 @@
+{
+  "Analyst": {
+    "after_model_callbacks": [],
+    "description": "Specializes in extracting structured book attributes and analyzing user taste.",
+    "instruction_sha256": "95a5dc40bcd8105b6a486a277e4fe0de7967105d366b385bbcd41284a74b0223",
+    "model": "gemini-3.1-flash-lite",
+    "name": "Analyst",
+    "output_key": "targets",
+    "output_schema": {
+      "description": "The Analyst's structured reading of the request.",
+      "properties": {
+        "session_constraints": {
+          "description": "Things to avoid just for this session (e.g. 'no gore').",
+          "items": {
+            "type": "string"
+          },
+          "title": "Session Constraints",
+          "type": "array"
+        },
+        "styles": {
+          "description": "Target literary/narrator styles.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Styles",
+          "type": "array"
+        },
+        "tropes": {
+          "description": "Target tropes the user wants.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Tropes",
+          "type": "array"
+        }
+      },
+      "title": "Targets",
+      "type": "object"
+    },
+    "tools": [
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Aggregates the user's frequent tropes from REAL (justified) scout links only,\nranked by lift vs the catalog baseline (how much the user over-indexes on a trope\nrelative to how common it is catalog-wide) rather than raw link frequency. This keeps\ngenuine over-indexed favorites at the top while deflating tropes that are merely\nubiquitous (fallback-pollution attractors \u2014 see #125/#70).\n\nKnown, accepted limitation: real scout links with NULL justification (saved before\njustification was tracked) are under-counted here PERMANENTLY \u2014 the #70 repair\ndeliberately spares them (it deletes only links re-derivable from the work's\ngenres/moods), so they remain NULL-justified and invisible to this aggregation.\nAcceptable for a preference ranking; revisit only if legacy-heavy profiles look thin.",
+          "name": "get_user_trope_preferences",
+          "parameters_json_schema": {
+            "properties": {
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "get_user_trope_preferencesParams",
+            "type": "object"
+          }
+        },
+        "name": "get_user_trope_preferences"
+      }
+    ]
+  },
+  "Critic": {
+    "after_model_callbacks": [],
+    "description": "Ranks book candidates using vector similarity and ensures no duplicates in history.",
+    "instruction_sha256": "f65145a42f06c2e6a3079f784f379d5c8018021d199c483c09d658477e9fbed6",
+    "model": "gemini-3.1-flash-lite",
+    "name": "Critic",
+    "output_key": null,
+    "output_schema": null,
+    "tools": [
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "pgvector similarity search across tropes and literary styles, relevance-ranked.\ntarget_styles and exclude_styles may be exact style tags from the approved list\n(e.g. \"Fast-Paced\", \"Dry\", \"First-Person\") or free text; exact tags match best.\nexclude_tropes/exclude_styles are NEGATIVE targets (session constraints like\n\"less fantasy\", \"nothing gory\"): candidates closer to a negative than to the\npositive targets are dropped; near-misses rank below all clean candidates.\nResults never include books on the reader's To Read list, books they marked\nNot for me, or books pitched to them recently.",
+          "name": "search_internal_database",
+          "parameters_json_schema": {
+            "properties": {
+              "exclude_styles": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "title": "Exclude Styles",
+                "type": "array"
+              },
+              "exclude_tropes": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "title": "Exclude Tropes",
+                "type": "array"
+              },
+              "limit": {
+                "default": 10,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "target_styles": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Styles",
+                "type": "array"
+              },
+              "target_tropes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Tropes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_tropes"
+            ],
+            "title": "search_internal_databaseParams",
+            "type": "object"
+          }
+        },
+        "name": "search_internal_database"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Returns metadata, tropes and the style profile of a work.\n\n`styles` maps every style field to a LIST of tags from the approved vocabulary, e.g.\n{\"pacing\": [\"Fast-Paced\"], \"tone\": [\"Dark\", \"Gritty\"], \"humor_style\": []}: these are the\nbook's own values, an empty list means nothing is known for that field, and nothing is\nfilled in from the author. A book not style-tagged yet has every field empty.",
+          "name": "get_work_details",
+          "parameters_json_schema": {
+            "properties": {
+              "work_id": {
+                "title": "Work Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id"
+            ],
+            "title": "get_work_detailsParams",
+            "type": "object"
+          }
+        },
+        "name": "get_work_details"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Checks if a book has been read and determines re-read eligibility.",
+          "name": "check_reading_history",
+          "parameters_json_schema": {
+            "properties": {
+              "author": {
+                "title": "Author",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "author"
+            ],
+            "title": "check_reading_historyParams",
+            "type": "object"
+          }
+        },
+        "name": "check_reading_history"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Read-status-aware, novelty-balanced candidates for a recommendation. Returns\n{\"candidates\":[{id,title,authors,genres,description,tropes,read_status,last_read,rating}],\n\"has_unread\",\"unread_count\",\"reread_count\"}. candidates is unread-first and excludes books\nfinished <2y ago, books on the reader's To Read list, books they marked Not for me, and\nbooks pitched to them recently. tropes is that book's top catalog tropes (empty while a\nnew book is still being analysed): when you present the book, copy the ones that drove\nthe match into its because_tropes, spelled exactly.\nALWAYS pass the user's session constraints (\"less fantasy\", \"nothing gory\") as\nexclude_tropes/exclude_styles \u2014 matching candidates are structurally dropped.\nIf has_unread is false, delegate to the Explorer for a fresh discovery.\nThis is the Critic's primary catalog tool.",
+          "name": "get_recommendation_candidates",
+          "parameters_json_schema": {
+            "properties": {
+              "exclude_styles": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Styles"
+              },
+              "exclude_tropes": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Tropes"
+              },
+              "limit": {
+                "default": 10,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "target_styles": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Styles"
+              },
+              "target_tropes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Tropes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_tropes"
+            ],
+            "title": "get_recommendation_candidatesParams",
+            "type": "object"
+          }
+        },
+        "name": "get_recommendation_candidates"
+      }
+    ]
+  },
+  "Explorer": {
+    "after_model_callbacks": [
+      "_log_explorer_search"
+    ],
+    "description": "Discovers new/recent books from the web using grounded search.",
+    "instruction_sha256": "75aebcf4fe4cf02390f9b9781cd0179087df93eee8c86ddbfe2716d4a8afbbb9",
+    "model": "gemini-3.5-flash-lite",
+    "name": "Explorer",
+    "output_key": "discoveries",
+    "output_schema": null,
+    "tools": [
+      {
+        "class": "GoogleSearchTool",
+        "declaration": {
+          "bypass_multi_tools_limit": true
+        },
+        "name": "google_search"
+      }
+    ]
+  },
+  "Librarian": {
+    "after_model_callbacks": [],
+    "description": "The entry point for users. Orchestrates the recommendation process.",
+    "instruction_sha256": "a41dcba87d95af0393a1edd415b9e699b1e2830acd98edc4cec421887b14bfc7",
+    "model": "gemini-3.1-flash-lite",
+    "name": "Librarian",
+    "output_key": null,
+    "output_schema": null,
+    "tools": [
+      {
+        "class": "AgentTool",
+        "declaration": {
+          "description": "Specializes in extracting structured book attributes and analyzing user taste.",
+          "name": "Analyst",
+          "parameters_json_schema": {
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ],
+            "type": "object"
+          }
+        },
+        "name": "Analyst"
+      },
+      {
+        "class": "AgentTool",
+        "declaration": {
+          "description": "Discovers new/recent books from the web using grounded search.",
+          "name": "Explorer",
+          "parameters_json_schema": {
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ],
+            "type": "object"
+          }
+        },
+        "name": "Explorer"
+      },
+      {
+        "class": "AgentTool",
+        "declaration": {
+          "description": "Ranks book candidates using vector similarity and ensures no duplicates in history.",
+          "name": "Critic",
+          "parameters_json_schema": {
+            "properties": {
+              "request": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request"
+            ],
+            "type": "object"
+          }
+        },
+        "name": "Critic"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Read-status-aware, novelty-balanced candidates for a recommendation. Returns\n{\"candidates\":[{id,title,authors,genres,description,tropes,read_status,last_read,rating}],\n\"has_unread\",\"unread_count\",\"reread_count\"}. candidates is unread-first and excludes books\nfinished <2y ago, books on the reader's To Read list, books they marked Not for me, and\nbooks pitched to them recently. tropes is that book's top catalog tropes (empty while a\nnew book is still being analysed): when you present the book, copy the ones that drove\nthe match into its because_tropes, spelled exactly.\nALWAYS pass the user's session constraints (\"less fantasy\", \"nothing gory\") as\nexclude_tropes/exclude_styles \u2014 matching candidates are structurally dropped.\nIf has_unread is false, delegate to the Explorer for a fresh discovery.\nThis is the Critic's primary catalog tool.",
+          "name": "get_recommendation_candidates",
+          "parameters_json_schema": {
+            "properties": {
+              "exclude_styles": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Styles"
+              },
+              "exclude_tropes": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Tropes"
+              },
+              "limit": {
+                "default": 10,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "target_styles": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Styles"
+              },
+              "target_tropes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Tropes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_tropes"
+            ],
+            "title": "get_recommendation_candidatesParams",
+            "type": "object"
+          }
+        },
+        "name": "get_recommendation_candidates"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Checks if a book has been read and determines re-read eligibility.",
+          "name": "check_reading_history",
+          "parameters_json_schema": {
+            "properties": {
+              "author": {
+                "title": "Author",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "author"
+            ],
+            "title": "check_reading_historyParams",
+            "type": "object"
+          }
+        },
+        "name": "check_reading_history"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Add ONE book to the reading history (single-title import). Enriches + persists the\nwork first if it isn't in the catalog (fast metadata in seconds; the deep trope/style\nanalysis runs in the background \u2014 the return message says when that applies), then logs\na READ EVENT. History is a log of read events: a re-read (different completion date)\ninserts a new row; the same work+date is a duplicate and is not double-logged.\ndate_completed defaults to today (the Phase-4 UI will auto-fill it visibly).\nformat is one of ebook, audiobook, paperback, hardcover (default ebook); any other\nvalue is refused and nothing is written.",
+          "name": "add_book_to_history",
+          "parameters_json_schema": {
+            "properties": {
+              "author": {
+                "title": "Author",
+                "type": "string"
+              },
+              "date_completed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Date Completed"
+              },
+              "format": {
+                "default": "ebook",
+                "title": "Format",
+                "type": "string"
+              },
+              "notes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Notes"
+              },
+              "rating": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rating"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "author"
+            ],
+            "title": "add_book_to_historyParams",
+            "type": "object"
+          }
+        },
+        "name": "add_book_to_history"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "De-dup a discovered book against the catalog; if new, run the FAST scouts and\npersist immediately, then queue the deep pass (tropes/styles) via Cloud Tasks \u2014\nthe same two-phase path bulk import uses (GH #93/#94: the old all-scouts inline run\nblocked the event loop for minutes). Returns the work_id, or None if the title did\nnot resolve. format is one of ebook, audiobook, paperback, hardcover (default ebook);\nany other value returns a string starting \"Error:\" and nothing is looked up or written.\nA NEWLY persisted work has no trope/style fingerprint until the deep\npass lands (~1-2 min): tell the user you are still investigating it, and do not\nanchor trope-based recommendations on it this turn. This is the single write\nsurface for discoveries \u2014 a future authorization layer (SEC-002) wraps here.",
+          "name": "enrich_and_persist_work",
+          "parameters_json_schema": {
+            "properties": {
+              "author": {
+                "title": "Author",
+                "type": "string"
+              },
+              "format": {
+                "default": "ebook",
+                "title": "Format",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "author"
+            ],
+            "title": "enrich_and_persist_workParams",
+            "type": "object"
+          }
+        },
+        "name": "enrich_and_persist_work"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Record that the reader finished a book (status 'read') or has started one (status\n'reading'). The book must already be in the catalog.\n\n'reading' puts the book under Reading now on their To Read list (adding it to the list\nif needed) and writes no reading history. It needs a format: pass `format` if the reader\nsaid it, otherwise the one already on the entry is used; when neither is known the reply\nasks you to ask the reader, and nothing is written.\n\n'read' logs a finished read. date_completed (ISO YYYY-MM-DD) takes precedence over year\n(a bare year is written as Jan 1 of that year \u2014 the documented convention for an unknown\nmonth/day, not a claim the user said \"January 1\"); with neither, the completion date is\nASSUMED to be today and the reply says so \u2014 ask the user roughly when they read it if\nthe exact date matters, since an assumed-today date wrongly blocks the 2-year re-read\nrule for years. Two 'read' calls with the same year (no exact date) resolve to the same\nJan 1 date and dedup to a single row rather than logging a second read. A year-only\nentry also opens the 2-year re-read window up to ~11 months early, since it is dated\nJan 1 regardless of which month the book was actually finished.\n\nArgs:\n    title: The book's title.\n    author: The book's author.\n    status: 'read' or 'reading'.\n    notes: Optional reader notes, stored with a 'read'.\n    date_completed: For 'read': ISO date the book was finished.\n    year: For 'read': the year it was finished, when the exact date is unknown.\n    format: ebook, audiobook, paperback or hardcover.",
+          "name": "update_reading_status",
+          "parameters_json_schema": {
+            "properties": {
+              "author": {
+                "title": "Author",
+                "type": "string"
+              },
+              "date_completed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Date Completed"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Format"
+              },
+              "notes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Notes"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "year": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Year"
+              }
+            },
+            "required": [
+              "title",
+              "author",
+              "status"
+            ],
+            "title": "update_reading_statusParams",
+            "type": "object"
+          }
+        },
+        "name": "update_reading_status"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Act on the reader's feedback about one book.\n\n'Dismissed' = the reader said the book is not for them. It is remembered: the book is\nnot offered again unless they ask for it, and it comes off their To Read list if it was\nthere. 'Removed' = take it off the To Read list for now. That is neutral, not negative\nfeedback: nothing is remembered and the book may be recommended again later.\n\nThe title is checked against the catalog title of work_id. If it names a different book\n(another volume of the series, for example) NOTHING is changed and the reply says which\nbook that work_id is. The reply names the catalog title of the book that was changed.\n\nArgs:\n    work_id: Catalog id (UUID) of the book.\n    status: 'Dismissed' or 'Removed'.\n    title: The title of the book the reader was talking about.",
+          "name": "update_suggestion_status",
+          "parameters_json_schema": {
+            "properties": {
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "work_id": {
+                "title": "Work Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id",
+              "status",
+              "title"
+            ],
+            "title": "update_suggestion_statusParams",
+            "type": "object"
+          }
+        },
+        "name": "update_suggestion_status"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Present books to the reader. Call it in the same turn as your reply, with every book\nyou recommend in that reply, in the order you mention them. It records each pitch and\nputs a Save / Not for me row for each book under your reply. A book you did not present\ngets no row. It does NOT put anything on the reader's To Read list.\n\nThe book you present must be the book you name. Each pick carries the title you are\nusing for the book in your reply, and it is checked against the catalog title of its\nwork_id. A pick whose title names a different book, such as another volume of the same\nseries, is refused with \"title_mismatch\" and nothing is recorded for it. To recommend a\ndifferent volume than the candidate you were given, get that volume's own id with\nenrich_and_persist_work and present that.\n\nReturns {\"presented\": [{work_id, title, authors, state, because_tropes, because_title,\nnote?}], \"refused\": [{work_id, reason, message}]}. title and authors are the CATALOG\ntitle and authors of the book that was recorded: that is the book the reader gets a row\nfor, so name that book in your reply. state is what the reader has done with the\nbook: \"none\", \"saved\", \"reading\", \"finished\" or \"dismissed\". A \"note\" means that book's\njustification was not stored: call again for that work_id with a shorter one.\n\nbecause_tropes and because_title in the result are what was KEPT of the ones you sent:\na trope that is not on the book, or a title that is not in the reader's history, is\ndropped (the book is still presented). Do not tell the reader a reason that was dropped.\n\nA refused book gets no row, so do not recommend it in your reply. Reasons: \"cooldown\"\n(you pitched it to this reader recently), \"dismissed\" (the reader marked it Not for me),\n\"unknown_work\" / \"invalid_work_id\" (not a catalog id), \"title_mismatch\" (the title is\nnot this work_id's title), \"missing_title\", \"too_many\". The other books in the same call\nare still presented.\n\nArgs:\n    picks: The books, at most 10. Each has work_id, title, justification, reader_asked\n        (true only when the reader named or described that book in this conversation),\n        and optionally because_tropes (up to 3 tropes of that book that drove the match)\n        and because_title (one book from the reader's history or To Read list that it echoes).",
+          "name": "present_recommendations",
+          "parameters_json_schema": {
+            "$defs": {
+              "RecommendationPick": {
+                "description": "One book the Librarian is presenting in its reply.",
+                "properties": {
+                  "because_title": {
+                    "default": "",
+                    "description": "Optional. The exact title of ONE book from the reader's history or their To Read list that this pick echoes. Shown on the book's card. A title that is in neither is dropped. Leave empty rather than guess.",
+                    "title": "Because Title",
+                    "type": "string"
+                  },
+                  "because_tropes": {
+                    "description": "Optional. Up to 3 tropes of THIS book that drove the match, spelled exactly as a tool returned them for this book. Shown highlighted on the book's card. Names that are not tropes of this book are dropped. Leave empty rather than guess.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Because Tropes",
+                    "type": "array"
+                  },
+                  "justification": {
+                    "description": "One or two sentences, at most 500 characters, on why THIS book fits this reader. About this book only: never your reply, never the other recommended titles.",
+                    "title": "Justification",
+                    "type": "string"
+                  },
+                  "reader_asked": {
+                    "default": false,
+                    "description": "true ONLY when the reader named or described this book in this conversation and asked for it. It overrides the hold on recently pitched and Not for me books.",
+                    "title": "Reader Asked",
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "description": "The title you are using for this book in your reply. It must be the title of the book with this work_id: a pick whose title names a different book (another volume of the series, for example) is refused.",
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "work_id": {
+                    "description": "Catalog id (UUID) of the book, exactly as a tool returned it.",
+                    "title": "Work Id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "work_id",
+                  "title",
+                  "justification"
+                ],
+                "title": "RecommendationPick",
+                "type": "object"
+              }
+            },
+            "properties": {
+              "picks": {
+                "items": {
+                  "$ref": "#/$defs/RecommendationPick"
+                },
+                "title": "Picks",
+                "type": "array"
+              }
+            },
+            "required": [
+              "picks"
+            ],
+            "title": "present_recommendationsParams",
+            "type": "object"
+          }
+        },
+        "name": "present_recommendations"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Find books you pitched to this reader before, best match to a description first. Use\nit when the reader refers to an earlier recommendation (\"that heist book you suggested a\nwhile back\"). It also returns books pitched recently and books the reader marked Not for\nme, which the candidate tools hold back.\n\nEach item: {work_id, title, authors, justification, pitched_at, status, on_list, tropes}.\nstatus is \"pitched\" or \"dismissed\". A \"dismissed\" book is one the reader said was not\nfor them: say so instead of offering it again. on_list is true when the book is on their\nTo Read list. tropes is that book's top catalog tropes: if you present the book again,\ncopy the ones that fit into its because_tropes, spelled exactly.\n\nArgs:\n    description: What the reader remembers about the book, in a few words.\n    limit: How many matches to return.",
+          "name": "recall_pitches",
+          "parameters_json_schema": {
+            "properties": {
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "limit": {
+                "default": 5,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "description"
+            ],
+            "title": "recall_pitchesParams",
+            "type": "object"
+          }
+        },
+        "name": "recall_pitches"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "Put a book on the reader's To Read list. Call it only when the reader explicitly asks\nyou to save or add the book (\"save the second one\", \"add that to my list\"); never because\nyou recommended it. Save exactly the book the reader asked for: one call per book.\n\nThe title is checked against the catalog title of work_id. If it names a different book\n(another volume of the series, for example) NOTHING is saved and the reply says which\nbook that work_id is: find the right id and call again.\n\nThe reply names the catalog title of the book that was saved, or says it was already on\nthe list. Tell the reader that title.\n\nPass a justification: the reader's card for this book shows it. If you have not\npresented this book before, the save also puts its row under your reply, shown as on\ntheir list. A reason already stored for the book is kept, not replaced.\n\nArgs:\n    work_id: Catalog id (UUID) of the book.\n    title: The title of the book the reader asked you to save, as you have been calling it.\n    justification: One or two sentences, at most 500 characters, on why THIS book fits\n        this reader, drawn from what you told them. About this book only. Longer text is\n        not stored (the book is still saved, and the reply says so).\n    because_tropes: Optional. Up to 3 tropes of this book that drove the match, spelled\n        exactly as a tool returned them for it. Others are dropped.\n    because_title: Optional. The exact title of one book from the reader's history or\n        To Read list that this book echoes. Dropped if it is in neither.",
+          "name": "save_to_read",
+          "parameters_json_schema": {
+            "properties": {
+              "because_title": {
+                "default": "",
+                "title": "Because Title",
+                "type": "string"
+              },
+              "because_tropes": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "title": "Because Tropes",
+                "type": "array"
+              },
+              "justification": {
+                "default": "",
+                "title": "Justification",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "work_id": {
+                "title": "Work Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id",
+              "title"
+            ],
+            "title": "save_to_readParams",
+            "type": "object"
+          }
+        },
+        "name": "save_to_read"
+      },
+      {
+        "class": "FunctionTool",
+        "declaration": {
+          "description": "The books waiting on the reader's To Read list (saved, not yet started), ranked by\nsimilarity to the target tropes and styles. Use it when the reader asks what is on their\nlist or wants help choosing what to read next from it. Pass empty lists to get the most\nrecently saved. Each item: {id (the work id), title, justification, saved_at, tropes}.\ntropes is that book's top catalog tropes: when you present the book, copy the ones that\nfit into its because_tropes, spelled exactly.",
+          "name": "get_to_read_list",
+          "parameters_json_schema": {
+            "properties": {
+              "limit": {
+                "default": 5,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "target_styles": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Styles",
+                "type": "array"
+              },
+              "target_tropes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Tropes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_tropes"
+            ],
+            "title": "get_to_read_listParams",
+            "type": "object"
+          }
+        },
+        "name": "get_to_read_list"
+      }
+    ]
+  }
+}
