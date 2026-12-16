@@ -5050,40 +5050,68 @@ Numbering: ADR-099 is the highest on main when written; renumber if another PR l
   had only named a series ("What's the next Cradle book?") and presented volumes they had read.
 
 **Decision:**
-- One matcher, moved from `mcp/server.py` to `pitches.service`: `reread_eligibility` and
-  `latest_completions` (the work itself, or a same-normalized-title work sharing an author).
-  `mcp.server` keeps its old names as aliases.
-- Every chat row carries `finished_on`: the latest date the reader finished the book (any
-  date, not only outside the window). It is judged when the row is read, like the "because"
-  line, so no column or migration: `recommendations_for_turns` makes one history lookup for
-  all rows of all turns; `rec_item` takes the caller's lookup (present_recommendations passes
-  its own) or makes one. The row shows "Re-read · finished YYYY" on a line of its own.
-- `present_recommendations` returns `re_read` and `finished_on` on every presented pick, and
-  its docstring tells the Librarian to say so in the reply. The prompts are unchanged: their
-  "[Re-read: last read YYYY]" instruction is still true and now backed by the row.
+- One matcher, moved from `mcp/server.py` to `pitches.service`: `reread_eligibility`,
+  `completion_dates` (every finish of the work itself, or of a same-normalized-title work
+  sharing an author, in one query) and `latest_completions` (the latest of those).
+  `mcp.server` keeps `reread_eligibility` and `_latest_completions` as aliases.
+- Every chat row carries `finished_on`: the latest date the reader finished the book ON OR
+  BEFORE THE DAY IT WAS PITCHED (`suggested_at`'s UTC date). A book pitched, saved and then
+  finished was new when it was offered, so its row shows "Finished" and no mark; an import of
+  later reads does not mark old rows; a book read before the pitch and again after keeps the
+  earlier read's mark (all finishes are fetched, so the bound costs no query). It is judged
+  when the row is read, like the "because" line: no column, no migration.
+  `recommendations_for_turns` makes one history lookup for all rows of all turns; `rec_item`
+  takes the caller's history, makes one lookup when given none, and the verdict routes pass
+  `history={}` because they answer only the state. The row shows "Re-read · finished YYYY".
+- `present_recommendations` returns `re_read` and `finished_on` on every presented pick (the
+  pitch is made today, so the latest finish is the one before it), and its docstring tells the
+  Librarian to say so in the reply.
 - The eval's `Pick` records `reread_marked`; `no_already_read` passes an eligible re-read when
-  its row marked it. Records stored before the field (None) keep the tag-count rule.
+  its row marked it. Records stored before the field (None) keep the tag-count rule. For new
+  records the scorer certifies the app's mark only, not the reply's wording: a reply calling a
+  marked re-read "new" passes. A reply check would be a separate scorer.
 - `reader_asked` on a pick the reader finished less than 2 years ago lifts the refusal only
-  when the pick's catalog title appears, as whole words and folded as `fold_title` folds it,
-  in what the reader wrote in this conversation: the running turn's message (handed to the
-  tools through `turn_context`, since it is stored only after the reply; never the app note)
-  and their stored messages of this conversation (one query, scoped to their own
-  conversation, run only when a pick needs it). The title counts in full or without trailing
-  series parentheticals, never cut at a colon (the part before a colon is often the series).
-  Otherwise the pick is refused as `already_read` with a message saying the reader has to
-  name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+  when the reader wrote the book's title in this conversation:
+  - What the reader wrote: the running turn's message (handed to the tools through
+    `turn_context`, since it is stored only after the reply; never the app note) and their
+    messages among the newest `transcript.seed_limit()` messages of their own conversation
+    (the window the model is seeded with; one query, run only when a pick needs the check).
+  - The title (`title_match.names_title`), as whole words, folded as `fold_title` folds it but
+    with the reader's articles kept: in full or without trailing series parentheticals. A
+    title that is an article plus one word needs the article ("the road", not "road"). The
+    part before the first colon also counts when what follows is a generic subtitle ("a
+    novel", "a memoir", "a thriller", "stories", "or ...", "book/volume/part N"), or when it
+    is neither the title of another work sharing an author with the pick nor the series name
+    in the title's own numbered parenthetical.
+  - A match does not count when a series word follows it (book, books, series, saga, trilogy,
+    cycle, novels, universe, sequel, sequels, chronicles; a lone "s" skipped), or when the
+    reader wrote a longer title of another work sharing an author with the pick at that place
+    ("Dune Messiah" is not "Dune"). Those sibling titles come from one query per pick that
+    needs the check, at most 500.
+  - Otherwise the pick is refused as `already_read` with a message saying the reader has to
+    name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+- The Librarian prompt, version 4, says that for a book the reader finished recently only its
+  title, written by the reader, counts.
 
 **Consequences / residuals (named limits):**
-- A book the reader described without naming it ("the one with the clockwork city"), or
-  named by a short form ("House Atreides" for "Dune: House Atreides"), a nickname, a
-  translation or a misspelling, is refused; the message lets the Librarian ask them to name it.
-- Naming is not asking: a reader who mentions a recently read title in passing ("I loved
-  Dune") lets `reader_asked` through for it. A title that is a common word ("It", "Book") is
-  found in ordinary text the same way.
+- A series named by its first book's title with no series word ("what's next in Red
+  Rising?") still names that book. So does a series name before a colon when the catalog has
+  no same-author work of that title and no numbered parenthetical ("Cradle" for "Cradle:
+  Unsouled"), and a head shared with another author's work ("Dune" for "Dune: House
+  Atreides", whose authors did not write "Dune").
+- An article and one word in ordinary prose still match ("on the road trip" names "The
+  Road"); a title that is a common word with no article ("It") is found in ordinary text.
+- Naming is not asking: a recent read mentioned in passing ("I loved Dune") lets
+  `reader_asked` through for it.
+- A book described without its title, or named by a short form not covered above, a
+  nickname, a translation, a misspelling or a possessive ("Dune's"), is refused; the message
+  lets the Librarian ask the reader to name it. A title written longer ago than the seed
+  window no longer counts.
 - Without a conversation (the CLI, the Claude backend today) only a turn message given to
   `as_turn` counts, so there `reader_asked` cannot lift `already_read`.
 - The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
-  author rows, an initials-only author spelling or a variant title is not marked.
+  author rows, an initials-only author spelling or a variant title is not marked. A book
+  pitched and finished on the same day is marked (the bound is the pitch's day, not its time).
 - A book finished through the To Read list still shows the row state "Finished" with no Save,
   even when it is offered again as a re-read (unchanged here).
 - The mark is in the chat row only; the To Read card and the app note do not show it.
