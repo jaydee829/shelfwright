@@ -136,10 +136,13 @@ def test_client_disconnect_cancels_the_turn_and_closes_the_conversation(store):
     async def run():
         gen = stream.sse_turn(_plan(), "hi", _USER, open_conversation=_opener(_Slow))
         first = await gen.__anext__()
+        second = await gen.__anext__()
         await gen.aclose()
-        return first
+        return first, second
 
-    assert "event: activity" in asyncio.run(run())
+    first, second = asyncio.run(run())
+    assert first.startswith("event: conversation")
+    assert "event: activity" in second
     assert state == {"cancelled": True, "closed": True}
     assert store["recorded"] == []
 
@@ -186,8 +189,8 @@ def test_stream_emits_recommendations_between_text_and_done(store):
     store["collect"] = collect
     lines = _collect_turn()
 
-    assert _events(lines) == ["activity", "activity", "text", "recommendations", "done"]
-    rec_line = lines[3]
+    assert _events(lines) == ["conversation", "activity", "activity", "text", "recommendations", "done"]
+    rec_line = lines[4]
     assert json.loads(rec_line.split("data: ", 1)[1]) == {"items": _ITEMS}
     # collected once, as this user, in this turn, AFTER both messages were stored
     assert calls == [((_CONVERSATION, _TURN), _USER)]
@@ -206,7 +209,7 @@ def test_recommendations_are_collected_after_the_reply_is_stored(store):
 
 def test_stream_omits_recommendations_when_empty(store):
     store["collect"] = lambda: []
-    assert _events(_collect_turn()) == ["activity", "activity", "text", "done"]
+    assert _events(_collect_turn()) == ["conversation", "activity", "activity", "text", "done"]
 
 
 def test_stream_survives_recommendations_failure(store):
@@ -220,7 +223,7 @@ def test_stream_survives_recommendations_failure(store):
     lines = _collect_turn()
     body = "".join(lines)
 
-    assert _events(lines) == ["activity", "activity", "text", "done"]
+    assert _events(lines) == ["conversation", "activity", "activity", "text", "done"]
     assert "reply to: hi" in body
     assert "db hiccup" not in body and "event: error" not in body
     assert store["recorded"] == [("user", "hi"), ("assistant", "reply to: hi")]
@@ -230,7 +233,7 @@ def test_stream_emits_no_recommendations_on_error(store):
     calls = []
     store["collect"] = lambda: calls.append(1) or _ITEMS
     lines = _collect_turn(conversation=_FailingConversation)
-    assert _events(lines) == ["activity", "error"]
+    assert _events(lines) == ["conversation", "activity", "error"]
     assert calls == []  # a failed turn stores no reply, so its pitches are never looked up
 
 
@@ -242,5 +245,31 @@ def test_stream_emits_no_recommendations_when_persisting_fails(store, monkeypatc
         raise RuntimeError("insert failed")
 
     monkeypatch.setattr(transcript, "append_message", _persist)
-    assert _events(_collect_turn()) == ["activity", "activity", "error"]
+    assert _events(_collect_turn()) == ["conversation", "activity", "activity", "error"]
     assert calls == []
+
+
+# --- GH #264: the stream says which conversation took the message ---------------------------
+
+
+@pytest.mark.parametrize("started_new", [False, True])
+def test_stream_opens_with_the_conversation_that_took_the_message(store, started_new):
+    """First frame, before any activity: the client needs it to show the right thread when
+    a resume arrived too late and the server started a new conversation instead."""
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[], started_new=started_new)
+    plan = TurnPlan(ctx=ctx, note="", turn_id=_TURN)
+
+    async def run():
+        return [line async for line in stream.sse_turn(plan, "hi", _USER, open_conversation=_opener(_FakeConversation))]
+
+    lines = asyncio.run(run())
+
+    assert _events(lines) == ["conversation", "activity", "activity", "text", "done"]
+    assert json.loads(lines[0].split("data: ", 1)[1]) == {"id": str(_CONVERSATION), "started_new": started_new}
+    assert store["recorded"] == [("user", "hi"), ("assistant", "reply to: hi")]
+
+
+def test_a_failed_turn_still_names_its_conversation_first(store):
+    lines = _collect_turn(conversation=_FailingConversation)
+    assert _events(lines) == ["conversation", "activity", "error"]
+    assert json.loads(lines[0].split("data: ", 1)[1]) == {"id": str(_CONVERSATION), "started_new": False}

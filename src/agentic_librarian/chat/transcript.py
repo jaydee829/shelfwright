@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.chat.thread_note import build_note
@@ -43,6 +45,26 @@ class TurnContext:
     conversation_id: UUID
     history: list[dict]
     message_turn_ids: tuple[UUID | None, ...] = ()
+    # GH #264: True when the call that returned this context created the conversation. The chat
+    # stream tells the client, so a Continue that arrived too late shows the new thread.
+    started_new: bool = False
+
+
+@dataclass(frozen=True)
+class Resumable:
+    """The reader's dormant conversation, offered by the blank chat."""
+
+    ctx: TurnContext
+    last_active_at: datetime
+
+
+@dataclass(frozen=True)
+class CurrentView:
+    """What opening chat shows: the active conversation, or (when `active` is None) a blank
+    chat, with `resumable` set when there is a dormant conversation to offer."""
+
+    active: TurnContext | None
+    resumable: Resumable | None = None
 
 
 _DEFAULT_SEED_LIMIT = 30
@@ -59,6 +81,44 @@ def _seed_limit() -> int:
     except ValueError:
         return _DEFAULT_SEED_LIMIT
     return value if value > 0 else _DEFAULT_SEED_LIMIT
+
+
+_DEFAULT_DORMANT_AFTER_HOURS = 12
+_DEFAULT_RESUMABLE_DAYS = 7
+
+ConversationState = Literal["active", "dormant", "expired"]
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def dormant_after() -> timedelta:
+    """Idle time after which a conversation is dormant (GH #264). `CHAT_DORMANT_AFTER_HOURS`,
+    default 12, read per call; invalid or non-positive falls back to the default."""
+    return timedelta(hours=_positive_int_env("CHAT_DORMANT_AFTER_HOURS", _DEFAULT_DORMANT_AFTER_HOURS))
+
+
+def resumable_for() -> timedelta:
+    """Idle time after which a conversation is no longer offered (GH #264). `CHAT_RESUMABLE_DAYS`,
+    default 7, read per call; invalid or non-positive falls back to the default."""
+    return timedelta(days=_positive_int_env("CHAT_RESUMABLE_DAYS", _DEFAULT_RESUMABLE_DAYS))
+
+
+def conversation_state(last_activity: datetime, now: datetime) -> ConversationState:
+    """Active below `dormant_after()` idle, dormant from there until `resumable_for()`, then
+    expired. Each limit belongs to the later state: idle of exactly 12 hours is dormant."""
+    idle = now - last_activity
+    if idle < dormant_after():
+        return "active"
+    if idle < resumable_for():
+        return "dormant"
+    return "expired"
 
 
 def _history(session: Session, conversation_id: UUID) -> tuple[list[dict], tuple[UUID | None, ...]]:
@@ -78,32 +138,102 @@ def _history(session: Session, conversation_id: UUID) -> tuple[list[dict], tuple
     return [{"role": m.role, "content": m.content} for m in ordered], tuple(m.turn_id for m in ordered)
 
 
-def get_or_create_active_conversation() -> TurnContext:
+def _latest(session: Session, user_id: UUID) -> tuple[Conversation | None, datetime | None, bool]:
+    """The reader's most recent conversation, its last activity, and whether it has messages.
+    (None, None, False) when the reader has none."""
+    conv = (
+        session.query(Conversation)
+        .filter(Conversation.user_id == user_id)  # scoping: my threads only
+        # most-recent first; id.desc() is a stable (UUID v4, non-chronological)
+        # tiebreak — exact created_at ties are negligible at this scale.
+        .order_by(Conversation.created_at.desc(), Conversation.id.desc())
+        .first()
+    )
+    if conv is None:
+        return None, None, False
+    newest = session.execute(
+        select(func.max(Message.created_at)).where(Message.conversation_id == conv.id)
+    ).scalar_one_or_none()
+    return conv, newest or conv.created_at, newest is not None
+
+
+def _context(session: Session, conversation_id: UUID) -> TurnContext:
+    history, turn_ids = _history(session, conversation_id)
+    return TurnContext(conversation_id=conversation_id, history=history, message_turn_ids=turn_ids)
+
+
+def _new(session: Session, user_id: UUID) -> TurnContext:
+    conv = Conversation(user_id=user_id)
+    session.add(conv)
+    session.flush()
+    return TurnContext(conversation_id=conv.id, history=[], started_new=True)
+
+
+def current_conversation(*, now: datetime | None = None) -> CurrentView:
+    """What opening chat shows (GH #264). Writes nothing unless the reader has no conversation
+    at all, which gets one as before; a dormant or expired conversation is never retired here.
+
+    Args:
+        now: The time to judge idleness against; the current time when omitted.
+
+    Returns:
+        The active conversation, or a blank view with the dormant conversation to offer (only
+        when it has messages: an empty one has nothing to continue).
+    """
     user_id = get_required_user_id()
+    now = now or datetime.now(UTC)
     with db_manager.get_session() as session:
-        conv = (
-            session.query(Conversation)
-            .filter(Conversation.user_id == user_id)  # scoping: my threads only
-            # most-recent first; id.desc() is a stable (UUID v4, non-chronological)
-            # tiebreak — exact created_at ties are negligible at this scale.
-            .order_by(Conversation.created_at.desc(), Conversation.id.desc())
-            .first()
-        )
+        conv, last_activity, has_messages = _latest(session, user_id)
         if conv is None:
-            conv = Conversation(user_id=user_id)
-            session.add(conv)
-            session.flush()
-        history, turn_ids = _history(session, conv.id)
-        return TurnContext(conversation_id=conv.id, history=history, message_turn_ids=turn_ids)
+            return CurrentView(active=_new(session, user_id))
+        state = conversation_state(last_activity, now)
+        if state == "active":
+            return CurrentView(active=_context(session, conv.id))
+        if state == "dormant" and has_messages:
+            return CurrentView(active=None, resumable=Resumable(_context(session, conv.id), last_activity))
+        return CurrentView(active=None)
+
+
+def get_or_create_active_conversation(*, now: datetime | None = None) -> TurnContext:
+    """The conversation a turn goes into when the client names none: the reader's most recent
+    if it is active, otherwise a new one (the blank chat's first message, GH #264). The eval
+    runner's conversations are seconds old, so they stay in one conversation.
+
+    Args:
+        now: The time to judge idleness against; the current time when omitted.
+    """
+    user_id = get_required_user_id()
+    now = now or datetime.now(UTC)
+    with db_manager.get_session() as session:
+        conv, last_activity, _ = _latest(session, user_id)
+        if conv is not None and conversation_state(last_activity, now) == "active":
+            return _context(session, conv.id)
+        return _new(session, user_id)
+
+
+def continue_conversation(conversation_id: UUID, *, now: datetime | None = None) -> TurnContext:
+    """The conversation a turn goes into when the client continues `conversation_id` (GH #264):
+    that one if it is still the reader's own most recent conversation and not expired;
+    otherwise a new one, marked `started_new` so the client shows the new thread. Never a
+    conversation that is not the reader's most recent, so never another reader's.
+
+    Args:
+        conversation_id: The conversation the client is showing.
+        now: The time to judge idleness against; the current time when omitted.
+    """
+    user_id = get_required_user_id()
+    now = now or datetime.now(UTC)
+    with db_manager.get_session() as session:
+        conv, last_activity, _ = _latest(session, user_id)
+        if conv is not None and conv.id == conversation_id and conversation_state(last_activity, now) != "expired":
+            return _context(session, conv.id)
+        return _new(session, user_id)
 
 
 def start_new_conversation() -> TurnContext:
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        conv = Conversation(user_id=user_id)
-        session.add(conv)
-        session.flush()
-        return TurnContext(conversation_id=conv.id, history=[])
+        return _new(session, user_id)
 
 
 def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None) -> None:

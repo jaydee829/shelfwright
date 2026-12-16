@@ -2,7 +2,8 @@
 single final reply into an ordered text/event-stream. The turn itself (the mesh call and the
 transcript writes) is chat/turn.py's `run_turn`, shared with the eval runner (GH #193).
 
-Beta scope: agent-activity streams live; on success the reply is one `text` event, then
+Every stream opens with a `conversation` event naming the conversation that took the message
+(GH #264). Beta scope: agent-activity streams live; on success the reply is one `text` event, then
 a `recommendations` event when the Librarian presented books (GH #163), then `done`; on
 failure a single `error` event ends the stream (never a false `done`).
 Token-level streaming is future work (the mesh runs in ADK's default non-streaming mode)."""
@@ -37,7 +38,7 @@ async def sse_turn(
 ) -> AsyncGenerator[str, None]:
     """Run one turn (`turn.run_turn`) as an SSE stream.
 
-    Activity events stream live as the mesh works; then on success a `text` event, a
+    First a `conversation` event; activity events stream live as the mesh works; then on success a `text` event, a
     `recommendations` event when the turn presented books, and `done`, or on failure a
     single `error` event (never a false `done`).
 
@@ -64,6 +65,10 @@ async def sse_turn(
 
     task = asyncio.create_task(drive())
     try:
+        # GH #264: first, which conversation took the message. The client needs it to keep
+        # continuing the thread it shows, and to show the new thread when a Continue arrived
+        # too late and the server started one instead (`started_new`).
+        yield _sse("conversation", {"id": str(plan.ctx.conversation_id), "started_new": plan.ctx.started_new})
         # Stream live activity until the driver signals it has finished.
         while True:
             item = await queue.get()

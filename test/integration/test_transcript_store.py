@@ -71,12 +71,14 @@ def test_active_conversation_is_user_scoped(store_db):
 
 def _seed_numbered_messages(store_db, conversation_id, count):
     """Insert messages 'm1'..'m{count}' with explicit, strictly-increasing created_at
-    (the #147 flake lesson: same-timestamp rows are ordered by a UUID coin flip)."""
+    (the #147 flake lesson: same-timestamp rows are ordered by a UUID coin flip). They start
+    just after the conversation was created, as in production: GH #264 judges a conversation
+    by its newest message, so messages dated long ago would make it expired."""
     from datetime import UTC, datetime, timedelta
 
     from agentic_librarian.db.models import Message
 
-    base = datetime(2026, 1, 1, tzinfo=UTC)
+    base = datetime.now(UTC)
     with store_db.get_session() as s:
         for i in range(1, count + 1):
             s.add(
@@ -159,3 +161,308 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
         assert transcript.thread_note(ctx.conversation_id) == ""
         assert transcript.turn_recommendations(turn) == []
         assert transcript.messages_with_recommendations(ctx) == [{"role": "assistant", "content": "reply"}]
+
+
+# --- GH #264: dormant and expired conversations --------------------------------------------
+#
+# The clock is injected (`now=`). Seeded rows sit before _NOW; rows the store creates itself
+# carry the real time, which is later, so "most recent" ordering matches production.
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+from sqlalchemy import func, select  # noqa: E402
+
+from agentic_librarian.core.user_context import DEFAULT_USER_ID  # noqa: E402
+from agentic_librarian.db.models import Conversation, Message  # noqa: E402
+
+_NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+_SECOND = timedelta(seconds=1)
+_HOURS_12 = timedelta(hours=12)
+_DAYS_7 = timedelta(days=7)
+
+
+@pytest.fixture(autouse=True)
+def _default_limits(monkeypatch):
+    monkeypatch.delenv("CHAT_DORMANT_AFTER_HOURS", raising=False)
+    monkeypatch.delenv("CHAT_RESUMABLE_DAYS", raising=False)
+
+
+def _seed_conversation(store_db, *, idle, user_id=DEFAULT_USER_ID, messages=2, created_before=timedelta(hours=1)):
+    """A conversation whose newest message is `idle` before _NOW (or, with no messages,
+    created `idle` before _NOW). Messages are a minute apart, oldest first, and never older
+    than the conversation. Returns (conversation id, newest activity time)."""
+    newest = _NOW - idle
+    created = newest - created_before - timedelta(minutes=messages)
+    with store_db.get_session() as s:
+        if messages == 0:
+            created = newest
+        conv = Conversation(user_id=user_id, created_at=created, updated_at=created)
+        s.add(conv)
+        s.flush()
+        for i in range(messages):
+            s.add(
+                Message(
+                    conversation_id=conv.id,
+                    role="user" if i % 2 == 0 else "assistant",
+                    content=f"seeded {i + 1}",
+                    created_at=newest - timedelta(minutes=messages - 1 - i),
+                )
+            )
+        return conv.id, newest
+
+
+def _counts(store_db, user_id=DEFAULT_USER_ID):
+    """(conversations the reader has, messages in them)."""
+    with store_db.get_session() as s:
+        conversations = s.execute(select(func.count()).where(Conversation.user_id == user_id)).scalar_one()
+        messages = s.execute(
+            select(func.count())
+            .select_from(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Conversation.user_id == user_id)
+        ).scalar_one()
+    return conversations, messages
+
+
+def _contents(store_db, conversation_id):
+    with store_db.get_session() as s:
+        return list(
+            s.execute(
+                select(Message.content)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at, Message.id)
+            ).scalars()
+        )
+
+
+_SEEDED_HISTORY = [{"role": "user", "content": "seeded 1"}, {"role": "assistant", "content": "seeded 2"}]
+
+
+def test_current_view_for_a_reader_with_no_conversation_creates_an_active_one(store_db):
+    view = transcript.current_conversation(now=_NOW)
+    assert view.resumable is None
+    assert view.active is not None
+    assert view.active.history == []
+    assert view.active.started_new is True
+    assert _counts(store_db) == (1, 0)
+    # opening again reuses it rather than adding rows
+    assert transcript.current_conversation().active.conversation_id == view.active.conversation_id
+    assert _counts(store_db) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "idle,state",
+    [
+        (_HOURS_12 - _SECOND, "active"),
+        (_HOURS_12, "dormant"),
+        (_HOURS_12 + _SECOND, "dormant"),
+        (_DAYS_7 - _SECOND, "dormant"),
+        (_DAYS_7, "expired"),
+        (_DAYS_7 + _SECOND, "expired"),
+    ],
+    ids=["12h-minus-1s", "12h-exactly", "12h-plus-1s", "7d-minus-1s", "7d-exactly", "7d-plus-1s"],
+)
+def test_current_view_at_each_boundary(store_db, idle, state):
+    seeded, newest = _seed_conversation(store_db, idle=idle)
+
+    view = transcript.current_conversation(now=_NOW)
+
+    if state == "active":
+        assert view.active is not None and view.resumable is None
+        assert view.active.conversation_id == seeded
+        assert view.active.history == _SEEDED_HISTORY
+        assert view.active.started_new is False
+    elif state == "dormant":
+        assert view.active is None
+        assert view.resumable is not None
+        assert view.resumable.ctx.conversation_id == seeded
+        assert view.resumable.ctx.history == _SEEDED_HISTORY
+        assert view.resumable.last_active_at == newest
+    else:
+        assert view.active is None and view.resumable is None
+    # Opening chat writes nothing, whatever the state: no row is created or retired.
+    assert _counts(store_db) == (1, 2)
+    assert _contents(store_db, seeded) == ["seeded 1", "seeded 2"]
+
+
+def test_last_activity_is_the_newest_message_not_the_conversation_row(store_db):
+    """A month-old conversation with a message an hour ago is active."""
+    seeded, _ = _seed_conversation(store_db, idle=timedelta(hours=1), created_before=timedelta(days=30))
+    assert transcript.current_conversation(now=_NOW).active.conversation_id == seeded
+
+
+def test_updated_at_is_not_last_activity(store_db):
+    """Nothing updates conversations.updated_at on a turn, so a fresh value there must not
+    keep a conversation whose newest message is 13 hours old active."""
+    seeded, _ = _seed_conversation(store_db, idle=timedelta(hours=13))
+    with store_db.get_session() as s:
+        s.get(Conversation, seeded).updated_at = _NOW
+    view = transcript.current_conversation(now=_NOW)
+    assert view.active is None
+    assert view.resumable.ctx.conversation_id == seeded
+
+
+def test_a_conversation_with_no_messages_ages_from_its_creation(store_db):
+    fresh, _ = _seed_conversation(store_db, idle=timedelta(hours=1), messages=0)
+    view = transcript.current_conversation(now=_NOW)
+    assert view.active.conversation_id == fresh
+    assert view.active.history == []
+
+
+def test_an_idle_empty_conversation_is_not_offered(store_db):
+    """There is nothing to continue: the chat opens blank with no offer."""
+    _seed_conversation(store_db, idle=timedelta(hours=13), messages=0)
+    view = transcript.current_conversation(now=_NOW)
+    assert view.active is None and view.resumable is None
+    assert _counts(store_db) == (1, 0)
+
+
+def test_only_the_most_recent_conversation_is_offered(store_db):
+    _seed_conversation(store_db, idle=timedelta(days=2))
+    newer, _ = _seed_conversation(store_db, idle=timedelta(days=1))
+    assert transcript.current_conversation(now=_NOW).resumable.ctx.conversation_id == newer
+
+
+def test_another_readers_conversation_is_never_offered(store_db):
+    with store_db.get_session() as s:
+        s.add(User(id=OTHER_USER, email="other@example.test"))
+    mine, _ = _seed_conversation(store_db, idle=timedelta(days=2))
+    # The other reader's conversation is more recent than mine, and dormant.
+    _seed_conversation(store_db, idle=timedelta(days=1), user_id=OTHER_USER)
+    assert transcript.current_conversation(now=_NOW).resumable.ctx.conversation_id == mine
+    assert _counts(store_db, OTHER_USER) == (1, 2)
+
+
+def test_a_reader_with_none_is_not_offered_another_readers_conversation(store_db):
+    with store_db.get_session() as s:
+        s.add(User(id=OTHER_USER, email="other@example.test"))
+    _seed_conversation(store_db, idle=timedelta(days=1), user_id=OTHER_USER)
+
+    view = transcript.current_conversation(now=_NOW)
+
+    assert view.resumable is None
+    assert view.active.history == []
+    with store_db.get_session() as s:
+        assert s.get(Conversation, view.active.conversation_id).user_id == DEFAULT_USER_ID
+    assert _counts(store_db) == (1, 0)
+    assert _counts(store_db, OTHER_USER) == (1, 2)
+
+
+# --- a turn without a named conversation (the web blank chat, and the eval runner) ----------
+
+
+def test_a_turn_reuses_an_active_conversation(store_db):
+    seeded, _ = _seed_conversation(store_db, idle=_HOURS_12 - _SECOND)
+    ctx = transcript.get_or_create_active_conversation(now=_NOW)
+    assert ctx.conversation_id == seeded
+    assert ctx.history == _SEEDED_HISTORY
+    assert ctx.started_new is False
+    assert _counts(store_db) == (1, 2)
+
+
+@pytest.mark.parametrize(
+    "idle", [_HOURS_12, _DAYS_7 - _SECOND, _DAYS_7], ids=["dormant", "dormant-last-second", "expired"]
+)
+def test_a_turn_from_the_blank_chat_starts_a_new_conversation_and_keeps_the_old(store_db, idle):
+    seeded, _ = _seed_conversation(store_db, idle=idle)
+
+    ctx = transcript.get_or_create_active_conversation(now=_NOW)
+
+    assert ctx.conversation_id != seeded
+    assert ctx.history == []
+    assert ctx.started_new is True
+    assert _counts(store_db) == (2, 2)
+    assert _contents(store_db, seeded) == ["seeded 1", "seeded 2"]  # never deleted
+    # The earlier conversation is no longer the most recent, so it is no longer offered.
+    view = transcript.current_conversation(now=_NOW)
+    assert view.active.conversation_id == ctx.conversation_id
+    assert view.resumable is None
+
+
+def test_a_turn_with_no_conversation_at_all_creates_one(store_db):
+    ctx = transcript.get_or_create_active_conversation(now=_NOW)
+    assert ctx.history == [] and ctx.started_new is True
+    assert _counts(store_db) == (1, 0)
+
+
+# --- a turn sent after Continue ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "idle",
+    [_HOURS_12 - _SECOND, _HOURS_12, _HOURS_12 + _SECOND, _DAYS_7 - _SECOND],
+    ids=["active", "12h", "12h+1s", "7d-1s"],
+)
+def test_continue_takes_the_most_recent_conversation_until_it_expires(store_db, idle):
+    seeded, _ = _seed_conversation(store_db, idle=idle)
+
+    ctx = transcript.continue_conversation(seeded, now=_NOW)
+
+    assert ctx.conversation_id == seeded
+    assert ctx.history == _SEEDED_HISTORY
+    assert ctx.message_turn_ids == (None, None)
+    assert ctx.started_new is False
+    assert _counts(store_db) == (1, 2)
+
+
+def test_once_the_continued_conversation_has_a_new_message_it_is_active_again(store_db):
+    seeded, _ = _seed_conversation(store_db, idle=timedelta(days=3))
+    ctx = transcript.continue_conversation(seeded, now=_NOW)
+    transcript.append_message(ctx.conversation_id, "user", "picking this back up")
+    view = transcript.current_conversation()  # real clock: the message was just written
+    assert view.active.conversation_id == seeded
+    assert view.active.history[-1] == {"role": "user", "content": "picking this back up"}
+    assert view.resumable is None
+
+
+@pytest.mark.parametrize("idle", [_DAYS_7, _DAYS_7 + _SECOND], ids=["7d", "7d+1s"])
+def test_continue_after_expiry_starts_a_new_conversation(store_db, idle):
+    seeded, _ = _seed_conversation(store_db, idle=idle)
+
+    ctx = transcript.continue_conversation(seeded, now=_NOW)
+
+    assert ctx.conversation_id != seeded
+    assert ctx.history == []
+    assert ctx.started_new is True
+    assert _counts(store_db) == (2, 2)
+    assert _contents(store_db, seeded) == ["seeded 1", "seeded 2"]
+
+
+def test_continue_an_older_conversation_starts_a_new_one(store_db):
+    """Another tab started a conversation since: the earlier one is out of reach."""
+    older, _ = _seed_conversation(store_db, idle=timedelta(days=2))
+    newer, _ = _seed_conversation(store_db, idle=timedelta(days=1))
+
+    ctx = transcript.continue_conversation(older, now=_NOW)
+
+    assert ctx.conversation_id not in (older, newer)
+    assert ctx.started_new is True
+    assert _counts(store_db) == (3, 4)
+    assert _contents(store_db, older) == ["seeded 1", "seeded 2"]
+    assert _contents(store_db, newer) == ["seeded 1", "seeded 2"]
+
+
+def test_continue_another_readers_conversation_never_reaches_it(store_db):
+    with store_db.get_session() as s:
+        s.add(User(id=OTHER_USER, email="other@example.test"))
+    theirs, _ = _seed_conversation(store_db, idle=timedelta(days=1), user_id=OTHER_USER)
+
+    ctx = transcript.continue_conversation(theirs, now=_NOW)
+
+    assert ctx.conversation_id != theirs
+    assert ctx.history == []
+    assert ctx.started_new is True
+    with store_db.get_session() as s:
+        assert s.get(Conversation, ctx.conversation_id).user_id == DEFAULT_USER_ID
+    assert _counts(store_db) == (1, 0)
+    assert _counts(store_db, OTHER_USER) == (1, 2)
+
+
+def test_continue_an_unknown_conversation_starts_a_new_one(store_db):
+    from uuid import uuid4
+
+    mine, _ = _seed_conversation(store_db, idle=timedelta(days=1))
+    ctx = transcript.continue_conversation(uuid4(), now=_NOW)
+    assert ctx.conversation_id != mine
+    assert ctx.started_new is True
+    assert _counts(store_db) == (2, 2)

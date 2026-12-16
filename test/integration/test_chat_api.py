@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +9,7 @@ from agentic_librarian.chat import transcript
 from agentic_librarian.core import budgets
 from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
-from agentic_librarian.db.models import Conversation, Message
+from agentic_librarian.db.models import Conversation, Message, User
 from agentic_librarian.db.session import DatabaseManager
 
 pytestmark = pytest.mark.db_integration
@@ -45,6 +45,7 @@ def client(db_url, monkeypatch):
 def test_current_conversation_then_chat_then_resume(client):
     current = client.get("/api/conversations/current").json()
     assert current["messages"] == []
+    assert current["resumable"] is None
     cid = current["id"]
 
     with client.stream("POST", "/api/chat", json={"message": "hi"}) as r:
@@ -54,6 +55,7 @@ def test_current_conversation_then_chat_then_resume(client):
 
     resumed = client.get("/api/conversations/current").json()
     assert resumed["id"] == cid
+    assert resumed["resumable"] is None
     assert resumed["messages"] == [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "echo:hi"},
@@ -215,7 +217,10 @@ def _send(client, message="recommend something") -> list[tuple[str, dict]]:
     for frame in body.strip().split("\n\n"):
         name, data = frame.split("\n", 1)
         events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
-    return events
+    # GH #264: every stream opens by naming the conversation that took the message; the
+    # tests below that are about the turn's own events read what follows it.
+    assert events[0][0] == "conversation"
+    return events[1:]
 
 
 def _messages(manager) -> list[dict]:
@@ -609,3 +614,166 @@ def test_a_turn_that_only_saves_a_book_gives_it_a_row_and_a_reason(pitching):
 
     _send(client, "thanks")
     assert f'- "Cinder" by Marissa Meyer | work_id={work_id} | saved to To Read' in pitching["received"][-1]
+
+
+# --- GH #264: dormant conversations, through the endpoints ------------------------------------
+#
+# HTTP cannot carry an injected clock, so these seed rows relative to the real time, well away
+# from the boundaries (the boundaries are tested at the store with `now=`).
+
+_OTHER_READER = UUID("00000000-0000-4000-8000-0000000000ee")
+
+
+def _seed_idle(db_url, *, idle: timedelta, user_id=DEFAULT_USER_ID) -> UUID:
+    newest = datetime.now(UTC) - idle
+    with DatabaseManager(db_url).get_session() as s:
+        if user_id != DEFAULT_USER_ID:
+            s.merge(User(id=user_id, email="someone-else@example.test"))
+            s.flush()  # no ORM relationship orders the user before the conversation
+        conv = Conversation(user_id=user_id, created_at=newest - timedelta(hours=1), updated_at=newest)
+        s.add(conv)
+        s.flush()
+        s.add(Message(conversation_id=conv.id, role="user", content="an earlier question", created_at=newest - _MIN))
+        s.add(Message(conversation_id=conv.id, role="assistant", content="an earlier answer", created_at=newest))
+        return conv.id
+
+
+_MIN = timedelta(minutes=1)
+_EARLIER = [
+    {"role": "user", "content": "an earlier question"},
+    {"role": "assistant", "content": "an earlier answer"},
+]
+
+
+def _stream(client, body: dict) -> list[tuple[str, dict]]:
+    with client.stream("POST", "/api/chat", json=body) as r:
+        assert r.status_code == 200
+        text = "".join(r.iter_text())
+    events = []
+    for frame in text.strip().split("\n\n"):
+        name, data = frame.split("\n", 1)
+        events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    return events
+
+
+def _rows(db_url, user_id=DEFAULT_USER_ID) -> dict[UUID, list[str]]:
+    """Every conversation the reader has, with its messages' text in order."""
+    with DatabaseManager(db_url).get_session() as s:
+        out: dict[UUID, list[str]] = {}
+        for conv in s.query(Conversation).filter(Conversation.user_id == user_id).all():
+            out[conv.id] = [
+                m.content
+                for m in s.query(Message)
+                .filter(Message.conversation_id == conv.id)
+                .order_by(Message.created_at, Message.role.desc())
+                .all()
+            ]
+        return out
+
+
+def test_dormant_chat_opens_blank_with_an_offer_and_writes_nothing(client, db_url):
+    earlier = _seed_idle(db_url, idle=timedelta(days=2))
+
+    body = client.get("/api/conversations/current").json()
+
+    assert body["id"] is None
+    assert body["messages"] == []
+    assert body["resumable"]["id"] == str(earlier)
+    assert body["resumable"]["messages"] == _EARLIER
+    last = datetime.fromisoformat(body["resumable"]["last_active_at"])
+    assert timedelta(days=2) - _MIN < datetime.now(UTC) - last < timedelta(days=2) + _MIN
+    assert _rows(db_url) == {earlier: ["an earlier question", "an earlier answer"]}
+
+
+def test_continuing_puts_the_message_in_the_earlier_conversation(client, db_url):
+    earlier = _seed_idle(db_url, idle=timedelta(days=2))
+
+    events = _stream(client, {"message": "back again", "conversation_id": str(earlier)})
+
+    assert events[0] == ("conversation", {"id": str(earlier), "started_new": False})
+    assert [name for name, _ in events] == ["conversation", "text", "done"]
+    assert _rows(db_url) == {earlier: ["an earlier question", "an earlier answer", "back again", "echo:back again"]}
+    reopened = client.get("/api/conversations/current").json()
+    assert reopened["id"] == str(earlier)
+    assert reopened["resumable"] is None
+    assert [m["content"] for m in reopened["messages"]] == [
+        "an earlier question",
+        "an earlier answer",
+        "back again",
+        "echo:back again",
+    ]
+
+
+def test_a_message_in_the_blank_chat_starts_a_new_conversation(client, db_url):
+    earlier = _seed_idle(db_url, idle=timedelta(days=2))
+
+    events = _stream(client, {"message": "something new"})
+
+    (name, frame) = events[0]
+    assert name == "conversation" and frame["started_new"] is True
+    fresh = UUID(frame["id"])
+    assert fresh != earlier
+    assert _rows(db_url) == {
+        earlier: ["an earlier question", "an earlier answer"],  # kept, never deleted
+        fresh: ["something new", "echo:something new"],
+    }
+    reopened = client.get("/api/conversations/current").json()
+    assert reopened["id"] == str(fresh)
+    assert reopened["resumable"] is None  # the earlier one can no longer be resumed
+
+
+def test_expired_chat_opens_blank_with_no_offer(client, db_url):
+    earlier = _seed_idle(db_url, idle=timedelta(days=8))
+    body = client.get("/api/conversations/current").json()
+    assert body == {"id": None, "messages": [], "resumable": None}
+    assert _rows(db_url) == {earlier: ["an earlier question", "an earlier answer"]}
+
+
+def test_a_continue_that_arrives_after_expiry_starts_a_new_conversation(client, db_url):
+    earlier = _seed_idle(db_url, idle=timedelta(days=8))
+
+    events = _stream(client, {"message": "too late", "conversation_id": str(earlier)})
+
+    (name, frame) = events[0]
+    assert name == "conversation" and frame["started_new"] is True
+    fresh = UUID(frame["id"])
+    assert _rows(db_url) == {
+        earlier: ["an earlier question", "an earlier answer"],
+        fresh: ["too late", "echo:too late"],
+    }
+
+
+def test_a_continue_naming_another_readers_conversation_never_writes_there(client, db_url):
+    theirs = _seed_idle(db_url, idle=timedelta(days=1), user_id=_OTHER_READER)
+
+    events = _stream(client, {"message": "hello", "conversation_id": str(theirs)})
+
+    (name, frame) = events[0]
+    assert name == "conversation" and frame["started_new"] is True
+    mine = UUID(frame["id"])
+    assert mine != theirs
+    assert _rows(db_url) == {mine: ["hello", "echo:hello"]}
+    assert _rows(db_url, _OTHER_READER) == {theirs: ["an earlier question", "an earlier answer"]}
+    assert client.get("/api/conversations/current").json()["id"] == str(mine)
+
+
+def test_another_readers_dormant_conversation_is_never_offered(client, db_url):
+    _seed_idle(db_url, idle=timedelta(days=1), user_id=_OTHER_READER)
+    body = client.get("/api/conversations/current").json()
+    assert body["resumable"] is None
+    assert body["messages"] == []
+    assert body["id"] is not None  # a reader with none gets a fresh one of their own, as before
+    assert set(_rows(db_url)) == {UUID(body["id"])}
+
+
+def test_an_active_chat_streams_its_own_id(client, db_url):
+    active = _seed_idle(db_url, idle=timedelta(hours=1))
+    events = _stream(client, {"message": "still here", "conversation_id": str(active)})
+    assert events[0] == ("conversation", {"id": str(active), "started_new": False})
+    assert _rows(db_url) == {active: ["an earlier question", "an earlier answer", "still here", "echo:still here"]}
+
+
+def test_a_malformed_conversation_id_is_rejected_before_the_turn(client, db_url):
+    resp = client.post("/api/chat", json={"message": "hi", "conversation_id": "not-a-uuid"})
+    assert resp.status_code == 422
+    assert _rows(db_url) == {}
