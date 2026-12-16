@@ -940,7 +940,8 @@ installed ADK 2.14.1 source: `flows/llm_flows/prompt/_identity.py`,
 - How Claude's token counts compare with Gemini's for this prompt, the share of input that
   will be cache reads, and how many output tokens thinking adds. All three are estimates.
 - Cloud KMS pricing.
-- Whether `mlflow.genai.evaluate` turns MLflow's Anthropic autologging on by itself.
+- Whether `mlflow.genai.evaluate` in fact turns MLflow's Anthropic autologging on for this
+  adapter. Its source says it would unless disabled; nothing was run.
 - Bug #271 as the model sees it: read in the app code and ADK's source, not yet in a trace.
 - Whether a model call that is cut off is billed, and what usage the stream has reported
   by then.
@@ -1112,8 +1113,10 @@ pinned to metadata only in case a span appears anyway. Two refusals, not reminde
   span and no span carrying message content from the SDK, or the run does not start;
 - a case whose trace shows either one stops the run under the existing stop rules.
 
-Whether `evaluate()` turns the Anthropic flavour on by itself is not verified. Stage 2
-checks.
+In the installed MLflow 3.18.1, `evaluate()` turns tracing on for every flavour it
+supports unless that flavour was explicitly disabled, and an Anthropic flavour exists.
+[V: read in `mlflow/models/evaluation/utils/trace.py` and `mlflow/anthropic/`; not run]
+Whether it then produces duplicate spans for this adapter is for stage 2 to check.
 
 **Columns.** All nullable, all in stage 4's migration. Stage 2 needs none: the eval prices
 from spans.
