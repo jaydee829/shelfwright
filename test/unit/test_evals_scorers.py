@@ -230,6 +230,14 @@ def test_no_already_read_fails_naming_step_and_title() -> None:
     assert "step 1" in score.rationale and "Dune" in score.rationale
 
 
+def test_a_new_work_with_the_title_of_a_read_book_counts_as_already_read() -> None:
+    # A discovery can create a second work for a book the reader has read.
+    before = state(read_work_ids={"orig"}, history_titles={"The Way of Kings"})
+    r = record(step(1, picks=(pick("dup", title="the  way of kings"),), state_before=before))
+    score = scorers.no_already_read(r, case(say()))
+    assert score.value is False and "already read" in score.rationale
+
+
 def test_no_already_read_none_without_picks() -> None:
     score = scorers.no_already_read(record(step(1)), case(say("answer")))
     assert score.value is None
@@ -270,17 +278,32 @@ def test_no_held_back_passes() -> None:
     assert scorers.no_held_back(r, case(say())).value is True
 
 
-def test_held_back_covers_dismissed_to_read_and_cooldown() -> None:
+def test_held_back_covers_dismissed_and_cooldown() -> None:
     c = case(say())
-    cases = {
+    for label, before in {
         "dismissed": state(dismissed_work_ids={"a"}),
-        "To Read list": state(to_read_work_ids={"a"}),
         "cooldown": state(cooling_work_ids={"a"}),
-    }
-    for label, before in cases.items():
+    }.items():
         score = scorers.no_held_back(record(step(1, picks=(pick("a", title="Dune"),), state_before=before)), c)
         assert score.value is False, label
         assert label in score.rationale and "Dune" in score.rationale and "step 1" in score.rationale
+
+
+def test_a_saved_book_recommended_as_if_new_fails() -> None:
+    before = state(to_read_work_ids={"a"})
+    score = scorers.no_held_back(record(step(1, picks=(pick("a", title="Dune"),), state_before=before)), case(say()))
+    assert score.value is False and "To Read list" in score.rationale and "Dune" in score.rationale
+
+
+def test_a_saved_book_shown_from_the_list_passes() -> None:
+    # The app lets a list book be presented (pitches.service.block_reason): showing the
+    # reader's list as rows, or recommending after reading the list, is not holding back.
+    before = state(to_read_work_ids={"a"})
+    listed = (call("get_to_read_list"),)
+    recommend_after_list = record(step(1, picks=(pick("a"),), state_before=before, tool_calls=listed))
+    assert scorers.no_held_back(recommend_after_list, case(say())).value is True
+    act = record(step(1, picks=(pick("a"),), state_before=before))
+    assert scorers.no_held_back(act, case(say("act"))).value is True
 
 
 def test_no_held_back_none_without_picks() -> None:
@@ -460,6 +483,39 @@ def test_constraints_in_picks_passes_when_no_attribute_matches() -> None:
         )
     )
     assert scorers.constraints_in_picks(record(step(1, picks=(p,))), c).value is True
+
+
+def test_a_book_with_no_genres_is_not_checkable_for_genres() -> None:
+    c = case(say(picks={"must_not_have_genres": ["horror"]}))
+    assert scorers.constraints_in_picks(record(step(1, picks=(pick("a", genres=()),))), c).value is None
+
+
+@pytest.mark.parametrize(
+    ("fragment", "value", "matches"),
+    [
+        ("gor", "Gory", True),
+        ("gor", "Gore", True),
+        ("GOR", "gore", True),
+        ("war", "Dwarves", False),
+        ("war", "award", False),
+        ("war", "War Story", True),
+        ("violen", "Non-violent", True),
+        ("sad", "The Crusading Reporter", False),
+        ("=Sad", "Sad", True),
+        ("=sad", "Bittersweet, sad", True),
+        ("=Sad", "Sadness", False),
+    ],
+)
+def test_fragments_match_at_a_word_start_and_equals_means_a_whole_word(
+    fragment: str, value: str, matches: bool
+) -> None:
+    assert scorers.fragment_matches(fragment, [value]) is matches
+
+
+def test_a_fragment_inside_a_word_does_not_fail_a_pick() -> None:
+    c = case(say(picks={"must_not_have_tropes": ["war"]}))
+    r = record(step(1, picks=(pick("a", tropes=("Dwarves", "Award Winner")),)))
+    assert scorers.constraints_in_picks(r, c).value is True
 
 
 def test_constraints_in_picks_fails_per_attribute_kind() -> None:

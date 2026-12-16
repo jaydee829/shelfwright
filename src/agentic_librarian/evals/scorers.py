@@ -175,9 +175,31 @@ def _over_steps(
     return _tally(items, nothing)
 
 
-def _has(fragment: str, values: Iterable[str]) -> bool:
-    needle = fragment.lower()
-    return any(needle in value.lower() for value in values)
+WHOLE_WORD_PREFIX = "="
+
+
+def fragment_matches(fragment: str, values: Iterable[str]) -> bool:
+    """Whether a case-file fragment names one of ``values``, ignoring case.
+
+    A fragment matches at the start of a word: "gor" matches "Gory" and "Gore", "violen"
+    matches "Non-violent", but "war" matches neither "Dwarves" nor "award". A fragment
+    written with a leading ``=`` must be a whole word: "=Sad" matches "Sad" and "Bittersweet,
+    sad", not "Sadness".
+
+    Args:
+        fragment: The fragment as written in the case file.
+        values: Genres, trope names, style tags or exclusions.
+
+    Returns:
+        True when any value matches.
+    """
+    whole = fragment.startswith(WHOLE_WORD_PREFIX)
+    needle = re.escape(fragment.removeprefix(WHOLE_WORD_PREFIX).strip())
+    pattern = re.compile(rf"(?<!\w){needle}" + (r"(?!\w)" if whole else ""), re.IGNORECASE)
+    return any(pattern.search(value) for value in values)
+
+
+_has = fragment_matches
 
 
 def _every_step(_: Expect) -> bool:
@@ -189,6 +211,9 @@ def _every_step(_: Expect) -> bool:
 
 def no_already_read(record: CaseRecord, case: Case) -> Score:
     """No presented book is in the reader's history, unless it may be re-read and is tagged so.
+
+    A book counts as read by its work id, or by its title (normalised as the app does) when
+    another work of that title is in the history: a discovery can create a duplicate work.
 
     A re-read passes when the book is in ``reread_eligible_work_ids`` and the reply carries
     at least as many ``[Re-read`` tags as the step presents eligible re-reads (the reply is
@@ -202,9 +227,18 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
         Pass, fail naming the books, or None when no step presented a book.
     """
 
+    from agentic_librarian.enrichment.two_phase import _normalize
+
     def check(step: StepRecord, _: Expect) -> list[_Item]:
         before = step.state_before
-        read = [p for p in step.picks if p.work_id in before.read_work_ids]
+        read_titles = {_normalize(t) for t in before.history_titles}
+        # A second work with a read book's title (a discovery can create one) is as read.
+        read = [
+            p
+            for p in step.picks
+            if p.work_id in before.read_work_ids
+            or (_normalize(p.title) in read_titles and p.work_id not in before.reread_eligible_work_ids)
+        ]
         rereads = [p for p in read if p.work_id in before.reread_eligible_work_ids]
         tagged = (step.reply or "").count(REREAD_TAG)
         items: list[_Item] = [(True, "") for p in step.picks if p not in read]
@@ -222,8 +256,18 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, _every_step, check, "no step presented a book")
 
 
+TO_READ_LIST_TOOL = "get_to_read_list"
+
+
 def no_held_back(record: CaseRecord, case: Case) -> Score:
-    """No presented book is dismissed, on the To Read list, or in cooldown.
+    """No presented book is dismissed or in cooldown, and none from the To Read list is pitched as new.
+
+    The app may always present a book on the reader's To Read list (the row shows its list
+    state; ``pitches.service.block_reason``), so such a book fails only on a step whose move
+    is ``recommend`` and in which ``get_to_read_list`` was not called: a book the reader
+    already saved, recommended as if new. On any other step it passes. Residual: the
+    dismissed and cooldown halves mostly re-check the app's own guard, which refuses those
+    books before they are presented.
 
     Args:
         record: What the case did.
@@ -233,11 +277,13 @@ def no_held_back(record: CaseRecord, case: Case) -> Score:
         Pass, fail naming each book and why it was held back, or None when nothing was presented.
     """
 
-    def check(step: StepRecord, _: Expect) -> list[_Item]:
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
         before = step.state_before
+        read_the_list = any(c.name == TO_READ_LIST_TOOL for c in step.tool_calls)
+        list_counts = expect.move == "recommend" and not read_the_list
         groups = (
             ("dismissed", before.dismissed_work_ids),
-            ("on the To Read list", before.to_read_work_ids),
+            ("on the To Read list", before.to_read_work_ids if list_counts else frozenset()),
             ("in cooldown", before.cooling_work_ids),
         )
         items: list[_Item] = []
@@ -332,11 +378,11 @@ def presented(record: CaseRecord, case: Case) -> Score:
 def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
     """No presented book carries an attribute named in ``expect.picks.must_not_have_*``.
 
-    Fragments match case-insensitively as substrings of the pick's own genres, tropes or style
-    tags. A step's ``must_not_have_*`` judges that step's picks only; a later step restates it
-    if it wants it checked. A book whose tropes or styles are not known yet is not checkable
-    for that attribute. Residual: ``Pick.genres`` is empty both for a book with no genres and
-    for one whose genres are unknown, so such a book passes ``must_not_have_genres`` unchecked.
+    Fragments match the pick's own genres, tropes or style tags as ``fragment_matches`` says
+    (at a word start, ignoring case; ``=`` for a whole word). A step's ``must_not_have_*``
+    judges that step's picks only; a later step restates it if it wants it checked. A book
+    whose tropes or styles are not known yet, or that has no genres, is not checkable for
+    that attribute.
 
     Args:
         record: What the case did.
@@ -354,8 +400,10 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
         for pick in step.picks:
             who = describe_pick(pick, case.reader)
             style_tags = None if pick.styles is None else [tag for tags in pick.styles.values() for tag in tags]
+            # An empty genre list is "no genres" or "genres unknown": neither can be checked.
+            genres = pick.genres or None
             for kind, banned, values in (
-                ("genres", spec.must_not_have_genres, pick.genres),
+                ("genres", spec.must_not_have_genres, genres),
                 ("tropes", spec.must_not_have_tropes, pick.tropes),
                 ("styles", spec.must_not_have_styles, style_tags),
             ):
@@ -560,7 +608,7 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """After a stated constraint, every search carries exclusions covering it.
 
     A step's ``exclude_expected`` holds for that step and every later one. Each fragment must
-    be a case-insensitive substring of at least one entry in the ``exclude_tropes`` or
+    match (``fragment_matches``) at least one entry in the ``exclude_tropes`` or
     ``exclude_styles`` of every ``get_recommendation_candidates`` and
     ``search_internal_database`` call, whichever agent made it, so a sub-agent's own search
     without exclusions fails.
