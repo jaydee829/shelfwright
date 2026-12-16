@@ -1,0 +1,87 @@
+"""The provider-neutral chat backend contract: request, route, protocols and error type."""
+
+import dataclasses
+import subprocess
+import sys
+import typing
+
+import pytest
+
+from agentic_librarian.chat.backend import (
+    ERROR_KINDS,
+    GEMINI_APP_ROUTE,
+    ChatBackend,
+    ChatBackendError,
+    ChatConversation,
+    ErrorKind,
+    Route,
+    TurnRequest,
+)
+
+
+def test_the_gemini_app_route_names_gemini_on_the_apps_key() -> None:
+    assert Route(provider="gemini", key_source="app") == GEMINI_APP_ROUTE
+
+
+def test_a_request_and_a_route_are_frozen() -> None:
+    request = TurnRequest(user_id="u", session_id="ab", history=[], on_event=None, route=GEMINI_APP_ROUTE)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        request.route = Route(provider="claude", key_source="reader")  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        GEMINI_APP_ROUTE.provider = "claude"  # type: ignore[misc]
+
+
+def test_a_backend_error_carries_its_kind_whether_tools_ran_and_a_safe_message() -> None:
+    error = ChatBackendError("rate_limited", "Anthropic is rate limiting this key.", tools_ran=False)
+    assert (error.kind, error.tools_ran, error.message) == (
+        "rate_limited",
+        False,
+        "Anthropic is rate limiting this key.",
+    )
+    assert error.args == ("Anthropic is rate limiting this key.",)
+    assert str(error) == "Anthropic is rate limiting this key."
+    assert repr(error) == (
+        "ChatBackendError(kind='rate_limited', tools_ran=False, message='Anthropic is rate limiting this key.')"
+    )
+
+
+def test_a_backend_error_refuses_a_kind_outside_the_list() -> None:
+    with pytest.raises(ValueError, match="unknown error kind"):
+        ChatBackendError("oops", "x", tools_ran=False)  # type: ignore[arg-type]
+
+
+def test_every_error_kind_is_listed_once() -> None:
+    assert set(typing.get_args(ErrorKind)) == ERROR_KINDS
+    assert len(typing.get_args(ErrorKind)) == len(set(typing.get_args(ErrorKind)))
+    assert {"key_invalid", "no_credit", "spend_limit", "call_ceiling"} <= ERROR_KINDS
+
+
+def test_the_protocols_accept_a_conforming_object_and_refuse_others() -> None:
+    class Conversation:
+        async def asend(self, message: str) -> str:
+            return "ok"
+
+        def close(self) -> None:
+            pass
+
+    class Backend:
+        name = "x"
+
+        async def open(self, request: TurnRequest) -> Conversation:
+            return Conversation()
+
+    assert isinstance(Conversation(), ChatConversation) and isinstance(Backend(), ChatBackend)
+    assert not isinstance(object(), ChatConversation)
+    assert not isinstance(object(), ChatBackend)
+
+
+def test_importing_the_interface_loads_no_adk_and_no_agents() -> None:
+    code = (
+        "import sys\n"
+        "import agentic_librarian.chat.backend\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith(('google.adk', 'agentic_librarian.agents')))\n"
+        "print(loaded)\n"
+        "sys.exit(1 if loaded else 0)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
