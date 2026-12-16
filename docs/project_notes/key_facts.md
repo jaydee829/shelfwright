@@ -274,8 +274,8 @@ This file tracks important project configuration, constants, and environment det
   set by hand on the Cloud Run service is lost at the next deploy.
 - **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/turn.run_turn`
   beside `as_user`. `messages.turn_id` (assistant rows only) = `suggestions.turn_id`.
-- **Chat stream events**: `activity`*, `text`, `recommendations` (only when the turn
-  presented books), `done`; or `error`.
+- **Chat stream events**: `conversation` (first, GH #264), `activity`*, `text`,
+  `recommendations` (only when the turn presented books), `done`; or `error`.
 - **Routes**: `POST /api/pitches/{id}/dismiss | undismiss`; `POST /api/to-read` also takes
   `{pitch_id}`. `GET /api/conversations/current` adds `recommendations` to assistant
   messages that presented books.
@@ -555,6 +555,22 @@ This file tracks important project configuration, constants, and environment det
   `test_scout_prompt_files.py` are of version 1, so render v1 from `history/` there before
   bumping. `web_identify_retry.md` repeats the research question: change both together. No
   catalog row records the version that produced it.
+
+## Dormant chat conversations (ADR-097, GH #264)
+- **Last activity** = newest message's time (conversation's creation time if it has none).
+  `conversations.updated_at` is NOT last activity: nothing updates it after creation.
+- **States**: idle < 12 h active; 12 h <= idle < 7 days dormant (blank chat + Continue offer);
+  >= 7 days expired (blank, no offer). Env `CHAT_DORMANT_AFTER_HOURS` (default 12) and
+  `CHAT_RESUMABLE_DAYS` (default 7), read per call. Neither is in `deploy.yml`: the deploy
+  replaces the whole env, so add them there to change them in prod.
+- **Only the most recent conversation** is ever offered or continued; no stored flag.
+- **API**: `GET /api/conversations/current` returns `{id|null, messages, resumable|null}`;
+  `resumable` = `{id, last_active_at, messages}`. `POST /api/chat` takes an optional
+  `conversation_id` (the shown thread); the stream opens with `conversation {id, started_new}`.
+- **Code**: `chat/transcript.py` (`conversation_state`, `current_conversation`,
+  `get_or_create_active_conversation`, `continue_conversation`);
+  `plan_turn(user_id, *, continue_conversation=None)`. QC harness: `qc.html?chat=dormant#/`
+  and `?chat=expired`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
