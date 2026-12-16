@@ -1,7 +1,6 @@
 import type { Ranked } from '../api/client'
 
 export const MIN_PX = 14
-export const EXP = 1.4
 export const LARGE_PX = 34 // size at/above which a word also gets bold weight
 
 const MAX_FACTOR = 0.11
@@ -15,12 +14,16 @@ export function maxPx(width: number): number {
   return clamp(Math.round(width * MAX_FACTOR), MAX_FLOOR, MAX_CEIL)
 }
 
-/** Frequency -> px via a power curve with a legible floor and width-responsive cap. */
-export function sizeFor(count: number, lo: number, hi: number, width: number): number {
-  // Clamp: a count outside [lo, hi] would make norm negative, and a negative base
-  // to a fractional power (EXP) is NaN — which would break SVG rendering.
-  const norm = hi === lo ? 0.5 : clamp((count - lo) / (hi - lo), 0, 1)
-  return MIN_PX + norm ** EXP * (maxPx(width) - MIN_PX)
+/** Count -> px in proportion to the largest count, from a legible floor to a width-responsive
+ * cap. Anchoring on the smallest count instead (the earlier rule) squeezed every word below a
+ * runaway leader to the floor (GH #265). */
+export function sizeFor(count: number, largest: number, width: number): number {
+  return sizeUnder(count, largest, maxPx(width))
+}
+
+function sizeUnder(count: number, largest: number, cap: number): number {
+  const share = largest > 0 ? clamp(count / largest, 0, 1) : 0
+  return MIN_PX + share * (cap - MIN_PX)
 }
 
 // Literata's average glyph is about 0.55em wide; FIT leaves room for the spiral to place it.
@@ -30,9 +33,16 @@ const FIT = 0.85
 /** Shrinks a size until the word fits the box along the direction it is drawn. The layout
  * drops a word that cannot be placed, and a long frequent label ("Third-Person Limited")
  * is the one that would not fit at its frequency's size. Never below MIN_PX. */
-export function fitPx(text: string, size: number, width: number, height: number): number {
-  const extent = rotateFor(text) === 90 ? height : width
-  const widest = (extent * FIT) / (Math.max(text.length, 1) * GLYPH_EM)
+export function fitPx(
+  text: string,
+  size: number,
+  width: number,
+  height: number,
+  rotate: 0 | 90 = rotateFor(text),
+  fit: number = FIT,
+): number {
+  const extent = rotate === 90 ? height : width
+  const widest = (extent * fit) / (Math.max(text.length, 1) * GLYPH_EM)
   return Math.max(MIN_PX, Math.min(size, widest))
 }
 
@@ -52,24 +62,87 @@ export function rotateFor(text: string): 0 | 90 {
 }
 
 const ASPECT = 0.6
+// Below this cloud width (phones; a 412 px phone gives 380) the phone rules apply. A 6-word
+// label at the floor size spans most of a phone cloud, so it needs a free row of its own.
+export const NARROW_PX = 600
+const NARROW_ASPECT = 1.0
+// On a phone a vertical word is held to the cloud's height, which keeps it small and, being
+// placed late, the likeliest to be dropped: only short words below the top ranks stand up.
+const TOP_FLAT = 3
+const SHORT_CHARS = 12
+
+/** Cloud height: taller on a phone, so every word has room to be placed (GH #265). */
+export function cloudHeight(width: number): number {
+  return Math.round(width * (width < NARROW_PX ? NARROW_ASPECT : ASPECT))
+}
+
+/** The per-word rotation, except on a phone, where the top-ranked and long words lie flat. */
+export function orientationFor(text: string, rank: number, width: number): 0 | 90 {
+  if (width < NARROW_PX && (rank < TOP_FLAT || text.length > SHORT_CHARS)) return 0
+  return rotateFor(text)
+}
+
+// d3-cloud places words largest first, so only the top word meets an empty cloud. A word
+// stretched to 85% of the cloud's height and placed later needs a whole free column, and on
+// a desktop the same goes for rows: those words are held to a shorter run. Not phone rows:
+// there a long label is already near the floor, and shrinking it further only moves it to
+// the end of the placement order, where the cloud is fullest (measured in the QC harness).
+const FIT_LATER = 0.6
+// Share of the cloud the words may cover. Past it, words are dropped however they are drawn:
+// a flat list of 20 style tags at the full cap covered 0.83 of a phone cloud and lost 4.
+const AREA_BUDGET = 0.6
+const LINE_EM = 1.1
 
 export type Placement = { size: number; rotate: 0 | 90 }
 export type CloudPlan = { height: number; placements: Map<string, Placement> }
 
-/** Height, and each word's font size and rotation, for a cloud of `width` px. `words` are in
- * rank order (most frequent first), as `prepareCloudWords` returns them. */
-export function planCloud(words: Ranked[], width: number): CloudPlan {
-  const height = Math.round(width * ASPECT)
+function placeUnder(words: Ranked[], width: number, height: number, cap: number): Map<string, Placement> {
   // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
-  const counts = words.map((w) => w.count)
-  const lo = Math.min(...counts)
-  const hi = Math.max(...counts)
+  const largest = Math.max(...words.map((w) => w.count))
   const placements = new Map<string, Placement>()
-  for (const w of words) {
-    placements.set(w.name, {
-      size: fitPx(w.name, sizeFor(w.count, lo, hi, width), width, height),
-      rotate: rotateFor(w.name),
-    })
+  let top = Infinity
+  words.forEach((w, rank) => {
+    const rotate = orientationFor(w.name, rank, width)
+    const fit = rank > 0 && (rotate === 90 || width >= NARROW_PX) ? FIT_LATER : FIT
+    const fitted = fitPx(w.name, sizeUnder(w.count, largest, cap), width, height, rotate, fit)
+    // A long top label is shrunk to fit; nothing below it may then outgrow it, or the cloud
+    // would read as if another word led. Equal sizes also keep d3-cloud's (stable) largest-
+    // first order, so the top word is placed first, on an empty board.
+    const size = Math.min(top, fitted)
+    if (rank === 0) top = size
+    placements.set(w.name, { size, rotate })
+  })
+  return placements
+}
+
+function coverage(placements: Map<string, Placement>, width: number, height: number): number {
+  let area = 0
+  for (const [text, { size, rotate }] of placements) {
+    const extent = rotate === 90 ? height : width
+    const run = text.length * GLYPH_EM * size
+    // A label longer than half the cloud cannot share its row (or column) with another
+    // sizeable word, so it uses the whole of it.
+    area += (run > extent / 2 ? extent : run) * LINE_EM * size
+  }
+  return area / (width * height)
+}
+
+/** Height, and each word's font size and rotation, for a cloud of `width` px. `words` are in
+ * rank order (most frequent first), as `prepareCloudWords` returns them. Sizes follow
+ * `sizeFor`; when the words would cover more of the cloud than it can hold, the cap is
+ * lowered (the floor stays) until they fit, so the sizes stay proportional to count. */
+export function planCloud(words: Ranked[], width: number): CloudPlan {
+  const height = cloudHeight(width)
+  let lo = MIN_PX
+  let hi = maxPx(width)
+  let placements = placeUnder(words, width, height, hi)
+  if (coverage(placements, width, height) > AREA_BUDGET) {
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2
+      if (coverage(placeUnder(words, width, height, mid), width, height) > AREA_BUDGET) hi = mid
+      else lo = mid
+    }
+    placements = placeUnder(words, width, height, lo)
   }
   return { height, placements }
 }

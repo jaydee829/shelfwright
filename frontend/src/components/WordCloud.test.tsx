@@ -2,7 +2,8 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ranked } from '../api/client'
-import { maxPx } from './wordCloudLayout'
+import { CLOUD_SHAPES } from '../test/cloudShapes'
+import { maxPx, planCloud } from './wordCloudLayout'
 
 // d3-cloud needs a real <canvas>; jsdom can't lay out. The fake keeps the one behaviour of
 // useWordCloud@1.3.0 that matters for #255: once a hook instance has started a layout, it
@@ -13,14 +14,15 @@ type HookArgs = {
   width: number
   height: number
   fontSize: (w: { text: string; value: number }) => number
+  rotate: (w: { text: string; value: number }) => number
 }
 vi.mock('@isoterik/react-word-cloud', () => ({
   useWordCloud: (args: HookArgs) => {
     const first = useRef<HookArgs | null>(null)
     first.current ??= args
-    const { words, fontSize } = first.current
+    const { words, fontSize, rotate } = first.current
     return {
-      computedWords: words.map((w) => ({ ...w, x: 0, y: 0, rotate: 0, size: fontSize(w) })),
+      computedWords: words.map((w) => ({ ...w, x: 0, y: 0, rotate: rotate(w), size: fontSize(w) })),
       isLoading: false,
     }
   },
@@ -166,6 +168,22 @@ describe('WordCloud layout follows the measured width (#255)', () => {
     resizeTo(343)
     settle()
     expect(expectLayoutFitsViewBox(container)).toBe(343)
+  })
+
+  it('draws a phone cloud from the phone plan: taller, the top word flat and largest (#265)', () => {
+    const items = CLOUD_SHAPES.runaway.styles
+    const { container } = render(<WordCloud items={items} />)
+    resizeTo(358)
+    settle()
+    const svg = container.querySelector('svg')!
+    expect(svg.getAttribute('height')).toBe(String(planCloud(items, 358).height))
+    expect(Number(svg.getAttribute('height'))).toBeGreaterThan(358 * 0.6)
+    const texts = [...svg.querySelectorAll('text')]
+    expect(texts).toHaveLength(items.length)
+    const top = texts.find((t) => t.textContent === items[0].name)!
+    expect(top.getAttribute('transform')).toContain('rotate(0)')
+    const sizes = texts.map((t) => parseFloat(t.style.fontSize))
+    expect(parseFloat(top.style.fontSize)).toBe(Math.max(...sizes))
   })
 
   it('ignores a zero width (hidden container) and lays out once it has one', () => {
