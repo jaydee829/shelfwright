@@ -31,6 +31,7 @@ from opentelemetry.trace import NoOpTracer, ProxyTracer
 from agentic_librarian.evals import tracing
 from agentic_librarian.evals.records import ModelCall, calls_from_trace
 from agentic_librarian.evals.tracing import (
+    INTERACTION_ID_ATTRIBUTE,
     MODEL_VERSION_ATTRIBUTE,
     SEARCH_QUERIES_ATTRIBUTE,
     TracingConfigError,
@@ -203,9 +204,13 @@ def test_adk_tracer_not_yet_bound_or_bound_to_mlflow_is_accepted(
 # --- record_model_facts ---------------------------------------------------------------------
 
 
-def _response(version: str | None, queries: list[str] | None, *, partial: bool = False) -> SimpleNamespace:
+def _response(
+    version: str | None, queries: list[str] | None, *, partial: bool = False, interaction_id: str | None = None
+) -> SimpleNamespace:
     meta = None if queries is None else SimpleNamespace(web_search_queries=queries)
-    return SimpleNamespace(model_version=version, grounding_metadata=meta, partial=partial)
+    return SimpleNamespace(
+        model_version=version, grounding_metadata=meta, partial=partial, interaction_id=interaction_id
+    )
 
 
 class _Exploding:
@@ -244,6 +249,21 @@ def test_model_facts_append_one_entry_per_model_call_on_the_agent_span() -> None
     assert attributes[MODEL_VERSION_ATTRIBUTE] == ("gemini-3.5-flash-lite-001", "", "gemini-3.5-flash-lite-002")
     # -1: the response carried no grounding record at all (not searched, or not reported).
     assert attributes[SEARCH_QUERIES_ATTRIBUTE] == (2, -1, 0)
+
+
+def test_record_model_facts_appends_interaction_id() -> None:
+    attributes = _record_on_one_span(
+        _response("gemini-x", ["q"], interaction_id="ix-9"),
+        _response("gemini-x", None),
+        _response("gemini-x", None, partial=True, interaction_id="ix-partial"),
+        # A response object with no such field at all (not an Interactions response).
+        SimpleNamespace(model_version="gemini-x", grounding_metadata=None, partial=False),
+    )
+
+    # "" for "none": sequence attributes hold no None. One entry per call, aligned with the others.
+    assert attributes[INTERACTION_ID_ATTRIBUTE] == ("ix-9", "", "")
+    assert len(attributes[INTERACTION_ID_ATTRIBUTE]) == len(attributes[MODEL_VERSION_ATTRIBUTE]) == 3
+    assert len(attributes[SEARCH_QUERIES_ATTRIBUTE]) == 3
 
 
 def test_model_facts_never_raise() -> None:

@@ -238,6 +238,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         cooling_work_ids=by_title("Cooling Down", "Bare Pick", "Tagged Pick", "Other Turn"),
         history_titles=frozenset({"Old Favourite", "Recent Read", "Just Eligible", "Not Yet Eligible"}),
         to_read_titles=frozenset({"On The List", "Tagged Pick"}),
+        history_authors=frozenset({"Ida Quill"}),
     )
     assert picks == (
         Pick(
@@ -252,6 +253,8 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             tropes=("Cosy Village", "Slow Burn"),
             styles={"pacing": ("Slow-Burn",), "prose_density": ("Lean",)},
             genres=("Mystery", "Historical"),
+            authors=("Ida Quill",),
+            formats=("ebook",),
         ),
         Pick(
             pitch_id=bare_id,
@@ -265,5 +268,98 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             tropes=None,
             styles=None,
             genres=(),
+            authors=("Ida Quill",),
+            formats=("ebook",),
         ),
     )
+
+
+def _catalog_with_formats(session: Session) -> tuple[UUID, UUID, dict[str, str]]:
+    """A reader who read one two-author work; one pick with two formats, one with no edition.
+
+    Returns the reader id, the turn id and each title's work id.
+    """
+    user = User(id=uuid4(), email="eval-records-formats@example.invalid")
+    first, second, narrator = (
+        Author(id=uuid4(), name="Ida Quill"),
+        Author(id=uuid4(), name="Jo Marsh"),
+        Author(id=uuid4(), name="Nan Voice"),
+    )
+    session.add_all([user, first, second, narrator])
+    session.flush()
+    works = {t: Work(id=uuid4(), title=t) for t in ("Shared Read", "Dual Format Pick", "No Edition Pick")}
+    session.add_all(works.values())
+    session.flush()
+    session.add_all(
+        [
+            WorkContributor(work_id=works["Shared Read"].id, author_id=first.id, role="Author"),
+            WorkContributor(work_id=works["Shared Read"].id, author_id=second.id, role="Author"),
+            # Contributors with another role are not authors.
+            WorkContributor(work_id=works["Shared Read"].id, author_id=narrator.id, role="Narrator"),
+            WorkContributor(work_id=works["Dual Format Pick"].id, author_id=first.id, role="Author"),
+            WorkContributor(work_id=works["Dual Format Pick"].id, author_id=second.id, role="Author"),
+            WorkContributor(work_id=works["Dual Format Pick"].id, author_id=narrator.id, role="Narrator"),
+            WorkContributor(work_id=works["No Edition Pick"].id, author_id=second.id, role="Author"),
+        ]
+    )
+    read_edition = Edition(id=uuid4(), work_id=works["Shared Read"].id, format="ebook")
+    session.add_all(
+        [
+            read_edition,
+            Edition(id=uuid4(), work_id=works["Dual Format Pick"].id, format="ebook"),
+            Edition(id=uuid4(), work_id=works["Dual Format Pick"].id, format="audiobook"),
+            # An edition with no format is not a format.
+            Edition(id=uuid4(), work_id=works["Dual Format Pick"].id, format=None),
+        ]
+    )
+    session.flush()
+    session.add(ReadingHistory(user_id=user.id, edition_id=read_edition.id, date_completed=_ago(40)))
+    turn_id = uuid4()
+    for position, title in enumerate(("Dual Format Pick", "No Edition Pick")):
+        session.add(
+            Suggestions(
+                id=uuid4(),
+                user_id=user.id,
+                work_id=works[title].id,
+                status="Suggested",
+                suggested_at=_at(TODAY, 10),
+                turn_id=turn_id,
+                turn_position=position,
+            )
+        )
+    session.commit()
+    return user.id, turn_id, {t: str(w.id) for t, w in works.items()}
+
+
+def test_picks_carry_authors_and_formats(database: Engine) -> None:
+    with Session(database) as session:
+        user_id, turn_id, ids = _catalog_with_formats(session)
+
+    with Session(database) as session:
+        picks = picks_for_turn(session, user_id, turn_id)
+
+    assert [(p.work_id, p.title, p.position) for p in picks] == [
+        (ids["Dual Format Pick"], "Dual Format Pick", 0),
+        (ids["No Edition Pick"], "No Edition Pick", 1),
+    ]
+    dual, bare = picks
+    # Authors only (the narrator is left out), sorted so records compare the same run to run.
+    assert dual.authors == ("Ida Quill", "Jo Marsh")
+    assert dual.formats == ("audiobook", "ebook")
+    assert bare.authors == ("Jo Marsh",)
+    assert bare.formats is None
+
+
+def test_reader_state_carries_history_authors(database: Engine) -> None:
+    with Session(database) as session:
+        user_id, _turn_id, _ids = _catalog_with_formats(session)
+
+    with Session(database) as session:
+        state = reader_state(session, user_id, today=TODAY, now=_at(TODAY, 12))
+        nobody = reader_state(session, UUID(int=0), today=TODAY, now=_at(TODAY, 12))
+
+    # Both authors of the one work read, as the catalog names them; no narrator, and no
+    # author of a book only pitched.
+    assert state.history_authors == frozenset({"Ida Quill", "Jo Marsh"})
+    assert state.history_titles == frozenset({"Shared Read"})
+    assert nobody.history_authors == frozenset()

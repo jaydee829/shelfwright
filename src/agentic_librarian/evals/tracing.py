@@ -40,8 +40,10 @@ TRACING_ENV = {
 
 MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
 SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
+INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 # OpenTelemetry sequences hold no None: these entries mean "the response did not say".
 UNKNOWN_MODEL_VERSION = ""
+NO_INTERACTION_ID = ""
 NO_GROUNDING_RECORD = -1
 
 _ADK_TRACING_MODULE = "google.adk.telemetry.tracing"
@@ -162,12 +164,23 @@ def _search_queries(llm_response: Any) -> int:
         return NO_GROUNDING_RECORD
 
 
+def _interaction_id(llm_response: Any) -> str:
+    try:
+        value = getattr(llm_response, "interaction_id", None)
+        return value if isinstance(value, str) and value else NO_INTERACTION_ID
+    except Exception:  # noqa: BLE001 - as above
+        logger.debug("could not read the interaction id", exc_info=True)
+        return NO_INTERACTION_ID
+
+
 def record_model_facts(callback_context: Any, llm_response: Any) -> None:
-    """ADK ``after_model_callback``: note which model answered and how many searches it ran.
+    """ADK ``after_model_callback``: note which model answered, how many searches it ran, and
+    the Interactions API interaction it belongs to.
 
     Appends one entry per model response to ``shelfwright.model_version`` (``""`` when the
-    response names no version) and ``shelfwright.search_queries`` (``-1`` when it carries
-    no grounding record) on the current span, which under ADK's default schema is the
+    response names no version), ``shelfwright.search_queries`` (``-1`` when it carries
+    no grounding record) and ``shelfwright.interaction_id`` (``""`` when it has none) on the
+    current span, which under ADK's default schema is the
     calling agent's ``invoke_agent`` span (see the module docstring). Partial (streamed)
     responses are skipped, so there is one entry per model call.
 
@@ -190,8 +203,11 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
         existing = getattr(span, "attributes", None) or {}
         versions = (*existing.get(MODEL_VERSION_ATTRIBUTE, ()), _model_version(llm_response))
         queries = (*existing.get(SEARCH_QUERIES_ATTRIBUTE, ()), _search_queries(llm_response))
+        interaction_ids = (*existing.get(INTERACTION_ID_ATTRIBUTE, ()), _interaction_id(llm_response))
+        # All three are set together at the end, so a failure above leaves the lists the same length.
         span.set_attribute(MODEL_VERSION_ATTRIBUTE, versions)
         span.set_attribute(SEARCH_QUERIES_ATTRIBUTE, queries)
+        span.set_attribute(INTERACTION_ID_ATTRIBUTE, interaction_ids)
     except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
         logger.debug("could not record model facts", exc_info=True)
     return None
