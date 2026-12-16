@@ -488,10 +488,22 @@ async def _open_conversation(*, user_id: str, session_id: str, history: list[dic
 
 @api_router.get("/conversations/current")
 def get_current_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    """The active conversation, or a blank chat (`id` null) when the most recent one is
+    dormant or expired (GH #264). `resumable` carries a dormant conversation the reader can
+    continue, with its messages, so Continue needs no second request; it is null otherwise."""
     with as_user(user.id):
-        ctx = transcript.get_or_create_active_conversation()
-        messages = transcript.messages_with_recommendations(ctx)
-    return {"id": str(ctx.conversation_id), "messages": messages}
+        view = transcript.current_conversation()
+        resumable = None
+        if view.resumable is not None:
+            resumable = {
+                "id": str(view.resumable.ctx.conversation_id),
+                "last_active_at": view.resumable.last_active_at.isoformat(),
+                "messages": transcript.messages_with_recommendations(view.resumable.ctx),
+            }
+        if view.active is None:
+            return {"id": None, "messages": [], "resumable": resumable}
+        messages = transcript.messages_with_recommendations(view.active)
+    return {"id": str(view.active.conversation_id), "messages": messages, "resumable": resumable}
 
 
 @api_router.post("/conversations")
@@ -502,7 +514,16 @@ def new_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # no
 
 
 @api_router.post("/chat")
-def chat(user: AuthenticatedUser = Depends(get_current_user), message: str = Body(..., embed=True)):  # noqa: B008
+def chat(
+    user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
+    message: str = Body(..., embed=True),
+    conversation_id: UUID | None = Body(None, embed=True),  # noqa: B008
+):
+    """One chat turn as an SSE stream. `conversation_id` is the conversation the client is
+    showing (GH #264); the turn goes there while it is the reader's most recent and not
+    expired; into the reader's newest conversation when the id is an older one of theirs and
+    the newest is active (`moved`); otherwise into a new conversation. The stream's first
+    event says which."""
     max_chars = tiers.chat_message_max_chars()
     if len(message) > max_chars:
         raise HTTPException(
@@ -513,9 +534,18 @@ def chat(user: AuthenticatedUser = Depends(get_current_user), message: str = Bod
     if not allowed:
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    plan = turn.plan_turn(user.id)
+    plan = turn.plan_turn(user.id, continue_conversation=conversation_id)
+    prior = None
+    if plan.ctx.moved:
+        # The thread the turn was moved into, with its book rows, for the opening event. A failure
+        # here costs only that view (the client shows this turn alone; a reload shows the thread).
+        try:
+            with as_user(user.id):
+                prior = transcript.messages_with_recommendations(plan.ctx)
+        except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
+            logger.warning("could not load the thread a turn was moved into", exc_info=True)
     return StreamingResponse(
-        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation),
+        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation, prior_messages=prior),
         media_type="text/event-stream",
     )
 

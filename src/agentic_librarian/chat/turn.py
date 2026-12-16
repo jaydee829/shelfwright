@@ -50,17 +50,27 @@ def _thread_note(conversation_id: UUID) -> str:
         return ""
 
 
-def plan_turn(user_id: UUID) -> TurnPlan:
-    """Get or create the reader's active conversation and build this turn's app note.
+def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
+    """Pick the conversation this turn goes into and build this turn's app note.
 
     Args:
         user_id: The reader whose turn this is.
+        continue_conversation: The conversation the client is showing, when it is showing one
+            (GH #264: after Continue, or an active thread). Omitted, the turn goes into the
+            reader's active conversation, or a new one when the most recent is dormant or
+            expired; that is what the eval runner, which passes only `user_id`, relies on.
+            The transcript decides whether the named conversation may still take the turn
+            (`transcript.continue_conversation`); when it may not, the plan's
+            `ctx.started_new` is True.
 
     Returns:
         The plan for one turn, with a fresh turn id.
     """
     with as_user(user_id):
-        ctx = transcript.get_or_create_active_conversation()
+        if continue_conversation is None:
+            ctx = transcript.get_or_create_active_conversation()
+        else:
+            ctx = transcript.continue_conversation(continue_conversation)
         note = _thread_note(ctx.conversation_id)
     # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
     # assistant message both carry it, which is what ties book rows to a reply.
