@@ -232,14 +232,36 @@ def _environment_restored(names: Sequence[str], held: Callable[[], bool] = _noth
 PROMPT_ARTIFACT_DIR = "prompts"
 
 
-def prompt_versions() -> dict[str, Any]:
+def prompt_versions(vocabulary: Any) -> dict[str, Any]:
     """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``).
 
     Imported here, not at module load, so it runs after ``configure_tracing``.
+
+    Args:
+        vocabulary: The style vocabulary the run's database holds. The Analyst's prompt lists
+            its approved tags (GH #220), so the recorded text and digest are the ones the
+            agents receive, not the seed's rendering.
     """
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
-    return chat_prompt_versions()
+    return chat_prompt_versions(vocabulary)
+
+
+def _template_vocabulary(url: str) -> Any:
+    """The style vocabulary of the template database; a run database is a copy of it.
+
+    Raises when the database cannot give one (say, a snapshot from before the vocabulary
+    table): the chat agents would fall back to the seed list, and a run must not record a
+    prompt it did not use.
+    """
+    from agentic_librarian.style_vocab.service import load_vocabulary
+
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return load_vocabulary(session)
+    finally:
+        engine.dispose()
 
 
 def prompt_params(versions: Mapping[str, Any]) -> dict[str, Any]:
@@ -664,7 +686,7 @@ def run_suite(
     import mlflow
 
     revision, dirty = _git_state()
-    versions = prompt_versions()
+    versions = prompt_versions(_template_vocabulary(template_url))
     params = {
         "config.name": config.name,
         "config.backend": config.backend,

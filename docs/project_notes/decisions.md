@@ -4581,6 +4581,13 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   returns the stale list at once when another caller holds the load; with nothing cached it
   waits for the whole load (the query bounded by the timeouts, the connect not). That path
   is the local CLI, not the web chat.
+- **Prompt files (ADR-096):** the Analyst's text is `prompt_files/analyst.md` with a
+  `{style_tags}` placeholder, so this change alters no prompt text and no prompt version:
+  only the value rendered into the placeholder moves from the seed's to the database's.
+- **Eval runs (ADR-095):** `run_suite` loads the template database's vocabulary and records
+  the Analyst's text rendered from it (`chat_prompt_versions(vocabulary)`), not the seed's.
+  Each run database swaps `mcp.server.db_manager`, so the cache treats its entry as absent
+  and the first turn of a run loads from that database (a copy of the template).
 
 ### ADR-095: The Librarian eval suite (part 1): scripted cases on throwaway local copies of a catalog snapshot, measured from MLflow traces, under spend caps that hold while a repeat runs (2026-12-15)
 

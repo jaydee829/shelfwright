@@ -137,14 +137,19 @@ class PromptVersion:
     text: str
 
 
-def chat_prompt_versions() -> dict[str, PromptVersion]:
+def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, PromptVersion]:
     """The current chat prompts as the web chat renders them, for a tool to record.
+
+    Args:
+        vocabulary: The style tags the Analyst's text lists. The web chat renders the
+            database's (agents/style_tags), so a tool recording a run passes the vocabulary of
+            the database the run reads; the seed is right only while the database holds it.
 
     Keys: ``analyst``, ``explorer``, ``critic``, ``critic_verdict`` and ``librarian`` (the ADK
     rendering). The one-shot pipeline's Critic sends ``critic`` followed by ``critic_verdict``.
     """
     texts = {
-        "analyst": render_chat_prompt("analyst"),
+        "analyst": analyst_instruction(vocabulary),
         "explorer": render_chat_prompt("explorer"),
         "critic": render_chat_prompt("critic"),
         "critic_verdict": render_chat_prompt("critic_verdict"),
