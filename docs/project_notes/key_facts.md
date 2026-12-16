@@ -581,6 +581,15 @@ First-time setup, in order:
 6. `cases check`: validates personas and cases (no database); prints counts per tag and reader
    and the case-set hash.
 
+Two evaluation-only switches, read when the mesh is built and OFF unless set to `on` (production
+sets neither): `CHAT_CRITIC_VERDICT` gives the chat Critic `output_schema=CriticVerdict`, so the
+Librarian receives verdict JSON (a prose answer becomes ADR-099's error result); `CHAT_EXPLORER_LIST`
+gives the Explorer a `generate_content_config` asking for `Discoveries` JSON, search kept. Whether the
+Gemini API accepts the Explorer's schema together with search through ADK is unverified until the
+smoke run. Candidate configurations: `evals/configs/critic-verdict.toml`, `explorer-list.toml`; each
+is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
+Explorer on `gemini-3.5-flash-lite`).
+
 Routine run:
 1. `cases check`.
 2. `run --config evals/configs/baseline.toml --smoke` first, then `run --config ...`

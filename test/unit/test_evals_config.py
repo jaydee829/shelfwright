@@ -110,7 +110,7 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
 
     assert config.models == {
-        "librarian": "gemini-3.1-flash-lite",
+        "librarian": "gemini-3.5-flash-lite",
         "analyst": "gemini-3.1-flash-lite",
         "critic": "gemini-3.1-flash-lite",
         "explorer": "gemini-3.5-flash-lite",
@@ -530,3 +530,53 @@ def test_a_lock_held_too_long_is_refused_not_ignored(tmp_path: Path, monkeypatch
     (tmp_path / "spend.json.lock").write_text("", encoding="utf-8")
     with pytest.raises(LedgerError, match="locked"):
         ledger.add(1.0, "run", TODAY)
+
+
+CONFIGS_DIR = REPO_ROOT / "evals" / "configs"
+
+
+def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
+    """What a candidate changes: each model that differs, each setting added, removed or
+    changed, and every other field except the name, which always differs."""
+    found = [f"models.{a}" for a in baseline.models if candidate.models[a] != baseline.models[a]]
+    for key in sorted(set(candidate.settings) | set(baseline.settings)):
+        if candidate.settings.get(key) != baseline.settings.get(key):
+            found.append(f"settings.{key}")
+    skipped = {"name", "models", "settings"}
+    found += [f for f in EvalConfig.model_fields if f not in skipped and getattr(candidate, f) != getattr(baseline, f)]
+    return found
+
+
+def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
+    assert {p.name for p in candidates} >= {"critic-verdict.toml", "explorer-list.toml"}
+    for path in candidates:
+        candidate = load_config(path)
+        assert candidate.name == path.stem != baseline.name, path.name
+        assert len(_differences(candidate, baseline)) == 1, (path.name, _differences(candidate, baseline))
+
+
+def test_the_candidates_change_what_their_names_say() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(load_config(CONFIGS_DIR / "critic-verdict.toml"), baseline) == ["settings.CHAT_CRITIC_VERDICT"]
+    assert _differences(load_config(CONFIGS_DIR / "explorer-list.toml"), baseline) == ["settings.CHAT_EXPLORER_LIST"]
+    assert load_config(CONFIGS_DIR / "critic-verdict.toml").settings["CHAT_CRITIC_VERDICT"] == "on"
+    assert load_config(CONFIGS_DIR / "explorer-list.toml").settings["CHAT_EXPLORER_LIST"] == "on"
+
+
+def test_the_one_change_check_catches_zero_and_two_differences() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(baseline.model_copy(update={"name": "same"}), baseline) == []
+    two = baseline.model_copy(
+        update={
+            "models": {**baseline.models, "critic": "other-model"},
+            "settings": {**baseline.settings, "CHAT_CRITIC_VERDICT": "on"},
+        }
+    )
+    assert len(_differences(two, baseline)) == 2
+
+
+def test_the_baseline_leaves_both_chat_switches_unset() -> None:
+    settings = load_config(CONFIGS_DIR / "baseline.toml").settings
+    assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings

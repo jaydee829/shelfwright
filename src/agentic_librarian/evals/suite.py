@@ -323,6 +323,8 @@ AMBIENT_SETTINGS = (
     "STYLE_SCOUT_MODE",
     "GROUNDED_TRANSPORT",
     "ADK_MAX_LLM_CALLS",
+    "CHAT_CRITIC_VERDICT",
+    "CHAT_EXPLORER_LIST",
 )
 # Where ADK and the scouts find the Gemini key, in the order they look (google-genai reads
 # GOOGLE_API_KEY first; agents/runtime.py fills it from the others when both are unset).

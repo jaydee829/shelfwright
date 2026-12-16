@@ -113,6 +113,16 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
 
 
+def test_a_run_with_the_critic_verdict_or_explorer_list_on_is_told_apart_from_one_without() -> None:
+    """The chat prompts' digests are the same either way (the verdict text is recorded as its
+    own prompt, ``critic_verdict``, whether or not the Critic gets it), so what tells two runs
+    apart is the setting each run logs."""
+    for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST"):
+        assert name in suite.AMBIENT_SETTINGS
+        assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
+        assert suite.ambient_params({name: "on"})[f"env.{name}"] == "on"
+
+
 # --- run_suite --------------------------------------------------------------------------------
 
 

@@ -10,10 +10,11 @@ from google.adk.models.google_llm import Gemini
 from google.adk.tools import AgentTool, BaseTool, FunctionTool, ToolContext
 from google.adk.tools.google_search_tool import GoogleSearchTool
 from google.adk.utils import _schema_utils as _adk_schema_utils
+from google.genai import types as genai_types
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import prompts, style_tags
-from agentic_librarian.agents.schemas import Targets
+from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
@@ -78,6 +79,15 @@ def model_for(agent: Literal["librarian", "analyst", "critic"]) -> str:
     return os.environ.get(_AGENT_MODEL_SETTINGS[agent]) or os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 
+def _switched_on(setting: str) -> bool:
+    """Whether an evaluation-only switch is set to ``on``; unset, blank or any other value is off.
+
+    Read when the mesh is built, like ``model_for``. Production sets neither switch, so with
+    both unset the mesh is built exactly as before them.
+    """
+    return os.environ.get(setting, "").strip().lower() == "on"
+
+
 def _grounding_model() -> str:
     """Generative model for grounded web discovery (the Explorer): the same model as the grounded
     scouts (core/tiers.grounding_model_name; GROUNDING_MODEL, then EXPLORER_MODEL for back-compat)."""
@@ -133,6 +143,17 @@ class ExplorerAgent(LlmAgent):
     """The Scout. External web discovery via grounded search (ADR-035)."""
 
     def __init__(self):
+        extra: dict[str, Any] = {}
+        if _switched_on("CHAT_EXPLORER_LIST"):
+            # Evaluation only. The schema goes in the request config, not output_schema, which ADK
+            # enforces through function calling and so cannot share a request with the built-in
+            # search. ADK refuses response_schema here but not response_json_schema. Whether the
+            # Gemini API accepts this together with search through ADK's request is unverified;
+            # the paid smoke run settles it.
+            extra["generate_content_config"] = genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_json_schema=Discoveries.model_json_schema(),
+            )
         super().__init__(
             model=_gemini(_grounding_model()),
             name="Explorer",
@@ -145,6 +166,7 @@ class ExplorerAgent(LlmAgent):
             tools=[GoogleSearchTool(bypass_multi_tools_limit=True)],
             output_key="discoveries",
             after_model_callback=_log_explorer_search,
+            **extra,
         )
 
 
@@ -267,7 +289,8 @@ def create_agent_mesh():
     """Initializes and connects the agents using the AgentTool delegation pattern."""
     analyst = AnalystAgent()
     explorer = ExplorerAgent()
-    critic = CriticAgent()
+    # CHAT_CRITIC_VERDICT=on (evaluation only): the Librarian then receives the verdict JSON.
+    critic = CriticAgent(output_schema=CriticVerdict if _switched_on("CHAT_CRITIC_VERDICT") else None)
 
     # The Librarian is initialized with its staff of specialists
     librarian = LibrarianAgent(analyst=analyst, explorer=explorer, critic=critic)
