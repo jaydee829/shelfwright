@@ -1,12 +1,16 @@
 # A reader's own Claude key for the chat agents (GH #192, with #189 and #190)
 
-Full design. Status: draft for owner approval (2026-12-16). It covers the provider-neutral
+Full design. Status: the owner answered all eight questions and all seven approaches on
+2026-12-16 (next section). Two items stay open: which loop runs the sub-agents (approach 2,
+decided by a short spike) and whether search and enforced JSON combine (approach 3, decided
+by a four-call probe on the owner's key). It covers the provider-neutral
 chat backend (#189), Claude as a backend (#190) and the reader's own key (#192), because the
 last one cannot be planned without the first two. Each stage gets its own implementation plan
 later.
 
 How to read the marks:
-- **(owner)**: decided by the owner on 2026-12-15 (issues #189 and #192).
+- **(owner)**: decided by the owner on 2026-12-15 (issues #189 and #192) or on 2026-12-16
+  (the section "Owner's decisions").
 - **(call)**: the author's choice, not an owner decision. Correct any of them.
 - **(lead)**: ruled by the lead engineer on 2026-12-16 after a builder's check (appendix
   J). Open to the owner's correction.
@@ -21,6 +25,47 @@ Sources: the Claude platform documentation tools and context7 were available and
 for every statement about the Anthropic API and SDK. Nothing about them is written from
 memory. Appendix G lists what the pages did not settle. No model call, paid call or
 production access was made for this document.
+
+## Owner's decisions, 2026-12-16
+
+The questions and approaches below are kept as written, so the reasoning stays readable.
+Where this section and a later one differ, this section is the decision.
+
+Questions:
+1. **A key rejected on this very turn: (a).** Answer on the standard model with a notice,
+   only within the reader's free turns for the day.
+2. **Lift the key store out of #157 now: yes,** with `google-cloud-kms` (approach 4a).
+3. **Spend protection: yes.** A daily cap in turns, default 30, which the reader can change
+   on the settings screen, and the fixed ceilings inside a turn.
+4. **Three presets: yes,** with an info tooltip on the settings screen that says what each
+   preset means (which model runs which agent, and the rough cost).
+5. **A switch takes effect on the next message.**
+6. **Comparison in stages:** Balanced first. Best (Opus 5.5) only after the owner's separate
+   approval. The first run's measured cost is checked against what Anthropic's console
+   reports for the key before anything larger runs (approach 6, "Checking our cost figure").
+7. **Search sources are not shown to the reader at first.**
+8. **No question to Anthropic before other readers use their keys.** The owner accepts the
+   risk: other apps take their users' API keys, and if Anthropic objects the feature is
+   withdrawn. This removes the gate from stage 5. The risk stays in "Residual risks".
+
+Approaches:
+1. **b,** the explicit contract. A typed event stream (option c) is of interest later, for
+   streaming the reply as it is written; nothing in b blocks it.
+2. **a for now, and the owner asked for a closer look at b.** The comparison is in approach
+   2. It ends in a short spike at the start of stage 2 that decides between them.
+3. **Anthropic's web search.** It is billed to the reader's key (approach 3, "Who pays for
+   search"). Whether search and enforced JSON combine is settled by a probe (approach 3,
+   "The probe"). The Critic's output is covered there too.
+4. **a,** the parked store's design, lifted out now.
+5. **Agreed, with one rule added: a key is never deleted except by the reader pressing
+   Remove.** Switching Claude off, running out of credit, hitting a spend limit or the daily
+   cap all leave the stored key in place.
+6. **Agreed as written.** Reading Anthropic's own usage figures was considered and is not
+   part of this design (approach 6, "Anthropic's usage figures").
+7. **One usage row per model call.**
+
+Settings screen: the sketch is sufficient. The on/off control is a toggle switch, not a
+button. A clickable mock-up is being built for review.
 
 ## Questions for the owner
 
@@ -280,6 +325,46 @@ return one `tool_result` per block in a single user message; repeat until the st
 is not `tool_use`. A failed or invalid call returns a result marked `is_error`.
 [V: Handle tool calls] Appendix I lists what the loop must respect.
 
+**a and b compared (added 2026-12-16 at the owner's request).** [V: Tool runner (SDK), read
+2026-12-16] The tool runner is a helper in the SDK's beta namespace
+(`client.beta.messages.tool_runner`), in beta on every model and platform.
+
+| | a. Our own loop | b. The SDK's tool runner |
+|---|---|---|
+| Who writes the loop | We do: about 60 to 100 lines | The SDK: send, run the tools, append the results, repeat |
+| Tool definitions | Our registry builds the JSON schemas | `@beta_async_tool` reads each function's type hints and docstring, the same source ADK reads |
+| A tool that raises | We choose: an `is_error` result, or end the turn | Caught and returned to Claude as an `is_error` result with the exception's type and message; the Python SDK logs the stack trace |
+| Seeing each model call (usage row, span, event) | Directly, in our loop | In the body of `for message in runner:`, once per model call |
+| Stopping at a ceiling | Between any two steps | `max_iterations`, or `break` in the loop body, between model calls |
+| Changing a tool result before Claude sees it | Directly | `generate_tool_call_response()` then `append_messages()`; we then own the history for that step |
+| Streaming the reply later | `client.messages.stream` in our loop | `stream=True`: each step yields a stream |
+| Long conversations | Not needed: a turn is rebuilt from stored text | Built-in compaction helpers, which this design would not use |
+| Parallel tool calls: run together, in a context that inherits the turn's reader and conversation | We write it, and test it | Not stated on the page |
+| API surface | Stable `messages` API | Beta namespace and `Beta*` types; can change between SDK releases |
+
+What b saves is the loop itself, which is the simplest part. Usage rows, ceilings, events,
+spans for the eval, the error kinds and the nested sub-agent runs are ours to write either
+way: with b they hang off the loop body and the tool functions instead of sitting in one
+place. What b adds that a does not: schemas derived by Anthropic's own code, error wrapping
+and logging we do not have to write, and whatever the runner gains later for free.
+
+What could go wrong with b: a beta surface changing under a locked SDK version is caught
+by the conformance suite at upgrade time, so the cost is a fix at an upgrade, not a
+surprise in production. The real unknowns are behaviours the page does not state.
+
+**How it is decided (call):** approach 1's contract hides this choice inside the Claude
+adapter, so it can change later without touching anything else. Stage 2 opens with a spike
+of a few hours against the scripted fake client, with no network and no cost. b is used if
+all four hold, otherwise a:
+1. tool calls made in parallel run concurrently, in a context that inherits the turn's
+   reader, conversation and turn ids;
+2. every model call's usage can be recorded from the loop body, including the last call of
+   a turn and a call that is cut off;
+3. a ceiling can end the turn between model calls, and a tool can end the turn on purpose
+   (a refusal that must stop it) without the runner turning that into a result for Claude;
+4. a specialist run as a nested runner inside a tool function reports its own usage and
+   spans under the right agent name.
+
 ### 3. How the Explorer searches, and how the Analyst's output is enforced
 
 **Explorer.** Options: (a) Anthropic's web search tool on the reader's key, at $10 per
@@ -303,6 +388,38 @@ offered [V: Claude API errors]; (c) prompt only, parsed leniently.
 **Recommended: a (call),** validated against `Targets` in our code as well. A refusal or a
 cut-off answer can break the schema; the Analyst then returns an error result.
 [V: Structured outputs, "Invalid outputs"]
+
+**Who pays for search (added 2026-12-16).** The reader's key does. Web search is not a
+separate product or account: each search is billed to the organization that owns the key,
+on the same bill as its tokens, at $10 per 1,000 searches, and the results count as input
+tokens. A search that fails is not billed. Search is on for an organization unless its
+administrator has switched it off in the Claude Console; a request with the tool then
+fails with a 400 that says web search is not enabled. [V: Web search tool, "How to use web
+search" and "Usage and pricing", read 2026-12-16] In that case the Explorer returns an
+error result that says so, the Librarian carries on from the catalog, and Settings tells
+the reader how to switch search on. **(call)**
+
+**The Critic (added 2026-12-16).** In web chat the Gemini Critic returns plain text: it is
+built without an output schema, and the Librarian reads what it says. Only the one-shot
+pipeline gives it the `CriticVerdict` schema. [V: `agents/services.py`] On Claude the
+Critic has only our own tools, so its output could be enforced exactly as the Analyst's
+is. **Recommended (call): plain text on Claude at first,** so the comparison with Gemini is
+like for like. Enforcing `CriticVerdict` in web chat, on both providers, is a separate
+change worth its own eval run: the baseline rehearsal saw the Librarian present invented
+or mismatched work ids, and a verdict that carries each pick's work id is a direct answer
+to that.
+
+**The probe (added 2026-12-16).** The eval only shows whether the Explorer's lists come
+back well formed; it does not answer whether the API accepts search and enforced JSON in
+one request. Citations are always on for web search [V: Web search tool, "Citations"] and
+JSON output does not combine with citations, so the request is either rejected or one of
+the two is dropped. Four calls on the owner's key, a few cents in all, settle it before
+stage 2 is planned: search with a JSON schema on Haiku 5.5 and on Sonnet 5.5; search
+without a schema (today's Explorer shape); and one tool of ours with a JSON schema (the
+Analyst's and the Critic's shape). The script is written and waits for the key. If search
+and a schema combine, the Explorer's list is enforced in one call. If not, the design
+stands: plain-text JSON as today, and a second search-free call only if the eval shows
+malformed lists.
 
 ### 4. Where the key lives and how it is protected
 
@@ -341,6 +458,13 @@ Secret Manager.) The route is fixed for the turn.
 **What the reader controls (call).** Per account: the key, on or off, the preset, the daily
 cap. Nothing per conversation: nobody asked for it. Every reply shows which model answered
 and whose key paid.
+
+**The key outlives every switch (owner, 2026-12-16).** Only the reader pressing Remove
+deletes a stored key. Switching Claude off keeps it: the reader may want their credit for
+something else for a while, or may have run out. A key with no credit, at its spend limit
+or past the daily cap is marked and skipped, never deleted. Off and "not working" are two
+separate things on the row: off is the reader's choice and is never changed by the app;
+"not working" is the app's finding and clears when the key works again.
 
 **When the key fails.**
 - **a. Fall back silently.** Hides a broken key and a change of model. An anti-goal.
@@ -408,6 +532,24 @@ What Shelfwright's own limits do for such a reader (call):
 The reader is told about the two real controls: a spend limit in Anthropic's console, and a
 key in its own workspace with its own limit. [V: Rate limits; API credits page]
 
+**Anthropic's usage figures (considered 2026-12-16, not part of this design).** The owner
+asked whether Shelfwright could read usage from Anthropic and work out dollars from it.
+Anthropic has a Usage and Cost Analytics API, but it needs an Admin API key or an
+organization-admin token, a credential that can also manage the organization's members
+and keys. An individual Console account cannot create one at all. [V: Usage and Cost
+Analytics API; Admin API keys and tokens, read 2026-12-16] So it cannot work for most
+readers, and for the rest it would mean holding far more power over their account than a
+chat needs. The settings check already refuses Admin keys, and that stays. Dollars shown
+to a reader would have to come from our own usage rows and a price table; the turn cap
+avoids needing either.
+
+**Checking our cost figure (owner, 2026-12-16).** For the owner's own key the console is
+the check. The eval's Claude runs use a key in a workspace of its own, so the console's
+cost for that workspace covers those runs and nothing else. After the first run (one
+repeat of Balanced), the dollars computed from our usage rows and the prices file are
+compared with the console's figure. A gap of more than a few percent is explained before
+any larger run, and before Best is proposed.
+
 ### 7. Usage rows when the reader's key pays
 
 Options: one row per turn (as the command-line Claude backend does), or one per model call
@@ -436,15 +578,18 @@ because the specialists are tools here too. What each model receives is still no
 same **(lead)**. ADK adds an identity line to every agent, and because of bug #271 it shows
 the Librarian its own earlier replies as another agent's transcript. The Claude adapter
 sends clean input and does not copy that framing. So the stage 3 comparison is "model plus
-framing": appendix K lists each difference and the report must name them. Fixing #271
-after the baseline and before the comparison removes the largest one, and that order is
-recommended. The prompt's capitals ("ALWAYS", "NEVER") may make Claude apply rules too
+framing": appendix K lists each difference and the report must name them. Bug #271, the
+largest one, was fixed before the baseline (PR #274, 2026-12-16), so the identity line is
+what remains. The prompt's capitals ("ALWAYS", "NEVER") may make Claude apply rules too
 widely [I]; if so, a short provider note appended to the shared file is preferred over a
 second copy of the prompt (ADR-096 rejected two copies).
 
 ## The settings screen
 
-A text sketch. A clickable mock-up comes before the frontend work merges.
+A text sketch. A clickable mock-up comes before the frontend work merges. **(owner,
+2026-12-16)** The sketch is sufficient; the on/off control is a toggle switch; the presets
+carry an info tooltip saying which model runs which agent and the rough cost; switching
+off keeps the saved key, shown as "saved, switched off".
 
 ```
 Settings
@@ -452,7 +597,7 @@ Settings
 Libraries
   (as today)
 
-Your own Claude key                                              [ Off ]
+Your own Claude key                                        Off (o    ) On
   Run the Librarian on Claude, billed by Anthropic to your key.
   Finding and analysing new books still runs on Shelfwright's own models.
 
@@ -493,8 +638,8 @@ is merged.
 
 **Stage 0. The Gemini baseline is measured.** Not part of this design. It is the gate:
 nothing below merges before the baseline run is recorded, and stage 1 waits for the eval
-part 1 branch to merge, because both touch the opener. Bug #271 is fixed after the baseline
-and measured against it, before stage 3 (recommended). **(lead)**
+part 1 branch to merge, because both touch the opener. Bug #271 was fixed on 2026-12-16
+(PR #274), before the baseline, at the owner's direction, so the baseline already has it.
 
 **Stage 1. The interface, with no behaviour change (#189).**
 - Ships: the protocol, the request object with its route, a registry of backends, the tool
@@ -665,7 +810,9 @@ No other package is added. LiteLLM is not used. **(owner)**
 ## Residual risks
 
 - **Terms.** No page read states that a third-party app may take its users' API keys, or
-  that plan credits may be spent through one (question 8). #192 assumes both.
+  that plan credits may be spent through one (question 8). #192 assumes both. **(owner,
+  2026-12-16)** Accepted: Anthropic is not asked first, and the feature is withdrawn if
+  Anthropic objects.
 - **New Anthropic accounts have low limits.** A new organization may start below the
   standard limits, and a sharp rise in usage can be refused even under the limits. A turn
   makes 8 to 14 calls in a burst, so a reader's first turns may be rate limited. [V: Rate
@@ -689,7 +836,8 @@ No other package is added. LiteLLM is not used. **(owner)**
 
 ## Still the owner's to confirm
 
-The eight questions at the top, and these **(call)** items:
+The eight questions are answered ("Owner's decisions"). Still open: the spike that picks
+the loop (approach 2), the probe (approach 3), and these **(call)** items:
 - per account controls only, with a label under each reply;
 - own-key turns do not count toward the tier's daily chat limit, with a fixed bound of 200;
 - the `byok` tier is not given for a Claude key;
@@ -942,7 +1090,7 @@ installed ADK 2.14.1 source: `flows/llm_flows/prompt/_identity.py`,
 - Cloud KMS pricing.
 - Whether `mlflow.genai.evaluate` in fact turns MLflow's Anthropic autologging on for this
   adapter. Its source says it would unless disabled; nothing was run.
-- Bug #271 as the model sees it: read in the app code and ADK's source, not yet in a trace.
+- (Settled 2026-12-16: bug #271 was confirmed in an eval trace and fixed in PR #274.)
 - Whether a model call that is cut off is billed, and what usage the stream has reported
   by then.
 - The seven residuals of PR #157's review.
