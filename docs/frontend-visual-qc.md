@@ -62,6 +62,10 @@ with Undo, including one long title beside the two choices and one beside a stat
 `/pitches/*` and Save-by-pitch stubs answer like the server, so tapping Save shows "Saved" with
 Undo, Undo returns the row to undecided, and a saved book then appears on the To Read tab.
 
+`qc.html?chat=long#/` repeats that conversation to 38 messages (the page scrolls; use it to check
+anything pinned in the thread, such as the message bar with New chat above the phone tab bar) `?chat=short` is two plain messages and `?chat=empty` has none. The
+page, not the thread, is the scroll container: scroll with `scrollTo({ top, behavior: 'instant' })`.
+
 The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
 all answer like the server and a later reload of the list agrees with them. The fixtures cover
 every source (chat / reader / import) and both list states, including an imported

@@ -1,8 +1,6 @@
 /* ---- ChatView ---- */
 .chat { display: flex; flex-direction: column; gap: var(--space-3); }
 
-.chat-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-
 .chat-thread {
   display: flex;
   flex-direction: column;
@@ -69,9 +67,12 @@
   font-weight: 600;
 }
 
-/* ---- sticky input bar ---- */
+/* ---- sticky message bar ---- */
+/* The page is the scroll container, so the bar (New chat, text box, Send, and a failed-start alert
+   above them) is pinned to the viewport bottom. On a phone it must clear the fixed tab bar. */
 .chat-input {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   position: sticky;
   bottom: 0;
@@ -92,4 +93,12 @@
 
 .chat-input input::placeholder {
   color: var(--text-faint);
+}
+.chat-input .chat-error { flex: 1 0 100%; }
+.chat-input .btn { white-space: nowrap; }
+/* flex: 1 alone leaves the input's intrinsic minimum width, which would push Send off a 360px phone */
+.chat-input input { min-width: 0; }
+
+@media (max-width: 767px) {
+  .chat-input { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); }
 }

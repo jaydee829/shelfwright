@@ -190,7 +190,7 @@ const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
 // dismissed), plus two long titles, one beside the two choices and one beside a state label.
 const rec = (r: Record<string, unknown>) => ({ state: 'none', entry_id: null, ...r })
-const conversation = {
+const baseConversation = {
   id: 'c1',
   messages: [
     { role: 'user', content: 'I want something hopeful but not saccharine after a run of bleak sci-fi.' },
@@ -215,6 +215,23 @@ const conversation = {
       ],
     },
   ],
+}
+// `?chat=long` repeats the exchange above to 34 messages (scroll tests for the sticky toolbar);
+// `?chat=short` is two plain messages; `?chat=empty` is no messages.
+const chatMode = new URLSearchParams(location.search).get('chat')
+const conversation = {
+  ...baseConversation,
+  messages:
+    chatMode === 'long'
+      ? Array.from({ length: 9 }, () => baseConversation.messages).flat().concat(baseConversation.messages.slice(0, 2).map((m) => ({ ...m })))
+      : chatMode === 'short'
+        ? [
+            { role: 'user', content: 'Something short and cosy?' },
+            { role: 'assistant', content: 'Try a novella: **Binti** is brisk and warm.' },
+          ]
+        : chatMode === 'empty'
+          ? []
+          : baseConversation.messages,
 }
 const chatBooks = conversation.messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 

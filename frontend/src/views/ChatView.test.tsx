@@ -102,6 +102,52 @@ describe('ChatView', () => {
     expect(vi.mocked(newConversation)).toHaveBeenCalled()
   })
 
+  describe('New chat sits in the message bar', () => {
+    it('is inside the message form, is not its submit control, and tabs New chat, text box, Send', async () => {
+      render(<ChatView />)
+      const box = await screen.findByPlaceholderText(/ask the librarian/i)
+      const form = box.closest('form')!
+      expect(form).toContainElement(newChatButton())
+      expect(newChatButton()).toHaveAttribute('type', 'button')
+      expect(sendButton()).toHaveAttribute('type', 'submit')
+      await userEvent.type(box, 'x')
+      await userEvent.tab({ shift: true })
+      expect(newChatButton()).toHaveFocus()
+      await userEvent.tab()
+      expect(box).toHaveFocus()
+      await userEvent.tab()
+      expect(sendButton()).toHaveFocus()
+    })
+
+    it('Enter in the text box sends the message and does not start a new chat', async () => {
+      vi.mocked(streamChat).mockImplementation(async (_m: string, h: ChatHandlers) => h.onText('ok'))
+      render(<ChatView />)
+      await userEvent.type(await screen.findByPlaceholderText(/ask the librarian/i), 'hello{Enter}')
+      await waitFor(() => expect(vi.mocked(streamChat)).toHaveBeenCalledWith('hello', expect.anything()))
+      expect(vi.mocked(newConversation)).not.toHaveBeenCalled()
+    })
+
+    it('disables New chat and Send while a reply streams', async () => {
+      const stream = openStream()
+      render(<ChatView />)
+      await userEvent.type(await screen.findByPlaceholderText(/ask the librarian/i), 'hi{Enter}')
+      await waitFor(() => expect(newChatButton()).toBeDisabled())
+      expect(sendButton()).toBeDisabled()
+      await stream.finish()
+      await waitFor(() => expect(newChatButton()).toBeEnabled())
+    })
+
+    it('shows an alert in the message bar when starting a new chat fails', async () => {
+      vi.mocked(newConversation).mockRejectedValueOnce(new Error('503'))
+      render(<ChatView />)
+      const box = await screen.findByPlaceholderText(/ask the librarian/i)
+      await userEvent.click(newChatButton())
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent("Couldn't start a new chat")
+      expect(box.closest('form')).toContainElement(alert)
+    })
+  })
+
   it('shows a live trail step for a mapped agent, then a collapsed trail after the reply', async () => {
     vi.mocked(streamChat).mockImplementation(async (_msg: string, h: ChatHandlers) => {
       h.onActivity('tool', 'Explorer') // maps to an Explorer phrase (stage)
