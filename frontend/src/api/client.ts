@@ -418,13 +418,25 @@ export async function addBook(input: AddBookInput): Promise<AddBookResult> {
   return res.json() as Promise<AddBookResult>
 }
 
+/** The stream's opening event: which conversation took the message (#264). */
+export interface ChatConversationEvent {
+  id: string
+  /** The server started a conversation (the blank chat's first message, or a Continue that
+   *  came too late). */
+  startedNew: boolean
+  /** The view's thread was an older conversation of the reader's and the turn went into their
+   *  newest, active one (another device, or New chat in another tab). */
+  moved: boolean
+  /** With `moved`: that thread before this turn. Absent if the server could not load it. */
+  messages?: ChatMessage[]
+}
+
 export interface ChatHandlers {
   /** The conversation the view shows, sent so the turn continues it (#264); null or absent from
    *  a blank chat. The server decides whether it may still take the message. */
   conversationId?: string | null
-  /** The conversation that took the message, before any other event. `startedNew` is true when
-   *  the server started one (the blank chat's first message, or a Continue that came too late). */
-  onConversation?: (id: string, startedNew: boolean) => void
+  /** The conversation that took the message, before any other event. */
+  onConversation?: (event: ChatConversationEvent) => void
   onActivity: (kind: string, detail: string) => void
   onText: (text: string) => void
   onError: (detail: string) => void
@@ -659,7 +671,12 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
   const text = (key: string, fallback = '') => (typeof payload[key] === 'string' ? (payload[key] as string) : fallback)
   if (event === 'conversation') {
     const id = text('id')
-    if (id) handlers.onConversation?.(id, payload.started_new === true)
+    if (id) {
+      const moved = payload.moved === true
+      const event: ChatConversationEvent = { id, startedNew: payload.started_new === true, moved }
+      if (moved && Array.isArray(payload.messages)) event.messages = payload.messages as ChatMessage[]
+      handlers.onConversation?.(event)
+    }
   } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
   else if (event === 'error') handlers.onError(text('detail', GENERIC_CHAT_ERROR))

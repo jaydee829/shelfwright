@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatHandlers, Conversation } from '../api/client'
+import type { ChatHandlers, ChatMessage, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
 vi.mock('../api/client', () => ({
@@ -43,7 +43,8 @@ function openStream() {
   return {
     /** What the view passed for this turn (the conversation it continues, #264). */
     sentFor: () => handlers!.conversationId ?? null,
-    conversation: (id: string, startedNew: boolean) => act(() => handlers!.onConversation?.(id, startedNew)),
+    conversation: (id: string, startedNew: boolean, moved?: { messages?: ChatMessage[] }) =>
+      act(() => handlers!.onConversation?.({ id, startedNew, moved: moved !== undefined, messages: moved?.messages })),
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
     books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
     error: (detail: string) => act(() => handlers!.onError(detail)),
@@ -607,8 +608,9 @@ describe('ChatView', () => {
       const first = openStream()
       await userEvent.type(composer(), 'a fresh question{enter}')
       expect(first.sentFor()).toBeNull()
-      expect(continueButton()).not.toBeInTheDocument()
       await first.conversation('c7', true)
+      // withdrawn once the server says it started a conversation, not before (review F3)
+      expect(continueButton()).not.toBeInTheDocument()
       await first.text('Happy to help.')
       await first.finish()
       expect(bubbles()).toEqual(['user: a fresh question', 'assistant: Happy to help.'])
@@ -636,6 +638,74 @@ describe('ChatView', () => {
       await userEvent.type(composer(), 'ok{enter}')
       expect(next.sentFor()).toBe('c8')
       await next.finish()
+    })
+
+    it('Continue puts focus in the message box (review F4)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+      expect(composer()).toHaveFocus()
+    })
+
+    it('a send from the blank chat that fails before the server answers keeps the offer (review F3)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'a fresh question{enter}')
+      await turn.error('Daily limit reached.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual(['user: a fresh question', 'assistant: Daily limit reached.'])
+      await userEvent.click(screen.getByRole('button', { name: /continue your earlier chat/i }))
+      expect(bubbles()).toEqual(['user: something with dragons', 'assistant: Try Temeraire.'])
+      const next = openStream()
+      await userEvent.type(composer(), 'back to it{enter}')
+      expect(next.sentFor()).toBe('c0')
+      await next.finish()
+    })
+
+    it('a turn moved into the newest conversation shows that thread with this exchange (review F1)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'from the laptop{enter}')
+      expect(turn.sentFor()).toBe('c1')
+      await turn.conversation('c5', false, {
+        messages: [
+          { role: 'user', content: 'from the phone' },
+          { role: 'assistant', content: 'Phone reply.' },
+        ],
+      })
+      await turn.text('Laptop reply.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual([
+        'user: from the phone',
+        'assistant: Phone reply.',
+        'user: from the laptop',
+        'assistant: Laptop reply.',
+      ])
+      expect(getCurrentConversation).toHaveBeenCalledTimes(1) // the event carried the thread
+      const next = openStream()
+      await userEvent.type(composer(), 'again{enter}')
+      expect(next.sentFor()).toBe('c5')
+      await next.finish()
+    })
+
+    it('a moved turn without the thread shows this exchange alone', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+      const turn = openStream()
+      await userEvent.type(composer(), 'from the laptop{enter}')
+      await turn.conversation('c5', false, {})
+      await turn.text('Laptop reply.')
+      await turn.finish()
+      expect(bubbles()).toEqual(['user: from the laptop', 'assistant: Laptop reply.'])
     })
 
     it('an active conversation keeps sending its own id', async () => {

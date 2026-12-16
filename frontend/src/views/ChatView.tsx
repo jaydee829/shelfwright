@@ -60,6 +60,7 @@ export default function ChatView() {
   const [startingNew, setStartingNew] = useState(false)
   const [newChatFailed, setNewChatFailed] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const stepId = useRef(0)
 
   // The thread has exactly one writer at a time (#105): the initial load, a send, or "New chat".
@@ -106,6 +107,8 @@ export default function ChatView() {
     setMessages(resumable.messages)
     setConversationId(resumable.id)
     setResumable(null)
+    // The control unmounts on click; keep keyboard and screen-reader focus in the conversation.
+    inputRef.current?.focus()
   }
 
   useEffect(() => {
@@ -118,8 +121,6 @@ export default function ChatView() {
     setNewChatFailed(false)
     setInput('')
     setSending(true)
-    // Sending in the blank chat starts a new conversation, after which the earlier one is out of reach.
-    setResumable(null)
     const showing = conversationId
     setLiveSteps([])
     stepId.current = 0
@@ -140,11 +141,20 @@ export default function ChatView() {
     }
     const turn = streamChat(text, {
       conversationId: showing,
-      onConversation: (id, startedNew) => {
+      onConversation: ({ id, startedNew, moved, messages: thread }) => {
         setConversationId(id)
-        // The thread on screen could not take the message (it expired, or another tab started a
-        // newer one): show the new thread, which holds only this turn.
-        if (startedNew && showing !== null) setMessages((m) => m.slice(-2))
+        // Withdrawn only now: a send the server refused before planning (the daily limit, the
+        // length limit) or a network failure created nothing, and the offer still stands.
+        setResumable(null)
+        if (moved) {
+          // The reader's newest conversation took the turn (another device or tab wrote there):
+          // show that thread under this exchange.
+          setMessages((m) => [...(thread ?? []), ...m.slice(-2)])
+        } else if (startedNew && showing !== null) {
+          // The thread on screen could not take the message (it expired, or a newer conversation
+          // went quiet too): show the new thread, which holds only this turn.
+          setMessages((m) => m.slice(-2))
+        }
       },
       onActivity: (kind, detail) => {
         const label = labelForActivity(kind, detail)
@@ -220,7 +230,7 @@ export default function ChatView() {
             <button className="btn btn--ghost" onClick={retryLoad} disabled={busy}>Try again</button>
           </div>
         )}
-        {loadState === 'ready' && resumable && messages.length === 0 && (
+        {loadState === 'ready' && resumable && (
           <p className="chat-resume">
             <button className="link-btn link-btn--accent" type="button" onClick={continueEarlier} disabled={busy}>
               Continue your earlier chat
@@ -256,6 +266,7 @@ export default function ChatView() {
         )}
         <button className="btn btn--ghost" type="button" onClick={() => void startNew()} disabled={busy}>New chat</button>
         <input
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask the Librarian…"
