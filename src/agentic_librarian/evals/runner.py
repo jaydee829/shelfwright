@@ -91,10 +91,17 @@ async def open_eval_conversation(*, user_id: str, session_id: str, history: list
 
     Like the endpoint it builds a fresh metered runner for every turn
     (``runtime.build_runner``) and opens the conversation with ``runtime.astart_conversation``;
-    the only difference is ``attach_model_facts`` on the built mesh.
+    the differences are ``attach_model_facts`` on the built mesh and the style tags: passing
+    a runner skips the endpoint's ``style_tags.awarm``, and that falls back to the seed list
+    when the load is slow or fails. A measurement must not, so the vocabulary of the run's
+    database is loaded first, without that fallback; a failure raises and the step is
+    recorded as failed. The run's suite records the same vocabulary (``_template_vocabulary``).
     """
-    from agentic_librarian.agents import runtime
+    import asyncio
 
+    from agentic_librarian.agents import runtime, style_tags
+
+    await asyncio.to_thread(style_tags.load_strict)
     runner = runtime.build_runner()
     attach_model_facts(runner.agent)
     return await runtime.astart_conversation(

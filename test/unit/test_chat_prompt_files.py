@@ -88,7 +88,23 @@ def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_ru
         "only a book from the reader's history or their To Read list, by its exact title.",
     )
     assert new != old
-    assert prompts.chat_prompt_versions()["librarian"].version == 2
+
+
+def test_librarian_version_3_differs_from_version_2_only_in_the_already_read_and_reader_asked_rules():
+    """2026-12-16: present_recommendations refuses a book finished less than 2 years ago, and
+    reader_asked is not set by naming a series, an author or a genre."""
+    old = _words(prompts.render_librarian("adk", version=2))
+    new = _words(prompts.render_librarian("adk", version=3))
+    assert new == old.replace(
+        "they marked it Not for me.",
+        'they marked it Not for me; "already_read" means they finished it less than 2 years ago.',
+    ).replace(
+        'mentioned"). Never set it to get around a refusal.',
+        'mentioned"). Naming a series, an author or a genre is not naming the book, and asking what to read next'
+        " in a series never asks for a volume the reader has already read. Never set it to get around a refusal.",
+    )
+    assert new != old
+    assert prompts.chat_prompt_versions()["librarian"].version == 3
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------
