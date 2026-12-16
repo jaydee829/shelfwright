@@ -1,0 +1,1241 @@
+# Heavy reader: about two hundred books over six and a half years, so "something new to me" is a
+# real constraint and a generic pick is likely to be something already read. Built on
+# 2026-12-16 to replace sff_completionist: most of the history is books neither real eval
+# reader has read, so this reader's taste is its own.
+key = "sff_omnivore"
+description = """
+A science fiction and fantasy omnivore who has logged about two hundred books in six and \
+a half years and finishes the series they start. The core is epic fantasy and space opera: \
+Brandon Sanderson's Stormlight and Mistborn, the Expanse, Red Rising, A Song of Ice and \
+Fire, Murderbot, Discworld and Orson Scott Card's Formic Wars. Also reads the big young \
+adult and romantic fantasy series (Throne of Glass, the Lunar Chronicles, the Empyrean) \
+and enjoys the adventurous ones, but marks a book down when the romance crowds out the \
+plot. Loves found family, underdogs who grow into their power, ragtag crews, court \
+intrigue and space opera with a sense of humour. Reads the odd adventure thriller on \
+holiday without much enthusiasm. Re-read The Way of Kings recently."""
+likes = ["found family", "epic fantasy", "space opera", "underdogs", "ragtag crews", "court intrigue", "long series"]
+dislikes = ["romance that crowds out the plot", "formulaic thrillers"]
+
+[[to_read]]
+title = "Senlin Ascends"
+author = "Josiah Bancroft"
+
+[[to_read]]
+title = "Tigana"
+author = "Guy Gavriel Kay"
+
+[[history]]
+title = "Red Queen (Red Queen, #1)"
+author = "Victoria Aveyard"
+rating = 3
+days_ago = 6
+
+[[history]]
+title = "Assassin's Quest"
+author = "Robin Hobb"
+rating = 5
+days_ago = 21
+format = "audiobook"
+
+[[history]]
+title = "Migrations"
+author = "Charlotte McConaghy"
+rating = 4
+days_ago = 27
+
+[[history]]
+title = "The Way of Kings"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 44
+format = "hardcover"
+
+[[history]]
+title = "Phoenix Rising"
+author = "Philippa Ballantine"
+rating = 3
+days_ago = 48
+
+[[history]]
+title = "The Light Pirate"
+author = "Lily Brooks-Dalton"
+rating = 4
+days_ago = 69
+
+[[history]]
+title = "Fury of the Gods"
+author = "John Gwynne"
+rating = 3
+days_ago = 83
+format = "audiobook"
+
+[[history]]
+title = "Hum"
+author = "Helen Phillips"
+rating = 3
+days_ago = 90
+
+[[history]]
+title = "Fireborne (The Aurelian Cycle, #1)"
+author = "Rosaria Munda"
+rating = 4
+days_ago = 112
+
+[[history]]
+title = "The World We Make"
+author = "N. K. Jemisin"
+rating = 5
+days_ago = 131
+format = "hardcover"
+
+[[history]]
+title = "The Forbidden Library"
+author = "Django Wexler"
+rating = 3
+days_ago = 133
+
+[[history]]
+title = "Hogfather"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 144
+format = "audiobook"
+
+[[history]]
+title = "The Passage"
+author = "Justin Cronin"
+rating = 4
+days_ago = 154
+
+[[history]]
+title = "Silver Elite (Silver Elite, #1)"
+author = "Dani Francis"
+rating = 4
+days_ago = 175
+
+[[history]]
+title = "Wind and Truth"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 183
+format = "hardcover"
+
+[[history]]
+title = "Notes from the Burning Age"
+author = "Claire North"
+rating = 4
+days_ago = 196
+
+[[history]]
+title = "Platform Decay"
+author = "Martha Wells"
+rating = 4
+days_ago = 197
+format = "audiobook"
+
+[[history]]
+title = "Feet of Clay"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 210
+format = "ebook"
+
+[[history]]
+title = "Shield of Sparrows (Shield of Sparrows, #1)"
+author = "Devney Perry"
+rating = 3
+days_ago = 217
+
+[[history]]
+title = "The Mercy of Gods"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 219
+format = "ebook"
+
+[[history]]
+title = "A Psalm for the Wild-Built"
+author = "Becky Chambers"
+rating = 5
+days_ago = 238
+
+[[history]]
+title = "Stranger in a strange land"
+author = "Robert A. Heinlein"
+rating = 4
+days_ago = 254
+format = "audiobook"
+
+[[history]]
+title = "The Rose Bargain (The Rose Bargain, #1)"
+author = "Sasha Peyton Smith"
+rating = 3
+days_ago = 259
+
+[[history]]
+title = "Hummingbird Salamander"
+author = "Jeff VanderMeer"
+rating = 3
+days_ago = 281
+
+[[history]]
+title = "King of Battle and Blood (Adrian x Isolde, #1)"
+author = "Scarlett St Clair"
+rating = 2
+days_ago = 302
+
+[[history]]
+title = "Annihilation"
+author = "Jeff VanderMeer"
+rating = 4
+days_ago = 323
+
+[[history]]
+title = "Kings of the Wyld"
+author = "Nicholas Eames"
+rating = 5
+days_ago = 327
+format = "ebook"
+
+[[history]]
+title = "A Dawn of Onyx (The Sacred Stones, #1)"
+author = "Kate  Golden"
+rating = 3
+days_ago = 344
+
+[[history]]
+title = "The Vanished Birds"
+author = "Simon Jimenez"
+rating = 4
+days_ago = 365
+
+[[history]]
+title = "System Collapse"
+author = "Martha Wells"
+rating = 5
+days_ago = 375
+format = "ebook"
+
+[[history]]
+title = "A Court of Wings and Ruin (A Court of Thorns and Roses, #3)"
+author = "Sarah J. Maas"
+rating = 3
+days_ago = 385
+
+[[history]]
+title = "Fugitive Telemetry"
+author = "Martha Wells"
+rating = 5
+days_ago = 386
+format = "ebook"
+
+[[history]]
+title = "The Strength of the Few"
+author = "James Islington"
+rating = 4
+days_ago = 391
+format = "audiobook"
+
+[[history]]
+title = "Origin"
+author = "Dan Brown"
+rating = 2
+days_ago = 407
+
+[[history]]
+title = "Leviathan Falls"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 419
+format = "audiobook"
+
+[[history]]
+title = "The Knight and the Moth (The Stonewater Kingdom, #1)"
+author = "Rachel Gillig"
+rating = 4
+days_ago = 428
+
+[[history]]
+title = "The Traitor Baru Cormorant"
+author = "Seth Dickinson"
+rating = 5
+days_ago = 449
+
+[[history]]
+title = "Assassin's Apprentice"
+author = "Robin Hobb"
+rating = 3
+days_ago = 458
+format = "audiobook"
+
+[[history]]
+title = "Locklands"
+author = "Robert Jackson Bennett"
+rating = 4
+days_ago = 469
+format = "ebook"
+
+[[history]]
+title = "A Court of Mist and Fury (A Court of Thorns and Roses, #2)"
+author = "Sarah J. Maas"
+rating = 3
+days_ago = 471
+
+[[history]]
+title = "Demon In White"
+author = "Christopher Ruocchio"
+rating = 5
+days_ago = 483
+format = "audiobook"
+
+[[history]]
+title = "Stars Above (The Lunar Chronicles, #4.5)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 492
+
+[[history]]
+title = "The Lost Metal"
+author = "Brandon Sanderson"
+rating = 4
+days_ago = 511
+format = "hardcover"
+
+[[history]]
+title = "Out of House and Home"
+author = "Drew Hayes"
+rating = 4
+days_ago = 513
+
+[[history]]
+title = "Soul Music"
+author = "Terry Pratchett"
+rating = 4
+days_ago = 527
+format = "audiobook"
+
+[[history]]
+title = "Shadow Tyrants"
+author = "Clive Cussler"
+rating = 2
+days_ago = 534
+
+[[history]]
+title = "Kingdom of the Wicked (Kingdom of the Wicked, #1)"
+author = "Kerri Maniscalco"
+rating = 3
+days_ago = 555
+
+[[history]]
+title = "The Dreaming Void"
+author = "Peter F. Hamilton"
+rating = 3
+days_ago = 576
+
+[[history]]
+title = "A Court of Thorns and Roses (A Court of Thorns and Roses, #1)"
+author = "Sarah J. Maas"
+rating = 3
+days_ago = 597
+
+[[history]]
+title = "Winter (The Lunar Chronicles, #4)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 618
+
+[[history]]
+title = "Rogue Protocol"
+author = "Martha Wells"
+rating = 5
+days_ago = 629
+format = "ebook"
+
+[[history]]
+title = "Super Powereds: Year 1"
+author = "Drew Hayes"
+rating = 4
+days_ago = 640
+
+[[history]]
+title = "Shorefall"
+author = "Robert Jackson Bennett"
+rating = 4
+days_ago = 656
+format = "ebook"
+
+[[history]]
+title = "The Hive"
+author = "Aaron Johnston"
+rating = 4
+days_ago = 661
+
+[[history]]
+title = "Typhoon Fury"
+author = "Clive Cussler"
+rating = 2
+days_ago = 682
+
+[[history]]
+title = "Royal Assassin"
+author = "Robin Hobb"
+rating = 3
+days_ago = 695
+format = "audiobook"
+
+[[history]]
+title = "Assistant to the Villain (Assistant to the Villain, #1)"
+author = "Hannah Nicole Maehrer"
+rating = 4
+days_ago = 703
+
+[[history]]
+title = "Gideon the Ninth"
+author = "Tamsyn Muir"
+rating = 3
+days_ago = 712
+format = "hardcover"
+
+[[history]]
+title = "Empire of Silence"
+author = "Christopher Ruocchio"
+rating = 5
+days_ago = 724
+
+[[history]]
+title = "Rhythm of War"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 740
+format = "audiobook"
+
+[[history]]
+title = "Tale of the Heart Queen (Artefacts of Ouranos, #4)"
+author = "Nisha J. Tuli"
+rating = 3
+days_ago = 745
+
+[[history]]
+title = "Traitor's Blade"
+author = "Sebastien de Castell"
+rating = 4
+days_ago = 754
+format = "paperback"
+
+[[history]]
+title = "Red Seas Under Red Skies"
+author = "Scott Lynch"
+rating = 4
+days_ago = 764
+format = "audiobook"
+
+[[history]]
+title = "Glow (The Plated Prisoner, #4)"
+author = "Raven Kennedy"
+rating = 2
+days_ago = 766
+
+[[history]]
+title = "The Assassin's Blade"
+author = "Sarah J. Maas"
+rating = 5
+days_ago = 787
+
+[[history]]
+title = "Dawnshard"
+author = "Brandon Sanderson"
+days_ago = 789
+format = "ebook"
+
+[[history]]
+title = "The Will of the Many"
+author = "James Islington"
+rating = 5
+days_ago = 798
+format = "audiobook"
+
+[[history]]
+title = "Fairest (The Lunar Chronicles, #3.5)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 808
+
+[[history]]
+title = "Siege Tactics"
+author = "Drew Hayes"
+rating = 4
+days_ago = 830
+
+[[history]]
+title = "Dune Messiah"
+author = "Frank Herbert"
+rating = 2
+days_ago = 833
+format = "ebook"
+
+[[history]]
+title = "The Lies of Locke Lamora"
+author = "Scott Lynch"
+rating = 5
+days_ago = 847
+format = "ebook"
+
+[[history]]
+title = "Codex"
+author = "Lev Grossman"
+rating = 3
+days_ago = 851
+
+[[history]]
+title = "Dark Age"
+author = "Pierce Brown"
+rating = 4
+days_ago = 872
+
+[[history]]
+title = "A Dance with Dragons"
+author = "George R. R. Martin"
+rating = 5
+days_ago = 893
+
+[[history]]
+title = "The Swarm"
+author = "Aaron Johnston"
+rating = 4
+days_ago = 914
+
+[[history]]
+title = "Kingdom of Bones"
+author = "James Rollins"
+rating = 3
+days_ago = 935
+
+[[history]]
+title = "Lightlark (Lightlark, #1)"
+author = "Alex Aster"
+rating = 2
+days_ago = 956
+
+[[history]]
+title = "The Black Prism"
+author = "Brent Weeks"
+rating = 4
+days_ago = 976
+
+[[history]]
+title = "Starship Troopers"
+author = "Robert A. Heinlein"
+rating = 5
+days_ago = 977
+format = "audiobook"
+
+[[history]]
+title = "Tiamat's Wrath"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 987
+format = "audiobook"
+
+[[history]]
+title = "A Promise of Lies (Shadows of the Tenebris Court, #3)"
+author = "Clare Sager"
+rating = 2
+days_ago = 999
+
+[[history]]
+title = "The Grandest Game (The Grandest Game, #1)"
+author = "Jennifer Lynn Barnes"
+rating = 4
+days_ago = 1020
+
+[[history]]
+title = "The Shadow of What Was Lost"
+author = "James Islington"
+rating = 5
+days_ago = 1034
+format = "audiobook"
+
+[[history]]
+title = "An Honored Vow (The Halfling Saga, #4)"
+author = "Melissa Blair"
+rating = 4
+days_ago = 1041
+
+[[history]]
+title = "Men at Arms"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 1051
+format = "ebook"
+
+[[history]]
+title = "Fate of the Sun King (Artefacts of Ouranos, #3)"
+author = "Nisha J. Tuli"
+rating = 3
+days_ago = 1062
+
+[[history]]
+title = "Gleam (The Plated Prisoner, #3)"
+author = "Raven Kennedy"
+rating = 3
+days_ago = 1083
+
+[[history]]
+title = "Reaper Man"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 1090
+format = "ebook"
+
+[[history]]
+title = "Onyx Storm (The Empyrean, #3)"
+author = "Rebecca Yarros"
+rating = 3
+days_ago = 1104
+
+[[history]]
+title = "Heir of Fire (Throne of Glass, #3)"
+author = "Sarah J. Maas"
+rating = 5
+days_ago = 1125
+
+[[history]]
+title = "Not Till We Are Lost"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 1129
+format = "audiobook"
+
+[[history]]
+title = "Cress (The Lunar Chronicles, #3)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 1146
+
+[[history]]
+title = "Cibola Burn"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 1166
+format = "audiobook"
+
+[[history]]
+title = "Harry Potter and the Prisoner of Azkaban"
+author = "J.K. Rowling"
+rating = 4
+days_ago = 1167
+
+[[history]]
+title = "Network Effect"
+author = "Martha Wells"
+rating = 5
+days_ago = 1178
+format = "ebook"
+
+[[history]]
+title = "The Great Raid"
+author = "Ivan Kal"
+rating = 3
+days_ago = 1189
+
+[[history]]
+title = "Howling Dark"
+author = "Christopher Ruocchio"
+rating = 4
+days_ago = 1191
+format = "audiobook"
+
+[[history]]
+title = "Highfire"
+author = "Eoin Colfer"
+rating = 4
+days_ago = 1210
+
+[[history]]
+title = "Going Rogue"
+author = "Drew Hayes"
+rating = 4
+days_ago = 1231
+
+[[history]]
+title = "Ancillary Justice"
+author = "Ann Leckie"
+rating = 4
+days_ago = 1234
+format = "ebook"
+
+[[history]]
+title = "Oathbringer"
+author = "Brandon Sanderson"
+days_ago = 1244
+format = "hardcover"
+
+[[history]]
+title = "The Magician's Land"
+author = "Lev Grossman"
+rating = 4
+days_ago = 1252
+
+[[history]]
+title = "Exit Strategy"
+author = "Martha Wells"
+rating = 5
+days_ago = 1262
+format = "ebook"
+
+[[history]]
+title = "Red Rising"
+author = "Pierce Brown"
+rating = 5
+days_ago = 1265
+format = "ebook"
+
+[[history]]
+title = "Iron Gold"
+author = "Pierce Brown"
+rating = 4
+days_ago = 1273
+
+[[history]]
+title = "Artificial Condition"
+author = "Martha Wells"
+rating = 4
+days_ago = 1289
+format = "ebook"
+
+[[history]]
+title = "A Storm of Swords"
+author = "George R. R. Martin"
+rating = 5
+days_ago = 1294
+
+[[history]]
+title = "Children of the Fleet"
+author = "Orson Scott Card"
+rating = 4
+days_ago = 1315
+
+[[history]]
+title = "Blood Song"
+author = "Anthony Ryan"
+rating = 4
+days_ago = 1335
+format = "audiobook"
+
+[[history]]
+title = "Earth Awakens"
+author = "Aaron Johnston"
+rating = 4
+days_ago = 1336
+
+[[history]]
+title = "Heaven's River"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 1352
+format = "audiobook"
+
+[[history]]
+title = "The Demon Crown"
+author = "James Rollins"
+rating = 3
+days_ago = 1357
+
+[[history]]
+title = "The City We Became"
+author = "N. K. Jemisin"
+rating = 4
+days_ago = 1364
+format = "hardcover"
+
+[[history]]
+title = "Powerless (The Powerless Trilogy, #1)"
+author = "Lauren  Roberts"
+rating = 3
+days_ago = 1379
+
+[[history]]
+title = "The Bands of Mourning"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 1391
+format = "ebook"
+
+[[history]]
+title = "Abaddon's Gate"
+author = "James S. A. Corey"
+rating = 4
+days_ago = 1394
+format = "audiobook"
+
+[[history]]
+title = "The Blade Itself"
+author = "Joe Abercrombie"
+rating = 5
+days_ago = 1400
+
+[[history]]
+title = "Shadows of Self"
+author = "Brandon Sanderson"
+rating = 3
+days_ago = 1406
+format = "ebook"
+
+[[history]]
+title = "A Strange Hymn (The Bargainer, #2)"
+author = "Laura Thalassa"
+rating = 2
+days_ago = 1421
+
+[[history]]
+title = "All Systems Red"
+author = "Martha Wells"
+rating = 5
+days_ago = 1422
+format = "ebook"
+
+[[history]]
+title = "Six of Crows"
+author = "Leigh Bardugo"
+rating = 4
+days_ago = 1433
+format = "paperback"
+
+[[history]]
+title = "A Touch of Poison (Shadows of the Tenebris Court, #2)"
+author = "Clare Sager"
+rating = 2
+days_ago = 1442
+
+[[history]]
+title = "Children of Memory"
+author = "Adrian Tchaikovsky"
+rating = 5
+days_ago = 1453
+format = "ebook"
+
+[[history]]
+title = "Children of Fallen Gods (The War of Lost Hearts, #2)"
+author = "Carissa Broadbent"
+rating = 3
+days_ago = 1463
+
+[[history]]
+title = "Ruthless Vows (Letters of Enchantment, #2)"
+author = "Rebecca   Ross"
+rating = 5
+days_ago = 1484
+
+[[history]]
+title = "Caliban's War"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 1487
+format = "audiobook"
+
+[[history]]
+title = "The Jasad Crown (The Scorched Throne, #2)"
+author = "Sara  Hashem"
+rating = 4
+days_ago = 1505
+
+[[history]]
+title = "Guards! Guards!"
+author = "Terry Pratchett"
+rating = 4
+days_ago = 1519
+format = "ebook"
+
+[[history]]
+title = "The Brothers Hawthorne (The Inheritance Games, #4)"
+author = "Jennifer Lynn Barnes"
+rating = 4
+days_ago = 1526
+
+[[history]]
+title = "Old Man's War"
+author = "John Scalzi"
+rating = 4
+days_ago = 1529
+format = "ebook"
+
+[[history]]
+title = "A Vicious Game (The Halfling Saga, #3)"
+author = "Melissa Blair"
+rating = 4
+days_ago = 1548
+
+[[history]]
+title = "For We Are Many"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 1550
+format = "ebook"
+
+[[history]]
+title = "The Hunger of the Gods"
+author = "John Gwynne"
+rating = 5
+days_ago = 1553
+format = "ebook"
+
+[[history]]
+title = "Rule of the Aurora King (Artefacts of Ouranos, #2)"
+author = "Nisha J. Tuli"
+rating = 3
+days_ago = 1569
+
+[[history]]
+title = "Glint (The Plated Prisoner, #2)"
+author = "Raven Kennedy"
+rating = 3
+days_ago = 1590
+
+[[history]]
+title = "The Bone Season"
+author = "Samantha Shannon"
+rating = 5
+days_ago = 1606
+format = "ebook"
+
+[[history]]
+title = "Iron Flame (The Empyrean, #2)"
+author = "Rebecca Yarros"
+rating = 4
+days_ago = 1611
+
+[[history]]
+title = "Crown of Midnight"
+author = "Sarah J. Maas"
+rating = 5
+days_ago = 1632
+
+[[history]]
+title = "Children of Ruin"
+author = "Adrian Tchaikovsky"
+rating = 3
+days_ago = 1638
+format = "ebook"
+
+[[history]]
+title = "Scarlet (The Lunar Chronicles, #2)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 1652
+
+[[history]]
+title = "Children of Time"
+author = "Adrian Tchaikovsky"
+rating = 4
+days_ago = 1653
+format = "ebook"
+
+[[history]]
+title = "All These Worlds"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 1664
+format = "ebook"
+
+[[history]]
+title = "Harry Potter and the Chamber of Secrets"
+author = "J.K. Rowling"
+rating = 4
+days_ago = 1674
+
+[[history]]
+title = "Dune"
+author = "Frank Herbert"
+rating = 4
+days_ago = 1684
+format = "ebook"
+
+[[history]]
+title = "Monsters and Legends"
+author = "Ivan Kal"
+rating = 3
+days_ago = 1694
+
+[[history]]
+title = "The Alloy of Law"
+author = "Brandon Sanderson"
+rating = 4
+days_ago = 1695
+format = "ebook"
+
+[[history]]
+title = "The Fowl Twins"
+author = "Eoin Colfer"
+rating = 4
+days_ago = 1716
+
+[[history]]
+title = "Split the Party"
+author = "Drew Hayes"
+rating = 4
+days_ago = 1738
+
+[[history]]
+title = "Words of Radiance"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 1743
+format = "hardcover"
+
+[[history]]
+title = "The Magician King"
+author = "Lev Grossman"
+rating = 4
+days_ago = 1759
+
+[[history]]
+title = "The Starless Sea"
+author = "Erin Morgenstern"
+rating = 4
+days_ago = 1765
+format = "ebook"
+
+[[history]]
+title = "Morning Star"
+author = "Pierce Brown"
+rating = 5
+days_ago = 1780
+
+[[history]]
+title = "Foundryside"
+author = "Robert Jackson Bennett"
+rating = 4
+days_ago = 1792
+format = "ebook"
+
+[[history]]
+title = "A Clash of Kings"
+author = "George R. R. Martin"
+rating = 5
+days_ago = 1801
+
+[[history]]
+title = "Shadows in Flight"
+author = "Orson Scott Card"
+rating = 4
+days_ago = 1822
+
+[[history]]
+title = "Earth Afire"
+author = "Aaron Johnston"
+rating = 4
+days_ago = 1843
+
+[[history]]
+title = "The Hero of Ages"
+author = "Brandon Sanderson"
+rating = 4
+days_ago = 1845
+format = "ebook"
+
+[[history]]
+title = "The Judas Strain"
+author = "James Rollins"
+rating = 3
+days_ago = 1864
+
+[[history]]
+title = "The Ballad of Never After (Once Upon a Broken Heart, #2)"
+author = "Stephanie Garber"
+rating = 3
+days_ago = 1885
+
+[[history]]
+title = "The Great Hunt"
+author = "Robert Jordan"
+rating = 4
+days_ago = 1907
+
+[[history]]
+title = "Rhapsodic (The Bargainer, #1)"
+author = "Laura Thalassa"
+rating = 2
+days_ago = 1928
+
+[[history]]
+title = "Mort"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 1930
+format = "ebook"
+
+[[history]]
+title = "A Kiss of Iron (Shadows of the Tenebris Court, #1)"
+author = "Clare Sager"
+rating = 2
+days_ago = 1949
+
+[[history]]
+title = "The Serpent and the Wings of Night (Crowns of Nyaxia, #1)"
+author = "Carissa Broadbent"
+rating = 4
+days_ago = 1970
+
+[[history]]
+title = "The Well of Ascension"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 1977
+format = "ebook"
+
+[[history]]
+title = "A Memory Called Empire"
+author = "Arkady Martine"
+rating = 2
+days_ago = 1989
+format = "ebook"
+
+[[history]]
+title = "Divine Rivals (Letters of Enchantment, #1)"
+author = "Rebecca   Ross"
+rating = 5
+days_ago = 1991
+
+[[history]]
+title = "The Jasad Heir (The Scorched Throne, #1)"
+author = "Sara  Hashem"
+rating = 4
+days_ago = 2012
+
+[[history]]
+title = "The Final Gambit (The Inheritance Games, #3)"
+author = "Jennifer Lynn Barnes"
+rating = 4
+days_ago = 2033
+
+[[history]]
+title = "Mistborn"
+author = "Brandon Sanderson"
+rating = 4
+days_ago = 2053
+format = "ebook"
+
+[[history]]
+title = "A Broken Blade (The Halfling Saga, #1)"
+author = "Melissa Blair"
+rating = 4
+days_ago = 2054
+
+[[history]]
+title = "Trial of the Sun Queen (Artefacts of Ouranos, #1)"
+author = "Nisha J. Tuli"
+rating = 3
+days_ago = 2075
+
+[[history]]
+title = "Gild (The Plated Prisoner, #1)"
+author = "Raven Kennedy"
+rating = 3
+days_ago = 2097
+
+[[history]]
+title = "Fourth Wing (The Empyrean, #1)"
+author = "Rebecca Yarros"
+rating = 4
+days_ago = 2118
+
+[[history]]
+title = "Throne of Glass"
+author = "Sarah J. Maas"
+rating = 5
+days_ago = 2139
+
+[[history]]
+title = "Cinder (The Lunar Chronicles, #1)"
+author = "Marissa Meyer"
+rating = 4
+days_ago = 2160
+
+[[history]]
+title = "Fires of Vengeance"
+author = "Evan Winter"
+rating = 4
+days_ago = 2168
+format = "hardcover"
+
+[[history]]
+title = "Leviathan Wakes"
+author = "James S. A. Corey"
+rating = 5
+days_ago = 2172
+format = "ebook"
+
+[[history]]
+title = "Harry Potter and the Sorcerer's Stone"
+author = "J.K. Rowling"
+rating = 4
+days_ago = 2181
+
+[[history]]
+title = "Guild Master"
+author = "Ivan Kal"
+rating = 3
+days_ago = 2202
+
+[[history]]
+title = "We Are Legion (We Are Bob)"
+author = "Dennis E. Taylor"
+rating = 5
+days_ago = 2213
+format = "ebook"
+
+[[history]]
+title = "The Supernaturalist"
+author = "Eoin Colfer"
+rating = 4
+days_ago = 2222
+
+[[history]]
+title = "Equal Rites"
+author = "Terry Pratchett"
+rating = 3
+days_ago = 2223
+format = "ebook"
+
+[[history]]
+title = "NPCs"
+author = "Drew Hayes"
+rating = 4
+days_ago = 2244
+
+[[history]]
+title = "The Magicians"
+author = "Lev Grossman"
+rating = 4
+days_ago = 2266
+
+[[history]]
+title = "Golden Son"
+author = "Pierce Brown"
+rating = 5
+days_ago = 2287
+
+[[history]]
+title = "A Game of Thrones"
+author = "George R. R. Martin"
+rating = 5
+days_ago = 2308
+
+[[history]]
+title = "Speaker for the Dead"
+author = "Orson Scott Card"
+rating = 4
+days_ago = 2329
+
+[[history]]
+title = "Earth Unaware"
+author = "Aaron Johnston"
+rating = 4
+days_ago = 2350
+
+[[history]]
+title = "The Way of Kings"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 2380
+format = "hardcover"

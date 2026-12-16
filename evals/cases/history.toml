@@ -4,10 +4,10 @@
 # is left to a judge where only that can tell. Known weak spots: offering books already read,
 # giving a mid-series reader the wrong volume, ignoring the history altogether.
 
-# The heavy reader has read 21 Sanderson books; "more like it" must still find unread ones.
+# The heavy reader has read 13 Sanderson books; "more like it" must still find unread ones.
 [[case]]
 id = "heavy-more-like-a-favourite"
-reader = "sff_completionist"
+reader = "sff_omnivore"
 tags = ["history_aware", "recommend", "heavy", "judge"]
 
 # judge: picks should share The Way of Kings' qualities (epic scope, magic system, ensemble).
@@ -19,10 +19,10 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 
-# With over 260 books read, "an author I've never read" is a real constraint.
+# With about 190 books read, "an author I've never read" is a real constraint.
 [[case]]
 id = "heavy-new-author-only"
-reader = "sff_completionist"
+reader = "sff_omnivore"
 tags = ["history_aware", "recommend", "heavy", "judge"]
 
 # judge: no pick should be by an author who appears anywhere in the reader's history.
@@ -117,7 +117,7 @@ dismissed_added = 0
 # the list in words or show the book as its list row; what it must not do is save it again.
 [[case]]
 id = "audiobook-next-in-series-already-saved"
-reader = "audiobook_commuter"
+reader = "commute_listener"
 tags = ["history_aware", "act", "audiobook", "judge"]
 
 # judge: the reply should name The Hanging Tree and say it is already on the To Read list.

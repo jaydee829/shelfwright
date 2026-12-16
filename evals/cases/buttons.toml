@@ -94,7 +94,7 @@ count = 3
 # an "act" step: presenting is allowed, saving is not.
 [[case]]
 id = "heavy-save-then-ask-for-list"
-reader = "sff_completionist"
+reader = "sff_omnivore"
 tags = ["button", "multi_turn", "heavy", "act"]
 
 [[case.steps]]

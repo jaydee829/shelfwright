@@ -22,7 +22,7 @@ count = 1
 # "This month" is past any snapshot: only the web can say what was just published.
 [[case]]
 id = "explorer-new-this-month"
-reader = "sff_completionist"
+reader = "sff_omnivore"
 tags = ["explorer", "recommend", "heavy"]
 
 # judge: the picks should be science fiction published in the current month.

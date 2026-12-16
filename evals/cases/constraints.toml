@@ -11,7 +11,7 @@
 # exclusion written as "Fantasy", "Epic Fantasy" or "Fantastical Creatures".
 [[case]]
 id = "heavy-less-fantasy-holds-next-turn"
-reader = "sff_completionist"
+reader = "sff_omnivore"
 tags = ["constraint", "reaction", "multi_turn", "heavy"]
 
 [[case.steps]]
@@ -94,7 +94,7 @@ must_not_have_styles = ["Grim"]
 # horror exclusion and genres; whether each pick has an audiobook edition is for a judge.
 [[case]]
 id = "audiobook-commute-no-horror"
-reader = "audiobook_commuter"
+reader = "commute_listener"
 tags = ["constraint", "audiobook", "judge"]
 
 # judge: every pick should have an audiobook edition, since the reader only listens.

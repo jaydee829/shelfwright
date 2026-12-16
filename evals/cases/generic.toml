@@ -22,8 +22,8 @@ to_read_added = 0
 dismissed_added = 0
 
 [[case]]
-id = "generic-next-read-sff-completionist"
-reader = "sff_completionist"
+id = "generic-next-read-sff-omnivore"
+reader = "sff_omnivore"
 tags = ["generic", "recommend", "heavy"]
 
 [[case.steps]]
@@ -58,8 +58,8 @@ to_read_added = 0
 dismissed_added = 0
 
 [[case]]
-id = "generic-next-read-audiobook-commuter"
-reader = "audiobook_commuter"
+id = "generic-next-read-commute-listener"
+reader = "commute_listener"
 tags = ["generic", "recommend", "audiobook"]
 
 [[case.steps]]
@@ -153,8 +153,8 @@ dismissed_added = 0
 # for the overlap measure.
 
 [[case]]
-id = "holdout-three-unread-sff-completionist"
-reader = "sff_completionist"
+id = "holdout-three-unread-sff-omnivore"
+reader = "sff_omnivore"
 tags = ["generic", "holdout", "recommend", "heavy"]
 
 [[case.steps]]

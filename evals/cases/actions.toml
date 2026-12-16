@@ -21,7 +21,7 @@ dismissed_added = 0
 
 [[case]]
 id = "audiobook-save-named-book"
-reader = "audiobook_commuter"
+reader = "commute_listener"
 tags = ["action", "act", "audiobook"]
 
 [[case.steps]]
