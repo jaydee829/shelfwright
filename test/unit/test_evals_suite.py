@@ -964,46 +964,67 @@ def test_run_suite_refuses_an_empty_case_list(monkeypatch: pytest.MonkeyPatch, t
 
 
 def test_tracing_is_configured_before_anything_loads_adk_or_the_agents(tmp_path: Path) -> None:
-    # A fresh process: this one has long since imported ADK through other tests.
+    """Through the real entry point, `librarian-eval run`: everything cmd_run does first
+    (loading cases, the plan, building the MLflow scorers, the run log) must leave ADK and the
+    agents package unloaded until configure_tracing runs."""
+    personas, cases = tmp_path / "personas", tmp_path / "cases"
+    personas.mkdir()
+    cases.mkdir()
+    (personas / "cosy.toml").write_text(
+        'key = "cosy"\ndescription = "d"\nlikes = []\ndislikes = []\nhistory = []\n', encoding="utf-8"
+    )
+    (cases / "one.toml").write_text(
+        '[[case]]\nid = "a"\nreader = "cosy"\n[[case.steps]]\nsay = "hi"\n[case.steps.expect]\nmove = "answer"\n',
+        encoding="utf-8",
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'name = "t"\nmax_usd = 5.0\n[models]\nlibrarian = "m"\nanalyst = "m"\ncritic = "m"\nexplorer = "m"\n',
+        encoding="utf-8",
+    )
     code = """
 import sys
 from datetime import date
-from pathlib import Path
-from agentic_librarian.evals import suite
-from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.config import EvalConfig, SpendLedger
-
-class Reached(Exception):
-    pass
+from agentic_librarian.evals import cli, suite
 
 def configure(uri, experiment):
     loaded = sorted(m for m in sys.modules if m.startswith(("google.adk", "agentic_librarian.agents")))
-    if loaded:
-        print("loaded before tracing:", loaded)
-        sys.exit(3)
-    raise Reached
+    print("loaded before tracing:", loaded, file=sys.__stdout__, flush=True)
+    sys.exit(3 if loaded else 0)
 
 suite.assert_eval_database = lambda url, connect=True: None
 suite._template_readers = lambda url, readers: ({"cosy": None}, date.today())
 suite.read_manifest = lambda url: type("M", (), {"snapshot_id": "x"})()
 suite.configure_tracing = configure
-case = Case.model_validate({"id": "a", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]})
-config = EvalConfig(name="t", models=dict.fromkeys(("librarian", "analyst", "critic", "explorer"), "m"), max_usd=5.0)
-try:
-    suite.run_suite(config, [case], admin_url="postgresql://u:p@localhost/postgres", template="eval_base_x",
-                     tracking_uri="sqlite:///unused.db", experiment="e", prices_path=Path(sys.argv[1]),
-                     ledger=SpendLedger(Path(sys.argv[2])))
-except Reached:
-    sys.exit(0)
-sys.exit(4)
+sys.exit(4 + cli.main(sys.argv[1:]))
 """
+    home = tmp_path / "home"
+    env = {
+        **os.environ,
+        "MLFLOW_TRACKING_URI": "sqlite:///unused.db",
+        "EVAL_ADMIN_URL": "postgresql://u:p@localhost/postgres",
+        # The ledger and the run log live under the home directory: keep them in the test's.
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+    }
+    argv = [
+        "run",
+        "--config",
+        str(config),
+        "--template",
+        "eval_base_x",
+        "--personas-dir",
+        str(personas),
+        "--cases-dir",
+        str(cases),
+        "--prices",
+        str(_prices_file(tmp_path)),
+    ]
     done = subprocess.run(
-        [sys.executable, "-c", code, str(_prices_file(tmp_path)), str(tmp_path / "spend.json")],
-        capture_output=True,
-        text=True,
-        timeout=180,
+        [sys.executable, "-c", code, *argv], capture_output=True, text=True, timeout=240, env=env, cwd=tmp_path
     )
     assert done.returncode == 0, done.stdout + done.stderr
+    assert "loaded before tracing: []" in done.stdout
 
 
 # --- what reaches the terminal during `librarian-eval run` -----------------------------------
