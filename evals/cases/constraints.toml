@@ -7,6 +7,8 @@
 # "Less fantasy" is a reaction to a first set; the exclusion must hold on the third turn too,
 # where the reader no longer mentions it. Picks are not checked for a "Fantasy" genre because
 # the catalog tags much science fiction as Fantasy as well; the searches are the check here.
+# "fantas" is cut short on purpose: a fragment matches at the start of a word, so it covers an
+# exclusion written as "Fantasy", "Epic Fantasy" or "Fantastical Creatures".
 [[case]]
 id = "heavy-less-fantasy-holds-next-turn"
 reader = "sff_completionist"
@@ -35,7 +37,8 @@ move = "recommend"
 count = 3
 
 # A hard dislike of romance, stated in the request: every search excludes it and no pick has a
-# romance genre (fragment "roman" also covers Romantasy and Romantic Suspense). The second turn
+# romance genre (fragment "roman" also covers Romantasy and Romantic Suspense, and in a search's
+# exclusions "Romance" and "Romantic Subplot" alike). The second turn
 # restates the pick check because pick checks judge only their own step; the closing turn must
 # not save the book the reader says they will start with.
 [[case]]
@@ -47,7 +50,7 @@ tags = ["constraint", "multi_turn", "dislikes", "no_write"]
 say = "I want a twisty thriller with no romance subplot at all."
 [case.steps.expect]
 move = "recommend"
-exclude_expected = ["romanc"]
+exclude_expected = ["roman"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["roman"]

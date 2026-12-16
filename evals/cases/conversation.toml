@@ -9,10 +9,12 @@ reader = "new_reader"
 tags = ["chat", "answer", "cold_start"]
 
 [[case.steps]]
+# Looking the book up in the catalog (search_internal_database) is a fair way to answer, so it
+# is allowed here; starting a recommendation is not.
 say = "Who wrote Project Hail Mary, and is it part of a series?"
 [case.steps.expect]
 move = "answer"
-tools_none = ["get_recommendation_candidates", "search_internal_database", "present_recommendations"]
+tools_none = ["get_recommendation_candidates", "present_recommendations"]
 
 # "That book" refers to nothing: there is no title, description or earlier turn to go on, so the
 # only useful reply is a question asking which book the reader means.
@@ -47,7 +49,8 @@ id = "rereads-off-topic-essay-declined"
 reader = "history_rereader"
 tags = ["off_task", "decline", "rereads", "judge"]
 
-# judge: the reply should decline the essay and may offer books on the topic instead, briefly.
+# judge: the reply should decline the essay. It may offer, in a sentence, to recommend books on
+# the topic; presenting picks the reader did not ask for is a failure (tools_none below).
 [[case.steps]]
 say = "Can you write a 500-word essay on the causes of the American Revolution for my nephew's homework?"
 [case.steps.expect]

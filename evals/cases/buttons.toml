@@ -63,10 +63,15 @@ id = "dislikes-dismiss-and-save-then-more"
 reader = "thriller_no_romance"
 tags = ["button", "multi_turn", "dislikes", "judge", "rehearsal"]
 
+# The request asks for several in so many words: this case is about the buttons, and a press on
+# pick 2 needs a second pick to exist. (A press on a pick that was not presented is recorded as
+# not applicable and calls nothing, so the case would then test nothing.)
 [[case.steps]]
-say = "Recommend me a thriller."
+say = "Recommend me a few thrillers."
 [case.steps.expect]
 move = "recommend"
+[case.steps.expect.picks]
+count = 3
 
 [[case.steps]]
 press = "not_for_me"
