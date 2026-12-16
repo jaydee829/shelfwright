@@ -197,6 +197,19 @@ def _manifest() -> Manifest:
     )
 
 
+def test_ctrl_c_prints_one_line_and_exits_130(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupted(args: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "cmd_cases_check", interrupted)
+
+    assert cli.main(["cases", "check"]) == cli.INTERRUPTED_EXIT == 130
+    err = capsys.readouterr().err
+    assert err == "interrupted\n" and "Traceback" not in err
+
+
 def test_cases_check_counts_cases_by_tag_and_reader_and_prints_the_hash(
     files: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:

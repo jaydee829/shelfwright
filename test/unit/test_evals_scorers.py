@@ -873,10 +873,28 @@ def test_cost_and_speed_per_message_step() -> None:
     assert out["output_tokens_per_step"] == pytest.approx(50_000)
     assert out["seconds_per_step"] == pytest.approx(3.0)
     assert out["search_queries_per_step"] == pytest.approx(2.5)
-    assert out["search_queries_unknown"] == 1
+    # The unrecorded count is on a Librarian call, which runs no search, so it is not counted.
+    assert out["explorer_calls_without_search_count"] == 0
     assert out["unpriced_model_calls"] == 0 and out["rerouted_model_calls"] == 0
     # 1M in * $1 + 100k out * $10/M + 5 searches * $14/1000, over 2 steps.
     assert out["cost_usd_per_step"] == pytest.approx((1.0 + 1.0 + 0.07) / 2)
+
+
+def test_search_count_unknown_counts_only_explorer_calls() -> None:
+    s1 = step(
+        1,
+        model_calls=(
+            _model_call(searches=None),
+            _model_call(searches=None),
+            _model_call(searches=None),
+            _model_call(searches=None, agent="Explorer"),
+            _model_call(searches=2, agent="Explorer"),
+        ),
+    )
+    out = scorers.cost_and_speed(record(s1), _prices(m=(1.0, 10.0)))
+
+    assert out["explorer_calls_without_search_count"] == 1.0
+    assert "search_queries_unknown" not in out
 
 
 def test_cost_and_speed_agrees_with_the_measured_cost_the_ledger_gets() -> None:

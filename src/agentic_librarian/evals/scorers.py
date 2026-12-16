@@ -787,15 +787,16 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
     cached input at the cached rate, and each Explorer call billed at least two searches.
     Averages divide by the message steps that ran (those in the record), not by the case's
     steps; an errored one counts, since what it spent was spent. Press steps are not message
-    steps. ``search_queries_unknown`` is the number of model calls whose search count was not
-    recorded, so an unknown is not read as free.
+    steps. ``explorer_calls_without_search_count`` is the number of Explorer model calls whose
+    search count was not recorded, so an unknown is not read as free; other agents run no
+    search, so their calls do not count.
 
     Args:
         record: What the case did.
         prices: Token prices per model and the price of 1000 search queries.
 
     Returns:
-        ``message_steps``, ``search_queries_unknown``, ``unpriced_model_calls`` and
+        ``message_steps``, ``explorer_calls_without_search_count``, ``unpriced_model_calls`` and
         ``rerouted_model_calls`` (totals), and ``model_calls_per_step``,
         ``tool_calls_per_step``, ``input_tokens_per_step``, ``output_tokens_per_step``,
         ``search_queries_per_step`` (searches billed), ``cost_usd_per_step``,
@@ -810,7 +811,9 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
     n = len(steps)
     return {
         "message_steps": float(n),
-        "search_queries_unknown": float(sum(1 for m in model_calls if m.search_queries is None)),
+        "explorer_calls_without_search_count": float(
+            sum(1 for m in model_calls if m.agent == "Explorer" and m.search_queries is None)
+        ),
         "unpriced_model_calls": float(sum(1 for c in costs if c.unpriced)),
         "rerouted_model_calls": float(sum(1 for c in costs if c.rerouted)),
         "model_calls_per_step": len(model_calls) / n,

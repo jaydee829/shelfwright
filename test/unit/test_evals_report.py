@@ -225,6 +225,15 @@ def test_cost_and_speed_are_weighted_by_message_steps() -> None:
     assert summary.measures["seconds_per_step"] == pytest.approx(3.0)
 
 
+def test_report_sums_the_renamed_measure() -> None:
+    unknown = ModelCall("Explorer", "m", None, 10, 0, None)
+    results = [_result(c, {}, record=_record(c, calls=(unknown,))) for c in CASES[:2]]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    assert summary.measures["explorer_calls_without_search_count"] == 2
+    assert "search_queries_unknown" not in summary.measures
+
+
 def test_untraced_and_early_failed_steps_add_up_missing_metrics_as_zero() -> None:
     one = RepeatResult("r1", PARAMS, {"steps_calls_not_traced": 2.0}, (_result(CASES[0], {}),))
     two = RepeatResult("r2", PARAMS, {"steps_failed_before_model_call": 1.0}, (_result(CASES[0], {}),))

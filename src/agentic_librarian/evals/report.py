@@ -53,7 +53,12 @@ ERROR_FAIL_SHARE = 0.2
 NOT_RUN = "not_run"
 
 # cost_and_speed's totals; every other measure it returns is a per-step average.
-_TOTAL_MEASURES = ("message_steps", "search_queries_unknown", "unpriced_model_calls", "rerouted_model_calls")
+_TOTAL_MEASURES = (
+    "message_steps",
+    "explorer_calls_without_search_count",
+    "unpriced_model_calls",
+    "rerouted_model_calls",
+)
 
 
 @dataclass(frozen=True)
@@ -151,7 +156,7 @@ class RunSummary:
         scorers: Each scorer's tally over every case.
         by_tag: Per tag, each scorer's tally over the cases carrying the tag.
         measures: Cost and speed per message step over every record (``cost_and_speed``),
-            weighted by message steps; ``message_steps`` and ``search_queries_unknown`` are totals.
+            weighted by message steps; ``message_steps`` and ``explorer_calls_without_search_count`` are totals.
         measured_usd: The runs' ``measured_usd`` metrics added up.
         steps_calls_not_traced: Message steps whose turn ran but whose model calls the trace
             did not capture, over every run (a missing metric counts as zero).

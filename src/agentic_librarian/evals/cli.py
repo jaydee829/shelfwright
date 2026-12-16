@@ -72,6 +72,7 @@ DEFAULT_EXPERIMENT = "librarian-eval"
 # too) and turn_timeout_seconds.
 MODEL_CALLS_PER_STEP = 12
 LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
+INTERRUPTED_EXIT = 130  # the shell convention: 128 + SIGINT
 
 PERSONAS_DIR = DEFAULT_PERSONAS
 CASES_DIR = DEFAULT_CASES
@@ -409,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             (as the app does), without overriding variables already set.
 
     Returns:
-        The exit code: 0 on success, 1 on a refusal or failure (2 for bad arguments).
+        The exit code: 0 on success, 1 on a refusal or failure (2 for bad arguments), ``INTERRUPTED_EXIT`` on Ctrl-C.
     """
     if argv is None:
         from dotenv import load_dotenv
@@ -420,6 +421,9 @@ def main(argv: list[str] | None = None) -> int:
         build_parser().error("--smoke runs one repeat; it takes no --repeats")
     try:
         return args.handler(args)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return INTERRUPTED_EXIT
     except Exception as error:
         print(f"error: {describe_error(error)}", file=sys.stderr)
         return 1

@@ -964,6 +964,58 @@ def test_cases_still_running_after_the_wait_leave_everything_in_place(
             importlib.import_module(module_name).enqueue_enrichment = enqueue_before
 
 
+def test_keyboard_interrupt_escaping_run_suite_leaves_everything_in_place(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.errors import CasesStillRunningError
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_case(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert release.wait(30)
+        return _paid_record(case)
+
+    def interrupted(*args: Any, **kwargs: Any) -> None:
+        # Raised inside the cleanup's own call, outside every except the interrupt path has.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite, "run_case", stuck_case)
+    monkeypatch.setattr(suite, "_stop_wait_seconds", lambda config: 0.01)
+    monkeypatch.setattr(suite.terminal, "cases_still_running", interrupted)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    try:
+        with pytest.raises(KeyboardInterrupt) as escaped:
+            faked.run(TWO_CASES)
+        assert not isinstance(escaped.value, CasesStillRunningError)
+        (created,) = faked.created
+        name = f"eval_run_{created}"
+        assert all(now is not then for now, then in zip(_managers(), before, strict=True))
+        assert os.environ["DATABASE_URL"] == f"postgresql://u:p@localhost:5432/{name}"
+        assert isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder)
+        assert faked.dropped == []
+        (pending,) = faked.ledger.pending(date.today())
+        assert pending["run"] == name and pending["usd"] > 0
+    finally:
+        release.set()
+        for worker in evaluate.workers:
+            worker.join(30)
+        import importlib
+
+        for name_, manager in zip(suite.DB_MANAGER_MODULES, before, strict=True):
+            importlib.import_module(name_).set_db_manager(manager)
+        for module_name in suite._ENQUEUE_MODULES:
+            importlib.import_module(module_name).enqueue_enrichment = enqueue_before
+
+
 class _Logging:
     """cli.run_logging around a test, with the process's streams and loggers put back afterwards."""
 
