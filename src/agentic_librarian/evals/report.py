@@ -19,15 +19,17 @@ Like ``suite.py`` this module imports MLflow only inside ``summarise``.
 
 from __future__ import annotations
 
-from collections import defaultdict
+import hashlib
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.config import Prices, load_prices
+from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 
@@ -41,6 +43,12 @@ DEFAULT_PRICES = Path(__file__).resolve().parents[3] / "evals" / "prices.toml"
 # Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
 CALLS_NOT_TRACED = "steps_calls_not_traced"
 FAILED_BEFORE_CALL = "steps_failed_before_model_call"
+
+# More than this share of a repeat's message steps errored: a warning in the summary...
+ERROR_WARN_SHARE = 0.1
+# ...and more than this share makes `librarian-eval report` exit non-zero.
+ERROR_FAIL_SHARE = 0.2
+NOT_RUN = "not_run"
 
 # cost_and_speed's totals; every other measure it returns is a per-step average.
 _TOTAL_MEASURES = ("message_steps", "search_queries_unknown", "unpriced_model_calls", "rerouted_model_calls")
@@ -154,7 +162,12 @@ class RunSummary:
         failures: Every failed result.
         cases_read: How many cases (traces) were read back from each run, in run order.
         warnings: Things that make the numbers suspect, e.g. repeats of one configuration
-            that read different numbers of cases.
+            that read different numbers of cases, many errored steps, a rerouted model call,
+            or a prices file unlike the one the runs were priced with.
+        errors: Each repeat's errored message steps.
+        answering_models: Per agent, the distinct model versions that answered (the
+            requested model where the response named none).
+        rerouted_calls: Model calls answered by another model than the one requested.
     """
 
     run_ids: tuple[str, ...]
@@ -170,6 +183,37 @@ class RunSummary:
     failures: tuple[Failure, ...]
     cases_read: tuple[int, ...] = ()
     warnings: tuple[str, ...] = ()
+    errors: tuple[RepeatErrors, ...] = ()
+    answering_models: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    rerouted_calls: int = 0
+
+    @property
+    def too_many_errors(self) -> bool:
+        """Whether any repeat had more than ``ERROR_FAIL_SHARE`` of its message steps errored."""
+        return any(e.share > ERROR_FAIL_SHARE for e in self.errors)
+
+
+@dataclass(frozen=True)
+class RepeatErrors:
+    """The errored message steps of one repeat, read from its records.
+
+    Attributes:
+        run_id: The MLflow run.
+        message_steps: The message steps its cases script.
+        by_kind: Errored message steps per ``records.error_kind_of`` kind; a scripted step
+            missing from its record, or a case with no record, counts as ``not_run``.
+        errored_cases: Cases with at least one errored message step.
+    """
+
+    run_id: str
+    message_steps: int
+    by_kind: dict[str, int]
+    errored_cases: int
+
+    @property
+    def share(self) -> float:
+        """Errored over scripted message steps; 0 when there are none."""
+        return sum(self.by_kind.values()) / self.message_steps if self.message_steps else 0.0
 
 
 class EmptyRunError(LookupError):
@@ -283,12 +327,63 @@ def _case_count_warnings(repeats: Sequence[RepeatResult]) -> tuple[str, ...]:
     return tuple(warnings)
 
 
-def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSummary:
+def _repeat_errors(repeat: RepeatResult) -> RepeatErrors:
+    by_kind: Counter[str] = Counter()
+    steps = errored = 0
+    for result in repeat.cases:
+        scripted = sum(1 for step in result.case.steps if step.say is not None)
+        steps += scripted
+        counts = errored_message_steps(result.record, result.case) if result.record else Counter({NOT_RUN: scripted})
+        by_kind += counts
+        errored += bool(counts)
+    return RepeatErrors(repeat.run_id, steps, dict(by_kind), errored)
+
+
+def _answering_models(records: Iterable[CaseRecord]) -> tuple[dict[str, tuple[str, ...]], int]:
+    models: dict[str, set[str]] = defaultdict(set)
+    rerouted = 0
+    for record in records:
+        for step in record.steps:
+            for call in step.model_calls:
+                models[call.agent or "(unknown agent)"].add(call.model_version or call.model or "(unnamed)")
+                rerouted += bool(call.model and call.model_version and is_rerouted(call.model, call.model_version))
+    return {agent: tuple(sorted(names)) for agent, names in sorted(models.items())}, rerouted
+
+
+def _measured_warnings(
+    errors: Sequence[RepeatErrors], rerouted: int, repeats: Sequence[RepeatResult], prices_sha256: str | None
+) -> list[str]:
+    warnings = [
+        f"run {e.run_id}: {e.share:.1%} of its message steps errored ({sum(e.by_kind.values())} of"
+        f" {e.message_steps}); its rates are over the rest"
+        for e in errors
+        if e.share > ERROR_WARN_SHARE
+    ]
+    if rerouted:
+        warnings.append(
+            f"{rerouted} model calls were rerouted to another model than the one requested (see the answering"
+            " models); they were priced at the model that answered"
+        )
+    if prices_sha256 is not None:
+        stale = [r.run_id for r in repeats if r.params.get("prices_sha256") not in (None, prices_sha256)]
+        if stale:
+            warnings.append(
+                f"the prices file used here differs from the one run(s) {', '.join(stale)} were priced with;"
+                " cost measures here and measured_usd there use different prices"
+            )
+    return warnings
+
+
+def summarise_repeats(
+    repeats: Sequence[RepeatResult], prices: Prices, *, prices_sha256: str | None = None
+) -> RunSummary:
     """Count what a set of repeats measured (the pure half of ``summarise``).
 
     Args:
         repeats: One result per MLflow run.
         prices: Token and search prices for the cost measures.
+        prices_sha256: The sha256 of the prices file ``prices`` came from, to compare with
+            each run's ``prices_sha256`` parameter; None to skip the comparison.
 
     Returns:
         The summary.
@@ -310,6 +405,9 @@ def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSum
         for name, value in result.scores.items()
         if value is False and name not in result.errors
     )
+    errors = tuple(_repeat_errors(repeat) for repeat in repeats)
+    records = [r.record for repeat in cases for r in repeat if r.record is not None]
+    answering, rerouted = _answering_models(records)
     return RunSummary(
         run_ids=tuple(repeat.run_id for repeat in repeats),
         params=tuple(repeat.params for repeat in repeats),
@@ -323,7 +421,10 @@ def summarise_repeats(repeats: Sequence[RepeatResult], prices: Prices) -> RunSum
         overlap_pairs=len(overlaps),
         failures=failures,
         cases_read=tuple(len(repeat.cases) for repeat in repeats),
-        warnings=_case_count_warnings(repeats),
+        warnings=(*_case_count_warnings(repeats), *_measured_warnings(errors, rerouted, repeats, prices_sha256)),
+        errors=errors,
+        answering_models=answering,
+        rerouted_calls=rerouted,
     )
 
 
@@ -373,12 +474,17 @@ def summarise(run_ids: list[str], *, prices_path: Path = DEFAULT_PRICES) -> RunS
 
     Args:
         run_ids: The MLflow run ids, e.g. those ``librarian-eval run`` printed.
-        prices_path: The prices file for the cost measures.
+        prices_path: The prices file for the cost measures; warned about when it differs
+            from the one a run was priced with.
 
     Returns:
         The summary.
     """
-    return summarise_repeats([read_repeat(run_id) for run_id in run_ids], load_prices(prices_path))
+    return summarise_repeats(
+        [read_repeat(run_id) for run_id in run_ids],
+        load_prices(prices_path),
+        prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+    )
 
 
 # --- markdown ---------------------------------------------------------------------------------
@@ -449,6 +555,25 @@ def to_markdown(summary: RunSummary) -> str:
     lines += ["", "Cases read:", "", "| Run (one per repeat) | Cases read |", "|---|---|"]
     lines += [f"| {run_id} | {count} |" for run_id, count in zip(summary.run_ids, summary.cases_read, strict=True)]
     lines += [f"Warning: {warning}" for warning in summary.warnings]
+    lines += ["", "Errored message steps (a step that errored, or never ran, is not checkable):", ""]
+    kinds = sorted({kind for e in summary.errors for kind in e.by_kind})
+    lines += [
+        "| Run | Message steps | Errored | Errored cases | " + " | ".join(kinds) + (" |" if kinds else ""),
+        "|---|---|---|---|" + "---|" * len(kinds),
+    ]
+    lines += [
+        f"| {e.run_id} | {e.message_steps} | {sum(e.by_kind.values())} ({e.share:.1%}) | {e.errored_cases} | "
+        + " | ".join(str(e.by_kind.get(kind, 0)) for kind in kinds)
+        + (" |" if kinds else "")
+        for e in summary.errors
+    ]
+    lines += ["", "Models that answered, per agent:", ""]
+    if summary.answering_models:
+        lines += [f"- {agent}: {', '.join(names)}" for agent, names in summary.answering_models.items()]
+    else:
+        lines.append("- none recorded")
+    if summary.rerouted_calls:
+        lines.append(f"- {summary.rerouted_calls} calls were rerouted to another model than the one requested")
     lines += [""]
     lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
     lines += [

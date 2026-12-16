@@ -368,21 +368,22 @@ def test_run_without_a_tracking_uri_names_the_variable(
 # --- report -----------------------------------------------------------------------------------
 
 
-def _repeat(run_id: str, n_cases: int, name: str = "test") -> Any:
-    from agentic_librarian.evals import report
-    from agentic_librarian.evals.cases import Case
+def _repeat(run_id: str, n_cases: int, name: str = "test", errored: int = 0) -> Any:
+    from dataclasses import replace
 
-    cases = tuple(
-        report.CaseResult(
-            case=Case.model_validate(
-                {"id": f"c{i}", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]}
-            ),
-            record=None,
-            scores={"presented": True},
+    from agentic_librarian.evals import report, runner
+    from agentic_librarian.evals.cases import Case
+    from agentic_librarian.evals.records import CaseRecord
+
+    results = []
+    for i in range(n_cases):
+        case = Case.model_validate(
+            {"id": f"c{i}", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "answer"}}]}
         )
-        for i in range(n_cases)
-    )
-    return report.RepeatResult(run_id, {"config.name": name, "case_set_hash": "h"}, {}, cases)
+        step = replace(runner._errored_step(case, "boom"), error="boom" if i < errored else None)
+        record = CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
+        results.append(report.CaseResult(case=case, record=record, scores={"presented": True}))
+    return report.RepeatResult(run_id, {"config.name": name, "case_set_hash": "h"}, {}, tuple(results))
 
 
 @pytest.fixture()
@@ -417,6 +418,17 @@ def test_report_prints_the_summary_of_the_runs(report_runs: dict[str, Any], caps
     assert "# Librarian eval summary" in out.out and "| r1 | 2 |" in out.out and "| r2 | 2 |" in out.out
     assert "| presented | 4 | 0 |" in out.out
     assert "Warning" not in out.err
+
+
+def test_report_exits_non_zero_after_printing_when_a_run_mostly_errored(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 4), "r2": _repeat("r2", 4, errored=1)})
+
+    assert cli.main(["report", "r1", "r2"]) == 1
+    out = capsys.readouterr()
+    assert "# Librarian eval summary" in out.out
+    assert "r2: 25.0% of its message steps errored" in out.err and "more than 20%" in out.err
 
 
 def test_report_refuses_a_run_mlflow_does_not_know_naming_it(

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import logging
 import os
 import re
@@ -289,7 +290,12 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    """Print the markdown summary of one or more runs, refusing a run MLflow cannot read or that holds no case."""
+    """Print the markdown summary of one or more runs, refusing a run MLflow cannot read or that holds no case.
+
+    Exits 1, after printing the summary, when any run had more than ``report.ERROR_FAIL_SHARE``
+    of its message steps errored. ``--prices`` should be the file the runs were run with; a
+    different file is warned about (each run records ``prices_sha256``).
+    """
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     import mlflow
     from mlflow.exceptions import MlflowException
@@ -305,10 +311,15 @@ def cmd_report(args: argparse.Namespace) -> int:
             raise RefusedError(
                 f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
             ) from None
-    summary = report.summarise_repeats(repeats, load_prices(report.DEFAULT_PRICES))
+    summary = report.summarise_repeats(
+        repeats, load_prices(args.prices), prices_sha256=hashlib.sha256(Path(args.prices).read_bytes()).hexdigest()
+    )
     for warning in summary.warnings:
         print(f"Warning: {warning}", file=sys.stderr)
     print(report.to_markdown(summary))
+    if summary.too_many_errors:
+        print(f"error: a run had more than {report.ERROR_FAIL_SHARE:.0%} of its message steps errored", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -381,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = add(commands, "report", cmd_report, "summarise MLflow runs as markdown")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
     return parser
 
 

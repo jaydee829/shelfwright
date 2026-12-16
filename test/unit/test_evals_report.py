@@ -382,6 +382,8 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
     monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": None}, date.today()))
     monkeypatch.setattr(suite, "read_manifest", lambda url: type("M", (), {"snapshot_id": "20261215"})())
+    monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
+    monkeypatch.setattr(suite, "_check_usage", lambda manager, records: None)
     monkeypatch.setattr(suite, "configure_tracing", configure)
     monkeypatch.setattr(
         suite, "create_run_database", lambda admin, template, key: f"postgresql://u:p@localhost/eval_run_{key}"
@@ -446,3 +448,59 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     assert set(versions) == {"analyst", "explorer", "critic", "critic_verdict", "librarian"}
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown
+
+
+# --- errors, reroutes and prices (what was measured) ------------------------------------------
+
+
+def _errored(case: Case, error_kind: str | None) -> CaseResult:
+    from dataclasses import replace
+
+    record = _record(case)
+    step = replace(record.steps[0], error="boom", error_kind=error_kind)
+    return _result(case, {"pick_count": None}, record=replace(record, steps=(step,)))
+
+
+def test_errored_steps_and_cases_are_counted_by_kind_per_repeat() -> None:
+    cases = [_case(f"e{i}") for i in range(10)]
+    results = [_errored(cases[0], "timed_out"), _errored(cases[1], None)]
+    results += [_result(c, {"pick_count": True}) for c in cases[2:]]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    (errors,) = summary.errors
+    assert errors.message_steps == 10 and errors.errored_cases == 2
+    # An old record without a kind: no model call, so it failed before one.
+    assert errors.by_kind == {"timed_out": 1, "failed_before_model_call": 1}
+    assert errors.share == pytest.approx(0.2)
+    text = to_markdown(summary)
+    assert "timed_out" in text and "failed_before_model_call" in text
+    # 20% is past the 10% warning line, but not past the 20% exit line.
+    assert any("20.0% of its message steps errored" in w for w in summary.warnings)
+    assert summary.too_many_errors is False
+
+
+def test_a_run_with_more_than_a_fifth_errored_makes_the_report_fail() -> None:
+    cases = [_case(f"e{i}") for i in range(4)]
+    results = [_errored(cases[0], "call_ceiling"), *(_result(c, {"pick_count": True}) for c in cases[1:])]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+    assert summary.too_many_errors is True
+
+
+def test_answering_models_are_listed_per_agent_and_a_reroute_warns() -> None:
+    calls = (ModelCall("Librarian", "m", "m-001", 10, 1, None), ModelCall("Explorer", "m", "other-model", 10, 1, None))
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(CASES[0], {}, record=_record(CASES[0], calls=calls))])], PRICES
+    )
+    assert summary.answering_models == {"Explorer": ("other-model",), "Librarian": ("m-001",)}
+    assert any("rerouted" in w for w in summary.warnings)
+    text = to_markdown(summary)
+    assert "other-model" in text and "m-001" in text
+
+
+def test_a_prices_file_unlike_the_runs_is_warned_about() -> None:
+    params = {**PARAMS, "prices_sha256": "0" * 64}
+    repeat = RepeatResult(run_id="run-1", params=params, metrics={}, cases=(_result(CASES[0], {}),))
+    summary = summarise_repeats([repeat], PRICES, prices_sha256="1" * 64)
+    assert any("prices file" in w for w in summary.warnings)
+    same = summarise_repeats([repeat], PRICES, prices_sha256="0" * 64)
+    assert not any("prices file" in w for w in same.warnings)
