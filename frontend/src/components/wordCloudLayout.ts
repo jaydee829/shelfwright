@@ -1,3 +1,5 @@
+import type { Ranked } from '../api/client'
+
 export const MIN_PX = 14
 export const EXP = 1.4
 export const LARGE_PX = 34 // size at/above which a word also gets bold weight
@@ -47,6 +49,29 @@ export function hashString(s: string): number {
 /** ~30% of words land vertical (90 deg), deterministically per word text. */
 export function rotateFor(text: string): 0 | 90 {
   return hashString(text) % 10 < 3 ? 90 : 0
+}
+
+const ASPECT = 0.6
+
+export type Placement = { size: number; rotate: 0 | 90 }
+export type CloudPlan = { height: number; placements: Map<string, Placement> }
+
+/** Height, and each word's font size and rotation, for a cloud of `width` px. `words` are in
+ * rank order (most frequent first), as `prepareCloudWords` returns them. */
+export function planCloud(words: Ranked[], width: number): CloudPlan {
+  const height = Math.round(width * ASPECT)
+  // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
+  const counts = words.map((w) => w.count)
+  const lo = Math.min(...counts)
+  const hi = Math.max(...counts)
+  const placements = new Map<string, Placement>()
+  for (const w of words) {
+    placements.set(w.name, {
+      size: fitPx(w.name, sizeFor(w.count, lo, hi, width), width, height),
+      rotate: rotateFor(w.name),
+    })
+  }
+  return { height, placements }
 }
 
 /** Cycles the categorical palette so every word (incl. the smallest) stays readable. */

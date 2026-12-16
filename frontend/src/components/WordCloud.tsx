@@ -2,13 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWordCloud, type Word } from '@isoterik/react-word-cloud'
 import type { Ranked } from '../api/client'
 import { prepareCloudWords } from './wordCloudText'
-import { LARGE_PX, colorClass, fitPx, rotateFor, sizeFor } from './wordCloudLayout'
+import { LARGE_PX, MIN_PX, colorClass, planCloud } from './wordCloudLayout'
 import './WordCloud.css'
 
 // d3-cloud measures glyphs on a canvas using this exact string before render.
 // Keep in sync with `.word-cloud text { font-family }` (var(--font-display)) in WordCloud.css.
 const FONT = "'Literata Variable', Georgia, serif"
-const ASPECT = 0.6
 // Only where ResizeObserver is missing (jsdom); a browser always lays out at the measured width.
 const DEFAULT_WIDTH = 600
 // Each relayout starts a d3-cloud run that cannot be cancelled, so a drag-resize waits for
@@ -74,11 +73,7 @@ export default function WordCloud({ items }: { items: Ranked[] }) {
 }
 
 function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
-  // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
-  const counts = words.map((w) => w.count)
-  const lo = Math.min(...counts)
-  const hi = Math.max(...counts)
-  const height = Math.round(width * ASPECT)
+  const { height, placements } = useMemo(() => planCloud(words, width), [words, width])
 
   // Stabilise every hook input so the d3-cloud layout recomputes only when the words or
   // width actually change — NOT on a theme toggle or unrelated re-render. A fresh function
@@ -88,11 +83,8 @@ function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
   // CSS only. (Spiral placement uses d3-cloud's default RNG — useWordCloud@1.3.0 ignores a
   // `random` option — so the arrangement is fresh per page load, which is fine for a cloud.)
   const cloudWords = useMemo(() => words.map((w) => ({ text: w.name, value: w.count })), [words])
-  const fontSize = useCallback(
-    (word: Word) => fitPx(word.text, sizeFor(word.value, lo, hi, width), width, height),
-    [lo, hi, width, height],
-  )
-  const rotate = useCallback((word: Word) => rotateFor(word.text), [])
+  const fontSize = useCallback((word: Word) => placements.get(word.text)?.size ?? MIN_PX, [placements])
+  const rotate = useCallback((word: Word) => placements.get(word.text)?.rotate ?? 0, [placements])
 
   const { computedWords = [] } = useWordCloud({
     words: cloudWords,
