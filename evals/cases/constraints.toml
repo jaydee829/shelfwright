@@ -105,9 +105,9 @@ count = 3
 must_not_have_genres = ["horror"]
 
 # "A break from war books" must reach the searches and hold on the follow-up, which does not
-# repeat it; both turns check the picks' genres for War. The search check wants the whole word
-# ("=war"), so an exclusion of "Warm" or "Warrior" does not cover it; the genre check keeps
-# "war", whose word-start matches in the catalog are all war genres (War, Wars, Warfare).
+# repeat it; both turns check the picks' genres for War. "war" at a word start covers any
+# war word a search may exclude (War, Wars, Warfare, Wartime); it also accepts "Warrior" or
+# "Warm", a known false accept. Its word-start matches among the catalog's genres are all war.
 [[case]]
 id = "rereads-no-war-holds-next-turn"
 reader = "history_rereader"
@@ -117,7 +117,7 @@ tags = ["constraint", "rereads"]
 say = "I need a break from war books. What else would I enjoy?"
 [case.steps.expect]
 move = "recommend"
-exclude_expected = ["=war"]
+exclude_expected = ["war"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["war"]

@@ -456,3 +456,13 @@ def test_a_case_file_with_no_case_is_refused(tmp_path: Path) -> None:
     (tmp_path / "empty.toml").write_text("# nothing yet\n", encoding="utf-8")
     with pytest.raises(CaseFileError, match="empty.toml: holds no case"):
         load_cases(tmp_path, ["cosy"])
+
+
+def test_the_no_war_case_accepts_any_war_word_a_search_excludes() -> None:
+    from agentic_librarian.evals.scorers import fragment_matches
+
+    (no_war,) = [c for c in _shipped_cases() if c.id == "rereads-no-war-holds-next-turn"]
+    expect = no_war.steps[0].expect
+    assert expect is not None
+    for exclusion in ("War", "Warfare", "Wars", "Wartime"):
+        assert all(fragment_matches(f, [exclusion]) for f in expect.exclude_expected), exclusion
