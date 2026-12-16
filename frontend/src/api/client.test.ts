@@ -78,6 +78,65 @@ describe('api client', () => {
     expect(errored).toBe(false)
   })
 
+  it('streamChat sends the conversation being shown and reports the one that took the message (#264)', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      sseStream([
+        'event: conversation\ndata: {"id":"c9","started_new":true}\n\n',
+        'event: text\ndata: {"text":"Hi"}\n\nevent: done\ndata: {}\n\n',
+      ]),
+    )
+    const seen: unknown[] = []
+    let text = ''
+    await streamChat('hi', {
+      conversationId: 'c1',
+      onConversation: (c) => seen.push(c),
+      onActivity: () => {},
+      onText: (t) => (text += t),
+      onError: () => {},
+    })
+    const [, init] = vi.mocked(fetch).mock.calls[0]
+    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi', conversation_id: 'c1' })
+    expect(seen).toEqual([{ id: 'c9', startedNew: true, moved: false }])
+    expect(text).toBe('Hi')
+  })
+
+  it('streamChat passes on the thread a moved turn went into (review F1)', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      sseStream([
+        'event: conversation\ndata: {"id":"c5","started_new":false,"moved":true,' +
+          '"messages":[{"role":"user","content":"from the phone"},{"role":"assistant","content":"a reply"}]}\n\n',
+        'event: done\ndata: {}\n\n',
+      ]),
+    )
+    const seen: unknown[] = []
+    await streamChat('hi', { conversationId: 'c1', onConversation: (c) => seen.push(c), onActivity: () => {}, onText: () => {}, onError: () => {} })
+    expect(seen).toEqual([
+      {
+        id: 'c5',
+        startedNew: false,
+        moved: true,
+        messages: [
+          { role: 'user', content: 'from the phone' },
+          { role: 'assistant', content: 'a reply' },
+        ],
+      },
+    ])
+  })
+
+  it('streamChat from a blank chat names no conversation', async () => {
+    vi.mocked(fetch).mockResolvedValue(sseStream(['event: done\ndata: {}\n\n']))
+    await streamChat('hi', { conversationId: null, onActivity: () => {}, onText: () => {}, onError: () => {} })
+    const [, init] = vi.mocked(fetch).mock.calls[0]
+    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi' })
+  })
+
+  it('streamChat ignores a conversation frame without an id', async () => {
+    vi.mocked(fetch).mockResolvedValue(sseStream(['event: conversation\ndata: {"started_new":true}\n\n']))
+    const seen: unknown[] = []
+    await streamChat('hi', { onConversation: (c) => seen.push(c), onActivity: () => {}, onText: () => {}, onError: () => {} })
+    expect(seen).toEqual([])
+  })
+
   it('streamChat reports a single error event', async () => {
     vi.mocked(fetch).mockResolvedValue(sseStream(['event: error\ndata: {"detail":"boom"}\n\n']))
     let detail = ''

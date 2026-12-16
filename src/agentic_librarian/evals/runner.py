@@ -1,0 +1,420 @@
+"""Run one eval case through the Librarian chat path and record what each step did.
+
+``run_case`` plays one case as a fresh copy of its reader: each message goes through
+``chat.turn`` (the web chat's own turn driver) and each button press through the app's own
+handler. ``suite.run_suite`` runs a case set with it, once per repeat.
+
+Import order matters: ``tracing.configure_tracing`` refuses once ADK has emitted a span, so
+this module imports neither ``google.adk`` nor the ``agentic_librarian.agents`` package at
+import time; ``suite.run_suite`` configures tracing before anything imports them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from agentic_librarian.evals import terminal
+from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.readers import clone_reader
+from agentic_librarian.evals.records import (
+    CALL_CEILING,
+    NOT_RUN,
+    PRESS_FAILED,
+    TIMED_OUT,
+    TRACE_UNREADABLE,
+    TURN_SPAN,
+    CaseRecord,
+    Pick,
+    ReaderState,
+    StepRecord,
+    calls_from_trace,
+    error_kind_of,
+    picks_for_turn,
+    reader_state,
+    refusals_from_calls,
+)
+from agentic_librarian.evals.tracing import record_model_facts
+
+logger = logging.getLogger(__name__)
+
+_EMPTY: frozenset[str] = frozenset()
+EMPTY_STATE = ReaderState(_EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY)
+
+Opener = Callable[..., Awaitable[Any]]
+
+
+# --- the mesh ---------------------------------------------------------------------------------
+
+
+def attach_model_facts(root: Any) -> list[Any]:
+    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh.
+
+    ADK runs an agent's after-model callbacks in order and stops at the first that returns a
+    response. ``record_model_facts`` never returns one, so placed first it always runs and
+    never keeps the agent's own callbacks (the Explorer's search logger) from running.
+    Agents are found from the root through its ``AgentTool`` tools.
+
+    Args:
+        root: The mesh's root agent (the Librarian).
+
+    Returns:
+        Every agent reached, root first.
+    """
+    from google.adk.tools.agent_tool import AgentTool
+
+    reached: list[Any] = []
+    pending = [root]
+    while pending:
+        agent = pending.pop(0)
+        if any(agent is seen for seen in reached):
+            continue
+        reached.append(agent)
+        callbacks = list(agent.canonical_after_model_callbacks)
+        if record_model_facts not in callbacks:
+            agent.after_model_callback = [record_model_facts, *callbacks]
+        pending.extend(tool.agent for tool in getattr(agent, "tools", []) if isinstance(tool, AgentTool))
+    return reached
+
+
+async def open_eval_conversation(*, user_id: str, session_id: str, history: list[dict], on_event: Any) -> Any:
+    """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
+
+    Like the endpoint it builds a fresh metered runner for every turn
+    (``runtime.build_runner``) and opens the conversation with ``runtime.astart_conversation``;
+    the only difference is ``attach_model_facts`` on the built mesh.
+    """
+    from agentic_librarian.agents import runtime
+
+    runner = runtime.build_runner()
+    attach_model_facts(runner.agent)
+    return await runtime.astart_conversation(
+        user_id=user_id, runner=runner, session_id=session_id, history=history, on_event=on_event
+    )
+
+
+# --- one case ---------------------------------------------------------------------------------
+
+
+@contextmanager
+def _session() -> Iterator[Session]:
+    # Read at call time: run_database swaps the manager for the run's.
+    from agentic_librarian.mcp import server
+
+    with server.db_manager.get_session() as session:
+        yield session
+
+
+def _in_trace() -> bool:
+    import mlflow
+
+    return mlflow.get_current_active_span() is not None
+
+
+@contextmanager
+def _turn_span(number: int, text: str) -> Iterator[None]:
+    """A ``turn`` span under the case's trace; nothing when no trace is active (a direct call)."""
+    if not _in_trace():
+        yield
+        return
+    import mlflow
+
+    with mlflow.start_span(name=TURN_SPAN, span_type="AGENT") as span:
+        span.set_inputs({"step": number, "message": text})
+        yield
+
+
+def _tag_trace(tags: Mapping[str, str]) -> None:
+    if _in_trace():
+        import mlflow
+
+        mlflow.update_current_trace(tags=dict(tags))
+
+
+class TraceUnreadableError(LookupError):
+    """The case's trace is active but MLflow's in-memory trace manager no longer holds it."""
+
+
+def _calls_by_turn() -> list[tuple[list, list]] | None:
+    """The tool and model calls of each finished turn span of the active trace; None outside a trace.
+
+    The trace is still open (its root is the running case span), so it is read from MLflow's
+    in-memory trace manager, an internal API; ``records.calls_from_trace`` reads the copy.
+
+    Raises:
+        TraceUnreadableError: Inside a trace the manager no longer holds (evicted).
+    """
+    if not _in_trace():
+        return None
+    import mlflow
+    from mlflow.tracing.trace_manager import InMemoryTraceManager
+
+    with InMemoryTraceManager.get_instance().get_trace(mlflow.get_active_trace_id()) as trace:
+        if trace is None:
+            raise TraceUnreadableError("MLflow's in-memory trace manager no longer holds the case's trace")
+        return calls_from_trace(trace.to_mlflow_trace())
+
+
+def _step_record(case: Case, index: int, **fields: Any) -> StepRecord:
+    step = case.steps[index]
+    values: dict[str, Any] = {
+        "index": index + 1,
+        "kind": "message" if step.say is not None else "press",
+        "turn_id": None,
+        "text": step.say if step.say is not None else _press_text(case, index),
+        "reply": None,
+        "tool_calls": (),
+        "model_calls": (),
+        "picks": (),
+        "refusals": (),
+        "state_before": EMPTY_STATE,
+        "state_after": EMPTY_STATE,
+        "seconds": 0.0,
+        "error": None,
+        "applicable": True,
+    }
+    values.update(fields)
+    return StepRecord(**values)
+
+
+def _errored_step(case: Case, error: str) -> StepRecord:
+    """A case that could not start: its first step, carrying the error."""
+    return _step_record(case, 0, error=error)
+
+
+def not_run_steps(case: Case, start: int, reason: str) -> list[StepRecord]:
+    """The case's steps from ``start`` (0-based) on, each recorded as not run, with the reason.
+
+    Args:
+        case: The case.
+        start: The first step not run.
+        reason: Why, e.g. "the run was stopped".
+
+    Returns:
+        One step record per remaining step, ``error_kind`` ``NOT_RUN``.
+    """
+    return [
+        _step_record(case, index, error=f"not run: {reason}", error_kind=NOT_RUN)
+        for index in range(start, len(case.steps))
+    ]
+
+
+def _press_text(case: Case, index: int) -> str:
+    step = case.steps[index]
+    return f"press {step.press} on pick {step.pick} of step {case.press_target(index)}"
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+# ADK's error when a run passes RunConfig.max_llm_calls (ADK_MAX_LLM_CALLS), matched by name
+# so this module need not import ADK. In ADK 2.14.1 a hit inside a sub-agent (the mesh's
+# AgentTool runs it in a nested Runner) raises through the caller's run as well, so the whole
+# turn ends with this error, whichever agent hit the ceiling.
+CALL_CEILING_ERROR = "LlmCallsLimitExceededError"
+
+
+class TurnTimeoutError(TimeoutError):
+    """A turn ran past the run's ``turn_timeout_seconds``."""
+
+
+async def _bounded(awaitable: Awaitable[Any], seconds: float | None) -> Any:
+    """Await with a timeout; only this timeout becomes ``TurnTimeoutError``.
+
+    A ``TimeoutError`` raised inside the turn (an HTTP read, say) stays what it was.
+    """
+    if seconds is None:
+        return await awaitable
+    scope = asyncio.timeout(seconds)
+    try:
+        async with scope:
+            return await awaitable
+    except TimeoutError:
+        if scope.expired():
+            raise TurnTimeoutError(f"the turn ran past its {seconds:g} s timeout") from None
+        raise
+
+
+def _error_kind(step: Step, error: BaseException) -> str | None:
+    """The kind of a step's failure when the error itself tells; None when the trace must."""
+    if isinstance(error, TurnTimeoutError):
+        return TIMED_OUT
+    if any(cls.__name__ == CALL_CEILING_ERROR for cls in type(error).__mro__):
+        return CALL_CEILING
+    if step.say is None:
+        return PRESS_FAILED
+    return None
+
+
+def _press(step: Step, pick: Pick, user_id: UUID) -> None:
+    """Press a button through the app's own handler, as the signed-in reader."""
+    from agentic_librarian.api import pitches as pitches_api
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.api.auth import AuthenticatedUser
+    from agentic_librarian.core.user_context import as_user
+
+    user = AuthenticatedUser(id=user_id, email="")
+    with as_user(user_id):
+        if step.press == "save":
+            to_read_api.add_to_read(to_read_api.AddToReadRequest(pitch_id=UUID(pick.pitch_id)), user)
+        else:
+            pitches_api.dismiss(UUID(pick.pitch_id), user)
+
+
+def run_case(
+    case: Case,
+    *,
+    template_users: dict[str, UUID],
+    shift_days: int,
+    today: date,
+    open_conversation: Opener | None = None,
+    stop: Callable[[], str | None] | None = None,
+    turn_timeout: float | None = None,
+) -> CaseRecord:
+    """Play one case as a fresh copy of its reader and record every step it attempted.
+
+    Records: one ``StepRecord`` per attempted step, in case order, ``index`` counting from 1
+    as ``of_step`` and ``pick`` do. A step that fails (a turn, a press, a state read) is
+    recorded with ``error`` set and ends the case, so the record is a prefix of the case. A
+    press on a pick the target turn did not present is recorded with ``applicable=False``
+    and calls nothing. When the reader cannot be copied, the record holds one synthetic
+    step, the case's first, with the error and empty states. Nothing here raises for a
+    failing case: the suite goes on.
+
+    ``stop`` is asked before the reader is copied and before every step; once it gives a
+    reason, that step and every later one are recorded as not run (``error_kind``
+    ``NOT_RUN``) and nothing more is called. A step already under way is not interrupted.
+
+    Every errored step carries an ``error_kind``. A turn past ``turn_timeout`` is cancelled
+    and recorded as ``TIMED_OUT``; the limit: a tool already running in a worker thread
+    cannot be cancelled, so ``asyncio.run`` still waits for it, and the step can take longer
+    than the timeout. A turn in which ADK's model-call ceiling (``ADK_MAX_LLM_CALLS``) was
+    hit, by the Librarian or by a sub-agent (whose error raises through the whole turn), is
+    recorded as ``CALL_CEILING``.
+
+    Tool and model calls come from the active MLflow trace (one ``turn`` span per message
+    step); called outside a trace they are empty.
+
+    Args:
+        case: The case.
+        template_users: Template user id per reader key.
+        shift_days: Days to move the copied reader's dates forward.
+        today: The day reader state is judged on.
+        open_conversation: Opens the mesh conversation (``chat.turn.run_turn``'s seam);
+            defaults to ``open_eval_conversation``.
+        stop: Says why the case must not go on, or None to go on.
+        turn_timeout: Seconds one turn may run; None for no limit.
+
+    Returns:
+        The case record.
+    """
+    from agentic_librarian.chat import turn
+
+    opener = open_conversation or open_eval_conversation
+    reason = stop() if stop is not None else None
+    if reason is not None:
+        return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, reason)))
+    try:
+        with _session() as session:
+            user_id = clone_reader(session, template_users[case.reader], shift_days=shift_days, label=case.id[:100])
+    except Exception as error:  # noqa: BLE001 - recorded on the case, the suite goes on
+        if isinstance(error, KeyError):
+            error = LookupError(f"no template user for reader {case.reader!r}")
+        # The message can quote reader data: full text to the module log (the run's log file
+        # during `run`), the case id and the error's type to the terminal.
+        logger.warning("case %s: could not copy the reader: %s", case.id, error, exc_info=True)
+        terminal.case_clone_failed(case.id, error)
+        return CaseRecord(case_id=case.id, reader=case.reader, steps=(_errored_step(case, _describe(error)),))
+
+    steps: list[StepRecord] = []
+    message_steps: list[int] = []
+    for index, step in enumerate(case.steps):
+        reason = stop() if stop is not None else None
+        if reason is not None:
+            steps.extend(not_run_steps(case, index, reason))
+            break
+        started = time.perf_counter()
+        fields: dict[str, Any] = {}
+        try:
+            with _session() as session:
+                fields["state_before"] = reader_state(session, user_id, today=today)
+            if step.say is not None:
+                message_steps.append(len(steps))
+                with _turn_span(index + 1, step.say):
+                    plan = turn.plan_turn(user_id)
+                    # Set before the send: a turn that fails still ran, and is charged.
+                    fields["turn_id"] = str(plan.turn_id)
+                    _tag_trace({"case_id": case.id, "conversation_id": str(plan.ctx.conversation_id)})
+                    result = asyncio.run(
+                        _bounded(turn.run_turn(plan, step.say, user_id, open_conversation=opener), turn_timeout)
+                    )
+                fields["reply"] = result.reply
+                with _session() as session:
+                    fields["picks"] = picks_for_turn(session, user_id, result.turn_id)
+            else:
+                target = steps[case.press_target(index) - 1].picks
+                if step.pick > len(target):
+                    fields["applicable"] = False
+                else:
+                    _press(step, target[step.pick - 1], user_id)
+            with _session() as session:
+                fields["state_after"] = reader_state(session, user_id, today=today)
+        except Exception as error:  # noqa: BLE001 - recorded on the step, the case ends here
+            logger.warning("case %s step %d failed: %s", case.id, index + 1, error, exc_info=True)
+            terminal.case_step_failed(case.id, index + 1, error)
+            fields.update(error=_describe(error), error_kind=_error_kind(step, error), reply=None, picks=())
+            fields.setdefault("state_after", fields.get("state_before", EMPTY_STATE))
+        steps.append(_step_record(case, index, seconds=time.perf_counter() - started, **fields))
+        if steps[-1].error is not None:
+            break
+
+    steps = _with_calls(case.id, steps, message_steps)
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)))
+
+
+def _with_kinds(steps: list[StepRecord]) -> list[StepRecord]:
+    """Give every errored step its kind; the calls the trace held decide what the error could not."""
+    return [replace(s, error_kind=error_kind_of(s)) if s.error is not None else s for s in steps]
+
+
+def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int]) -> list[StepRecord]:
+    """Fill each message step's tool and model calls from the trace's turn spans, in order."""
+    try:
+        turns = _calls_by_turn()
+    except Exception as error:  # noqa: BLE001 - calls unknown, said on every message step
+        turns, reason = None, f"could not read the trace: {_describe(error)}"
+    else:
+        reason = None
+        if turns is not None and len(turns) != len(message_steps):
+            reason = f"the trace has {len(turns)} turn spans for {len(message_steps)} message steps"
+            turns = None
+    if reason is not None:
+        logger.warning("case %s: %s", case_id, reason)
+        # Unknown calls must not read as "no calls" (tools_none would pass vacuously): every
+        # message step gets an error, and the scorers skip errored steps.
+        return [
+            replace(s, error=s.error or f"trace unreadable: {reason}", error_kind=TRACE_UNREADABLE)
+            if i in message_steps
+            else s
+            for i, s in enumerate(steps)
+        ]
+    if turns is None:
+        return steps
+    for position, (tools, models) in zip(message_steps, turns, strict=True):
+        steps[position] = replace(
+            steps[position],
+            tool_calls=tuple(tools),
+            model_calls=tuple(models),
+            refusals=refusals_from_calls(tools),
+        )
+    return steps

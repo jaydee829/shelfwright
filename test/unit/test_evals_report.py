@@ -1,0 +1,506 @@
+"""The run summary: counting rules, spread across repeats, persona overlap, the markdown.
+
+The maths runs on hand-built repeats; one test reads real evaluation runs back from a
+throwaway sqlite MLflow store. Nothing here opens a database or calls a model.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from agentic_librarian.evals import report
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import ModelPrice, Prices
+from agentic_librarian.evals.records import CaseRecord, ModelCall, Pick, ReaderState, StepRecord
+from agentic_librarian.evals.report import CaseResult, RepeatResult, summarise_repeats, to_markdown
+
+EMPTY = ReaderState(*(frozenset() for _ in range(6)))
+PRICES = Prices(
+    models={
+        "m": ModelPrice(input_per_million_usd=1.0, output_per_million_usd=2.0, source="test", read_on="2026-12-01")
+    },
+    search_per_1000_usd=10.0,
+    search_source="test",
+    search_read_on="2026-12-01",
+)
+PARAMS = {
+    "config.name": "baseline",
+    "models.librarian": "m",
+    "git_revision": "abc123",
+    "git_dirty": "False",
+    "snapshot_id": "20261215",
+    "case_set_hash": "f" * 64,
+    "prompt.librarian.version": "3",
+    "prompt.librarian.sha256": "ab" * 32,
+    "prompt.analyst.version": "1",
+    "prompt.analyst.sha256": "cd" * 32,
+    "today": "2026-12-15",
+}
+
+
+def _case(case_id: str, reader: str = "cosy", tags: tuple[str, ...] = (), say: str = "Something to read?") -> Case:
+    return Case.model_validate(
+        {"id": case_id, "reader": reader, "tags": list(tags), "steps": [{"say": say, "expect": {"move": "recommend"}}]}
+    )
+
+
+def _pick(work_id: str, title: str = "A Book") -> Pick:
+    return Pick(
+        pitch_id=f"p-{work_id}",
+        work_id=work_id,
+        title=title,
+        position=0,
+        state="pitched",
+        justification=None,
+        because_tropes=(),
+        because_title=None,
+        tropes=(),
+        styles={},
+        genres=(),
+    )
+
+
+def _record(case: Case, picks: tuple[Pick, ...] = (), calls: tuple[ModelCall, ...] = (), seconds: float = 2.0):
+    step = StepRecord(
+        index=1,
+        kind="message",
+        turn_id="t1",
+        text=case.steps[0].say or "",
+        reply="ok",
+        tool_calls=(),
+        model_calls=calls,
+        picks=picks,
+        refusals=(),
+        state_before=EMPTY,
+        state_after=EMPTY,
+        seconds=seconds,
+        error=None,
+        applicable=True,
+    )
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
+
+
+def _result(
+    case: Case,
+    scores: dict[str, bool | float | None],
+    *,
+    errors: frozenset[str] = frozenset(),
+    record: CaseRecord | None = None,
+    rationales: dict[str, str] | None = None,
+) -> CaseResult:
+    return CaseResult(
+        case=case,
+        record=record if record is not None else _record(case),
+        scores=scores,
+        errors=errors,
+        rationales=rationales or {},
+    )
+
+
+def _repeat(run_id: str, results: list[CaseResult], usd: float = 0.5) -> RepeatResult:
+    return RepeatResult(run_id=run_id, params=PARAMS, metrics={"measured_usd": usd}, cases=tuple(results))
+
+
+CASES = [_case(f"c{i}", tags=("smoke",) if i < 2 else ("recommend",)) for i in range(5)]
+
+
+def _two_repeats() -> list[RepeatResult]:
+    # Repeat 1: 3 of 4 checkable pass, one not checkable. Repeat 2: 4 of 4 pass, one scorer error.
+    first = [
+        _result(CASES[0], {"pick_count": True}),
+        _result(CASES[1], {"pick_count": True}),
+        _result(CASES[2], {"pick_count": False}, rationales={"pick_count": "step 1: presented 2 picks, wanted 3"}),
+        _result(CASES[3], {"pick_count": True}),
+        _result(CASES[4], {"pick_count": None}),
+    ]
+    second = [
+        _result(CASES[0], {"pick_count": True}),
+        _result(CASES[1], {"pick_count": True}),
+        _result(CASES[2], {"pick_count": True}),
+        _result(CASES[3], {"pick_count": True}),
+        _result(CASES[4], {"pick_count": None}, errors=frozenset({"pick_count"})),
+    ]
+    return [_repeat("run-1", first), _repeat("run-2", second)]
+
+
+def test_pass_rate_pools_repeats_and_spread_is_the_per_repeat_min_and_max() -> None:
+    summary = summarise_repeats(_two_repeats(), PRICES)
+
+    tally = summary.scorers["pick_count"]
+    assert (tally.passed, tally.failed, tally.not_checkable, tally.scorer_errors) == (7, 1, 1, 1)
+    assert tally.pass_rate == pytest.approx(0.875)
+    assert tally.spread == (pytest.approx(0.75), pytest.approx(1.0))
+    assert summary.run_ids == ("run-1", "run-2")
+    assert summary.measured_usd == pytest.approx(1.0)
+
+
+def test_tags_get_their_own_tallies_with_their_own_spread() -> None:
+    summary = summarise_repeats(_two_repeats(), PRICES)
+
+    smoke = summary.by_tag["smoke"]["pick_count"]
+    assert (smoke.passed, smoke.failed, smoke.not_checkable, smoke.scorer_errors) == (4, 0, 0, 0)
+    assert smoke.spread == (1.0, 1.0)
+    recommend = summary.by_tag["recommend"]["pick_count"]
+    assert (recommend.passed, recommend.failed, recommend.not_checkable, recommend.scorer_errors) == (3, 1, 1, 1)
+    assert recommend.spread == (pytest.approx(0.5), pytest.approx(1.0))
+
+
+def test_nothing_checkable_is_no_rate_not_zero_or_one_hundred_percent() -> None:
+    results = [_result(CASES[0], {"why_grounded": None}), _result(CASES[1], {"why_grounded": None})]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    tally = summary.scorers["why_grounded"]
+    assert tally.pass_rate is None and tally.spread is None
+    assert tally.not_checkable == 2
+    markdown = to_markdown(summary)
+    row = next(line for line in markdown.splitlines() if line.startswith("| why_grounded "))
+    assert "n/a" in row and "0.0%" not in row and "100.0%" not in row
+
+
+def test_a_scorer_error_is_neither_a_pass_nor_a_fail() -> None:
+    results = [_result(CASES[0], {"presented": None}, errors=frozenset({"presented"}))]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    tally = summary.scorers["presented"]
+    assert (tally.passed, tally.failed, tally.not_checkable, tally.scorer_errors) == (0, 0, 0, 1)
+    assert tally.pass_rate is None
+
+
+def test_a_rate_scorer_is_averaged_not_counted_as_pass_or_fail() -> None:
+    results = [_result(CASES[0], {"refusal_rate": 0.5}), _result(CASES[1], {"refusal_rate": 0.0})]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    tally = summary.scorers["refusal_rate"]
+    assert (tally.passed, tally.failed) == (0, 0)
+    assert tally.mean == pytest.approx(0.25)
+    assert tally.pass_rate is None
+
+
+def test_persona_overlap_pairs_different_personas_on_the_same_generic_request() -> None:
+    cosy = _case("generic-cosy", reader="cosy", tags=("generic",))
+    dark = _case("generic-dark", reader="dark", tags=("generic",))
+    cosy_again = _case("generic-cosy-2", reader="cosy", tags=("generic",))
+    other_request = _case("generic-other", reader="dark", tags=("generic",), say="Something funny?")
+    untagged = _case("plain", reader="dark")
+    results = [
+        _result(cosy, {}, record=_record(cosy, (_pick("w1"), _pick("w2"), _pick("w3")))),
+        _result(dark, {}, record=_record(dark, (_pick("w2"), _pick("w3"), _pick("w4")))),
+        # Same persona as `cosy`: not a pair. Different request: not a pair. Not generic: ignored.
+        _result(cosy_again, {}, record=_record(cosy_again, (_pick("w9"),))),
+        _result(other_request, {}, record=_record(other_request, (_pick("w1"), _pick("w2"), _pick("w3")))),
+        _result(untagged, {}, record=_record(untagged, (_pick("w1"), _pick("w2"), _pick("w3")))),
+    ]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    # cosy vs dark: {w2, w3} / {w1..w4} = 0.5; cosy-2 vs dark: {} / {w2, w3, w4, w9} = 0.
+    assert summary.overlap_pairs == 2
+    assert summary.persona_overlap == pytest.approx(0.25)
+
+
+def test_persona_overlap_is_none_without_a_pair() -> None:
+    lone = _case("generic-cosy", reader="cosy", tags=("generic",))
+    summary = summarise_repeats([_repeat("run-1", [_result(lone, {})])], PRICES)
+
+    assert summary.persona_overlap is None and summary.overlap_pairs == 0
+    assert "Persona overlap: n/a" in to_markdown(summary)
+
+
+def test_cost_and_speed_are_weighted_by_message_steps() -> None:
+    call = ModelCall("Librarian", "m", None, 1_000_000, 0, None)
+    one = _record(CASES[0], calls=(call,), seconds=2.0)
+    two = _record(CASES[1], calls=(call, call, call), seconds=4.0)
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(CASES[0], {}, record=one), _result(CASES[1], {}, record=two)])], PRICES
+    )
+
+    assert summary.measures["message_steps"] == 2
+    assert summary.measures["model_calls_per_step"] == pytest.approx(2.0)
+    assert summary.measures["cost_usd_per_step"] == pytest.approx(2.0)
+    assert summary.measures["seconds_per_step"] == pytest.approx(3.0)
+
+
+def test_untraced_and_early_failed_steps_add_up_missing_metrics_as_zero() -> None:
+    one = RepeatResult("r1", PARAMS, {"steps_calls_not_traced": 2.0}, (_result(CASES[0], {}),))
+    two = RepeatResult("r2", PARAMS, {"steps_failed_before_model_call": 1.0}, (_result(CASES[0], {}),))
+    summary = summarise_repeats([one, two], PRICES)
+
+    assert (summary.steps_calls_not_traced, summary.steps_failed_before_model_call) == (2, 1)
+    markdown = to_markdown(summary)
+    assert "whose model calls were not traced: 2" in markdown
+    assert "failed before their first model call: 1" in markdown
+    quiet = to_markdown(summarise_repeats([RepeatResult("r3", PARAMS, {}, (_result(CASES[0], {}),))], PRICES))
+    assert "not traced" not in quiet and "before their first model call" not in quiet
+
+
+def test_markdown_names_every_scorer_the_parameters_and_the_not_checkable_counts() -> None:
+    results = [
+        _result(CASES[0], {"pick_count": True, "no_held_back": None, "refusal_rate": 0.25}),
+        _result(CASES[2], {"pick_count": False, "no_held_back": True, "refusal_rate": None}),
+    ]
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    for name in ("pick_count", "no_held_back", "refusal_rate"):
+        assert f"| {name} |" in markdown
+    assert "Not checkable" in markdown
+    held_back = next(line for line in markdown.splitlines() if line.startswith("| no_held_back "))
+    assert [cell.strip() for cell in held_back.strip("|").split("|")][:5] == ["no_held_back", "1", "0", "1", "0"]
+    for key, value in PARAMS.items():
+        if not key.startswith("prompt."):
+            assert f"| {key} | {value} |" in markdown
+    # Prompts get their own table: name, version and the digest's first 12 characters.
+    assert "| librarian | 3 | abababababab |" in markdown and "| analyst | 1 | cdcdcdcdcdcd |" in markdown
+    assert "ab" * 32 not in markdown
+    assert markdown.index("| config.name |") < markdown.index("| pick_count |")
+    assert "run-1" in markdown
+
+
+def test_markdown_lists_synthetic_failures_with_their_evidence() -> None:
+    markdown = to_markdown(summarise_repeats(_two_repeats(), PRICES))
+
+    assert "c2" in markdown and "presented 2 picks, wanted 3" in markdown
+
+
+def test_markdown_never_names_a_real_readers_titles_or_works() -> None:
+    marker = "MARKER-TITLE-7f3a"
+    real = _case("real-a-generic", reader="reader_a", tags=("generic",))
+    synthetic = _case("synthetic-generic", reader="cosy", tags=("generic",))
+    record = _record(real, (_pick("work-marker-1d2e", title=marker),))
+    results = [
+        _result(
+            real,
+            {"no_already_read": False, "pick_count": True},
+            record=record,
+            rationales={"no_already_read": f"step 1: pick 1 {marker!r} (work work-marker-1d2e) is already read"},
+        ),
+        _result(synthetic, {"no_already_read": True, "pick_count": True}, record=_record(synthetic, (_pick("w1"),))),
+    ]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+    markdown = to_markdown(summary)
+
+    assert marker not in markdown
+    assert "work-marker-1d2e" not in markdown
+    assert "real-a-generic" not in markdown
+    # Its counts still reach the totals.
+    assert summary.scorers["no_already_read"].failed == 1
+    assert "1 failure in the real readers' cases" in markdown
+
+
+def test_each_runs_case_count_is_carried_and_shown() -> None:
+    summary = summarise_repeats(_two_repeats(), PRICES)
+
+    assert summary.cases_read == (5, 5)
+    assert summary.warnings == ()
+    markdown = to_markdown(summary)
+    assert "| run-1 | 5 |" in markdown and "| run-2 | 5 |" in markdown
+    assert markdown.index("Cases read") < markdown.index("## All cases")
+
+
+def test_a_run_with_no_cases_is_refused_naming_the_run() -> None:
+    with pytest.raises(report.EmptyRunError, match="run-empty"):
+        summarise_repeats([_two_repeats()[0], RepeatResult("run-empty", PARAMS, {}, ())], PRICES)
+
+
+def test_repeats_of_one_configuration_reading_different_case_counts_are_warned_about() -> None:
+    first, second = _two_repeats()
+    short = RepeatResult("run-2", PARAMS, {}, second.cases[:3])
+    other_config = RepeatResult("run-3", {**PARAMS, "config.name": "other"}, {}, second.cases[:1])
+    summary = summarise_repeats([first, short, other_config], PRICES)
+
+    (warning,) = summary.warnings
+    assert "baseline" in warning and "run-1: 5" in warning and "run-2: 3" in warning
+    assert f"Warning: {warning}" in to_markdown(summary)
+
+
+def test_the_real_readers_are_the_ones_the_copy_knows() -> None:
+    from agentic_librarian.evals.readers import READER_EMAIL_ENV
+
+    assert frozenset(READER_EMAIL_ENV) == report.REAL_READERS
+
+
+# --- reading runs back from MLflow ------------------------------------------------------------
+
+
+@pytest.fixture()
+def mlflow_store(tmp_path: Path) -> Iterator[str]:
+    """A throwaway tracking store, with MLflow's process-wide tracking settings restored."""
+    import mlflow
+    from mlflow.tracking._tracking_service import utils as tracking_utils
+
+    saved_env = dict(os.environ)
+    saved_uri, saved_experiment = tracking_utils._tracking_uri, mlflow.tracking.fluent._active_experiment_id
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    try:
+        yield uri
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        tracking_utils._tracking_uri = saved_uri
+        mlflow.tracking.fluent._active_experiment_id = saved_experiment
+
+
+def test_summarise_reads_back_what_the_real_suite_writes(
+    mlflow_store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_suite with only the database steps and the case runner faked: the parameters,
+    the prompt artifacts, the cost metrics and the scorer feedback are the suite's own."""
+    import mlflow
+    from mlflow.genai.scorers import scorer
+
+    from agentic_librarian.evals import runner, suite
+    from agentic_librarian.evals.config import EvalConfig, SpendLedger
+    from agentic_librarian.evals.scorers import mlflow_scorers
+
+    def configure(uri: str, experiment: str) -> str:
+        os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
+        mlflow.set_tracking_uri(uri)
+        if mlflow.get_experiment_by_name(experiment) is None:
+            mlflow.create_experiment(experiment, artifact_location=(tmp_path / "artifacts").as_uri())
+        return mlflow.set_experiment(experiment).experiment_id
+
+    calls: dict[str, int] = {}
+    model_call = ModelCall("Librarian", "m", None, 1000, 10, None)
+    picks = {"one": 3, "two": 1, "three": 3}
+
+    def fake_run_case(case: Case, **kwargs: object) -> CaseRecord:
+        calls[case.id] = calls.get(case.id, 0) + 1
+        fields: dict[str, object] = {
+            "turn_id": "t",
+            "picks": tuple(_pick(f"{case.id}-w{i}") for i in range(picks[case.id])),
+            "model_calls": (model_call,),
+        }
+        if calls[case.id] == 2 and case.id == "two":
+            fields["model_calls"] = ()  # ran, but the trace caught no model call
+        if calls[case.id] == 2 and case.id == "three":
+            fields.update(model_calls=(), picks=(), error="RuntimeError: failed before the model")
+        return CaseRecord(case_id=case.id, reader=case.reader, steps=(runner._step_record(case, 0, **fields),))
+
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": None}, date.today()))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: type("M", (), {"snapshot_id": "20261215"})())
+    monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
+    monkeypatch.setattr(suite, "_check_usage", lambda manager, records: None)
+    monkeypatch.setattr(suite, "configure_tracing", configure)
+    monkeypatch.setattr(
+        suite, "create_run_database", lambda admin, template, key: f"postgresql://u:p@localhost/eval_run_{key}"
+    )
+    monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: None)
+    monkeypatch.setattr(suite, "run_case", fake_run_case)
+    monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
+    prices = tmp_path / "prices.toml"
+    prices.write_text(
+        'search_per_1000_usd = 10.0\nsearch_source = "t"\nsearch_read_on = 2026-12-01\n'
+        '[models.m]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\nsource = "t"\nread_on = 2026-12-01\n',
+        encoding="utf-8",
+    )
+
+    @scorer(name="always_breaks")
+    def always_breaks(outputs: dict) -> bool:
+        raise RuntimeError("scorer bug")
+
+    config = EvalConfig(
+        name="t",
+        models=dict.fromkeys(("librarian", "analyst", "critic", "explorer"), "m"),
+        repeats=2,
+        workers=1,
+        max_usd=5.0,
+    )
+    cases = [_case("one", tags=("smoke",)), _case("two"), _case("three")]
+    # The second repeat has unmeasured steps, so the suite stops after it with this error.
+    with pytest.raises(suite.UnmeasuredCallsError):
+        suite.run_suite(
+            config,
+            cases,
+            admin_url="postgresql://u:p@localhost/postgres",
+            template="eval_base_20261215",
+            tracking_uri=mlflow_store,
+            experiment="report-round-trip",
+            scorers=[*mlflow_scorers(), always_breaks],
+            prices_path=prices,
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+    experiment = mlflow.get_experiment_by_name("report-round-trip")
+    runs = mlflow.search_runs([experiment.experiment_id], output_format="list", order_by=["attributes.start_time ASC"])
+    run_ids = [run.info.run_id for run in runs]
+
+    summary = report.summarise(run_ids, prices_path=prices)
+
+    assert len(run_ids) == 2 and summary.run_ids == tuple(run_ids)
+    assert summary.cases_read == (3, 3)
+    assert summary.params[0]["config.name"] == "t" and summary.measured_usd > 0
+    assert (summary.steps_calls_not_traced, summary.steps_failed_before_model_call) == (1, 1)
+    # Repeat 1: one and three present 3 (pass), two presents 1 (fail). Repeat 2: three errored.
+    pick_count = summary.scorers["pick_count"]
+    assert (pick_count.passed, pick_count.failed, pick_count.not_checkable, pick_count.scorer_errors) == (3, 2, 1, 0)
+    assert pick_count.spread == (pytest.approx(0.5), pytest.approx(2 / 3))
+    assert summary.by_tag["smoke"]["pick_count"].passed == 2
+    assert summary.scorers["always_breaks"].scorer_errors == 6
+
+    markdown = to_markdown(summary)
+    assert "whose model calls were not traced: 1" in markdown
+    assert "failed before their first model call: 1" in markdown
+    assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
+    versions = suite.prompt_versions()
+    assert set(versions) == {"analyst", "explorer", "critic", "critic_verdict", "librarian"}
+    for name, prompt in versions.items():
+        assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown
+
+
+# --- errors, reroutes and prices (what was measured) ------------------------------------------
+
+
+def _errored(case: Case, error_kind: str | None) -> CaseResult:
+    from dataclasses import replace
+
+    record = _record(case)
+    step = replace(record.steps[0], error="boom", error_kind=error_kind)
+    return _result(case, {"pick_count": None}, record=replace(record, steps=(step,)))
+
+
+def test_errored_steps_and_cases_are_counted_by_kind_per_repeat() -> None:
+    cases = [_case(f"e{i}") for i in range(10)]
+    results = [_errored(cases[0], "timed_out"), _errored(cases[1], None)]
+    results += [_result(c, {"pick_count": True}) for c in cases[2:]]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    (errors,) = summary.errors
+    assert errors.message_steps == 10 and errors.errored_cases == 2
+    # An old record without a kind: no model call, so it failed before one.
+    assert errors.by_kind == {"timed_out": 1, "failed_before_model_call": 1}
+    assert errors.share == pytest.approx(0.2)
+    text = to_markdown(summary)
+    assert "timed_out" in text and "failed_before_model_call" in text
+    # 20% is past the 10% warning line, but not past the 20% exit line.
+    assert any("20.0% of its message steps errored" in w for w in summary.warnings)
+    assert summary.too_many_errors is False
+
+
+def test_a_run_with_more_than_a_fifth_errored_makes_the_report_fail() -> None:
+    cases = [_case(f"e{i}") for i in range(4)]
+    results = [_errored(cases[0], "call_ceiling"), *(_result(c, {"pick_count": True}) for c in cases[1:])]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+    assert summary.too_many_errors is True
+
+
+def test_answering_models_are_listed_per_agent_and_a_reroute_warns() -> None:
+    calls = (ModelCall("Librarian", "m", "m-001", 10, 1, None), ModelCall("Explorer", "m", "other-model", 10, 1, None))
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(CASES[0], {}, record=_record(CASES[0], calls=calls))])], PRICES
+    )
+    assert summary.answering_models == {"Explorer": ("other-model",), "Librarian": ("m-001",)}
+    assert any("rerouted" in w for w in summary.warnings)
+    text = to_markdown(summary)
+    assert "other-model" in text and "m-001" in text
+
+
+def test_a_prices_file_unlike_the_runs_is_warned_about() -> None:
+    params = {**PARAMS, "prices_sha256": "0" * 64}
+    repeat = RepeatResult(run_id="run-1", params=params, metrics={}, cases=(_result(CASES[0], {}),))
+    summary = summarise_repeats([repeat], PRICES, prices_sha256="1" * 64)
+    assert any("prices file" in w for w in summary.warnings)
+    same = summarise_repeats([repeat], PRICES, prices_sha256="0" * 64)
+    assert not any("prices file" in w for w in same.warnings)

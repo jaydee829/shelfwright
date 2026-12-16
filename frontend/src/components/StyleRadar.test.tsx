@@ -16,6 +16,17 @@ describe('StyleRadar', () => {
     expect(fig.getAttribute('aria-label')).toMatch(/pace/i)
   })
 
+  it('names each overlaid series on the reader axes, and can leave the reader out', () => {
+    const overlay = { key: 'author-0', label: 'Le Guin', scores: { ...full, pace: 0.25 }, slot: 0 }
+    const { rerender } = render(<StyleRadar radar={full} overlays={[overlay]} />)
+    const label = () => screen.getByRole('img').getAttribute('aria-label') ?? ''
+    expect(label()).toMatch(/your reading: pace 70%.*le guin: pace 25%/i)
+
+    rerender(<StyleRadar radar={full} overlays={[overlay]} showReader={false} />)
+    expect(label()).not.toMatch(/your reading:/i)
+    expect(label()).toMatch(/le guin: pace 25%/i)
+  })
+
   it('shows the gathering message when radar is undefined', () => {
     render(<StyleRadar radar={undefined} />)
     expect(screen.getByText(/gathering your style/i)).toBeInTheDocument()

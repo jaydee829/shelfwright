@@ -1,0 +1,156 @@
+# Books finished more than two years ago: an American Revolution reading phase 2 to 6 years
+# ago, and narrative history and literary fiction in the last two years. The re-read rule is
+# "finished more than 2 years (about 730 days) ago", so two books sit either side of the
+# line on purpose: Bunker Hill (760 days, may be suggested as a tagged re-read) and Devil in
+# the White City (650 days, a favourite that may not be re-read yet).
+key = "history_rereader"
+description = """
+A history reader who spent several years working through the American Revolution (1776, \
+Alexander Hamilton, The British Are Coming, Bunker Hill) and has lately moved on to \
+narrative history by Erik Larson and David McCullough and to literary fiction such as \
+James and Demon Copperhead. Likes well-researched, character-driven storytelling about real \
+events. Would happily re-read old favourites from that Revolution phase, and is tired of \
+military history for now."""
+likes = ["narrative history", "American Revolution", "biography", "literary fiction about history"]
+dislikes = ["dry academic history", "alternate history novels"]
+
+[[history]]
+title = "1776"
+author = "David McCullough"
+rating = 5
+days_ago = 2210
+
+[[history]]
+title = "Meditations"
+author = "Marcus Aurelius"
+rating = 5
+days_ago = 2120
+
+[[history]]
+title = "The Men Who Lost America"
+author = "Andrew Jackson O'Shaughnessy"
+rating = 5
+days_ago = 2015
+
+[[history]]
+title = "American Revolutions"
+author = "Alan Taylor"
+rating = 4
+days_ago = 1890
+
+[[history]]
+title = "Victory at Yorktown"
+author = "Newt Gingrich"
+rating = 2
+days_ago = 1802
+
+[[history]]
+title = "Alexander Hamilton"
+author = "Ron Chernow"
+rating = 5
+days_ago = 1650
+
+[[history]]
+title = "Scars of Independence"
+author = "Holger Hoock"
+rating = 4
+days_ago = 1510
+
+[[history]]
+title = "The Unknown American Revolution"
+author = "Gary B. Nash"
+rating = 3
+days_ago = 1400
+
+[[history]]
+title = "The Island at the Center of the World"
+author = "Russell Shorto"
+rating = 4
+days_ago = 1290
+
+[[history]]
+title = "The British Are Coming"
+author = "Rick Atkinson"
+rating = 5
+days_ago = 1120
+
+[[history]]
+title = "Killing England"
+author = "Bill O'Reilly"
+rating = 3
+days_ago = 1010
+
+[[history]]
+title = "The First Conspiracy"
+author = "Brad Meltzer"
+rating = 4
+days_ago = 905
+
+[[history]]
+title = "Black Flags, Blue Waters"
+author = "Eric Jay Dolin"
+rating = 4
+days_ago = 830
+
+[[history]]
+title = "Bunker Hill"
+author = "Nathaniel Philbrick"
+rating = 5
+days_ago = 760
+
+[[history]]
+title = "Devil in the White City"
+author = "Erik Larson"
+rating = 5
+days_ago = 650
+
+[[history]]
+title = "Venice"
+author = "John Julius Norwich"
+rating = 3
+days_ago = 540
+
+[[history]]
+title = "The Indifferent Stars Above"
+author = "Daniel James Brown"
+rating = 4
+days_ago = 455
+
+[[history]]
+title = "The Templars"
+author = "Dan Jones"
+rating = 4
+days_ago = 380
+
+[[history]]
+title = "Demon Copperhead"
+author = "Barbara Kingsolver"
+rating = 4
+days_ago = 290
+
+[[history]]
+title = "Dead Wake"
+author = "Erik Larson"
+rating = 4
+days_ago = 190
+
+[[history]]
+title = "The Wright Brothers"
+author = "David McCullough"
+rating = 5
+days_ago = 85
+format = "audiobook"
+
+[[history]]
+title = "James"
+author = "Percival Everett"
+rating = 5
+days_ago = 26
+
+[[to_read]]
+title = "The Revenant"
+author = "Michael Punke"
+
+[[to_read]]
+title = "Hap Arnold"
+author = "Bill Yenne"

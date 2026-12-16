@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatHandlers, Conversation } from '../api/client'
+import type { ChatHandlers, ChatMessage, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
 vi.mock('../api/client', () => ({
@@ -41,6 +41,10 @@ function openStream() {
     return done.promise
   })
   return {
+    /** What the view passed for this turn (the conversation it continues, #264). */
+    sentFor: () => handlers!.conversationId ?? null,
+    conversation: (id: string, startedNew: boolean, moved?: { messages?: ChatMessage[] }) =>
+      act(() => handlers!.onConversation?.({ id, startedNew, moved: moved !== undefined, messages: moved?.messages })),
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
     books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
     error: (detail: string) => act(() => handlers!.onError(detail)),
@@ -100,6 +104,52 @@ describe('ChatView', () => {
     await userEvent.click(screen.getByRole('button', { name: /new chat/i }))
     await waitFor(() => expect(screen.queryByText('old thread')).not.toBeInTheDocument())
     expect(vi.mocked(newConversation)).toHaveBeenCalled()
+  })
+
+  describe('New chat sits in the message bar', () => {
+    it('is inside the message form, is not its submit control, and tabs New chat, text box, Send', async () => {
+      render(<ChatView />)
+      const box = await screen.findByPlaceholderText(/ask the librarian/i)
+      const form = box.closest('form')!
+      expect(form).toContainElement(newChatButton())
+      expect(newChatButton()).toHaveAttribute('type', 'button')
+      expect(sendButton()).toHaveAttribute('type', 'submit')
+      await userEvent.type(box, 'x')
+      await userEvent.tab({ shift: true })
+      expect(newChatButton()).toHaveFocus()
+      await userEvent.tab()
+      expect(box).toHaveFocus()
+      await userEvent.tab()
+      expect(sendButton()).toHaveFocus()
+    })
+
+    it('Enter in the text box sends the message and does not start a new chat', async () => {
+      vi.mocked(streamChat).mockImplementation(async (_m: string, h: ChatHandlers) => h.onText('ok'))
+      render(<ChatView />)
+      await userEvent.type(await screen.findByPlaceholderText(/ask the librarian/i), 'hello{Enter}')
+      await waitFor(() => expect(vi.mocked(streamChat)).toHaveBeenCalledWith('hello', expect.anything()))
+      expect(vi.mocked(newConversation)).not.toHaveBeenCalled()
+    })
+
+    it('disables New chat and Send while a reply streams', async () => {
+      const stream = openStream()
+      render(<ChatView />)
+      await userEvent.type(await screen.findByPlaceholderText(/ask the librarian/i), 'hi{Enter}')
+      await waitFor(() => expect(newChatButton()).toBeDisabled())
+      expect(sendButton()).toBeDisabled()
+      await stream.finish()
+      await waitFor(() => expect(newChatButton()).toBeEnabled())
+    })
+
+    it('shows an alert in the message bar when starting a new chat fails', async () => {
+      vi.mocked(newConversation).mockRejectedValueOnce(new Error('503'))
+      render(<ChatView />)
+      const box = await screen.findByPlaceholderText(/ask the librarian/i)
+      await userEvent.click(newChatButton())
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent("Couldn't start a new chat")
+      expect(box.closest('form')).toContainElement(alert)
+    })
   })
 
   it('shows a live trail step for a mapped agent, then a collapsed trail after the reply', async () => {
@@ -496,6 +546,208 @@ describe('ChatView', () => {
       await userEvent.click(newChatButton())
 
       await waitFor(() => expect(bookGroups()).toHaveLength(0))
+    })
+  })
+
+  describe('a dormant conversation (#264)', () => {
+    const yesterday = () => {
+      const d = new Date()
+      d.setDate(d.getDate() - 1)
+      return d.toISOString()
+    }
+    const earlier = [
+      { role: 'user' as const, content: 'something with dragons' },
+      { role: 'assistant' as const, content: 'Try Temeraire.' },
+    ]
+    const dormant = (): Conversation => ({
+      id: null,
+      messages: [],
+      resumable: { id: 'c0', last_active_at: yesterday(), messages: earlier },
+    })
+    const continueButton = () => screen.queryByRole('button', { name: /continue your earlier chat/i })
+
+    it('opens blank with a quiet offer to continue, saying when, and not the earlier messages', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      expect(await screen.findByRole('button', { name: /continue your earlier chat/i })).toBeInTheDocument()
+      expect(screen.getByText('from yesterday')).toBeInTheDocument()
+      expect(bubbles()).toEqual([])
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(sendButton()).toBeEnabled()
+      expect(newChatButton()).toBeEnabled()
+    })
+
+    it('Continue shows the earlier messages, and the next message continues that conversation', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+
+      expect(bubbles()).toEqual(['user: something with dragons', 'assistant: Try Temeraire.'])
+      expect(continueButton()).not.toBeInTheDocument()
+      expect(getCurrentConversation).toHaveBeenCalledTimes(1) // the offer carried the messages
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'more like that{enter}')
+      expect(turn.sentFor()).toBe('c0')
+      await turn.conversation('c0', false)
+      await turn.text('Try Uprooted.')
+      await turn.finish()
+      expect(bubbles()).toEqual([
+        'user: something with dragons',
+        'assistant: Try Temeraire.',
+        'user: more like that',
+        'assistant: Try Uprooted.',
+      ])
+    })
+
+    it('a message in the blank chat starts a new conversation and withdraws the offer', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      const first = openStream()
+      await userEvent.type(composer(), 'a fresh question{enter}')
+      expect(first.sentFor()).toBeNull()
+      await first.conversation('c7', true)
+      // withdrawn once the server says it started a conversation, not before (review F3)
+      expect(continueButton()).not.toBeInTheDocument()
+      await first.text('Happy to help.')
+      await first.finish()
+      expect(bubbles()).toEqual(['user: a fresh question', 'assistant: Happy to help.'])
+
+      // the next message carries on in the conversation the server started
+      const second = openStream()
+      await userEvent.type(composer(), 'and another{enter}')
+      expect(second.sentFor()).toBe('c7')
+      await second.finish()
+    })
+
+    it('a Continue that arrived too late shows the new thread with only the new message', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'still there?{enter}')
+      await turn.conversation('c8', true)
+      await turn.text('A new chat, then.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual(['user: still there?', 'assistant: A new chat, then.'])
+      const next = openStream()
+      await userEvent.type(composer(), 'ok{enter}')
+      expect(next.sentFor()).toBe('c8')
+      await next.finish()
+    })
+
+    it('Continue puts focus in the message box (review F4)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await userEvent.click(await screen.findByRole('button', { name: /continue your earlier chat/i }))
+      expect(composer()).toHaveFocus()
+    })
+
+    it('a send from the blank chat that fails before the server answers keeps the offer (review F3)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'a fresh question{enter}')
+      await turn.error('Daily limit reached.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual(['user: a fresh question', 'assistant: Daily limit reached.'])
+      await userEvent.click(screen.getByRole('button', { name: /continue your earlier chat/i }))
+      expect(bubbles()).toEqual(['user: something with dragons', 'assistant: Try Temeraire.'])
+      const next = openStream()
+      await userEvent.type(composer(), 'back to it{enter}')
+      expect(next.sentFor()).toBe('c0')
+      await next.finish()
+    })
+
+    it('a turn moved into the newest conversation shows that thread with this exchange (review F1)', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'from the laptop{enter}')
+      expect(turn.sentFor()).toBe('c1')
+      await turn.conversation('c5', false, {
+        messages: [
+          { role: 'user', content: 'from the phone' },
+          { role: 'assistant', content: 'Phone reply.' },
+        ],
+      })
+      await turn.text('Laptop reply.')
+      await turn.finish()
+
+      expect(bubbles()).toEqual([
+        'user: from the phone',
+        'assistant: Phone reply.',
+        'user: from the laptop',
+        'assistant: Laptop reply.',
+      ])
+      expect(getCurrentConversation).toHaveBeenCalledTimes(1) // the event carried the thread
+      const next = openStream()
+      await userEvent.type(composer(), 'again{enter}')
+      expect(next.sentFor()).toBe('c5')
+      await next.finish()
+    })
+
+    it('a moved turn without the thread shows this exchange alone', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+      const turn = openStream()
+      await userEvent.type(composer(), 'from the laptop{enter}')
+      await turn.conversation('c5', false, {})
+      await turn.text('Laptop reply.')
+      await turn.finish()
+      expect(bubbles()).toEqual(['user: from the laptop', 'assistant: Laptop reply.'])
+    })
+
+    it('an active conversation keeps sending its own id', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: earlier, resumable: null })
+      render(<ChatView />)
+      expect(await screen.findByText('Try Temeraire.')).toBeInTheDocument()
+      expect(continueButton()).not.toBeInTheDocument()
+      const turn = openStream()
+      await userEvent.type(composer(), 'hello{enter}')
+      expect(turn.sentFor()).toBe('c1')
+      await turn.finish()
+    })
+
+    it('an expired conversation opens blank with no offer', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: null, messages: [], resumable: null })
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      expect(continueButton()).not.toBeInTheDocument()
+      expect(bubbles()).toEqual([])
+    })
+
+    it('New chat withdraws the offer and continues the conversation it created', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue(dormant())
+      render(<ChatView />)
+      await screen.findByRole('button', { name: /continue your earlier chat/i })
+
+      await userEvent.click(newChatButton())
+      await waitFor(() => expect(continueButton()).not.toBeInTheDocument())
+
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      expect(turn.sentFor()).toBe('c2')
+      await turn.finish()
+    })
+
+    it('offers nothing until the conversation has loaded', async () => {
+      const load = deferred<Conversation>()
+      vi.mocked(getCurrentConversation).mockReturnValueOnce(load.promise)
+      render(<ChatView />)
+      expect(continueButton()).not.toBeInTheDocument() // nothing offered before the load answers
+      await act(async () => load.resolve(dormant()))
+      expect(continueButton()).toBeEnabled()
     })
   })
 })

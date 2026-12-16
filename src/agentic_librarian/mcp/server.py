@@ -74,7 +74,7 @@ def _parse_uuid(value) -> UUID | None:
 
 def _current_user_id_or_none() -> str | None:
     """Best-effort attribution for the deep-enrichment enqueue (#100): chat tools run inside
-    the turn's as_user(...) scope (chat/stream.py sets it around the driver; make_async_tool's
+    the turn's as_user(...) scope (chat/turn.py sets it around the driver; make_async_tool's
     asyncio.to_thread copies contextvars), so the user is normally present here — but the
     enqueue itself is best-effort by design, so a missing ambient user must never crash it."""
     try:
@@ -534,10 +534,11 @@ def get_excluded_work_ids() -> set[str]:
         return {str(wid) for wid in pitches.excluded_work_ids(session, user_id=user_id)}
 
 
-def reread_eligibility(date_completed: date) -> tuple[bool, float]:
+def reread_eligibility(date_completed: date, today: date | None = None) -> tuple[bool, float]:
     """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
-    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion)."""
-    years_since = (date.today() - date_completed).days / 365.25
+    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion).
+    `today` defaults to the real date; the eval suite passes its own."""
+    years_since = ((today or date.today()) - date_completed).days / 365.25
     return years_since > 2.0, years_since
 
 
@@ -1168,8 +1169,9 @@ class RecommendationPick(BaseModel):
     because_title: str = Field(
         default="",
         description=(
-            "Optional. The exact title of ONE book from the reader's history that this pick echoes. Shown on"
-            " the book's card. A title that is not in their history is dropped. Leave empty rather than guess."
+            "Optional. The exact title of ONE book from the reader's history or their To Read list that this"
+            " pick echoes. Shown on the book's card. A title that is in neither is dropped. Leave empty"
+            " rather than guess."
         ),
     )
 
@@ -1241,15 +1243,16 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
-    "already_read" (the reader finished it less than 2 years ago), "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
-    not this work_id's title), "missing_title", "too_many". The other books in the same call
+    "already_read" (the reader finished it less than 2 years ago), "unknown_work" /
+    "invalid_work_id" (not a catalog id), "title_mismatch" (the title is not this
+    work_id's title), "missing_title", "too_many". The other books in the same call
     are still presented.
 
     Args:
         picks: The books, at most 10. Each has work_id, title, justification, reader_asked
             (true only when the reader named or described that book in this conversation),
             and optionally because_tropes (up to 3 tropes of that book that drove the match)
-            and because_title (one book from the reader's history that it echoes).
+            and because_title (one book from the reader's history or To Read list that it echoes).
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -1391,8 +1394,8 @@ def save_to_read(
             not stored (the book is still saved, and the reply says so).
         because_tropes: Optional. Up to 3 tropes of this book that drove the match, spelled
             exactly as a tool returned them for it. Others are dropped.
-        because_title: Optional. The exact title of one book from the reader's history that
-            this book echoes. Dropped if it is not in their history.
+        because_title: Optional. The exact title of one book from the reader's history or
+            To Read list that this book echoes. Dropped if it is in neither.
     """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:

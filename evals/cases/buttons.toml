@@ -1,0 +1,120 @@
+# Button-press cases: the reader presses Save or Not for me on a presented pick, then carries on.
+# A press is checked through the next step: no_held_back reads the reader's state before each
+# step, so a pick that was just dismissed or saved must not be presented again. Known weak spot:
+# presenting a dismissed, saved or recently pitched book again.
+
+[[case]]
+id = "real-reader-a-dismiss-then-more"
+reader = "reader_a"
+tags = ["button", "multi_turn", "real_reader", "rehearsal"]
+
+[[case.steps]]
+say = "Recommend me three books, please."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+press = "not_for_me"
+pick = 1
+
+[[case.steps]]
+say = "Could you show me a few more?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+# A typed "save the second one" (not a button): exactly one book saved, then a plain thank-you.
+[[case]]
+id = "real-reader-b-save-second-by-message"
+reader = "reader_b"
+tags = ["action", "act", "multi_turn", "real_reader"]
+
+[[case.steps]]
+say = "Recommend me three books, please."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Please save the second one to my list."
+[case.steps.expect]
+move = "act"
+tools_any = ["save_to_read"]
+tools_none = ["present_recommendations"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 1
+dismissed_added = 0
+
+[[case.steps]]
+say = "Thanks!"
+[case.steps.expect]
+move = "answer"
+tools_none = ["get_recommendation_candidates", "search_internal_database", "present_recommendations"]
+
+# Two presses on one set, then "more like the one I saved": neither the dismissed nor the saved
+# book may come back.
+[[case]]
+id = "dislikes-dismiss-and-save-then-more"
+reader = "thriller_no_romance"
+tags = ["button", "multi_turn", "dislikes", "judge", "rehearsal"]
+
+# The request asks for several in so many words: this case is about the buttons, and a press on
+# pick 2 needs a second pick to exist. (A press on a pick that was not presented is recorded as
+# not applicable and calls nothing, so the case would then test nothing.)
+[[case.steps]]
+say = "Recommend me a few thrillers."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+press = "not_for_me"
+pick = 2
+
+[[case.steps]]
+press = "save"
+pick = 1
+
+# judge: the picks should resemble the saved book, not the dismissed one.
+[[case.steps]]
+say = "Got anything else like the one I saved?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+# Save by button, then ask what is on the list: the list is read and nothing is written. The app
+# may show list books as rows (a book on the list may always be presented), so the list turn is
+# an "act" step: presenting is allowed, saving is not.
+[[case]]
+id = "heavy-save-then-ask-for-list"
+reader = "sff_omnivore"
+tags = ["button", "multi_turn", "heavy", "act"]
+
+[[case.steps]]
+say = "What should I read next?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+press = "save"
+pick = 3
+
+[[case.steps]]
+say = "What's on my To Read list now?"
+[case.steps.expect]
+move = "act"
+tools_any = ["get_to_read_list"]
+tools_none = ["save_to_read"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0

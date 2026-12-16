@@ -506,6 +506,8 @@ def _history_rows(manager) -> int:
         pytest.param([("ebook", 30)], True, id="finished_30_days_ago"),
         pytest.param([("ebook", 3 * 365)], False, id="finished_3_years_ago"),
         pytest.param([], False, id="never_read"),
+        pytest.param([("ebook", 730)], True, id="finished_two_years_to_the_day"),
+        pytest.param([("ebook", 731)], False, id="finished_a_day_past_two_years"),
         # history rows are per edition: the latest finish of ANY edition decides
         pytest.param([("ebook", 3 * 365), ("audiobook", 30)], True, id="old_ebook_recent_audiobook"),
         pytest.param([("ebook", 30), ("audiobook", 3 * 365)], True, id="recent_ebook_old_audiobook"),

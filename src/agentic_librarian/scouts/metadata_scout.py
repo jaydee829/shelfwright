@@ -18,7 +18,7 @@ from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
 from agentic_librarian.core.search_log import log_audiobook_discarded
 from agentic_librarian.core.tiers import grounding_model_name
-from agentic_librarian.scouts import narrators
+from agentic_librarian.scouts import narrators, scout_prompts
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
 from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import (
@@ -745,15 +745,7 @@ class DirectKnowledgeScout(LLMScout):
             usable came back. Provider errors (key, quota, outage) propagate; ScoutManager
             prints a "scout failed" warning and carries on with the other scouts.
         """
-        prompt = f"""
-        Find the official audiobook duration and narrators for:
-        Title: {title}
-        Author: {author}
-
-        CRITICAL: Use the provided search results to verify these facts.
-        If the information is not definitively found, leave the fields empty.
-        DO NOT guess or provide info from your internal memory if it is not verified by search.
-        """
+        prompt = scout_prompts.render(scout_prompts.AUDIOBOOK_FACTS, title=title, author=author)
         try:
             answer = self._llm.generate_json(prompt, AudiobookFacts, grounded=True, caller=self.caller)
         except SchemaUnsupportedError:
@@ -768,20 +760,7 @@ class DirectKnowledgeScout(LLMScout):
 
     def _prompt_json_fallback(self, title: str, author: str) -> dict:
         """The pre-schema prompt, sent once through the path that reports the search record."""
-        prompt = f"""
-        Find the official audiobook duration and narrators for:
-        Title: {title}
-        Author: {author}
-
-        Return ONLY a raw JSON object with:
-        - title (string)
-        - narrators (list of strings)
-        - audio_minutes (int)
-
-        CRITICAL: Use the provided search results to verify these facts.
-        If the information is not definitively found, return an empty object {{}}.
-        DO NOT guess or provide info from your internal memory if it is not verified by search.
-        """
+        prompt = scout_prompts.render(scout_prompts.AUDIOBOOK_FACTS_JSON, title=title, author=author)
         answer = generate_with_grounding(self._llm, prompt)
         if record_proves_no_search(answer):
             log_audiobook_discarded(caller=self.caller, title=title, path="prompt_json_fallback")
@@ -834,20 +813,7 @@ class LLMTropeScout(LLMScout):
             or ``{}`` when there are none (GH #98: empty must be falsy so ScoutManager does not
             count the scout as a contributing source). Provider errors propagate.
         """
-        prompt = f"""
-        Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
-        Title: {title}
-        Author: {author}
-
-        For each trope, provide:
-        - trope_name: (standard name, e.g., 'The Chosen One', 'Found Family')
-        - description: (general definition of the trope)
-        - relevance_score: (float 0.0-1.0 indicating how central it is to this specific book)
-        - justification: (how this trope manifests in this specific book)
-
-        CRITICAL: Focus on narrative devices and archetypes. Avoid broad genres (Fantasy, Sci-Fi) or simple moods.
-        If you cannot verify that this book actually exists, return an empty list of tropes.
-        """
+        prompt = scout_prompts.render(scout_prompts.TROPES, title=title, author=author)
         try:
             answer = self._llm.generate_json(prompt, TropeList, grounded=True, caller=self.caller)
         except SchemaUnsupportedError:
@@ -857,21 +823,7 @@ class LLMTropeScout(LLMScout):
 
     def _prompt_json_fallback(self, title: str, author: str) -> dict:
         """The pre-schema prompt, sent once."""
-        prompt = f"""
-        Identify the top 5-10 literary tropes, narrative patterns, or character archetypes for the book:
-        Title: {title}
-        Author: {author}
-
-        For each trope, provide:
-        - trope_name: (standard name, e.g., 'The Chosen One', 'Found Family')
-        - description: (general definition of the trope)
-        - relevance_score: (float 0.0-1.0 indicating how central it is to this specific book)
-        - justification: (how this trope manifests in this specific book)
-
-        CRITICAL: Focus on narrative devices and archetypes. Avoid broad genres (Fantasy, Sci-Fi) or simple moods.
-        If you cannot verify that this book actually exists, return {{"tropes": []}}.
-        Return ONLY a raw JSON object with a 'tropes' key containing a list of these trope objects.
-        """
+        prompt = scout_prompts.render(scout_prompts.TROPES_JSON, title=title, author=author)
         data = self._safe_extract_json(self._llm.generate(prompt, grounded=True), "Tropes", title)
         if not data:
             return {}

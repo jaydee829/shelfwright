@@ -3,8 +3,9 @@ import pytest
 from agentic_librarian.agents import prompts, services
 from agentic_librarian.agents.prompts import CRITIC_INSTRUCTION
 
-# Phrases that must appear (whitespace-normalized) in BOTH the Claude LIBRARIAN_INSTRUCTION and
-# the ADK ADK_LIBRARIAN_INSTRUCTION (#125 conversational charter parity).
+# Phrases that must appear (whitespace-normalized) in BOTH renderings of librarian.md: the Claude
+# LIBRARIAN_INSTRUCTION and the ADK ADK_LIBRARIAN_INSTRUCTION (#125 conversational charter). Both
+# come from one file now (ADR-096); test_chat_prompt_files.py proves the renderings.
 CHARTER_PARITY_PHRASES = [
     "a turn may legitimately contain ZERO recommendations",
     "Clarifying questions are encouraged",
@@ -42,7 +43,7 @@ CHARTER_PARITY_PHRASES = [
     "only tropes the tools returned for that book",
     "Copy them from that book's 'tropes' list in the tool result, spelled exactly",
     "If its 'tropes' list is empty, send none",
-    "only a book from the reader's history",
+    "only a book from the reader's history or their To Read list",
     "never give the reader a reason that was dropped",
     # ADR-073: the book presented or saved is the book named.
     "The book you present must be the book you name",
@@ -143,18 +144,6 @@ def test_librarian_prompts_do_not_state_the_cooldown_length(backend):
     """PITCH_COOLDOWN_DAYS is env-tunable; a number in the prompt would go stale."""
     text = CHARTER_TEXTS[backend]
     assert "60 days" not in text and "60-day" not in text
-
-
-def test_the_two_librarian_prompts_differ_only_in_how_they_name_the_specialists():
-    """Sentence-for-sentence parity for the blocks #163 rewrote: after mapping the ADK
-    AgentTool names onto the Claude subagent names, FEEDBACK HANDLING onward is identical."""
-
-    def _tail(text: str) -> str:
-        return _normalize(text[text.index("FEEDBACK HANDLING:") :])
-
-    adk = _tail(services.ADK_LIBRARIAN_INSTRUCTION)
-    adk = adk.replace("the Analyst", "the analyst").replace("Critic's", "critic's")
-    assert adk == _tail(prompts.LIBRARIAN_INSTRUCTION)
 
 
 def test_critic_prompt_names_what_the_candidate_tool_holds_back():

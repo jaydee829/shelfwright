@@ -1,0 +1,144 @@
+"""One chat turn, driven the same way by the web chat (chat/stream.py) and the eval runner.
+
+`plan_turn` does the synchronous setup the endpoint does before the stream starts; `run_turn`
+runs the turn on the event loop: the mesh call, the transcript writes, and the turn's book
+rows. Keeping both here means the eval runner cannot drift from what a reader gets (GH #193).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+from agentic_librarian.chat import transcript
+from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.user_context import as_user
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TurnPlan:
+    """What a turn needs before it runs: its conversation, the app note, and its id."""
+
+    ctx: transcript.TurnContext
+    note: str
+    turn_id: UUID
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    """A finished turn: the reply, the book rows it presented, and the ids it ran under."""
+
+    reply: str
+    items: list[dict]
+    conversation_id: UUID
+    turn_id: UUID
+
+
+def _thread_note(conversation_id: UUID) -> str:
+    """The app note for this turn, failing open: without it the Librarian only loses sight
+    of taps and earlier work ids for one turn, which is better than refusing the turn."""
+    try:
+        return transcript.thread_note(conversation_id)
+    except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
+        logger.warning("could not build the app note; sending the turn without it", exc_info=True)
+        return ""
+
+
+def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
+    """Pick the conversation this turn goes into and build this turn's app note.
+
+    Args:
+        user_id: The reader whose turn this is.
+        continue_conversation: The conversation the client is showing, when it is showing one
+            (GH #264: after Continue, or an active thread). Omitted, the turn goes into the
+            reader's active conversation, or a new one when the most recent is dormant or
+            expired; that is what the eval runner, which passes only `user_id`, relies on.
+            The transcript decides whether the named conversation may still take the turn
+            (`transcript.continue_conversation`); when it may not, the plan's
+            `ctx.started_new` is True.
+
+    Returns:
+        The plan for one turn, with a fresh turn id.
+    """
+    with as_user(user_id):
+        if continue_conversation is None:
+            ctx = transcript.get_or_create_active_conversation()
+        else:
+            ctx = transcript.continue_conversation(continue_conversation)
+        note = _thread_note(ctx.conversation_id)
+    # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
+    # assistant message both carry it, which is what ties book rows to a reply.
+    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4())
+
+
+async def run_turn(
+    plan: TurnPlan,
+    message: str,
+    user_id: UUID,
+    *,
+    open_conversation: Callable[..., Awaitable],
+    on_event: Callable[[str, str], None] | None = None,
+) -> TurnResult:
+    """Run one turn: send it to the mesh, store both messages, collect the turn's book rows.
+
+    `user_id` re-establishes identity inside the turn: on the web this runs on the event loop
+    after the endpoint returns, where the auth dependency's ContextVar is no longer active, so
+    the mesh tools, usage metering and transcript writes would otherwise see no user (the
+    Lift 1 _with_user lesson). The conversation and turn ids are set in the same frame for the
+    same reason: this is the only frame whose context the mesh run, and so every tool, inherits.
+
+    Args:
+        plan: The turn's conversation, app note and turn id, from `plan_turn`.
+        message: The reader's own text. It is what gets stored; the app note is prefixed
+            only to what the agent receives (GH #163), so the stored message, the length
+            check and the chat-turn count never see the note. (Seeding the note as a history
+            event instead would put two user events in a row.)
+        user_id: The reader whose turn this is.
+        open_conversation: Opens the mesh conversation; called with `user_id`, `session_id`,
+            `history` and `on_event` keywords, and returns an object with
+            `async asend(message) -> str` and `close()`.
+        on_event: Receives the mesh's live activity as `(kind, detail)`.
+
+    Returns:
+        The reply and the book rows the turn presented. A failure collecting the rows runs
+        after the reply is stored and costs only the rows (a reload shows them).
+
+    Raises:
+        Exception: Whatever opening, sending or storing raised. Nothing is stored when the
+            send fails.
+    """
+    conv = None
+    try:
+        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id):
+            # Opened here, not by the caller, so the open runs inside the event loop, not the
+            # sync endpoint frame.
+            # session_id = conversation_id.hex so usage rows (keyed off the ADK session uuid)
+            # FK to the transcript row.
+            conv = await open_conversation(
+                user_id=str(user_id),
+                session_id=plan.ctx.conversation_id.hex,
+                history=plan.ctx.history,
+                on_event=on_event,
+            )
+            reply = await conv.asend(compose_agent_message(plan.note, message))
+            # INF-030: persist off the event loop (sync INSERT). to_thread copies the
+            # context, so append_message's get_required_user_id still resolves this user.
+            await asyncio.to_thread(transcript.append_message, plan.ctx.conversation_id, "user", message)
+            await asyncio.to_thread(
+                transcript.append_message, plan.ctx.conversation_id, "assistant", reply, turn_id=plan.turn_id
+            )
+            items: list[dict] = []
+            try:
+                items = await asyncio.to_thread(transcript.turn_recommendations, plan.turn_id)
+            except Exception:  # noqa: BLE001 - the reply is stored; rows reappear on reload
+                logger.warning("could not collect the turn's recommendations", exc_info=True)
+        return TurnResult(reply=reply, items=items, conversation_id=plan.ctx.conversation_id, turn_id=plan.turn_id)
+    finally:
+        if conv is not None:
+            conv.close()

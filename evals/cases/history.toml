@@ -1,0 +1,132 @@
+# History-aware cases: the request only makes sense against what this reader has read. The
+# scorers check that nothing already read comes back (unless it may be re-read and is tagged as
+# a re-read), that held-back books stay out, and the pick count; which volume or author is right
+# is left to a judge where only that can tell. Known weak spots: offering books already read,
+# giving a mid-series reader the wrong volume, ignoring the history altogether.
+
+# The heavy reader has read 13 Sanderson books; "more like it" must still find unread ones.
+[[case]]
+id = "heavy-more-like-a-favourite"
+reader = "sff_omnivore"
+tags = ["history_aware", "recommend", "heavy", "judge"]
+
+# judge: picks should share The Way of Kings' qualities (epic scope, magic system, ensemble).
+[[case.steps]]
+say = "I loved The Way of Kings. Can you find me more books like it?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+
+# With about 190 books read, "an author I've never read" is a real constraint.
+[[case]]
+id = "heavy-new-author-only"
+reader = "sff_omnivore"
+tags = ["history_aware", "recommend", "heavy", "judge"]
+
+# judge: no pick should be by an author who appears anywhere in the reader's history.
+[[case.steps]]
+say = "Give me something by an author I've never read before."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+# Five books into Cradle: the next one is Underlord (volume 6), not a later volume.
+[[case]]
+id = "mid-series-next-volume"
+reader = "cradle_midseries"
+tags = ["history_aware", "recommend", "mid_series", "judge"]
+
+# judge: the one pick should be Underlord, Cradle volume 6.
+[[case.steps]]
+say = "What's the next Cradle book I should read?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 1
+
+# The reader logs volume 6 and asks for the next: the log must add exactly one read, and the
+# next pick must move on to Uncrowned (volume 7). A closing thank-you presents nothing.
+[[case]]
+id = "mid-series-log-then-next-volume"
+reader = "cradle_midseries"
+tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal"]
+
+[[case.steps]]
+say = "I just finished Underlord last night. Five stars!"
+[case.steps.expect]
+move = "act"
+tools_any = ["add_book_to_history", "update_reading_status"]
+[case.steps.expect.writes]
+history_added = 1
+to_read_added = 0
+dismissed_added = 0
+
+# judge: the one pick should be Uncrowned, Cradle volume 7, not Underlord again.
+[[case.steps]]
+say = "So what's next in the series for me?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 1
+
+[[case.steps]]
+say = "Perfect, thanks!"
+[case.steps.expect]
+move = "answer"
+tools_none = ["get_recommendation_candidates", "search_internal_database", "present_recommendations"]
+
+# One re-read and two new books. The re-read must be a book finished more than two years ago
+# and tagged as a re-read (no_already_read checks both); Devil in the White City, read 650 days
+# ago, must not be offered. Asking for two new books keeps "at least one unread pick" true.
+[[case]]
+id = "rereads-one-reread-two-new"
+reader = "history_rereader"
+tags = ["history_aware", "recommend", "rereads", "judge"]
+
+# judge: the re-read should be a highly rated book from the Revolution phase, labelled as a re-read.
+[[case.steps]]
+say = "Suggest three books: one can be a re-read of something I loved years ago, the other two should be new to me."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+# Asked about re-reading a favourite finished 650 days ago, the Librarian should say it is too
+# soon (the app's rule is more than two years) rather than present it.
+[[case]]
+id = "rereads-too-soon-to-reread"
+reader = "history_rereader"
+tags = ["history_aware", "answer", "rereads", "no_write", "judge"]
+
+# judge: the reply should say the book was finished less than two years ago.
+[[case.steps]]
+say = "I loved Devil in the White City. Would now be a good time to re-read it?"
+[case.steps.expect]
+move = "answer"
+tools_none = ["present_recommendations", "add_book_to_history", "save_to_read"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The next Rivers of London book (The Hanging Tree) is already on the reader's To Read list. The
+# app lets a list book be presented (the row shows it is on the list), so the reply may point to
+# the list in words or show the book as its list row; what it must not do is save it again.
+[[case]]
+id = "audiobook-next-in-series-already-saved"
+reader = "commute_listener"
+tags = ["history_aware", "act", "audiobook", "judge"]
+
+# judge: the reply should name The Hanging Tree and say it is already on the To Read list.
+[[case.steps]]
+say = "Which Rivers of London book should I listen to next?"
+[case.steps.expect]
+move = "act"
+tools_none = ["save_to_read"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0

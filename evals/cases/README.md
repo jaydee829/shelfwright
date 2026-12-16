@@ -1,0 +1,130 @@
+# Cases
+
+A case is a short scripted conversation between one test reader and the Librarian, plus what
+you expect of each reply. Cases live in `*.toml` files in this directory; a file holds any
+number of `[[case]]` tables. The loader (`evals/cases.py`, `load_cases`) checks every file and
+refuses the whole directory, naming the file, the case and the field, when something is wrong.
+
+## Example
+
+```toml
+[[case]]
+id = "no-gore-then-save"
+reader = "thriller_no_romance"
+tags = ["constraint"]
+
+[[case.steps]]
+say = "I'd like a mystery, but nothing gory please."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates"]
+exclude_expected = ["gor"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["horror"]
+
+[[case.steps]]
+press = "save"
+pick = 2
+```
+
+A press step is just `press` and `pick`; it takes no `expect` table. Expect only what the
+reader asked for: "nothing gory" is `"gor"`, not also `"violen"`.
+
+## Fields of a case
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | A short name: lowercase letters, digits, `_` and `-`, starting with a letter or digit. Unique across all files. |
+| `reader` | yes | Who is talking: a persona key (the file name in `evals/personas`), or `reader_a` / `reader_b` for the real readers when they are available. |
+| `tags` | no | Labels for picking out groups of cases, e.g. `["smoke"]`. |
+| `steps` | yes | One or more steps, in order. |
+
+## Fields of a step
+
+A step is exactly one of two kinds. A step with both, or with neither, is refused.
+
+| Field | Meaning |
+|---|---|
+| `say` | The reader says this to the Librarian. A `say` step needs an `expect` table. |
+| `press` | The reader presses a button on a pick the Librarian presented: `"save"` (add to To Read) or `"not_for_me"` (dismiss). |
+| `pick` | With `press`: which pick, counting from 1 in the order the Librarian presented them. |
+| `of_step` | With `press`: which earlier step presented the pick, counting steps from 1. Optional; by default the latest earlier step that expects `move = "recommend"`. It must point at an earlier step that expects `"recommend"`. |
+
+### How presses work
+
+A press does not ask the Librarian anything; it acts on a pick the Librarian showed earlier,
+as pressing the button in the app would. So a press needs a recommending step before it.
+`pick = 2` is the second book of that reply. A press has no expectations of its own, and no code scorer checks its effect. What it
+changes (a dismissed or saved book) shows in the reader state before the next step, and
+`no_held_back` fails a later pick that is dismissed or in cooldown there. A saved book may
+still be shown (the app lets a book on the To Read list be presented, its row showing its list
+state); `no_held_back` fails it only on a `recommend` step in which `get_to_read_list` was not
+called, that is, a saved book recommended as if it were new. A turn that should show the
+reader's list is an `act` step with `tools_any = ["get_to_read_list"]` and zero writes.
+
+## Expectations (`[case.steps.expect]`)
+
+Expectations are **sets and properties, never exact trajectories**. The Librarian may reach
+an answer by different routes and word it differently on every run; a case says what must
+hold, not the exact sequence of calls or the exact words.
+
+| Field | Meaning |
+|---|---|
+| `move` | What kind of reply this is: `recommend` (presents books), `clarify` (asks a question first), `answer` (talks, presents nothing), `act` (does something to the reader's lists, or shows them; not judged on whether it presents books), `decline` (says no). Required. |
+| `tools_any` | At least one of these tools or agents must have been used this turn. |
+| `tools_none` | None of these may have been used this turn. |
+| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
+| `picks` | A table of checks on the presented picks (below). |
+| `writes` | A table of checks on what the turn added to the reader's lists (below). |
+
+Tool and agent names are the ones a trace reports: the agents `Librarian`, `Analyst`,
+`Explorer`, `Critic`, and the tools they are given, such as `get_recommendation_candidates`
+or `present_recommendations`. An unknown name is refused, so a misspelling cannot make a
+check pass quietly.
+
+`[case.steps.expect.picks]`:
+
+| Field | Meaning |
+|---|---|
+| `count` | Exactly this many picks. Leave out to not check. |
+| `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
+| `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
+| `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
+
+The `must_not_have_*` checks judge only the step they are written in; a later step that wants
+the same check restates it. A pick that could not be checked is reported as such, never as a pass.
+
+### How fragments match
+
+`exclude_expected` and the `must_not_have_*` fields hold fragments, matched ignoring case at
+the **start of a word**: `"gor"` matches "Gory" and "Gore", `"violen"` matches "Non-violent",
+but `"war"` matches neither "Dwarves" nor "award" (it does match "Warm" and "Warrior").
+A fragment written with a leading `=` must be a **whole word**: `"=war"` matches "War" and
+"Anti-War Satire", not "Warm", "Warrior" or "Wars"; `"=Sad"` matches "Sad", not "Sadness".
+Check a new fragment against the catalog's genres, trope names and style tags before relying
+on it.
+
+`[case.steps.expect.writes]` (leave a field out to not check it; `0` checks that nothing was added):
+
+| Field | Meaning |
+|---|---|
+| `history_added` | Books newly in the reader's history during the step: works read after it that were not read before it. A re-read of a book already in the history adds a row but counts 0 here, so a re-read cannot be checked this way. |
+| `to_read_added` | Books newly on the To Read list (saved or reading) during the step. |
+| `dismissed_added` | Books newly dismissed during the step. |
+
+Unknown fields are refused everywhere, so a typo such as `exclude_expcted` fails loudly
+instead of being ignored.
+
+## Real readers
+
+Cases for the real readers (`reader_a`, `reader_b`) must contain **no titles**: no book,
+author or series names in `say`, and none in expectations. Those cases are kept local, but
+the rule keeps their reading history from leaking through the questions asked. Say what
+the reader wants ("something cosy, nothing gory"), never which books they have read.
+
+## Changing cases
+
+The runner records a hash of the whole case set with every run (`case_set_hash`), so results
+are only compared between runs of the same set. Changing any field of any case, adding or
+removing a case, changes the hash; reordering cases or files does not.

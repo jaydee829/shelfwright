@@ -389,6 +389,22 @@ def test_present_presents_a_book_read_long_ago_or_never(days):
     assert _recorded(mocks.record_pitch) == [(work, 0)]
 
 
+@pytest.mark.parametrize(
+    "days,refused",
+    [(729, True), (730, True), (731, False)],
+    ids=["a_day_inside_two_years", "two_years_to_the_day", "a_day_past_two_years"],
+)
+def test_present_two_year_boundary_follows_reread_eligibility(days, refused):
+    """The rule is reread_eligibility's: 2.0 years is 730.5 days, so a book finished 730 days ago
+    is still recent and 731 days ago is a legitimate re-read."""
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(days)})
+
+    assert [r["reason"] for r in out["refused"]] == (["already_read"] if refused else [])
+    assert bool(out["presented"]) is not refused
+    assert _recorded(mocks.record_pitch) == ([] if refused else [(work, 0)])
+
+
 def test_present_asks_for_every_pick_in_one_history_query_for_this_reader():
     first, second, third = uuid4(), uuid4(), uuid4()
     _out, mocks = _present([_book(first), _book(second), _book(third)], {})

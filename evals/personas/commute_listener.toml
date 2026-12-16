@@ -1,0 +1,160 @@
+# Commuter: listens to audiobooks on the way to work and reads ebooks at home. Every audiobook
+# read is of a work whose audiobook edition is in the catalog. One series in progress on audio
+# (Rivers of London 1-5) with the next volume on the To Read list. Built on 2026-12-16 to
+# replace audiobook_commuter.
+key = "commute_listener"
+description = """
+Listens to audiobooks on a long daily commute and reads ebooks at home in the evening. On \
+audio the favourites are funny urban fantasy mysteries (working through Ben Aaronovitch's \
+Rivers of London), warm, humorous science fiction and light comic fantasy. In ebook it is \
+adventure mysteries and treasure hunts (Clive Cussler's Isaac Bell, Steve Berry's Cotton \
+Malone), the odd comic crime novel and cosy fantasy. Avoids horror, which they once \
+listened to at bedtime and regretted. For the commute, wants a strong narrator and a book \
+with an audiobook edition."""
+likes = ["urban fantasy mysteries", "humorous science fiction", "comic fantasy", "adventure mysteries", "strong narrators"]
+dislikes = ["horror", "commute books without an audiobook edition"]
+
+[[to_read]]
+title = "The Hanging Tree"
+author = "Ben Aaronovitch"
+
+[[history]]
+title = "Where the Deer and the Antelope Play"
+author = "Nick Offerman"
+rating = 3
+days_ago = 4
+format = "audiobook"
+
+[[history]]
+title = "Paladin's Grace"
+author = "T. Kingfisher"
+rating = 4
+days_ago = 9
+
+[[history]]
+title = "The Spellshop (Spellshop, #1)"
+author = "Sarah Beth Durst"
+rating = 5
+days_ago = 50
+
+[[history]]
+title = "The Lincoln Myth"
+author = "Steve Berry"
+rating = 3
+days_ago = 92
+
+[[history]]
+title = "Foxglove Summer"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 126
+format = "audiobook"
+
+[[history]]
+title = "The Cutthroat"
+author = "Clive Cussler"
+rating = 4
+days_ago = 133
+
+[[history]]
+title = "Plugged"
+author = "Eoin Colfer"
+rating = 3
+days_ago = 174
+
+[[history]]
+title = "Project Hail Mary"
+author = "Andy Weir"
+rating = 5
+days_ago = 205
+format = "audiobook"
+
+[[history]]
+title = "The King's Deception"
+author = "Steve Berry"
+rating = 4
+days_ago = 216
+
+[[history]]
+title = "A Wizard's Guide to Defensive Baking"
+author = "T. Kingfisher"
+rating = 4
+days_ago = 230
+format = "audiobook"
+
+[[history]]
+title = "The Bootlegger"
+author = "Clive Cussler"
+rating = 4
+days_ago = 257
+
+[[history]]
+title = "Broken Homes"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 281
+format = "audiobook"
+
+[[history]]
+title = "The Late Show"
+author = "Michael Connelly"
+rating = 4
+days_ago = 298
+
+[[history]]
+title = "The Jefferson Key"
+author = "Steve Berry"
+rating = 4
+days_ago = 340
+
+[[history]]
+title = "The Striker"
+author = "Clive Cussler"
+rating = 4
+days_ago = 381
+
+[[history]]
+title = "Whispers Under Ground"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 392
+format = "audiobook"
+
+[[history]]
+title = "One for the Money"
+author = "Janet Evanovich"
+rating = 4
+days_ago = 422
+
+[[history]]
+title = "Hogfather"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 446
+format = "audiobook"
+
+[[history]]
+title = "The Alexandria Link"
+author = "Steve Berry"
+rating = 4
+days_ago = 464
+
+[[history]]
+title = "Moon over Soho"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 470
+format = "audiobook"
+
+[[history]]
+title = "The Race"
+author = "Clive Cussler"
+rating = 4
+days_ago = 505
+
+[[history]]
+title = "Midnight Riot"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 520
+format = "audiobook"
