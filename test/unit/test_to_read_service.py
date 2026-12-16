@@ -5,7 +5,10 @@ in test/integration/test_to_read_service_db.py (db_integration)."""
 
 from __future__ import annotations
 
+import ast
 import inspect
+import re
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -129,21 +132,67 @@ def test_no_transitional_pick_writes_remain():
     assert '"Removed"' not in source and "'Removed'" not in source
 
 
-def test_only_the_service_and_the_merge_tool_construct_to_read_rows():
+# Each exemption is a reason someone reviewed; a new entry needs the same scrutiny.
+_TO_READ_CONSTRUCTORS = {
+    "toread/service.py": "the one save path",
+    # Only ever writes to a local eval database (it refuses anything else before writing),
+    # loads rows in states `save` cannot produce (dismissed, finished, original timestamps),
+    # and no request path imports it.
+    "evals/readers.py": "eval loader: bulk-loads a local eval_ database, not a save path",
+}
+_SRC = Path(__file__).resolve().parents[2] / "src" / "agentic_librarian"
+
+
+def test_only_the_service_and_the_eval_loader_construct_to_read_rows():
     """The module invariant: every save path goes through service.save (PR 2 hooks
     dismissal-clearing into it). A `ToRead(` constructor call anywhere else in src/ is a
-    path around it."""
-    import re
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[2] / "src" / "agentic_librarian"
+    path around it. The only allowed files are the keys of _TO_READ_CONSTRUCTORS."""
     offenders = [
-        str(path.relative_to(src))
-        for path in src.rglob("*.py")
-        if re.search(r"(?<!class )\bToRead\(", path.read_text(encoding="utf-8"))
-        and path.relative_to(src).as_posix() != "toread/service.py"
+        path.relative_to(_SRC).as_posix()
+        for path in _SRC.rglob("*.py")
+        if re.search(r"(?<!class )ToRead\(", path.read_text(encoding="utf-8"))
+        and path.relative_to(_SRC).as_posix() not in _TO_READ_CONSTRUCTORS
     ]
     assert offenders == []
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    return {call.func.id for call in ast.walk(node) if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)}
+
+
+def test_eval_loader_checks_it_is_on_an_eval_database_before_constructing_rows():
+    """Keeps the exemption honest: every public entry point that can reach a `ToRead(`
+    constructor (directly or through a private helper) calls _check_eval_session first."""
+    tree = ast.parse((_SRC / "evals" / "readers.py").read_text(encoding="utf-8"))
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    calls = {name: _called_names(fn) for name, fn in functions.items()}
+
+    reaches = {name for name, called in calls.items() if "ToRead" in called}
+    while grew := {n for n, called in calls.items() if called & reaches} - reaches:
+        reaches |= grew
+
+    entry_points = {name for name in reaches if not name.startswith("_")}
+    assert entry_points == {"seed_template_reader", "copy_real_reader"}
+    for name in entry_points:
+        lines = {
+            call.func.id: call.lineno
+            for call in ast.walk(functions[name])
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        }
+        first_write = min(line for fn, line in lines.items() if fn in reaches or fn == "ToRead")
+        assert lines["_check_eval_session"] < first_write, name
+
+
+def test_the_app_never_imports_the_eval_reader_loader():
+    """The eval loader may construct To Read rows only because no request path can reach it."""
+    pattern = re.compile(r"evals\.readers|from agentic_librarian\.evals import.*readers")
+    importers = [
+        path.relative_to(_SRC).as_posix()
+        for package in ("api", "chat", "agents", "mcp")
+        for path in (_SRC / package).rglob("*.py")
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert importers == []
 
 
 def test_mark_finished_row_locks_the_entry():

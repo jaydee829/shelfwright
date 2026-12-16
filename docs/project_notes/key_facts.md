@@ -248,10 +248,11 @@ This file tracks important project configuration, constants, and environment det
 
 ## Why this rec (ADR-072, GH #68, 2026-12-10)
 - **Columns**: `suggestions.because_tropes` (JSONB list of catalog trope names, max 3, NULL
-  never `[]`) and `suggestions.because_title` (a catalog title from the reader's history).
+  never `[]`) and `suggestions.because_title` (a catalog title from the reader's history, or, if not in history, on their To Read list).
   Written only by `pitches.service.record_pitch`, after `validate_because`.
-- **Not stored**: `because_kind` (`loved` 4-5 stars / `read` unrated or 3 / `null` 1-2 stars
-  or no longer in history). `api/to_read._entry_payload` derives it on every read through
+- **Not stored**: `because_kind` (`loved` 4-5 stars / `read` unrated or 3 / `saved` on the To Read
+  list (saved or reading), never read / `null` 1-2 stars or no longer in history or on the list;
+  history decides whenever the book is in it, so a read-and-saved book is never `saved`). `api/to_read._entry_payload` derives it on every read through
   `pitches.history_titles` + `because_line`; `because_title` is null in the payload whenever
   the kind is.
 - **Entry payload**: `because_tropes` = stored names still on the work, in ranked order;
@@ -274,8 +275,8 @@ This file tracks important project configuration, constants, and environment det
   set by hand on the Cloud Run service is lost at the next deploy.
 - **Turn context**: `core/turn_context.py` (`as_turn`, `get_turn`), set in `chat/turn.run_turn`
   beside `as_user`. `messages.turn_id` (assistant rows only) = `suggestions.turn_id`.
-- **Chat stream events**: `activity`*, `text`, `recommendations` (only when the turn
-  presented books), `done`; or `error`.
+- **Chat stream events**: `conversation` (first, GH #264), `activity`*, `text`,
+  `recommendations` (only when the turn presented books), `done`; or `error`.
 - **Routes**: `POST /api/pitches/{id}/dismiss | undismiss`; `POST /api/to-read` also takes
   `{pitch_id}`. `GET /api/conversations/current` adds `recommendations` to assistant
   messages that presented books.
@@ -523,6 +524,121 @@ This file tracks important project configuration, constants, and environment det
 - **Budgets** (billing account, email to billing admins): `agentic-librarian-prod-monthly`
   $25 (prod project, all services; 50/90/100%) and `$50 Monthly Budget Alert` (whole account).
   They warn; they do not cap spending.
+
+## Chat agent and scout prompt files (ADR-096, GH #14)
+- **Where**: `src/agentic_librarian/agents/prompt_files/`: `analyst.md`, `explorer.md`,
+  `critic.md`, `critic_verdict.md` (appended to `critic` in the one-shot pipeline only) and
+  `librarian.md`, the ONE Librarian instruction for both backends. Same format and version
+  guard as the style scout's files (ADR-079); rendered by `agents/prompts.py`, served by
+  `PromptStore("agentic_librarian.agents")` in `style_vocab/prompt_store.py`.
+- **librarian.md** is the web chat (ADK) text, byte for byte, with six placeholders for the
+  words that name the specialists: `{analyst}` `{critic}` `{explorer}` `{delegate}`
+  `{delegate_lowercase}` `{agent_suffix}`. `prompts.LIBRARIAN_TERMS` fills them per backend
+  (`Analyst` / `Call the` / "" for ADK; `analyst` / `Delegate to the` / " agent" for Claude).
+- **Change a chat prompt**:
+  1. Copy the file, unchanged, to `prompt_files/history/<name>.v<current version>.md`.
+  2. Edit the file and bump `version:` in its front matter. The whitespace hooks skip the
+     folder on purpose: indentation, line breaks and the final newline (or its absence) are
+     part of the prompt.
+  3. `python -m agentic_librarian.style_vocab.prompt_store --package agentic_librarian.agents --update-manifest`
+     (only adds pins; refuses to re-pin a version), commit the manifest with the file.
+  4. `test_style_prompt_files.py` (version guard, all folders) and `test_chat_prompt_files.py`
+     must pass. The golden digests there render version 1 from `history/` and stay valid.
+     A change to `LIBRARIAN_TERMS` or the Analyst's style list changes the rendered text
+     without touching the file: bump `librarian` / `analyst` too.
+- **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
+  sha256 of the rendered text, text)}` for the five prompts as the web chat sends them; the
+  eval runner records it. Chat turns themselves record no prompt version.
+- **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
+  (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
+  `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
+  Same steps as above with `--package agentic_librarian.scouts`; the golden digests in
+  `test_scout_prompt_files.py` are of version 1, so render v1 from `history/` there before
+  bumping. `web_identify_retry.md` repeats the research question: change both together. No
+  catalog row records the version that produced it.
+
+## Running the eval suite (GH #193 part B, `librarian-eval`)
+Everything goes through one command, `librarian-eval` (`uv run librarian-eval --help`). Settings
+come only from the environment, never from arguments, and nothing it prints shows a URL, a
+password, an address or a real reader's data:
+- `EVAL_PROD_URL`: prod through the Cloud SQL proxy, piped inline from Secret Manager. Only
+  `db snapshot` and `readers copy` need it; both read prod and need the owner's go-ahead each time.
+- `EVAL_READER_A_EMAIL` / `EVAL_READER_B_EMAIL`: the two consenting readers' prod emails (`readers copy`).
+- `EVAL_ADMIN_URL`: the local Postgres maintenance database. When unset it is built from
+  `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
+- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`).
+
+First-time setup, in order:
+1. `db snapshot --dry-run`: prints prod's revision and catalog row counts; copies nothing.
+2. `db snapshot --yes`: prints the same summary, then writes the snapshot under
+   `~/.shelfwright-eval/snapshots/<date>/`.
+3. `db restore`: builds `eval_base_<date>` from the newest snapshot; prints table row counts.
+4. `readers copy --yes`: copies the real readers not yet in the template; prints four counts each.
+5. `readers seed`: seeds every persona in `evals/personas/` not yet in the template, on the
+   template's recorded seed date; prints each persona's resolved and unresolved books.
+6. `cases check`: validates personas and cases (no database); prints counts per tag and reader
+   and the case-set hash.
+
+Routine run:
+1. `cases check`.
+2. `run --config evals/configs/baseline.toml --smoke` first, then `run --config ...`
+   (`--cases <tag or file>`, `--repeats N`, `--keep-database`). Before any model call it prints
+   the cases and message steps, the estimate, the month's spend and what is left under the
+   caps, and a planning figure for model calls (about 12 per message step, the heaviest turn
+   seen in the tracing spike; a planning figure: a turn is bounded by the configuration's
+   `ADK_MAX_LLM_CALLS` and `turn_timeout_seconds`). It refuses a non-eval database
+   or an over-budget run. While it runs, everything printed or logged (the app's, MLflow's,
+   any library's) goes to `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is
+   printed). That covers Python-level output and logging; a native library writing straight
+   to the process's file descriptors would bypass it (none is known in the eval path), and lines
+   from cases running in parallel can interleave in the file. The terminal shows only short lines
+   naming a case id, a step, an error's type, counts or dollars. It ends by printing the MLflow run ids (one per repeat).
+   **The run log may contain real readers' book names.** It stays on this machine (the
+   directory is private to your user where the OS supports it). Never paste it into an issue,
+   a PR or chat, and never share it.
+   - **To stop a run, press Ctrl-C once, then wait** (up to 6 minutes: one turn timeout plus 60 s)
+     while the cases under way finish their current step; the terminal says how many and for how
+     long. Do not press it again.
+   - **Run one `librarian-eval` process at a time**: the spend ledger's reads are not locked
+     against another process's writes.
+3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
+   pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
+   Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has
+   no case, and warns when repeats of one configuration read different numbers of cases.
+
+With a local (sqlite) `MLFLOW_TRACKING_URI`, MLflow writes run artifacts (each run's prompt
+files) to `./mlruns` in the directory the command runs from, for a new experiment; `run` says
+so. `mlruns/` is git-ignored.
+
+Commands that need the template take `--template eval_base_<id>`; without it they use the
+newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
+eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
+`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`).
+
+## Dormant chat conversations (ADR-097, GH #264)
+- **Last activity** = newest message's time (conversation's creation time if it has none).
+  `conversations.updated_at` is NOT last activity: nothing updates it after creation.
+- **States**: idle < 12 h active; 12 h <= idle < 7 days dormant (blank chat + Continue offer);
+  >= 7 days expired (blank, no offer). Env `CHAT_DORMANT_AFTER_HOURS` (default 12) and
+  `CHAT_RESUMABLE_DAYS` (default 7), read per call. Neither is in `deploy.yml`: the deploy
+  replaces the whole env, so add them there to change them in prod. A dormant setting at or
+  beyond the resumable one is accepted and means a conversation goes straight from active to
+  expired: nothing is ever offered.
+- **Only the most recent conversation** is ever offered or continued (as of the turn's start);
+  no stored flag. A sent id naming an older conversation of the reader's goes into the most
+  recent one if that is active (`moved`, e.g. two devices); otherwise, and for an unknown or
+  foreign id, a new conversation starts.
+- **Opening chat writes nothing**, except that a reader with no conversation at all gets one
+  created by the GET, as before #264.
+- **API**: `GET /api/conversations/current` returns `{id|null, messages, resumable|null}`;
+  `resumable` = `{id, last_active_at, messages}`. `POST /api/chat` takes an optional
+  `conversation_id` (the shown thread); the stream opens with
+  `conversation {id, started_new, moved}` (+ `messages` when moved; the key is absent if
+  loading that thread failed, and the client then shows this exchange alone).
+- **Code**: `chat/transcript.py` (`conversation_state`, `current_conversation`,
+  `get_or_create_active_conversation`, `continue_conversation`);
+  `plan_turn(user_id, *, continue_conversation=None)`. QC harness: `qc.html?chat=dormant#/`
+  and `?chat=expired`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

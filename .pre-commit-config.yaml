@@ -2,12 +2,12 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0
     hooks:
-      # Style scout prompt files are used byte for byte, final newline or not (ADR-079);
+      # Prompt files are used byte for byte, final newline or not (ADR-079, ADR-096);
       # a whitespace change there is a prompt change and needs a version bump.
       - id: trailing-whitespace
-        exclude: ^src/agentic_librarian/style_vocab/prompt_files/.*\.md$
+        exclude: ^src/agentic_librarian/(style_vocab|agents|scouts)/prompt_files/.*\.md$
       - id: end-of-file-fixer
-        exclude: ^src/agentic_librarian/style_vocab/prompt_files/.*\.md$
+        exclude: ^src/agentic_librarian/(style_vocab|agents|scouts)/prompt_files/.*\.md$
       - id: check-yaml
       - id: check-added-large-files
 

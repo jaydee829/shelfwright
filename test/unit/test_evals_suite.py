@@ -1,0 +1,1355 @@
+"""The run-level machinery: run_suite, the database swap, the enrichment stand-in, run params.
+
+Every database step and the case runner are faked; MLflow is real, on a throwaway sqlite
+store. Nothing here opens a database or calls a model.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from agentic_librarian.evals import runner, suite
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import EvalConfig, SpendLedger
+from agentic_librarian.evals.guard import NotAnEvalDatabaseError
+from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.snapshot import Manifest
+
+TODAY = date(2031, 3, 10)
+TEMPLATE_USER = UUID("00000000-0000-4000-8000-00000000a001")
+SHIFT = 17
+DEV_URL = "postgresql://u:p@localhost:5432/agentic_librarian"
+
+
+def _case(*steps: dict, case_id: str = "case-one", reader: str = "cosy") -> Case:
+    return Case.model_validate({"id": case_id, "reader": reader, "steps": list(steps)})
+
+
+def _say(text: str, move: str = "recommend") -> dict:
+    return {"say": text, "expect": {"move": move}}
+
+
+def test_enrichment_queue_is_replaced_by_a_recorder_that_reports_success() -> None:
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.mcp import server as mcp_server
+
+    originals = (mcp_server.enqueue_enrichment, to_read_api.enqueue_enrichment)
+    with pytest.raises(RuntimeError, match="boom"), suite.recording_enrichment() as recorder:
+        assert mcp_server.enqueue_enrichment is recorder
+        assert to_read_api.enqueue_enrichment is recorder
+        assert recorder("work-1", user_id="user-1") is True
+        assert to_read_api.enqueue_enrichment("work-2", user_id=None) is True
+        assert recorder.calls == [("work-1", "user-1"), ("work-2", None)]
+        raise RuntimeError("boom")
+    assert (mcp_server.enqueue_enrichment, to_read_api.enqueue_enrichment) == originals
+
+
+def test_run_database_swaps_every_manager_and_restores_them_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    modules = [importlib.import_module(name) for name in suite.DB_MANAGER_MODULES]
+    before = [m.db_manager for m in modules]
+    run_url = "postgresql://u:p@localhost:5432/eval_run_x"
+
+    disposed: list[bool] = []
+    with pytest.raises(RuntimeError, match="boom"), suite.run_database(run_url) as manager:
+        # Built before any case thread can race to build its own (and never dispose it).
+        engine = manager._engine
+        assert engine is not None
+        monkeypatch.setattr(engine, "dispose", lambda: disposed.append(True))
+        assert {id(m.db_manager) for m in modules} == {id(manager)}
+        assert manager.engine is engine and manager.engine.url.database == "eval_run_x"
+        assert manager.engine.hide_parameters is True and not manager.engine.echo
+        assert os.environ["DATABASE_URL"] == run_url
+        raise RuntimeError("boom")
+
+    assert [m.db_manager for m in modules] == before
+    assert os.environ["DATABASE_URL"] == DEV_URL
+    assert disposed == [True]
+
+
+def test_every_module_level_database_manager_is_swapped() -> None:
+    src = Path(suite.__file__).resolve().parents[1]
+    found = {
+        ".".join(path.relative_to(src.parent).with_suffix("").parts)
+        for path in src.rglob("*.py")
+        if "def set_db_manager" in path.read_text(encoding="utf-8")
+    }
+    assert found == set(suite.DB_MANAGER_MODULES)
+
+
+PROMPT_NAMES = ("analyst", "critic", "critic_verdict", "explorer", "librarian")
+
+
+def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> None:
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+
+    expected = chat_prompt_versions()
+    params = suite.prompt_params(suite.prompt_versions())
+
+    assert set(expected) == set(PROMPT_NAMES)
+    assert params == {
+        **{f"prompt.{n}.version": expected[n].version for n in PROMPT_NAMES},
+        **{f"prompt.{n}.sha256": expected[n].sha256 for n in PROMPT_NAMES},
+    }
+    # A full digest, well inside MLflow's parameter value limit.
+    from mlflow.utils.validation import MAX_PARAM_VAL_LENGTH
+
+    assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
+
+
+# --- run_suite --------------------------------------------------------------------------------
+
+
+def _config() -> EvalConfig:
+    return EvalConfig(
+        name="test",
+        models={"librarian": "m", "analyst": "m", "critic": "m", "explorer": "m"},
+        repeats=2,
+        workers=1,
+        max_usd=5.0,
+    )
+
+
+def _prices_file(tmp_path: Path) -> Path:
+    path = tmp_path / "prices.toml"
+    path.write_text(
+        'search_per_1000_usd = 14.0\nsearch_source = "https://x.invalid"\nsearch_read_on = 2026-12-15\n'
+        '[models."m"]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\n'
+        'source = "https://x.invalid"\nread_on = 2026-12-15\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _forbid(name: str) -> Any:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"{name} must not be called")
+
+    return fail
+
+
+def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "before")
+    for name in ("clone_reader", "open_eval_conversation"):
+        monkeypatch.setattr(runner, name, _forbid(name))
+    for name in ("configure_tracing", "create_run_database", "run_database"):
+        monkeypatch.setattr(suite, name, _forbid(name))
+    cases = [_case(_say("one"))]
+
+    # A template that is the dev database is refused before anything else happens.
+    with pytest.raises(NotAnEvalDatabaseError):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="agentic_librarian",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+    # So is a run database that turns out to be the dev database, before the managers move.
+    calls: list[tuple[str, bool]] = []
+    real_guard = suite.assert_eval_database
+
+    def url_checks_only(url: str, *, connect: bool = True) -> None:
+        calls.append((url, connect))
+        real_guard(url, connect=False)
+
+    dropped: list[str] = []
+    monkeypatch.setattr(suite, "assert_eval_database", url_checks_only)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
+    monkeypatch.setattr(suite, "configure_tracing", lambda uri, experiment: "1")
+    monkeypatch.setattr(suite, "create_run_database", lambda admin, template, run_id: DEV_URL)
+    monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+    monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
+
+    with pytest.raises(NotAnEvalDatabaseError):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+    assert calls[-1] == (DEV_URL, True)
+    assert os.environ["DATABASE_URL"] == DEV_URL
+    assert os.environ["LIBRARIAN_MODEL"] == "before"
+    # The database this repeat asked for is dropped; a name read back from a URL never is.
+    assert len(dropped) == 1 and dropped[0].startswith("eval_run_")
+
+
+def _manifest() -> Manifest:
+    return Manifest(
+        snapshot_id="20261215",
+        taken_at="t",
+        prod_alembic_revision="r",
+        catalog_row_counts={},
+        tables=(),
+        columns={},
+        absent_tables=(),
+    )
+
+
+def test_run_suite_refuses_when_a_template_reader_is_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(
+        suite, "_template_reader_ids", lambda url, emails: {"eval-template+cosy@example.invalid": TEMPLATE_USER}
+    )
+    monkeypatch.setattr(suite, "_seeded_on", lambda url: date(2031, 3, 1))
+    monkeypatch.setattr(suite, "configure_tracing", _forbid("configure_tracing"))
+    cases = [
+        _case(_say("one")),
+        _case(_say("two"), case_id="b", reader="hard_sf"),
+        _case(_say("x"), case_id="c", reader="zz"),
+    ]
+
+    with pytest.raises(suite.MissingTemplateReaderError, match="hard_sf, zz"):
+        suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+
+def test_run_suite_refuses_over_budget_before_tracing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+
+    monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+    monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
+    monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+    monkeypatch.setattr(suite, "configure_tracing", _forbid("configure_tracing"))
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(59.99, "earlier", date.today())
+
+    with pytest.raises(OverBudgetError):
+        suite.run_suite(
+            _config(),
+            [_case(_say("one"))],
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=ledger,
+        )
+
+
+@pytest.fixture()
+def mlflow_store(tmp_path: Path) -> Iterator[str]:
+    """A throwaway tracking store, with MLflow's process-wide tracking settings restored."""
+    import mlflow
+    from mlflow.tracking._tracking_service import utils as tracking_utils
+
+    saved_env = dict(os.environ)
+    saved_uri, saved_experiment = tracking_utils._tracking_uri, mlflow.tracking.fluent._active_experiment_id
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    try:
+        yield uri
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        tracking_utils._tracking_uri = saved_uri
+        mlflow.tracking.fluent._active_experiment_id = saved_experiment
+
+
+@contextmanager
+def _no_session(self: Any) -> Iterator[None]:
+    yield None
+
+
+class Suite:
+    """run_suite with every database step and the case runner faked; MLflow is real (sqlite)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store: str) -> None:
+        import mlflow
+
+        from agentic_librarian.api import to_read as to_read_api
+
+        self.created: list[str] = []
+        self.dropped: list[str] = []
+        self.seen: list[dict] = []
+        self.order: list[str] = []
+        self.ledger = SpendLedger(tmp_path / "spend.json")
+        self.tokens_per_case = 1_000_000
+        self.turn_without_calls = False
+        self.failed_early_case: str | None = None
+        self.failed_early_cases: set[str] = set()
+        self.unreadable_cases: set[str] = set()
+        self.store = store
+        self.tmp_path = tmp_path
+        self.experiment = "runner-test"
+
+        def configure(uri: str, experiment: str) -> str:
+            self.order.append("configure_tracing")
+            # As configure_tracing does: without it evaluate pre-runs predict_fn once (a paid turn).
+            os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
+            mlflow.set_tracking_uri(store)
+            if mlflow.get_experiment_by_name(experiment) is None:
+                # Artifacts in the test's own directory, not ./mlruns.
+                mlflow.create_experiment(experiment, artifact_location=(tmp_path / "artifacts").as_uri())
+            return mlflow.set_experiment(experiment).experiment_id
+
+        real_prompt_versions = suite.prompt_versions
+
+        def prompt_versions() -> dict[str, Any]:
+            self.order.append("prompt_versions")
+            return real_prompt_versions()
+
+        def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
+            from agentic_librarian.evals.records import ModelCall
+
+            self.order.append("run_case")
+            self.seen.append(
+                {
+                    "case": case.id,
+                    **kwargs,
+                    "database": os.environ["DATABASE_URL"],
+                    "model": os.environ["LIBRARIAN_MODEL"],
+                    "explorer_model": os.environ["GROUNDING_MODEL"],
+                    "enqueue_is_recorder": isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder),
+                }
+            )
+            step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
+            if case.id == self.failed_early_case or case.id in self.failed_early_cases:
+                step = replace(step, error="RuntimeError: the opener failed", error_kind="failed_before_model_call")
+            elif case.id in self.unreadable_cases:
+                step = replace(step, error="trace unreadable: gone", error_kind="trace_unreadable")
+            elif not self.turn_without_calls:
+                step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
+            return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
+
+        monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+        monkeypatch.setattr(
+            suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date.today().replace(day=1))
+        )
+        monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
+        monkeypatch.setattr(
+            suite, "_template_reader_counts", lambda url, users: dict.fromkeys(sorted(users), (3, 1, 0))
+        )
+        monkeypatch.setattr(suite, "configure_tracing", configure)
+        monkeypatch.setattr(suite, "prompt_versions", prompt_versions)
+        monkeypatch.setattr(
+            suite,
+            "create_run_database",
+            lambda admin, template, run_id: (
+                self.created.append(run_id) or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
+            ),
+        )
+        monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: self.dropped.append(name))
+        monkeypatch.setattr(suite, "run_case", fake_run_case)
+        monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
+        self.usage_rows: list[tuple[str, int, int, int]] = []
+        monkeypatch.setattr(suite, "read_usage", lambda session: (self.usage_rows, 0))
+        monkeypatch.setattr(suite._EvalDatabaseManager, "get_session", _no_session)
+
+    def run(
+        self, cases: list[Case], ledger: SpendLedger | None = None, in_flight: suite.InFlight | None = None
+    ) -> list[str]:
+        return suite.run_suite(
+            _config(),
+            cases,
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri=self.store,
+            experiment=self.experiment,
+            prices_path=_prices_file(self.tmp_path),
+            ledger=ledger or self.ledger,
+            in_flight=in_flight,
+        )
+
+    def runs(self) -> list[Any]:
+        import mlflow
+
+        experiment = mlflow.get_experiment_by_name(self.experiment)
+        return mlflow.search_runs([experiment.experiment_id], output_format="list")
+
+
+@pytest.fixture()
+def faked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mlflow_store: str) -> Suite:
+    return Suite(monkeypatch, tmp_path, mlflow_store)
+
+
+TWO_CASES = [_case(_say("one"), case_id="a"), _case(_say("two"), case_id="b")]
+
+
+def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import importlib
+
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "before")
+    monkeypatch.delenv("GROUNDING_MODEL", raising=False)
+    modules = [importlib.import_module(name) for name in suite.DB_MANAGER_MODULES]
+    managers_before = [m.db_manager for m in modules]
+    enqueue_before = to_read_api.enqueue_enrichment
+
+    run_ids = faked.run(TWO_CASES)
+
+    assert len(run_ids) == 2 and len(set(run_ids)) == 2
+    assert len(faked.created) == 2 and faked.dropped == [f"eval_run_{r}" for r in faked.created]
+    seen = faked.seen
+    assert sorted(s["case"] for s in seen) == ["a", "a", "b", "b"]
+    assert {s["database"] for s in seen} == {f"postgresql://u:p@localhost:5432/eval_run_{r}" for r in faked.created}
+    assert all(s["model"] == "m" and s["explorer_model"] == "m" and s["enqueue_is_recorder"] for s in seen)
+    assert all(s["template_users"] == {"cosy": TEMPLATE_USER} and s["today"] == date.today() for s in seen)
+    assert {s["shift_days"] for s in seen} == {(date.today() - date.today().replace(day=1)).days}
+    # Tracing is set up before the prompts (which import the mesh) and before any case.
+    assert faked.order[0] == "configure_tracing" and faked.order[1] == "prompt_versions"
+
+    run = mlflow.get_run(run_ids[0])
+    params = run.data.params
+    assert params["config.name"] == "test" and params["models.librarian"] == "m"
+    assert params["git_revision"] == "abc123" and params["git_dirty"] == "False"
+    assert params["snapshot_id"] == "20261215" and params["today"] == date.today().isoformat()
+    assert len(params["case_set_hash"]) == 64
+    # Every chat prompt's version and full digest, and its exact text as an artifact.
+    import hashlib
+
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+
+    versions = chat_prompt_versions()
+    for run_id in run_ids:
+        run_params = mlflow.get_run(run_id).data.params
+        for name, prompt in versions.items():
+            assert run_params[f"prompt.{name}.version"] == str(prompt.version)
+            assert run_params[f"prompt.{name}.sha256"] == prompt.sha256
+        files = {Path(a.path).name for a in mlflow.MlflowClient().list_artifacts(run_id, "prompts")}
+        assert files == {f"{name}.v{prompt.version}.md" for name, prompt in versions.items()}
+    librarian = versions["librarian"]
+    local = mlflow.artifacts.download_artifacts(
+        run_id=run_ids[0], artifact_path=f"prompts/librarian.v{librarian.version}.md", dst_path=str(faked.tmp_path)
+    )
+    data = Path(local).read_bytes()
+    assert data == librarian.text.encode("utf-8")
+    assert hashlib.sha256(data).hexdigest() == params["prompt.librarian.sha256"]
+    # Two cases at 1M input tokens of a $1/M model, per repeat.
+    assert run.data.metrics["measured_usd"] == pytest.approx(2.0)
+    assert run.data.metrics["steps_calls_not_traced"] == 0
+    assert run.data.metrics["steps_failed_before_model_call"] == 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(4.0)
+
+    assert [m.db_manager for m in modules] == managers_before
+    assert os.environ["DATABASE_URL"] == DEV_URL and os.environ["LIBRARIAN_MODEL"] == "before"
+    assert "GROUNDING_MODEL" not in os.environ
+    assert to_read_api.enqueue_enrichment is enqueue_before
+
+
+def test_run_parameters_pin_what_changes_behaviour_and_never_the_key(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import hashlib
+
+    import mlflow
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-key-value")
+    monkeypatch.setenv("PITCH_COOLDOWN_DAYS", "45")
+    monkeypatch.delenv("CHAT_HISTORY_SEED_LIMIT", raising=False)
+
+    run_ids = faked.run(TWO_CASES)
+
+    params = mlflow.get_run(run_ids[0]).data.params
+    assert params["seeded_on"] == date.today().replace(day=1).isoformat()
+    assert params["template"] == "eval_base_20261215"
+    assert params["prices_sha256"] == hashlib.sha256(_prices_file(faked.tmp_path).read_bytes()).hexdigest()
+    assert len(params["personas_sha256"]) == 64 and len(params["template_readers_sha256"]) == 64
+    assert params["env.PITCH_COOLDOWN_DAYS"] == "45" and params["env.CHAT_HISTORY_SEED_LIMIT"] == "(unset)"
+    for name in ("WEB_FALLBACK_MODE", "STYLE_SCOUT_MODE", "GROUNDED_TRANSPORT", "ADK_MAX_LLM_CALLS"):
+        assert f"env.{name}" in params
+    assert params["config.turn_timeout_seconds"] == "300.0"
+    assert params["gemini_key.source"] == "GEMINI_API_KEY"
+    assert params["gemini_key.sha256_8"] == hashlib.sha256(b"secret-key-value").hexdigest()[:8]
+    assert "secret-key-value" not in str(params)
+
+
+def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import load_prices, step_estimate_usd
+
+    faked.turn_without_calls = True
+    faked.failed_early_case = "b"  # its turn failed before any model call; a's calls were lost
+
+    with pytest.raises(suite.UnmeasuredCallsError) as raised:
+        faked.run(TWO_CASES)
+
+    message = str(raised.value)
+    assert "1 message steps ran with no model call in the trace (cases: a)" in message
+    assert "1 message steps failed before their first model call (cases: b)" in message
+
+    # Repeat 1 finished, was cleaned up and charged; repeat 2 never started.
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert sorted(s["case"] for s in faked.seen) == ["a", "b"]
+    prices = load_prices(_prices_file(faked.tmp_path))
+    estimate = sum(step_estimate_usd(c.steps[0], _config(), prices) for c in TWO_CASES)
+    assert estimate > 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(estimate)
+    (run,) = faked.runs()
+    assert run.data.metrics["steps_calls_not_traced"] == 1
+    assert run.data.metrics["steps_failed_before_model_call"] == 1
+    assert run.data.metrics["measured_usd"] == pytest.approx(estimate)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("no model call in the trace (cases: a)" in w for w in warnings)
+    assert any("failed before their first model call (cases: b)" in w for w in warnings)
+
+
+MESSAGE_KINDS = (
+    "failed_before_model_call",
+    "failed_during_turn",
+    "timed_out",
+    "call_ceiling",
+    "trace_unreadable",
+    "not_run",
+)
+SIX_CASES = [_case(_say(f"message {n}"), case_id=f"case-{n}") for n in range(6)]
+
+
+def test_a_few_steps_that_failed_before_a_model_call_are_charged_but_do_not_stop_the_run(faked: Suite) -> None:
+    faked.tokens_per_case = 300_000
+    faked.failed_early_cases = {"case-0"}  # 1 of 6 message steps: under the 20% line
+
+    run_ids = faked.run(SIX_CASES)
+
+    assert len(run_ids) == 2 and len(faked.dropped) == 2
+    for run in faked.runs():
+        assert run.data.metrics["steps_failed_before_model_call"] == 1
+        assert run.data.metrics["message_steps"] == 6
+        assert run.data.metrics["steps_errored_failed_before_model_call"] == 1
+        # Errored-step metrics are about message steps; a press is not one, so no metric for it.
+        assert "steps_errored_press_failed" not in run.data.metrics
+        assert {k for k in run.data.metrics if k.startswith("steps_errored_")} == {
+            f"steps_errored_{kind}" for kind in MESSAGE_KINDS
+        }
+
+
+def test_more_than_a_fifth_of_a_repeats_steps_errored_stops_the_run_after_it(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    caplog.set_level(logging.INFO, logger=TERMINAL_LOGGER)
+    faked.tokens_per_case = 300_000
+    faked.failed_early_cases = {"case-0", "case-1"}  # 2 of 6: past the 20% line
+
+    with pytest.raises(suite.TooManyErroredStepsError, match="2 of 6 message steps"):
+        faked.run(SIX_CASES)
+
+    (run,) = faked.runs()
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(run.info.run_id in line for line in said)
+
+
+def test_an_unreadable_trace_has_its_own_count_metric_and_terminal_line(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import load_prices, step_estimate_usd
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.tokens_per_case = 300_000
+    faked.unreadable_cases = {"case-0"}
+
+    faked.run(SIX_CASES)
+
+    run = faked.runs()[0]
+    assert run.data.metrics["steps_trace_unreadable"] == 1
+    assert run.data.metrics["steps_calls_not_traced"] == 0
+    assert run.data.metrics["steps_failed_before_model_call"] == 0
+    prices = load_prices(_prices_file(faked.tmp_path))
+    estimate = step_estimate_usd(SIX_CASES[0].steps[0], _config(), prices)
+    assert run.data.metrics["measured_usd"] == pytest.approx(1.5 + estimate)
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert "1 message steps whose trace could not be read (cases: case-0); charged at the estimate" in said
+
+
+def test_a_repeat_that_overruns_its_estimate_stops_the_next(faked: Suite) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+
+    # $2.45 a case: $4.90 in repeat 1, under the $5 cap, leaving less than repeat 2's estimate.
+    faked.tokens_per_case = 2_450_000
+
+    with pytest.raises(OverBudgetError, match="already spent by this run"):
+        faked.run(TWO_CASES)
+
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert faked.ledger.month_total(date.today()) == pytest.approx(4.9)
+
+
+def test_once_a_repeat_has_spent_past_the_cap_no_new_case_starts_and_the_run_stops(faked: Suite) -> None:
+    from agentic_librarian.evals.config import OverBudgetError
+    from agentic_librarian.evals.records import NOT_RUN
+
+    faked.tokens_per_case = 6_000_000  # $6 for the first case against a $5 cap
+    cases = [*TWO_CASES, _case(_say("three"), case_id="c")]
+
+    with pytest.raises(OverBudgetError, match=r"repeat 1 measured \$6.00"):
+        faked.run(cases)
+
+    # workers=1: the first case ran and passed the cap, so the other two never started.
+    assert [s["case"] for s in faked.seen] == ["a"]
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    assert faked.ledger.month_total(date.today()) == pytest.approx(6.0)
+    assert faked.ledger.pending(date.today()) == []
+    (run,) = faked.runs()
+    assert run.data.metrics["measured_usd"] == pytest.approx(6.0)
+    import mlflow
+
+    traces = mlflow.search_traces(run_id=run.info.run_id, return_type="list")
+    skipped = [
+        CaseRecord.from_dict(t.data.spans[0].outputs)
+        for t in traces
+        if t.data.spans[0].outputs and t.data.spans[0].outputs["case_id"] != "a"
+    ]
+    assert sorted(r.case_id for r in skipped) == ["b", "c"]
+    assert all(
+        s.error_kind == NOT_RUN and s.error == f"not run: {suite.OVER_BUDGET_REASON}" for r in skipped for s in r.steps
+    )
+
+
+def test_each_charged_repeat_names_its_run_and_cost_on_the_terminal_even_when_the_run_stops(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    caplog.set_level(logging.INFO, logger=TERMINAL_LOGGER)
+    faked.turn_without_calls = True  # repeat 1 is charged, then the run stops
+
+    with pytest.raises(suite.UnmeasuredCallsError):
+        faked.run(TWO_CASES)
+
+    (run,) = faked.runs()
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    usd = run.data.metrics["measured_usd"]
+    assert f"repeat 1: MLflow run {run.info.run_id}, ${usd:.2f} charged" in said
+
+
+def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    # Each case traced 1M input tokens of "m"; the usage table holds a model no trace saw.
+    faked.usage_rows = [("m", 2_000_000, 0, 2), ("web-fallback-model", 5_000, 100, 2)]
+
+    faked.run(TWO_CASES)
+
+    run = faked.runs()[0]
+    assert run.data.metrics["usage_table_models_over_traced"] == 1
+    assert run.data.metrics["usage_table_input_tokens.web-fallback-model"] == 5_000
+    assert run.data.metrics["traced_input_tokens.m"] == 2_000_000
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(line.startswith("1 model(s) show more tokens in the app's usage table") for line in said)
+
+
+def test_a_run_started_beside_a_pending_entry_says_so(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.ledger.add_pending(1.25, "eval_run_other", date.today())
+
+    faked.run(TWO_CASES)
+
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(line.startswith("the ledger holds 1 pending entries from today ($1.25") for line in said)
+    # The other run's entry is untouched: it still counts.
+    assert [e["run"] for e in faked.ledger.pending(date.today())] == ["eval_run_other"]
+
+
+def test_each_case_gets_the_configured_turn_timeout(faked: Suite) -> None:
+    faked.run(TWO_CASES)
+    assert {s["turn_timeout"] for s in faked.seen} == {_config().turn_timeout_seconds}
+
+
+def test_a_prompt_attach_failure_stops_the_repeat_before_any_case_or_charge(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def unreachable(*args: Any, **kwargs: Any) -> None:
+        raise OSError("artifact store unreachable")
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setattr(mlflow, "log_artifacts", unreachable)
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "before")
+    managers_before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+
+    with pytest.raises(OSError, match="artifact store unreachable"):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []  # no case ran, so nothing was paid for
+    assert faked.ledger.month_total(date.today()) == 0.0 and faked.ledger.pending(date.today()) == []
+    assert len(faked.created) == 1 and faked.dropped == [f"eval_run_{faked.created[0]}"]
+    assert _managers() == managers_before and to_read_api.enqueue_enrichment is enqueue_before
+    assert os.environ["DATABASE_URL"] == DEV_URL and os.environ["LIBRARIAN_MODEL"] == "before"
+    (run,) = faked.runs()
+    assert run.info.status == "FAILED"
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert said == [f"could not attach the prompt texts to run {run.info.run_id} (OSError); stopping"]
+
+
+class _BrokenLedger(SpendLedger):
+    def settle(self, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
+        from agentic_librarian.evals.config import LedgerError
+
+        raise LedgerError("disk full")
+
+
+def test_a_ledger_failure_does_not_hide_the_evaluations_own_error(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def broken_evaluate(**kwargs: Any) -> None:
+        raise RuntimeError("evaluate broke")
+
+    monkeypatch.setattr(mlflow.genai, "evaluate", broken_evaluate)
+
+    with pytest.raises(RuntimeError, match="evaluate broke"):
+        faked.run(TWO_CASES, ledger=_BrokenLedger(faked.tmp_path / "spend.json"))
+
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert any("could not record" in r.getMessage() and "$0.00" in r.getMessage() for r in errors)
+    assert len(faked.dropped) == 1
+
+
+def test_a_ledger_failure_is_raised_when_nothing_else_failed(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:
+    from agentic_librarian.evals.config import LedgerError
+
+    with pytest.raises(LedgerError, match="disk full"):
+        faked.run(TWO_CASES, ledger=_BrokenLedger(faked.tmp_path / "spend.json"))
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+    # Two cases at $1 each: the amount the ledger missed is logged, so it can be added by hand.
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("$2.00" in e and "ledger" in e for e in errors)
+
+
+def test_a_metrics_failure_after_the_ledger_write_loses_no_spend(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    def locked(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(mlflow, "log_metrics", locked)
+
+    with pytest.raises(RuntimeError, match="database is locked"):
+        faked.run(TWO_CASES)
+
+    assert faked.ledger.month_total(date.today()) == pytest.approx(2.0)
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("$2.00" in e and "MLflow" in e for e in errors)
+    assert len(faked.created) == 1 and len(faked.dropped) == 1
+
+
+# --- stopping while cases are under way (Ctrl-C, or evaluate failing) ------------------------
+
+
+def _paid_record(case: Case, tokens: int = 1_000_000) -> CaseRecord:
+    from agentic_librarian.evals.records import ModelCall
+
+    step = replace(
+        runner._errored_step(case, "unused"),
+        error=None,
+        turn_id=str(uuid4()),
+        model_calls=(ModelCall("Librarian", "m", None, tokens, 0, None),),
+    )
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
+
+
+class _Interrupted:
+    """evaluate stand-in: starts the first case in a worker thread, then raises like Ctrl-C."""
+
+    def __init__(self, entered: threading.Event) -> None:
+        self.entered = entered
+        self.workers: list[threading.Thread] = []
+
+    def __call__(self, *, data: list[dict], scorers: Any, predict_fn: Any) -> None:
+        worker = threading.Thread(target=predict_fn, kwargs=data[0]["inputs"])
+        self.workers.append(worker)
+        worker.start()
+        assert self.entered.wait(30)
+        raise KeyboardInterrupt
+
+
+def _managers() -> list[Any]:
+    import importlib
+
+    return [importlib.import_module(name).db_manager for name in suite.DB_MANAGER_MODULES]
+
+
+def test_an_interrupt_waits_for_the_case_under_way_before_restoring_charging_or_dropping(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import mlflow
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    entered = threading.Event()
+    seen: dict[str, Any] = {}
+
+    def case_under_way(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        stop = kwargs["stop"]
+        # The suite asks every case to stop before it waits for them.
+        assert stop.stopped.wait(30)
+        seen["stop_reason"] = stop()
+        seen["database"] = os.environ["DATABASE_URL"]
+        seen["managers"] = _managers()
+        seen["dropped"] = list(faked.dropped)
+        seen["pending"] = [e["usd"] for e in faked.ledger.pending(date.today())]
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", case_under_way)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    with pytest.raises(KeyboardInterrupt):
+        faked.run(TWO_CASES)
+    evaluate.workers[0].join(30)
+
+    # While the case ran, nothing it depends on was taken away and nothing was charged yet.
+    (created,) = faked.created
+    assert seen["database"] == f"postgresql://u:p@localhost:5432/eval_run_{created}"
+    assert all(now is not then for now, then in zip(seen["managers"], before, strict=True))
+    # Only the repeat's pending entry, at its estimate: nothing measured was charged yet.
+    assert seen["dropped"] == [] and len(seen["pending"]) == 1 and seen["pending"][0] > 0
+    assert faked.ledger.pending(date.today()) == []
+    assert seen["stop_reason"] == suite.STOPPED_REASON
+    # Afterwards everything is back, the database is gone, and the case it waited for is paid for.
+    assert _managers() == before and os.environ["DATABASE_URL"] == DEV_URL
+    assert faked.dropped == [f"eval_run_{created}"]
+    assert faked.ledger.month_total(date.today()) == pytest.approx(1.0)
+    (run,) = faked.runs()
+    assert run.data.metrics["measured_usd"] == pytest.approx(1.0)
+
+
+def test_a_case_that_starts_after_the_stop_runs_no_step(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agentic_librarian.evals.config import load_prices
+    from agentic_librarian.evals.records import NOT_RUN
+
+    monkeypatch.setattr(suite, "run_case", _forbid("run_case"))
+    case = _case(_say("one"), _say("two", "answer"))
+    control = suite._RunControl(budget_usd=5.0)
+    assert control.stop_and_wait(timeout=1) == 0
+
+    predict_fn, records = suite._predict_fn(
+        {case.id: case}, {"cosy": TEMPLATE_USER}, SHIFT, TODAY, control, _config(), load_prices(_prices_file(tmp_path))
+    )
+    out = predict_fn.__wrapped__(case.id) if hasattr(predict_fn, "__wrapped__") else predict_fn(case.id)
+
+    (record,) = records
+    assert out == record.to_dict()
+    assert [(s.index, s.error_kind, s.turn_id) for s in record.steps] == [(1, NOT_RUN, None), (2, NOT_RUN, None)]
+    assert all(s.error == f"not run: {suite.STOPPED_REASON}" for s in record.steps)
+
+
+def test_cases_still_running_after_the_wait_leave_everything_in_place(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.errors import CasesStillRunningError
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_case(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert release.wait(30)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", stuck_case)
+    monkeypatch.setattr(suite, "_stop_wait_seconds", lambda config: 0.01)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    try:
+        with pytest.raises(CasesStillRunningError):
+            faked.run(TWO_CASES)
+        (created,) = faked.created
+        name = f"eval_run_{created}"
+        # Nothing restored, nothing dropped: the case still running keeps its database.
+        assert os.environ["DATABASE_URL"] == f"postgresql://u:p@localhost:5432/{name}"
+        assert all(now is not then for now, then in zip(_managers(), before, strict=True))
+        assert isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder)
+        assert faked.dropped == []
+        said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+        assert any(name in line and "1 case" in line and "db drop" in line for line in said)
+        # Its spend is not lost: the repeat's pending entry stays in the ledger at the estimate.
+        assert faked.ledger.month_total(date.today()) > 0
+    finally:
+        release.set()
+        for worker in evaluate.workers:
+            worker.join(30)
+        import importlib
+
+        for name_, manager in zip(suite.DB_MANAGER_MODULES, before, strict=True):
+            importlib.import_module(name_).set_db_manager(manager)
+        for module_name in suite._ENQUEUE_MODULES:
+            importlib.import_module(module_name).enqueue_enrichment = enqueue_before
+
+
+class _Logging:
+    """cli.run_logging around a test, with the process's streams and loggers put back afterwards."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import logging
+
+        from agentic_librarian.evals import cli
+
+        monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
+        self.cli = cli
+        self.real = (sys.stdout, sys.stderr)
+        self.root, self.app = logging.getLogger(), logging.getLogger("agentic_librarian")
+        self.saved = (self.root.handlers[:], self.root.level, self.app.handlers[:], self.app.level, self.app.propagate)
+
+    def redirected(self) -> bool:
+        return sys.stdout is not self.real[0] and sys.stderr is not self.real[1]
+
+    def restore(self) -> None:
+        stream = sys.stdout
+        sys.stdout, sys.stderr = self.real
+        self.root.handlers, self.app.handlers = self.saved[0], self.saved[2]
+        self.root.setLevel(self.saved[1])
+        self.app.setLevel(self.saved[3])
+        self.app.propagate = self.saved[4]
+        if stream is not self.real[0]:
+            stream.close()
+
+
+def test_the_terminal_stays_redirected_while_cases_are_still_in_flight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    logs = _Logging(monkeypatch, tmp_path)
+    busy = {"now": True}
+    try:
+        # Whatever leaves the block: the state decides, not the exception's type.
+        with pytest.raises(RuntimeError), logs.cli.run_logging("t", held=lambda: busy["now"]) as log:
+            raise RuntimeError("the tracking server went away")
+        assert logs.redirected()
+        print("late line from a case", flush=True)
+        assert "late line from a case" in log.path.read_text(encoding="utf-8")
+    finally:
+        logs.restore()
+    busy["now"] = False
+    with pytest.raises(RuntimeError), logs.cli.run_logging("t", held=lambda: busy["now"]):
+        raise RuntimeError("nothing in flight")
+    assert not logs.redirected()
+
+
+def _abandon_with(
+    monkeypatch: pytest.MonkeyPatch,
+    faked: Suite,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    fault: Any,
+) -> None:
+    """Run a repeat whose one case outlives the wait while `fault` breaks the cleanup after it,
+    and assert that nothing the case uses was taken away: managers, DATABASE_URL, enrichment
+    stand-in, terminal redirection, run database; and that the operator was told."""
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_case(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert release.wait(30)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", stuck_case)
+    monkeypatch.setattr(suite, "_stop_wait_seconds", lambda config: 0.01)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+    fault()
+    logs = _Logging(monkeypatch, tmp_path)
+    hold = suite.InFlight()
+    try:
+        with pytest.raises(BaseException), logs.cli.run_logging("t", held=hold) as log:  # noqa: B017 - any exit path
+            faked.run(TWO_CASES, in_flight=hold)
+        (created,) = faked.created
+        name = f"eval_run_{created}"
+        assert os.environ["DATABASE_URL"] == f"postgresql://u:p@localhost:5432/{name}"
+        assert all(now is not then for now, then in zip(_managers(), before, strict=True))
+        assert isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder)
+        assert logs.redirected()
+        assert faked.dropped == []
+        # The run log holds every record; the terminal logger's are the ones shown on the terminal.
+        said = [line for line in log.path.read_text(encoding="utf-8").splitlines() if TERMINAL_LOGGER in line]
+        assert any(name in line and "1 case" in line and "pending" in line and "redirect" in line for line in said)
+    finally:
+        logs.restore()
+        release.set()
+        for worker in evaluate.workers:
+            worker.join(30)
+        import importlib
+
+        for module_name, manager in zip(suite.DB_MANAGER_MODULES, before, strict=True):
+            importlib.import_module(module_name).set_db_manager(manager)
+        for module_name in suite._ENQUEUE_MODULES:
+            importlib.import_module(module_name).enqueue_enrichment = enqueue_before
+
+
+def test_a_ledger_error_after_a_timed_out_wait_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import LedgerError
+
+    def fault() -> None:
+        def broken(*args: Any, **kwargs: Any) -> Any:
+            raise LedgerError("the spend ledger cannot be read (PermissionError)")
+
+        real_wait = suite._RunControl.stop_and_wait
+
+        def wait(self: Any, timeout: float) -> int:
+            left = real_wait(self, timeout)
+            # From here on, every ledger read and write fails (another process writing it).
+            monkeypatch.setattr(faked.ledger, "pending", broken)
+            monkeypatch.setattr(faked.ledger, "settle", broken)
+            return left
+
+        monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+
+
+def test_a_further_interrupt_during_the_cleanup_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fault() -> None:
+        def interrupted(*args: Any, **kwargs: Any) -> Any:
+            raise KeyboardInterrupt
+
+        real_wait = suite._RunControl.stop_and_wait
+
+        def wait(self: Any, timeout: float) -> int:
+            left = real_wait(self, timeout)
+            monkeypatch.setattr(faked.ledger, "pending", interrupted)
+            monkeypatch.setattr(faked.ledger, "settle", interrupted)
+            return left
+
+        monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+
+
+def test_a_failing_end_run_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+    from mlflow.tracking import fluent
+
+    real_end_run = fluent.end_run
+
+    def fault() -> None:
+        def unreachable(*args: Any, **kwargs: Any) -> None:
+            raise ConnectionError("tracking server unreachable")
+
+        monkeypatch.setattr(fluent, "end_run", unreachable)
+
+    try:
+        _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+    finally:
+        monkeypatch.setattr(fluent, "end_run", real_end_run)
+        while mlflow.active_run() is not None:
+            mlflow.end_run()
+
+
+def test_the_stop_says_how_many_cases_it_waits_for_and_for_how_long(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    entered = threading.Event()
+    said_before_the_case_ended: list[str] = []
+
+    def terminal_lines() -> list[str]:
+        return [r.getMessage() for r in list(caplog.records) if r.name == TERMINAL_LOGGER]
+
+    def case_under_way(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert kwargs["stop"].stopped.wait(30)
+        # The switch is set first and the line follows it, so give the line a moment; the
+        # wait cannot end while this case has not returned.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any(line.startswith("stopping:") for line in terminal_lines()):
+            time.sleep(0.01)
+        said_before_the_case_ended.extend(terminal_lines())
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", case_under_way)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    with pytest.raises(KeyboardInterrupt):
+        faked.run(TWO_CASES)
+    evaluate.workers[0].join(30)
+
+    waited = int(_config().turn_timeout_seconds + suite.STOP_MARGIN_SECONDS)
+    assert any(
+        line.startswith("stopping: waiting for 1 case(s) still under way")
+        and f"{waited} s" in line
+        and "do not press Ctrl-C again" in line
+        for line in said_before_the_case_ended
+    )
+
+
+def test_an_interrupt_while_the_stop_is_announced_still_closes_the_door_to_new_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MLflow cancels only the futures no worker has picked up; a worker that has picked one up
+    # but not yet been admitted would otherwise start its case after everything was restored.
+    control = suite._RunControl(budget_usd=1.0)
+    assert control.enter() is None
+
+    def interrupted(*args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite.terminal, "stopping", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        suite._wait_for_cases(control, _config(), [], {}, None, None, "pending", "eval_run_x", date(2026, 12, 15))  # type: ignore[arg-type]
+
+    assert control.stopped.is_set()
+    assert control.enter() == suite.STOPPED_REASON
+    assert control.in_flight == 1
+
+
+def test_a_second_interrupt_after_every_case_finished_cleans_up_normally(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    entered = threading.Event()
+
+    def quick(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert kwargs["stop"].stopped.wait(30)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", quick)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+    real_wait = suite._RunControl.stop_and_wait
+
+    def wait(self: Any, timeout: float) -> int:
+        left = real_wait(self, timeout)
+        # As on Windows: the second Ctrl-C arrives once the wait has ended, all cases done.
+        assert left == 0
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    with pytest.raises(KeyboardInterrupt):
+        faked.run(TWO_CASES)
+    evaluate.workers[0].join(30)
+
+    assert _managers() == before and os.environ["DATABASE_URL"] == DEV_URL
+    assert faked.dropped == [f"eval_run_{faked.created[0]}"]
+    assert faked.ledger.pending(date.today()) == []
+    assert faked.ledger.month_total(date.today()) == pytest.approx(1.0)
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert not any("still running" in line for line in said)
+
+
+@pytest.mark.parametrize("broken", ["start_run", "log_params"])
+def test_a_repeat_that_failed_before_any_case_leaves_no_pending_entry(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, broken: str
+) -> None:
+    import mlflow
+
+    def unreachable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("tracking server unreachable")
+
+    monkeypatch.setattr(mlflow, broken, unreachable)
+
+    with pytest.raises(ConnectionError):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []
+    assert faked.ledger.pending(date.today()) == [] and faked.ledger.month_total(date.today()) == 0.0
+    assert len(faked.dropped) == 1
+
+
+def test_run_suite_refuses_an_empty_case_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in ("assert_eval_database", "_template_readers", "create_run_database", "configure_tracing"):
+        monkeypatch.setattr(suite, name, _forbid(name))
+    with pytest.raises(ValueError, match="no cases"):
+        suite.run_suite(
+            _config(),
+            [],
+            admin_url="postgresql://u:p@localhost:5432/postgres",
+            template="eval_base_20261215",
+            tracking_uri="sqlite:///unused.db",
+            experiment="unused",
+            prices_path=_prices_file(tmp_path),
+            ledger=SpendLedger(tmp_path / "spend.json"),
+        )
+
+
+def test_tracing_is_configured_before_anything_loads_adk_or_the_agents(tmp_path: Path) -> None:
+    """Through the real entry point, `librarian-eval run`: everything cmd_run does first
+    (loading cases, the plan, building the MLflow scorers, the run log) must leave ADK and the
+    agents package unloaded until configure_tracing runs."""
+    personas, cases = tmp_path / "personas", tmp_path / "cases"
+    personas.mkdir()
+    cases.mkdir()
+    (personas / "cosy.toml").write_text(
+        'key = "cosy"\ndescription = "d"\nlikes = []\ndislikes = []\nhistory = []\n', encoding="utf-8"
+    )
+    (cases / "one.toml").write_text(
+        '[[case]]\nid = "a"\nreader = "cosy"\n[[case.steps]]\nsay = "hi"\n[case.steps.expect]\nmove = "answer"\n',
+        encoding="utf-8",
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'name = "t"\nmax_usd = 5.0\n[models]\nlibrarian = "m"\nanalyst = "m"\ncritic = "m"\nexplorer = "m"\n',
+        encoding="utf-8",
+    )
+    code = """
+import sys
+from datetime import date
+from agentic_librarian.evals import cli, suite
+
+def configure(uri, experiment):
+    loaded = sorted(m for m in sys.modules if m.startswith(("google.adk", "agentic_librarian.agents")))
+    print("loaded before tracing:", loaded, file=sys.__stdout__, flush=True)
+    sys.exit(3 if loaded else 0)
+
+suite.assert_eval_database = lambda url, connect=True: None
+suite._template_readers = lambda url, readers: ({"cosy": None}, date.today())
+suite.read_manifest = lambda url: type("M", (), {"snapshot_id": "x"})()
+suite.configure_tracing = configure
+sys.exit(4 + cli.main(sys.argv[1:]))
+"""
+    home = tmp_path / "home"
+    env = {
+        **os.environ,
+        "MLFLOW_TRACKING_URI": "sqlite:///unused.db",
+        "EVAL_ADMIN_URL": "postgresql://u:p@localhost/postgres",
+        # The ledger and the run log live under the home directory: keep them in the test's.
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+    }
+    argv = [
+        "run",
+        "--config",
+        str(config),
+        "--template",
+        "eval_base_x",
+        "--personas-dir",
+        str(personas),
+        "--cases-dir",
+        str(cases),
+        "--prices",
+        str(_prices_file(tmp_path)),
+    ]
+    done = subprocess.run(
+        [sys.executable, "-c", code, *argv], capture_output=True, text=True, timeout=240, env=env, cwd=tmp_path
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "loaded before tracing: []" in done.stdout
+
+
+# --- what reaches the terminal during `librarian-eval run` -----------------------------------
+
+
+def test_an_exc_info_failure_in_charging_reaches_only_the_log_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    marker = "MARKER-TITLE-SUITE-5a71"
+    monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
+
+    def broken_cost(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError(f"no price for a call about {marker}")
+
+    monkeypatch.setattr(suite, "run_cost", broken_cost)
+    ledger = SpendLedger(tmp_path / "spend.json")
+    pending = ledger.add_pending(0.75, "eval_run_x", TODAY)
+    with cli.run_logging("t"):
+        cost = suite._charge(
+            [],
+            {},
+            _config(),
+            None,  # type: ignore[arg-type]
+            ledger,
+            "run123",
+            TODAY,
+            failed=True,
+            pending=pending,
+            estimate=0.75,
+        )
+
+    assert cost is None
+    # The estimate stands in for the spend that could not be worked out.
+    assert ledger.month_total(TODAY) == pytest.approx(0.75) and ledger.pending(TODAY) == []
+    out = capsys.readouterr()
+    assert marker not in out.out + out.err
+    assert "could not work out the spend of run run123 (ValueError)" in out.err
+    (log_file,) = (tmp_path / "logs").glob("*.log")
+    text = log_file.read_text(encoding="utf-8")
+    assert marker in text and "Traceback" in text
+
+
+@pytest.mark.parametrize(("workers", "size"), [(1, 5), (2, 8), (6, 24)])
+def test_the_run_databases_pool_grows_with_the_workers(workers: int, size: int) -> None:
+    with suite.run_database("postgresql://u:p@localhost:5432/eval_run_x", workers) as manager:
+        assert manager.engine.pool.size() == size
+        assert manager.engine.pool._max_overflow == size  # noqa: SLF001

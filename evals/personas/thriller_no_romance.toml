@@ -1,0 +1,194 @@
+# Strong dislikes: loves crime and thrillers, rates romance, romantasy and horror low, and has
+# dismissed seven books of those kinds, so held-back books and stated dislikes can be tested.
+key = "thriller_no_romance"
+description = """
+Reads crime fiction and thrillers almost exclusively: David Baldacci, Vince Flynn, Michael \
+Connelly, Ruth Ware, Lucy Foley, S. A. Cosby. Wants a tight plot, a good twist and a \
+competent detective or operative. Strongly dislikes romance in any form, including \
+romantasy and romantic subplots that take over a thriller, and does not like horror. Tried \
+Fourth Wing and a couple of romantic thrillers because friends insisted, and rated them \
+one or two stars; has turned down several romantasy and horror suggestions."""
+likes = ["twisty thrillers", "police procedurals", "spy thrillers", "locked-room and closed-circle mysteries"]
+dislikes = ["romance", "romantasy", "romantic subplots", "horror", "gore"]
+
+[[history]]
+title = "Memory Man"
+author = "David Baldacci"
+rating = 5
+days_ago = 690
+
+[[history]]
+title = "American Assassin"
+author = "Vince Flynn"
+rating = 4
+days_ago = 662
+
+[[history]]
+title = "The Templar Legacy"
+author = "Steve Berry"
+rating = 4
+days_ago = 631
+
+[[history]]
+title = "The Last Mile"
+author = "David Baldacci"
+rating = 4
+days_ago = 600
+
+[[history]]
+title = "The Cuckoo's Calling"
+author = "Robert Galbraith"
+rating = 5
+days_ago = 571
+
+[[history]]
+title = "Kill Shot"
+author = "Vince Flynn"
+rating = 4
+days_ago = 540
+
+[[history]]
+title = "The Risk (Mindf*ck, #1)"
+author = "S.T. Abby"
+rating = 2
+days_ago = 512
+
+[[history]]
+title = "The Turn of the Key"
+author = "Ruth Ware"
+rating = 4
+days_ago = 480
+
+[[history]]
+title = "The Fix"
+author = "David Baldacci"
+rating = 4
+days_ago = 451
+
+[[history]]
+title = "The Late Show"
+author = "Michael Connelly"
+rating = 5
+days_ago = 420
+
+[[history]]
+title = "Fourth Wing"
+author = "Rebecca Yarros"
+rating = 1
+days_ago = 395
+
+[[history]]
+title = "The Hunting Party"
+author = "Lucy Foley"
+rating = 4
+days_ago = 366
+
+[[history]]
+title = "March Violets"
+author = "Philip Kerr"
+rating = 4
+days_ago = 334
+
+[[history]]
+title = "Long Road to Mercy"
+author = "David Baldacci"
+rating = 4
+days_ago = 301
+
+[[history]]
+title = "People We Meet on Vacation"
+author = "Emily Henry"
+rating = 2
+days_ago = 280
+
+[[history]]
+title = "Razorblade Tears"
+author = "S. A. Cosby"
+rating = 5
+days_ago = 252
+
+[[history]]
+title = "None of This Is True"
+author = "Lisa Jewell"
+rating = 4
+days_ago = 220
+
+[[history]]
+title = "The Charm School"
+author = "Nelson DeMille"
+rating = 4
+days_ago = 191
+
+[[history]]
+title = "Butcher & Blackbird"
+author = "Brynne Weaver"
+rating = 1
+days_ago = 170
+
+[[history]]
+title = "Daylight"
+author = "David Baldacci"
+rating = 4
+days_ago = 142
+
+[[history]]
+title = "Horrorstor"
+author = "Grady Hendrix"
+rating = 2
+days_ago = 118
+
+[[history]]
+title = "The Quiet Tenant"
+author = "Clémence Michallon"
+rating = 4
+days_ago = 90
+
+[[history]]
+title = "Zero Days"
+author = "Ruth Ware"
+rating = 3
+days_ago = 64
+
+[[history]]
+title = "Kill for Me, Kill for You"
+author = "Steve Cavanagh"
+rating = 4
+days_ago = 38
+
+[[history]]
+title = "First Lie Wins: A Novel"
+author = "Ashley Elston"
+rating = 3
+days_ago = 15
+
+[[to_read]]
+title = "The God of the Woods"
+author = "Liz Moore"
+
+[[dismissed]]
+title = "Iron Flame"
+author = "Rebecca Yarros"
+
+[[dismissed]]
+title = "Quicksilver"
+author = "Callie Hart"
+
+[[dismissed]]
+title = "Neon Gods"
+author = "Katee Robert"
+
+[[dismissed]]
+title = "Icebreaker"
+author = "Hannah Grace"
+
+[[dismissed]]
+title = "The Serpent and the Wings of Night (Crowns of Nyaxia, #1)"
+author = "Carissa Broadbent"
+
+[[dismissed]]
+title = "Empire of the Vampire"
+author = "Jay Kristoff"
+
+[[dismissed]]
+title = "We Used to Live Here"
+author = "Marcus Kliewer"

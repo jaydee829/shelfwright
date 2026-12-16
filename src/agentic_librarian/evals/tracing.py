@@ -1,0 +1,197 @@
+"""MLflow tracing for eval runs, and the after-model callback that stamps model facts.
+
+``configure_tracing`` must run before ``google.adk`` is imported, so this module imports
+neither ADK nor MLflow at import time. The settings it applies were found by the tracing
+spike (design spec, "Spike results"); every one of them fails silently when missing.
+
+``record_model_facts`` runs inside every model call. Under ADK 2.14's default telemetry
+schema (v2) there is no ``call_llm`` span: an ``after_model_callback`` runs with the
+calling agent's ``invoke_agent`` span current, and the ``generate_content`` span of the
+call has already ended. So the facts are APPENDED, one entry per model call, to sequence
+attributes on that agent span; ``records.calls_from_trace`` pairs the i-th entry with the
+agent's i-th model span.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from typing import Any
+from urllib.parse import urlparse
+
+# opentelemetry is not a direct dependency: it comes locked through MLflow and ADK (uv.lock),
+# and this module needs its global tracer provider, the one both of them use.
+from opentelemetry import trace
+
+from agentic_librarian.core.search_log import response_model_version
+
+logger = logging.getLogger(__name__)
+
+TRACING_ENV = {
+    # MLflow attaches to the global OpenTelemetry provider, the one ADK's tracer reads.
+    "MLFLOW_USE_DEFAULT_TRACER_PROVIDER": "false",
+    # Without it ADK records no tool arguments, results or messages.
+    "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "SPAN_ONLY",
+    # evaluate()'s validation pre-run traces with a no-op provider; ADK's tracer would bind
+    # to it for the life of the process (and the pre-run is a paid turn).
+    "MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION": "true",
+}
+
+MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
+SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
+# OpenTelemetry sequences hold no None: these entries mean "the response did not say".
+UNKNOWN_MODEL_VERSION = ""
+NO_GROUNDING_RECORD = -1
+
+_ADK_TRACING_MODULE = "google.adk.telemetry.tracing"
+
+# (tracking_uri, experiment, experiment_id) once configured: one experiment per process.
+_configured: tuple[str, str, str] | None = None
+
+
+class TracingConfigError(RuntimeError):
+    """Tracing cannot be set up as asked in this process."""
+
+
+def configure_tracing(tracking_uri: str, experiment: str) -> str:
+    """Point this process's traces at one MLflow experiment, with the settings ADK needs.
+
+    Sets the three environment variables in ``TRACING_ENV``, the tracking URI and the
+    experiment, sends traces there with ``mlflow.tracing.set_destination``, and turns
+    MLflow's Gemini autolog off (``evaluate`` would otherwise turn it on and add duplicate
+    model spans). Call it once, before ``google.adk`` is imported.
+
+    What is detected: a second call naming another experiment or tracking URI; and ADK's
+    module-level tracer (``google.adk.telemetry.tracing.tracer``) already bound to a
+    provider, which happens when ADK emitted a span while some provider (such as evaluate's
+    no-op pre-run) was installed. Any such binding is refused, because setting the tracking
+    URI resets the global provider and MLflow installs a new one, which the bound tracer
+    would never see. (When the URI is already the current one there is no reset, so this is
+    conservative: a tracer bound to a provider MLflow would have joined is refused too.)
+    What is NOT
+    detected: ADK spans emitted before any provider existed (the tracer stays unbound and
+    binds to MLflow's provider at its next span, so nothing is lost after this call); a
+    ``google.adk.telemetry.tracing`` module with no ``tracer`` attribute (as after an ADK
+    upgrade that renames it: the check then passes); the environment variables having been
+    read by ADK or MLflow before this call with other values; and anything another library
+    does to the global provider afterwards.
+
+    The ADK check runs first, so a call it refuses changes nothing. It runs again once
+    MLflow is set up (a tracer bound by then must be bound to MLflow's provider); a call
+    refused there has already set the environment variables, the tracking URI, the active
+    experiment (created if absent), the trace destination and the Gemini autolog flag.
+
+    Args:
+        tracking_uri: The MLflow tracking URI.
+        experiment: The experiment name; created when absent.
+
+    Returns:
+        The experiment id.
+
+    Raises:
+        TracingConfigError: Already configured for another experiment or URI, or ADK's
+            tracer is bound to another provider (its spans would never reach MLflow).
+    """
+    global _configured
+    if _configured is not None:
+        if _configured[:2] == (tracking_uri, experiment):
+            return _configured[2]
+        raise TracingConfigError(
+            f"tracing is already set to experiment {_configured[1]!r} at {_where(_configured[0])}; one experiment"
+            " per process"
+        )
+    _refuse_stale_adk_tracer(before_setup=True)
+    os.environ.update(TRACING_ENV)
+
+    import mlflow
+    from mlflow.entities.trace_location import MlflowExperimentLocation
+
+    mlflow.set_tracking_uri(tracking_uri)
+    experiment_id = mlflow.set_experiment(experiment).experiment_id
+    mlflow.tracing.set_destination(MlflowExperimentLocation(experiment_id))
+    mlflow.gemini.autolog(disable=True)
+    _refuse_stale_adk_tracer(before_setup=False)
+    _configured = (tracking_uri, experiment, experiment_id)
+    return experiment_id
+
+
+def _where(tracking_uri: str) -> str:
+    """A tracking URI as it may be printed: scheme and host only (the rest can carry credentials)."""
+    parsed = urlparse(tracking_uri)
+    return f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else f"a {parsed.scheme or 'local'} store"
+
+
+def _refuse_stale_adk_tracer(*, before_setup: bool) -> None:
+    """Raise when ADK's tracer is bound to a provider MLflow's traces will not come from.
+
+    Before setup any bound tracer is stale (setup replaces the global provider); after it,
+    only one bound to the current global provider is fine.
+    """
+    module = sys.modules.get(_ADK_TRACING_MODULE)
+    if module is None:
+        return
+    tracer = getattr(module, "tracer", None)
+    bound = tracer._real_tracer if isinstance(tracer, trace.ProxyTracer) else tracer
+    if bound is None:
+        return
+    ours = None if before_setup else getattr(trace.get_tracer_provider(), "_active_span_processor", None)
+    if ours is None or getattr(bound, "span_processor", None) is not ours:
+        raise TracingConfigError(
+            "ADK's tracer is already bound to another tracer provider, so its spans would never"
+            " reach MLflow: call configure_tracing before ADK emits its first span"
+        )
+
+
+def _model_version(llm_response: Any) -> str:
+    try:
+        return response_model_version(llm_response) or UNKNOWN_MODEL_VERSION
+    except Exception:  # noqa: BLE001 - a fact we cannot read is unknown, not a failed turn
+        logger.debug("could not read the model version", exc_info=True)
+        return UNKNOWN_MODEL_VERSION
+
+
+def _search_queries(llm_response: Any) -> int:
+    try:
+        meta = getattr(llm_response, "grounding_metadata", None)
+        if meta is None:
+            return NO_GROUNDING_RECORD
+        return len([q for q in (getattr(meta, "web_search_queries", None) or []) if isinstance(q, str) and q])
+    except Exception:  # noqa: BLE001 - as above
+        logger.debug("could not read the search queries", exc_info=True)
+        return NO_GROUNDING_RECORD
+
+
+def record_model_facts(callback_context: Any, llm_response: Any) -> None:
+    """ADK ``after_model_callback``: note which model answered and how many searches it ran.
+
+    Appends one entry per model response to ``shelfwright.model_version`` (``""`` when the
+    response names no version) and ``shelfwright.search_queries`` (``-1`` when it carries
+    no grounding record) on the current span, which under ADK's default schema is the
+    calling agent's ``invoke_agent`` span (see the module docstring). Partial (streamed)
+    responses are skipped, so there is one entry per model call.
+
+    The search count is the queries the grounding record shows. Gemini 3 and later leave
+    searches that nothing in the answer cites out of that record, so it can undercount.
+
+    Never raises: it runs inside every model call. A failure is logged at debug and the
+    response is left unchanged.
+
+    Args:
+        callback_context: ADK's callback context (unused).
+        llm_response: The model's response.
+    """
+    try:
+        if getattr(llm_response, "partial", False) is True:
+            return None
+        span = trace.get_current_span()
+        if not span.is_recording():
+            return None
+        existing = getattr(span, "attributes", None) or {}
+        versions = (*existing.get(MODEL_VERSION_ATTRIBUTE, ()), _model_version(llm_response))
+        queries = (*existing.get(SEARCH_QUERIES_ATTRIBUTE, ()), _search_queries(llm_response))
+        span.set_attribute(MODEL_VERSION_ATTRIBUTE, versions)
+        span.set_attribute(SEARCH_QUERIES_ATTRIBUTE, queries)
+    except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
+        logger.debug("could not record model facts", exc_info=True)
+    return None

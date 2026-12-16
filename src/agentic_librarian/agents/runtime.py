@@ -127,9 +127,13 @@ async def astart_conversation(
         runner = build_runner()
     session_id = session_id or uuid.uuid4().hex
     session = await runner.session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
+    # ADK compares an event's author with the running agent's name exactly, and hands any
+    # other author's reply to the model as a quoted block from "another agent" inside a user
+    # message. So the earlier replies carry the root agent's own name, read from the runner
+    # so the two cannot drift apart (GH #271).
     for turn in history or []:
         role = "user" if turn["role"] == "user" else "model"
-        author = "user" if turn["role"] == "user" else "librarian"
+        author = "user" if turn["role"] == "user" else runner.agent.name
         content = types.Content(role=role, parts=[types.Part(text=turn["content"])])
         await runner.session_service.append_event(session, Event(author=author, content=content))
     return LibrarianConversation(runner, user_id, session_id, on_event=on_event)

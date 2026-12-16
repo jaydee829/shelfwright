@@ -34,6 +34,7 @@ const CHIPS_ON_A_PHONE = 3
 const BECAUSE: Record<NonNullable<ToReadEntry['because_kind']>, string> = {
   loved: 'Because you loved',
   read: 'Because you read',
+  saved: 'Because you saved',
 }
 
 const COULD_NOT_UPDATE = "Couldn't update this book — try again."

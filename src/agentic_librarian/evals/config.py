@@ -1,0 +1,651 @@
+"""Eval run configuration, model prices, the cost estimate and the spend guard.
+
+A configuration names a model per chat agent and how many times to run each case. Prices
+come from ``evals/prices.toml``, where every number carries its source and the date it was
+read. Before a run the estimate is checked against the run's cap, the standing budget for
+one comparison and the month's running total in a local ledger; after a run the cost
+measured from the records' model calls is added to the ledger.
+
+Like ``records.py`` this module imports neither ADK nor the agents package, so it can be
+loaded before ``tracing.configure_tracing`` runs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import tomllib
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agentic_librarian.core.search_log import is_rerouted
+from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, ModelCall, error_kind_of
+
+AgentName = Literal["librarian", "analyst", "critic", "explorer"]
+AGENTS: tuple[AgentName, ...] = ("librarian", "analyst", "critic", "explorer")
+
+# The setting each agent's model is read from when the mesh is built (agents/services.py:
+# model_for; the Explorer uses the grounding model, core/tiers.grounding_model_name).
+MODEL_SETTINGS: dict[AgentName, str] = {
+    "librarian": "LIBRARIAN_MODEL",
+    "analyst": "ANALYST_MODEL",
+    "critic": "CRITIC_MODEL",
+    "explorer": "GROUNDING_MODEL",
+}
+# Settings a configuration may not set: the database is the runner's to choose, and a model
+# belongs in `models`, where the estimate and the run parameters see it.
+_RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
+
+# Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
+# results"): one recommendation turn was about 57k input tokens over 12 model calls.
+RECOMMEND_TURN_TOKENS = (57_000, 1_400)
+OTHER_TURN_TOKENS = (9_000, 300)
+# About 41k of the 57k were the Librarian's own calls. The spike did not split the rest by
+# agent, so the estimate prices it at the dearest configured model.
+RECOMMEND_LIBRARIAN_SHARE = 41 / 57
+# Gemini bills each search a grounded request runs; one request runs about two.
+SEARCHES_PER_GROUNDED_REQUEST = 2
+EXPLORER_AGENT_NAME = "Explorer"
+
+COMPARISON_CAP_USD = 15.0
+MONTH_CAP_USD = 60.0
+DEFAULT_LEDGER = Path.home() / ".shelfwright-eval" / "spend.json"
+LEDGER_LOCK_TIMEOUT_SECONDS = 10.0
+LEDGER_LOCK_POLL_SECONDS = 0.05
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EvalConfig(_Strict):
+    """One configuration to run the suite with.
+
+    Attributes:
+        name: Names the configuration in run parameters.
+        backend: The agent backend; only the ADK mesh today.
+        models: The model id for each of the four chat agents.
+        repeats: Runs of every case.
+        workers: Cases run at once (MLflow's evaluation thread pool).
+        max_usd: This run's cap on the estimated cost.
+        turn_timeout_seconds: How long one chat turn may run before it is recorded as timed
+            out (see ``runner.run_case`` for what a timeout can and cannot stop).
+        settings: Further environment settings for the run.
+    """
+
+    name: str = Field(min_length=1)
+    backend: Literal["adk"] = "adk"
+    models: dict[AgentName, str]
+    repeats: int = Field(default=3, ge=1)
+    workers: int = Field(default=2, ge=1)
+    max_usd: float = Field(gt=0)
+    turn_timeout_seconds: float = Field(default=300.0, gt=0)
+    settings: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def _complete(self) -> EvalConfig:
+        missing = [agent for agent in AGENTS if agent not in self.models]
+        if missing:
+            raise EvalInputError(f"models needs a model for every agent; missing: {', '.join(missing)}")
+        reserved = sorted(set(self.settings) & _RESERVED_SETTINGS)
+        if reserved:
+            raise EvalInputError(f"settings may not set {', '.join(reserved)}")
+        return self
+
+
+def load_config(path: Path) -> EvalConfig:
+    """Read a configuration file (TOML).
+
+    Args:
+        path: The file, e.g. ``evals/configs/baseline.toml``.
+
+    Returns:
+        The validated configuration.
+    """
+    with Path(path).open("rb") as handle:
+        return EvalConfig.model_validate(tomllib.load(handle))
+
+
+def apply_config(config: EvalConfig) -> None:
+    """Put a configuration's models and settings in the environment.
+
+    The mesh reads them when it is built, so this must run before the first mesh is built.
+    The caller restores the previous values when the run ends.
+
+    Args:
+        config: The configuration.
+    """
+    for agent, setting in MODEL_SETTINGS.items():
+        os.environ[setting] = config.models[agent]
+    os.environ.update(config.settings)
+
+
+# --- prices -----------------------------------------------------------------------------------
+
+
+class MissingPriceError(LookupError):
+    """A model has no price in the prices file."""
+
+
+class ModelPrice(_Strict):
+    """A model's price per million tokens, with where and when it was read.
+
+    ``cached_input_per_million_usd`` prices input tokens served from the provider's cache;
+    when the file gives none, cached tokens are priced at the full input rate.
+    """
+
+    input_per_million_usd: float = Field(gt=0)
+    output_per_million_usd: float = Field(gt=0)
+    cached_input_per_million_usd: float | None = Field(default=None, gt=0)
+    source: str = Field(min_length=1)
+    read_on: date
+
+    @property
+    def cached_rate(self) -> float:
+        """Dollars per million cached input tokens: the cached rate, else the full input rate."""
+        return (
+            self.input_per_million_usd
+            if self.cached_input_per_million_usd is None
+            else self.cached_input_per_million_usd
+        )
+
+
+class Prices(_Strict):
+    """Every model's price, and the price of Google Search grounding."""
+
+    models: dict[str, ModelPrice]
+    search_per_1000_usd: float = Field(gt=0)
+    search_source: str = Field(min_length=1)
+    search_read_on: date
+
+    def price_of(self, model: str) -> ModelPrice:
+        """The price of one model.
+
+        Raises:
+            MissingPriceError: If the model is not in the file (never priced at zero).
+        """
+        try:
+            return self.models[model]
+        except KeyError:
+            raise MissingPriceError(f"no price for model {model!r} in the prices file") from None
+
+
+def load_prices(path: Path) -> Prices:
+    """Read the prices file (TOML).
+
+    Args:
+        path: The file, e.g. ``evals/prices.toml``.
+
+    Returns:
+        The validated prices.
+    """
+    with Path(path).open("rb") as handle:
+        return Prices.model_validate(tomllib.load(handle))
+
+
+def _tokens_usd(input_tokens: float, output_tokens: float, price: ModelPrice, cached_input_tokens: float = 0) -> float:
+    """Dollars for a call's tokens; ``cached_input_tokens`` is the cached part of ``input_tokens``."""
+    cached = min(max(cached_input_tokens, 0), input_tokens)
+    return (
+        (input_tokens - cached) * price.input_per_million_usd
+        + cached * price.cached_rate
+        + output_tokens * price.output_per_million_usd
+    ) / 1e6
+
+
+def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
+    """The estimated cost of one step of one run (see ``estimate_usd`` for the assumptions).
+
+    Args:
+        step: The step.
+        config: The configuration (models).
+        prices: The prices.
+
+    Returns:
+        Dollars; 0 for a press step.
+
+    Raises:
+        MissingPriceError: If a configured model has no price.
+    """
+    configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
+    if step.expect is None:
+        return 0.0
+    librarian = prices.price_of(config.models["librarian"])
+    dearest_in = max(p.input_per_million_usd for p in configured)
+    dearest_out = max(p.output_per_million_usd for p in configured)
+
+    def at_dearest(input_tokens: float, output_tokens: float) -> float:
+        return (input_tokens * dearest_in + output_tokens * dearest_out) / 1e6
+
+    if step.expect.move != "recommend":
+        return at_dearest(*OTHER_TURN_TOKENS)
+    rest = 1 - RECOMMEND_LIBRARIAN_SHARE
+    usd = _tokens_usd(
+        RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[0],
+        RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[1],
+        librarian,
+    ) + at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
+    if EXPLORER_AGENT_NAME not in step.expect.tools_none:
+        usd += SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
+    return usd
+
+
+def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float:
+    """The estimated cost of running the cases with a configuration, before any call.
+
+    Assumptions, chosen so the estimate does not come in low without saying so:
+
+    - Every input token is priced at the full input rate: the cache discount the measured
+      cost applies (``ModelCall.cached_input_tokens``) is left out, so the estimate is the
+      uncached, conservative figure.
+
+    - Each message step whose expected move is ``recommend`` costs ``RECOMMEND_TURN_TOKENS``:
+      the Librarian's share (``RECOMMEND_LIBRARIAN_SHARE``) at the Librarian's model, the
+      rest at the dearest configured model. Every other message step costs
+      ``OTHER_TURN_TOKENS`` at the dearest configured model. "Dearest" takes the highest
+      input price and the highest output price separately, so it can price above any one
+      model. Press steps call no model.
+    - Each ``recommend`` step calls the Explorer once, billed as
+      ``SEARCHES_PER_GROUNDED_REQUEST`` searches, unless the step lists the Explorer in
+      ``tools_none``. The monthly free search allowance is ignored: prod's scouts share it.
+
+    Residual: these are one spike's averages. A Librarian that loops through several rounds
+    of the specialists, or an Explorer called more than once, costs more than estimated; the
+    run's measured cost (``run_cost``) is what reaches the ledger, and the runner checks the
+    budget again between repeats.
+
+    Args:
+        cases: The cases to run.
+        config: The configuration (models and repeats).
+        prices: The prices.
+
+    Returns:
+        The estimated dollars for all repeats.
+
+    Raises:
+        MissingPriceError: If a configured model has no price.
+    """
+    for agent in AGENTS:
+        prices.price_of(config.models[agent])
+    per_repeat = sum(step_estimate_usd(step, config, prices) for case in cases for step in case.steps)
+    return per_repeat * config.repeats
+
+
+@dataclass(frozen=True)
+class CallCost:
+    """How one model call was priced.
+
+    Attributes:
+        usd: Its tokens' dollars (searches are counted apart, in ``searches``).
+        searches: The searches it is billed (``billed_searches``).
+        priced_as: The model whose price was used; None when it was the dearest.
+        rerouted: The answering model (``model_version``) is another model than the one
+            requested (``core.search_log.is_rerouted``).
+        unpriced: Neither the requested nor the answering model is in the prices file (an
+            empty model name included), so the dearest price was used.
+    """
+
+    usd: float
+    searches: int
+    priced_as: str | None
+    rerouted: bool
+    unpriced: bool
+
+
+def billed_searches(call: ModelCall) -> int:
+    """Searches a call is billed: an Explorer call at least ``SEARCHES_PER_GROUNDED_REQUEST``.
+
+    The grounding record's own count is used when it is more; Gemini 3 leaves uncited searches
+    out of that record, so the floor is an assumption (ADR-095). Other agents run no search.
+    """
+    if call.agent != EXPLORER_AGENT_NAME:
+        return 0
+    return max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
+
+
+def _dearest(prices: Prices) -> ModelPrice:
+    return max(prices.models.values(), key=lambda p: p.input_per_million_usd + p.output_per_million_usd)
+
+
+def _priced_name(model: str, prices: Prices) -> str | None:
+    """The prices-file model a model name stands for: itself, or the entry it is a dated build of."""
+    if model in prices.models:
+        return model
+    return next((name for name in prices.models if model and not is_rerouted(name, model)), None)
+
+
+def price_call(call: ModelCall, prices: Prices) -> CallCost:
+    """Price one model call: the single pricing rule the ledger and the report both use.
+
+    The call is priced at the model that answered when it was rerouted to another model
+    the file prices, else at the requested model; a model the file does not price (an
+    empty name included) is priced at the dearest listed model, never at zero, and counted
+    as unpriced. Cached input tokens are priced at the model's cached rate.
+
+    Args:
+        call: The model call.
+        prices: The prices.
+
+    Returns:
+        Its cost and how it was priced.
+    """
+    rerouted = bool(call.model and call.model_version) and is_rerouted(call.model, call.model_version or "")
+    name = _priced_name(call.model_version or "", prices) if rerouted else _priced_name(call.model, prices)
+    price = prices.models[name] if name is not None else _dearest(prices)
+    return CallCost(
+        usd=_tokens_usd(call.input_tokens, call.output_tokens, price, call.cached_input_tokens),
+        searches=billed_searches(call),
+        priced_as=name,
+        rerouted=rerouted,
+        unpriced=name is None,
+    )
+
+
+def calls_usd(calls: Iterable[ModelCall], prices: Prices) -> float:
+    """What a set of model calls cost: their tokens (``price_call``) plus their billed searches."""
+    costs = [price_call(call, prices) for call in calls]
+    return sum(c.usd for c in costs) + sum(c.searches for c in costs) * prices.search_per_1000_usd / 1000
+
+
+def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
+    """What the recorded model calls cost (``calls_usd`` over every step of every record).
+
+    Args:
+        records: The case records of a run.
+        prices: The prices.
+
+    Returns:
+        Dollars.
+    """
+    return calls_usd((call for record in records for step in record.steps for call in step.model_calls), prices)
+
+
+@dataclass(frozen=True)
+class RunCost:
+    """What a run is charged, the message steps whose model calls were not recorded, and its errors.
+
+    A message step that ran (it has a turn id) with no model call recorded is one of three
+    kinds:
+
+    - untraced: no error on the step, so the turn ran and its calls were lost (tracing is
+      not capturing them);
+    - trace unreadable: the case's trace could not be read back, or its turn spans did not
+      match its message steps, so the calls are unknown;
+    - failed early: the step has its own error, so the turn failed before its first model
+      request (opening the conversation, building the runner, a database read).
+
+    Attributes:
+        usd: Measured cost, plus each unmeasured step's estimate.
+        untraced_steps: Steps of the first kind.
+        untraced_case_ids: Their cases, sorted.
+        failed_early_steps: Steps of the third kind.
+        failed_early_case_ids: Their cases, sorted.
+        trace_unreadable_steps: Steps of the second kind.
+        trace_unreadable_case_ids: Their cases, sorted.
+        message_steps: The message steps the cases script.
+        errored_steps: Errored message steps by ``records.error_kind_of``; a scripted
+            message step missing from its record (the case ended earlier) counts as
+            ``NOT_RUN``.
+    """
+
+    usd: float
+    untraced_steps: int = 0
+    untraced_case_ids: tuple[str, ...] = ()
+    failed_early_steps: int = 0
+    failed_early_case_ids: tuple[str, ...] = ()
+    trace_unreadable_steps: int = 0
+    trace_unreadable_case_ids: tuple[str, ...] = ()
+    message_steps: int = 0
+    errored_steps: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def unmeasured_steps(self) -> int:
+        """Steps of any of the three kinds."""
+        return self.untraced_steps + self.failed_early_steps + self.trace_unreadable_steps
+
+    @property
+    def errored_share(self) -> float:
+        """Errored message steps over scripted message steps; 0 when there are none."""
+        return sum(self.errored_steps.values()) / self.message_steps if self.message_steps else 0.0
+
+
+def errored_message_steps(record: CaseRecord, case: Case) -> Counter[str]:
+    """One case's errored message steps by kind; scripted ones missing from the record are ``NOT_RUN``."""
+    counts: Counter[str] = Counter()
+    recorded = {step.index: step for step in record.steps}
+    for number, scripted in enumerate(case.steps, start=1):
+        if scripted.say is None:
+            continue
+        step = recorded.get(number)
+        kind = NOT_RUN if step is None else error_kind_of(step)
+        if kind is not None:
+            counts[kind] += 1
+    return counts
+
+
+def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> RunCost:
+    """The cost to put in the ledger for a run's records; never $0 for a turn that ran.
+
+    A message step that ran but shows no model call is charged its estimate
+    (``step_estimate_usd``) and counted by kind (see ``RunCost``), so the caller can stop
+    the run and say why.
+
+    Args:
+        records: The run's case records.
+        cases: The cases by id.
+        config: The configuration.
+        prices: The prices.
+
+    Returns:
+        The run's cost.
+    """
+    records = list(records)
+    usd = measured_usd(records, prices)
+    unmeasured: dict[str, list[str]] = {"untraced": [], "unreadable": [], "failed_early": []}
+    errored: Counter[str] = Counter()
+    message_steps = 0
+    for record in records:
+        case = cases[record.case_id]
+        message_steps += sum(1 for scripted in case.steps if scripted.say is not None)
+        errored += errored_message_steps(record, case)
+        for step in record.steps:
+            if step.kind == "message" and step.turn_id is not None and not step.model_calls:
+                usd += step_estimate_usd(case.steps[step.index - 1], config, prices)
+                if step.error is None:
+                    unmeasured["untraced"].append(record.case_id)
+                elif step.error_kind == TRACE_UNREADABLE:
+                    unmeasured["unreadable"].append(record.case_id)
+                else:
+                    unmeasured["failed_early"].append(record.case_id)
+    return RunCost(
+        usd=usd,
+        untraced_steps=len(unmeasured["untraced"]),
+        untraced_case_ids=tuple(sorted(set(unmeasured["untraced"]))),
+        failed_early_steps=len(unmeasured["failed_early"]),
+        failed_early_case_ids=tuple(sorted(set(unmeasured["failed_early"]))),
+        trace_unreadable_steps=len(unmeasured["unreadable"]),
+        trace_unreadable_case_ids=tuple(sorted(set(unmeasured["unreadable"]))),
+        message_steps=message_steps,
+        errored_steps=dict(errored),
+    )
+
+
+# --- the spend guard --------------------------------------------------------------------------
+
+
+class OverBudgetError(RuntimeError):
+    """A run would pass its cap, the comparison budget or the month's budget."""
+
+
+class LedgerError(RuntimeError):
+    """The spend ledger exists but cannot be read; it is never treated as "nothing spent"."""
+
+
+class SpendLedger:
+    """The local running total of what eval runs cost, one entry per repeat.
+
+    The file is ``{"entries": [{"date": "YYYY-MM-DD", "run": str, "usd": float}, ...]}``;
+    an entry may also carry ``"id"`` and ``"pending": true``. A repeat writes a pending entry
+    at its estimate before any case runs and replaces it with the measured cost when it
+    ends (``add_pending`` / ``settle``), so a process killed mid-repeat leaves its estimate
+    behind, and every total counts it as spent. A missing file means nothing spent yet; a
+    file that does not parse refuses every read and write, so a corrupt ledger can neither
+    hide spend nor be overwritten.
+    """
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = Path(path) if path is not None else DEFAULT_LEDGER
+
+    def _entries(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            entries = data["entries"]
+            for entry in entries:
+                date.fromisoformat(entry["date"])
+                if not isinstance(entry["usd"], (int, float)) or not isinstance(entry["run"], str):
+                    raise TypeError("an entry has a non-numeric usd or a non-string run")
+                if not isinstance(entry.get("pending", False), bool) or not isinstance(entry.get("id", ""), str):
+                    raise TypeError("an entry has a non-boolean pending or a non-string id")
+        except Exception as exc:  # noqa: BLE001 - any unreadable shape is the same refusal
+            raise LedgerError(f"the spend ledger {self.path} cannot be read ({exc}); fix or move it") from exc
+        return entries
+
+    def _write(self, entries: list[dict]) -> None:
+        # A temporary file per writer: two processes never share one.
+        temporary = self.path.with_name(f"{self.path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        temporary.write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, self.path)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the ledger's lock file around one read-modify-write.
+
+        The lock is a file created exclusively beside the ledger, so two runs at once (two
+        processes, or two threads) take turns. Residual: a process killed while holding it
+        (a few milliseconds per write) leaves the file behind; later writes then refuse with
+        ``LedgerError`` after ``LEDGER_LOCK_TIMEOUT_SECONDS``, naming it, rather than
+        guessing that it is stale.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock = self.path.with_name(self.path.name + ".lock")
+        deadline = time.monotonic() + LEDGER_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise LedgerError(
+                        f"the spend ledger is locked by {lock}; if no eval run is writing, delete that file"
+                    ) from None
+                time.sleep(LEDGER_LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            lock.unlink(missing_ok=True)
+
+    def month_total(self, today: date) -> float:
+        """Dollars recorded in ``today``'s calendar month, pending entries at their estimate."""
+        return sum(
+            float(e["usd"])
+            for e in self._entries()
+            if (d := date.fromisoformat(e["date"])).year == today.year and d.month == today.month
+        )
+
+    def pending(self, today: date) -> list[dict]:
+        """The pending entries dated ``today``: a repeat under way, or one whose process died."""
+        return [e for e in self._entries() if e.get("pending") and e["date"] == today.isoformat()]
+
+    def add(self, usd: float, run: str, today: date) -> None:
+        """Record one finished cost.
+
+        The file is replaced atomically, under the ledger's lock (``_locked``).
+        """
+        with self._locked():
+            entries = self._entries()
+            entries.append({"date": today.isoformat(), "run": run, "usd": usd})
+            self._write(entries)
+
+    def add_pending(self, usd: float, run: str, today: date) -> str:
+        """Record a repeat about to start, at its estimate; returns the entry's id for ``settle``."""
+        entry_id = uuid4().hex
+        with self._locked():
+            entries = self._entries()
+            entries.append({"date": today.isoformat(), "run": run, "usd": usd, "pending": True, "id": entry_id})
+            self._write(entries)
+        return entry_id
+
+    def discard(self, entry_id: str) -> None:
+        """Remove a pending entry whose repeat started no case (nothing was spent)."""
+        with self._locked():
+            entries = self._entries()
+            kept = [e for e in entries if e.get("id") != entry_id]
+            if len(kept) != len(entries):
+                self._write(kept)
+
+    def settle(self, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
+        """Replace a pending entry's amount and run; it stays pending only when asked.
+
+        Raises:
+            LedgerError: If no entry has that id (the amount is then added by hand).
+        """
+        with self._locked():
+            entries = self._entries()
+            for entry in entries:
+                if entry.get("id") == entry_id:
+                    entry.update(usd=usd, run=run)
+                    if pending:
+                        entry["pending"] = True
+                    else:
+                        entry.pop("pending", None)
+                    break
+            else:
+                raise LedgerError(f"the spend ledger {self.path} has no entry {entry_id}")
+            self._write(entries)
+
+
+def check_budget(
+    estimate: float, config: EvalConfig, ledger: SpendLedger, today: date, *, spent_in_run: float = 0.0
+) -> None:
+    """Refuse a run (or its next repeat) whose cost would pass a cap.
+
+    Args:
+        estimate: Estimated dollars still to spend (``estimate_usd``, or the remaining repeats'
+            share of it between repeats).
+        config: The configuration; ``max_usd`` caps the whole run, never above
+            ``COMPARISON_CAP_USD``.
+        ledger: The month's spend so far (including this run's finished repeats).
+        today: Which month counts.
+        spent_in_run: What this run's finished repeats cost; already in the ledger, so it
+            counts against the run cap only.
+
+    Raises:
+        OverBudgetError: If spent plus estimate passes the run cap, or the month's total
+            plus the estimate would pass ``MONTH_CAP_USD``.
+        LedgerError: If the ledger cannot be read.
+    """
+    spent = ledger.month_total(today)
+    cap = min(config.max_usd, COMPARISON_CAP_USD)
+    if spent_in_run + estimate > cap:
+        raise OverBudgetError(
+            f"estimated ${estimate:.2f} more, with ${spent_in_run:.2f} already spent by this run, is over"
+            f" this run's cap of ${cap:.2f}"
+        )
+    if spent + estimate > MONTH_CAP_USD:
+        raise OverBudgetError(
+            f"estimated ${estimate:.2f} with ${spent:.2f} already spent this month passes the"
+            f" monthly budget of ${MONTH_CAP_USD:.2f}"
+        )

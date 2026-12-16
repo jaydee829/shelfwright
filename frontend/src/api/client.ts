@@ -52,11 +52,13 @@ export interface ToReadEntry {
   /** The tropes the Librarian said drove the pick (#68): at most three, each also in
    *  `tropes`, where they come first. Null when there are none. */
   because_tropes: string[] | null
-  /** A book from the reader's history this pick echoes; null whenever `because_kind` is. */
+  /** A book from the reader's history or To Read list this pick echoes; null whenever
+   *  `because_kind` is. */
   because_title: string | null
   /** By the reader's current rating of that book: 'loved' (4–5 stars), 'read' (unrated or
-   *  3), or null (1–2 stars, or no such book): no line is shown. */
-  because_kind: 'loved' | 'read' | null
+   *  3), 'saved' (not read, but on their To Read list), or null (1–2 stars, or no such book):
+   *  no line is shown. */
+  because_kind: 'loved' | 'read' | 'saved' | null
   /** Display order is the server's: render as given, never re-sort. */
   tropes: string[]
   read_status: 'new' | 'reread'
@@ -151,9 +153,20 @@ export interface ChatMessage {
   recommendations?: ChatRec[]
 }
 
-export interface Conversation {
+/** A dormant conversation the blank chat offers to continue (#264). */
+export interface ResumableConversation {
   id: string
+  /** ISO time of its newest message. */
+  last_active_at: string
   messages: ChatMessage[]
+}
+
+export interface Conversation {
+  /** null when chat opens blank: the most recent conversation is dormant or expired (#264). */
+  id: string | null
+  messages: ChatMessage[]
+  /** Present (non-null) only on a blank chat with a dormant conversation to continue. */
+  resumable?: ResumableConversation | null
 }
 
 export interface BookLink {
@@ -407,7 +420,25 @@ export async function addBook(input: AddBookInput): Promise<AddBookResult> {
   return res.json() as Promise<AddBookResult>
 }
 
+/** The stream's opening event: which conversation took the message (#264). */
+export interface ChatConversationEvent {
+  id: string
+  /** The server started a conversation (the blank chat's first message, or a Continue that
+   *  came too late). */
+  startedNew: boolean
+  /** The view's thread was an older conversation of the reader's and the turn went into their
+   *  newest, active one (another device, or New chat in another tab). */
+  moved: boolean
+  /** With `moved`: that thread before this turn. Absent if the server could not load it. */
+  messages?: ChatMessage[]
+}
+
 export interface ChatHandlers {
+  /** The conversation the view shows, sent so the turn continues it (#264); null or absent from
+   *  a blank chat. The server decides whether it may still take the message. */
+  conversationId?: string | null
+  /** The conversation that took the message, before any other event. */
+  onConversation?: (event: ChatConversationEvent) => void
   onActivity: (kind: string, detail: string) => void
   onText: (text: string) => void
   onError: (detail: string) => void
@@ -420,15 +451,17 @@ const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
 
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
- *  buffers across network chunk boundaries. Events: activity, text, recommendations, error,
- *  done. */
+ *  buffers across network chunk boundaries. Events: conversation (first), activity, text,
+ *  recommendations, error, done. */
 export async function streamChat(message: string, handlers: ChatHandlers): Promise<void> {
   let res: Response
   try {
     res = await authedFetchRaw('/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(
+        handlers.conversationId ? { message, conversation_id: handlers.conversationId } : { message },
+      ),
       signal: handlers.signal,
     })
   } catch {
@@ -638,7 +671,15 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
     }
   }
   const text = (key: string, fallback = '') => (typeof payload[key] === 'string' ? (payload[key] as string) : fallback)
-  if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
+  if (event === 'conversation') {
+    const id = text('id')
+    if (id) {
+      const moved = payload.moved === true
+      const event: ChatConversationEvent = { id, startedNew: payload.started_new === true, moved }
+      if (moved && Array.isArray(payload.messages)) event.messages = payload.messages as ChatMessage[]
+      handlers.onConversation?.(event)
+    }
+  } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
   else if (event === 'error') handlers.onError(text('detail', GENERIC_CHAT_ERROR))
   else if (event === 'recommendations') {

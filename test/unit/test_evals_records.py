@@ -1,0 +1,485 @@
+"""Turn records built from a real trace.
+
+The fixture is the spike's "mystery" case (test/data/evals/trace_mystery.json): one
+Librarian turn through the real ADK mesh and models, with stand-in database tools, so it
+holds no reader data. Its long system-instruction and tool-definition texts are cut to
+200 characters; everything else the records read is as recorded.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import fields, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mlflow.entities import Trace
+
+from agentic_librarian.evals.records import (
+    CaseRecord,
+    ModelCall,
+    Pick,
+    ReaderState,
+    Refusal,
+    StepRecord,
+    ToolCall,
+    calls_from_trace,
+    refusals_from_calls,
+)
+from agentic_librarian.evals.tracing import MODEL_VERSION_ATTRIBUTE, SEARCH_QUERIES_ATTRIBUTE
+
+FIXTURE = Path(__file__).resolve().parents[1] / "data" / "evals" / "trace_mystery.json"
+MODEL = "gemini-3.1-flash-lite"
+
+
+@pytest.fixture(scope="module")
+def trace_json() -> dict[str, Any]:
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def mystery() -> Trace:
+    return Trace.from_json(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def turn(mystery: Trace) -> tuple[list[ToolCall], list[ModelCall]]:
+    (only,) = calls_from_trace(mystery)
+    return only
+
+
+def _usage_by_agent(trace_json: dict[str, Any]) -> dict[str, tuple[int, int, int]]:
+    """Per agent: (calls, input tokens, output tokens), read straight off the raw span JSON."""
+    totals: dict[str, tuple[int, int, int]] = {}
+    for span in trace_json["data"]["spans"]:
+        attrs = {k: json.loads(v) for k, v in span["attributes"].items()}
+        if attrs.get("gen_ai.operation.name") == "generate_content":
+            calls, tokens_in, tokens_out = totals.get(attrs["gen_ai.agent.name"], (0, 0, 0))
+            totals[attrs["gen_ai.agent.name"]] = (
+                calls + 1,
+                tokens_in + int(attrs["gen_ai.usage.input_tokens"]),
+                tokens_out + int(attrs["gen_ai.usage.output_tokens"]),
+            )
+    return totals
+
+
+def test_tool_calls_carry_caller_arguments_and_result(turn: tuple[list[ToolCall], list[ModelCall]]) -> None:
+    tools, _models = turn
+
+    assert [(c.agent, c.name, c.tool_type) for c in tools] == [
+        ("Librarian", "Analyst", "AgentTool"),
+        ("Analyst", "get_user_trope_preferences", "FunctionTool"),
+        ("Librarian", "get_recommendation_candidates", "FunctionTool"),
+        ("Librarian", "Critic", "AgentTool"),
+        ("Critic", "get_recommendation_candidates", "FunctionTool"),
+        ("Critic", "get_work_details", "FunctionTool"),
+        ("Critic", "get_work_details", "FunctionTool"),
+        ("Critic", "get_work_details", "FunctionTool"),
+        ("Librarian", "present_recommendations", "FunctionTool"),
+    ]
+    librarian_search = tools[2]
+    # Arguments as the model sent them: defaults it left out are absent, not filled in.
+    assert librarian_search.args == {
+        "target_tropes": ["Amateur Sleuth", "Cozy Mystery", "Dry Wit"],
+        "target_styles": ["Slow-Burn", "Dry", "Atmospheric"],
+        "exclude_tropes": ["Graphic Violence"],
+    }
+    assert [c["title"] for c in librarian_search.result["candidates"]][:2] == [
+        "The Thursday Murder Club",
+        "A Morbid Taste for Bones",
+    ]
+    critic_search = tools[4]
+    assert critic_search.args["exclude_styles"] == ["Gory", "Violent"]
+    assert tools[1].result == {"result": ["Amateur Sleuth", "Dry Wit", "Slow Burn", "Found Family"]}
+    assert tools[0].args == {
+        "request": (
+            "I'm in the mood for a slow-burn mystery with a dry sense of humour, nothing gory. Three suggestions please."
+        )
+    }
+    assert tools[0].result["session_constraints"] == ["Graphic Violence"]
+    presented = tools[-1].result["presented"]
+    assert [p["title"] for p in presented] == ["The Thursday Murder Club", "Gaudy Night", "The Big Over Easy"]
+
+
+def test_model_calls_are_summed_from_spans(trace_json: dict[str, Any]) -> None:
+    # In this run MLflow's trace-level total happens to match the spans (57,367 in), so it
+    # is changed here: the records must not move with it.
+    edited = json.loads(json.dumps(trace_json))
+    edited["info"]["trace_metadata"]["mlflow.trace.tokenUsage"] = json.dumps(
+        {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    )
+    trace = Trace.from_json(json.dumps(edited))
+    assert trace.info.token_usage["input_tokens"] == 1
+    ((_tools, models),) = calls_from_trace(trace)
+
+    assert len(models) == 12
+    assert [m.agent for m in models] == ["Librarian", "Analyst", "Analyst", "Librarian", "Librarian"] + [
+        "Critic"
+    ] * 5 + ["Librarian", "Librarian"]
+    assert {m.model for m in models} == {MODEL}
+    by_agent: dict[str, tuple[int, int, int]] = {}
+    for m in models:
+        calls, tokens_in, tokens_out = by_agent.get(m.agent, (0, 0, 0))
+        by_agent[m.agent] = (calls + 1, tokens_in + m.input_tokens, tokens_out + m.output_tokens)
+    assert by_agent == _usage_by_agent(trace_json)
+    assert by_agent["Librarian"] == (5, 41534, 681)
+    # The spike run had no after-model callback: nothing is known, and nothing is guessed.
+    assert {(m.model_version, m.search_queries) for m in models} == {(None, None)}
+
+
+def test_cached_input_tokens_are_read_per_call(trace_json: dict[str, Any], mystery: Trace) -> None:
+    ((_tools, models),) = calls_from_trace(mystery)
+    raw = 0
+    for span in trace_json["data"]["spans"]:
+        attrs = {k: json.loads(v) for k, v in span["attributes"].items()}
+        if attrs.get("gen_ai.operation.name") == "generate_content":
+            raw += int(attrs.get("gen_ai.usage.cache_read.input_tokens") or 0)
+    assert raw == 26285
+    assert sum(m.cached_input_tokens for m in models) == raw
+    # Cached tokens are part of the input count, never more than it.
+    assert all(0 <= m.cached_input_tokens <= m.input_tokens for m in models)
+
+
+def test_adks_merged_tools_span_is_not_a_tool_call(trace_json: dict[str, Any]) -> None:
+    # Parallel calls: ADK adds an "execute_tool (merged)" span over the real ones.
+    edited = json.loads(json.dumps(trace_json))
+    spans = edited["data"]["spans"]
+    real = next(s for s in spans if json.loads(s["attributes"].get("gen_ai.operation.name", "null")) == "execute_tool")
+    merged = json.loads(json.dumps(real))
+    merged["span_id"] = "bWVyZ2VkLXNwYW4="
+    merged["name"] = "execute_tool (merged)"
+    merged["attributes"]["gen_ai.tool.name"] = json.dumps("(merged tools)")
+    merged["attributes"]["gen_ai.tool.description"] = json.dumps("(merged tools)")
+    merged["attributes"].pop("gen_ai.tool.type", None)
+    spans.append(merged)
+    ((before, _models),) = calls_from_trace(Trace.from_json(json.dumps(trace_json)))
+
+    ((tools, _models),) = calls_from_trace(Trace.from_json(json.dumps(edited)))
+
+    assert "(merged tools)" not in {c.name for c in tools}
+    assert [c.name for c in tools] == [c.name for c in before]
+
+
+def test_set_model_response_is_not_reported_as_a_tool_call(
+    turn: tuple[list[ToolCall], list[ModelCall]], mystery: Trace
+) -> None:
+    tools, _models = turn
+
+    recorded = [s.attributes.get("gen_ai.tool.name") for s in mystery.data.spans]
+    assert "set_model_response" in recorded
+    assert "set_model_response" not in {c.name for c in tools}
+    assert "SetModelResponseTool" not in {c.tool_type for c in tools}
+
+
+def test_model_facts_are_read_per_call_from_the_agent_span(
+    trace_json: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="agentic_librarian.evals.records")
+    stamped = json.loads(json.dumps(trace_json))
+    stamps = {
+        "invoke_agent Analyst": (["gemini-3.1-flash-lite-001", ""], [-1, 2]),
+        # One entry short of the Critic's five calls: the entries cannot be matched to calls.
+        "invoke_agent Critic": (["v"] * 4, [0] * 4),
+    }
+    for span in stamped["data"]["spans"]:
+        if span["name"] in stamps:
+            versions, queries = stamps[span["name"]]
+            span["attributes"][MODEL_VERSION_ATTRIBUTE] = json.dumps(versions)
+            span["attributes"][SEARCH_QUERIES_ATTRIBUTE] = json.dumps(queries)
+
+    trace = Trace.from_json(json.dumps(stamped))
+    ((_tools, models),) = calls_from_trace(trace)
+
+    assert [(m.model_version, m.search_queries) for m in models if m.agent == "Analyst"] == [
+        ("gemini-3.1-flash-lite-001", None),
+        (None, 2),
+    ]
+    assert {(m.model_version, m.search_queries) for m in models if m.agent == "Critic"} == {(None, None)}
+    # The dropped facts are reported, with the span to look at and no content.
+    critic_span = next(s.span_id for s in trace.data.spans if s.name == "invoke_agent Critic")
+    (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
+    assert warning.levelno == logging.WARNING
+    assert warning.getMessage() == (
+        f"model facts dropped for agent Critic (span {critic_span}): 4 versions and 4 search counts for 5 model calls"
+    )
+
+
+def test_model_facts_on_a_trace_still_open_are_read_too(trace_json: dict[str, Any]) -> None:
+    # The runner reads the case's trace before it ends, from MLflow's in-memory spans, where a
+    # sequence attribute is still the tuple record_model_facts set (found by the ADK probe test).
+    from types import SimpleNamespace
+
+    trace = Trace.from_json(json.dumps(trace_json))
+    spans = [
+        SimpleNamespace(
+            span_id=s.span_id,
+            parent_id=s.parent_id,
+            name=s.name,
+            start_time_ns=s.start_time_ns,
+            attributes=dict(s.attributes or {}),
+        )
+        for s in trace.data.spans
+    ]
+    for span in spans:
+        if span.name == "invoke_agent Analyst":
+            span.attributes[MODEL_VERSION_ATTRIBUTE] = ("v-1", "v-2")
+            span.attributes[SEARCH_QUERIES_ATTRIBUTE] = (-1, 3)
+
+    ((_tools, models),) = calls_from_trace(SimpleNamespace(data=SimpleNamespace(spans=spans)))
+
+    assert [(m.model_version, m.search_queries) for m in models if m.agent == "Analyst"] == [("v-1", None), ("v-2", 3)]
+
+
+def test_refusals_come_from_present_recommendations_result(
+    turn: tuple[list[ToolCall], list[ModelCall]],
+) -> None:
+    tools, _models = turn
+    present = tools[-1]
+    gaudy = next(p["work_id"] for p in present.args["picks"] if p["title"] == "Gaudy Night")
+    refused_call = replace(
+        present,
+        result={
+            "presented": [p for p in present.result["presented"] if p["work_id"] != gaudy],
+            "refused": [{"work_id": gaudy, "reason": "cooldown", "message": "You pitched this recently."}],
+        },
+    )
+
+    assert refusals_from_calls(tools) == ()
+    assert refusals_from_calls([*tools[:-1], refused_call]) == (Refusal(title="Gaudy Night", reason="cooldown"),)
+
+
+def test_refusal_of_an_id_the_model_never_sent_keeps_the_id() -> None:
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": {"work_id": "not-a-uuid", "title": "Some Book"}},
+        result={"presented": [], "refused": [{"work_id": "zzz", "reason": "invalid_work_id", "message": "m"}]},
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="zzz", reason="invalid_work_id"),)
+
+
+def _state(**overrides: frozenset[str]) -> ReaderState:
+    empty: frozenset[str] = frozenset()
+    return ReaderState(**{**{f.name: empty for f in fields(ReaderState)}, **overrides})
+
+
+def test_case_record_round_trips_through_json(turn: tuple[list[ToolCall], list[ModelCall]]) -> None:
+    tools, models = turn
+    models = [replace(models[0], model_version="gemini-3.1-flash-lite-001", search_queries=0), *models[1:]]
+    before = _state(read_work_ids=frozenset({"w1", "w2"}), history_titles=frozenset({"Gaudy Night", "Emma"}))
+    after = replace(before, cooling_work_ids=frozenset({"w3"}))
+    picks = (
+        Pick(
+            pitch_id="p1",
+            work_id="w3",
+            title="The Thursday Murder Club",
+            position=0,
+            state="none",
+            justification="Dry and warm.",
+            because_tropes=("Dry Wit",),
+            because_title="Gaudy Night",
+            tropes=("Cozy Mystery", "Dry Wit"),
+            styles={"pacing": ("Slow-Burn",), "tone": ()},
+            genres=("Mystery",),
+        ),
+        Pick(
+            pitch_id="p2",
+            work_id="w4",
+            title="Case Histories",
+            position=1,
+            state="saved",
+            justification=None,
+            because_tropes=(),
+            because_title=None,
+            tropes=None,
+            styles=None,
+            genres=(),
+        ),
+    )
+    record = CaseRecord(
+        case_id="mystery-1",
+        reader="cosy",
+        steps=(
+            StepRecord(
+                index=0,
+                kind="message",
+                turn_id="5b0e2c1e-0000-4000-8000-000000000001",
+                text="A slow-burn mystery, please.",
+                reply="Here are three.",
+                tool_calls=tuple(tools),
+                model_calls=tuple(models),
+                picks=picks,
+                refusals=(Refusal(title="Gaudy Night", reason="cooldown"),),
+                state_before=before,
+                state_after=after,
+                seconds=15.06,
+                error=None,
+                applicable=True,
+            ),
+            StepRecord(
+                index=1,
+                kind="press",
+                turn_id=None,
+                text="Not for me: Case Histories",
+                reply=None,
+                tool_calls=(),
+                model_calls=(),
+                picks=(),
+                refusals=(),
+                state_before=after,
+                state_after=replace(after, dismissed_work_ids=frozenset({"w4"})),
+                seconds=0.2,
+                error="pitch not found",
+                applicable=False,
+            ),
+        ),
+    )
+
+    text = json.dumps(record.to_dict())
+
+    assert CaseRecord.from_dict(json.loads(text)) == record
+
+
+def test_a_record_stored_before_to_read_titles_existed_still_loads() -> None:
+    # Runs made before 2026-12-16 (the smoke and rehearsal runs) have no such key; a report
+    # over them must still read, with nothing known to be on the list.
+    state = _state(history_titles=frozenset({"Emma"}), to_read_titles=frozenset({"Dune"}))
+    step = StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hello",
+        reply="hi",
+        tool_calls=(),
+        model_calls=(),
+        picks=(),
+        refusals=(),
+        state_before=state,
+        state_after=state,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    assert stored["steps"][0]["state_before"]["to_read_titles"] == ["Dune"]
+    for key in ("state_before", "state_after"):
+        del stored["steps"][0][key]["to_read_titles"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded.steps[0].state_before.to_read_titles == frozenset()
+    assert loaded.steps[0].state_before.history_titles == frozenset({"Emma"})
+
+
+def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:
+    """The fixture with one tool span's raw (JSON-encoded) attributes replaced."""
+    edited = json.loads(json.dumps(trace_json))
+    span = next(s for s in edited["data"]["spans"] if s["attributes"].get("gen_ai.tool.name") == json.dumps(tool))
+    span["attributes"].update(raw)
+    return Trace.from_json(json.dumps(edited))
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        # MLflow hands back the raw string when an attribute does not parse as JSON.
+        ("{not json", "{not json"),
+        # Parses, but not to an object.
+        (json.dumps(["a", "b"]), ["a", "b"]),
+    ],
+)
+def test_tool_arguments_that_are_not_an_object_are_kept_under_raw(
+    trace_json: dict[str, Any], raw: str, kept: Any
+) -> None:
+    trace = _with_tool_attributes(trace_json, "present_recommendations", **{"gen_ai.tool.call.arguments": raw})
+
+    ((tools, _models),) = calls_from_trace(trace)
+
+    present = tools[-1]
+    assert present.name == "present_recommendations"
+    assert present.args == {"_raw": kept}
+    assert refusals_from_calls(tools) == ()
+
+
+def test_malformed_refused_entries_are_skipped_or_blank() -> None:
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"_raw": "{not json"},
+        result={
+            "presented": [],
+            "refused": ["not an entry", None, {"work_id": "w1"}, {"work_id": "w2", "reason": "cooldown"}],
+        },
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="w1", reason=""), Refusal(title="w2", reason="cooldown"))
+
+
+def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
+    # A ToolCall built by hand (or by an older record) can still carry a non-dict.
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args="picks=?",  # type: ignore[arg-type]
+        result={"presented": [], "refused": [{"work_id": "w1", "reason": "unknown_work"}]},
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="w1", reason="unknown_work"),)
+
+
+def test_reader_state_judges_the_cooldown_on_the_apps_own_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, date, datetime
+    from uuid import uuid4
+
+    from agentic_librarian.evals.records import reader_state
+    from agentic_librarian.pitches import service as pitches
+    from agentic_librarian.toread import service as toread
+
+    seen: list[object] = []
+    monkeypatch.setattr(toread, "active_work_ids", lambda session, *, user_id: set())
+    monkeypatch.setattr(pitches, "dismissed_work_ids", lambda session, *, user_id: set())
+    monkeypatch.setattr(pitches, "cooling_work_ids", lambda session, *, user_id, now=None: seen.append(now) or set())
+
+    class _Session:
+        def execute(self, statement: object) -> object:
+            return type("R", (), {"all": lambda self: []})()
+
+    reader_state(_Session(), uuid4(), today=date(2031, 3, 10))  # type: ignore[arg-type]
+    given = datetime(2031, 3, 10, 15, tzinfo=UTC)
+    reader_state(_Session(), uuid4(), today=date(2031, 3, 10), now=given)  # type: ignore[arg-type]
+
+    # None: the app's own current time, as present_recommendations uses, not midnight.
+    assert seen == [None, given]
+
+
+def test_a_record_missing_a_field_that_always_existed_does_not_load_as_empty() -> None:
+    # Only to_read_titles may be absent. A record without read_work_ids is damaged, and
+    # reading it as "nothing read" would let the already-read scorers pass quietly.
+    state = _state(read_work_ids=frozenset({"w1"}))
+    step = StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hello",
+        reply="hi",
+        tool_calls=(),
+        model_calls=(),
+        picks=(),
+        refusals=(),
+        state_before=state,
+        state_after=state,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    del stored["steps"][0]["state_before"]["read_work_ids"]
+
+    with pytest.raises(KeyError):
+        CaseRecord.from_dict(stored)

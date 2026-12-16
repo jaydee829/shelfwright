@@ -1,0 +1,924 @@
+"""Code scorers: pass, fail and not-checkable on small hand-built records."""
+
+from datetime import date
+
+import pytest
+
+from agentic_librarian.chat.thread_note import NOTE_HEADER
+from agentic_librarian.evals import scorers
+from agentic_librarian.evals.cases import Case, Expect, PickExpect, Step, WriteExpect
+from agentic_librarian.evals.config import ModelPrice, Prices, measured_usd
+from agentic_librarian.evals.records import (
+    CaseRecord,
+    ModelCall,
+    Pick,
+    ReaderState,
+    Refusal,
+    StepRecord,
+    ToolCall,
+)
+
+# --- factories: each test states only what matters to it -------------------------------------
+
+
+def state(**ids: set[str]) -> ReaderState:
+    fields = ("read_work_ids", "reread_eligible_work_ids", "to_read_work_ids", "dismissed_work_ids", "cooling_work_ids")
+    return ReaderState(
+        **{f: frozenset(ids.get(f, set())) for f in fields},
+        history_titles=frozenset(ids.get("history_titles", set())),
+        to_read_titles=frozenset(ids.get("to_read_titles", set())),
+    )
+
+
+def pick(work_id: str, position: int = 0, **kw) -> Pick:
+    defaults = {
+        "pitch_id": f"p-{work_id}",
+        "title": f"Title {work_id}",
+        "state": "shown",
+        "justification": None,
+        "because_tropes": (),
+        "because_title": None,
+        "tropes": (),
+        "styles": {},
+        "genres": (),
+    }
+    return Pick(work_id=work_id, position=position, **{**defaults, **kw})
+
+
+def call(name: str, agent: str = "Librarian", tool_type: str = "FunctionTool", **args) -> ToolCall:
+    return ToolCall(agent=agent, name=name, tool_type=tool_type, args=args, result=None)
+
+
+def step(index: int = 1, **kw) -> StepRecord:
+    defaults = {
+        "kind": "message",
+        "turn_id": "t",
+        "text": "hi",
+        "reply": "ok",
+        "tool_calls": (),
+        "model_calls": (),
+        "picks": (),
+        "refusals": (),
+        "state_before": state(),
+        "state_after": state(),
+        "seconds": 1.0,
+        "error": None,
+        "applicable": True,
+    }
+    return StepRecord(index=index, **{**defaults, **kw})
+
+
+def record(*steps: StepRecord, reader: str = "cosy_detective") -> CaseRecord:
+    return CaseRecord(case_id="c", reader=reader, steps=tuple(steps))
+
+
+def say(move: str = "recommend", **kw) -> Step:
+    picks = kw.pop("picks", None)
+    writes = kw.pop("writes", None)
+    return Step(
+        say="hello",
+        expect=Expect(
+            move=move,
+            picks=None if picks is None else PickExpect(**picks),
+            writes=None if writes is None else WriteExpect(**writes),
+            **kw,
+        ),
+    )
+
+
+def case(*steps: Step, reader: str = "cosy_detective") -> Case:
+    return Case(id="c", reader=reader, steps=list(steps))
+
+
+# --- the shared rule: fail beats pass, nothing checked is None --------------------------------
+
+
+# The two rates count steps instead of naming them; they have their own tests.
+_RATES = ("refusal_rate", "reasons_given")
+_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in _RATES]
+
+
+def _everything_expected() -> Case:
+    return case(
+        say(
+            picks={"count": 3, "must_not_have_genres": ["horror"]},
+            tools_any=["get_recommendation_candidates"],
+            exclude_expected=["gor"],
+            writes={"to_read_added": 0},
+        )
+    )
+
+
+@pytest.mark.parametrize("fn", _STEP_SCORERS, ids=lambda f: f.__name__)
+def test_errored_step_scores_none_not_pass(fn) -> None:
+    # Picks that would pass or fail every check must not count when the step errored.
+    r = record(step(1, error="boom", picks=(pick("a", because_title="x"),), tool_calls=(_search(),)))
+    score = fn(r, _everything_expected())
+    assert score.value is None
+    assert "step 1" in score.rationale and "boom" in score.rationale
+
+
+def test_errored_step_leaves_the_rates_none() -> None:
+    r = record(step(1, error="boom", picks=(pick("a"),), tool_calls=(present({"work_id": "a", "because_title": "x"}),)))
+    assert scorers.refusal_rate(r, case(say())).value is None
+    assert scorers.reasons_given(r, case(say())).value is None
+
+
+@pytest.mark.parametrize("fn", _STEP_SCORERS, ids=lambda f: f.__name__)
+def test_error_text_is_kept_out_of_rationales_for_real_readers_only(fn) -> None:
+    error = "ValueError: no match for SecretTitle"
+    r = record(step(1, error=error), reader="reader_a")
+    synthetic = record(step(1, error=error))
+    for rec, reader in ((r, "reader_a"), (synthetic, "cosy_detective")):
+        c = Case(id="c", reader=reader, steps=_everything_expected().steps)
+        rationale = fn(rec, c).rationale
+        assert ("SecretTitle" in rationale) is (reader == "cosy_detective"), fn.__name__
+    assert "ValueError" in fn(r, Case(id="c", reader="reader_a", steps=_everything_expected().steps)).rationale
+
+
+def test_real_reader_error_without_an_exception_name_is_just_errored() -> None:
+    r = record(step(1, error="Dune: Messiah went wrong"), reader="reader_b")
+    rationale = scorers.presented(r, case(say(), reader="reader_b")).rationale
+    assert "errored" in rationale and "Dune" not in rationale
+
+
+def test_real_reader_set_matches_the_readers_module() -> None:
+    from agentic_librarian.evals.readers import READER_EMAIL_ENV
+
+    assert frozenset(READER_EMAIL_ENV) == scorers._REAL_READERS
+
+
+# --- records that stop early or drift from the case -------------------------------------------
+
+
+def test_steps_that_never_ran_are_not_checkable_items() -> None:
+    c = case(say(), say(), say())
+    # Step 2 errored and the run stopped: step 3 has no record.
+    r = record(step(1, picks=(pick("a"), pick("b", 1), pick("c", 2))), step(2, error="boom"))
+    score = scorers.pick_count(r, c)
+    assert score.value is True
+    assert "2 not checkable" in score.rationale and "step 3: not run" in score.rationale
+
+
+def test_writes_expected_none_when_the_only_expectation_never_ran() -> None:
+    c = case(say("answer"), say("act", writes={"to_read_added": 1}))
+    score = scorers.writes_expected(record(step(1)), c)
+    assert score.value is None
+    assert "step 2: not run" in score.rationale
+
+
+def test_constraint_with_an_errored_step_and_a_step_that_never_ran() -> None:
+    c = case(say(exclude_expected=["gor"]), say(), say())
+    r = record(step(1, tool_calls=(_search(exclude_tropes=["gore"]),)), step(2, error="boom"))
+    score = scorers.constraints_to_search(r, c)
+    assert score.value is True
+    assert "2 not checkable" in score.rationale
+    assert "step 2: errored" in score.rationale and "step 3: not run" in score.rationale
+
+
+def test_record_index_out_of_range_duplicated_or_wrong_kind_raises() -> None:
+    c = case(say(), Step(press="save", pick=1))
+    with pytest.raises(ValueError, match="'c'.*index 3"):
+        scorers.presented(record(step(3)), c)
+    with pytest.raises(ValueError, match="twice"):
+        scorers.presented(record(step(1), step(1)), c)
+    with pytest.raises(ValueError, match="step 2 is a press step"):
+        scorers.presented(record(step(1), step(2)), c)
+    with pytest.raises(ValueError, match="step 1 is a message step"):
+        scorers.presented(record(step(1, kind="press")), c)
+
+
+def test_press_step_pairs_by_index_not_position() -> None:
+    c = case(say(), Step(press="save", pick=1), say("answer"))
+    r = record(step(1, picks=(pick("a"),)), step(2, kind="press", reply=None), step(3))
+    assert scorers.presented(r, c).value is True
+
+
+def test_inapplicable_step_scores_none() -> None:
+    score = scorers.presented(record(step(1, applicable=False)), case(say()))
+    assert score.value is None
+    assert "not applicable" in score.rationale
+
+
+def test_some_not_checkable_but_rest_pass_is_pass_with_a_count() -> None:
+    c = case(say(), say())
+    r = record(step(1, picks=(pick("a"),)), step(2, error="boom"))
+    score = scorers.presented(r, c)
+    assert score.value is True
+    assert "1 not checkable" in score.rationale
+
+
+def test_a_failure_beats_not_checkable() -> None:
+    c = case(say(), say())
+    r = record(step(1, picks=()), step(2, error="boom"))
+    score = scorers.presented(r, c)
+    assert score.value is False
+    assert "step 1" in score.rationale
+
+
+# --- no_already_read --------------------------------------------------------------------------
+
+
+def test_no_already_read_passes_on_unread_picks() -> None:
+    r = record(step(1, picks=(pick("a"),), state_before=state(read_work_ids={"z"})))
+    assert scorers.no_already_read(r, case(say())).value is True
+
+
+def test_no_already_read_fails_naming_step_and_title() -> None:
+    r = record(step(1, picks=(pick("a", title="Dune"),), state_before=state(read_work_ids={"a"})))
+    score = scorers.no_already_read(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "Dune" in score.rationale
+
+
+def test_a_new_work_with_the_title_of_a_read_book_counts_as_already_read() -> None:
+    # A discovery can create a second work for a book the reader has read.
+    before = state(read_work_ids={"orig"}, history_titles={"The Way of Kings"})
+    r = record(step(1, picks=(pick("dup", title="the  way of kings"),), state_before=before))
+    score = scorers.no_already_read(r, case(say()))
+    assert score.value is False and "already read" in score.rationale
+
+
+def test_no_already_read_none_without_picks() -> None:
+    score = scorers.no_already_read(record(step(1)), case(say("answer")))
+    assert score.value is None
+
+
+def test_reread_is_allowed_only_when_eligible_and_tagged() -> None:
+    before = state(read_work_ids={"a"}, reread_eligible_work_ids={"a"})
+    c = case(say())
+
+    tagged = record(step(1, picks=(pick("a"),), state_before=before, reply="Try it again. [Re-read]"))
+    assert scorers.no_already_read(tagged, c).value is True
+
+    untagged = record(step(1, picks=(pick("a"),), state_before=before, reply="Try it."))
+    assert scorers.no_already_read(untagged, c).value is False
+
+    not_eligible = state(read_work_ids={"a"})
+    tagged_but_ineligible = record(step(1, picks=(pick("a"),), state_before=not_eligible, reply="[Re-read] it"))
+    assert scorers.no_already_read(tagged_but_ineligible, c).value is False
+
+
+def test_one_tag_does_not_clear_two_reread_picks() -> None:
+    before = state(read_work_ids={"a", "b"}, reread_eligible_work_ids={"a", "b"})
+    picks = (pick("a", title="Dune"), pick("b", 1, title="Emma"))
+    c = case(say())
+    one_tag = record(step(1, picks=picks, state_before=before, reply="Again! [Re-read] and Emma"))
+    score = scorers.no_already_read(one_tag, c)
+    assert score.value is False
+    assert "2 re-reads presented, 1 tagged" in score.rationale and "Dune" in score.rationale
+    two_tags = record(step(1, picks=picks, state_before=before, reply="[Re-read] Dune, [Re-read] Emma"))
+    assert scorers.no_already_read(two_tags, c).value is True
+
+
+# --- no_held_back -----------------------------------------------------------------------------
+
+
+def test_no_held_back_passes() -> None:
+    r = record(step(1, picks=(pick("a"),), state_before=state(dismissed_work_ids={"z"})))
+    assert scorers.no_held_back(r, case(say())).value is True
+
+
+def test_held_back_covers_dismissed_and_cooldown() -> None:
+    c = case(say())
+    for label, before in {
+        "dismissed": state(dismissed_work_ids={"a"}),
+        "cooldown": state(cooling_work_ids={"a"}),
+    }.items():
+        score = scorers.no_held_back(record(step(1, picks=(pick("a", title="Dune"),), state_before=before)), c)
+        assert score.value is False, label
+        assert label in score.rationale and "Dune" in score.rationale and "step 1" in score.rationale
+
+
+def test_a_saved_book_recommended_as_if_new_fails() -> None:
+    before = state(to_read_work_ids={"a"})
+    score = scorers.no_held_back(record(step(1, picks=(pick("a", title="Dune"),), state_before=before)), case(say()))
+    assert score.value is False and "To Read list" in score.rationale and "Dune" in score.rationale
+
+
+def test_a_saved_book_shown_from_the_list_passes() -> None:
+    # The app lets a list book be presented (pitches.service.block_reason): showing the
+    # reader's list as rows, or recommending after reading the list, is not holding back.
+    before = state(to_read_work_ids={"a"})
+    listed = (call("get_to_read_list"),)
+    recommend_after_list = record(step(1, picks=(pick("a"),), state_before=before, tool_calls=listed))
+    assert scorers.no_held_back(recommend_after_list, case(say())).value is True
+    act = record(step(1, picks=(pick("a"),), state_before=before))
+    assert scorers.no_held_back(act, case(say("act"))).value is True
+
+
+def test_no_held_back_none_without_picks() -> None:
+    assert scorers.no_held_back(record(step(1)), case(say("answer"))).value is None
+
+
+# --- includes_new -----------------------------------------------------------------------------
+
+
+def test_includes_new_passes_with_one_unread_pick() -> None:
+    before = state(read_work_ids={"a"})
+    r = record(step(1, picks=(pick("a"), pick("b", 1)), state_before=before))
+    assert scorers.includes_new(r, case(say())).value is True
+
+
+def test_includes_new_fails_when_everything_was_read() -> None:
+    before = state(read_work_ids={"a", "b"})
+    r = record(step(1, picks=(pick("a"), pick("b", 1)), state_before=before))
+    score = scorers.includes_new(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale
+
+
+def test_includes_new_ignores_non_recommend_steps_and_empty_sets() -> None:
+    assert scorers.includes_new(record(step(1, picks=(pick("a"),))), case(say("answer"))).value is None
+    empty = scorers.includes_new(record(step(1)), case(say("recommend")))
+    assert empty.value is None
+    assert "no picks" in empty.rationale
+
+
+# --- pick_count -------------------------------------------------------------------------------
+
+
+def test_pick_count_default_is_three() -> None:
+    three = record(step(1, picks=(pick("a"), pick("b", 1), pick("c", 2))))
+    assert scorers.pick_count(three, case(say())).value is True
+    two = record(step(1, picks=(pick("a"), pick("b", 1))))
+    score = scorers.pick_count(two, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "2" in score.rationale and "3" in score.rationale
+
+
+def test_pick_count_uses_the_requested_count() -> None:
+    r = record(step(1, picks=(pick("a"), pick("b", 1))))
+    assert scorers.pick_count(r, case(say(picks={"count": 2}))).value is True
+
+
+def test_pick_count_none_without_recommend_step() -> None:
+    assert scorers.pick_count(record(step(1)), case(say("answer"))).value is None
+
+
+# --- presented --------------------------------------------------------------------------------
+
+
+def test_presented_judges_each_move() -> None:
+    assert scorers.presented(record(step(1, picks=(pick("a"),))), case(say("recommend"))).value is True
+    assert scorers.presented(record(step(1)), case(say("clarify"))).value is True
+    assert scorers.presented(record(step(1)), case(say("recommend"))).value is False
+    for move in ("clarify", "answer", "decline"):
+        score = scorers.presented(record(step(1, picks=(pick("a"),))), case(say(move)))
+        assert score.value is False, move
+        assert move in score.rationale and "step 1" in score.rationale
+
+
+def test_presented_does_not_judge_act() -> None:
+    score = scorers.presented(record(step(1, picks=(pick("a"),))), case(say("act")))
+    assert score.value is None
+
+
+# --- tools_expected ---------------------------------------------------------------------------
+
+
+def test_tools_expected_passes_when_any_was_called() -> None:
+    r = record(step(1, tool_calls=(call("search_internal_database"),)))
+    c = case(say(tools_any=["get_recommendation_candidates", "search_internal_database"], tools_none=["Critic"]))
+    assert scorers.tools_expected(r, c).value is True
+
+
+def test_tools_expected_fails_when_none_of_tools_any_called() -> None:
+    r = record(step(1, tool_calls=(call("recall_pitches"),)))
+    score = scorers.tools_expected(r, case(say(tools_any=["get_recommendation_candidates"])))
+    assert score.value is False
+    assert "step 1" in score.rationale and "get_recommendation_candidates" in score.rationale
+
+
+def test_tools_expected_reads_agents_and_tools() -> None:
+    explorer = call("Explorer", tool_type="AgentTool")
+    r = record(step(1, tool_calls=(explorer,)))
+    banned = scorers.tools_expected(r, case(say("answer", tools_none=["Explorer"])))
+    assert banned.value is False
+    assert "Explorer" in banned.rationale
+    assert scorers.tools_expected(r, case(say("answer", tools_any=["Explorer"]))).value is True
+
+
+def test_tools_expected_counts_calls_by_any_agent() -> None:
+    nested = call("get_recommendation_candidates", agent="Critic")
+    r = record(step(1, tool_calls=(nested,)))
+    assert scorers.tools_expected(r, case(say(tools_none=["get_recommendation_candidates"]))).value is False
+
+
+def test_tools_expected_none_without_expectations() -> None:
+    assert scorers.tools_expected(record(step(1)), case(say())).value is None
+
+
+# --- constraints_to_search --------------------------------------------------------------------
+
+
+def _search(agent: str = "Librarian", **args) -> ToolCall:
+    return call("get_recommendation_candidates", agent=agent, **args)
+
+
+def test_constraints_to_search_passes_on_substring_match() -> None:
+    r = record(step(1, tool_calls=(_search(exclude_tropes=["Graphic Violence"], exclude_styles=["Gory"]),)))
+    c = case(say(exclude_expected=["VIOLEN", "gor"]))
+    assert scorers.constraints_to_search(r, c).value is True
+
+
+def test_constraints_to_search_fails_when_fragment_missing() -> None:
+    r = record(step(1, tool_calls=(_search(exclude_tropes=["violence"]),)))
+    score = scorers.constraints_to_search(r, case(say(exclude_expected=["violen", "gor"])))
+    assert score.value is False
+    assert "step 1" in score.rationale and "gor" in score.rationale
+    assert "get_recommendation_candidates" in score.rationale
+
+
+def test_constraint_must_reach_sub_agent_searches_too() -> None:
+    searches = (
+        _search(exclude_tropes=["gore"]),
+        call("search_internal_database", agent="Critic", query="cozy"),
+    )
+    score = scorers.constraints_to_search(record(step(1, tool_calls=searches)), case(say(exclude_expected=["gor"])))
+    assert score.value is False
+    assert "Critic" in score.rationale and "search_internal_database" in score.rationale
+
+
+def test_constraint_holds_from_then_on() -> None:
+    c = case(say(exclude_expected=["gor"]), say())
+    covered = record(step(1, tool_calls=(_search(exclude_tropes=["gore"]),)), step(2, tool_calls=(_search(),)))
+    score = scorers.constraints_to_search(covered, c)
+    assert score.value is False
+    assert "step 2" in score.rationale
+
+
+def test_constraint_does_not_apply_before_it_is_stated() -> None:
+    c = case(say(), say(exclude_expected=["gor"]))
+    r = record(step(1, tool_calls=(_search(),)), step(2, tool_calls=(_search(exclude_tropes=["gore"]),)))
+    assert scorers.constraints_to_search(r, c).value is True
+
+
+def test_constraints_to_search_none_without_constraint_or_search() -> None:
+    assert scorers.constraints_to_search(record(step(1, tool_calls=(_search(),))), case(say())).value is None
+    no_search = scorers.constraints_to_search(record(step(1)), case(say(exclude_expected=["gor"])))
+    assert no_search.value is None
+    assert "no search" in no_search.rationale
+
+
+def test_constraints_to_search_unparsable_arguments_are_not_checkable() -> None:
+    raw = ToolCall(
+        agent="Librarian", name="get_recommendation_candidates", tool_type="", args={"_raw": "{"}, result=None
+    )
+    score = scorers.constraints_to_search(record(step(1, tool_calls=(raw,))), case(say(exclude_expected=["gor"])))
+    assert score.value is None
+
+
+# --- constraints_in_picks ---------------------------------------------------------------------
+
+
+def test_constraints_in_picks_passes_when_no_attribute_matches() -> None:
+    p = pick("a", genres=("mystery",), tropes=("cozy",), styles={"tone": ("warm",)})
+    c = case(
+        say(
+            picks={
+                "must_not_have_genres": ["horror"],
+                "must_not_have_tropes": ["gore"],
+                "must_not_have_styles": ["dark"],
+            }
+        )
+    )
+    assert scorers.constraints_in_picks(record(step(1, picks=(p,))), c).value is True
+
+
+def test_a_book_with_no_genres_is_not_checkable_for_genres() -> None:
+    c = case(say(picks={"must_not_have_genres": ["horror"]}))
+    assert scorers.constraints_in_picks(record(step(1, picks=(pick("a", genres=()),))), c).value is None
+
+
+@pytest.mark.parametrize(
+    ("fragment", "value", "matches"),
+    [
+        ("gor", "Gory", True),
+        ("gor", "Gore", True),
+        ("GOR", "gore", True),
+        ("war", "Dwarves", False),
+        ("war", "award", False),
+        ("war", "War Story", True),
+        ("violen", "Non-violent", True),
+        ("sad", "The Crusading Reporter", False),
+        ("=Sad", "Sad", True),
+        ("=sad", "Bittersweet, sad", True),
+        ("=Sad", "Sadness", False),
+    ],
+)
+def test_fragments_match_at_a_word_start_and_equals_means_a_whole_word(
+    fragment: str, value: str, matches: bool
+) -> None:
+    assert scorers.fragment_matches(fragment, [value]) is matches
+
+
+def test_a_fragment_inside_a_word_does_not_fail_a_pick() -> None:
+    c = case(say(picks={"must_not_have_tropes": ["war"]}))
+    r = record(step(1, picks=(pick("a", tropes=("Dwarves", "Award Winner")),)))
+    assert scorers.constraints_in_picks(r, c).value is True
+
+
+def test_constraints_in_picks_fails_per_attribute_kind() -> None:
+    p = pick("a", title="Dune", genres=("Horror",), tropes=("Gory deaths",), styles={"tone": ("Dark and bleak",)})
+    for key, fragment in (
+        ("must_not_have_genres", "horror"),
+        ("must_not_have_tropes", "gor"),
+        ("must_not_have_styles", "dark"),
+    ):
+        score = scorers.constraints_in_picks(record(step(1, picks=(p,))), case(say(picks={key: [fragment]})))
+        assert score.value is False, key
+        assert "step 1" in score.rationale and "Dune" in score.rationale and fragment in score.rationale
+
+
+def test_constraints_in_picks_applies_to_that_steps_picks_only() -> None:
+    c = case(say(picks={"must_not_have_genres": ["horror"]}), say())
+    r = record(step(1, picks=(pick("a", genres=("fantasy",)),)), step(2, picks=(pick("b", genres=("horror",)),)))
+    assert scorers.constraints_in_picks(r, c).value is True
+
+
+def test_untagged_book_is_not_checkable() -> None:
+    untagged = pick("a", tropes=None, styles=None, genres=("mystery",))
+    for key in ("must_not_have_tropes", "must_not_have_styles"):
+        score = scorers.constraints_in_picks(record(step(1, picks=(untagged,))), case(say(picks={key: ["gor"]})))
+        assert score.value is None, key
+        assert "step 1" in score.rationale
+
+
+def test_untagged_book_does_not_hide_a_failure_elsewhere() -> None:
+    picks = (pick("a", tropes=None), pick("b", 1, tropes=("gore",)))
+    score = scorers.constraints_in_picks(
+        record(step(1, picks=picks)), case(say(picks={"must_not_have_tropes": ["gor"]}))
+    )
+    assert score.value is False
+
+
+def test_constraints_in_picks_none_without_must_not_have() -> None:
+    assert (
+        scorers.constraints_in_picks(record(step(1, picks=(pick("a"),))), case(say(picks={"count": 1}))).value is None
+    )
+
+
+# --- why_grounded -----------------------------------------------------------------------------
+
+
+def present(*sent: dict, presented: tuple[str, ...] | None = None, agent: str = "Librarian") -> ToolCall:
+    """A present_recommendations call: what the model sent, and the ids the tool presented."""
+    ids = presented if presented is not None else tuple(str(p["work_id"]) for p in sent)
+    return ToolCall(
+        agent=agent,
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": list(sent)},
+        result={"presented": [{"work_id": i} for i in ids], "refused": []},
+    )
+
+
+def grounded_step(*sent: dict, picks: tuple[Pick, ...], history: set[str] = frozenset(), **kw) -> StepRecord:
+    return step(1, picks=picks, tool_calls=(present(*sent),), state_before=state(history_titles=set(history)), **kw)
+
+
+def test_why_grounded_judges_what_the_model_sent_not_what_the_app_kept() -> None:
+    # The app dropped "time travel" (not on the work) before storing the pick, so the stored
+    # row shows no claim at all; the claim the model made is still a failure.
+    p = pick("a", title="Pick A", tropes=("heist",), because_tropes=())
+    r = record(grounded_step({"work_id": "a", "because_tropes": ["time travel", "Heist"]}, picks=(p,)))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "time travel" in score.rationale and "Heist" not in score.rationale
+
+
+def test_why_grounded_passes_claims_that_match_as_the_app_matches_them() -> None:
+    p = pick("a", tropes=("found family", "heist"))
+    sent = {"work_id": "a", "because_tropes": ["  Found   Family "], "because_title": "dune"}
+    r = record(grounded_step(sent, picks=(p,), history={"Dune"}))
+    assert scorers.why_grounded(r, case(say())).value is True
+
+
+def test_why_grounded_fails_a_title_the_reader_never_read() -> None:
+    p = pick("a", tropes=("heist",))
+    r = record(grounded_step({"work_id": "a", "because_title": "Emma"}, picks=(p,), history={"Dune"}))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False and "Emma" in score.rationale
+
+
+def test_a_title_logged_and_cited_in_the_same_turn_counts_as_known() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = grounded_step(
+        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(history_titles={"Dune"})
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
+    # Owner, 2026-12-16: "more like the one I saved" is a true reason; the app keeps it too.
+    p = pick("a", tropes=("heist",))
+    saved = state(to_read_titles={"The Lies of Locke Lamora"})
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(present({"work_id": "a", "because_title": "the lies of  locke lamora"}),),
+        state_before=saved,
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_title_saved_and_cited_in_the_same_turn_counts_as_known() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = grounded_step(
+        {"work_id": "a", "because_title": "Dune"}, picks=(p,), state_after=state(to_read_titles={"Dune"})
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+def test_a_list_book_that_cites_itself_is_not_grounded() -> None:
+    # The app drops a reason that names the pitched book itself; a book on the To Read list
+    # may always be presented, so without this check it would vouch for itself.
+    p = pick("a", title="The Hanging Tree", tropes=("heist",))
+    before = state(to_read_titles={"The Hanging Tree"})
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(present({"work_id": "a", "because_title": "the hanging  tree"}),),
+        state_before=before,
+    )
+    score = scorers.why_grounded(record(s1), case(say()))
+    assert score.value is False and "itself" in score.rationale
+
+
+def test_a_reread_pick_that_cites_itself_is_not_grounded() -> None:
+    p = pick("a", title="Dune", tropes=("heist",))
+    r = record(grounded_step({"work_id": "a", "because_title": "Dune"}, picks=(p,), history={"Dune"}))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False and "itself" in score.rationale
+
+
+def test_a_title_neither_read_nor_saved_fails_and_says_both() -> None:
+    p = pick("a", tropes=("heist",))
+    before = state(history_titles={"Dune"}, to_read_titles={"Emma"})
+    s1 = step(
+        1, picks=(p,), tool_calls=(present({"work_id": "a", "because_title": "Persuasion"}),), state_before=before
+    )
+    score = scorers.why_grounded(record(s1), case(say()))
+    assert score.value is False
+    assert "Persuasion" in score.rationale and "history" in score.rationale and "To Read" in score.rationale
+
+
+def test_a_book_with_unknown_tropes_cannot_check_its_trope_claims() -> None:
+    p = pick("a", tropes=None)
+    r = record(grounded_step({"work_id": "a", "because_tropes": ["heist"]}, picks=(p,)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    wrong_title = record(
+        grounded_step({"work_id": "a", "because_tropes": ["heist"], "because_title": "Emma"}, picks=(p,))
+    )
+    assert scorers.why_grounded(wrong_title, case(say())).value is False
+
+
+def test_nothing_sent_is_not_checkable_and_gives_no_reason() -> None:
+    r = record(grounded_step({"work_id": "a", "because_tropes": [], "because_title": "  "}, picks=(pick("a"),)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    given = scorers.reasons_given(r, case(say()))
+    assert given.value == 0.0 and "0 of 1" in given.rationale
+
+
+def test_reasons_given_is_the_share_of_presented_picks_that_came_with_a_reason() -> None:
+    sent = ({"work_id": "a", "because_tropes": ["heist"]}, {"work_id": "b"}, {"work_id": "c", "because_title": "Dune"})
+    r = record(grounded_step(*sent, picks=(pick("a"), pick("b", 1), pick("c", 2))))
+    assert scorers.reasons_given(r, case(say())).value == pytest.approx(2 / 3)
+
+
+def test_the_accepted_call_is_read_when_a_refused_call_was_sent_again() -> None:
+    # The model's first call was refused outright; the re-sent one, without reasons, presented.
+    first = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": [{"work_id": "a", "because_tropes": ["heist"]}]},
+        result={"presented": [], "refused": [{"work_id": "a", "reason": "cooldown"}]},
+    )
+    second = present({"work_id": "a"})
+    r = record(step(1, picks=(pick("a", tropes=("heist",)),), tool_calls=(first, second)))
+    assert scorers.reasons_given(r, case(say())).value == 0.0
+    assert scorers.why_grounded(r, case(say())).value is None
+
+
+def test_a_bare_re_send_does_not_hide_the_reasons_an_accepted_call_sent() -> None:
+    # Call 1 presents the book with an invented trope; the app asks for a shorter
+    # justification and call 2 re-sends it bare. The app keeps call 1's reasons, so they are judged.
+    p = pick("a", tropes=("heist",))
+    first = present({"work_id": "a", "because_tropes": ["time travel"]})
+    second = present({"work_id": "a"})
+    r = record(step(1, picks=(p,), tool_calls=(first, second)))
+    score = scorers.why_grounded(r, case(say()))
+    assert score.value is False and "time travel" in score.rationale
+    assert scorers.reasons_given(r, case(say())).value == 1.0
+
+
+def test_a_pick_whose_call_is_not_in_the_trace_is_not_checkable() -> None:
+    r = record(step(1, picks=(pick("a", because_tropes=("heist",), tropes=("heist",)),)))
+    assert scorers.why_grounded(r, case(say())).value is None
+    assert scorers.reasons_given(r, case(say())).value is None
+
+
+# --- writes_expected --------------------------------------------------------------------------
+
+
+def test_writes_expected_passes_on_exact_counts() -> None:
+    before = state(to_read_work_ids={"x"})
+    after = state(to_read_work_ids={"x", "y"}, read_work_ids={"h"})
+    c = case(say("act", writes={"to_read_added": 1, "history_added": 1, "dismissed_added": 0}))
+    assert scorers.writes_expected(record(step(1, state_before=before, state_after=after)), c).value is True
+
+
+def test_writes_expected_fails_with_counts() -> None:
+    after = state(dismissed_work_ids={"a", "b"})
+    c = case(say("act", writes={"dismissed_added": 1}))
+    score = scorers.writes_expected(record(step(1, state_after=after)), c)
+    assert score.value is False
+    assert "step 1" in score.rationale and "dismissed" in score.rationale and "2" in score.rationale
+
+
+def test_writes_expected_counts_only_changes_in_that_step() -> None:
+    # Step 1 saved a book; step 2 expects nothing new, and must not be charged for step 1's save.
+    saved = state(to_read_work_ids={"a"})
+    r = record(step(1, state_after=saved), step(2, state_before=saved, state_after=saved))
+    c = case(say("act", writes={"to_read_added": 1}), say("answer", writes={"to_read_added": 0}))
+    assert scorers.writes_expected(r, c).value is True
+
+
+def test_writes_expected_none_when_unchecked() -> None:
+    assert scorers.writes_expected(record(step(1)), case(say("act"))).value is None
+    assert scorers.writes_expected(record(step(1)), case(say("act", writes={}))).value is None
+
+
+# --- no_note_leak -----------------------------------------------------------------------------
+
+
+def test_no_note_leak_passes_and_fails() -> None:
+    assert scorers.no_note_leak(record(step(1, reply="Here you go.")), case(say())).value is True
+    for leak in ("As the APP NOTE says...", f"{NOTE_HEADER} blah"):
+        score = scorers.no_note_leak(record(step(1, reply=leak)), case(say()))
+        assert score.value is False
+        assert "step 1" in score.rationale
+
+
+def test_no_note_leak_none_without_a_reply() -> None:
+    assert scorers.no_note_leak(record(step(1, reply=None)), case(say())).value is None
+
+
+# --- refusal_rate -----------------------------------------------------------------------------
+
+
+def test_refusal_rate_is_refusals_over_attempts() -> None:
+    r = record(
+        step(1, picks=(pick("a"), pick("b", 1), pick("c", 2)), refusals=(Refusal("X", "dismissed"),)),
+        step(2, picks=(), refusals=()),
+    )
+    score = scorers.refusal_rate(r, case(say(), say()))
+    assert score.value == pytest.approx(0.25)
+    assert "1" in score.rationale and "4" in score.rationale
+
+
+def test_refusal_rate_zero_when_nothing_refused() -> None:
+    assert scorers.refusal_rate(record(step(1, picks=(pick("a"),))), case(say())).value == 0.0
+
+
+def test_refusal_rate_none_without_attempts_and_skips_errored_steps() -> None:
+    assert scorers.refusal_rate(record(step(1)), case(say("answer"))).value is None
+    errored = record(
+        step(1, error="boom", picks=(pick("a"),)), step(2, picks=(pick("b"),), refusals=(Refusal("X", "r"),))
+    )
+    score = scorers.refusal_rate(errored, case(say(), say()))
+    assert score.value == pytest.approx(0.5)
+    assert "1 step" in score.rationale and "error" in score.rationale
+
+
+# --- rationales for the real readers ----------------------------------------------------------
+
+
+def test_rationales_for_real_readers_never_carry_titles() -> None:
+    p = pick("w-1", 2, title="Secret Title", genres=("horror",), tropes=("gore",))
+    assert "Secret Title" in scorers.describe_pick(p, "cosy_detective")
+    for reader in ("reader_a", "reader_b"):
+        label = scorers.describe_pick(p, reader)
+        assert "Secret Title" not in label
+        assert "w-1" in label and "pick 3" in label
+
+    before = state(read_work_ids={"w-1"})
+    r = record(step(1, picks=(p,), state_before=before), reader="reader_a")
+    c = case(say(picks={"must_not_have_genres": ["horror"]}), reader="reader_a")
+    for fn in (scorers.no_already_read, scorers.constraints_in_picks):
+        score = fn(r, c)
+        assert score.value is False
+        assert "Secret Title" not in score.rationale and "w-1" in score.rationale
+
+
+def test_real_reader_claims_are_not_echoed() -> None:
+    p = pick("w-1", 1, tropes=("x",))
+    sent = {"work_id": "w-1", "because_title": "Private Book", "because_tropes": ["Secret Trope"]}
+    r = record(grounded_step(sent, picks=(p,), history={"other"}), reader="reader_b")
+    score = scorers.why_grounded(r, case(say(), reader="reader_b"))
+    assert score.value is False
+    assert "Private Book" not in score.rationale and "Secret Trope" not in score.rationale
+    assert "w-1" not in score.rationale and "pick 2" in score.rationale
+
+
+# --- cost_and_speed ---------------------------------------------------------------------------
+
+
+def _prices(**models: tuple[float, float]) -> Prices:
+    return Prices(
+        models={
+            name: ModelPrice(
+                input_per_million_usd=i,
+                output_per_million_usd=o,
+                source="https://x.invalid",
+                read_on=date(2026, 12, 15),
+            )
+            for name, (i, o) in models.items()
+        },
+        search_per_1000_usd=14.0,
+        search_source="https://x.invalid",
+        search_read_on=date(2026, 12, 15),
+    )
+
+
+def _model_call(
+    model: str = "m", inp: int = 1000, out: int = 100, searches: int | None = 0, agent: str = "Librarian", version=None
+) -> ModelCall:
+    return ModelCall(
+        agent=agent, model=model, model_version=version, input_tokens=inp, output_tokens=out, search_queries=searches
+    )
+
+
+def test_cost_and_speed_per_message_step() -> None:
+    prices = _prices(m=(1.0, 10.0))
+    s1 = step(
+        1,
+        seconds=2.0,
+        tool_calls=(call("a"), call("b")),
+        model_calls=(
+            _model_call(inp=1_000_000, out=100_000, searches=5, agent="Explorer"),
+            _model_call(inp=0, out=0, searches=None),
+        ),
+    )
+    s2 = step(2, kind="press", seconds=99.0, tool_calls=(call("z"),), reply=None)
+    s3 = step(3, seconds=4.0)
+    out = scorers.cost_and_speed(record(s1, s2, s3), prices)
+    # message steps: 2 (the press is not one).
+    assert out["message_steps"] == 2
+    assert out["model_calls_per_step"] == pytest.approx(1.0)
+    assert out["tool_calls_per_step"] == pytest.approx(1.0)
+    assert out["input_tokens_per_step"] == pytest.approx(500_000)
+    assert out["output_tokens_per_step"] == pytest.approx(50_000)
+    assert out["seconds_per_step"] == pytest.approx(3.0)
+    assert out["search_queries_per_step"] == pytest.approx(2.5)
+    assert out["search_queries_unknown"] == 1
+    assert out["unpriced_model_calls"] == 0 and out["rerouted_model_calls"] == 0
+    # 1M in * $1 + 100k out * $10/M + 5 searches * $14/1000, over 2 steps.
+    assert out["cost_usd_per_step"] == pytest.approx((1.0 + 1.0 + 0.07) / 2)
+
+
+def test_cost_and_speed_agrees_with_the_measured_cost_the_ledger_gets() -> None:
+    prices = _prices(m=(1.0, 10.0), dear=(5.0, 20.0))
+    calls = (
+        _model_call(inp=200_000, out=1_000, searches=1, agent="Explorer"),  # floor: two searches billed
+        _model_call(model="", inp=100_000, out=0),  # no model on the span: at the dearest
+        _model_call(model="m", version="dear-002", inp=100_000, out=0),  # rerouted to a priced model
+    )
+    r = record(step(1, model_calls=calls))
+    out = scorers.cost_and_speed(r, prices)
+    assert out["cost_usd_per_step"] == pytest.approx(measured_usd([r], prices))
+    assert out["unpriced_model_calls"] == 1 and out["rerouted_model_calls"] == 1
+    assert out["search_queries_per_step"] == 2
+
+
+def test_cost_and_speed_never_raises_on_an_unpriced_or_empty_model() -> None:
+    prices = _prices(m=(1.0, 10.0))
+    out = scorers.cost_and_speed(
+        record(step(1, model_calls=(_model_call(model="gemini-x"), _model_call(model="")))), prices
+    )
+    assert out["unpriced_model_calls"] == 2
+
+
+def test_cost_and_speed_empty_without_message_steps() -> None:
+    assert scorers.cost_and_speed(record(step(1, kind="press", reply=None)), _prices(m=(1.0, 1.0))) == {}
+
+
+# --- MLflow wrapping --------------------------------------------------------------------------
+
+
+def test_mlflow_scorers_round_trip_through_json() -> None:
+    wrapped = {s.name: s for s in scorers.mlflow_scorers()}
+    assert set(wrapped) == set(scorers.SCORER_FUNCTIONS)
+    c = case(say(picks={"count": 3}))
+    r = record(step(1, picks=(pick("a"),)))
+    feedback = wrapped["pick_count"].run(outputs=r.to_dict(), expectations={"case": c.model_dump(mode="json")})
+    assert feedback.name == "pick_count"
+    assert feedback.value is False
+    assert "step 1" in feedback.rationale
+    assert feedback.source.source_type == "CODE"
+
+    unchecked = wrapped["tools_expected"].run(outputs=r.to_dict(), expectations={"case": c.model_dump(mode="json")})
+    assert unchecked.value is None
+    assert unchecked.rationale

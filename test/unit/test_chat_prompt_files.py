@@ -1,0 +1,285 @@
+"""The chat agents' prompts as versioned files (GH #14, ADR-096).
+
+The move is a relocation: the golden digests below prove that every prompt the web chat and
+the one-shot pipeline send is byte-identical to what the Python strings built, and that the
+Claude backend's Librarian says the same words as before.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+from agentic_librarian.agents import prompts
+from agentic_librarian.style_vocab import prompt_store
+from agentic_librarian.style_vocab.prompt_store import PromptFileError, PromptStore
+
+REPO = Path(__file__).resolve().parents[2]
+CHAT_PACKAGE = "agentic_librarian.agents"
+CHAT_DIR = REPO / "src" / "agentic_librarian" / "agents" / "prompt_files"
+_UNFILLED = re.compile(r"\{[a-z][a-z0-9_]*\}")
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
+# --- the identity proof -------------------------------------------------------------------------------
+
+# sha256 of each prompt exactly as the code built it, taken from main at commit 183e103 before the
+# move (the four specialists' constants in agents/prompts.py and services.ADK_LIBRARIAN_INSTRUCTION).
+# The Claude backend's LIBRARIAN_INSTRUCTION is pinned by the sha256 of its whitespace-normalised
+# text (" ".join(text.split())): its words are unchanged, its whitespace now follows the file.
+# Rendered at version 1 so the proof keeps holding once a prompt moves on (history/ keeps v1).
+GOLDEN_SHA256 = {
+    "analyst": "95a5dc40bcd8105b6a486a277e4fe0de7967105d366b385bbcd41284a74b0223",
+    "explorer": "75aebcf4fe4cf02390f9b9781cd0179087df93eee8c86ddbfe2716d4a8afbbb9",
+    "critic": "f65145a42f06c2e6a3079f784f379d5c8018021d199c483c09d658477e9fbed6",
+    "critic_verdict": "91d77105f18a8825ac9d3ad44e63305e27cb5db3725140fa03ee709924afec29",
+    "librarian_adk": "b51c9a152889a4d5561fdf1469d52f6ae645e89e18e33735075f8b3230658ef0",
+}
+GOLDEN_CLAUDE_LIBRARIAN_WORDS_SHA256 = "8e0c42eb149b1f799f929e8f51f99c7b1253c8c1d95af537a281259cb0c4c00d"
+
+
+@pytest.mark.parametrize("name", ["analyst", "explorer", "critic", "critic_verdict"])
+def test_each_specialist_prompt_renders_byte_identical_to_main(name):
+    assert _sha(prompts.render_chat_prompt(name, version=1)) == GOLDEN_SHA256[name]
+
+
+def test_the_web_chat_librarian_renders_byte_identical_to_main():
+    assert _sha(prompts.render_librarian("adk", version=1)) == GOLDEN_SHA256["librarian_adk"]
+
+
+def test_the_claude_librarian_says_the_same_words_as_main():
+    assert _sha(_words(prompts.render_librarian("claude", version=1))) == GOLDEN_CLAUDE_LIBRARIAN_WORDS_SHA256
+
+
+def test_the_public_names_are_the_current_renderings():
+    """Every import site (services, the Claude backend, the one-shot pipeline) reads these."""
+    from agentic_librarian.agents import services
+
+    assert prompts.render_chat_prompt("analyst") == prompts.ANALYST_INSTRUCTION
+    assert prompts.render_chat_prompt("explorer") == prompts.EXPLORER_INSTRUCTION
+    assert prompts.render_chat_prompt("critic") == prompts.CRITIC_INSTRUCTION
+    assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
+    assert prompts.render_librarian("claude") == prompts.LIBRARIAN_INSTRUCTION
+    assert prompts.render_librarian("adk") == services.ADK_LIBRARIAN_INSTRUCTION
+
+
+def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
+    """2026-12-16: a saved book may be a pick's reason. Version 1 stays byte-identical to main's
+    (the golden tests above render it from history/); nothing else in the prompt moved."""
+    old = _words(prompts.render_librarian("adk", version=1))
+    new = _words(prompts.render_librarian("adk", version=2))
+    assert new == old.replace(
+        "only a book from the reader's history, by its exact title.",
+        "only a book from the reader's history or their To Read list, by its exact title.",
+    )
+    assert new != old
+    assert prompts.chat_prompt_versions()["librarian"].version == 2
+
+
+# --- one Librarian file, two renderings ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["adk", "claude"])
+def test_no_librarian_placeholder_is_left_unfilled(backend):
+    text = prompts.render_librarian(backend)
+    assert _UNFILLED.search(text) is None
+    assert "{" not in text and "}" not in text
+
+
+def test_the_two_renderings_differ_only_in_how_they_name_the_specialists():
+    adk, claude = prompts.render_librarian("adk"), prompts.render_librarian("claude")
+    assert "'Analyst'" in adk and "'analyst'" not in adk
+    assert "'analyst' agent" in claude and "Analyst" not in claude and "Call the" not in claude
+    # Same layout: only the backend terms change the line contents, never the line count.
+    assert adk.count("\n") == claude.count("\n")
+
+
+def test_render_librarian_refuses_an_unknown_backend():
+    with pytest.raises(ValueError, match="gemini"):
+        prompts.render_librarian("gemini")  # type: ignore[arg-type]
+
+
+def test_the_backend_terms_fill_exactly_the_librarian_placeholders():
+    """render refuses a missing or unused value; checked here as data so a new placeholder in
+    the file without a term for both backends fails by name."""
+    placeholders = prompt_store.PromptStore(CHAT_PACKAGE).load("librarian").placeholders()
+    assert set(prompts.LIBRARIAN_TERMS["adk"]) == set(prompts.LIBRARIAN_TERMS["claude"]) == placeholders
+
+
+def test_the_analyst_style_list_is_filled_at_render_time():
+    analyst = PromptStore(CHAT_PACKAGE).load("analyst")
+    assert analyst.placeholders() == {"style_tags"}
+    assert analyst.body.endswith("Approved style tags:\n{style_tags}\n")
+    assert prompts.ANALYST_INSTRUCTION.endswith(prompts.style_tag_list(indent="              ") + "\n")
+
+
+@pytest.mark.parametrize("name", ["explorer", "critic_verdict"])
+def test_literal_json_braces_survive_rendering(name):
+    """The JSON shapes in these prompts are not placeholders: the store leaves them alone."""
+    prompt = PromptStore(CHAT_PACKAGE).load(name)
+    assert prompt.placeholders() == frozenset()
+    assert '{"' in prompt.body
+    assert prompts.render_chat_prompt(name) == prompt.body
+
+
+def test_adk_session_state_templating_sees_what_it_saw_before():
+    """ADK substitutes ``{identifier}`` in an instruction from session state. The prompts that
+    contain braces only have JSON (``{"books": ...}``), which ADK's pattern matches but leaves
+    as is because the inside is not a valid state name. That was true on main too: this pins it,
+    so a future placeholder-like brace in a chat prompt is noticed here, not in production."""
+    adk_state_var = re.compile(r"(?<![\$\{\\]){+\s*[A-Za-z_][A-Za-z0-9_:]*\??\s*}+")
+    texts = [
+        prompts.ANALYST_INSTRUCTION,
+        prompts.EXPLORER_INSTRUCTION,
+        prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
+        prompts.render_librarian("adk"),
+    ]
+    for text in texts:
+        assert adk_state_var.search(text) is None
+
+
+# --- the version record the eval runner keeps ---------------------------------------------------------
+
+
+def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
+    versions = prompts.chat_prompt_versions()
+    assert list(versions) == ["analyst", "explorer", "critic", "critic_verdict", "librarian"]
+    expected_text = {
+        "analyst": prompts.ANALYST_INSTRUCTION,
+        "explorer": prompts.EXPLORER_INSTRUCTION,
+        "critic": prompts.CRITIC_INSTRUCTION,
+        "critic_verdict": prompts.CRITIC_VERDICT_INSTRUCTION,
+        "librarian": prompts.render_librarian("adk"),
+    }
+    store = PromptStore(CHAT_PACKAGE)
+    for key, record in versions.items():
+        assert isinstance(record, prompts.PromptVersion)
+        assert record.name == key
+        assert record.version == store.load(key).version
+        assert record.text == expected_text[key]
+        assert record.sha256 == _sha(record.text)
+
+
+def test_a_prompt_version_record_is_frozen():
+    record = prompts.chat_prompt_versions()["explorer"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        record.version = 2  # type: ignore[misc]
+
+
+def test_the_agents_prompts_module_imports_without_google_adk():
+    """The eval runner and the Claude backend import prompts without the ADK stack."""
+    code = "import sys, agentic_librarian.agents.prompts as p; p.chat_prompt_versions(); print('google.adk' in sys.modules)"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=REPO)
+    assert result.stdout.strip().splitlines()[-1] == "False"
+
+
+# --- a second folder in the same store -----------------------------------------------------------------
+
+
+@pytest.fixture
+def tmp_store(tmp_path):
+    """A store over a folder of its own: `greet` at version 2 with version 1 retired."""
+    (tmp_path / "history").mkdir()
+    (tmp_path / "greet.md").write_text("---\nversion: 2\n---\nHello, {name}!\n", encoding="utf-8")
+    (tmp_path / "history" / "greet.v1.md").write_text("---\nversion: 1\n---\nHi {name}.\n", encoding="utf-8")
+
+    class _TmpStore(PromptStore):
+        def files(self):
+            return tmp_path
+
+    return _TmpStore("example.package")
+
+
+def test_a_store_loads_current_and_retired_versions_of_its_own_folder(tmp_store):
+    assert tmp_store.names() == ("greet",)
+    assert tmp_store.load("greet").render(name="Ann") == "Hello, Ann!\n"
+    assert tmp_store.load("greet", 1).render(name="Ann") == "Hi Ann.\n"
+    assert [(p.name, p.version) for p in tmp_store.load_history()] == [("greet", 1)]
+    assert tmp_store.versions(["greet"]) == {"greet": 2}
+
+
+def test_a_store_does_not_see_another_folders_prompts(tmp_store):
+    with pytest.raises(PromptFileError, match="no prompt file classify.md in example.package.prompt_files"):
+        tmp_store.load("classify")
+    assert "greet" not in prompt_store.names()
+
+
+def test_a_store_ignores_the_style_store_pins(tmp_store):
+    """`pinned` is the style scout's: a chat prompt sharing a name is not redirected by it."""
+    with prompt_store.pinned({"greet": 1}):
+        assert tmp_store.load("greet").version == 2
+
+
+def test_a_stores_problems_name_its_own_update_command(tmp_store, tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"greet": {"1": "aa"}}), encoding="utf-8")
+    (problem, history_problem) = tmp_store.problems()
+    assert "greet.md version 2 is not in the manifest yet" in problem
+    assert "--package example.package --update-manifest" in problem
+    assert "history/greet.v1.md does not match" in history_problem
+
+
+def test_the_style_store_keeps_its_update_command():
+    assert PromptStore("agentic_librarian.style_vocab").update_command == prompt_store.UPDATE_COMMAND
+
+
+def test_the_store_cli_checks_and_updates_another_package(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "prompt_files"
+    folder.mkdir()
+    (folder / "greet.md").write_text("---\nversion: 1\n---\nHi.\n", encoding="utf-8")
+    (folder / "manifest.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(PromptStore, "files", lambda self: folder)
+    monkeypatch.setattr(PromptStore, "manifest_path", lambda self: folder / "manifest.json")
+
+    assert prompt_store.main(["--package", "example.package"]) == 1
+    assert "greet.md version 1 is not in the manifest yet" in capsys.readouterr().out
+    assert prompt_store.main(["--package", "example.package", "--update-manifest"]) == 0
+    assert "Pinned: greet v1" in capsys.readouterr().out
+    pins = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert pins == {"greet": {"1": prompt_store.sha256_of("---\nversion: 1\n---\nHi.\n")}}
+
+
+# --- the files and how they ship ----------------------------------------------------------------------
+
+
+def test_every_chat_prompt_file_loads_through_importlib_resources():
+    folder = resources.files(CHAT_PACKAGE).joinpath("prompt_files")
+    on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
+    assert on_disk == ["analyst", "critic", "critic_verdict", "explorer", "librarian"]
+    store = PromptStore(CHAT_PACKAGE)
+    assert list(store.names()) == on_disk
+    for name in on_disk:
+        prompt = store.load(name)
+        assert prompt.sha256 == prompt_store.sha256_of(folder.joinpath(f"{name}.md").read_text(encoding="utf-8"))
+
+
+def test_the_chat_prompt_files_ship_in_the_wheel_and_the_image_checks_them():
+    """The wheel ships every git-tracked file under the package (see the style test of the same
+    shape); the image workflow loads the chat files from the built image and its count must move
+    with the folder."""
+    assert CHAT_DIR.is_dir() and (CHAT_DIR / "manifest.json").is_file()
+    workflow = (REPO / ".github" / "workflows" / "images.yml").read_text(encoding="utf-8")
+    assert '"src/agentic_librarian/agents/prompt_files/**"' in workflow
+    (count,) = re.findall(r"assert len\(chat_files\) == (\d+)", workflow)
+    assert int(count) == len(PromptStore(CHAT_PACKAGE).names())
+    # Both whitespace hooks must skip the folder: a stripped trailing space is a prompt change.
+    hooks = (REPO / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    excludes = re.findall(r"^\s+exclude: (.+)$", hooks, re.MULTILINE)
+    assert len(excludes) == 2
+    for pattern in excludes:
+        assert re.search(pattern, "src/agentic_librarian/agents/prompt_files/librarian.md")
+        assert re.search(pattern, "src/agentic_librarian/style_vocab/prompt_files/classify.md")
