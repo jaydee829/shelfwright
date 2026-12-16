@@ -3,13 +3,14 @@ import functools
 import inspect
 import logging
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
-from google.adk.tools import AgentTool, FunctionTool
+from google.adk.tools import AgentTool, BaseTool, FunctionTool, ToolContext
 from google.adk.tools.google_search_tool import GoogleSearchTool
-from pydantic import BaseModel
+from google.adk.utils import _schema_utils as _adk_schema_utils
+from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.schemas import Targets
@@ -31,6 +32,8 @@ from agentic_librarian.mcp.server import (
     update_reading_status,
     update_suggestion_status,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def make_async_tool(fn):
@@ -176,6 +179,52 @@ class CriticAgent(LlmAgent):
         )
 
 
+def _raised_by_schema_check(error: ValidationError, schema: object) -> bool:
+    """Whether ``error`` came from ADK's own check of a final answer against ``schema``.
+
+    Read off the traceback: the frame of ADK's ``validate_schema`` holding this very schema.
+    A pydantic error raised anywhere else inside the specialist (one of its tools, say) has no
+    such frame. If ADK renames that function, this returns False and the error propagates as
+    it did before GH #279, which is the safe way to fail.
+    """
+    tb = error.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_name == "validate_schema" and frame.f_globals.get("__name__") == _adk_schema_utils.__name__:
+            return frame.f_locals.get("schema") is schema
+        tb = tb.tb_next
+    return False
+
+
+def _specialist_schema_failure(
+    tool: BaseTool, args: dict[str, Any], tool_context: ToolContext, error: Exception
+) -> dict[str, str] | None:
+    """The Librarian's ``on_tool_error_callback`` (GH #279).
+
+    ADK checks a specialist's ``output_schema`` only after the model has answered, so a
+    specialist that replies in prose raises a ValidationError out of its AgentTool and would
+    end the reader's turn. That one failure becomes a short error result the Librarian can
+    carry on from; the prose is not passed on. Any other error returns None, which makes ADK
+    re-raise it unchanged (the call ceiling and cancellation included).
+    """
+    if not isinstance(tool, AgentTool) or not isinstance(error, ValidationError):
+        return None
+    schema = getattr(tool.agent, "output_schema", None)
+    if schema is None or not _raised_by_schema_check(error, schema):
+        return None
+    # Only the error kinds: the request carries the reader's words and the error holds the prose.
+    kinds = ", ".join(sorted({e["type"] for e in error.errors(include_url=False, include_input=False)}))
+    logger.warning(
+        "specialist %s answered outside its output schema %s (%s); the Librarian is told it returned no result",
+        tool.name,
+        getattr(schema, "__name__", type(schema).__name__),
+        kinds,
+    )
+    return {
+        "error": f"The {tool.name} returned no result: its answer was not in its required format. Carry on without it."
+    }
+
+
 # --- THE ORCHESTRATOR ---
 
 # The web chat's Librarian instruction: librarian.md rendered in AgentTool terms (ADR-096). A
@@ -192,6 +241,7 @@ class LibrarianAgent(LlmAgent):
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
             instruction=ADK_LIBRARIAN_INSTRUCTION,
+            on_tool_error_callback=_specialist_schema_failure,
             tools=[
                 AgentTool(analyst),
                 AgentTool(explorer),
