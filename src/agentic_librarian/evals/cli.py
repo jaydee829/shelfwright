@@ -30,7 +30,7 @@ import re
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -61,7 +61,6 @@ from agentic_librarian.evals.config import (
     load_prices,
 )
 from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, REAL_READERS
-from agentic_librarian.evals.errors import CasesStillRunningError
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
 from agentic_librarian.evals.terminal import TERMINAL_LOGGER
@@ -69,8 +68,9 @@ from agentic_librarian.evals.terminal import TERMINAL_LOGGER
 TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
 DEFAULT_EXPERIMENT = "librarian-eval"
 # The spike's recommendation turn, the heaviest turn it saw, made 12 model calls (config.py's
-# RECOMMEND_TURN_TOKENS come from the same turn). Nothing in the app caps calls per turn, so
-# this is a planning figure, not a bound.
+# RECOMMEND_TURN_TOKENS come from the same turn). A planning figure, not the bound: what bounds
+# a turn is the configuration's ADK_MAX_LLM_CALLS (per ADK invocation, so per sub-agent call
+# too) and turn_timeout_seconds.
 MODEL_CALLS_PER_STEP = 12
 LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
 
@@ -128,7 +128,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     """Print the plan and its cost, then run the cases with every code scorer.
 
     The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
-    (12) calls, the heaviest turn seen in the spike. It is not a limit; nothing caps a turn.
+    (12) calls, the heaviest turn seen in the spike. It is not the limit: a turn is bounded by
+    the configuration's ``ADK_MAX_LLM_CALLS`` setting (counted per ADK invocation, so each
+    sub-agent call has its own) and by ``turn_timeout_seconds``.
     While the suite runs, everything it prints or logs goes to a file under ``LOG_DIR``, and
     only ``evals.terminal``'s lines reach the terminal (see ``run_logging``).
     """
@@ -176,7 +178,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     from agentic_librarian.evals import suite
     from agentic_librarian.evals.scorers import mlflow_scorers
 
-    with run_logging(args.experiment) as log:
+    in_flight = suite.InFlight()
+    with run_logging(args.experiment, held=in_flight) as log:
         print(f"Log file: {log.path}", file=log.terminal, flush=True)
         run_ids = suite.run_suite(
             config,
@@ -190,6 +193,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             prices_path=args.prices,
             ledger=ledger,
             personas_dir=args.personas_dir,
+            in_flight=in_flight,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
     print(f"Next: librarian-eval report {' '.join(run_ids)}")
@@ -228,7 +232,7 @@ def _private_log_file(experiment: str) -> Path:
 
 
 @contextmanager
-def run_logging(experiment: str) -> Iterator[RunLog]:
+def run_logging(experiment: str, held: Callable[[], bool] = lambda: False) -> Iterator[RunLog]:
     """Send everything a run prints or logs to a private log file; the terminal is default-deny.
 
     For the duration: ``sys.stdout`` and ``sys.stderr`` are the log file, so whatever the app
@@ -241,9 +245,9 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
     afterwards, error or not; an exception leaves the block after the streams are back, so
     ``main`` prints it on the real terminal.
 
-    Except while a ``CasesStillRunningError`` propagates: then cases are still mid-turn and
-    nothing is restored, so their output keeps reaching the file; only the terminal logger's
-    lines (which say so) reach the terminal.
+    Except when ``held()`` says a case is still in flight at the moment of leaving, whatever
+    the exception: then nothing is restored, so the case's output keeps reaching the file;
+    only the terminal logger's lines (which say so) reach the terminal.
 
     Covered: Python-level writes to ``sys.stdout`` / ``sys.stderr`` and logging. Not covered:
     a native library writing to the process's file descriptors 1 and 2 directly (none is known
@@ -267,7 +271,6 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
     to_terminal.addFilter(_TerminalOnly())
     to_terminal.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
     pointed: list[tuple[logging.StreamHandler, Any]] = []
-    abandoned = False
     try:
         for logger in [logging.getLogger(name) for name in list(logging.root.manager.loggerDict)]:
             for handler in logger.handlers if isinstance(logger, logging.Logger) else []:
@@ -279,12 +282,9 @@ def run_logging(experiment: str) -> Iterator[RunLog]:
         app.setLevel(logging.NOTSET)
         sys.stdout = sys.stderr = log_stream
         yield RunLog(path=path, terminal=real_out)
-    except CasesStillRunningError:
-        # Cases still mid-turn keep writing: their lines must keep landing in the log file.
-        abandoned = True
-        raise
     finally:
-        if not abandoned:
+        # Cases still mid-turn keep writing: their lines must keep landing in the log file.
+        if not held():
             sys.stdout, sys.stderr = real_out, real_err
             for handler, stream in pointed:
                 handler.setStream(stream)

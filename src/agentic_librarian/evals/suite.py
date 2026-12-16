@@ -104,6 +104,11 @@ class TooManyErroredStepsError(RuntimeError):
 ERRORED_STOP_SHARE = 0.2
 
 
+def _nothing_held() -> bool:
+    """The default for a restore's ``held``: no case is in flight."""
+    return False
+
+
 # --- process-wide state for a run -------------------------------------------------------------
 
 
@@ -125,26 +130,22 @@ class EnrichmentRecorder:
 
 
 @contextmanager
-def recording_enrichment() -> Iterator[EnrichmentRecorder]:
+def recording_enrichment(held: Callable[[], bool] = _nothing_held) -> Iterator[EnrichmentRecorder]:
     """Replace the enrichment queue in the chat tools and the To Read handlers for a run.
 
     Installed once per run, not per case: cases run in parallel threads and would
-    otherwise restore each other's patch. Restored on exit, error or not, except while a
-    ``CasesStillRunningError`` propagates: a case still mid-turn would reach the real queue.
+    otherwise restore each other's patch. Restored on exit, whatever the exit, unless
+    ``held()`` says a case is still in flight at that moment: it would reach the real queue.
     """
     recorder = EnrichmentRecorder()
     modules = [importlib.import_module(name) for name in _ENQUEUE_MODULES]
     originals = [m.enqueue_enrichment for m in modules]
-    abandoned = False
     try:
         for module in modules:
             module.enqueue_enrichment = recorder
         yield recorder
-    except CasesStillRunningError:
-        abandoned = True
-        raise
     finally:
-        if not abandoned:
+        if not held():
             for module, original in zip(modules, originals, strict=True):
                 module.enqueue_enrichment = original
 
@@ -179,12 +180,12 @@ class _EvalDatabaseManager(DatabaseManager):
 
 
 @contextmanager
-def run_database(url: str, workers: int = 1) -> Iterator[DatabaseManager]:
+def run_database(url: str, workers: int = 1, held: Callable[[], bool] = _nothing_held) -> Iterator[DatabaseManager]:
     """Point the app at a run database: ``DATABASE_URL`` and every module-level manager.
 
-    Restores the previous managers and ``DATABASE_URL`` on exit, error or not, except while
-    a ``CasesStillRunningError`` propagates: then a case still mid-turn would land on the
-    app's default database, so the run database stays the target. Residual: managers built
+    Restores the previous managers and ``DATABASE_URL`` on exit, whatever the exit, unless
+    ``held()`` says a case is still in flight at that moment: it would land on the app's
+    default database, so the run database stays the target. Residual: managers built
     on demand from ``DATABASE_URL`` (``DatabaseManager()`` without a seam) reach the run
     database through the variable, but without ``hide_parameters``.
     """
@@ -194,17 +195,13 @@ def run_database(url: str, workers: int = 1) -> Iterator[DatabaseManager]:
     manager = _EvalDatabaseManager(url, workers)
     # Built now, before any case thread can race to build (and leak) a second engine.
     engine = manager.engine
-    abandoned = False
     try:
         os.environ["DATABASE_URL"] = url
         for module in modules:
             module.set_db_manager(manager)
         yield manager
-    except CasesStillRunningError:
-        abandoned = True
-        raise
     finally:
-        if not abandoned:
+        if not held():
             for module, old in zip(modules, previous, strict=True):
                 module.set_db_manager(old)
             if previous_url is None:
@@ -215,18 +212,14 @@ def run_database(url: str, workers: int = 1) -> Iterator[DatabaseManager]:
 
 
 @contextmanager
-def _environment_restored(names: Sequence[str]) -> Iterator[None]:
-    # Not restored while cases are still running: their next turn would build the mesh on
+def _environment_restored(names: Sequence[str], held: Callable[[], bool] = _nothing_held) -> Iterator[None]:
+    # Not restored while a case is still in flight: its next turn would build the mesh on
     # the caller's models and settings.
     saved = {name: os.environ.get(name) for name in names}
-    abandoned = False
     try:
         yield
-    except CasesStillRunningError:
-        abandoned = True
-        raise
     finally:
-        for name, value in ({} if abandoned else saved).items():
+        for name, value in ({} if held() else saved).items():
             if value is None:
                 os.environ.pop(name, None)
             else:
@@ -438,8 +431,15 @@ class _RunControl:
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
         self._in_flight = 0
+        self.admitted = 0
         self.spent_usd = 0.0
         self.over_budget = False
+
+    @property
+    def in_flight(self) -> int:
+        """Cases admitted and not yet done, now."""
+        with self._lock:
+            return self._in_flight
 
     def __call__(self) -> str | None:
         return STOPPED_REASON if self.stopped.is_set() else None
@@ -452,6 +452,7 @@ class _RunControl:
             if self.over_budget:
                 return OVER_BUDGET_REASON
             self._in_flight += 1
+            self.admitted += 1
             return None
 
     def leave(self, usd: float) -> None:
@@ -473,6 +474,24 @@ class _RunControl:
         with self._idle:
             self._idle.wait_for(lambda: self._in_flight == 0, timeout)
             return self._in_flight
+
+
+class InFlight:
+    """Whether any case of the run's current repeat is still under way, asked at the moment.
+
+    Every restoration a run makes on its way out (the database managers and
+    ``DATABASE_URL``, the enrichment stand-in, the run's settings, the run log's
+    redirection) and the drop of its database ask this first, whatever exception is
+    leaving: while a case is in flight, nothing it uses is taken away. ``cli.cmd_run``
+    makes one and hands it to both ``run_logging`` and ``run_suite``.
+    """
+
+    def __init__(self) -> None:
+        self.control: _RunControl | None = None
+
+    def __call__(self) -> bool:
+        control = self.control
+        return control is not None and control.in_flight > 0
 
 
 def _record_usd(record: CaseRecord, cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> float:
@@ -545,6 +564,7 @@ def run_suite(
     prices_path: Path = DEFAULT_PRICES,
     ledger: SpendLedger | None = None,
     personas_dir: Path = DEFAULT_PERSONAS,
+    in_flight: InFlight | None = None,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -678,7 +698,8 @@ def run_suite(
     spent_in_run = 0.0
     cap = min(config.max_usd, COMPARISON_CAP_USD)
     repeat_estimate = estimate / config.repeats
-    with _environment_restored(touched), recording_enrichment():
+    hold = in_flight if in_flight is not None else InFlight()
+    with _environment_restored(touched, hold), recording_enrichment(hold):
         apply_config(config)
         os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
         # Read once the configuration is applied: what the cases will actually run with.
@@ -691,6 +712,9 @@ def run_suite(
             run_key = f"{today:%Y%m%d}_{uuid4().hex[:8]}_{repeat}"
             database = f"{RUN_PREFIX}{run_key}"
             control = _RunControl(min(cap - spent_in_run, MONTH_CAP_USD - ledger.month_total(today)))
+            hold.control = control
+            pending: str | None = None
+            charged = False
             run_url = create_run_database(admin_url, template, run_key)
             try:
                 assert_eval_database(run_url, connect=True)
@@ -698,7 +722,7 @@ def run_suite(
                 pending = ledger.add_pending(repeat_estimate, database, today)
                 predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
                 with (
-                    run_database(run_url, config.workers) as manager,
+                    run_database(run_url, config.workers, hold) as manager,
                     mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
                 ):
                     mlflow.log_params(params)
@@ -710,7 +734,6 @@ def run_suite(
                             "could not attach the prompt texts to run %s; stopping", run.info.run_id, exc_info=True
                         )
                         terminal.prompts_not_attached(run.info.run_id, error)
-                        _best_effort_settle(ledger, pending, 0.0, run.info.run_id)
                         raise
                     failed = True
                     try:
@@ -718,7 +741,8 @@ def run_suite(
                         failed = False
                     finally:
                         # Nothing below may run while a case is still mid-turn on this database.
-                        _wait_for_cases(control, config, records, by_id, prices, ledger, pending, database)
+                        _wait_for_cases(control, config, records, by_id, prices, ledger, pending, database, today)
+                        charged = True
                         # Whatever ran was paid for, finished or not.
                         cost = _charge(
                             records,
@@ -735,11 +759,13 @@ def run_suite(
                         )
                         _check_usage(manager, records)
                 run_ids.append(run.info.run_id)
-            except CasesStillRunningError:
-                keep_database = True
+            except BaseException:
+                if pending is not None and not charged and control.admitted == 0:
+                    # Nothing ran (the tracking server refused the run, say): nothing was spent.
+                    _best_effort_discard(ledger, pending)
                 raise
             finally:
-                if not keep_database:
+                if not keep_database and not hold():
                     drop_run_database(admin_url, database)
             spent_in_run += cost.usd
             if cost.untraced_steps:
@@ -807,6 +833,14 @@ def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
         terminal.usage_over_traced(len(comparison.over_traced), largest * 100 if largest != float("inf") else -1.0)
 
 
+def _best_effort_discard(ledger: SpendLedger, entry_id: str) -> None:
+    """Remove a pending entry for a repeat in which no case started, never raising."""
+    try:
+        ledger.discard(entry_id)
+    except Exception:  # noqa: BLE001 - the entry stays at its estimate, which counts as spent
+        logger.error("could not remove pending ledger entry %s", entry_id, exc_info=True)
+
+
 def _best_effort_settle(ledger: SpendLedger, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
     """Settle a pending ledger entry without letting a ledger fault replace the error being raised."""
     try:
@@ -824,37 +858,50 @@ def _wait_for_cases(
     ledger: SpendLedger,
     pending: str,
     database: str,
+    today: date,
 ) -> None:
     """Stop the repeat's cases and wait for those under way, before anything is taken away.
 
-    Bounded by one turn's timeout plus ``STOP_MARGIN_SECONDS``. A second interrupt during
-    the wait ends it as a timeout would.
+    Says first, on the terminal, how many cases it waits for and for how long. Bounded by one
+    turn's timeout plus ``STOP_MARGIN_SECONDS``. An interrupt during the wait ends it; the
+    cases in flight at that moment decide what follows, so one arriving after every case
+    finished changes nothing.
 
     Raises:
-        CasesStillRunningError: When cases are still running after the wait. The repeat's
-            pending ledger entry is left pending, at the higher of its estimate and what the
-            finished cases measured plus the running cases' estimates.
+        CasesStillRunningError: When cases are still in flight after the wait, once the
+            terminal has been told what is left in place. The repeat's pending ledger entry
+            is left pending, at the higher of its estimate and what the finished cases
+            measured plus the running cases' estimates, when the ledger can be written.
+            Whatever exception leaves instead, ``InFlight`` keeps everything in place.
     """
     waited = _stop_wait_seconds(config)
+    under_way = control.in_flight
+    if under_way:
+        terminal.stopping(under_way, int(waited))
     try:
-        still = control.stop_and_wait(waited)
-    except BaseException:  # noqa: BLE001 - a second Ctrl-C: treat the cases as still running
-        still = max(control.stop_and_wait(0), 1)
+        control.stop_and_wait(waited)
+    except BaseException:  # noqa: BLE001 - a further Ctrl-C ends the wait; the count below decides
+        logger.warning("the wait for the stopped cases was interrupted", exc_info=True)
+    still = control.in_flight
     if not still:
         return
-    finished = {record.case_id for record in records}
-    measured = sum(_record_usd(record, cases, config, prices) for record in list(records))
-    running = sum(
-        step_estimate_usd(step, config, prices)
-        for case_id, case in cases.items()
-        if case_id not in finished
-        for step in case.steps
-    )
-    entry = next((e for e in ledger.pending(date.today()) if e.get("id") == pending), None)
-    held = float(entry["usd"]) if entry is not None else 0.0
-    _best_effort_settle(ledger, pending, max(held, measured + running), database, pending=True)
-    logger.error("%d cases still running after %.0f s; leaving %s in place", still, waited, database)
-    terminal.cases_still_running(still, int(waited), database)
+    # Told before any bookkeeping that could itself fail.
+    logger.error("%d cases still running; leaving %s in place", still, database)
+    terminal.cases_still_running(still, database)
+    try:
+        finished = {record.case_id for record in records}
+        measured = sum(_record_usd(record, cases, config, prices) for record in list(records))
+        running = sum(
+            step_estimate_usd(step, config, prices)
+            for case_id, case in cases.items()
+            if case_id not in finished
+            for step in case.steps
+        )
+        entry = next((e for e in ledger.pending(today) if e.get("id") == pending), None)
+        held = float(entry["usd"]) if entry is not None else 0.0
+        ledger.settle(pending, max(held, measured + running), database, pending=True)
+    except BaseException:  # noqa: BLE001 - the entry stays pending at its estimate either way
+        logger.error("could not update the pending ledger entry for %s", database, exc_info=True)
     raise CasesStillRunningError(
         f"{still} case(s) still running after the stop; the run database {database} was left in place"
     )

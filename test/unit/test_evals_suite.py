@@ -368,7 +368,9 @@ class Suite:
         monkeypatch.setattr(suite, "read_usage", lambda session: (self.usage_rows, 0))
         monkeypatch.setattr(suite._EvalDatabaseManager, "get_session", _no_session)
 
-    def run(self, cases: list[Case], ledger: SpendLedger | None = None) -> list[str]:
+    def run(
+        self, cases: list[Case], ledger: SpendLedger | None = None, in_flight: suite.InFlight | None = None
+    ) -> list[str]:
         return suite.run_suite(
             _config(),
             cases,
@@ -378,6 +380,7 @@ class Suite:
             experiment=self.experiment,
             prices_path=_prices_file(self.tmp_path),
             ledger=ledger or self.ledger,
+            in_flight=in_flight,
         )
 
     def runs(self) -> list[Any]:
@@ -916,35 +919,268 @@ def test_cases_still_running_after_the_wait_leave_everything_in_place(
             importlib.import_module(module_name).enqueue_enrichment = enqueue_before
 
 
-def test_the_terminal_stays_redirected_while_cases_are_still_running(
+class _Logging:
+    """cli.run_logging around a test, with the process's streams and loggers put back afterwards."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import logging
+
+        from agentic_librarian.evals import cli
+
+        monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
+        self.cli = cli
+        self.real = (sys.stdout, sys.stderr)
+        self.root, self.app = logging.getLogger(), logging.getLogger("agentic_librarian")
+        self.saved = (self.root.handlers[:], self.root.level, self.app.handlers[:], self.app.level, self.app.propagate)
+
+    def redirected(self) -> bool:
+        return sys.stdout is not self.real[0] and sys.stderr is not self.real[1]
+
+    def restore(self) -> None:
+        stream = sys.stdout
+        sys.stdout, sys.stderr = self.real
+        self.root.handlers, self.app.handlers = self.saved[0], self.saved[2]
+        self.root.setLevel(self.saved[1])
+        self.app.setLevel(self.saved[3])
+        self.app.propagate = self.saved[4]
+        if stream is not self.real[0]:
+            stream.close()
+
+
+def test_the_terminal_stays_redirected_while_cases_are_still_in_flight(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import logging
-
-    from agentic_librarian.evals import cli
-    from agentic_librarian.evals.errors import CasesStillRunningError
-
-    monkeypatch.setattr(cli, "LOG_DIR", tmp_path / "logs")
-    real_out, real_err = sys.stdout, sys.stderr
-    root, app = logging.getLogger(), logging.getLogger("agentic_librarian")
-    saved_handlers, saved_level = root.handlers[:], root.level
-    saved_app = (app.handlers[:], app.level, app.propagate)
+    logs = _Logging(monkeypatch, tmp_path)
+    busy = {"now": True}
     try:
-        with pytest.raises(CasesStillRunningError), cli.run_logging("t") as log:
-            raise CasesStillRunningError("1 case still running")
-        # A case still mid-turn may still print: it must keep landing in the run log.
-        assert sys.stdout is not real_out and sys.stderr is not real_err
+        # Whatever leaves the block: the state decides, not the exception's type.
+        with pytest.raises(RuntimeError), logs.cli.run_logging("t", held=lambda: busy["now"]) as log:
+            raise RuntimeError("the tracking server went away")
+        assert logs.redirected()
         print("late line from a case", flush=True)
         assert "late line from a case" in log.path.read_text(encoding="utf-8")
     finally:
-        stream = sys.stdout
-        sys.stdout, sys.stderr = real_out, real_err
-        root.handlers = saved_handlers
-        root.setLevel(saved_level)
-        app.handlers, app.propagate = saved_app[0], saved_app[2]
-        app.setLevel(saved_app[1])
-        if stream is not real_out:
-            stream.close()
+        logs.restore()
+    busy["now"] = False
+    with pytest.raises(RuntimeError), logs.cli.run_logging("t", held=lambda: busy["now"]):
+        raise RuntimeError("nothing in flight")
+    assert not logs.redirected()
+
+
+def _abandon_with(
+    monkeypatch: pytest.MonkeyPatch,
+    faked: Suite,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    fault: Any,
+) -> None:
+    """Run a repeat whose one case outlives the wait while `fault` breaks the cleanup after it,
+    and assert that nothing the case uses was taken away: managers, DATABASE_URL, enrichment
+    stand-in, terminal redirection, run database; and that the operator was told."""
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_case(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert release.wait(30)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", stuck_case)
+    monkeypatch.setattr(suite, "_stop_wait_seconds", lambda config: 0.01)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+    fault()
+    logs = _Logging(monkeypatch, tmp_path)
+    hold = suite.InFlight()
+    try:
+        with pytest.raises(BaseException), logs.cli.run_logging("t", held=hold) as log:  # noqa: B017 - any exit path
+            faked.run(TWO_CASES, in_flight=hold)
+        (created,) = faked.created
+        name = f"eval_run_{created}"
+        assert os.environ["DATABASE_URL"] == f"postgresql://u:p@localhost:5432/{name}"
+        assert all(now is not then for now, then in zip(_managers(), before, strict=True))
+        assert isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder)
+        assert logs.redirected()
+        assert faked.dropped == []
+        # The run log holds every record; the terminal logger's are the ones shown on the terminal.
+        said = [line for line in log.path.read_text(encoding="utf-8").splitlines() if TERMINAL_LOGGER in line]
+        assert any(name in line and "1 case" in line and "pending" in line and "redirect" in line for line in said)
+    finally:
+        logs.restore()
+        release.set()
+        for worker in evaluate.workers:
+            worker.join(30)
+        import importlib
+
+        for module_name, manager in zip(suite.DB_MANAGER_MODULES, before, strict=True):
+            importlib.import_module(module_name).set_db_manager(manager)
+        for module_name in suite._ENQUEUE_MODULES:
+            importlib.import_module(module_name).enqueue_enrichment = enqueue_before
+
+
+def test_a_ledger_error_after_a_timed_out_wait_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.config import LedgerError
+
+    def fault() -> None:
+        def broken(*args: Any, **kwargs: Any) -> Any:
+            raise LedgerError("the spend ledger cannot be read (PermissionError)")
+
+        real_wait = suite._RunControl.stop_and_wait
+
+        def wait(self: Any, timeout: float) -> int:
+            left = real_wait(self, timeout)
+            # From here on, every ledger read and write fails (another process writing it).
+            monkeypatch.setattr(faked.ledger, "pending", broken)
+            monkeypatch.setattr(faked.ledger, "settle", broken)
+            return left
+
+        monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+
+
+def test_a_further_interrupt_during_the_cleanup_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fault() -> None:
+        def interrupted(*args: Any, **kwargs: Any) -> Any:
+            raise KeyboardInterrupt
+
+        real_wait = suite._RunControl.stop_and_wait
+
+        def wait(self: Any, timeout: float) -> int:
+            left = real_wait(self, timeout)
+            monkeypatch.setattr(faked.ledger, "pending", interrupted)
+            monkeypatch.setattr(faked.ledger, "settle", interrupted)
+            return left
+
+        monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+
+
+def test_a_failing_end_run_takes_nothing_away(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+    from mlflow.tracking import fluent
+
+    real_end_run = fluent.end_run
+
+    def fault() -> None:
+        def unreachable(*args: Any, **kwargs: Any) -> None:
+            raise ConnectionError("tracking server unreachable")
+
+        monkeypatch.setattr(fluent, "end_run", unreachable)
+
+    try:
+        _abandon_with(monkeypatch, faked, tmp_path, caplog, fault)
+    finally:
+        monkeypatch.setattr(fluent, "end_run", real_end_run)
+        while mlflow.active_run() is not None:
+            mlflow.end_run()
+
+
+def test_the_stop_says_how_many_cases_it_waits_for_and_for_how_long(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    entered = threading.Event()
+    said_before_the_case_ended: list[str] = []
+
+    def case_under_way(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert kwargs["stop"].stopped.wait(30)
+        said_before_the_case_ended.extend(r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", case_under_way)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    with pytest.raises(KeyboardInterrupt):
+        faked.run(TWO_CASES)
+    evaluate.workers[0].join(30)
+
+    waited = int(_config().turn_timeout_seconds + suite.STOP_MARGIN_SECONDS)
+    assert any(
+        line.startswith("stopping: waiting for 1 case(s) still under way")
+        and f"{waited} s" in line
+        and "do not press Ctrl-C again" in line
+        for line in said_before_the_case_ended
+    )
+
+
+def test_a_second_interrupt_after_every_case_finished_cleans_up_normally(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    entered = threading.Event()
+
+    def quick(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert kwargs["stop"].stopped.wait(30)
+        return _paid_record(case)
+
+    monkeypatch.setattr(suite, "run_case", quick)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+    real_wait = suite._RunControl.stop_and_wait
+
+    def wait(self: Any, timeout: float) -> int:
+        left = real_wait(self, timeout)
+        # As on Windows: the second Ctrl-C arrives once the wait has ended, all cases done.
+        assert left == 0
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite._RunControl, "stop_and_wait", wait)
+
+    with pytest.raises(KeyboardInterrupt):
+        faked.run(TWO_CASES)
+    evaluate.workers[0].join(30)
+
+    assert _managers() == before and os.environ["DATABASE_URL"] == DEV_URL
+    assert faked.dropped == [f"eval_run_{faked.created[0]}"]
+    assert faked.ledger.pending(date.today()) == []
+    assert faked.ledger.month_total(date.today()) == pytest.approx(1.0)
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert not any("still running" in line for line in said)
+
+
+@pytest.mark.parametrize("broken", ["start_run", "log_params"])
+def test_a_repeat_that_failed_before_any_case_leaves_no_pending_entry(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite, broken: str
+) -> None:
+    import mlflow
+
+    def unreachable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("tracking server unreachable")
+
+    monkeypatch.setattr(mlflow, broken, unreachable)
+
+    with pytest.raises(ConnectionError):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []
+    assert faked.ledger.pending(date.today()) == [] and faked.ledger.month_total(date.today()) == 0.0
+    assert len(faked.dropped) == 1
 
 
 def test_run_suite_refuses_an_empty_case_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

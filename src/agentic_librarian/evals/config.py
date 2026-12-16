@@ -588,6 +588,14 @@ class SpendLedger:
             self._write(entries)
         return entry_id
 
+    def discard(self, entry_id: str) -> None:
+        """Remove a pending entry whose repeat started no case (nothing was spent)."""
+        with self._locked():
+            entries = self._entries()
+            kept = [e for e in entries if e.get("id") != entry_id]
+            if len(kept) != len(entries):
+                self._write(kept)
+
     def settle(self, entry_id: str, usd: float, run: str, *, pending: bool = False) -> None:
         """Replace a pending entry's amount and run; it stays pending only when asked.
 

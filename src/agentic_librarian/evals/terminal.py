@@ -29,9 +29,14 @@ UNMEASURED_STEPS = (
     " model call (cases: %s); charged at the estimate"
 )
 CASES_STILL_RUNNING = (
-    "%d case(s) still running %d s after the run was stopped; the run database %s is left in place and"
-    " the app still points at it. This process waits for them before it exits; then drop the database"
-    " with `librarian-eval db drop %s`"
+    "%d case(s) still running after the wait; left in place: the run database %s (the app still points at"
+    " it), its pending ledger entry (counted at the estimate), and this terminal's redirection to the run"
+    " log. This process waits for them before it exits; then drop the database with"
+    " `librarian-eval db drop %s`"
+)
+STOPPING = (
+    "stopping: waiting for %d case(s) still under way to finish their current step, at most %d s;"
+    " do not press Ctrl-C again"
 )
 REPEAT_CHARGED = "repeat %d: MLflow run %s, $%.2f charged"
 TRACE_UNREADABLE = "%d message steps whose trace could not be read (cases: %s); charged at the estimate"
@@ -52,6 +57,7 @@ MESSAGES = (
     METRICS_NOT_LOGGED,
     UNMEASURED_STEPS,
     CASES_STILL_RUNNING,
+    STOPPING,
     REPEAT_CHARGED,
     TRACE_UNREADABLE,
     USAGE_OVER_TRACED,
@@ -104,9 +110,14 @@ def unmeasured_steps(
     _terminal.warning(UNMEASURED_STEPS, untraced, _ids(untraced_ids), failed_early, _ids(failed_early_ids))
 
 
-def cases_still_running(count: int, waited_seconds: int, database: str) -> None:
+def cases_still_running(count: int, database: str) -> None:
     """A stopped repeat's cases did not finish in time, so its database is kept."""
-    _terminal.error(CASES_STILL_RUNNING, count, waited_seconds, database, database)
+    _terminal.error(CASES_STILL_RUNNING, count, database, database)
+
+
+def stopping(count: int, max_seconds: int) -> None:
+    """A repeat was stopped with cases under way; it now waits for them."""
+    _terminal.warning(STOPPING, count, max_seconds)
 
 
 def repeat_charged(repeat: int, run_id: str, usd: float) -> None:
