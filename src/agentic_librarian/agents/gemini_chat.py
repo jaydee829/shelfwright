@@ -24,7 +24,10 @@ class GeminiChatBackend:
         """Creates the backend.
 
         Args:
-            build_runner: Builds the ADK runner; defaults to ``runtime.build_runner``.
+            build_runner: Builds the ADK runner. Omitted (the web chat),
+                ``runtime.astart_conversation`` warms the style tags and builds the runner
+                itself. A caller that passes one (the eval) owns the style-tag load: the
+                warm-up does not run.
         """
         self._build_runner = build_runner
 
@@ -42,8 +45,10 @@ class GeminiChatBackend:
         """
         if request.route != GEMINI_APP_ROUTE:
             raise ValueError(f"the gemini backend cannot serve route {request.route!r}")
-        # Looked up on the module at call time because the golden tests and the eval patch these names.
-        runner = (self._build_runner or runtime.build_runner)()
+        # Without a runner, astart_conversation awaits style_tags.awarm() before it builds one
+        # (GH #220); building it here would skip that, and readers' Analyst would fall back to
+        # the seed tags. runtime.astart_conversation is looked up at call time: tests patch it.
+        runner = self._build_runner() if self._build_runner is not None else None
         return await runtime.astart_conversation(
             user_id=request.user_id,
             runner=runner,

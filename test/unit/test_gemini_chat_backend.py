@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentic_librarian.agents import runtime
+from agentic_librarian.agents import runtime, style_tags
 from agentic_librarian.agents.gemini_chat import GeminiChatBackend
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Route, TurnRequest
 
@@ -54,13 +54,54 @@ def test_open_passes_every_request_field_to_astart_conversation(spy: _Spy) -> No
     assert conversation is spy.returned
 
 
-def test_open_builds_the_runner_with_runtime_build_runner_by_default(
+def test_open_without_a_runner_builder_leaves_the_build_to_astart_conversation(
     spy: _Spy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    built = []
-    monkeypatch.setattr(runtime, "build_runner", lambda: built.append(1) or FAKE_RUNNER)
+    """The web path: no runner is passed, so astart_conversation warms the style tags and
+    builds the runner itself, exactly as the web opener called it before the interface."""
+    monkeypatch.setattr(runtime, "build_runner", lambda: pytest.fail("the backend must not build the runner itself"))
     asyncio.run(GeminiChatBackend().open(_request()))
-    assert spy.calls[0]["runner"] is FAKE_RUNNER and built == [1]
+    expected = {"user_id": "u1", "runner": None, "session_id": "ab12", "history": HISTORY, "on_event": _on_event}
+    assert spy.calls == [expected]
+
+
+def _record_warm_and_build(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], object]:
+    """Replace the style-tag warm-up and the runner build with recorders; the real
+    astart_conversation then opens a session on the recorded runner."""
+    from google.adk.sessions import InMemorySessionService
+
+    order: list[str] = []
+    runner = SimpleNamespace(session_service=InMemorySessionService(), agent=SimpleNamespace(name="Librarian"))
+
+    async def warm(*args, **kwargs) -> None:
+        order.append("vocabulary warmed")
+
+    def build():
+        order.append("runner built")
+        return runner
+
+    monkeypatch.setattr(style_tags, "awarm", warm)
+    monkeypatch.setattr(runtime, "build_runner", build)
+    return order, build
+
+
+def test_the_default_open_warms_the_style_tags_once_before_building_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GH #220: the Analyst's prompt lists the database's style tags only if they were warmed
+    before the mesh was built; skipping the warm-up would silently leave readers on the seed."""
+    order, _ = _record_warm_and_build(monkeypatch)
+    conversation = asyncio.run(GeminiChatBackend().open(_request()))
+    assert order == ["vocabulary warmed", "runner built"]
+    assert (conversation.user_id, conversation.session_id) == ("u1", "ab12")
+
+
+def test_an_open_with_its_own_runner_builder_never_runs_the_web_warm_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The eval passes its own builder after its strict load; the bounded warm-up, which
+    falls back to the seed, must not run on that path."""
+    order, build = _record_warm_and_build(monkeypatch)
+    asyncio.run(GeminiChatBackend(build_runner=build).open(_request()))
+    assert order == ["runner built"]
 
 
 @pytest.mark.parametrize("route", [Route("claude", "app"), Route("gemini", "reader")])
