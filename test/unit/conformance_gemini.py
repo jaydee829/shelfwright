@@ -7,6 +7,7 @@ the tests in `test_chat_backend_conformance.py` run on both.
 from __future__ import annotations
 
 import functools
+import os
 import threading
 from typing import Any
 
@@ -19,11 +20,8 @@ from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackend, get_ch
 from agentic_librarian.evals.runner import CALL_CEILING_ERROR
 from test.unit import adk_scripted
 from test.unit.adk_scripted import (
-    BLOCK,
     CHAT_MODEL,
     GROUNDING_MODEL,
-    Received,
-    ToolSeen,
     calls,
     capture_transcript,
     capture_usage,
@@ -33,7 +31,8 @@ from test.unit.adk_scripted import (
     usage,
 )
 from test.unit.adk_tools import adk_declaration
-from test.unit.chat_conformance import FOREVER, CallTools, Fail, Reply
+from test.unit.chat_conformance import BLOCK, FOREVER, CallTools, Fail, Received, Reply, ToolSeen
+from test.unit.test_adk_mesh_declarations import _MODEL_SETTINGS, _SETTING_PREFIXES
 
 _MESH_KEYS = {"Librarian": "librarian", "Analyst": "analyst", "Critic": "critic", "Explorer": "explorer"}
 _RECORDED_TOOLS: dict[str, object] = {
@@ -58,7 +57,7 @@ class GeminiHarness:
     def __init__(self) -> None:
         self.rows: list = []
         self.stored: list[tuple] = []
-        self.tool_seen: dict[str, list[ToolSeen]] = {}
+        self._recorded: dict[str, list[adk_scripted.ToolSeen]] = {}
         self._monkeypatch: pytest.MonkeyPatch | None = None
         self._rendezvous: threading.Barrier | None = None
 
@@ -69,14 +68,27 @@ class GeminiHarness:
             monkeypatch: The test's monkeypatch.
         """
         self._monkeypatch = monkeypatch
+        # The mesh at its defaults, as the declaration snapshot was taken: a developer's `.env`
+        # may set any of these.
+        for name in list(os.environ):
+            if name.startswith(_SETTING_PREFIXES) or name in _MODEL_SETTINGS:
+                monkeypatch.delenv(name)
         scripted(monkeypatch)
         # The Explorer's after-model callback logs its search; the logger writes to disk.
         monkeypatch.setattr(services, "log_grounded_search", lambda **kwargs: None)
         self.rows = capture_usage(monkeypatch)
         self.stored = capture_transcript(monkeypatch, [])
         for tool, returns in _RECORDED_TOOLS.items():
-            self.tool_seen[tool] = record_tool(monkeypatch, tool, returns)
+            self._recorded[tool] = record_tool(monkeypatch, tool, returns)
             monkeypatch.setattr(services, tool, self._waiting(getattr(services, tool)))
+
+    @property
+    def tool_seen(self) -> dict[str, list[ToolSeen]]:
+        """What each recorded tool saw, translated from the ADK-side recorder's type."""
+        return {
+            name: [ToolSeen(s.user_id, s.conversation_id, s.turn_id, s.off_loop) for s in seen]
+            for name, seen in self._recorded.items()
+        }
 
     def _waiting(self, recorder: Any) -> Any:
         @functools.wraps(recorder)
@@ -102,7 +114,7 @@ class GeminiHarness:
         answers: list = []
         for step in steps:
             if step is BLOCK:
-                answers.append(BLOCK)
+                answers.append(adk_scripted.BLOCK)
             elif isinstance(step, Reply):
                 answers.append(text(step.text, usage(step.input_tokens, step.output_tokens), model))
             elif isinstance(step, CallTools):
@@ -117,7 +129,7 @@ class GeminiHarness:
 
     def received(self) -> list[Received]:
         """Every scripted model call so far, in order."""
-        return list(adk_scripted.RECEIVED)
+        return [Received(r.agent, r.system_instruction, r.contents) for r in adk_scripted.RECEIVED]
 
     def declared_tools(self, agent: str) -> list[ToolDeclaration]:
         """What ADK declares for the agent's tools, built from the live mesh; web search has none."""

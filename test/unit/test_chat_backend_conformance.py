@@ -8,6 +8,9 @@ adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
+from collections import Counter
 from uuid import UUID
 
 import pytest
@@ -18,6 +21,7 @@ from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import usage as usage_mod
 from test.unit.chat_conformance import (
     BLOCK,
+    CONVERSATION,
     FOREVER,
     HISTORY_ASSISTANT_FIRST,
     HISTORY_USER_FIRST,
@@ -25,6 +29,8 @@ from test.unit.chat_conformance import (
     NOTE,
     RENDERED,
     REPLY,
+    TURN,
+    USER,
     BackendHarness,
     CallTools,
     Reply,
@@ -34,13 +40,9 @@ from test.unit.chat_conformance import (
     full_mesh_script,
 )
 from test.unit.conformance_gemini import GeminiHarness
-from test.unit.test_adk_mesh_declarations import mesh_env  # noqa: F401 - a fixture
 
 HARNESSES = [GeminiHarness]
 
-USER = UUID("00000000-0000-4000-8000-0000000000b1")
-CONVERSATION = UUID("00000000-0000-4000-8000-0000000000c1")
-TURN = UUID("00000000-0000-4000-8000-0000000000d1")
 USER_B = UUID("00000000-0000-4000-8000-0000000000b2")
 CONVERSATION_B = UUID("00000000-0000-4000-8000-0000000000c2")
 TURN_B = UUID("00000000-0000-4000-8000-0000000000d2")
@@ -48,7 +50,7 @@ RECORDED = ("recall_pitches", "get_to_read_list", "check_reading_history")
 
 
 @pytest.fixture(params=HARNESSES, ids=lambda cls: cls.name)
-def harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mesh_env: None) -> BackendHarness:  # noqa: F811
+def harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> BackendHarness:
     """A harness whose backend is installed for this test."""
     instance = request.param()
     instance.install(monkeypatch)
@@ -169,8 +171,11 @@ def test_two_turns_at_once_keep_their_own_context_and_rows(harness: BackendHarne
         ToolSeen(USER, CONVERSATION, TURN, True),
         ToolSeen(USER_B, CONVERSATION_B, TURN_B, True),
     ]
-    assert {(r.user_id, r.conversation_id) for r in harness.rows} == {(USER, CONVERSATION), (USER_B, CONVERSATION_B)}
-    assert len(harness.rows) == len(harness.received()) == 4
+    assert Counter((r.user_id, r.conversation_id) for r in harness.rows) == {
+        (USER, CONVERSATION): 2,
+        (USER_B, CONVERSATION_B): 2,
+    }
+    assert len(harness.received()) == 4
     assert sorted(harness.stored, key=lambda m: (str(m[0]), m[1])) == sorted(
         [
             (CONVERSATION, "user", MESSAGE, None),
@@ -334,3 +339,10 @@ def test_13_close_twice_is_harmless(harness: BackendHarness) -> None:
     conversation = asyncio.run(harness.backend().open(request))
     conversation.close()
     conversation.close()
+
+
+def test_the_shared_conformance_module_loads_no_adk() -> None:
+    # A harness for a backend without ADK imports this module; it must not drag ADK in.
+    code = "import sys, test.unit.chat_conformance; sys.exit(1 if 'google.adk' in sys.modules else 0)"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr or "google.adk was loaded"

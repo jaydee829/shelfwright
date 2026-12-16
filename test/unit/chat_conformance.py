@@ -1,9 +1,9 @@
 """The chat backend conformance suite's vocabulary: scripts, harness protocol, turn driver (GH #189).
 
 A backend's harness turns the neutral script steps below into whatever its fake model needs,
-so one set of tests (`test_chat_backend_conformance.py`) can run on every backend. Nothing
-here imports ADK except the two plain data classes `adk_scripted` shares (`Received`,
-`ToolSeen`); both describe what a model saw and what a tool saw, whichever backend made them.
+so one set of tests (`test_chat_backend_conformance.py`) can run on every backend. This module
+defines its own `Received`, `ToolSeen` and `BLOCK` and imports no ADK of its own (a fresh-process
+test pins that `google.adk` stays unloaded); each harness translates to and from its fake.
 """
 
 from __future__ import annotations
@@ -20,9 +20,11 @@ from agentic_librarian.agents.tool_registry import ToolDeclaration
 from agentic_librarian.chat.backend import ChatBackend, ChatConversation, Route, TurnRequest
 from agentic_librarian.chat.transcript import TurnContext
 from agentic_librarian.chat.turn import TurnPlan, run_turn
-from test.unit.adk_scripted import BLOCK, Received, ToolSeen
 
 __all__ = [
+    "CONVERSATION",
+    "TURN",
+    "USER",
     "BLOCK",
     "FOREVER",
     "HISTORY_ASSISTANT_FIRST",
@@ -41,6 +43,30 @@ __all__ = [
     "drive_turn",
     "full_mesh_script",
 ]
+
+BLOCK = object()
+"""A script step that never answers: the call waits until it is cancelled."""
+
+
+@dataclass(frozen=True)
+class Received:
+    """One model call as the model saw it: the agent, its system text, and its messages as
+    `(role, [part text])` pairs (ids a backend generates per call are left out)."""
+
+    agent: str
+    system_instruction: str
+    contents: list[tuple[str, list[str]]]
+
+
+@dataclass(frozen=True)
+class ToolSeen:
+    """The context one tool call ran in: whose turn, and whether it ran off the event loop."""
+
+    user_id: UUID | None
+    conversation_id: UUID | None
+    turn_id: UUID | None
+    off_loop: bool
+
 
 USER = UUID("00000000-0000-4000-8000-0000000000b1")
 CONVERSATION = UUID("00000000-0000-4000-8000-0000000000c1")

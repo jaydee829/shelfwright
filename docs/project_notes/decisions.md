@@ -5037,8 +5037,8 @@ Numbering: ADR-098 is the highest on main when written; renumber if another PR l
 
 ### ADR-101: The chat backend interface (stage 1 of the Claude backend): one request object, a lazy registry, ADK left unwrapped, and a conformance suite run on Gemini (2026-12-16)
 
-Numbering: ADR-098 and ADR-099 are on this branch and ADR-100 is reserved by an open PR that
-merges first; renumber if the order changes.
+Numbering: ADR-098 and ADR-099 are on main and ADR-100 is taken by open PR #289, which merges
+first; renumber if the order changes.
 
 **Context:**
 - GH #189, stage 1 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`. The design
