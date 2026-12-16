@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
 
-from agentic_librarian.agents import prompts
+from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.backends.claude_tools import LIBRARIAN_TOOL_NAMES, build_librarian_mcp_server
 from agentic_librarian.agents.candidates import (
     coerce_schema_value,
@@ -70,12 +70,13 @@ async def _ask(
 
 
 async def _arun(prompt: str) -> str:
+    await style_tags.awarm()  # GH #220: the Analyst below is told the database's style tags
     conversation_id = uuid4()
     state: dict = {}
     librarian = build_librarian_mcp_server()  # in-process; built once, reused across the steps
     state["targets"] = await _ask(
         prompt,
-        system=prompts.ANALYST_INSTRUCTION
+        system=style_tags.analyst_instruction()
         + '\nRespond with ONLY a JSON object: {"tropes":[], "styles":[], "session_constraints":[]}.',
         allowed_tools=["mcp__librarian__get_user_trope_preferences"],
         expect_json=True,
@@ -138,7 +139,7 @@ def _conversation_options() -> ClaudeAgentOptions:
     agents = {
         "analyst": AgentDefinition(
             description="Turns user vibes into structured trope/style targets and constraints.",
-            prompt=prompts.ANALYST_INSTRUCTION,
+            prompt=style_tags.analyst_instruction(),
             tools=["mcp__librarian__get_user_trope_preferences"],
             mcpServers=["librarian"],
             model="haiku",  # easy structured extraction — large latency win (tuning spec)
@@ -310,4 +311,7 @@ class ClaudeBackend:
     def start_conversation(self, user_id: str = "local", on_event=None, client_factory=None):
         """Multi-turn conversational Librarian on a persistent SDK session (ADR-045).
         `client_factory` is injectable for tests."""
+        # GH #220: sync (CLI) entry with no event loop to block, so load here, before the
+        # client's options are built on the conversation's loop thread.
+        style_tags.refresh()
         return ClaudeConversation(user_id=user_id, on_event=on_event, client_factory=client_factory)
