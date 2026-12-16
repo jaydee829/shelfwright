@@ -5034,3 +5034,86 @@ Numbering: ADR-098 is the highest on main when written; renumber if another PR l
   direction); the tests would show it.
 - Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
   given one later.
+
+### ADR-101: The chat backend interface (stage 1 of the Claude backend): one request object, a lazy registry, ADK left unwrapped, and a conformance suite run on Gemini (2026-12-16)
+
+Numbering: ADR-098 and ADR-099 are on this branch and ADR-100 is reserved by an open PR that
+merges first; renumber if the order changes.
+
+**Context:**
+- GH #189, stage 1 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`. The design
+  adds a second chat provider (the Claude Messages API, on the reader's own key) behind the
+  turn the web chat and the eval already share (`chat/turn.run_turn`). Stage 1 puts only the
+  existing Gemini turn behind a provider-neutral interface and changes nothing a reader sees.
+
+**Decision:**
+- `chat/backend.py` holds the contract and imports only the standard library, so the eval and
+  `chat/` load no ADK: `Route` and `GEMINI_APP_ROUTE`, `TurnRequest`, the `ChatConversation`
+  and `ChatBackend` protocols, `Opener`, `ChatBackendError` with `ERROR_KINDS`, and the
+  registry (`get_chat_backend`, `open_backend`). The registry names a module and class and
+  imports them on first use; an unknown provider raises `ValueError("unknown chat provider
+  ...")`.
+- The opener receives one `TurnRequest` (user, session, history, `on_event`, route) instead of
+  four keywords, and a backend's `open` is an opener. `plan_turn` fixes the route to
+  `GEMINI_APP_ROUTE` until routing exists (#190); `run_turn` builds the request.
+- `agents/gemini_chat.py` is the `gemini` backend. ADK is not wrapped: it raises what it
+  raises today, and the eval's call-ceiling rule still matches ADK's class by name.
+  `api/main.py` imports the module at startup so ADK loads at deploy, not on the first turn.
+- `agents/tool_registry.py` lists each agent's tools a second time as plain data (no ADK).
+  `services.py` is unchanged, so `test_tool_registry.py` compares the two tool by tool against
+  live ADK. A later PR makes ADK read this list.
+- The conformance suite (`test/unit/chat_conformance.py`, `conformance_gemini.py`,
+  `test_chat_backend_conformance.py`) is appendix H of the design: one test per item, taking
+  a `harness` fixture parametrized over `HARNESSES`. A harness turns neutral script steps
+  (`Reply`, `CallTools`, `Fail`, `BLOCK`, `FOREVER`) into its fake model; stage 2 adds
+  `conformance_claude.py`. Stage 1 beyond the brief's sketch: the harness also exposes
+  `route`, its `rows`, `stored` and `tool_seen` recorders, and `rendezvous_tool_calls`, which
+  makes two overlapping turns wait for each other at their tool calls so the concurrency test
+  is deterministic instead of depending on thread timing.
+- The golden tests (`test_gemini_turn_golden.py`, `test_adk_mesh_declarations.py` with its
+  snapshot, `adk_scripted.py`) pin the live Gemini path. They are never edited to make a
+  refactor pass; a PR that deliberately changes a prompt or a tool declaration regenerates the
+  snapshot in that same PR.
+
+**Relation to `agents/backends/` and `AGENT_BACKEND` (ADR-045):**
+- That older, synchronous abstraction serves the one-shot pipeline and the command-line chat.
+  It is not on the web chat's or the eval's path and stays as it is. The new interface serves
+  only the turn seam; its `gemini` backend reuses `runtime.astart_conversation`, the function
+  `ADKBackend.start_conversation` also reaches. The two share no names.
+- From stage 2 the word `claude` means two things: `AGENT_BACKEND=claude` (the Claude Agent
+  SDK, on the owner's subscription, command line only) and the chat provider `claude` (the
+  Messages API). Retiring the old abstraction is a later decision.
+
+**Consequences / residuals (named limits):**
+- The suite proves the Gemini backend meets appendix H on a scripted model. It does not prove
+  anything about the real Gemini API, and it checks what the model is sent only where it says
+  so: item 2 checks that each agent's instruction contains its prompt text (the golden tests
+  pin the exact digest), and item 1 compares tool names, descriptions and required fields, not
+  parameter types. Stage 2's schema generator must test types against the snapshot itself.
+- Item 11 (no secret in a provider failure) is skipped because Gemini is handed no credential
+  in this arc; item 12 (spans to eval records) is skipped here because it needs its own
+  process and is run by `test_evals_runner.py::test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps`.
+  Neither is proven by this suite on any backend yet. No item is `xfail`: items 1 to 10 and 13
+  passed on Gemini, including item 5 with a history that starts with an assistant message and
+  item 10.
+- Item 9 passes with ADK's own `LlmCallsLimitExceededError` classified by name: the interface's
+  `ChatBackendError` is defined but nothing raises it in stage 1.
+- Item 10 asserts no further model call and exactly one `close` after the turn is cancelled
+  and the loop has yielded ten times. It does not show that a tool already running in a worker
+  thread stops.
+- The concurrency test opens a fresh backend per turn (as `run_turn` callers do); it proves two
+  readers' turns keep their own context and rows, not that one backend instance is safe to
+  share. The fake model's scripts are module state in `adk_scripted`, so the suite cannot run
+  its tests in parallel inside one process.
+- Still Gemini-shaped: `GeminiChatBackend(build_runner=...)` leaves the style-tag vocabulary
+  to the caller (the eval loads it strictly; a second caller must too, or its Analyst runs on
+  the seed tags); the eval checks the vocabulary before the adapter checks the route;
+  `EvalConfig.backend` is still `"adk"`; `LibrarianConversation.close`'s docstring still cites
+  `BackendConversation`.
+- Smaller deferred items: `ERROR_KINDS` repeats the `ErrorKind` literal by hand (a test guards
+  drift); `ChatBackendError` does not survive pickling; `ParameterSpec.annotation` can be a
+  string annotation (stage 2 resolves it with `typing.get_type_hints`); the tool-registry
+  comparison's agent list is fixed in the test.
+- Executed locally with the database unreachable: the conformance suite, the chat, Gemini
+  backend, golden, snapshot, tool-registry and eval-runner unit tests. CI is the gate for the
+  full unit suite and for the `db_integration` fakes, which patch the opener seam.
