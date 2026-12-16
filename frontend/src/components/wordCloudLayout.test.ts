@@ -11,6 +11,7 @@ import {
   planCloud,
   rotateFor,
   sizeFor,
+  trimmedBand,
   type CloudPlan,
 } from './wordCloudLayout'
 import { prepareCloudWords } from './wordCloudText'
@@ -74,11 +75,14 @@ const shapes = Object.entries(CLOUD_SHAPES).flatMap(([shape, { tropes, styles }]
 ])
 const phoneCases = shapes.flatMap((s) => PHONE_CLOUD_WIDTHS.map((width) => ({ ...s, width })))
 
-describe('planCloud on a desktop keeps the desktop cloud', () => {
-  it.each(shapes)('$name: 0.6 tall, words rotated by the per-word hash as before', ({ words }) => {
+describe('planCloud on a desktop', () => {
+  it.each(shapes)('$name: 0.6 tall; short words rotated by the per-word hash, long labels flat', ({ words }) => {
     const plan = planCloud(words, DESKTOP_CLOUD_WIDTH)
     expect(plan.height).toBe(Math.round(DESKTOP_CLOUD_WIDTH * 0.6))
-    for (const w of words) expect(plan.placements.get(w.name)?.rotate).toBe(rotateFor(w.name))
+    for (const w of words) {
+      const expected = w.name.length > 12 ? 0 : rotateFor(w.name)
+      expect(plan.placements.get(w.name)?.rotate, w.name).toBe(expected)
+    }
   })
 })
 
@@ -87,11 +91,9 @@ describe('planCloud on a phone (GH #265)', () => {
     expect(planCloud(words, width).height).toBeGreaterThan(Math.round(width * 0.6))
   })
 
-  it.each(phoneCases)('$name at $width px: the three top-ranked and every long label lie flat', ({ words, width }) => {
+  it.each(phoneCases)('$name at $width px: every word lies flat', ({ words, width }) => {
     const plan = planCloud(words, width)
-    words.forEach((w, rank) => {
-      if (rank < 3 || w.name.length > 12) expect(plan.placements.get(w.name)?.rotate, w.name).toBe(0)
-    })
+    for (const w of words) expect(plan.placements.get(w.name)?.rotate, w.name).toBe(0)
   })
 
   it.each([...phoneCases, ...shapes.map((s) => ({ ...s, width: DESKTOP_CLOUD_WIDTH }))])(
@@ -154,6 +156,17 @@ describe('packCloud (the packing model can fail)', () => {
   ])('finds words dropped by the pre-#265 plan on a 390 px phone (%s)', (_name, items) => {
     const words = prepareCloudWords(items)
     expect(structurallyDropped(words, pre265Plan(words, 358), 358).length).toBeGreaterThan(0)
+  })
+})
+
+describe('trimmedBand (a phone cloud drawn only as tall as its words)', () => {
+  it.each([
+    ['words in the middle get an 8 px margin', -80, 120, 358, { y: 91, height: 136 }],
+    ['never above the top of the cloud', -175, 100, 358, { y: 0, height: 112 }],
+    ['never below the bottom of the cloud', 100, 75, 358, { y: 271, height: 87 }],
+    ['words filling the cloud keep all of it', -179, 358, 358, { y: 0, height: 358 }],
+  ])('%s', (_name, top, extent, height, expected) => {
+    expect(trimmedBand(top, extent, height)).toEqual(expected)
   })
 })
 

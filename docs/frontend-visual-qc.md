@@ -149,8 +149,9 @@ await browser.close()
 d3-cloud silently leaves out a word it cannot place, and a screenshot does not show what is
 missing. `frontend/qc-cloud-check.mjs` (committed; Playwright stays uninstalled) loads each
 count shape at 360, 390 and 412 px wide, waits for both clouds to settle, and compares the
-words drawn with the words given (the cloud's `aria-label`). It exits 1 if any word is missing
-and names the missing ranks.
+words drawn with the words given (the cloud's `aria-label`), and checks every word lies inside
+the visible svg (a phone cloud is trimmed to its words' height). It exits 1 if any word is
+missing or clipped, and names them.
 
 ```bash
 cd frontend

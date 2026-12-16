@@ -3,7 +3,7 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ranked } from '../api/client'
 import { CLOUD_SHAPES } from '../test/cloudShapes'
-import { maxPx, planCloud } from './wordCloudLayout'
+import { LARGE_PX, maxPx, planCloud } from './wordCloudLayout'
 
 // d3-cloud needs a real <canvas>; jsdom can't lay out. The fake keeps the one behaviour of
 // useWordCloud@1.3.0 that matters for #255: once a hook instance has started a layout, it
@@ -15,11 +15,14 @@ type HookArgs = {
   height: number
   fontSize: (w: { text: string; value: number }) => number
   rotate: (w: { text: string; value: number }) => number
+  fontWeight: string | ((w: { text: string; value: number }) => string)
 }
+const hookCalls: HookArgs[] = []
 vi.mock('@isoterik/react-word-cloud', () => ({
   useWordCloud: (args: HookArgs) => {
     const first = useRef<HookArgs | null>(null)
     first.current ??= args
+    hookCalls.push(first.current)
     const { words, fontSize, rotate } = first.current
     return {
       computedWords: words.map((w) => ({ ...w, x: 0, y: 0, rotate: rotate(w), size: fontSize(w) })),
@@ -184,6 +187,57 @@ describe('WordCloud layout follows the measured width (#255)', () => {
     expect(top.getAttribute('transform')).toContain('rotate(0)')
     const sizes = texts.map((t) => parseFloat(t.style.fontSize))
     expect(parseFloat(top.style.fontSize)).toBe(Math.max(...sizes))
+  })
+
+  it('has the layout measure each word at the weight it is drawn in (#265)', () => {
+    // A bold word measured at normal weight is drawn longer than the room it was given; the
+    // top style tag ran past the edge of the desktop cloud.
+    hookCalls.length = 0
+    render(<WordCloud items={CLOUD_SHAPES.runaway.styles} />)
+    resizeTo(772)
+    settle()
+    const { words, fontSize, fontWeight } = hookCalls.at(-1)!
+    expect(typeof fontWeight).toBe('function')
+    const weightOf = fontWeight as (w: { text: string; value: number }) => string
+    const bold = words.filter((w) => Math.trunc(fontSize(w)) >= LARGE_PX)
+    expect(bold.length).toBeGreaterThan(0)
+    for (const w of words) expect(weightOf(w), w.text).toBe(bold.includes(w) ? '600' : 'normal')
+  })
+
+  describe('trims the empty bands a tall phone cloud leaves (#265)', () => {
+    // jsdom has no SVG geometry; stand in for the words' measured extent (centred coordinates).
+    beforeEach(() => {
+      Object.defineProperty(SVGElement.prototype, 'getBBox', {
+        configurable: true,
+        value: () => ({ x: -150, y: -80, width: 300, height: 120 }),
+      })
+    })
+    afterEach(() => {
+      delete (SVGElement.prototype as { getBBox?: unknown }).getBBox
+    })
+
+    it('draws a phone cloud only as tall as its words, plus a margin', () => {
+      const { container } = render(<WordCloud items={CLOUD_SHAPES.runaway.tropes} />)
+      resizeTo(358)
+      settle()
+      const svg = container.querySelector('svg')!
+      const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number)
+      const height = planCloud(CLOUD_SHAPES.runaway.tropes, 358).height
+      // words span -80..40 around the centre, so 99..219 of the 358 tall layout
+      expect(h).toBeLessThan(height)
+      expect(y).toBeLessThanOrEqual(height / 2 - 80)
+      expect(y + h).toBeGreaterThanOrEqual(height / 2 + 40)
+      expect([x, w]).toEqual([0, 358])
+      expect(svg.getAttribute('height')).toBe(String(h))
+    })
+
+    it('leaves a desktop cloud at its full height', () => {
+      const { container } = render(<WordCloud items={CLOUD_SHAPES.runaway.tropes} />)
+      resizeTo(772)
+      settle()
+      const svg = container.querySelector('svg')!
+      expect(svg.getAttribute('viewBox')).toBe(`0 0 772 ${planCloud(CLOUD_SHAPES.runaway.tropes, 772).height}`)
+    })
   })
 
   it('ignores a zero width (hidden container) and lays out once it has one', () => {

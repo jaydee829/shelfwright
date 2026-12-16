@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWordCloud, type Word } from '@isoterik/react-word-cloud'
 import type { Ranked } from '../api/client'
 import { prepareCloudWords } from './wordCloudText'
-import { LARGE_PX, MIN_PX, colorClass, planCloud } from './wordCloudLayout'
+import { LARGE_PX, MIN_PX, NARROW_PX, colorClass, planCloud, trimmedBand } from './wordCloudLayout'
 import './WordCloud.css'
 
 // d3-cloud measures glyphs on a canvas using this exact string before render.
@@ -85,13 +85,19 @@ function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
   const cloudWords = useMemo(() => words.map((w) => ({ text: w.name, value: w.count })), [words])
   const fontSize = useCallback((word: Word) => placements.get(word.text)?.size ?? MIN_PX, [placements])
   const rotate = useCallback((word: Word) => placements.get(word.text)?.rotate ?? 0, [placements])
+  // d3-cloud truncates sizes to whole px; a large word is drawn bold (`.lg`), so it must be
+  // measured bold too, or it overruns the room the layout gave it.
+  const fontWeight = useCallback(
+    (word: Word) => (Math.trunc(placements.get(word.text)?.size ?? MIN_PX) >= LARGE_PX ? '600' : 'normal'),
+    [placements],
+  )
 
   const { computedWords = [] } = useWordCloud({
     words: cloudWords,
     width,
     height,
     font: FONT,
-    fontWeight: 'normal',
+    fontWeight,
     fontStyle: 'normal',
     fontSize,
     rotate,
@@ -99,11 +105,25 @@ function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
     spiral: 'archimedean',
   })
 
+  // Measured after the words render and before paint, so the page never shows the untrimmed
+  // cloud. jsdom has no SVG geometry (no getBBox): there the cloud keeps its full height.
+  const group = useRef<SVGGElement>(null)
+  const [band, setBand] = useState<{ y: number; height: number } | null>(null)
+  useLayoutEffect(() => {
+    const g = group.current
+    if (width >= NARROW_PX || !g || typeof g.getBBox !== 'function' || computedWords.length === 0) return
+    const box = g.getBBox()
+    const next = trimmedBand(box.y, box.height, height)
+    // Same band, same state: `computedWords` can be a fresh array on every render.
+    setBand((prev) => (prev && prev.y === next.y && prev.height === next.height ? prev : next))
+  }, [computedWords, width, height])
+
   const colorByText = new Map(words.map((w, i) => [w.name, colorClass(i)]))
+  const view = band ?? { y: 0, height }
 
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <g transform={`translate(${width / 2},${height / 2})`}>
+    <svg width={width} height={view.height} viewBox={`0 ${view.y} ${width} ${view.height}`} aria-hidden="true">
+      <g ref={group} transform={`translate(${width / 2},${height / 2})`}>
         {computedWords.map((w) => (
           <text
             key={w.text}

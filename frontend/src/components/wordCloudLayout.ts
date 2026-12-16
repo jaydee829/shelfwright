@@ -66,9 +66,9 @@ const ASPECT = 0.6
 // label at the floor size spans most of a phone cloud, so it needs a free row of its own.
 export const NARROW_PX = 600
 const NARROW_ASPECT = 1.0
-// On a phone a vertical word is held to the cloud's height, which keeps it small and, being
-// placed late, the likeliest to be dropped: only short words below the top ranks stand up.
-const TOP_FLAT = 3
+// A vertical word needs a free column, and d3-cloud fills a cloud in rows: placed late, a
+// vertical word is the likeliest to be dropped. Long labels never stand up; on a phone,
+// where the columns are shortest, no word does (measured in the QC harness).
 const SHORT_CHARS = 12
 
 /** Cloud height: taller on a phone, so every word has room to be placed (GH #265). */
@@ -76,17 +76,17 @@ export function cloudHeight(width: number): number {
   return Math.round(width * (width < NARROW_PX ? NARROW_ASPECT : ASPECT))
 }
 
-/** The per-word rotation, except on a phone, where the top-ranked and long words lie flat. */
-export function orientationFor(text: string, rank: number, width: number): 0 | 90 {
-  if (width < NARROW_PX && (rank < TOP_FLAT || text.length > SHORT_CHARS)) return 0
+/** The per-word rotation for short words; long labels, and every word on a phone, lie flat. */
+export function orientationFor(text: string, width: number): 0 | 90 {
+  if (width < NARROW_PX || text.length > SHORT_CHARS) return 0
   return rotateFor(text)
 }
 
 // d3-cloud places words largest first, so only the top word meets an empty cloud. A word
-// stretched to 85% of the cloud's height and placed later needs a whole free column, and on
-// a desktop the same goes for rows: those words are held to a shorter run. Not phone rows:
-// there a long label is already near the floor, and shrinking it further only moves it to
-// the end of the placement order, where the cloud is fullest (measured in the QC harness).
+// stretched to 85% of the cloud and placed later needs a whole free row or column: on a
+// desktop those words are held to a shorter run. Not on a phone: there a long label is
+// already near the floor, and shrinking it further only moves it to the end of the
+// placement order, where the cloud is fullest (measured in the QC harness).
 const FIT_LATER = 0.6
 // Share of the cloud the words may cover. Past it, words are dropped however they are drawn:
 // a flat list of 20 style tags at the full cap covered 0.83 of a phone cloud and lost 4.
@@ -102,8 +102,8 @@ function placeUnder(words: Ranked[], width: number, height: number, cap: number)
   const placements = new Map<string, Placement>()
   let top = Infinity
   words.forEach((w, rank) => {
-    const rotate = orientationFor(w.name, rank, width)
-    const fit = rank > 0 && (rotate === 90 || width >= NARROW_PX) ? FIT_LATER : FIT
+    const rotate = orientationFor(w.name, width)
+    const fit = rank > 0 && width >= NARROW_PX ? FIT_LATER : FIT
     const fitted = fitPx(w.name, sizeUnder(w.count, largest, cap), width, height, rotate, fit)
     // A long top label is shrunk to fit; nothing below it may then outgrow it, or the cloud
     // would read as if another word led. Equal sizes also keep d3-cloud's (stable) largest-
@@ -145,6 +145,18 @@ export function planCloud(words: Ranked[], width: number): CloudPlan {
     placements = placeUnder(words, width, height, lo)
   }
   return { height, placements }
+}
+
+const TRIM_MARGIN = 8
+
+/** The band of a phone cloud to draw: its words' vertical extent (`top`/`extent` measured
+ * around the cloud's centre) plus a margin, within the cloud. d3-cloud packs words around
+ * the centre, so the height that gives every word room to be placed would otherwise show as
+ * empty bands above and below them. */
+export function trimmedBand(top: number, extent: number, height: number): { y: number; height: number } {
+  const y = Math.max(0, Math.floor(height / 2 + top - TRIM_MARGIN))
+  const bottom = Math.min(height, Math.ceil(height / 2 + top + extent + TRIM_MARGIN))
+  return { y, height: bottom - y }
 }
 
 /** Cycles the categorical palette so every word (incl. the smallest) stays readable. */

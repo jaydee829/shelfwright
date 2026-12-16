@@ -1031,7 +1031,8 @@ This file tracks work history and ticket references.
 
 ### 2026-12-16 - GH #265: word clouds on phones keep every word, sized by count
 - **Status**: PR open (branch `fix/265-word-cloud-phone-sizes`); screenshots with the owner before merge.
-- **Description**: Sizes proportional to count; on phones a square cloud, top three and long
-  labels flat, an area budget on the cap. QC harness shapes `?reader=runaway|flat|long` and
+- **Description**: Sizes proportional to count; on phones a square layout trimmed to its
+  words, every word flat; long labels flat everywhere; an area budget on the cap; bold
+  words measured bold. QC harness shapes `?reader=runaway|flat|long` and
   `frontend/qc-cloud-check.mjs` (no word dropped at 360/390/412 px); unit tests on a packing model.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/265
