@@ -534,10 +534,11 @@ def get_excluded_work_ids() -> set[str]:
         return {str(wid) for wid in pitches.excluded_work_ids(session, user_id=user_id)}
 
 
-def reread_eligibility(date_completed: date) -> tuple[bool, float]:
+def reread_eligibility(date_completed: date, today: date | None = None) -> tuple[bool, float]:
     """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
-    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion)."""
-    years_since = (date.today() - date_completed).days / 365.25
+    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion).
+    `today` defaults to the real date; the eval suite passes its own."""
+    years_since = ((today or date.today()) - date_completed).days / 365.25
     return years_since > 2.0, years_since
 
 

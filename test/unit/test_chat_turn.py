@@ -158,7 +158,10 @@ def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
 
 
 def test_open_error_propagates_and_stores_nothing(store):
+    attempts = []
+
     async def _open(**kwargs):
+        attempts.append(kwargs["session_id"])
         raise RuntimeError("could not open")
 
     store["open_conversation"] = _open
@@ -166,9 +169,9 @@ def test_open_error_propagates_and_stores_nothing(store):
         _run(store)
     assert store["messages"] == []
     assert store["collect"] == []
-    # No conversation object exists, so there is nothing to close: close runs only after a
-    # successful open.
-    assert store["conv"] is None
+    # The open was attempted once, and not retried. (No conversation object reached run_turn,
+    # so there is nothing it could have sent to or closed.)
+    assert attempts == [_CONVERSATION.hex]
 
 
 # --- plan_turn ------------------------------------------------------------------------------

@@ -1,5 +1,38 @@
 # Librarian Eval Suite, Part 1 (database, runner, code scorers, first baseline) Implementation Plan
 
+> **As built (2026-12-15, after the final-review fix wave).** Where this plan and the code
+> differ, the code and ADR-095 (`docs/project_notes/decisions.md`) are right:
+>
+> - **Files not in the File Structure table:** `evals/suite.py` (`run_suite`, with the extra
+>   keyword arguments `keep_database`, `scorers`, `prices_path`, `ledger` and `personas_dir`;
+>   it is not in `runner.py`), `evals/cli_db.py` (the `db` and `readers` commands),
+>   `evals/terminal.py` (the only log lines `run` shows on the terminal), `evals/constants.py`
+>   (real-reader keys, repo paths, the read-only session option), `evals/errors.py`
+>   (`EvalInputError`, `CasesStillRunningError`), `evals/usage_check.py` (the usage-table
+>   cross-check) and `evals/cases/explorer.toml`.
+> - **Task 2's interfaces** were superseded by the controller's COPY ruling: no `pg_dump`;
+>   `plan_copy` / `TableCopy`, binary `COPY` through the driver, columns read from prod, the
+>   schema from the repo's migrations at prod's revision.
+> - **Task 3's example date:** `seeded_on=2026-12-15`, `days_ago=800` gives 2024-10-06, not
+>   2024-10-07.
+> - **Task 4 Step 6** (copying the real readers) was run by the controller under the owner's
+>   clearance, not by the owner.
+> - `Prices` and `ModelPrice` carry `source` and `read_on` (and `ModelPrice` an optional
+>   `cached_input_per_million_usd`).
+> - `Pick.position` counts from 0; press steps' `pick` and `of_step` count from 1.
+> - The guard also fingerprints the server for Cloud SQL (its `cloudsql*` roles and
+>   settings) before any DDL: the prod proxy's URL looks local.
+> - Tests are `test/unit/test_evals_*.py` and `test/integration/test_evals_*`.
+> - The ADR is ADR-095.
+> - **Scorer changes in the fix wave:** `why_grounded` judges the reasons the model sent (the
+>   stored ones are pre-filtered by the app); new rate `reasons_given`; `no_held_back` fails a
+>   To Read book only on a `recommend` step that did not read the list; case fragments match
+>   at a word start (`=word` for a whole word); `constraints_in_picks` treats a pick with no
+>   genres as not checkable; `no_already_read` also matches a read book's title;
+>   `cost_and_speed` prices through `config.price_call` and adds `unpriced_model_calls` and
+>   `rerouted_model_calls`. Steps carry an `error_kind`; model calls carry
+>   `cached_input_tokens`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A repeatable suite that runs scripted reader cases through the real chat Librarian on a local copy of the catalog, records what happened, scores it with code scorers, and produces the first baseline report.

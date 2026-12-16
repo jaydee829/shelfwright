@@ -557,6 +557,64 @@ This file tracks important project configuration, constants, and environment det
   bumping. `web_identify_retry.md` repeats the research question: change both together. No
   catalog row records the version that produced it.
 
+## Running the eval suite (GH #193 part B, `librarian-eval`)
+Everything goes through one command, `librarian-eval` (`uv run librarian-eval --help`). Settings
+come only from the environment, never from arguments, and nothing it prints shows a URL, a
+password, an address or a real reader's data:
+- `EVAL_PROD_URL`: prod through the Cloud SQL proxy, piped inline from Secret Manager. Only
+  `db snapshot` and `readers copy` need it; both read prod and need the owner's go-ahead each time.
+- `EVAL_READER_A_EMAIL` / `EVAL_READER_B_EMAIL`: the two consenting readers' prod emails (`readers copy`).
+- `EVAL_ADMIN_URL`: the local Postgres maintenance database. When unset it is built from
+  `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
+- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`).
+
+First-time setup, in order:
+1. `db snapshot --dry-run`: prints prod's revision and catalog row counts; copies nothing.
+2. `db snapshot --yes`: prints the same summary, then writes the snapshot under
+   `~/.shelfwright-eval/snapshots/<date>/`.
+3. `db restore`: builds `eval_base_<date>` from the newest snapshot; prints table row counts.
+4. `readers copy --yes`: copies the real readers not yet in the template; prints four counts each.
+5. `readers seed`: seeds every persona in `evals/personas/` not yet in the template, on the
+   template's recorded seed date; prints each persona's resolved and unresolved books.
+6. `cases check`: validates personas and cases (no database); prints counts per tag and reader
+   and the case-set hash.
+
+Routine run:
+1. `cases check`.
+2. `run --config evals/configs/baseline.toml --smoke` first, then `run --config ...`
+   (`--cases <tag or file>`, `--repeats N`, `--keep-database`). Before any model call it prints
+   the cases and message steps, the estimate, the month's spend and what is left under the
+   caps, and a planning figure for model calls (about 12 per message step, the heaviest turn
+   seen in the tracing spike; a planning figure: a turn is bounded by the configuration's
+   `ADK_MAX_LLM_CALLS` and `turn_timeout_seconds`). It refuses a non-eval database
+   or an over-budget run. While it runs, everything printed or logged (the app's, MLflow's,
+   any library's) goes to `~/.shelfwright-eval/logs/<experiment>-<timestamp>.log` (the path is
+   printed). That covers Python-level output and logging; a native library writing straight
+   to the process's file descriptors would bypass it (none is known in the eval path), and lines
+   from cases running in parallel can interleave in the file. The terminal shows only short lines
+   naming a case id, a step, an error's type, counts or dollars. It ends by printing the MLflow run ids (one per repeat).
+   **The run log may contain real readers' book names.** It stays on this machine (the
+   directory is private to your user where the OS supports it). Never paste it into an issue,
+   a PR or chat, and never share it.
+   - **To stop a run, press Ctrl-C once, then wait** (up to 6 minutes: one turn timeout plus 60 s)
+     while the cases under way finish their current step; the terminal says how many and for how
+     long. Do not press it again.
+   - **Run one `librarian-eval` process at a time**: the spend ledger's reads are not locked
+     against another process's writes.
+3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
+   pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
+   Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has
+   no case, and warns when repeats of one configuration read different numbers of cases.
+
+With a local (sqlite) `MLFLOW_TRACKING_URI`, MLflow writes run artifacts (each run's prompt
+files) to `./mlruns` in the directory the command runs from, for a new experiment; `run` says
+so. `mlruns/` is git-ignored.
+
+Commands that need the template take `--template eval_base_<id>`; without it they use the
+newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
+eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
+`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`).
+
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).
   `conversations.updated_at` is NOT last activity: nothing updates it after creation.

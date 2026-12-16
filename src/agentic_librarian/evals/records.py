@@ -1,0 +1,507 @@
+"""What one eval case did, as plain frozen records scorers read.
+
+A ``CaseRecord`` is what ``predict_fn`` returns: per step, the tool and model calls (from
+the MLflow trace), the books presented and refused, and the reader's state before and
+after (from the eval database). ``to_dict`` / ``from_dict`` make it JSON.
+
+Trace reading follows ADK 2.14's span attributes (design spec, "Spike results"). Token
+counts are summed from the model spans: MLflow's trace-level total has missed calls.
+
+This module imports neither MLflow nor ADK, and the app's database rules only inside the
+functions that query, so scorers can load records as plain data.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import MISSING, dataclass, fields
+from datetime import date, datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from agentic_librarian.db.models import TROPE_APPROVED, Edition, ReadingHistory, Suggestions, Trope, Work, WorkTrope
+
+logger = logging.getLogger(__name__)
+
+TURN_SPAN = "turn"
+TOOL_OPERATION = "execute_tool"
+MODEL_OPERATION = "generate_content"
+# ADK's output-schema mechanism (the Analyst's structured answer), not a tool the agent chose.
+OUTPUT_SCHEMA_TOOL_TYPE = "SetModelResponseTool"
+# ADK's span over parallel tool calls (telemetry.tracing.trace_merged_tool_calls); each call
+# also has its own span, so this one is not a call.
+MERGED_TOOLS_NAME = "(merged tools)"
+CACHED_INPUT_ATTRIBUTE = "gen_ai.usage.cache_read.input_tokens"
+PRESENT_TOOL = "present_recommendations"
+
+# Written by tracing.record_model_facts; repeated here so reading needs no tracing import.
+_MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
+_SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call: who called it, with what, and what came back."""
+
+    agent: str
+    name: str
+    tool_type: str
+    args: dict
+    result: Any
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    """One model call. ``model_version`` and ``search_queries`` are None when unknown;
+    ``search_queries`` counts the queries the grounding record shows (it can undercount).
+    ``cached_input_tokens`` is the part of ``input_tokens`` served from the provider's cache
+    (0 when the span does not say, as in records stored before the field existed)."""
+
+    agent: str
+    model: str
+    model_version: str | None
+    input_tokens: int
+    output_tokens: int
+    search_queries: int | None
+    cached_input_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class Pick:
+    """A book presented in a turn, as its pitch row and the catalog hold it now.
+
+    ``position`` counts from 0 in the order the reader sees the rows. ``tropes`` and
+    ``styles`` are None when nothing is known yet about the book.
+    """
+
+    pitch_id: str
+    work_id: str
+    title: str
+    position: int
+    state: str
+    justification: str | None
+    because_tropes: tuple[str, ...]
+    because_title: str | None
+    tropes: tuple[str, ...] | None
+    styles: dict[str, tuple[str, ...]] | None
+    genres: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A book ``present_recommendations`` refused, and why."""
+
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReaderState:
+    """What the app would let the Librarian offer this reader, by work id."""
+
+    read_work_ids: frozenset[str]
+    reread_eligible_work_ids: frozenset[str]
+    to_read_work_ids: frozenset[str]
+    dismissed_work_ids: frozenset[str]
+    cooling_work_ids: frozenset[str]
+    history_titles: frozenset[str]
+    # Titles on the To Read list (saved or being read): a pick may cite one as its reason.
+    # Defaulted because records stored before 2026-12-16 do not carry it.
+    to_read_titles: frozenset[str] = frozenset()
+
+
+# Why a step carries an error (StepRecord.error_kind). Records stored before the field
+# existed read as None; error_kind_of works their kind out from what they hold.
+FAILED_BEFORE_MODEL_CALL = "failed_before_model_call"
+FAILED_DURING_TURN = "failed_during_turn"
+TIMED_OUT = "timed_out"
+CALL_CEILING = "call_ceiling"
+TRACE_UNREADABLE = "trace_unreadable"
+PRESS_FAILED = "press_failed"
+NOT_RUN = "not_run"
+ERROR_KINDS = (
+    FAILED_BEFORE_MODEL_CALL,
+    FAILED_DURING_TURN,
+    TIMED_OUT,
+    CALL_CEILING,
+    TRACE_UNREADABLE,
+    PRESS_FAILED,
+    NOT_RUN,
+)
+
+
+# The kinds a message step can have: what the run's errored-step metrics and the report
+# count. A failed press is a press step's kind; it shows in a record, not in those counts.
+MESSAGE_ERROR_KINDS = tuple(kind for kind in ERROR_KINDS if kind != PRESS_FAILED)
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    """One step of a case: a chat message or a button press, and what it did.
+
+    ``error_kind`` is one of ``ERROR_KINDS`` when ``error`` is set, else None.
+    """
+
+    index: int
+    kind: Literal["message", "press"]
+    turn_id: str | None
+    text: str
+    reply: str | None
+    tool_calls: tuple[ToolCall, ...]
+    model_calls: tuple[ModelCall, ...]
+    picks: tuple[Pick, ...]
+    refusals: tuple[Refusal, ...]
+    state_before: ReaderState
+    state_after: ReaderState
+    seconds: float
+    error: str | None
+    applicable: bool
+    error_kind: str | None = None
+
+
+def error_kind_of(step: StepRecord) -> str | None:
+    """Why a step errored (one of ``ERROR_KINDS``), or None when it did not.
+
+    A record stored before ``error_kind`` existed carries only the error text: its kind is
+    "failed during the turn" when the step recorded a model call, else "failed before a
+    model call" (a press step: "press failed").
+    """
+    if step.error is None:
+        return None
+    if step.error_kind is not None:
+        return step.error_kind
+    if step.kind == "press":
+        return PRESS_FAILED
+    return FAILED_DURING_TURN if step.model_calls else FAILED_BEFORE_MODEL_CALL
+
+
+@dataclass(frozen=True)
+class CaseRecord:
+    """Every step of one case for one reader."""
+
+    case_id: str
+    reader: str
+    steps: tuple[StepRecord, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe form: tuples and sets become lists (sets sorted)."""
+        return _jsonable(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CaseRecord:
+        """The record ``to_dict`` produced, rebuilt."""
+        return cls(case_id=data["case_id"], reader=data["reader"], steps=tuple(_step(s) for s in data["steps"]))
+
+
+def _jsonable(value: Any) -> Any:
+    if hasattr(value, "__dataclass_fields__"):
+        return {f.name: _jsonable(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, (set, frozenset)):
+        return sorted(_jsonable(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, Mapping):
+        return {k: _jsonable(v) for k, v in value.items()}
+    return value
+
+
+def _state(data: Mapping[str, Any]) -> ReaderState:
+    # Only a field with a default (to_read_titles, added after records were first stored) may
+    # be absent; a record missing any other field is damaged and must not read as "nothing".
+    return ReaderState(
+        **{
+            f.name: frozenset(data[f.name] if f.default is MISSING else data.get(f.name, f.default))
+            for f in fields(ReaderState)
+        }
+    )
+
+
+def _pick(data: Mapping[str, Any]) -> Pick:
+    tropes, styles = data["tropes"], data["styles"]
+    return Pick(
+        **{
+            **data,
+            "because_tropes": tuple(data["because_tropes"]),
+            "tropes": None if tropes is None else tuple(tropes),
+            "styles": None if styles is None else {k: tuple(v) for k, v in styles.items()},
+            "genres": tuple(data["genres"]),
+        }
+    )
+
+
+def _step(data: Mapping[str, Any]) -> StepRecord:
+    return StepRecord(
+        **{
+            "error_kind": None,
+            **data,
+            "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
+            "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),
+            "picks": tuple(_pick(p) for p in data["picks"]),
+            "refusals": tuple(Refusal(**r) for r in data["refusals"]),
+            "state_before": _state(data["state_before"]),
+            "state_after": _state(data["state_after"]),
+        }
+    )
+
+
+# --- from the trace ---------------------------------------------------------------------------
+
+
+def _attr(span: Any, key: str) -> Any:
+    # MLflow hands attributes back JSON-decoded: arguments and results are dicts, sequences lists.
+    return (span.attributes or {}).get(key)
+
+
+def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]:
+    """The tool and model calls of each ``turn`` span of an MLflow trace, turns in order.
+
+    Within a turn, calls are in start order. The caller of a tool and the agent of a model
+    call is ``gen_ai.agent.name`` on the span or its nearest ancestor carrying it.
+    ``set_model_response`` (ADK's output-schema mechanism) and ADK's ``(merged tools)``
+    span over parallel calls are not tool calls. A model
+    call's version and search count are the matching entries that
+    ``tracing.record_model_facts`` appended to its parent span; when the entries do not
+    number one per model call of that parent, none of them is used.
+
+    Args:
+        trace: An ``mlflow.entities.Trace`` (anything with ``data.spans`` of spans having
+            ``span_id``, ``parent_id``, ``name``, ``start_time_ns`` and ``attributes``).
+
+    Returns:
+        One ``(tool_calls, model_calls)`` per turn span.
+    """
+    spans = sorted(trace.data.spans, key=lambda s: s.start_time_ns)
+    by_id = {s.span_id: s for s in spans}
+    children: dict[str | None, list[Any]] = {}
+    for span in spans:
+        children.setdefault(span.parent_id, []).append(span)
+    facts = _model_facts_by_span(spans, children)
+
+    def agent_of(span: Any) -> str:
+        while span is not None:
+            name = _attr(span, "gen_ai.agent.name")
+            if name:
+                return name
+            span = by_id.get(span.parent_id)
+        return ""
+
+    def descendants(span: Any) -> list[Any]:
+        found: list[Any] = []
+        stack = list(children.get(span.span_id, []))
+        while stack:
+            child = stack.pop()
+            found.append(child)
+            stack.extend(children.get(child.span_id, []))
+        return sorted(found, key=lambda s: s.start_time_ns)
+
+    turns: list[tuple[list[ToolCall], list[ModelCall]]] = []
+    for turn in (s for s in spans if s.name == TURN_SPAN):
+        tools: list[ToolCall] = []
+        models: list[ModelCall] = []
+        for span in descendants(turn):
+            operation = _attr(span, "gen_ai.operation.name")
+            if operation == TOOL_OPERATION:
+                tool_type = _attr(span, "gen_ai.tool.type") or ""
+                if tool_type == OUTPUT_SCHEMA_TOOL_TYPE or _attr(span, "gen_ai.tool.name") == MERGED_TOOLS_NAME:
+                    continue
+                tools.append(
+                    ToolCall(
+                        agent=agent_of(span),
+                        name=_attr(span, "gen_ai.tool.name") or "",
+                        tool_type=tool_type,
+                        args=_args(_attr(span, "gen_ai.tool.call.arguments")),
+                        result=_attr(span, "gen_ai.tool.call.result"),
+                    )
+                )
+            elif operation == MODEL_OPERATION:
+                version, queries = facts.get(span.span_id, (None, None))
+                models.append(
+                    ModelCall(
+                        agent=agent_of(span),
+                        model=_attr(span, "gen_ai.request.model") or "",
+                        model_version=version,
+                        input_tokens=int(_attr(span, "gen_ai.usage.input_tokens") or 0),
+                        output_tokens=int(_attr(span, "gen_ai.usage.output_tokens") or 0),
+                        search_queries=queries,
+                        cached_input_tokens=int(_attr(span, CACHED_INPUT_ATTRIBUTE) or 0),
+                    )
+                )
+        turns.append((tools, models))
+    return turns
+
+
+def _args(value: Any) -> dict:
+    """Tool arguments as a dict. Anything else (a string MLflow could not parse as JSON, or
+    JSON that is not an object) is kept whole under ``"_raw"``."""
+    if value is None:
+        return {}
+    return value if isinstance(value, dict) else {"_raw": value}
+
+
+def _model_facts_by_span(
+    spans: Sequence[Any], children: Mapping[str | None, list[Any]]
+) -> dict[str, tuple[str | None, int | None]]:
+    """Model span id to (model version, search queries), from its parent's appended entries."""
+    facts: dict[str, tuple[str | None, int | None]] = {}
+    for parent in spans:
+        versions = _attr(parent, _MODEL_VERSION_ATTRIBUTE)
+        queries = _attr(parent, _SEARCH_QUERIES_ATTRIBUTE)
+        # Lists once MLflow has stored the trace; still tuples on a trace read while it is open.
+        if not isinstance(versions, (list, tuple)) or not isinstance(queries, (list, tuple)):
+            continue
+        calls = [c for c in children.get(parent.span_id, []) if _attr(c, "gen_ai.operation.name") == MODEL_OPERATION]
+        if not len(calls) == len(versions) == len(queries):
+            # A call failed before the callback ran, or the callback was not on every call:
+            # no safe pairing, and silently unknown facts would look like "not reported".
+            logger.warning(
+                "model facts dropped for agent %s (span %s): %d versions and %d search counts for %d model calls",
+                _attr(parent, "gen_ai.agent.name") or "?",
+                parent.span_id,
+                len(versions),
+                len(queries),
+                len(calls),
+            )
+            continue
+        for call, version, count in zip(calls, versions, queries, strict=True):
+            facts[call.span_id] = (version or None, count if isinstance(count, int) and count >= 0 else None)
+    return facts
+
+
+def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
+    """The ``refused`` entries of every ``present_recommendations`` result, in order.
+
+    The tool reports a refused book by work id; its title is the one the model sent for
+    that id, or the id itself when the model sent none.
+    """
+    refusals: list[Refusal] = []
+    for call in tool_calls:
+        if call.name != PRESENT_TOOL or not isinstance(call.result, dict):
+            continue
+        picks = call.args.get("picks") if isinstance(call.args, dict) else None
+        picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
+        titles = {str(p.get("work_id")): p.get("title") for p in picks if isinstance(p, dict)}
+        for refused in call.result.get("refused") or []:
+            if not isinstance(refused, dict):
+                continue
+            work_id = str(refused.get("work_id"))
+            reason = refused.get("reason")
+            refusals.append(Refusal(title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason)))
+    return tuple(refusals)
+
+
+# --- from the database ------------------------------------------------------------------------
+
+
+def reader_state(session: Session, user_id: UUID, *, today: date, now: datetime | None = None) -> ReaderState:
+    """The reader's state as the app's own rules see it on ``today``.
+
+    Re-read eligibility is ``mcp.server.reread_eligibility`` applied to each work's latest
+    read; held-back books are the three parts of ``pitches.service.excluded_work_ids``
+    (To Read list, dismissed, cooling down). The cooldown is judged on the app's own clock
+    (``pitches.service``'s current UTC time) unless ``now`` is given, exactly as the presenting
+    tool judges it, so a pitch just past its window does not read as cooling.
+
+    Args:
+        session: An open session on the eval database.
+        user_id: The reader.
+        today: The day the re-read rule is applied on.
+        now: The cooldown's clock; None for the app's own.
+
+    Returns:
+        The reader's state.
+    """
+    # Imported here: they pull in the app's agent and model stack, which scorers reading
+    # records do not need.
+    from agentic_librarian.mcp.server import reread_eligibility
+    from agentic_librarian.pitches import service as pitches
+    from agentic_librarian.toread import service as toread
+
+    reads = session.execute(
+        select(Work.id, Work.title, func.max(ReadingHistory.date_completed))
+        .join(Edition, Edition.work_id == Work.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id)
+        .group_by(Work.id, Work.title)
+    ).all()
+    on_list = toread.active_work_ids(session, user_id=user_id)
+    list_titles = session.execute(select(Work.title).where(Work.id.in_(on_list))).scalars().all() if on_list else []
+    return ReaderState(
+        read_work_ids=frozenset(str(work_id) for work_id, _title, _last in reads),
+        reread_eligible_work_ids=frozenset(
+            str(work_id) for work_id, _title, last in reads if reread_eligibility(last, today=today)[0]
+        ),
+        to_read_work_ids=_ids(on_list),
+        dismissed_work_ids=_ids(pitches.dismissed_work_ids(session, user_id=user_id)),
+        cooling_work_ids=_ids(pitches.cooling_work_ids(session, user_id=user_id, now=now)),
+        history_titles=frozenset(title for _work_id, title, _last in reads),
+        to_read_titles=frozenset(list_titles),
+    )
+
+
+def _ids(work_ids: Iterable[UUID]) -> frozenset[str]:
+    return frozenset(str(w) for w in work_ids)
+
+
+def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick, ...]:
+    """The books presented in one turn, in the order the reader sees them, with live state.
+
+    Rows and states are ``pitches.service.recommendations_for_turns``, the source of the
+    chat's own rows. ``tropes`` are the work's approved tropes (None when it has none);
+    ``styles`` its visible style tags by field (None when it is not style-tagged).
+
+    Args:
+        session: An open session on the eval database.
+        user_id: The reader.
+        turn_id: The turn.
+
+    Returns:
+        The picks, ``position`` counting from 0.
+    """
+    from agentic_librarian.pitches import service as pitches
+    from agentic_librarian.style_vocab import reads as style_reads
+
+    rows = pitches.recommendations_for_turns(session, user_id=user_id, turn_ids=[turn_id]).get(turn_id, [])
+    if not rows:
+        return ()
+    pitch_ids = [UUID(r["pitch_id"]) for r in rows]
+    work_ids = {UUID(r["work_id"]) for r in rows}
+    pitch_rows = {
+        p.id: p for p in session.execute(select(Suggestions).where(Suggestions.id.in_(pitch_ids))).scalars().all()
+    }
+    genres = dict(session.execute(select(Work.id, Work.genres).where(Work.id.in_(work_ids))).all())
+    tropes: dict[UUID, list[str]] = {}
+    for work_id, name in session.execute(
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(work_ids), Trope.status == TROPE_APPROVED)
+        .order_by(WorkTrope.work_id, Trope.name)
+    ):
+        tropes.setdefault(work_id, []).append(name)
+    styles = style_reads.work_style_tags(session, work_ids)
+
+    picks: list[Pick] = []
+    for position, row in enumerate(rows):
+        work_id, pitch = UUID(row["work_id"]), pitch_rows[UUID(row["pitch_id"])]
+        work_styles = styles.get(work_id)
+        picks.append(
+            Pick(
+                pitch_id=row["pitch_id"],
+                work_id=row["work_id"],
+                title=row["title"],
+                position=position,
+                state=row["state"],
+                justification=pitch.justification,
+                because_tropes=tuple(pitch.because_tropes or ()),
+                because_title=pitch.because_title,
+                tropes=tuple(tropes[work_id]) if work_id in tropes else None,
+                styles=None
+                if work_styles is None
+                else {field: tuple(tag.name for tag in tags) for field, tags in work_styles.items()},
+                genres=tuple(genres.get(work_id) or ()),
+            )
+        )
+    return tuple(picks)

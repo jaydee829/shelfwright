@@ -4534,6 +4534,167 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   captured interaction), each scout and the extraction; the parity trial above. Full suite:
   CI. Not yet run in prod.
 
+### ADR-095: The Librarian eval suite (part 1): scripted cases on throwaway local copies of a catalog snapshot, measured from MLflow traces, under spend caps that hold while a repeat runs (2026-12-15)
+
+**Context:**
+- GH #193, milestone 4. Changes to the Librarian's prompts, models or tools were judged by
+  hand on a few conversations. Part 1 builds a repeatable, scripted measurement of the chat
+  path as readers get it; judges, a hold-out set and config comparison are part 2
+  (design: `docs/superpowers/specs/2026-12-15-librarian-eval-suite-design.md`; plan:
+  `docs/superpowers/plans/2026-12-15-librarian-eval-part1.md`).
+- The binding rules: paid spend is never unrecorded; nothing naming a book, author or person
+  from the two consenting real readers reaches the terminal, the repo or CI; nothing the eval
+  does writes outside a local `eval_*` database; a scorer never passes when it could not
+  check; documents do not overclaim.
+
+**Decision:**
+- **What is measured.** `librarian-eval run` plays each case (`evals/cases/*.toml`) through
+  `chat.turn` (the web chat's own turn driver) and the app's own button handlers, once per
+  repeat, as one MLflow evaluation run per repeat with one trace per case. Code scorers
+  (`evals/scorers.py`), each pass / fail / not checkable: `no_already_read` (by work id, and
+  by normalised title for a duplicate work), `no_held_back` (dismissed or cooling fails; a
+  To Read book fails only on a `recommend` step that did not call `get_to_read_list`, since
+  the app may always present a list book), `includes_new`, `pick_count`, `presented`,
+  `tools_expected`, `constraints_to_search`, `constraints_in_picks`, `why_grounded` (the
+  reasons the model SENT, read from the presenting call's arguments and matched with the
+  app's own matcher; the stored reasons are pre-filtered by the app and always pass; a
+  cited title passes when it is in the reader's history or, since 2026-12-16, on their To
+  Read list, by the owner's rule that a saved book is a true reason),
+  `writes_expected` (works newly read, saved or dismissed), `no_note_leak`; two rates,
+  `refusal_rate` and `reasons_given`; and the measures `cost_and_speed` (per message step,
+  with `unpriced_model_calls` and `rerouted_model_calls`). Case fragments match at a word
+  start, `=word` as a whole word. `librarian-eval report` summarises runs: pass rates and
+  their spread across repeats, per tag, errored steps by kind, the models that answered,
+  persona overlap, and the failures (counts only for the real readers).
+- **Not yet measured.** `move` is distinguished only as picks / no picks (`presented`; `act`
+  is not judged). No judge reads the replies; there is no hold-out discipline and no
+  comparison of two configurations: part 2.
+- **Isolation.** `db snapshot` reads prod's catalog tables only (one read-only transaction,
+  `COPY (SELECT ...)`, never committed); `db restore` builds a local template
+  `eval_base_<date>` at prod's Alembic revision, loads it, migrates to head. Personas (and,
+  with the owner's consent, the two real readers, copied from prod by named columns) are
+  seeded into the template. Each repeat clones the template to its own `eval_run_*`
+  database; each case copies its reader to a fresh user. Dates are stored relative to the
+  template's `seeded_on` and moved forward by `today - seeded_on` at copy time, clamped to
+  the run's now. The enrichment queue is replaced by a recorder for the run (a real enqueue
+  would reach prod's Cloud Tasks queue).
+- **Tracing settings** (`evals/tracing.py`), each needed because it fails silently:
+  `MLFLOW_USE_DEFAULT_TRACER_PROVIDER=false` (MLflow joins the global OpenTelemetry provider
+  ADK's tracer reads), `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` (else
+  ADK records no tool arguments or results), `MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION=true`
+  (evaluate's pre-run is a paid turn and binds ADK's tracer to a no-op provider), Gemini
+  autolog off (duplicate model spans). Tracing is configured before ADK is imported; a
+  tracer bound earlier is refused. An after-model callback stamps each call's answering
+  model and search count on its agent span.
+- **Guard layers** (`evals/guard.py`): every database the eval writes must be named
+  `eval_*` on a local host with no redirecting URL parameter, checked again over the
+  connection (`current_database()`), and the server is fingerprinted for Cloud SQL (its
+  `cloudsql*` roles and settings) before any DDL, because the prod proxy's URL looks local.
+  The run database's managers hide bound parameters.
+- **Spend.** The estimate (`config.estimate_usd`, uncached, from one spike's averages) is
+  checked before a run against the run's cap (`max_usd`, never above $15 a comparison) and
+  the month's $60 in a local ledger (`~/.shelfwright-eval/spend.json`, locked per write).
+  Each repeat writes a pending ledger entry at its estimate before any case runs and settles
+  it at the measured cost (trace-measured tokens priced per `config.price_call`: at the
+  answering model when rerouted, cached input at the cached rate, an unpriced or unnamed
+  model at the dearest price, each Explorer call billed at least two searches); a killed
+  process leaves its estimate counted. Inside a repeat: ADK's model-call ceiling
+  (`ADK_MAX_LLM_CALLS = 60` in `baseline.toml`), a turn timeout (`turn_timeout_seconds`,
+  300), and a running measured total after which no new case starts. Between repeats the
+  budget is checked again. The usage table of each run database is compared with the traced
+  tokens per model; more than 5% above traced is warned about.
+- **Stop rules.** After a repeat is charged (its run id and cost on the terminal), the run
+  stops when a turn ran with no model call traced (tracing broken), when the repeat passed
+  its share of the caps, or when more than 20% of its message steps errored. Steps that
+  failed before a model call or whose trace could not be read are charged their estimate
+  and counted by kind. On Ctrl-C or an evaluate failure the terminal says how many cases
+  are under way and how long it will wait; they are asked to stop before their next step
+  and waited for (one turn timeout plus 60 s) before anything is restored, charged or
+  dropped. Each restoration (database managers and `DATABASE_URL`, the enrichment
+  stand-in, the run's settings, the run log's redirection) and the run database's drop
+  asks at that moment whether a case is in flight (`suite.InFlight`), whatever exception
+  is leaving: while one is, that thing is left in place. When the wait ends with cases in
+  flight, the terminal is told what is left in place before any bookkeeping, and the
+  command exits non-zero. Not guaranteed: the five checks are made one after another, so a
+  case that finishes between two of them leaves some things restored and others in place
+  (harmless: the process is exiting, and the operator drops the database with `db drop`);
+  the measured cost of cases that finish after the wait is not settled (the pending entry
+  stands in for it); and a third Ctrl-C after the cleanup ends interrupts the process's
+  final wait for those cases, killing them mid-turn.
+- **"Not checkable" never passes.** A scorer that could not check (an errored, inapplicable
+  or never-run step, a book whose tropes, styles or genres are unknown, a pick whose call is
+  not in the trace) returns None, reported apart from passes and fails.
+- **Terminal policy.** During `run` everything printed or logged goes to a private log file
+  (`~/.shelfwright-eval/logs/`, 0600 where the platform honours modes); the terminal shows
+  only `evals/terminal.py`'s lines, built from case ids, step numbers, run ids, counts,
+  dollars and exception type names.
+- **The To Read invariant's eval exemption**: the eval loaders (`evals/readers.py`) write
+  To Read rows directly when seeding or copying readers, outside the To Read service; the
+  invariant test exempts them.
+- **`WEB_FALLBACK_MODE` is pinned off** in `baseline.toml`: the fast pass's web fallback
+  makes direct `genai` calls outside any ADK span, so its spend would be untraced. Prod runs
+  it on, so where a reader asks for a book the catalog lacks, prod's Librarian may find it
+  by the web and the eval's cannot: the eval measures the catalog path only there.
+- Every run records its configuration, models, settings, ambient settings (`env.*`),
+  prompt versions and digests (ADR-096) with the prompt texts, git revision, snapshot,
+  case-set hash, seed date, template, persona and template-reader digests, prices digest and
+  a fingerprint of the Gemini key (never the key).
+
+**Alternatives considered:**
+- Running against the dev database or a shared eval database: rejected; cases would see
+  each other's writes and a mistake could reach real data.
+- Measuring cost from MLflow's trace-level token total: rejected; it missed calls in the
+  spike. Tokens are summed from the model spans.
+- A judge in part 1: deferred to part 2, after the scripted baseline exists.
+
+**Consequences / residuals:**
+- Follow-on connections are not re-probed: the guard checks a database when it is opened,
+  not every later connection from the pool (time of check to time of use); the server
+  fingerprint recognises Cloud SQL only.
+- `make_interval` moves timestamps by calendar days, which equals n x 24 hours only on a
+  server in UTC, as the local eval Postgres is.
+- A model span without usage counts as 0 tokens.
+- `no_held_back`'s dismissed and cooldown halves mostly re-check the app's own guard, which
+  refuses those books before they are presented.
+- Native output written to file descriptors 1 and 2 bypasses the run log (none is known on
+  the eval path).
+- The runner reads the open trace from MLflow's in-memory trace manager, an internal API;
+  an evicted trace errors the case's message steps (`trace_unreadable`).
+- The estimate comes from one spike's turn. The search count can undercount on Gemini 3
+  (uncited searches are left out of the grounding record); the floor of two searches per
+  Explorer call is an assumption to reconcile once against billing.
+- Embedding calls are paid and unpriced (the usage table shows them apart, with a chars/4
+  estimate).
+- Live catalog APIs (Hardcover, Google Books, Open Library) are called inline for
+  uncatalogued discoveries and write new works into the shared run database, so the cases
+  of one repeat are not fully independent.
+- Eval runs use the production Gemini key's project and share its quotas, its free search
+  tier and its search alert.
+- The model-call ceiling counts per ADK invocation: each nested sub-agent run has its own 60,
+  so one turn can exceed 60 calls in total. The turn timeout cannot cancel a tool already
+  running in a worker thread; such a step ends when the tool returns.
+- A run whose stopped cases outlive the wait leaves its run database and the process's
+  redirection in place; the operator drops the database with `librarian-eval db drop`.
+- The stop switch is set as the first statement of the wait. An interrupt that lands between
+  `evaluate` failing and that statement (a few bytecodes) could still let a worker that has
+  picked up a case, but is not yet admitted, start it after the cleanup. Press Ctrl-C once.
+- The "left in place" message names the terminal redirection, but the redirection is checked
+  again when the command exits and is restored if the case has finished by then.
+- `why_grounded` decides "accepted" per call, not per item: when one call sends the same book
+  twice and only one of the two is refused, the refused item's reasons are judged as well.
+  It errs towards failing.
+- Ledger reads are not locked: on Windows a read during another process's write can fail
+  (and make that write fail, leaving its `.tmp` file). Only one `librarian-eval` process
+  may run at a time.
+- Rows the clone clamps to the run's `now` all get that one timestamp, so their order falls
+  to the id tie-break; dates are clamped to the UTC date while the run's `today` is the local
+  date.
+- Pending ledger entries from earlier days are counted in the month's total but are not
+  listed as pending by `run` (only today's are).
+- Case fragments match at a word start (`=word` for a whole word). A word-start fragment
+  also accepts longer words that start the same way ("war" accepts "Warrior" and "Warm"),
+  and a whole-word one rejects plurals and compounds ("=war" rejects "Wars", "Warfare").
+
 ### ADR-096: The chat agents' prompts are versioned files in the style scout's format; the Librarian's two copies become one file rendered per backend (2026-12-15)
 
 Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval suite's ADR
