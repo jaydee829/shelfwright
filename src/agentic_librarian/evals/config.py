@@ -133,12 +133,26 @@ class MissingPriceError(LookupError):
 
 
 class ModelPrice(_Strict):
-    """A model's price per million tokens, with where and when it was read."""
+    """A model's price per million tokens, with where and when it was read.
+
+    ``cached_input_per_million_usd`` prices input tokens served from the provider's cache;
+    when the file gives none, cached tokens are priced at the full input rate.
+    """
 
     input_per_million_usd: float = Field(gt=0)
     output_per_million_usd: float = Field(gt=0)
+    cached_input_per_million_usd: float | None = Field(default=None, gt=0)
     source: str = Field(min_length=1)
     read_on: date
+
+    @property
+    def cached_rate(self) -> float:
+        """Dollars per million cached input tokens: the cached rate, else the full input rate."""
+        return (
+            self.input_per_million_usd
+            if self.cached_input_per_million_usd is None
+            else self.cached_input_per_million_usd
+        )
 
 
 class Prices(_Strict):
@@ -174,8 +188,14 @@ def load_prices(path: Path) -> Prices:
         return Prices.model_validate(tomllib.load(handle))
 
 
-def _tokens_usd(input_tokens: float, output_tokens: float, price: ModelPrice) -> float:
-    return (input_tokens * price.input_per_million_usd + output_tokens * price.output_per_million_usd) / 1e6
+def _tokens_usd(input_tokens: float, output_tokens: float, price: ModelPrice, cached_input_tokens: float = 0) -> float:
+    """Dollars for a call's tokens; ``cached_input_tokens`` is the cached part of ``input_tokens``."""
+    cached = min(max(cached_input_tokens, 0), input_tokens)
+    return (
+        (input_tokens - cached) * price.input_per_million_usd
+        + cached * price.cached_rate
+        + output_tokens * price.output_per_million_usd
+    ) / 1e6
 
 
 def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
@@ -219,6 +239,10 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
     """The estimated cost of running the cases with a configuration, before any call.
 
     Assumptions, chosen so the estimate does not come in low without saying so:
+
+    - Every input token is priced at the full input rate: the cache discount the measured
+      cost applies (``ModelCall.cached_input_tokens``) is left out, so the estimate is the
+      uncached, conservative figure.
 
     - Each message step whose expected move is ``recommend`` costs ``RECOMMEND_TURN_TOKENS``:
       the Librarian's share (``RECOMMEND_LIBRARIAN_SHARE``) at the Librarian's model, the
@@ -274,7 +298,7 @@ def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:
         for step in record.steps:
             for call in step.model_calls:
                 price = prices.models.get(call.model, dearest)
-                total += _tokens_usd(call.input_tokens, call.output_tokens, price)
+                total += _tokens_usd(call.input_tokens, call.output_tokens, price, call.cached_input_tokens)
                 if call.agent == EXPLORER_AGENT_NAME:
                     searches += max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
     return total + searches * prices.search_per_1000_usd / 1000

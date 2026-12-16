@@ -129,6 +129,39 @@ def test_model_calls_are_summed_from_spans(trace_json: dict[str, Any]) -> None:
     assert {(m.model_version, m.search_queries) for m in models} == {(None, None)}
 
 
+def test_cached_input_tokens_are_read_per_call(trace_json: dict[str, Any], mystery: Trace) -> None:
+    ((_tools, models),) = calls_from_trace(mystery)
+    raw = 0
+    for span in trace_json["data"]["spans"]:
+        attrs = {k: json.loads(v) for k, v in span["attributes"].items()}
+        if attrs.get("gen_ai.operation.name") == "generate_content":
+            raw += int(attrs.get("gen_ai.usage.cache_read.input_tokens") or 0)
+    assert raw == 26285
+    assert sum(m.cached_input_tokens for m in models) == raw
+    # Cached tokens are part of the input count, never more than it.
+    assert all(0 <= m.cached_input_tokens <= m.input_tokens for m in models)
+
+
+def test_adks_merged_tools_span_is_not_a_tool_call(trace_json: dict[str, Any]) -> None:
+    # Parallel calls: ADK adds an "execute_tool (merged)" span over the real ones.
+    edited = json.loads(json.dumps(trace_json))
+    spans = edited["data"]["spans"]
+    real = next(s for s in spans if json.loads(s["attributes"].get("gen_ai.operation.name", "null")) == "execute_tool")
+    merged = json.loads(json.dumps(real))
+    merged["span_id"] = "bWVyZ2VkLXNwYW4="
+    merged["name"] = "execute_tool (merged)"
+    merged["attributes"]["gen_ai.tool.name"] = json.dumps("(merged tools)")
+    merged["attributes"]["gen_ai.tool.description"] = json.dumps("(merged tools)")
+    merged["attributes"].pop("gen_ai.tool.type", None)
+    spans.append(merged)
+    ((before, _models),) = calls_from_trace(Trace.from_json(json.dumps(trace_json)))
+
+    ((tools, _models),) = calls_from_trace(Trace.from_json(json.dumps(edited)))
+
+    assert "(merged tools)" not in {c.name for c in tools}
+    assert [c.name for c in tools] == [c.name for c in before]
+
+
 def test_set_model_response_is_not_reported_as_a_tool_call(
     turn: tuple[list[ToolCall], list[ModelCall]], mystery: Trace
 ) -> None:

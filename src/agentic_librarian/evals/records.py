@@ -32,6 +32,10 @@ TOOL_OPERATION = "execute_tool"
 MODEL_OPERATION = "generate_content"
 # ADK's output-schema mechanism (the Analyst's structured answer), not a tool the agent chose.
 OUTPUT_SCHEMA_TOOL_TYPE = "SetModelResponseTool"
+# ADK's span over parallel tool calls (telemetry.tracing.trace_merged_tool_calls); each call
+# also has its own span, so this one is not a call.
+MERGED_TOOLS_NAME = "(merged tools)"
+CACHED_INPUT_ATTRIBUTE = "gen_ai.usage.cache_read.input_tokens"
 PRESENT_TOOL = "present_recommendations"
 
 # Written by tracing.record_model_facts; repeated here so reading needs no tracing import.
@@ -53,7 +57,9 @@ class ToolCall:
 @dataclass(frozen=True)
 class ModelCall:
     """One model call. ``model_version`` and ``search_queries`` are None when unknown;
-    ``search_queries`` counts the queries the grounding record shows (it can undercount)."""
+    ``search_queries`` counts the queries the grounding record shows (it can undercount).
+    ``cached_input_tokens`` is the part of ``input_tokens`` served from the provider's cache
+    (0 when the span does not say, as in records stored before the field existed)."""
 
     agent: str
     model: str
@@ -61,6 +67,7 @@ class ModelCall:
     input_tokens: int
     output_tokens: int
     search_queries: int | None
+    cached_input_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -239,7 +246,8 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
 
     Within a turn, calls are in start order. The caller of a tool and the agent of a model
     call is ``gen_ai.agent.name`` on the span or its nearest ancestor carrying it.
-    ``set_model_response`` (ADK's output-schema mechanism) is not a tool call. A model
+    ``set_model_response`` (ADK's output-schema mechanism) and ADK's ``(merged tools)``
+    span over parallel calls are not tool calls. A model
     call's version and search count are the matching entries that
     ``tracing.record_model_facts`` appended to its parent span; when the entries do not
     number one per model call of that parent, none of them is used.
@@ -283,7 +291,7 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
             operation = _attr(span, "gen_ai.operation.name")
             if operation == TOOL_OPERATION:
                 tool_type = _attr(span, "gen_ai.tool.type") or ""
-                if tool_type == OUTPUT_SCHEMA_TOOL_TYPE:
+                if tool_type == OUTPUT_SCHEMA_TOOL_TYPE or _attr(span, "gen_ai.tool.name") == MERGED_TOOLS_NAME:
                     continue
                 tools.append(
                     ToolCall(
@@ -304,6 +312,7 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         input_tokens=int(_attr(span, "gen_ai.usage.input_tokens") or 0),
                         output_tokens=int(_attr(span, "gen_ai.usage.output_tokens") or 0),
                         search_queries=queries,
+                        cached_input_tokens=int(_attr(span, CACHED_INPUT_ATTRIBUTE) or 0),
                     )
                 )
         turns.append((tools, models))

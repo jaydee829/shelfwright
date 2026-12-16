@@ -436,3 +436,39 @@ def test_the_baseline_pins_the_web_fallback_off(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("ADK_MAX_LLM_CALLS", "")
     apply_config(config)
     assert web_fallback.enabled() is False
+
+
+def test_cached_input_tokens_are_priced_at_the_cached_rate() -> None:
+    cached = ModelPrice(
+        input_per_million_usd=1.0,
+        output_per_million_usd=2.0,
+        cached_input_per_million_usd=0.1,
+        source=SOURCE,
+        read_on=TODAY,
+    )
+    prices = _prices(m=cached, plain=_price(1.0, 2.0))
+    call = ModelCall("Librarian", "m", None, 1_000_000, 0, None, cached_input_tokens=400_000)
+    # 600k at the full rate, 400k at the cached rate.
+    assert measured_usd([_record(call)], prices) == pytest.approx(0.6 + 0.04)
+    # A model whose cached rate is not in the file pays the full input rate for cached tokens.
+    plain_call = replace(call, model="plain")
+    assert measured_usd([_record(plain_call)], prices) == pytest.approx(1.0)
+
+
+def test_baseline_prices_carry_a_cached_rate_below_the_input_rate() -> None:
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    for model in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+        price = prices.models[model]
+        assert price.cached_input_per_million_usd is not None
+        assert 0 < price.cached_input_per_million_usd < price.input_per_million_usd
+
+
+def test_a_stored_record_from_before_the_cached_and_kind_fields_still_loads() -> None:
+    old = _record(ModelCall("Librarian", "m", None, 10, 1, None)).to_dict()
+    for step in old["steps"]:
+        del step["error_kind"]
+        for model_call in step["model_calls"]:
+            del model_call["cached_input_tokens"]
+    loaded = CaseRecord.from_dict(old)
+    assert loaded.steps[0].model_calls[0].cached_input_tokens == 0
+    assert loaded.steps[0].error_kind is None
