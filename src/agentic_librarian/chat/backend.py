@@ -24,6 +24,7 @@ without loading ADK or the agents.
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
@@ -153,3 +154,52 @@ class ChatBackendError(Exception):
 
     def __repr__(self) -> str:
         return f"ChatBackendError(kind={self.kind!r}, tools_ran={self.tools_ran!r}, message={self.message!r})"
+
+
+# Module and class are named, not imported, so loading this module never loads ADK or the
+# agents; the evaluation harness relies on that.
+_BACKENDS: dict[str, tuple[str, str]] = {
+    "gemini": ("agentic_librarian.agents.gemini_chat", "GeminiChatBackend"),
+}
+
+
+def chat_backend_names() -> tuple[str, ...]:
+    """Returns the names of the registered chat backends."""
+    return tuple(_BACKENDS)
+
+
+def get_chat_backend(provider: str) -> ChatBackend:
+    """Creates a new backend for a provider, importing its module only now.
+
+    A new instance per call keeps turns from sharing state.
+
+    Args:
+        provider: A registered provider name, for example ``"gemini"``.
+
+    Returns:
+        A fresh backend instance.
+
+    Raises:
+        ValueError: If no backend is registered under ``provider``.
+    """
+    try:
+        module_name, class_name = _BACKENDS[provider]
+    except KeyError:
+        registered = ", ".join(_BACKENDS)
+        raise ValueError(f"unknown chat provider {provider!r} (registered: {registered})") from None
+    return getattr(importlib.import_module(module_name), class_name)()
+
+
+async def open_backend(request: TurnRequest) -> ChatConversation:
+    """Opens a conversation on the backend the request's route names.
+
+    Args:
+        request: The turn to open.
+
+    Returns:
+        The open conversation.
+
+    Raises:
+        ValueError: If the route's provider is not registered.
+    """
+    return await get_chat_backend(request.route.provider).open(request)

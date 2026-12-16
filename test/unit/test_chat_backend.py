@@ -1,5 +1,6 @@
 """The provider-neutral chat backend contract: request, route, protocols and error type."""
 
+import asyncio
 import dataclasses
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import typing
 
 import pytest
 
+from agentic_librarian.chat import backend as backend_mod
 from agentic_librarian.chat.backend import (
     ERROR_KINDS,
     GEMINI_APP_ROUTE,
@@ -16,6 +18,9 @@ from agentic_librarian.chat.backend import (
     ErrorKind,
     Route,
     TurnRequest,
+    chat_backend_names,
+    get_chat_backend,
+    open_backend,
 )
 
 
@@ -85,3 +90,40 @@ def test_importing_the_interface_loads_no_adk_and_no_agents() -> None:
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_gemini_is_the_only_registered_backend() -> None:
+    assert chat_backend_names() == ("gemini",)
+
+
+def test_the_gemini_backend_is_the_adk_adapter() -> None:
+    backend = get_chat_backend("gemini")
+    assert backend.name == "gemini" and type(backend).__name__ == "GeminiChatBackend"
+    assert isinstance(backend, ChatBackend)
+    assert get_chat_backend("gemini") is not backend  # nothing shared between turns
+
+
+def test_an_unknown_provider_is_refused_by_name() -> None:
+    with pytest.raises(ValueError, match=r"unknown chat provider 'claud' \(registered: gemini\)"):
+        get_chat_backend("claud")
+
+
+def test_open_backend_opens_the_backend_the_route_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened = []
+    asked = []
+
+    class Fake:
+        name = "gemini"
+
+        async def open(self, request):
+            opened.append(request)
+            return "conversation"
+
+    def fake_get(provider):
+        asked.append(provider)
+        return Fake()
+
+    monkeypatch.setattr(backend_mod, "get_chat_backend", fake_get)
+    request = TurnRequest(user_id="u", session_id="ab", history=[], on_event=None, route=GEMINI_APP_ROUTE)
+    assert asyncio.run(open_backend(request)) == "conversation"
+    assert opened == [request] and asked == ["gemini"]
