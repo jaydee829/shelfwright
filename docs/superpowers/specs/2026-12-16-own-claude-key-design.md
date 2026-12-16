@@ -8,6 +8,8 @@ later.
 How to read the marks:
 - **(owner)**: decided by the owner on 2026-12-15 (issues #189 and #192).
 - **(call)**: the author's choice, not an owner decision. Correct any of them.
+- **(lead)**: ruled by the lead engineer on 2026-12-16 after a builder's check (appendix
+  J). Open to the owner's correction.
 - **[V: source]**: checked on 2026-12-15 or 16, in the code at `origin/main` (07345a7), on a
   named branch, or on a named documentation page. Appendix F lists the pages.
 - **[I]**: the author's inference. Nothing was run to check it.
@@ -24,31 +26,35 @@ production access was made for this document.
 
 Most important first. Each has a recommended answer, so "yes" is enough for most.
 
-1. **A reader's key is rejected as a turn starts (invalid, expired, no credit, their spend
-   limit). What does the reader get?**
-   Recommended: the turn is answered by Shelfwright's standard model (Gemini), and the reply
-   says so, with a link to Settings. The key is marked "not working" until it works again.
-   A turn that fails after it has started (Anthropic overloaded, rate limited, network) stops
-   with a message, as a Gemini failure does today. A half-finished turn is never re-run on
-   the other provider, because its tools may already have stored pitches. Note: the parked
-   Gemini key work (#157) chose "never fall back". That rule protected Shelfwright's bill;
-   here the fallback costs only what a free reader's turn costs.
+1. **A reader's key stops working. What does the reader get?**
+   Two cases are settled **(lead)**. A key already marked "not working" counts as no key:
+   the reader is an ordinary free reader, with the free daily limit. A turn that fails
+   part-way (Anthropic overloaded, rate limited, network) stops with a message and is never
+   re-run on the other provider, because its tools may already have stored pitches.
+   The open case is a key rejected on this very turn (invalid, expired, no credit, their
+   spend limit), after the reply has begun to stream:
+   - **(a)** Answer on Shelfwright's standard model, with a notice and a link to Settings,
+     only if the reader still has free turns today. That turn counts against their free
+     limit. Otherwise end the turn with a message pointing to Settings, the same position
+     as any reader at their daily limit. Shelfwright pays, within the free allowance.
+   - **(b)** Always answer on the standard model, up to a small separate allowance (say
+     five a day). Shelfwright pays, beyond the free allowance.
+
+   Recommended: (a). The parked Gemini key work (#157) chose "never fall back" to protect
+   Shelfwright's bill; (a) spends nothing beyond the free tier.
 2. **Take the key store out of the parked #157 now, without waiting for the monetization
    work?**
-   Recommended: yes. Write a fresh small PR that reuses its design and about four of its
-   files (the existing `user_credentials` table, Cloud KMS encryption, the save, status and
-   delete endpoints, the Settings section). Do not merge #157 itself: it is five months old
-   and stacked on the payments work. This adds a second new dependency, `google-cloud-kms`,
-   which #157's design had already chosen. If you would rather add none, the same KMS can be
-   called over REST with a library already installed (see "Where the key lives").
+   Recommended: yes, as a fresh small PR that reuses its design and about four of its
+   files. #157 itself is five months old and stacked on the payments work. This adds a
+   second new dependency, `google-cloud-kms`, which #157 had already chosen. To add none,
+   the same KMS can be called over REST with a library already installed.
 3. **Spend protection on the reader's key: a daily cap counted in turns, default 30 a day,
    and fixed ceilings inside a turn. Agreed?**
-   Recommended: yes. 30 turns is about $2.50 to $5 a day on Sonnet 5.5 at the estimate in
-   appendix B. The reader can change the number. A dollar cap would need a price table kept
-   current and would look more exact than it is; the reader's real dollar cap is the spend
-   limit they set in Anthropic's console, and Settings tells them how. Inside a turn: at most
-   30 model calls, 400,000 input tokens, 40,000 output tokens and 2 web searches per Explorer
-   call.
+   Recommended: yes. 30 turns is about $2.50 to $5 a day on Sonnet 5.5 (appendix B), and
+   the reader can change the number. A dollar cap needs a price table kept current; the
+   reader's real dollar cap is the spend limit they set in Anthropic's console. Inside a
+   turn: at most 30 model calls, 400,000 input tokens, 40,000 output tokens and 2 web
+   searches per Explorer call.
 4. **Which models does a reader choose from?**
    Recommended: three presets, not a model per agent. "Balanced" (default): Librarian and
    Critic on Claude Sonnet 5.5, Analyst and Explorer on Claude Haiku 5.5. "Best": Claude Opus
@@ -76,12 +82,11 @@ Most important first. Each has a recommended answer, so "yes" is enough for most
 8. **Before any reader other than you uses their own key, ask Anthropic to confirm it is
    allowed?**
    Recommended: yes, one message to their sales contact. The pages read say developers
-   should use API keys, that usage must be billed to the key's owner and not resold, and
-   that subscription sign-ins are forbidden. No page read says in so many words that a
-   third-party web app may accept its users' API keys. Ask at the same time whether the
-   API credit that comes with Max, Ultra and Team plans may be spent this way: the credit
-   terms say credits may only be used by the holder of the account. Building and your own
-   testing do not wait for the answer.
+   should use API keys, with usage billed to the key's owner and not resold, and forbid
+   subscription sign-ins. None says outright that a third-party web app may accept its
+   users' API keys. Ask also whether the API credit included with Max, Ultra and Team
+   plans may be spent this way: the credit terms limit credits to the account's holder.
+   Building and your own testing do not wait.
 
 ## Intent
 
@@ -101,8 +106,15 @@ Shelfwright, and the eval suite can compare providers on the same cases.
 - **A new session every turn,** seeded with history as plain text. Earlier tool calls are
   not carried over. The app note is prefixed to what the agent receives and never stored.
   [V: `agents/runtime.py`, `chat/thread_note.py`]
-- **Events.** The backend reports `("agent", name)` and `("tool", name)`. The browser gets
-  the whole reply as one `text` event; there is no token streaming. [V: `chat/stream.py`]
+- **Events.** The backend reports the Librarian as `("agent", "Librarian")` and each tool
+  it calls, the specialists included, as `("tool", name)`. A specialist's own tool calls are
+  not reported. The browser gets the whole reply as one `text` event. [V: `agents/metering.py`
+  docstring, `frontend/src/api/activityLabels.ts`, `chat/stream.py`]
+- **No ceilings in web chat.** There is no turn timeout and no call ceiling of its own
+  (ADK allows 500 calls per run). [V: `chat/stream.py`; ADK `run_config.py`]
+- **What Gemini receives is more than the prompt file.** ADK adds an identity line, and
+  the Librarian's earlier replies reach it as another agent's transcript (bug #271).
+  Appendix K lists the differences.
 - **The mesh.** The Librarian holds the Analyst, Explorer and Critic as ADK `AgentTool`s
   plus ten function tools. The Analyst has an enforced output schema. The Explorer has
   Google Search only and returns JSON as plain text. [V: `agents/services.py`]
@@ -110,31 +122,25 @@ Shelfwright, and the eval suite can compare providers on the same cases.
   command-line Claude backend keeps 13 hand-written copies. [V: `agents/services.py`,
   `agents/backends/claude_tools.py`]
 - **Usage.** An ADK plugin writes one row per model call, sub-agents included, always with
-  `key_source="app"`. The table has input and output token columns only.
-  [V: `agents/metering.py`, `core/usage.py`, `db/models.py`]
-- **Budgets and tiers.** The daily chat limit counts stored reader messages. The grounded
-  budget counts Gemini rows with `key_source == "app"`. The `byok` tier needs a
-  `user_credentials` row for vendor `gemini`; nothing on main writes that table.
-  [V: `core/budgets.py`, `core/tiers.py`]
+  `key_source="app"`, with input and output tokens only. [V: `agents/metering.py`,
+  `core/usage.py`, `db/models.py`]
+- **Budgets and tiers.** The daily chat limit counts stored reader messages. The `byok`
+  tier needs a `user_credentials` row for vendor `gemini`; nothing on main writes that
+  table. PR #157, parked, would. [V: `core/budgets.py`, `core/tiers.py`]
 - **Turn context.** ContextVars carry the reader, the conversation and the turn into every
-  tool. The model cannot see or supply them. [V: `core/user_context.py`,
-  `core/turn_context.py`]
+  tool. [V: `core/user_context.py`, `core/turn_context.py`]
 - **Tools spend Shelfwright's Gemini money themselves.** Search tools embed their targets,
   and adding an uncatalogued book can run a grounded web lookup. A turn on a reader's
   Claude key still makes these calls on Shelfwright's key. [V: `mcp/server.py`,
   `scouts/grounded_llm.py`, ADR-095 on the eval branch]
 - **The command-line Claude backend** uses the Claude Agent SDK: it needs the `claude`
-  binary, has no turn ids and writes one usage row per turn. Its tool-function wiring and
-  argument filtering are worth copying; its loop, sessions and thread are not.
-  [V: `agents/backends/claude.py`, `claude_tools.py`]
+  binary, has no turn ids and writes one usage row per turn. Its tool wiring is worth
+  copying; its loop, sessions and thread are not. [V: `agents/backends/claude.py`]
 - **Prompts.** One Librarian file serves both backends through six placeholders. The ADK
   wording treats the specialists as tools. [V: `agents/prompts.py`, ADR-096]
 - **The eval** (branch `feat/193-eval-suite-part1`) builds its records from MLflow traces
   of ADK's spans and prices them from `evals/prices.toml`. Its configuration accepts only
   `backend = "adk"`. [V: `evals/records.py`, `evals/config.py` on that branch]
-- **The parked key work** (PR #157, last commit 2026-07-26) has a KMS credential store,
-  endpoints and a Settings section, for a Gemini key. [V: `gh pr view 157`]
-
 ## Goals
 
 1. One interface that the web chat and the eval use to run a turn on any provider, with a
@@ -168,7 +174,7 @@ These make the work a failure even if chat on Claude works.
 - **A reader is charged for something they did not ask for.** Only a chat message the
   reader sends may spend on their key. Not enrichment, not checking the key, not retries
   without a limit, not a loop that does not stop.
-- **A reader with a broken key is locked out of chat.**
+- **A reader with a broken key is worse off than a reader with no key.**
 - **The Gemini path changes behaviour before the baseline is measured,** or stage 1 changes
   it at all.
 - **A fallback nobody was told about.** A reply from a different model than the reader
@@ -228,16 +234,20 @@ class TurnRequest:
     route: Route                               # provider, model per agent, whose key
 ```
 
-Names are illustrative. The rules every backend follows:
+Names are illustrative. A Gemini route holds the provider and whose key pays; Gemini's
+models stay environment-driven. `plan_turn` builds the route for the web and the eval
+passes its own. **(lead; appendix J)** The rules every backend follows:
 
-- **Events.** `("agent", name)` when the speaking agent changes and `("tool", name)` for
-  each tool call. Agent names are `Librarian`, `Analyst`, `Critic`, `Explorer`.
+- **Events.** The shape ADK produces today **(lead)**: `("agent", "Librarian")`, then
+  `("tool", name)` for each tool the Librarian calls, the specialists included (`Analyst`,
+  `Critic`, `Explorer`). A specialist's own tool calls are not reported. Richer events are
+  a later change for both backends.
 - **Tools from one source.** A registry lists each agent's tools once. A tool's name,
   parameters and description come from the function's signature and docstring, which is
-  what ADK already reads. The Claude adapter generates its JSON schemas from the registry,
-  and a test compares them, tool by tool, with what ADK declares. Not chosen: hand-written
-  schemas for both (changes what Gemini sees), and converting ADK's declarations for Claude
-  (ties the Claude adapter to ADK internals).
+  what ADK already reads. The Claude adapter generates its JSON schemas from the registry.
+  In stage 1 the registry is a second list beside `agents/services.py`, which does not
+  change; a test compares the two, tool by tool. **(lead)** Not chosen: hand-written
+  schemas for both, and converting ADK's declarations for Claude.
 - **Usage.** One usage row per model call through `core/usage.record_llm_call`, with the
   conversation and whose key paid passed as arguments. Whose key paid is never read from a
   ContextVar: tools inside the turn make their own Gemini calls on Shelfwright's key and
@@ -245,8 +255,9 @@ Names are illustrative. The rules every backend follows:
 - **Turn context.** `run_turn` sets the reader, conversation and turn before it opens the
   backend, as today. A backend runs every tool, sub-agents' tools and parallel calls
   included, in a context that inherits them.
-- **Errors.** One error type with a kind (appendix C) and a message that is safe to log. No
-  SDK exception object leaves an adapter.
+- **Errors.** One error type with a kind (appendix C), whether any tool had run, and a
+  message that is safe to log. No SDK exception object leaves an adapter. This binds new
+  backends; ADK keeps raising what it raises today. **(lead)**
 
 The conformance suite (appendix H) checks these rules on every backend with a scripted fake
 model and no network.
@@ -256,9 +267,9 @@ model and no network.
 - **a. In our own loop.** The Analyst, Critic and Explorer are tools of the Librarian, named
   as in ADK. When the Librarian calls one, our code runs a second Messages loop with that
   agent's prompt, tools and model and returns its final text as the tool result.
-- **b. The SDK's tool runner,** a helper that runs the loop. Less code, but the call
-  ceiling, per-call usage rows, events and spans would hang off its hooks, and the skill
-  reference lists it under the SDK's beta namespace. [V: Handle tool calls names it]
+- **b. The SDK's tool runner,** a helper that runs the loop. Less code, but ceilings, usage
+  rows, events and spans would hang off its hooks, and it sits in the SDK's beta namespace
+  (appendix G).
 - **c. Managed Agents multi-agent sessions.** Anthropic runs the loop and stores the
   session, which is the provider-side storage the owner ruled out.
 - **d. No sub-agents:** the Librarian gets every tool and the search. That is a different
@@ -271,48 +282,39 @@ is not `tool_use`. A failed or invalid call returns a result marked `is_error`.
 
 ### 3. How the Explorer searches, and how the Analyst's output is enforced
 
-**Explorer.**
-- **a. Anthropic's web search tool** on the reader's key: $10 per 1,000 searches plus the
-  results as input tokens, capped per call with `max_uses`. [V: Web search tool]
-- **b. Keep Google Search on Gemini.** Ruled out: one provider per turn. **(owner)**
-- **c. A search tool of our own.** Shelfwright would pay for searches on a reader's turn,
-  and it is a second search system to keep.
+**Explorer.** Options: (a) Anthropic's web search tool on the reader's key, at $10 per
+1,000 searches plus the results as input tokens [V: Web search tool]; (b) keep Google
+Search on Gemini, ruled out by one provider per turn **(owner)**; (c) a search tool of our
+own, which Shelfwright would pay for.
 
 **Recommended: a (call),** the basic version, called directly, with `max_uses: 2` to match
 the prompt's search budget. The Explorer's request holds only the search tool, so server
-tools and our tools never share a request. [V: Server tools]
+tools and ours never share a request. [V: Server tools] Its JSON is not enforced, as
+today: the Gemini Explorer already returns JSON as plain text. [V: `agents/services.py`]
+The pages imply that JSON output cannot be combined with web search's citations but do not
+say so outright (appendix G). If the eval shows malformed lists, add a second, search-free
+call that puts the notes into the schema.
 
-The Explorer's JSON is not enforced, as today: the Gemini Explorer already returns JSON as
-plain text for the Librarian to read. [V: `agents/services.py`] The documentation says JSON
-output cannot be combined with citations and that citations are always on for web search;
-it does not say what the API does when both are sent, so that was not confirmed (appendix
-G). If the eval shows malformed lists, add a second, search-free call that puts the notes
-into the schema.
+**Analyst.** Options: (a) JSON output (`output_config.format` with the `Targets` schema) in
+the same request as its one tool; the grammar applies to the final answer only
+[V: Structured outputs]; (b) a forced "answer" tool, which returns a 400 on the models
+offered [V: Claude API errors]; (c) prompt only, parsed leniently.
 
-**Analyst.**
-- **a. JSON output** (`output_config.format` with the `Targets` schema) in the same request
-  as its one tool. The grammar applies to the final answer only, so the tool call is not
-  constrained. [V: Structured outputs, "Using both features together", "Grammar scope"]
-- **b. A forced "answer" tool.** Forced tool calls return a 400 on the models offered.
-  [V: Claude API errors]
-- **c. Prompt only,** parsed leniently.
-
-**Recommended: a (call),** with the answer validated against `Targets` in our code as well.
-A refusal or a cut-off answer can break the schema; the Analyst then returns an error
-result to the Librarian. [V: Structured outputs, "Invalid outputs"]
+**Recommended: a (call),** validated against `Targets` in our code as well. A refusal or a
+cut-off answer can break the schema; the Analyst then returns an error result.
+[V: Structured outputs, "Invalid outputs"]
 
 ### 4. Where the key lives and how it is protected
 
-- **a. Reuse the parked store's design.** The `user_credentials` table already exists
-  (reader, vendor, ciphertext, KMS key name). Encrypt with Cloud KMS. Needs
-  `google-cloud-kms` and one infra script. [V: `db/models.py`, `feat/byok:core/byok.py`]
+- **a. The parked store's design:** the existing `user_credentials` table, encrypted with
+  Cloud KMS. Needs `google-cloud-kms` and one infra script. [V: `db/models.py`, `feat/byok`]
 - **b. The same KMS over REST,** signed with `google-auth`, already installed. No new
-  dependency; a small client of our own to maintain. [I]
-- **c. Encrypt in the app** with `cryptography` (already installed) and a master key from
-  Secret Manager in the service's environment. No new dependency and no network call per
-  turn, but the master key sits in every instance and no decryption is recorded. [I]
-- **d. One Secret Manager secret per reader.** The service account would need to create,
-  read and delete secrets, a wide permission, and a client library not installed. [I]
+  dependency; a small client of our own. [I]
+- **c. Encrypt in the app** with `cryptography` and a master key from Secret Manager. No
+  new dependency or network call, but the master key sits in every instance and no
+  decryption is recorded. [I]
+- **d. One Secret Manager secret per reader.** Wide permissions and a new client library.
+  [I]
 
 **Recommended: a, lifted out of #157 now (call; question 2).** Appendix E lists what is
 reused, what is not, and how a key is checked, replaced and removed. Two additions:
@@ -326,7 +328,8 @@ reused, what is not, and how a key is checked, replaced and removed. Two additio
 
 ### 5. Routing, what the reader controls, and failure
 
-**Routing.** `plan_turn` resolves the turn's route before the stream starts:
+**Routing.** The endpoint resolves the route first, then applies the budget check for
+that route, then starts the stream **(lead)**:
 
 1. the reader has a stored Claude key, switched on, not marked "not working", and today's
    own-key turns are under their cap: Claude on the reader's key;
@@ -336,8 +339,8 @@ reused, what is not, and how a key is checked, replaced and removed. Two additio
 Secret Manager.) The route is fixed for the turn.
 
 **What the reader controls (call).** Per account: the key, on or off, the preset, the daily
-cap. Nothing per conversation: that needs a control in chat and a stored value, and nobody
-asked for it. Every reply shows which model answered and whose key paid.
+cap. Nothing per conversation: nobody asked for it. Every reply shows which model answered
+and whose key paid.
 
 **When the key fails.**
 - **a. Fall back silently.** Hides a broken key and a change of model. An anti-goal.
@@ -349,20 +352,22 @@ say so when a turn fails part-way.** The line is "has any tool run". An invalid 
 credit or a spend limit fails on the first request, before any tool, so answering on Gemini
 is safe. After tools have run, the turn cannot be retried elsewhere: the presenting and
 saving tools have already written. [V: `chat/turn.py`; tool writes are separate from the
-transcript] A key that failed is marked "not working". Later turns go straight to Gemini
-with the notice, and the key is tried again after a wait or when the reader asks.
+transcript] The backend's error says whether any tool had run, and the fallback itself
+lives in `run_turn`, which sends a notice event and opens the Gemini backend. **(lead)**
+Whether it may do so for a reader with no free turns left is question 1. A key that failed
+is marked "not working" and from then on counts as no key, under the free limit, until it
+works again (tried after a wait, or when the reader asks).
 
 **Switching provider, conversation state and dormancy.** A conversation is provider-neutral
 between turns: each turn is rebuilt from stored text and the app note, and no provider
 keeps state. [V: `agents/runtime.py`, `chat/thread_note.py`]
 - **#182** (state in Postgres, rendered into the app note). The app owns the state, so both
-  providers read the same note. The note sits in the reader's newest message, at the end of
-  the prompt, so it does not disturb Claude's cached prefix. [I]
+  providers read the same note. It sits at the end of the prompt, so it does not disturb
+  Claude's cached prefix. [I]
 - **#264** (dormant after 12 hours, resumable for 7 days). A resumed conversation uses the
-  reader's setting at that moment. Nothing provider-specific is revived. Claude's cache
-  has expired by then, so the first call pays the uncached rate once. [V: Prompt caching]
-- **A switch in mid-conversation** takes effect on the next message (question 5). Usage
-  rows and the label under each reply show which turns ran where.
+  reader's setting at that moment; nothing provider-specific is revived. Claude's cache
+  has expired, so the first call pays the uncached rate once. [V: Prompt caching]
+- **A switch in mid-conversation** takes effect on the next message (question 5).
 
 ### 6. Spend protection on the reader's key
 
@@ -381,20 +386,24 @@ The most one turn can cost at these ceilings: on Sonnet 5.5, 0.4M input at $2 pl
 output at $10, which is $1.20; on Opus 5.5, $1.60 plus $0.80, which is $2.40. Ceilings are
 checked after each call, so the last call can run a little over. Hitting one ends the turn
 with a message. Other options were a ceiling on calls only (output is then unbounded) and
-no ceiling beyond the turn timeout.
+no ceiling beyond the turn timeout. These are far tighter than Gemini web chat, which has
+none today. That is deliberate, since the reader pays; giving Gemini the same ceilings is
+a separate decision after the baseline. **(lead)**
 
 Per day: a cap in turns on the reader's key, default 30 (question 3). The other option, a
 cap in estimated dollars, needs a price table kept current. At the cap the reader is told,
-and further turns that day run on the standard model under the usual free limit.
+and further turns that day run on the standard model under the usual free limit. The cap
+counts attempted turns, not stored replies: a turn that failed part-way has already spent
+money (appendix J has the query). **(lead)**
 
 What Shelfwright's own limits do for such a reader (call):
 - A turn answered on the reader's key does not count toward the tier's daily chat limit. A
   fixed bound of 200 own-key turns a day applies instead, because each turn still costs
   Shelfwright embeddings and sometimes a web lookup.
-- The grounded-call and import budgets do not change. The existing `byok` tier multiplies
-  them by ten and must not be given for holding a Claude key. [V: `core/tiers.py`]
-- To count turns by who answered, each stored assistant message records the provider and
-  whose key paid: two nullable columns, which also feed the label under each reply.
+- The grounded-call and import budgets do not change. The `byok` tier's tenfold budgets
+  must not be given for holding a Claude key. [V: `core/tiers.py`]
+- Each stored reply records the provider, the model, whose key paid and any fallback
+  reason, for the free limit's count and the label under each reply (appendix J).
 
 The reader is told about the two real controls: a spend limit in Anthropic's console, and a
 key in its own workspace with its own limit. [V: Rate limits; API credits page]
@@ -405,37 +414,33 @@ Options: one row per turn (as the command-line Claude backend does), or one per 
 (as ADK does). **Recommended: one per model call (call),** so both providers are metered
 alike and the eval's cross-check works.
 
-- Vendor `anthropic`, the model that answered, `key_source = "byok"` (the value the
-  column's comment reserves), the conversation id. [V: `db/models.py`]
+- Vendor `anthropic`, the model that answered, the conversation and the turn, and
+  `key_source = "reader"`. `app` stays the value for any key Shelfwright or its operator
+  supplies, the owner's key in the eval and in stage 4 included. `byok` is left to the
+  parked Gemini work. **(lead)** [V: `db/models.py`]
 - `input_tokens` holds all input: uncached plus cache reads plus cache writes. Anthropic's
   own `input_tokens` counts only the uncached part, so the adapter adds the three and the
   column means the same for both providers. [V: Prompt caching, "Tracking cache
   performance"]
-- New nullable columns for cache reads, cache writes and web searches. Without them a
-  Claude turn cannot be priced afterwards.
+- New nullable columns for the turn id, cache reads, cache writes and web searches.
+  Without them a Claude turn cannot be counted or priced afterwards.
 - Shelfwright's budgets already ignore rows whose `key_source` is not `app`.
   [V: `core/budgets.py:54`]
-- The Gemini calls that tools make inside the same turn stay `gemini` and `app`.
 
 ## How a turn runs on Claude
 
-1. `plan_turn` resolves the route. For an own-key turn it decrypts the key once.
-2. `run_turn` sets the turn context and opens the Claude backend with the request.
-3. The adapter builds one client for the turn from the key. Tracing by the SDK is off in
-   web chat, and the SDK is never allowed to find a key in the environment.
-4. The Librarian's request: the rendered prompt as the system text, the registry's tools,
-   the stored history as text, then the note and the reader's message. Caching is requested
-   so the prompt, the tools and the growing loop are read from cache on later calls.
-5. The loop runs as in approach 2. Each call writes a usage row and emits its spans.
-6. The reply is the Librarian's final text. `run_turn` stores both messages as today.
+Appendix I walks through a turn step by step. What matters for the comparison:
 
-The same prompt text is sent to both providers **(call)**. The ADK wording fits, because on
-the Messages API the specialists are tools here too, so the two renderings are identical
-byte for byte and the comparison differs only in the model. Whether Claude follows this
-text as well as Gemini does is what stage 3 measures. The prompt's capitals ("ALWAYS",
-"NEVER") may make Claude apply rules too widely [I]; if so, a short provider note appended
-to the shared file is preferred over a second copy of the prompt (ADR-096 rejected two
-copies).
+The same prompt file text is sent to both providers **(call)**; the ADK wording fits,
+because the specialists are tools here too. What each model receives is still not the
+same **(lead)**. ADK adds an identity line to every agent, and because of bug #271 it shows
+the Librarian its own earlier replies as another agent's transcript. The Claude adapter
+sends clean input and does not copy that framing. So the stage 3 comparison is "model plus
+framing": appendix K lists each difference and the report must name them. Fixing #271
+after the baseline and before the comparison removes the largest one, and that order is
+recommended. The prompt's capitals ("ALWAYS", "NEVER") may make Claude apply rules too
+widely [I]; if so, a short provider note appended to the shared file is preferred over a
+second copy of the prompt (ADR-096 rejected two copies).
 
 ## The settings screen
 
@@ -469,7 +474,7 @@ Your own Claude key                                              [ Off ]
 
   Key not working:
     Key ending ...4f2a   Not working since 14:02: Anthropic says this key has no credit.
-    Your chats are being answered by Shelfwright's standard model.
+    Your chats are answered by Shelfwright's standard model, within the free daily limit.
     [ Try again ]  [ Replace ]  [ Remove ]   Add credit (link)
 
   Checking a key that fails:
@@ -488,41 +493,44 @@ is merged.
 
 **Stage 0. The Gemini baseline is measured.** Not part of this design. It is the gate:
 nothing below merges before the baseline run is recorded, and stage 1 waits for the eval
-part 1 branch to merge, because both touch the opener.
+part 1 branch to merge, because both touch the opener. Bug #271 is fixed after the baseline
+and measured against it, before stage 3 (recommended). **(lead)**
 
 **Stage 1. The interface, with no behaviour change (#189).**
-- Ships: the protocol, the request object, a registry of backends, the tool registry, the
-  conformance suite, and ADK registered as the `gemini` backend behind it.
-- Proven safe by:
-  - the existing prompt hashes (ADR-096);
-  - a new snapshot of every tool declaration ADK builds for the four agents, captured from
-    main before the change and compared after;
-  - a scripted fake model driven through the real ADK runner before and after: same events,
-    same usage rows, same stored messages;
-  - the conformance suite passing on the ADK backend;
-  - optionally, the baseline configuration run again and compared with stage 0 (up to $6).
+- Ships: the protocol, the request object with its route, a registry of backends, the tool
+  registry as a second list, the error type for later backends, the conformance suite, and
+  ADK registered as the `gemini` backend. Nothing wraps ADK: it raises what it raises
+  today. **(lead)**
+- Proven safe by: the existing prompt hashes (ADR-096); a snapshot of every tool declaration
+  ADK builds, captured from main before the change and compared after; a scripted fake
+  model driven through the real ADK runner before and after (same events, usage rows and
+  stored messages); the conformance suite on the ADK backend; optionally the baseline run
+  again (up to $6).
 - Must not change: any prompt text, `agents/services.py`, `agents/metering.py`, the body of
-  `LibrarianConversation.asend`, the SSE events, anything the reader sees.
+  `LibrarianConversation.asend`, ADK's exceptions, what `sse_turn` logs, the eval's ceiling
+  detection, the SSE events, anything the reader sees.
 
 **Stage 2. The Claude adapter, usable from the eval only (#190, first half).**
 - Ships: the `anthropic` dependency, the Claude backend (loop, sub-agents, search, Analyst
-  output, usage rows, spans), the eval's second backend (appendix A), Claude prices in the
-  prices file. The web app cannot select it.
+  output, usage rows, spans), the eval's second backend (appendix A) with its tracing
+  refusals and ceiling detection (appendix J), Claude prices in the prices file. The web
+  app cannot select it.
 - Proven safe by: the conformance suite on a fake Anthropic client; unit tests of the loop;
-  the eval's trace fixture test extended with a Claude trace; a smoke run of three cases on
-  the owner's key; the adversarial review pass the repo's rules ask for on loop, timeout
-  and retry code.
+  the eval's trace fixture test with a Claude trace; a smoke run of three cases on the
+  owner's key; the adversarial review pass the repo asks for on loop and retry code.
 - Must not change: the Gemini path. `AGENT_BACKEND` and the command-line Claude backend are
   untouched.
 
-**Stage 3. The comparison.** Runs the suite on Claude (question 6) and reports it against
-the baseline. Decides the default preset and whether the shared prompt holds up. No product
-change.
+**Stage 3. The comparison.** Runs the suite on Claude (question 6) with ceilings matched to
+the Gemini eval run, and reports it against the baseline. The report names the framing
+differences (appendix K) and says how many Claude turns would have passed the product
+ceilings. **(lead)** Decides the default preset and whether the shared prompt holds up. No
+product change.
 
 **Stage 4. Claude in web chat (#190, second half).**
 - Ships: routing in `plan_turn`, the per-reply label, the typed error kinds in the SSE
-  stream, the two message columns and the usage columns, and an allow-list so that only
-  the owner's account runs on Claude, on a key the owner puts in Secret Manager.
+  stream, the message and usage columns (appendix J), and an allow-list so that only the
+  owner's account runs on Claude, on a key the owner puts in Secret Manager.
 - Proven safe by: the conformance suite; API tests of routing and of every error kind;
   the owner using it. With the allow-list empty the service behaves exactly as before; a
   test pins that.
@@ -648,7 +656,8 @@ No other package is added. LiteLLM is not used. **(owner)**
 - Handling of the `refusal`, `max_tokens` and `pause_turn` stop reasons, and whether to use
   Anthropic's server-side fallback for refusals (a beta).
 - One client per turn or a shared client with a per-request key.
-- The wait before a "not working" key is tried again.
+- The wait before a "not working" key is tried again, and whether a repeated agent event
+  after a fallback is suppressed.
 - The shape of the new columns and the migration, and where the reader's settings live.
 - Wording of every message the reader sees.
 - An ADR per stage, and the entries in `docs/project_notes/`.
@@ -687,7 +696,8 @@ The eight questions at the top, and these **(call)** items:
 - the same prompt text for both providers in version 1;
 - new columns on `usage` and `messages`;
 - stage 4's allow-list on a key in Secret Manager for the owner's testing;
-- the command-line Claude backend stays as it is.
+- the command-line Claude backend stays as it is;
+- every **(lead)** ruling, collected in appendix J and appendix K.
 
 ## Appendix A. What the Claude adapter must emit for the eval
 
@@ -790,7 +800,7 @@ repeat is 2.16M input and 54,000 output tokens and 70 searches.
 
 | What happened | Signal | Kind | Retry | The reader |
 |---|---|---|---|---|
-| Key invalid, revoked or expired | 401 `authentication_error` | `key_invalid` | no | fallback with notice; key "not working" |
+| Key invalid, revoked or expired | 401 `authentication_error` | `key_invalid` | no | fallback with notice where question 1 allows it, else a message; key "not working" |
 | Key may not use this | 403 `permission_error` | `key_no_permission` | no | same |
 | No credit | the message "Your credit balance is too low..."; 402 `billing_error` exists [status for this case not stated] | `no_credit` | no | same |
 | The reader's own spend limit | 400 `invalid_request_error`, message begins "You have reached your specified API usage limits" | `spend_limit` | no | same |
@@ -811,8 +821,9 @@ The SDK does not retry an error that arrives inside a stream. [V: Claude API err
 | Event | Use here |
 |---|---|
 | `message_start` | start of a call; carries the first usage numbers |
-| `content_block_start` with `tool_use` | report `("tool", name)` or `("agent", name)` |
-| `content_block_start` with `server_tool_use` | the Explorer is searching |
+| `content_block_start` with `tool_use`, in the Librarian's loop | report `("tool", name)`, specialists included |
+| `content_block_start` with `tool_use`, inside a specialist | not reported, as with ADK |
+| `content_block_start` with `server_tool_use` | the Explorer is searching; not reported |
 | `content_block_delta` (`text_delta`, `input_json_delta`, `thinking_delta`, `signature_delta`) | collected by the SDK's final-message helper |
 | `message_delta` | stop reason and cumulative usage, search count included |
 | `message_stop` | end of the call |
@@ -903,7 +914,9 @@ SDK: context7 (`/anthropics/anthropic-sdk-python`) for the streaming helper, the
 classes and the retry loop; PyPI for versions, licences and dependencies.
 
 Code: `origin/main` at 07345a7; `origin/feat/193-eval-suite-part1` at 180e4f2;
-`origin/feat/byok` at e67e9c0; issues #182, #189, #190, #192, #264 and PR #157.
+`origin/feat/byok` at e67e9c0; issues #182, #189, #190, #192, #264 and PR #157. Bug #271. The
+installed ADK 2.14.1 source: `flows/llm_flows/prompt/_identity.py`,
+`flows/llm_flows/context/_fencing.py`, `agents/run_config.py`.
 
 ## Appendix G. Not verified
 
@@ -927,6 +940,10 @@ Code: `origin/main` at 07345a7; `origin/feat/193-eval-suite-part1` at 180e4f2;
 - How Claude's token counts compare with Gemini's for this prompt, the share of input that
   will be cache reads, and how many output tokens thinking adds. All three are estimates.
 - Cloud KMS pricing.
+- Whether `mlflow.genai.evaluate` turns MLflow's Anthropic autologging on by itself.
+- Bug #271 as the model sees it: read in the app code and ADK's source, not yet in a trace.
+- Whether a model call that is cut off is billed, and what usage the stream has reported
+  by then.
 - The seven residuals of PR #157's review.
 - Parallel writes by tools on this code path.
 
@@ -935,27 +952,48 @@ Code: `origin/main` at 07345a7; `origin/feat/193-eval-suite-part1` at 180e4f2;
 Run against every backend on a scripted fake model, with no network, in CI. It checks:
 
 1. each agent's tool set: names, parameters, required fields, descriptions;
-2. each agent's instruction is the rendered prompt file for that backend (by hash);
+2. each agent's instruction carries the rendered prompt file text; for Claude it is
+   exactly that text;
 3. a tool sees the reader, conversation and turn ids when called by the Librarian, by a
    sub-agent, in parallel, and from a worker thread;
 4. the app note reaches the model this turn and appears in no stored message;
-5. history arrives as plain text in order, including a window that starts with an
-   assistant message;
-6. the event sequence for a scripted turn;
+5. history arrives in order (for Claude as user and assistant turns), including a window
+   that starts with an assistant message;
+6. the event sequence for a scripted turn: the Librarian as the only agent event, the
+   specialists as tool events, nothing from inside a specialist;
 7. exactly one usage row per model call, sub-agents included, with the right vendor,
    model, key source and conversation; a failing usage write does not fail the turn;
 8. the reply is the Librarian's final text, or the "(no response)" placeholder;
-9. a model that never stops is cut off at the call ceiling with the typed error;
+9. a model that never stops is cut off at the call ceiling, and the backend's classifier
+   names the failure `call_ceiling`. ADK's classifier is the eval's existing class-name
+   rule, so ADK passes with the exception it raises today;
 10. cancelling the turn stops further model calls;
 11. a provider failure carries no secret in its message, `repr` or arguments (a canary
-    key);
+    key). This binds backends that are handed a credential, which ADK is not in this arc;
 12. the spans a turn emits produce the expected eval records (appendix A);
 13. `close` twice is harmless.
 
-Where ADK's behaviour is not written down (for example what a tool exception becomes), the
-suite first pins what the ADK backend does, and the Claude backend must match it.
+Only two things are pinned from ADK: the prompt file text and the tool declarations.
+**(lead)** ADK's framing of a request (appendix K) is not copied. Where behaviour is
+otherwise unwritten, for example what a tool exception becomes, the Claude backend's own
+tests state it.
 
 ## Appendix I. Notes for the Claude loop
+
+A turn, step by step:
+
+1. `plan_turn` resolves the route. For an own-key turn it decrypts the key once.
+2. `run_turn` sets the turn context and opens the Claude backend with the request.
+3. The adapter builds one client for the turn from the key. Tracing by the SDK is off in
+   web chat, and the SDK is never allowed to find a key in the environment.
+4. The Librarian's request: the prompt file's text as the system text, the registry's
+   tools, the stored history as user and assistant turns, then the note and the reader's
+   message. Caching is requested so the prompt, the tools and the growing loop are read
+   from cache on later calls.
+5. The loop runs as in approach 2. Each call writes a usage row and emits its spans.
+6. The reply is the Librarian's final text. `run_turn` stores both messages as today.
+
+What the loop must respect:
 
 - **Thinking.** It cannot be set to disabled on Opus 5.5 or Sonnet 5.5 (Sonnet has a lower
   setting, `between_tools`). Within a turn, each response's content goes back unchanged,
@@ -990,3 +1028,129 @@ suite first pins what the ADK backend does, and the Claude backend must match it
 - **Caching.** The cache matches a prefix in the order tools, system, messages, and the
   prompt and tools here are constants, so they cache. A 5-minute entry is renewed by each
   read. [V: Prompt caching]
+
+## Appendix J. Rulings after the builder check (lead)
+
+Ruled by the lead engineer on 2026-12-16 after a builder's check of this document. Open to
+the owner's correction.
+
+**Order at the endpoint.**
+1. Resolve the route. A key that is switched off, marked "not working" or over its daily
+   cap counts as no key.
+2. Apply the budget check for that route. For a Gemini route: the tier's daily chat limit,
+   with its 429 before the stream starts, as today. For an own-key route: the reader's cap
+   and the 200 bound.
+3. Only then start the stream. `plan_turn` also records whether a fallback would be
+   allowed (question 1), so nothing reads the database in mid-stream.
+
+**Fallback lives in `run_turn`,** the one driver the web endpoint and the eval share. A
+backend's error carries its kind and whether any tool had started (`tools_ran`). When the
+kind is a key failure, `tools_ran` is false and the plan allows a fallback, `run_turn`
+marks the key "not working", sends a notice event, opens the Gemini backend with the same
+request and carries on. Events already sent stay sent; that is at most the Librarian's
+agent event, and whether its repeat is suppressed is the builder's choice. In every other
+case the turn ends with an error event that carries the kind. The eval's route allows no
+fallback, so an eval turn that fails stays failed.
+
+**Counting own-key turns.** No record exists today for every attempted turn: messages are
+stored only after a successful reply, and usage rows carry the conversation but not the
+turn. [V: `chat/turn.py`, `db/models.py`] The smallest record that does the job is a
+nullable `turn_id` on usage rows, filled from the turn context when a row is written, for
+both providers. The count for the cap and for the bound:
+
+```sql
+SELECT count(DISTINCT turn_id) FROM usage
+WHERE user_id = :reader AND key_source = 'reader'
+  AND created_at >= :start_of_utc_day
+```
+
+- A turn counts as soon as one of its model calls has returned, whether or not the turn
+  finished.
+- A reader who retries a failing turn ten times: if each attempt fails part-way, ten turns
+  are counted. If the key is rejected on the first request, none is counted and nothing
+  was spent; the key is then "not working", so the other nine are ordinary free turns.
+- Residual: a call cut off before it returns writes no row, so a turn cancelled during its
+  first call is not counted. No tool has run by then, so Shelfwright has spent nothing. The
+  adapter should still write a row for a cut-off call from the usage the stream reported.
+- The free limit keeps counting stored reader messages, less those whose reply the reader's
+  key paid for (the message columns below).
+
+**Stage 1 and errors.** Stage 1 wraps nothing on the ADK side. ADK raises what it raises
+today, `sse_turn` logs what it logs today, and the eval's ceiling detection by class name
+(`LlmCallsLimitExceededError`) keeps working. [V: eval branch `evals/runner.py`] The typed
+error binds backends added later. Every "no behaviour change" in this document means this.
+In the conformance suite each backend supplies a classifier from an exception to a kind:
+ADK's is the eval's class-name rule, Claude's reads the kind from the typed error.
+
+**The tool registry in stage 1** is a second list beside `agents/services.py`, which does
+not change. The test that compares the registry with ADK's declarations keeps them in
+step. ADK reading its tools from the registry is its own PR, after the comparison (stage 3)
+at the earliest, proven by the declaration snapshot not changing.
+
+**Routes.** In stage 1 a Gemini route holds the provider and whose key pays, nothing more.
+Gemini's model per agent stays in the environment, read when the mesh is built, as today;
+nothing changes the environment per turn. `run_turn` keeps its `open_conversation`
+argument.
+- Web: `plan_turn(user_id)` builds the route from the database, and the endpoint's opener
+  picks the backend from it.
+- Eval: the runner builds a route from its configuration (`backend = "claude"`, a model per
+  agent, the key from the environment) and hands it to `plan_turn`. Its cloned readers
+  need no key row.
+
+**Ceilings in the comparison.** Web chat on Gemini has no turn timeout and no call ceiling
+of its own: ADK's default is 500 calls per run. The eval sets 60 calls per agent run and
+300 seconds for itself. [V: eval branch `evals/configs/baseline.toml`; ADK `run_config.py`]
+The eval runs Claude with ceilings matched to the Gemini eval run, so neither side fails on
+a limit the other lacks, and reports separately how many Claude turns would have passed
+the product ceilings (30 calls, 240 seconds, the token ceilings). The eval's ceiling
+detection learns the Claude error kind in stage 2.
+
+**Tracing in the eval.** `configure_tracing` turns MLflow's Anthropic autologging off
+explicitly, as it does for Gemini. The SDK's own spans stay off, and its content capture is
+pinned to metadata only in case a span appears anyway. Two refusals, not reminders:
+- before any paid call, one call through a stub transport must produce exactly one model
+  span and no span carrying message content from the SDK, or the run does not start;
+- a case whose trace shows either one stops the run under the existing stop rules.
+
+Whether `evaluate()` turns the Anthropic flavour on by itself is not verified. Stage 2
+checks.
+
+**Columns.** All nullable, all in stage 4's migration. Stage 2 needs none: the eval prices
+from spans.
+
+| Table | Column | Holds |
+|---|---|---|
+| `usage` | `turn_id` | the turn a model call belongs to |
+| `usage` | `cache_read_input_tokens`, `cache_write_input_tokens`, `search_requests` | what pricing a Claude call needs |
+| `messages` | `provider` | `gemini` or `anthropic`; empty reads as Gemini |
+| `messages` | `model` | the Librarian's model, or the preset |
+| `messages` | `key_source` | `app` or `reader` |
+| `messages` | `fallback_reason` | the error kind, when the reply came from a fallback |
+
+- `usage` already names the provider in its `vendor` column, so no provider column is
+  added there. [V: `db/models.py`]
+- `key_source` says who paid. `app`: any key Shelfwright or its operator supplies, so eval
+  runs and stage 4 turns on the owner's key are `app` with vendor `anthropic` and never
+  count toward a reader's bound. `reader`: a reader's own key.
+- `byok` is left to the parked Gemini work. The `byok` tier is decided by a
+  `user_credentials` row with vendor `gemini`, not by this column, so a Claude key cannot
+  set off its tenfold budgets. [V: `core/tiers.py`]
+
+## Appendix K. What each model receives
+
+The prompt files are the same for both providers. The requests are not. **(lead)** The
+Claude adapter sends clean input and does not copy ADK's framing, so the stage 3
+comparison is "model plus framing", and its report names every row below.
+
+| | Gemini through ADK today | Claude adapter |
+|---|---|---|
+| System text | the prompt file plus a line ADK adds to every agent: "You are an agent. Your internal name is ... The description about you is ..." [V: ADK `prompt/_identity.py`] | the prompt file only |
+| The Librarian's earlier replies | user-role blocks: "For context: below is a transcript of what another agent did ... [librarian] said:" (bug #271) [V: `agents/runtime.py`, ADK `context/_fencing.py`; not yet seen in a trace] | assistant turns |
+| The Analyst's structured answer | a set-model-response tool that ADK adds [V: eval trace fixture] | JSON output, no extra tool |
+| Tool declarations | built by ADK from the signatures | built by the registry from the same signatures |
+| The Explorer's search | Google Search | Anthropic web search |
+| Thinking | the model's default | cannot be switched off on Opus 5.5 or Sonnet 5.5 |
+
+Fixing #271 changes what Gemini sees on every multi-turn case, so it waits for the
+baseline. Fixed and measured before the comparison, it removes the largest difference.
+Recommended order: baseline, #271, comparison.
