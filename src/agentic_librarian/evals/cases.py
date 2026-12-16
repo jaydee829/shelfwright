@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from agentic_librarian.core.formats import CANONICAL_FORMATS
+from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -121,6 +122,9 @@ class Expect(_Strict):
         unknown = [n for pair in pairs for n in pair if n not in KNOWN_TOOL_NAMES]
         if unknown:
             raise EvalInputError(f"unknown tool or agent name {', '.join(repr(n) for n in unknown)}")
+        same = [first for first, second in pairs if first == second]
+        if same:
+            raise EvalInputError(f"a pair needs two different names; got {', '.join(repr(n) for n in same)} twice")
         return pairs
 
 
@@ -312,6 +316,17 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
             if case.reader not in readers:
                 raise CaseFileError(
                     f"{path.name}: case {case.id!r}: field 'reader': unknown reader {case.reader!r}; known: {', '.join(sorted(readers))}"
+                )
+            titled = [
+                number
+                for number, step in enumerate(case.steps, start=1)
+                if step.expect is not None and step.expect.picks is not None and step.expect.picks.expect_titles
+            ]
+            if case.reader in REAL_READERS and titled:
+                # A title fragment in a real reader's case would hint at what they read.
+                raise CaseFileError(
+                    f"{path.name}: case {case.id!r}: step {titled[0]}: field 'expect.picks.expect_titles': "
+                    f"not allowed for the real reader {case.reader!r}; their cases name no title"
                 )
             if case.id in origin:
                 raise CaseFileError(f"{path.name}: case {case.id!r}: duplicate case id (also in {origin[case.id]})")

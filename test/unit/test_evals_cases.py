@@ -577,3 +577,20 @@ def test_a_variant_spelling_of_a_format_is_refused_so_the_scorer_compares_canoni
 
 def test_holdout_without_a_recommend_step_is_refused(tmp_path: Path) -> None:
     _refused(tmp_path, _with_holdout(_one_case(_say("answer"))), "c1", "holdout", "recommend")
+
+
+def test_calls_in_order_pair_of_one_name_twice_is_refused(tmp_path: Path) -> None:
+    body = _one_case(_say("recommend", 'calls_in_order = [["save_to_read", "save_to_read"]]\n'))
+    _refused(tmp_path, body, "c1", "step 1", "calls_in_order", "save_to_read")
+
+
+def test_expect_titles_in_a_real_readers_case_is_refused(tmp_path: Path) -> None:
+    reader = "reader_a"
+    body = _one_case(_say("recommend", '[case.steps.expect.picks]\nexpect_titles = ["Dune"]\n'), reader=reader)
+    _refused(tmp_path, body, "c1", "expect_titles", reader)
+
+
+def test_expect_titles_in_a_made_up_readers_case_loads(tmp_path: Path) -> None:
+    _write(tmp_path, _one_case(_say("recommend", '[case.steps.expect.picks]\nexpect_titles = ["Dune"]\n')))
+
+    assert load_cases(tmp_path, _READERS)[0].steps[0].expect.picks.expect_titles == ["Dune"]

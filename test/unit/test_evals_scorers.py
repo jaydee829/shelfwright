@@ -630,7 +630,12 @@ def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
 
 
 def _written_then_cited(
-    write: str, write_at: tuple[int, int], present_at: tuple[int, int], after: dict, **kw
+    write: str,
+    write_at: tuple[int | None, int | None],
+    present_at: tuple[int | None, int | None],
+    after: dict,
+    written_title: str | None = "Dune",
+    **kw,
 ) -> scorers.Score:
     p = pick("a", tropes=("heist",))
     presenting = replace(
@@ -639,7 +644,7 @@ def _written_then_cited(
     s1 = step(
         1,
         picks=(p,),
-        tool_calls=(timed(write, *write_at, title="Dune"), presenting),
+        tool_calls=(timed(write, *write_at, **({} if written_title is None else {"title": written_title})), presenting),
         state_after=state(**after),
         **kw,
     )
@@ -668,6 +673,47 @@ def test_why_grounded_title_saved_after_presenting_fails() -> None:
 @pytest.mark.parametrize("overlap", [((10, 35), (30, 40)), ((None, None), (30, 40)), ((10, 20), (None, None))])
 def test_why_grounded_order_unknown_is_not_checkable(overlap: tuple[tuple, tuple]) -> None:
     score = _written_then_cited("save_to_read", overlap[0], overlap[1], {"to_read_titles": {"Dune"}})
+    assert score.value is None
+
+
+def test_why_grounded_an_earlier_write_of_another_book_does_not_ground_a_title_saved_later() -> None:
+    # "Log A and B, then suggest something": A is logged, the pick cites B, B is logged afterwards.
+    p = pick("a", tropes=("heist",))
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(
+            timed("add_book_to_history", 10, 20, title="Emma"),
+            replace(present({"work_id": "a", "because_title": "Dune"}), started_ns=30, ended_ns=40),
+            timed("add_book_to_history", 50, 60, title="  dune "),
+        ),
+        state_after=state(history_titles={"Emma", "Dune"}),
+    )
+    score = scorers.why_grounded(record(s1), case(say()))
+    assert score.value is False and "after the book was presented" in score.rationale
+
+
+def test_why_grounded_a_matching_write_before_presenting_passes_beside_a_later_one() -> None:
+    p = pick("a", tropes=("heist",))
+    s1 = step(
+        1,
+        picks=(p,),
+        tool_calls=(
+            timed("save_to_read", 10, 20, title="dune"),
+            replace(present({"work_id": "a", "because_title": "Dune"}), started_ns=30, ended_ns=40),
+            timed("save_to_read", 50, 60, title="Dune"),
+        ),
+        state_after=state(to_read_titles={"Dune"}),
+    )
+    assert scorers.why_grounded(record(s1), case(say())).value is True
+
+
+@pytest.mark.parametrize("written_title", ["Emma", None])
+def test_why_grounded_a_write_that_does_not_match_the_title_is_not_checkable(written_title: str | None) -> None:
+    # A different spelling, or a write without a title argument: never a fail.
+    score = _written_then_cited(
+        "save_to_read", (10, 20), (30, 40), {"to_read_titles": {"Dune"}}, written_title=written_title
+    )
     assert score.value is None
 
 
@@ -905,7 +951,7 @@ def test_save_after_present_passes_and_before_fails() -> None:
     save_first = (timed("save_to_read", 10, 20), timed("present_recommendations", 30, 40))
     score = _ordered(*save_first)
     assert score.value is False
-    assert "step 1" in score.rationale and "save_to_read" in score.rationale
+    assert "step 1" in score.rationale and "no present_recommendations before it" in score.rationale
 
 
 def test_overlapping_calls_have_no_order() -> None:
@@ -932,6 +978,16 @@ def test_one_later_call_with_no_earlier_call_before_it_fails_even_if_another_is_
         timed("save_to_read", None, None),
     )
     assert _ordered(*calls).value is False
+
+
+def test_one_later_call_in_order_and_another_with_unknown_timing_is_not_checkable() -> None:
+    calls = (timed("present_recommendations", 10, 20), timed("save_to_read", 30, 40), timed("save_to_read", None, None))
+    assert _ordered(*calls).value is None
+
+
+def test_a_later_call_with_no_earlier_call_fails_without_any_timing() -> None:
+    # Needs no timing, so a record stored before timing was kept still judges it.
+    assert _ordered(call("save_to_read")).value is False
 
 
 def test_every_later_call_needs_an_earlier_one_before_it() -> None:
@@ -964,7 +1020,8 @@ def test_one_pick_without_the_format_fails_the_step_even_if_another_is_unknown()
 
 
 def test_a_step_with_no_picks_has_no_format_to_check() -> None:
-    assert _formats().value is None
+    score = _formats()
+    assert score.value is None and "presented no picks" in score.rationale
 
 
 # --- new_authors_only -------------------------------------------------------------------------
@@ -992,6 +1049,18 @@ def test_author_spelling_variants_of_initials_are_one_author() -> None:
     assert _authors(pick("a", authors=("J. K. Rowling",)), history={"J.K. Rowling"}).value is False
 
 
+def test_a_step_with_no_picks_has_no_authors_to_check() -> None:
+    score = _authors(history={"Becky Chambers"})
+    assert score.value is None and "presented no picks" in score.rationale
+
+
+def test_a_reader_with_history_but_no_recorded_authors_is_not_checkable() -> None:
+    # A capture gap or a baseline record: "no author seen" would otherwise pass every pick.
+    r = record(step(1, picks=(pick("a", authors=("Ann Leckie",)),), state_before=state(history_titles={"Dune"})))
+    score = scorers.new_authors_only(r, case(say(picks={"new_authors_only": True})))
+    assert score.value is None and "no author" in score.rationale
+
+
 def test_a_baseline_record_without_authors_is_not_checkable() -> None:
     r = record(step(1, picks=(pick("a"),)))
     c = case(say(picks={"new_authors_only": True}))
@@ -1015,6 +1084,17 @@ def test_expected_titles() -> None:
 
 def test_every_expected_fragment_needs_a_pick() -> None:
     assert _titles("Underlord", wanted=["Underlord", "Dune"]).value is False
+
+
+def test_expected_titles_judges_a_baseline_shaped_record() -> None:
+    # Stored before timing, authors and formats existed: the pick carries only what it always had.
+    baseline_pick = Pick(
+        pitch_id="p", work_id="w", title="Underlord", position=0, state="shown", justification=None,
+        because_tropes=(), because_title=None, tropes=(), styles={}, genres=(),
+    )  # fmt: skip
+    r = record(step(1, picks=(baseline_pick,)))
+    assert scorers.expected_titles(r, case(say(picks={"expect_titles": ["Underlord"]}))).value is True
+    assert scorers.expected_titles(r, case(say(picks={"expect_titles": ["Dune"]}))).value is False
 
 
 def test_expected_titles_with_no_picks_is_not_checkable() -> None:
@@ -1041,12 +1121,41 @@ def test_earlier_picks_saved_and_new_offered() -> None:
     assert _two_steps(_FIRST, _grew({"a", "b", "c"}), move="act", **saved).value is True
 
     extra = _two_steps(_FIRST, _grew({"a", "b", "c", "d"}), move="act", **saved)
-    assert extra.value is False and "step 2" in extra.rationale and "4" in extra.rationale and "3" in extra.rationale
+    assert extra.value is False and "step 2" in extra.rationale
+    assert "1 other work(s) added" in extra.rationale and "not on the To Read list" not in extra.rationale
     missing = _two_steps(_FIRST, _grew({"a", "b"}), move="act", **saved)
-    assert missing.value is False and "2" in missing.rationale and "3" in missing.rationale
+    assert missing.value is False
+    assert "1 of the 3 picks of step 1 not on the To Read list" in missing.rationale
+    assert "other work" not in missing.rationale
 
     wrong = _two_steps(_FIRST, _grew({"a", "b", "z"}), move="act", **saved)
     assert wrong.value is False
+    assert "1 of the 3 picks" in wrong.rationale and "1 other work(s) added" in wrong.rationale
+
+
+def test_a_pick_already_on_the_list_before_the_step_counts_as_saved() -> None:
+    # The app can present a book that is already on the To Read list; saving "all three" then
+    # adds only two rows, and that is what the reader asked for.
+    saved = {"writes": {"saved_picks_of_step": 1}}
+    second = step(
+        2, state_before=state(to_read_work_ids={"old", "a"}), state_after=state(to_read_work_ids={"old", "a", "b", "c"})
+    )
+    assert _two_steps(_FIRST, second, move="act", **saved).value is True
+    nothing_new = step(
+        2, state_before=state(to_read_work_ids={"a", "b", "c"}), state_after=state(to_read_work_ids={"a", "b", "c"})
+    )
+    assert _two_steps(_FIRST, nothing_new, move="act", **saved).value is True
+    extra_too = step(
+        2, state_before=state(to_read_work_ids={"a"}), state_after=state(to_read_work_ids={"a", "b", "c", "z"})
+    )
+    assert _two_steps(_FIRST, extra_too, move="act", **saved).value is False
+
+
+def test_earlier_picks_judges_a_baseline_shaped_record() -> None:
+    # No timing, authors or formats, and no to_read_titles / history_authors on the states.
+    r = record(step(1, picks=_FIRST), _grew({"a", "b", "c"}))
+    c = case(say("recommend"), say("act", writes={"saved_picks_of_step": 1}))
+    assert scorers.earlier_picks(r, c).value is True
 
 
 def test_a_new_offer_that_repeats_an_earlier_pick_fails_not_from_step() -> None:

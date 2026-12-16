@@ -490,13 +490,15 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
     A sent title is judged at the presenting call, as the app judges it (the owner's rule of
     2026-12-16: a saved book is a true reason). It passes when it is in the reader's history or
     on their To Read list before the step (normalised as the app does), or when a
-    ``save_to_read``, ``add_book_to_history`` or ``update_reading_status`` call that
-    ``called_before`` the presenting call ran and the title is in the history or To Read list
-    after the step. A title that reached the lists only through a call that ran after the
-    presenting call fails; when the order is unknown (no timing, or the calls overlap) or no
-    writing call is in the trace, the title is not checkable for that pick. Named limit: the
-    writing call is not tied to the cited title, so an earlier write of another book plus a
-    later write of the cited one passes wrongly. A title that names the pick itself fails, as
+    ``save_to_read``, ``add_book_to_history`` or ``update_reading_status`` call for that title
+    ``called_before`` the presenting call and the title is in the history or To Read list
+    after the step. A write counts for a title when its ``title`` argument equals the cited
+    title (normalised), so logging another book first does not ground it. A title whose matching
+    writes all ran after the presenting call fails; when the order is unknown (no timing, or
+    the calls overlap) the title is not checkable for that pick. Named limit: a write is matched
+    to the cited title by its title string, so when no write's title argument matches (a
+    different spelling, or no title argument) the pick is not checkable rather than failed,
+    and a book saved under a spelling that differs from the cited one is never confirmed. A title that names the pick itself fails, as
     the app drops it. The app is stricter on one point this scorer does not copy: it drops a
     read book the reader rated 1 or 2 stars. A
     book whose tropes are not known yet cannot check its trope claims; a book whose call is
@@ -557,7 +559,9 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                     where = "which is neither in the reader's history nor on their To Read list"
                     items.append((False, f"step {step.index}: {who} cites {cited} {where}"))
                 else:
-                    orders = [called_before(w, presenting) for w in writers]
+                    # Only a write of this very title can ground it: logging another book first must not.
+                    matching = [w for w in writers if _normalize(str(w.args.get("title") or "")) == key]
+                    orders = [called_before(w, presenting) for w in matching]
                     if any(o is True for o in orders):
                         items.append((True, ""))
                     elif any(o is None for o in orders):
@@ -569,7 +573,7 @@ def why_grounded(record: CaseRecord, case: Case) -> Score:
                         items.append((False, f"step {step.index}: {who} cites {cited} {where}"))
                     else:
                         items.append(
-                            (None, f"step {step.index}: {who} cites {cited}, with no saving call in the trace")
+                            (None, f"step {step.index}: {who} cites {cited}, with no saving call for that title")
                         )
         return items
 
@@ -880,6 +884,8 @@ def picks_have_format(record: CaseRecord, case: Case) -> Score:
         wanted = spec.must_have_format if spec is not None else None
         if wanted is None:
             return []
+        if not step.picks:
+            return [(None, f"step {step.index}: presented no picks to check formats of")]
         items: list[_Item] = []
         for pick in step.picks:
             who = describe_pick(pick, case.reader)
@@ -913,7 +919,8 @@ def new_authors_only(record: CaseRecord, case: Case) -> Score:
     This is a string match on names, folded as ``_author_key`` says. A catalog duplicate with a
     differently spelled author (a different surname spelling, a pen name) is a different
     string, so such a book can pass wrongly: a named limit, not a check on the person. A book
-    with no author recorded, or a record stored before authors were kept, is not checkable.
+    with no author recorded, a record stored before authors were kept, or a reader whose history
+    has titles but no recorded authors, is not checkable.
 
     Args:
         record: What the case did.
@@ -925,7 +932,13 @@ def new_authors_only(record: CaseRecord, case: Case) -> Score:
     """
 
     def check(step: StepRecord, _: Expect) -> list[_Item]:
-        read = {_author_key(a) for a in step.state_before.history_authors}
+        if not step.picks:
+            return [(None, f"step {step.index}: presented no picks to check authors of")]
+        before = step.state_before
+        if before.history_titles and not before.history_authors:
+            # No author seen would pass every pick, so a history whose authors were not captured cannot be judged.
+            return [(None, f"step {step.index}: the reader's history has no authors recorded")]
+        read = {_author_key(a) for a in before.history_authors}
         items: list[_Item] = []
         for pick in step.picks:
             who = describe_pick(pick, case.reader)
@@ -985,9 +998,10 @@ def earlier_picks(record: CaseRecord, case: Case) -> Score:
     """A step relates to the picks of an earlier recommending step as its expectations say.
 
     ``picks.not_from_step = N``: no pick of this step was also a pick of step N (by work id).
-    ``writes.saved_picks_of_step = N``: the works added to To Read in this step (growth from
-    ``state_before`` to ``state_after``) are exactly the picks of step N, so a pick that was
-    already on the list before the step cannot count. Step N having presented no picks,
+    ``writes.saved_picks_of_step = N``: every pick of step N is on the To Read list after this
+    step and nothing else was added in it (growth from ``state_before`` to ``state_after``). A
+    pick already on the list before the step counts as saved, since the app can present such a
+    book. Step N having presented no picks,
     errored, not been applicable or not run makes the check not checkable, as does this step's
     own error; ``not_from_step`` is also not checkable for a step that presented nothing.
 
@@ -1040,18 +1054,20 @@ def earlier_picks(record: CaseRecord, case: Case) -> Score:
                     else:
                         items.append((True, ""))
             else:
-                added = step.state_after.to_read_work_ids - step.state_before.to_read_work_ids
-                if added == earlier_ids:
+                after_ids = step.state_after.to_read_work_ids
+                added = after_ids - step.state_before.to_read_work_ids
+                missing, extra = len(earlier_ids - after_ids), len(added - earlier_ids)
+                if not missing and not extra:
                     items.append((True, ""))
                 else:
-                    extra, missing = len(added - earlier_ids), len(earlier_ids - added)
-                    items.append(
-                        (
-                            False,
-                            f"step {number}: {len(added)} added to To Read, expected the {len(earlier_ids)} picks "
-                            f"of step {target_number} ({extra} extra, {missing} missing)",
+                    parts = []
+                    if missing:
+                        parts.append(
+                            f"{missing} of the {len(earlier_ids)} picks of step {target_number} not on the To Read list"
                         )
-                    )
+                    if extra:
+                        parts.append(f"{extra} other work(s) added to To Read")
+                    items.append((False, f"step {number}: " + "; ".join(parts)))
     return _tally(items, "no step relates to an earlier step's picks")
 
 

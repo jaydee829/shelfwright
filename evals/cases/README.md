@@ -96,7 +96,7 @@ check pass quietly.
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
 | `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
 | `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
-| `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Not for real readers, whose cases hold no titles. |
+| `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
 | `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
 
 The `must_not_have_*` checks judge only the step they are written in; a later step that wants
@@ -119,7 +119,7 @@ on it.
 | `history_added` | Books newly in the reader's history during the step: works read after it that were not read before it. A re-read of a book already in the history adds a row but counts 0 here, so a re-read cannot be checked this way. |
 | `to_read_added` | Books newly on the To Read list (saved or reading) during the step. |
 | `dismissed_added` | Books newly dismissed during the step. |
-| `saved_picks_of_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: the books added to To Read in this step are exactly that step's picks (no more, no fewer). A pick already on the list before the step cannot count as added. Not checkable when that step presented nothing or errored. |
+| `saved_picks_of_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: every pick of that step is on the To Read list after this step, and no other book was added in it. A pick that was already on the list before the step counts as saved. Not checkable when that step presented nothing or errored. |
 
 Unknown fields are refused everywhere, so a typo such as `exclude_expcted` fails loudly
 instead of being ignored.
