@@ -662,3 +662,17 @@ def test_another_clone_failure_is_not_called_in_use(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: _Full())
     with pytest.raises(OperationalError):
         snapshot.clone_database(_ADMIN_URL, "eval_base_20261215", "eval_test_x")
+
+
+@pytest.mark.parametrize("name", ["eval_base_20261215", "agentic_librarian", "postgres", "eval_", 'eval_x"; --'])
+def test_drop_eval_database_refuses_templates_and_non_eval_names(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(snapshot, "create_engine", _refuse_engine)
+    with pytest.raises(NotAnEvalDatabaseError):
+        snapshot.drop_eval_database(_ADMIN_URL, name)
+
+
+def test_drop_eval_database_drops_a_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _FakeServer()
+    monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
+    snapshot.drop_eval_database(_ADMIN_URL, "eval_scratch_one")
+    assert any('DROP DATABASE IF EXISTS "eval_scratch_one" WITH (FORCE)' in sql for sql in server.statements)

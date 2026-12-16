@@ -611,6 +611,27 @@ def drop_run_database(admin_url: str, name: str) -> None:
             local, or the server is Cloud SQL.
     """
     _check_identifier(name, _RUN_ID, RUN_PREFIX)
+    _drop(admin_url, name)
+
+
+def drop_eval_database(admin_url: str, name: str) -> None:
+    """Drop any local ``eval_`` database that is not a template: run databases and ``db clone`` copies.
+
+    Args:
+        admin_url: URL of a local maintenance database with CREATEDB.
+        name: ``eval_<[a-z0-9_]>``, not ``eval_base_*``.
+
+    Raises:
+        NotAnEvalDatabaseError: If the name is a template's or not an ``eval_`` identifier,
+            the admin URL is not local, or the server is Cloud SQL.
+    """
+    if name.startswith(TEMPLATE_PREFIX):
+        raise NotAnEvalDatabaseError(f"refusing to drop {name}: it is a template")
+    _check_identifier(name, _RUN_ID, EVAL_DB_PREFIX)
+    _drop(admin_url, name)
+
+
+def _drop(admin_url: str, name: str) -> None:
     _local_eval_url(admin_url, name)
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", hide_parameters=True)
     try:

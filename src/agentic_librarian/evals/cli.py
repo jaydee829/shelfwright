@@ -370,7 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(db, "clone", cmd_db_clone, "copy the template under a new eval_ name")
     sub.add_argument("--as", dest="as_name", required=True, help="the new database's name (eval_...)")
     template_option(sub)
-    sub = add(db, "drop", cmd_db_drop, "drop an eval_run_ database")
+    sub = add(db, "drop", cmd_db_drop, "drop a local eval_ database (a run's or a clone; never a template)")
     sub.add_argument("name")
 
     readers = commands.add_parser("readers", help="template readers").add_subparsers(dest="action", required=True)

@@ -158,7 +158,11 @@ def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
 
 
 def test_open_error_propagates_and_stores_nothing(store):
+    built = []
+
     async def _open(**kwargs):
+        # The opener had built a conversation before it failed: run_turn never received it.
+        built.append(_Conv(kwargs["on_event"]))
         raise RuntimeError("could not open")
 
     store["open_conversation"] = _open
@@ -166,9 +170,10 @@ def test_open_error_propagates_and_stores_nothing(store):
         _run(store)
     assert store["messages"] == []
     assert store["collect"] == []
-    # No conversation object exists, so there is nothing to close: close runs only after a
-    # successful open.
-    assert store["conv"] is None
+    # The open was attempted once; nothing was sent, and close runs only after a successful
+    # open, so the conversation the failed opener built was never closed by run_turn.
+    (conv,) = built
+    assert conv.received == [] and conv.closed == 0
 
 
 # --- plan_turn ------------------------------------------------------------------------------

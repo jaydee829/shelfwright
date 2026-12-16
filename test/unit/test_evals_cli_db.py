@@ -308,13 +308,13 @@ def test_db_restore_uses_the_newest_snapshot_and_prints_counts(
     assert TEMPLATE in out and "works" in out and "10" in out and "pw-local-123" not in out
 
 
-@pytest.mark.parametrize("name", [TEMPLATE, "eval_base_x", "agentic_librarian", "eval_test", "postgres"])
+@pytest.mark.parametrize("name", [TEMPLATE, "eval_base_x", "agentic_librarian", "eval_", "eval_X", "postgres"])
 def test_db_drop_refuses_templates_and_anything_but_a_run_database(
     name: str, files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
     dropped: list[str] = []
-    monkeypatch.setattr(cli_db, "drop_run_database", lambda admin, n: dropped.append(n))
+    monkeypatch.setattr(cli_db, "drop_eval_database", lambda admin, n: dropped.append(n))
 
     assert cli.main(["db", "drop", name]) == 1
 
@@ -327,11 +327,13 @@ def test_db_drop_drops_a_run_database(
 ) -> None:
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
     dropped: list[tuple[str, str]] = []
-    monkeypatch.setattr(cli_db, "drop_run_database", lambda admin, n: dropped.append((admin, n)))
+    monkeypatch.setattr(cli_db, "drop_eval_database", lambda admin, n: dropped.append((admin, n)))
 
     assert cli.main(["db", "drop", "eval_run_20261215_ab12cd34_1"]) == 0
+    # A `db clone` copy is dropped the same way.
+    assert cli.main(["db", "drop", "eval_scratch_one"]) == 0
 
-    assert dropped == [(LOCAL_ADMIN, "eval_run_20261215_ab12cd34_1")]
+    assert dropped == [(LOCAL_ADMIN, "eval_run_20261215_ab12cd34_1"), (LOCAL_ADMIN, "eval_scratch_one")]
     assert "eval_run_20261215_ab12cd34_1" in capsys.readouterr().out
 
 

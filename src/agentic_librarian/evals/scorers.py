@@ -15,8 +15,7 @@ evidence. For the two real readers they name pick positions and work ids, never 
 (``describe_pick``).
 
 The pure functions need no MLflow. ``mlflow_scorers()`` wraps them for ``mlflow.genai.evaluate``
-and imports MLflow only when called; ``MLFLOW_SCORERS`` is the same list, built on first
-access by a module-level ``__getattr__``.
+and imports MLflow only when called.
 """
 
 from __future__ import annotations
@@ -844,12 +843,3 @@ def mlflow_scorers() -> list[Scorer]:
         One MLflow scorer per entry of ``SCORER_FUNCTIONS``, in order.
     """
     return [_wrap(name, fn) for name, fn in SCORER_FUNCTIONS.items()]
-
-
-def __getattr__(name: str) -> list[Scorer]:
-    # Lazy so that importing the pure scorers does not import MLflow.
-    if name == "MLFLOW_SCORERS":
-        built = mlflow_scorers()
-        globals()["MLFLOW_SCORERS"] = built  # later accesses find the attribute and skip this hook
-        return built
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

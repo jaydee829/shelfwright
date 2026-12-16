@@ -33,10 +33,9 @@ from agentic_librarian.evals.guard import assert_eval_database, assert_not_cloud
 from agentic_librarian.evals.personas import load_personas, template_email
 from agentic_librarian.evals.snapshot import (
     MANIFEST_FILE,
-    RUN_PREFIX,
     TEMPLATE_PREFIX,
     clone_database,
-    drop_run_database,
+    drop_eval_database,
     load_manifest_file,
     restore_template,
     snapshot_directory,
@@ -272,18 +271,18 @@ def cmd_db_clone(args: argparse.Namespace) -> int:
     admin = admin_url()
     template = resolve_template(admin, args.template)
     clone_database(admin, template, name)
-    print(f"Created {name} from {template}. Drop it with your Postgres tools when done.")
+    print(f"Created {name} from {template}. Drop it with `librarian-eval db drop {name}` when done.")
     return 0
 
 
 def cmd_db_drop(args: argparse.Namespace) -> int:
-    """Drop a run database; templates and anything not named ``eval_run_`` are refused."""
+    """Drop a local eval database: a run's (``eval_run_*``) or a ``db clone`` copy; never a template."""
     name = args.name
     if name.startswith(TEMPLATE_PREFIX):
         raise RefusedError(f"refusing to drop {name}: it is a template")
-    if not name.startswith(RUN_PREFIX):
-        raise RefusedError(f"refusing to drop {name}: only {RUN_PREFIX}* databases are dropped here")
-    drop_run_database(admin_url(), name)
+    if not _CLONE_NAME.fullmatch(name) or len(name) > _MAX_IDENTIFIER:
+        raise RefusedError(f"refusing to drop {name}: only eval_<[a-z0-9_]> databases are dropped here")
+    drop_eval_database(admin_url(), name)
     print(f"Dropped {name} (if it existed).")
     return 0
 

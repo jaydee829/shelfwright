@@ -855,8 +855,3 @@ def test_mlflow_scorers_round_trip_through_json() -> None:
     unchecked = wrapped["tools_expected"].run(outputs=r.to_dict(), expectations={"case": c.model_dump(mode="json")})
     assert unchecked.value is None
     assert unchecked.rationale
-
-
-def test_mlflow_scorers_attribute_is_lazy_and_matches() -> None:
-    assert [s.name for s in scorers.MLFLOW_SCORERS] == list(scorers.SCORER_FUNCTIONS)
-    assert scorers.MLFLOW_SCORERS is scorers.MLFLOW_SCORERS
