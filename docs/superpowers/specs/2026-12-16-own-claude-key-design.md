@@ -1,9 +1,9 @@
 # A reader's own Claude key for the chat agents (GH #192, with #189 and #190)
 
 Full design. Status: the owner answered all eight questions and all seven approaches on
-2026-12-16 (next section). Two items stay open: which loop runs the sub-agents (approach 2,
-decided by a short spike) and whether search and enforced JSON combine (approach 3, decided
-by a four-call probe on the owner's key). It covers the provider-neutral
+2026-12-16 (next section). One item stays open: which loop runs the sub-agents (approach 2, decided by a short
+spike). The probe for search with enforced JSON ran on 2026-12-16: they combine (approach
+3, "The probe: result"). It covers the provider-neutral
 chat backend (#189), Claude as a backend (#190) and the reader's own key (#192), because the
 last one cannot be planned without the first two. Each stage gets its own implementation plan
 later.
@@ -420,6 +420,30 @@ Analyst's and the Critic's shape). The script is written and waits for the key. 
 and a schema combine, the Explorer's list is enforced in one call. If not, the design
 stands: plain-text JSON as today, and a second search-free call only if the eval shows
 malformed lists.
+
+**The probe: result (run 2026-12-16 on the owner's key, four calls, about ten cents).**
+One call of each shape, so this shows what the API accepts, not how often it holds.
+
+| Call | Accepted | What came back |
+|---|---|---|
+| Search + JSON schema, Haiku 5.5 | yes | 2 searches, then one text block that parses as JSON and has the schema's keys. No citations. |
+| Search + JSON schema, Sonnet 5.5 | yes | the same |
+| Search, no schema, Haiku 5.5 (the plain-text shape) | yes | the list wrapped in a Markdown code fence, so it does not parse as it stands |
+| One tool of ours + JSON schema, Haiku 5.5 | yes | the model called the tool first; the final answer was not exercised |
+
+**So the Explorer on Claude sends its list under a JSON schema, in the same request as the
+search.** This replaces "its JSON is not enforced" above. No second call is needed.
+Citations do not come back when a schema is set, so the source of each book is a field of
+the schema (`source_url`), which is what the reader-facing decision (sources kept, not
+shown) needs. Each search call carried about 21,000 input tokens of results. Not checked:
+whether the URLs in that field are the pages actually searched, and how often the schema
+holds over many calls; the stage 2 smoke run looks at both. The Analyst's shape is
+accepted; its final answer under the schema is exercised in stage 2's unit and smoke
+tests.
+
+The Gemini Explorer stays as it is (Gemini refuses a schema together with its search
+tool), so on this one point the two providers differ, and the stage 3 report names it
+with the other differences in appendix K.
 
 ### 4. Where the key lives and how it is protected
 
@@ -1004,6 +1028,15 @@ The SDK does not retry an error that arrives inside a stream. [V: Claude API err
 | "Never fall back" | replaced, if question 1 is answered as recommended |
 
 How a key is checked, replaced and removed:
+- **Key types (added 2026-12-16).** Anthropic's Console now makes three kinds of key that
+  can call Claude: a personal key (linked to the person who made it; the default, and what
+  the owner's own key is, with the prefix `sk-ant-usr`), a service account key, and the
+  older workspace key (`sk-ant-api`). [V: Developer API keys, "Key types", read
+  2026-12-16; the prefixes are from the owner's key and the SDK skill, not from that page]
+  All three are accepted. **The check never judges a key by its prefix, except to refuse
+  an Admin key.** A key can also carry an expiry date chosen when it was made, after which
+  it returns a 401; that is the "key not working" state, and the setup text should suggest
+  "Never" or a long expiry.
 - **On save.** Refuse an Admin key by its prefix. Then list models with the key: a free
   call that proves the key works and shows whether the preset's models are available to
   it. No paid call is made, so credit is not checked, and Settings says so. A key scoped
@@ -1068,11 +1101,12 @@ installed ADK 2.14.1 source: `flows/llm_flows/prompt/_identity.py`,
 
 ## Appendix G. Not verified
 
-- Whether a request with both web search and JSON output is rejected. The pages imply it.
-  One trial on the owner's key in stage 2 settles it; the design works either way.
+- (Settled 2026-12-16 by the probe: a request with both web search and JSON output is
+  accepted, and the citations are dropped. See approach 3.)
 - The HTTP status of a "no credit" response. The message text is documented.
-- The prefix of API keys and Admin keys. The Admin prefix comes from the SDK skill's
-  reference text, not from a page read here.
+- The prefixes of keys. The owner's personal key begins `sk-ant-usr`; the Admin prefix
+  comes from the SDK skill's reference text. No page read here lists prefixes, so the
+  check relies on one only to refuse Admin keys.
 - Whether a rejected request (bad key, no credit) is free of charge. Assumed.
 - The parameter schema ADK gives a specialist tool.
 - Whether FastAPI's validation error would echo a submitted key, and whether the SDK's
