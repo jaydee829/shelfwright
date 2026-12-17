@@ -365,7 +365,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
     """Print the comparison of a base and a candidate set of runs as markdown.
 
     The runs are given as ``--base ... --candidate ...`` or found by ``--comparison`` (the
-    ``eval.comparison`` tag, sides by ``eval.role``). Refuses sides that are not like for like
+    ``eval.comparison`` tag, sides by ``eval.role``; ``--candidate-config`` picks the candidate
+    configuration by ``eval.config`` when several ran under the name). Refuses sides that are not like for like
     (``compare.SideMismatch``, naming each parameter). Exits 1, after printing, when either side
     had a repeat with more than ``report.ERROR_FAIL_SHARE`` of its message steps errored.
     """
@@ -378,7 +379,9 @@ def cmd_compare(args: argparse.Namespace) -> int:
     mlflow.set_tracking_uri(tracking_uri)
     if args.comparison is not None:
         try:
-            base, candidate = compare.find_comparison_runs(review.check_comparison(args.comparison))
+            base, candidate = compare.find_comparison_runs(
+                review.check_comparison(args.comparison), candidate_config=args.candidate_config
+            )
         except MlflowException as error:
             raise _mlflow_refused(error) from None
     else:
@@ -708,6 +711,10 @@ def build_parser() -> argparse.ArgumentParser:
     sides.add_argument("--comparison", help="the runs tagged eval.comparison=<name>, split by eval.role")
     sides.add_argument("--base", nargs="+", metavar="run_id", help="the base runs (one per repeat)")
     sub.add_argument("--candidate", nargs="+", metavar="run_id", help="the candidate runs (with --base)")
+    sub.add_argument(
+        "--candidate-config",
+        help="with --comparison: the candidate configuration (its runs' eval.config tag), when several ran under the name",
+    )
     sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
     sub.add_argument(
         "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
@@ -761,6 +768,8 @@ def main(argv: list[str] | None = None) -> int:
         build_parser().error("--smoke runs one repeat; it takes no --repeats")
     if args.command == "compare" and (args.base is None) != (args.candidate is None):
         build_parser().error("compare takes --base with --candidate, or --comparison alone")
+    if args.command == "compare" and args.candidate_config is not None and args.comparison is None:
+        build_parser().error("--candidate-config goes with --comparison (with --base and --candidate, name the runs)")
     try:
         return args.handler(args)
     except KeyboardInterrupt:

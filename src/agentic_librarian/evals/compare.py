@@ -39,9 +39,13 @@ from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, JudgeContext
 
 MIN_PAIRED_CASES = 5
+# Cannot tell stays out of a judge's pass rate (the owner's default), so a side whose share of
+# it differs by more than this is warned about.
+CANNOT_TELL_WARN_POINTS = 0.10
 DEFAULT_RESAMPLES = 10_000
 COMPARISON_TAG = "eval.comparison"
 ROLE_TAG = "eval.role"
+CONFIG_TAG = "eval.config"
 BASE, CANDIDATE = "base", "candidate"
 HOLDOUT_PREFIX = "holdout_"
 
@@ -335,6 +339,12 @@ class ScorerRow:
         candidate: The candidate side's tally.
         base_agreement: For a judge, its agreement with the owner as the base side read it.
         candidate_agreement: The same for the candidate side.
+        base_coverage: For a judge, (case traces with a counting verdict, case traces it
+            applies to) on the base side (``report.judge_coverage``); (0, 0) otherwise.
+        candidate_coverage: The same for the candidate side.
+
+    A judge's cannot-tell verdicts are each side's ``not_checkable``: out of the pass rate and
+    the paired cases, but shown, and warned about when their share differs between the sides.
     """
 
     name: str
@@ -346,6 +356,8 @@ class ScorerRow:
     candidate: Tally
     base_agreement: Agreement | None = None
     candidate_agreement: Agreement | None = None
+    base_coverage: tuple[int, int] = (0, 0)
+    candidate_coverage: tuple[int, int] = (0, 0)
 
     @property
     def is_judge(self) -> bool:
@@ -443,6 +455,9 @@ class Comparison:
         preferences: The owner's ``owner.preference`` answers on the candidate's traces.
         resamples: The bootstrap resamples behind every interval.
         dropped_judges: Judges left out of the scorer rows (the reason is in ``warnings``).
+        judge_warnings: Of ``warnings``, those about how the judges' verdicts were spread
+            (cannot-tell shares, partly judged sides); shown at the top and under the scorer
+            table too.
     """
 
     base: RunSummary
@@ -456,6 +471,7 @@ class Comparison:
     preferences: Mapping[str, int] = field(default_factory=dict)
     resamples: int = DEFAULT_RESAMPLES
     dropped_judges: tuple[str, ...] = ()
+    judge_warnings: tuple[str, ...] = ()
 
     @property
     def unreliable_sides(self) -> tuple[str, ...]:
@@ -512,6 +528,36 @@ def _judge_drop_warning(name: str, sides: Mapping[str, Sequence[RepeatResult]]) 
         else:
             reasons.append(f"the {label} side was not judged on it")
     return f"{name} left out: " + "; ".join(reasons)
+
+
+def _cannot_tell_share(tally: Tally) -> float | None:
+    judged = tally.passed + tally.failed + tally.not_checkable
+    return tally.not_checkable / judged if judged else None
+
+
+def _judged_cases(repeats: Sequence[RepeatResult], name: str) -> frozenset[str]:
+    return frozenset(r.case.id for repeat in repeats for r in repeat.cases if r.has_verdict(name))
+
+
+def _judge_spread_warnings(
+    row: ScorerRow, base: Sequence[RepeatResult], candidate: Sequence[RepeatResult]
+) -> list[str]:
+    """A cannot-tell share that differs by more than ``CANNOT_TELL_WARN_POINTS``, and sides judged on different cases."""
+    warnings = []
+    shares = (_cannot_tell_share(row.base), _cannot_tell_share(row.candidate))
+    if shares[0] is not None and shares[1] is not None and abs(shares[1] - shares[0]) > CANNOT_TELL_WARN_POINTS:
+        warnings.append(
+            f"{row.name}: the judge said cannot tell on {shares[0]:.1%} of the base side's verdicts and"
+            f" {shares[1]:.1%} of the candidate's; cannot tell is out of the pass rate, so the reading compares"
+            " different shares of the cases"
+        )
+    if _judged_cases(base, row.name) != _judged_cases(candidate, row.name):
+        warnings.append(
+            f"{row.name}: the sides were judged on different sets of cases (base: verdicts on {row.base_coverage[0]}"
+            f" of {row.base_coverage[1]} applicable case traces, candidate: {row.candidate_coverage[0]} of"
+            f" {row.candidate_coverage[1]}); judge the missing traces before reading the row"
+        )
+    return warnings
 
 
 def _scorer_order(names: Iterable[str]) -> list[str]:
@@ -660,8 +706,12 @@ def compare_repeats(
                 candidate_agreement=summaries[CANDIDATE].agreement.get(name)
                 if name.startswith(FEEDBACK_PREFIX)
                 else None,
+                base_coverage=summaries[BASE].judge_coverage.get(name, (0, 0)),
+                candidate_coverage=summaries[CANDIDATE].judge_coverage.get(name, (0, 0)),
             )
         )
+    judge_warnings = [w for row in rows if row.is_judge for w in _judge_spread_warnings(row, base, candidate)]
+    warnings += judge_warnings
 
     per_case = {label: _case_measures(repeats, prices) for label, repeats in sides.items()}
     measure_names = list(dict.fromkeys([*summaries[BASE].measures, *summaries[CANDIDATE].measures]))
@@ -694,25 +744,37 @@ def compare_repeats(
         preferences=dict(preferences or {}),
         resamples=resamples,
         dropped_judges=tuple(dropped),
+        judge_warnings=tuple(judge_warnings),
     )
 
 
 # --- reading MLflow ---------------------------------------------------------------------------
 
 
-def find_comparison_runs(name: str) -> tuple[list[str], list[str]]:
+def find_comparison_runs(name: str, candidate_config: str | None = None) -> tuple[list[str], list[str]]:
     """The base and candidate run ids of a comparison, found by the ``eval.comparison`` tag.
+
+    Each further candidate runs under the same comparison name against the same base runs, so
+    the candidate side can hold several configurations; ``candidate_config`` picks one by the
+    ``eval.config`` tag. The filter string is MLflow's search syntax with the tag key in
+    backticks (it holds a dot); a REST tracking server parses it with the same
+    ``SearchUtils.parse_search_filter`` as a local store (checked in MLflow 3.18.1's source).
+    The configuration filter is applied here, on the runs' tags.
 
     Args:
         name: The comparison's name (``review.check_comparison``).
+        candidate_config: The candidate configuration's name (its runs' ``eval.config`` tag);
+            needed when the candidate side holds more than one.
 
     Returns:
         The base run ids and the candidate run ids, each in start order.
 
     Raises:
         EvalInputError: If the name is malformed, no run carries it, a run carrying it has no
-            ``eval.role`` of base or candidate, its runs are in more than one experiment, or a
-            side has no run.
+            ``eval.role`` of base or candidate, its runs are in more than one experiment, a
+            side has no run, the candidate side holds several configurations and none is
+            chosen (the message lists them and the option to add), or the chosen one has no
+            candidate run.
     """
     review.check_comparison(name)
     import mlflow
@@ -733,8 +795,23 @@ def find_comparison_runs(name: str) -> tuple[list[str], list[str]]:
     experiments = sorted({run.info.experiment_id for run in runs})
     if len(experiments) > 1:
         raise EvalInputError(f"the runs of comparison {name!r} are in different experiments ({', '.join(experiments)})")
+    candidates = [run for run in runs if run.data.tags[ROLE_TAG] == CANDIDATE]
+    configs = sorted({run.data.tags.get(CONFIG_TAG, _MISSING) for run in candidates})
+    if candidate_config is not None:
+        candidates = [run for run in candidates if run.data.tags.get(CONFIG_TAG) == candidate_config]
+        if not candidates:
+            raise EvalInputError(
+                f"comparison {name!r} has no candidate run of configuration {candidate_config!r}; its candidate"
+                f" configurations are {', '.join(configs) or 'none'}"
+            )
+    elif len(configs) > 1:
+        raise EvalInputError(
+            f"comparison {name!r} holds candidate runs of {len(configs)} configurations ({', '.join(configs)});"
+            f" choose one: add --candidate-config {configs[0]} (or another of them)"
+        )
     found = {
-        label: [run.info.run_id for run in runs if run.data.tags[ROLE_TAG] == label] for label in (BASE, CANDIDATE)
+        BASE: [run.info.run_id for run in runs if run.data.tags[ROLE_TAG] == BASE],
+        CANDIDATE: [run.info.run_id for run in candidates],
     }
     missing = [label for label, ids in found.items() if not ids]
     if missing:
@@ -847,6 +924,15 @@ def _agreement(row: ScorerRow, c: Comparison) -> str:
         where = " in the experiment" if summary.agreement_scope == "experiment" else ""
         texts.append(found.describe(where) if found else f"unchecked: 0 labels{where}")
     return texts[0] if texts[0] == texts[1] else f"base: {texts[0]}; candidate: {texts[1]}"
+
+
+def _judge_spread(row: ScorerRow) -> str:
+    """Each side's cannot-tell count, then "verdicts on m of n" for a side judged on fewer traces than apply."""
+    parts = [f"cannot tell: base {row.base.not_checkable}, candidate {row.candidate.not_checkable}"]
+    for label, (judged, applicable) in ((BASE, row.base_coverage), (CANDIDATE, row.candidate_coverage)):
+        if judged < applicable:
+            parts.append(f"{label}: verdicts on {judged} of {applicable} applicable case traces")
+    return "; ".join(parts)
 
 
 def _run_cell(summary: RunSummary, c: Comparison, tracking_uri: str | None) -> str:
@@ -968,6 +1054,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
             f" {report.ERROR_FAIL_SHARE:.0%} of its message steps errored (see Failed turns per side)."
         )
     top = [w for w in c.warnings if w.startswith("this is not a one-change comparison")]
+    top += list(c.judge_warnings)
     lines += [f"Warning: {w}" for w in top]
     if c.unreliable_sides or top:
         lines.append("")
@@ -1009,8 +1096,9 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         " | Base: pooled pass rate (spread across repeats) | Candidate: pooled pass rate (spread across repeats) |"
     )
     lines += [
-        header + (" Judge agreement |" if judges else ""),
-        "|---|---|---|---|---|---|---|---|---|---|" + ("---|" if judges else ""),
+        header
+        + (" Judge agreement | Judge: cannot tell, and verdicts when a side is partly judged |" if judges else ""),
+        "|---|---|---|---|---|---|---|---|---|---|" + ("---|---|" if judges else ""),
     ]
     for row in c.scorers:
         d = row.difference
@@ -1028,9 +1116,13 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         ]
         if judges:
             cells.append(_agreement(row, c) if row.is_judge else "")
+            cells.append(_judge_spread(row) if row.is_judge else "")
         lines.append("| " + " | ".join(cells) + " |")
     if not c.scorers:
         lines.append("No scorer was read on either side.")
+    if c.judge_warnings:
+        lines.append("")
+        lines += [f"Warning: {w}" for w in c.judge_warnings]
     for name in c.dropped_judges:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
 

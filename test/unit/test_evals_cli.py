@@ -667,13 +667,25 @@ def test_compare_by_name_reads_the_sides_the_tags_name(
     from agentic_librarian.evals import compare
 
     report_runs["runs"].update({"b1": _compare_repeat("b1", 5), "c1": _compare_repeat("c1", 5)})
-    asked: list[str] = []
-    monkeypatch.setattr(compare, "find_comparison_runs", lambda name: asked.append(name) or (["b1"], ["c1"]))
+    asked: list[tuple[str, str | None]] = []
+
+    def find(name: str, candidate_config: str | None = None) -> tuple[list[str], list[str]]:
+        asked.append((name, candidate_config))
+        return ["b1"], ["c1"]
+
+    monkeypatch.setattr(compare, "find_comparison_runs", find)
 
     assert cli.main(["compare", "--comparison", "flash-lite"]) == 0
+    assert cli.main(["compare", "--comparison", "flash-lite", "--candidate-config", "critic-on"]) == 0
 
-    assert asked == ["flash-lite"]
+    assert asked == [("flash-lite", None), ("flash-lite", "critic-on")]
     assert "| Runs (one per repeat) | b1 | c1 |" in capsys.readouterr().out
+
+
+def test_candidate_config_belongs_with_comparison(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["compare", "--base", "b1", "--candidate", "c1", "--candidate-config", "x"])
+    assert "--candidate-config" in capsys.readouterr().err
 
 
 # --- run logging -------------------------------------------------------------------------------

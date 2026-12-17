@@ -651,6 +651,14 @@ Routine run:
    Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has
    no case, and warns when repeats of one configuration read different numbers of cases.
 
+**One comparison name, one base, any number of candidates.** The baseline runs once under a
+comparison name (`run --config evals/configs/baseline.toml --comparison NAME`, role `base`), and each
+candidate configuration runs under the same name (role `candidate`). The candidate side then holds
+several configurations, so read each against the base with
+`compare --comparison NAME --candidate-config <configuration name>` (the runs' `eval.config` tag).
+Without `--candidate-config`, a name whose candidate side holds more than one configuration is refused,
+listing the configurations and the option to add.
+
 With a local (sqlite) `MLFLOW_TRACKING_URI`, MLflow writes run artifacts (each run's prompt
 files) to `./mlruns` in the directory the command runs from, for a new experiment; `run` says
 so. `mlruns/` is git-ignored.

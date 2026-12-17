@@ -992,3 +992,64 @@ def test_a_judge_rationale_is_one_line_in_the_failures_list() -> None:
     markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
 
     assert "- repeat 1, `open_case_id`, judge.fits: first line second line\n" in markdown
+
+
+# --- final review fix wave: applicable traces without a verdict ---------------------------------
+
+
+def test_a_case_result_knows_which_rubrics_apply_to_its_case() -> None:
+    note_rubric = Rubric(
+        name="note", version=2, question="Q?", instructions="I.", applies_to=["note"], needs=["note"], sha256=SHA
+    )
+    profile_rubric = Rubric(
+        name="profile",
+        version=2,
+        question="Q?",
+        instructions="I.",
+        applies_to=["recommend"],
+        needs=["reader_profile"],
+        sha256=SHA,
+    )
+    context = JudgeContext(rubrics={"cur": _rubric("cur"), "note": note_rubric, "profile": profile_rubric}, model="m")
+    holdout = Case.model_validate({**_case("h0").model_dump(mode="json"), "holdout": True})
+
+    plain = report._case_result(_Trace([_expectation()]), context)
+    held = report._case_result(_Trace([_ExpectationOf(holdout)]), context)
+
+    # No step has a case note; a profile rubric is not applied to a hold-out case (as the judge pass decides).
+    assert plain.judge_applicable == {"judge.cur", "judge.profile"}
+    assert held.judge_applicable == {"judge.cur"}
+    assert report._case_result(_Trace([_expectation()]), None).judge_applicable == frozenset()
+
+
+def _ExpectationOf(case: Case) -> Any:  # noqa: N802 - reads as the value it builds
+    from mlflow.entities import Expectation
+
+    return Expectation(name="case", value=case.model_dump(mode="json"))
+
+
+def test_the_report_says_how_many_applicable_traces_have_no_counting_verdict() -> None:
+    applicable = frozenset({"judge.fits"})
+    results = [
+        replace(_judged(_case("c0"), "judge.fits", True), judge_applicable=applicable),
+        replace(_judged(_case("c1"), "judge.fits", None), judge_applicable=applicable),
+        replace(_result(_case("c2"), {"pick_count": True}), judge_applicable=applicable),
+        replace(
+            _result(_case("c3"), {"judge.fits": None}, errors=frozenset({"judge.fits"})), judge_applicable=applicable
+        ),
+    ]
+
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+    markdown = to_markdown(summary)
+
+    # A cannot-tell verdict counts as a verdict; an error and an unjudged trace do not.
+    assert summary.judge_coverage == {"judge.fits": (2, 4)}
+    assert "- judge.fits: 2 of 4 applicable case traces have no counting verdict" in markdown
+
+
+def test_a_fully_judged_rubric_says_every_applicable_trace_has_a_verdict() -> None:
+    results = [replace(_judged(_case("c0"), "judge.fits", True), judge_applicable=frozenset({"judge.fits"}))]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "- judge.fits: 0 of 1 applicable case traces have no counting verdict" in markdown

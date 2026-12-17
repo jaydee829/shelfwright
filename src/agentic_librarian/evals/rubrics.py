@@ -372,6 +372,27 @@ def _applies(rubric: Rubric, expect: Expect | None) -> bool:
     return expect.move in rubric.applies_to or ("note" in rubric.applies_to and bool(expect.judge_note))
 
 
+def applies_to_case(rubric: Rubric, case: Case) -> bool:
+    """Whether the judge pass would plan a call for this rubric on this case, from the case alone.
+
+    True when a step of the case is one the rubric applies to, except a hold-out case for a
+    rubric that needs the reader's profile (as ``judging`` decides). What only the record or the
+    template can tell is not seen here: a case whose applicable steps all errored, a real
+    reader's case refused under ``real_readers = "none"`` and a case whose reader's profile is
+    empty count as applicable.
+
+    Args:
+        rubric: The rubric.
+        case: The case as stored with its trace.
+
+    Returns:
+        Whether the case is applicable.
+    """
+    if "reader_profile" in rubric.needs and case.holdout:
+        return False
+    return any(_applies(rubric, step.expect) for step in case.steps)
+
+
 def _judge_pick(pick: Pick) -> JudgePick:
     return JudgePick(
         title=pick.title,

@@ -38,6 +38,7 @@ from agentic_librarian.evals.config import Prices, errored_message_steps, load_p
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.rubrics import applies_to_case
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
@@ -94,6 +95,9 @@ class CaseResult:
         stale_labels: Label names (in ``labels``) made before the earliest counting verdict
             they would be compared with: never compared (see ``verdicts``).
         trace_id: The case's trace.
+        judge_applicable: Judge feedback names (``judge.<rubric>``) of the current rubrics
+            that apply to this case (``rubrics.applies_to_case``); empty without the rubric
+            files.
     """
 
     case: Case
@@ -105,6 +109,11 @@ class CaseResult:
     uncounted_judges: frozenset[str] = frozenset()
     trace_id: str = ""
     stale_labels: frozenset[str] = frozenset()
+    judge_applicable: frozenset[str] = frozenset()
+
+    def has_verdict(self, name: str) -> bool:
+        """Whether a counting verdict of judge ``name`` is on this trace (cannot tell included; an error is none)."""
+        return name in self.scores and name not in self.errors
 
 
 @dataclass(frozen=True)
@@ -221,6 +230,8 @@ class RunSummary:
             the owner's labels.
         agreement_scope: ``"experiment"`` when ``agreement`` counts every labelled trace of the
             runs' experiment (trust is a property of the rubric, not of one run), else ``"runs"``.
+        judge_coverage: Per judge feedback name, (case traces with a counting verdict, case
+            traces it applies to), over the traces it applies to (``judge_coverage``).
     """
 
     run_ids: tuple[str, ...]
@@ -245,6 +256,7 @@ class RunSummary:
     librarian_token_totals: tuple[int, int, int] = (0, 0, 0)
     agreement: dict[str, Agreement] = field(default_factory=dict)
     agreement_scope: str = "runs"
+    judge_coverage: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     @property
     def too_many_errors(self) -> bool:
@@ -354,6 +366,27 @@ def _overlaps(repeat: Sequence[CaseResult]) -> list[float]:
             if a | b:
                 overlaps.append(len(a & b) / len(a | b))
     return overlaps
+
+
+def judge_coverage(results: Iterable[CaseResult]) -> dict[str, tuple[int, int]]:
+    """Per judge, how many of the case traces it applies to carry a counting verdict.
+
+    A trace counts toward a judge when ``CaseResult.judge_applicable`` names it; a cannot-tell
+    verdict is a verdict, an error feedback is not. A pass stopped early, run with ``--cases``
+    or on some runs only leaves traces without one.
+
+    Args:
+        results: Case results read with the judge context.
+
+    Returns:
+        ``judge.<rubric>`` to (traces with a counting verdict, applicable traces), in name order.
+    """
+    found: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for result in results:
+        for name in result.judge_applicable:
+            found[name][1] += 1
+            found[name][0] += result.has_verdict(name)
+    return {name: (judged, applicable) for name, (judged, applicable) in sorted(found.items())}
 
 
 def _measures(records: Iterable[CaseRecord], prices: Prices) -> dict[str, float]:
@@ -597,6 +630,7 @@ def summarise_repeats(
         if experiment_agreement is not None
         else agreement_by_name([r for repeat in cases for r in repeat]),
         agreement_scope="runs" if experiment_agreement is None else "experiment",
+        judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
     )
 
 
@@ -642,6 +676,13 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
     humans = latest_human(feedbacks)
     labels = {name: label_value(human.feedback.value) for name, human in humans.items()}
     stale = {name for name, human in humans.items() if label_is_stale(human, reading.first_judged.get(name))}
+    applicable = (
+        frozenset()
+        if judge is None
+        else frozenset(
+            FEEDBACK_PREFIX + name for name, rubric in judge.rubrics.items() if applies_to_case(rubric, case)
+        )
+    )
     return CaseResult(
         case=case,
         record=record,
@@ -652,6 +693,7 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         uncounted_judges=reading.uncounted | misnamed,
         trace_id=trace.info.trace_id,
         stale_labels=frozenset(stale),
+        judge_applicable=applicable,
     )
 
 
@@ -804,6 +846,19 @@ def _agreement_lines(summary: RunSummary) -> list[str]:
     for name in judges:
         found = summary.agreement.get(name)
         lines.append(f"- {name}: {found.describe(where) if found else f'unchecked: 0 labels{where}'}")
+    covered = [name for name in judges if name in summary.judge_coverage]
+    if covered:
+        lines += [
+            "",
+            "Judge coverage (a case trace a rubric applies to, judged at the current rubric, model and prompt"
+            " format or not; a pass stopped early or run on some cases leaves some without):",
+            "",
+        ]
+        for name in covered:
+            judged, applicable = summary.judge_coverage[name]
+            lines.append(
+                f"- {name}: {applicable - judged} of {applicable} applicable case traces have no counting verdict"
+            )
     return lines
 
 

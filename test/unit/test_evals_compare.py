@@ -868,3 +868,100 @@ def test_one_experiment_shared_by_both_sides_is_read_once(monkeypatch: pytest.Mo
     compare.compare_sides(["b-run-0"], ["c-run-0"], prices_path=prices, resamples=FAST)
 
     assert reads == [["b-run-0", "c-run-0"]]
+
+
+# --- final review fix wave: cannot tell, partial judging, a second candidate -------------------
+
+
+def _judged_side(side: str, verdicts: dict[str, bool | None | str]) -> list[RepeatResult]:
+    """One repeat; each case applicable to judge.fits. A verdict of "none" leaves the case unjudged."""
+    results = []
+    for cid, verdict in verdicts.items():
+        scores = {"pick_count": True} if verdict == "none" else {"pick_count": True, "judge.fits": verdict}
+        results.append(_result(_case(cid), scores, f"{side}-tr-{cid}", judge_applicable=frozenset({"judge.fits"})))
+    return [_repeat(f"{side}-run-0", results)]
+
+
+def _judge_line(markdown: str) -> str:
+    return next(line for line in markdown.splitlines() if line.startswith("| judge.fits |"))
+
+
+def test_cannot_tell_counts_show_per_side_and_a_lopsided_share_is_warned() -> None:
+    cases = [f"c{i}" for i in range(10)]
+    base = _judged_side("b", dict.fromkeys(cases, True))
+    # The candidate makes the judge say cannot tell on 3 of 10 (30 points more than the base).
+    candidate = _judged_side("c", {c: (None if i < 3 else True) for i, c in enumerate(cases)})
+
+    found = _compare(base, candidate)
+    markdown = comparison_markdown(found, None)
+
+    row = next(r for r in found.scorers if r.name == "judge.fits")
+    assert (row.base.not_checkable, row.candidate.not_checkable) == (0, 3)
+    assert row.difference is not None and row.difference.cases == 7  # cannot tell stays out of the rate
+    assert "cannot tell: base 0, candidate 3" in _judge_line(markdown)
+    warning = next(w for w in found.warnings if "cannot tell" in w)
+    assert "judge.fits" in warning and "0.0%" in warning and "30.0%" in warning
+    top = markdown.split("## What each side ran", 1)[0]
+    assert "cannot tell" in top
+    per_scorer = markdown.split("## Per scorer", 1)[1].split("\n## ", 1)[0]
+    assert any(line.startswith("Warning:") and "cannot tell" in line for line in per_scorer.splitlines())
+
+
+def test_a_cannot_tell_share_within_ten_points_is_not_warned() -> None:
+    cases = [f"c{i}" for i in range(10)]
+    base = _judged_side("b", {c: (None if i < 1 else True) for i, c in enumerate(cases)})
+    candidate = _judged_side("c", {c: (None if i < 2 else True) for i, c in enumerate(cases)})
+
+    found = _compare(base, candidate)
+
+    assert not any("cannot tell" in w for w in found.warnings)
+    assert "cannot tell: base 1, candidate 2" in _judge_line(comparison_markdown(found, None))
+
+
+def test_a_partly_judged_side_says_on_how_many_traces_and_different_sets_are_warned() -> None:
+    cases = [f"c{i}" for i in range(10)]
+    base = _judged_side("b", dict.fromkeys(cases, True))
+    candidate = _judged_side("c", {c: ("none" if i >= 6 else True) for i, c in enumerate(cases)})
+
+    found = _compare(base, candidate)
+    markdown = comparison_markdown(found, None)
+
+    row = next(r for r in found.scorers if r.name == "judge.fits")
+    assert (row.base_coverage, row.candidate_coverage) == ((10, 10), (6, 10))
+    line = _judge_line(markdown)
+    assert "candidate: verdicts on 6 of 10 applicable case traces" in line
+    assert "base: verdicts on" not in line  # a fully judged side says nothing
+    assert any("judge.fits" in w and "different sets of cases" in w for w in found.warnings)
+    assert "different sets of cases" in markdown.split("## What each side ran", 1)[0]
+
+
+def test_fully_judged_sides_on_the_same_cases_carry_no_coverage_warning() -> None:
+    cases = [f"c{i}" for i in range(6)]
+
+    found = _compare(_judged_side("b", dict.fromkeys(cases, True)), _judged_side("c", dict.fromkeys(cases, False)))
+
+    assert not any("different sets of cases" in w for w in found.warnings)
+    assert "verdicts on" not in _judge_line(comparison_markdown(found, None))
+
+
+def test_a_comparison_with_two_candidate_configurations_names_them_and_the_option(
+    mlflow_store: str, tmp_path: Path
+) -> None:
+    import mlflow
+
+    experiment = mlflow.create_experiment("two", artifact_location=(tmp_path / "a").as_uri())
+    tags = {"eval.comparison": "trial"}
+    base = [_tagged_run(experiment, {**tags, "eval.role": "base", "eval.config": "baseline"}) for _ in range(2)]
+    first = [_tagged_run(experiment, {**tags, "eval.role": "candidate", "eval.config": "flash-lite"}) for _ in range(2)]
+    second = [_tagged_run(experiment, {**tags, "eval.role": "candidate", "eval.config": "critic-on"})]
+
+    with pytest.raises(compare.EvalInputError) as refused:
+        compare.find_comparison_runs("trial")
+    message = str(refused.value)
+    assert "critic-on" in message and "flash-lite" in message and "--candidate-config" in message
+
+    found_base, found_candidate = compare.find_comparison_runs("trial", candidate_config="flash-lite")
+    assert sorted(found_base) == sorted(base) and sorted(found_candidate) == sorted(first)
+    assert compare.find_comparison_runs("trial", candidate_config="critic-on")[1] == second
+    with pytest.raises(compare.EvalInputError, match="no-such-config"):
+        compare.find_comparison_runs("trial", candidate_config="no-such-config")
