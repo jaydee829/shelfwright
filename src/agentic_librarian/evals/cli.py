@@ -341,7 +341,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         repeats,
         load_prices(args.prices),
         prices_sha256=hashlib.sha256(Path(args.prices).read_bytes()).hexdigest(),
-        experiment_agreement=wide,
+        experiment_agreement=wide[0] if wide else None,
+        skipped_traces=wide[1] if wide else 0,
     )
     for warning in summary.warnings:
         print(f"Warning: {warning}", file=sys.stderr)
@@ -441,7 +442,9 @@ def cmd_agreement(args: argparse.Namespace) -> int:
 
     mlflow.set_tracking_uri(tracking_uri)
     try:
-        found, unmatched = labels.agreement(args.run_ids, rubrics, model=model, these_runs_only=args.these_runs_only)
+        found, unmatched, skipped = labels.measure_agreement(
+            args.run_ids, rubrics, model=model, these_runs_only=args.these_runs_only
+        )
     except MlflowException as error:
         raise _mlflow_refused(error) from None
     print(
@@ -449,6 +452,8 @@ def cmd_agreement(args: argparse.Namespace) -> int:
         if args.these_runs_only
         else "Scope: every trace in the experiment of the runs given (trust belongs to the rubric)"
     )
+    if skipped:
+        print(f"{skipped} traces in this experiment could not be read and were left out of the agreement")
     print(labels.format_table(found, unmatched))
     return 0
 

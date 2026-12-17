@@ -471,7 +471,7 @@ def test_agreement_output_names_no_real_reader_case(
     for trace in traces:
         case = trace.search_assessments("case", type="expectation")[0].expectation.value
         _log_judge(trace.info.trace_id, current, case["reader"] == "reader_a", rationale=MARKER)
-        _log_human(trace.info.trace_id, "judge.fits", "yes" if case["reader"] == "reader_a" else "no")
+        _log_human(trace.info.trace_id, "judge.fits", "yes" if case["reader"] == "reader_a" else "no", rationale=MARKER)
 
     with caplog.at_level(logging.DEBUG):
         code = cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
@@ -722,7 +722,7 @@ def test_an_mlflow_error_in_a_command_prints_its_type_not_its_message(
         raise MlflowException(f"server said {MARKER}")
 
     monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
-    monkeypatch.setattr(labels, "agreement", refuse)
+    monkeypatch.setattr(labels, "measure_agreement", refuse)
     monkeypatch.setattr(labels, "queue_for_labelling", refuse)
     rubrics_dir = _rubrics_dir(tmp_path)
 
@@ -742,3 +742,41 @@ def test_a_rubrics_directory_without_rubric_files_is_named(
 
     assert cli.main(["agreement", "r1", "--rubrics-dir", str(empty)]) == 1
     assert "no rubric files found" in capsys.readouterr().err
+
+
+def test_unreadable_old_traces_are_skipped_and_counted_not_fatal(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals import report
+    from agentic_librarian.evals.constants import DEFAULT_PRICES
+    from agentic_librarian.evals.rubrics import load_rubrics
+
+    rubrics_dir = _rubrics_dir(tmp_path)
+    fits = load_rubrics(rubrics_dir)["fits"]
+    run_id = _private_run(experiment, fits)
+    # An old run in the same experiment: one trace whose case no longer validates (an unknown
+    # field), one with no case expectation at all. Real readers' ids must not reach the output.
+    with mlflow.start_run(experiment_id=experiment):
+        for _ in range(2):
+            with mlflow.start_span(name="case") as span:
+                span.set_inputs({"case_id": "reader_a_old"})
+        mlflow.flush_trace_async_logging()
+        traces = mlflow.search_traces(locations=[experiment], return_type="list", include_spans=False)
+    bare = [x for x in traces if not x.search_assessments("case", type="expectation")]
+    assert len(bare) >= 2
+    mlflow.log_expectation(trace_id=bare[0].info.trace_id, name="case", value={"id": "reader_a_old", "gone": 1})
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    context = JudgeContext(rubrics=load_rubrics(rubrics_dir), model=MODEL)
+
+    wide = report.experiment_agreement([report.read_repeat(run_id, context)], context)
+    markdown = report.to_markdown(report.summarise([run_id], prices_path=DEFAULT_PRICES, judge=context))
+    code = cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
+
+    assert wide is not None and wide[1] == 2
+    assert "2 traces in this experiment could not be read and were left out of the agreement" in markdown
+    assert "agreement 100%" in markdown or "unchecked: 2 labels in this experiment" in markdown
+    shown = capsys.readouterr().out
+    assert code == 0 and "2 traces in this experiment could not be read" in shown and "judge.fits" in shown
+    assert "reader_a" not in markdown.replace("real readers", "") and "reader_a_old" not in shown + markdown

@@ -511,8 +511,9 @@ def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
     counted = sum(len(result.uncounted_judges) for r in repeats if not r.judges_unavailable for result in r.cases)
     if counted:
         warnings.append(
-            f"{counted} judge verdicts were not counted: written under another rubric version, rubric file or"
-            " judge model than the current ones (they stay on their traces)"
+            f"{counted} judge feedbacks were not counted: written under another rubric version, rubric file or"
+            " judge model than the current ones, under a name no rubric has, or by something other than the judge"
+            " (they stay on their traces)"
         )
     return warnings
 
@@ -523,6 +524,7 @@ def summarise_repeats(
     *,
     prices_sha256: str | None = None,
     experiment_agreement: Mapping[str, Agreement] | None = None,
+    skipped_traces: int = 0,
 ) -> RunSummary:
     """Count what a set of repeats measured (the pure half of ``summarise``).
 
@@ -533,6 +535,7 @@ def summarise_repeats(
             each run's ``prices_sha256`` parameter; None to skip the comparison.
         experiment_agreement: Agreement over every labelled trace of the runs' experiment
             (``experiment_agreement()``); None counts the labels on these runs only.
+        skipped_traces: Traces of that experiment the agreement read could not read (warned).
 
     Returns:
         The summary.
@@ -574,6 +577,11 @@ def summarise_repeats(
             *_case_count_warnings(repeats),
             *_measured_warnings(errors, rerouted, repeats, prices_sha256),
             *_judge_warnings(repeats),
+            *(
+                [f"{skipped_traces} traces in this experiment could not be read and were left out of the agreement"]
+                if skipped_traces
+                else []
+            ),
         ),
         errors=errors,
         answering_models=answering,
@@ -648,28 +656,41 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
     )
 
 
-def read_experiment(experiment_id: str, judge: JudgeContext | None) -> list[CaseResult]:
+def read_experiment(experiment_id: str, judge: JudgeContext | None) -> tuple[list[CaseResult], int]:
     """Every case trace of an experiment, read for its assessments only.
 
     The traces are listed without their spans (``include_spans=False``), as the judge pass
     plans: only the feedback and the ``case`` expectation are needed, so no record is read
-    and ``CaseResult.record`` is None. A trace without a ``case`` expectation is not an eval
-    case and is skipped.
+    and ``CaseResult.record`` is None. Unlike the per-run read, this one is never fatal: an
+    experiment keeps old traces, and a trace with no ``case`` expectation, or one that no longer
+    validates as a ``Case`` (the suite changed since), is skipped and counted. It still parses
+    the case, because ``CaseResult`` carries one; skipping is the price of that, and only what
+    cannot be read is skipped.
 
     Args:
         experiment_id: The MLflow experiment id.
         judge: The current rubrics and judge model.
 
     Returns:
-        One result per case trace.
+        One result per readable case trace, and how many traces were skipped.
     """
     import mlflow
+    from pydantic import ValidationError
 
     traces = mlflow.search_traces(locations=[experiment_id], return_type="list", include_spans=False)
-    return [_case_result(t, judge) for t in traces if t.search_assessments(CASE_EXPECTATION, type="expectation")]
+    results: list[CaseResult] = []
+    skipped = 0
+    for trace in traces:
+        try:
+            results.append(_case_result(trace, judge))
+        except (EvalInputError, ValidationError):
+            skipped += 1
+    return results, skipped
 
 
-def experiment_agreement(repeats: Sequence[RepeatResult], judge: JudgeContext | None) -> dict[str, Agreement] | None:
+def experiment_agreement(
+    repeats: Sequence[RepeatResult], judge: JudgeContext | None
+) -> tuple[dict[str, Agreement], int] | None:
     """Agreement of each judge with the owner over the whole experiment of the runs.
 
     A judge's trust belongs to the rubric, so labels made on an earlier run count for a later
@@ -682,13 +703,15 @@ def experiment_agreement(repeats: Sequence[RepeatResult], judge: JudgeContext | 
         judge: The current rubrics and judge model.
 
     Returns:
-        ``judge.<rubric>`` to its agreement, or None.
+        ``judge.<rubric>`` to its agreement and the number of traces skipped as unreadable
+        (``read_experiment``), or None.
     """
     judged = any(name.startswith(FEEDBACK_PREFIX) for r in repeats for c in r.cases for name in (*c.scores, *c.errors))
     experiments = sorted({r.experiment_id for r in repeats if r.experiment_id})
     if judge is None or not judged or not experiments:
         return None
-    return agreement_by_name([result for experiment in experiments for result in read_experiment(experiment, judge)])
+    read = [read_experiment(experiment, judge) for experiment in experiments]
+    return agreement_by_name([result for results, _ in read for result in results]), sum(n for _, n in read)
 
 
 def read_repeat(run_id: str, judge: JudgeContext | None = None) -> RepeatResult:
@@ -733,11 +756,13 @@ def summarise(
         The summary.
     """
     repeats = [read_repeat(run_id, judge) for run_id in run_ids]
+    wide = experiment_agreement(repeats, judge)
     return summarise_repeats(
         repeats,
         load_prices(prices_path),
         prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
-        experiment_agreement=experiment_agreement(repeats, judge),
+        experiment_agreement=wide[0] if wide else None,
+        skipped_traces=wide[1] if wide else 0,
     )
 
 

@@ -503,13 +503,45 @@ def agreement_by_name(results: Iterable[CaseResult]) -> dict[str, Agreement]:
     return {FEEDBACK_PREFIX + name: _tally(name, held, FEEDBACK_PREFIX + name) for name in sorted(names)}
 
 
+def measure_agreement(
+    run_ids: Sequence[str], rubrics: Mapping[str, Rubric], *, model: str, these_runs_only: bool = False
+) -> tuple[dict[str, Agreement], list[str], int]:
+    """``agreement`` and how many experiment traces were skipped as unreadable.
+
+    Args:
+        run_ids: The judged runs; their experiment(s) are read unless ``these_runs_only``.
+        rubrics: The rubrics by name.
+        model: The pinned judge model; only verdicts that count are compared.
+        these_runs_only: Count only the traces of the given runs (read strictly, none skipped).
+
+    Returns:
+        Agreement by rubric name, the unmatched label names, and the skipped-trace count.
+    """
+    from agentic_librarian.evals import report
+
+    context = JudgeContext(rubrics=rubrics, model=model)
+    skipped = 0
+    if these_runs_only:
+        results = [result for run_id in run_ids for result in report.read_repeat(run_id, context).cases]
+    else:
+        import mlflow
+
+        results = []
+        for experiment in sorted({mlflow.get_run(run_id).info.experiment_id for run_id in run_ids}):
+            found, count = report.read_experiment(experiment, context)
+            results += found
+            skipped += count
+    return (*agreement_from_results(results, rubrics), skipped)
+
+
 def agreement(
     run_ids: Sequence[str], rubrics: Mapping[str, Rubric], *, model: str, these_runs_only: bool = False
 ) -> tuple[dict[str, Agreement], list[str]]:
     """Measure how far each judge agrees with the owner.
 
-    Trust is a property of the rubric, so by default every trace of the runs' experiment counts
-    that carries a comparable label (not stale) and a counting verdict (``verdicts``).
+    Trust is a property of the rubric, so by default every trace of the runs' experiment
+    counts that carries a comparable label (not stale) and a counting verdict (``verdicts``).
+    Traces of the experiment that cannot be read are skipped; ``measure_agreement`` says how many.
 
     Args:
         run_ids: The judged runs; their experiment(s) are read unless ``these_runs_only``.
@@ -520,17 +552,8 @@ def agreement(
     Returns:
         Agreement by rubric name, and the HUMAN feedback names that match no rubric.
     """
-    from agentic_librarian.evals import report
-
-    context = JudgeContext(rubrics=rubrics, model=model)
-    if these_runs_only:
-        results = [result for run_id in run_ids for result in report.read_repeat(run_id, context).cases]
-    else:
-        import mlflow
-
-        experiments = sorted({mlflow.get_run(run_id).info.experiment_id for run_id in run_ids})
-        results = [result for experiment in experiments for result in report.read_experiment(experiment, context)]
-    return agreement_from_results(results, rubrics)
+    found, unmatched, _ = measure_agreement(run_ids, rubrics, model=model, these_runs_only=these_runs_only)
+    return found, unmatched
 
 
 def preferences(run_ids: Sequence[str]) -> Counter[str]:

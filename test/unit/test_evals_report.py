@@ -870,7 +870,7 @@ def test_judge_feedback_that_was_not_counted_is_a_warning() -> None:
     counted = summarise_repeats([_repeat("run-1", results)], PRICES)
     unread = summarise_repeats([unavailable], PRICES)
 
-    assert any("2 judge verdicts were not counted" in w for w in counted.warnings)
+    assert any("2 judge feedbacks were not counted" in w for w in counted.warnings)
     assert any("rubric files could not be loaded" in w for w in unread.warnings)
 
 
