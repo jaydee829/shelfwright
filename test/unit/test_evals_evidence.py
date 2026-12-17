@@ -285,11 +285,14 @@ def test_the_span_is_a_child_of_the_case_span_and_reads_back_equal(store: str) -
     import mlflow
 
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
-    with mlflow.start_span(name="case", span_type="CHAIN") as root:
-        root.set_inputs({"case_id": "rich"})
-        evidence.write_evidence_span(built)
-        root.set_outputs(rich_record().to_dict())
-    mlflow.flush_trace_async_logging()
+    # In this test's own experiment, as the suite's traces are in their run's (the process-wide
+    # default experiment can be another test's or missing).
+    with mlflow.start_run(experiment_id=store):
+        with mlflow.start_span(name="case", span_type="CHAIN") as root:
+            root.set_inputs({"case_id": "rich"})
+            evidence.write_evidence_span(built)
+            root.set_outputs(rich_record().to_dict())
+        mlflow.flush_trace_async_logging()
 
     trace = mlflow.get_trace(root.trace_id)
 
