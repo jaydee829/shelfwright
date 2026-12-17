@@ -3,7 +3,7 @@ version = 1
 applies_to = ["recommend"]
 needs = ["picks"]
 
-question = "Across the JUDGE steps, are the reasons the Librarian sent consistent with what is stored about their books (stored genres, tropes and style tags): none contradicted by it (or, for a genre claim, not shown by the stored genres), and at least one claim across the reasons confirmed by it?"
+question = "Across the JUDGE steps, are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, no genre claim is missing from the stored genres, and at least one claim across the reasons is confirmed by them?"
 
 instructions = """
 You are checking the reason text shown to the reader ("Reason sent") against what the app
