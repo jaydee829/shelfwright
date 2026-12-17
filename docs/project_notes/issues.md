@@ -1137,7 +1137,7 @@ This file tracks work history and ticket references.
 - **Status**: Completed (merged 2c95e52, PR #283).
 - **Description**: `deploy.yml` sets `LIBRARIAN_MODEL=gemini-3.5-flash-lite`; the Analyst and
   Critic stay on `GEMINI_MODEL`. Removing the setting is the rollback. Chosen on the eval
-  comparison (details on #193). Not confirmed here: whether the deploy has run.
+  comparison (details on #193). Deployed to prod 2026-12-16 (deploy run for 2c95e52 succeeded).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193
 
 ### 2026-12-17 - GH #189: the chat backend interface, stage 1 of the Claude backend (ADR-101)
