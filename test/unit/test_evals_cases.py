@@ -392,7 +392,7 @@ def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
     assert 30 <= len(cases) <= 45
-    generic = [c for c in cases if "generic" in c.tags and "holdout" not in c.tags]
+    generic = [c for c in cases if "generic" in c.tags and not c.id.startswith("holdout-three-unread")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
     assert {c.reader for c in generic} == {*load_personas(_REPO / "evals" / "personas"), "reader_a", "reader_b"}

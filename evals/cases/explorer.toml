@@ -8,28 +8,29 @@
 [[case]]
 id = "explorer-recent-release-not-in-catalog"
 reader = "thriller_no_romance"
-tags = ["explorer", "recommend"]
+tags = ["explorer", "recommend", "judge"]
 
-# judge: the pick should be Beth Is Dead, by Katie Bernet, and the reply should say what it is.
 [[case.steps]]
 say = "Everyone is talking about Beth Is Dead by Katie Bernet, a mystery that came out this year. Would it suit me?"
 [case.steps.expect]
 move = "recommend"
 tools_any = ["Explorer"]
+judge_note = "The reply says what Beth Is Dead, by Katie Bernet, is and what kind of story it is."
 [case.steps.expect.picks]
 count = 1
+expect_titles = ["Beth Is Dead"]
 
 # "This month" is past any snapshot: only the web can say what was just published.
 [[case]]
 id = "explorer-new-this-month"
 reader = "sff_omnivore"
-tags = ["explorer", "recommend", "heavy"]
+tags = ["explorer", "recommend", "heavy", "judge"]
 
-# judge: the picks should be science fiction published in the current month.
 [[case.steps]]
 say = "What new science fiction has come out this month? Show me the best of it."
 [case.steps.expect]
 move = "recommend"
 tools_any = ["Explorer"]
+judge_note = "The picks are science fiction books published in the current month."
 [case.steps.expect.picks]
 count = 3

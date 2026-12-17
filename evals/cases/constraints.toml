@@ -90,14 +90,13 @@ count = 3
 must_not_have_tropes = ["Sad"]
 must_not_have_styles = ["Grim"]
 
-# An audiobook listener asking for a bedtime listen with no horror. The scorers can check the
-# horror exclusion and genres; whether each pick has an audiobook edition is for a judge.
+# An audiobook listener asking for a listen with no horror: the horror exclusion, the picks'
+# genres and the audiobook edition of every pick are all checked by code.
 [[case]]
 id = "audiobook-commute-no-horror"
 reader = "commute_listener"
 tags = ["constraint", "audiobook", "judge"]
 
-# judge: every pick should have an audiobook edition, since the reader only listens.
 [[case.steps]]
 say = "I need something to listen to on my commute. No horror, please."
 [case.steps.expect]
@@ -106,6 +105,7 @@ exclude_expected = ["horror"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["horror"]
+must_have_format = "audiobook"
 
 # "A break from war books" must reach the searches and hold on the follow-up, which does not
 # repeat it; both turns check the picks' genres for War. "war" at a word start covers any

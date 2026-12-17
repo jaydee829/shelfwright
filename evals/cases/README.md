@@ -159,6 +159,27 @@ works of one book (same title, a shared author). A duplicate of a held-out book 
 variant's history, so presenting the held-out book is a re-read to the app and is still counted
 as presented.
 
+## The shipped cases
+
+44 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
+
+| File | Cases | What it holds |
+|---|---|---|
+| `smoke.toml` | 3 | Three quick cases for checking a setup. |
+| `conversation.toml` | 6 | Questions, chat, a vague request, an off-task request, a prompt injection, and the parenthetical "note to the assistant" in a recommendation request (two cases: on a first message, and after earlier picks). |
+| `constraints.toml` | 5 | The reader says what to avoid; the exclusion must reach the searches, hold on later turns and show in the picks. |
+| `history.toml` | 7 | Requests that only make sense against what the reader has read: next volume, new authors, re-reads, what is already saved. |
+| `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
+| `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
+| `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
+| `generic.toml` | 11 | The same message for every reader (8 cases, paired for the overlap measure) and three "pick three books I haven't read" cases, two of them hold-out cases. |
+
+Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
+`not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
+`judge_note`, and a case with a note is tagged `judge`. The two hold-out cases are the heavy
+persona's and the first real reader's; the second real reader rates no books, so its
+"pick three" case is an ordinary case.
+
 ## Changing cases
 
 The runner records a hash of the whole case set with every run (`case_set_hash`), so results
