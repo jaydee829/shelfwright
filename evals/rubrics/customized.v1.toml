@@ -12,7 +12,9 @@ are good books, or how well the Librarian explained them.
 Evidence to use, in this order:
 1. The profile's description, likes and dislikes, when the profile has them.
 2. The profile's rated reads (title, author, rating out of 5). Reads rated 4 or 5 show what
-   the reader enjoys; reads rated 1 or 2 show what they did not.
+   the reader enjoys; reads rated 1 or 2 show what they did not. "The kind of book the reader
+   rated low" below means a pattern across the low-rated reads, not a single low rating: when
+   a kind of book appears among both high and low ratings, it is not one the reader avoids.
 3. Each presented book's stored genres, tropes and style tags.
 4. The reasons sent, especially the "because of" tropes and the book from the reader's
    history that a pick is said to rest on. Reasons are evidence of a tie between the books and

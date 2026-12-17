@@ -617,12 +617,14 @@ def _refuse_repeats(pairs: list[tuple[str, object]]) -> dict:
     return dict(pairs)
 
 
-# (start, the decoded object or None, why it could not be decoded or None)
-_Brace = tuple[int, dict | None, str | None]
+# (start, the decoded object or None, whether a failed decode was a repeated key)
+_Brace = tuple[int, dict | None, bool]
+_REPEATED = "a JSON object repeats a key"
+_NOT_LAST = "the verdict object is not the last thing in braces in the answer"
 
 
 def _braces(text: str) -> list[_Brace]:
-    """Every top-level ``{`` in ``text``: the object it begins, or why it begins none."""
+    """Every top-level ``{`` in ``text``: the object it begins, or None when it begins none."""
     decoder = json.JSONDecoder(object_pairs_hook=_refuse_repeats)
     found: list[_Brace] = []
     position = text.find("{")
@@ -630,13 +632,11 @@ def _braces(text: str) -> list[_Brace]:
         try:
             value, end = decoder.raw_decode(text, position)
         except _RepeatedKeyError:
-            found.append((position, None, "a JSON object repeats a key"))
+            found.append((position, None, True))
         except json.JSONDecodeError:
-            found.append(
-                (position, None, "a '{' after the verdict does not begin readable JSON (cut off or malformed)")
-            )
+            found.append((position, None, False))
         else:
-            found.append((position, value, None))
+            found.append((position, value, False))
             position = text.find("{", end)
             continue
         position = text.find("{", position + 1)
@@ -646,11 +646,13 @@ def _braces(text: str) -> list[_Brace]:
 def parse_verdict(text: str) -> Verdict:
     """Read the judge's verdict from its answer.
 
-    The last JSON object holding a ``verdict`` key counts; text around it (a sentence first,
-    a code fence, prose after it) is allowed. Any ``{`` after that object that does not begin
-    readable JSON makes the answer unreadable: the judge's own final object may have been cut
-    off, and an earlier object (perhaps one quoted from the case) must not count in its
-    place. Only the last ``SCAN_CHARS`` characters are read.
+    The verdict object must be the last thing in braces in the answer: the last top-level
+    ``{``, decoding to an object with a ``verdict`` key. Text before it (a sentence, an object
+    quoted from the case, a code fence) and brace-free text after it (a closing fence, prose)
+    are allowed. Anything in braces after it, readable or not, makes the answer unreadable:
+    the judge's own final object may be cut off, malformed or misnamed, and an earlier object
+    (perhaps one quoted from the case) must never count in its place. Only the last
+    ``SCAN_CHARS`` characters are read.
 
     Args:
         text: The judge's whole answer.
@@ -659,31 +661,28 @@ def parse_verdict(text: str) -> Verdict:
         The verdict.
 
     Raises:
-        UnreadableVerdict: If no object has a ``verdict`` key, an object repeats a key, a
-            ``{`` after the chosen object begins no readable JSON, or the chosen object has
-            keys other than ``verdict`` and ``reason``, no string ``reason``, or a verdict
-            other than ``yes``, ``no`` or ``cannot_tell``.
+        UnreadableVerdict: If the last ``{`` does not begin an object with a ``verdict`` key
+            (including an object that repeats a key), or that object has keys other than
+            ``verdict`` and ``reason``, no string ``reason``, or a verdict other than ``yes``,
+            ``no`` or ``cannot_tell``.
     """
     # A decode failure costs time proportional to the text before it, so an unbounded
     # answer full of braces could take seconds; a verdict sits at the end.
     cut = len(text) > SCAN_CHARS
     scanned = text[-SCAN_CHARS:] if cut else text
     braces = _braces(scanned)
-    chosen = next(
-        (i for i in range(len(braces) - 1, -1, -1) if braces[i][1] is not None and "verdict" in braces[i][1]),
-        None,
-    )
-    if chosen is None:
-        repeated = next((why for _start, _value, why in braces if why == "a JSON object repeats a key"), None)
-        problem = repeated or "no JSON object with a 'verdict' key"
-        if cut:
-            problem += f" (only the last {SCAN_CHARS} characters were read)"
+    last = braces[-1] if braces else None
+    if last is None or last[1] is None or "verdict" not in last[1]:
+        if last is not None and last[2]:
+            problem = _REPEATED
+        elif any(value is not None and "verdict" in value for _start, value, _repeated in braces):
+            problem = _NOT_LAST
+        else:
+            problem = "no JSON object with a 'verdict' key"
+            if cut:
+                problem += f" (only the last {SCAN_CHARS} characters were read)"
         raise UnreadableVerdict(problem, text)
-    later_problem = next((why for _start, _value, why in braces[chosen + 1 :] if why is not None), None)
-    if later_problem is not None:
-        raise UnreadableVerdict(later_problem, text)
-    answer = braces[chosen][1]
-    assert answer is not None  # chosen only among decoded objects
+    answer = last[1]
     extra = sorted(set(answer) - {"verdict", "reason"})
     if extra:
         raise UnreadableVerdict(f"unexpected keys {', '.join(map(repr, extra))}", text)
