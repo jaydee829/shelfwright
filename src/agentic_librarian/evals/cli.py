@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import urlparse
 
 from agentic_librarian.evals import review
@@ -64,9 +64,13 @@ from agentic_librarian.evals.config import (
     load_prices,
 )
 from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
 from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+if TYPE_CHECKING:
+    from agentic_librarian.evals.verdicts import JudgeContext
 
 TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
 DEFAULT_EXPERIMENT = "librarian-eval"
@@ -320,10 +324,11 @@ def cmd_report(args: argparse.Namespace) -> int:
     from agentic_librarian.evals import report
 
     mlflow.set_tracking_uri(tracking_uri)
+    judge = _judge_context(args.rubrics_dir)
     repeats = []
     for run_id in args.run_ids:
         try:
-            repeats.append(report.read_repeat(run_id))
+            repeats.append(report.read_repeat(run_id, judge))
         except MlflowException:
             raise RefusedError(
                 f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
@@ -337,6 +342,83 @@ def cmd_report(args: argparse.Namespace) -> int:
     if summary.too_many_errors:
         print(f"error: a run had more than {report.ERROR_FAIL_SHARE:.0%} of its message steps errored", file=sys.stderr)
         return 1
+    return 0
+
+
+def _judge_context(rubrics_dir: Path) -> JudgeContext | None:
+    """The current rubrics and judge model, or None (said on stderr, no detail of any case) when unreadable."""
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+    from agentic_librarian.evals.verdicts import JudgeContext
+
+    try:
+        return JudgeContext(load_rubrics(rubrics_dir), load_judge_settings(rubrics_dir / JUDGE_SETTINGS_FILE).model)
+    except (EvalInputError, OSError) as error:
+        print(
+            f"Warning: the rubric files could not be loaded ({describe_error(error)}); judge verdicts are not read",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _labelling_inputs(args: argparse.Namespace) -> tuple[Any, str]:
+    """The rubrics and judge model for ``label`` and ``agreement``; refuses when they cannot be loaded."""
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+
+    return load_rubrics(args.rubrics_dir), load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).model
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    """Create the label schemas and a review queue holding a sample of judged traces; print counts and a link.
+
+    Prints the queue's name, how many traces went in and the link to the queue in the MLflow
+    UI; never the queue's members, a case id or a reason. The owner labels in the UI; the
+    labels' comments stay in MLflow.
+    """
+    from agentic_librarian.evals import labels
+    from agentic_librarian.evals.review import check_comparison
+
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    comparison = None if args.comparison is None else check_comparison(args.comparison)
+    rubrics, model = _labelling_inputs(args)
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+    queue = labels.queue_for_labelling(
+        args.run_ids, rubrics, n=args.n, seed=args.seed, model=model, comparison=comparison
+    )
+    print(f"Queue: {queue.name}")
+    print(f"Link: {queue.link}" if queue.link else "Link: no link (the tracking store is not an HTTP server)")
+    print(f"Queued {queue.queued} of {queue.requested} requested traces.")
+    if queue.queued < queue.requested:
+        print(
+            f"Only {queue.queued} judged trace{'' if queue.queued == 1 else 's'} qualified; judge more runs for more."
+        )
+    for name, count in queue.by_rubric.items():
+        print(f"  judge.{name}: {count} queued trace{'' if count == 1 else 's'} carry a verdict")
+    print(
+        "Open the queue in the MLflow UI and answer each question on a trace; the UI asks every question, and an"
+        " answer where the judge gave no verdict is not compared."
+    )
+    if comparison is not None:
+        print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
+    return 0
+
+
+def cmd_agreement(args: argparse.Namespace) -> int:
+    """Print how far each judge agrees with the owner's labels, and the label names that match no rubric.
+
+    Counts and names only: no case id, judge reason or owner comment is printed, and the real
+    readers' cases appear as a count.
+    """
+    from agentic_librarian.evals import labels
+
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    rubrics, model = _labelling_inputs(args)
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+    found, unmatched = labels.agreement(args.run_ids, rubrics, model=model)
+    print(labels.format_table(found, unmatched))
     return 0
 
 
@@ -513,6 +595,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(commands, "report", cmd_report, "summarise MLflow runs as markdown")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
     sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
+    sub.add_argument(
+        "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
+    )
 
     sub = add(commands, "judge", cmd_judge, "judge stored runs with Claude on the subscription (verdicts to MLflow)")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
@@ -526,6 +611,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
+
+    sub = add(commands, "label", cmd_label, "put a sample of judged traces in an MLflow review queue for the owner")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--n", type=_positive, default=40, help="how many traces to queue (default 40)")
+    sub.add_argument("--seed", type=int, default=0, help="the sampling seed")
+    sub.add_argument("--comparison", help="a comparison name: also creates owner.preference")
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+
+    sub = add(commands, "agreement", cmd_agreement, "how far the judges agree with the owner's labels")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     return parser
 
 

@@ -481,7 +481,7 @@ def report_runs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///tracking-marker.db")
     monkeypatch.setattr(mlflow, "set_tracking_uri", uris.append)
 
-    def read(run_id: str) -> Any:
+    def read(run_id: str, judge: Any = None) -> Any:
         found = runs[run_id]
         if isinstance(found, Exception):
             raise found

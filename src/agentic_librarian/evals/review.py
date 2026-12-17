@@ -204,3 +204,21 @@ def trace_link(tracking_uri: str, experiment_id: str, trace_id: str) -> str | No
     """
     server = _server(tracking_uri)
     return None if server is None else f"{server}/#/experiments/{experiment_id}/traces?selectedEvaluationId={trace_id}"
+
+
+def queue_link(tracking_uri: str, experiment_id: str, queue_id: str) -> str | None:
+    """The MLflow UI page of a review queue, or None when the tracking URI is not an HTTP server.
+
+    The route (the experiment's ``review-queue`` tab with ``selectedQueueId``) is read from the
+    UI bundle shipped with MLflow 3.18.1; a different server version may route differently.
+
+    Args:
+        tracking_uri: ``MLFLOW_TRACKING_URI``.
+        experiment_id: The experiment's id.
+        queue_id: The review queue's id.
+
+    Returns:
+        ``<server>/#/experiments/<id>/review-queue?selectedQueueId=<queue>``, or None.
+    """
+    server = _server(tracking_uri)
+    return None if server is None else f"{server}/#/experiments/{experiment_id}/review-queue?selectedQueueId={queue_id}"

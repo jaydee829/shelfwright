@@ -153,6 +153,13 @@ def test_links_only_for_http_servers() -> None:
     assert review.run_link("file:///tmp/mlruns", "7", "abc") is None
 
 
+def test_queue_link_opens_the_review_queue_tab_with_the_queue_selected() -> None:
+    link = review.queue_link("http://localhost:5000/", "7", "rq-1")
+
+    assert link == "http://localhost:5000/#/experiments/7/review-queue?selectedQueueId=rq-1"
+    assert review.queue_link("sqlite:///x.db", "7", "rq-1") is None
+
+
 @pytest.mark.parametrize("comparison", ["ok-name_1", "a"])
 def test_comparison_names_that_are_plain_are_accepted(comparison: str) -> None:
     assert review.check_comparison(comparison) == comparison

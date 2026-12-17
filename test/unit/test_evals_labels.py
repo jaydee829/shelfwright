@@ -1,0 +1,526 @@
+"""The owner's labels: label schemas and the review queue in MLflow, the sample, and agreement.
+
+MLflow's label schemas and review queues are tracking-store APIs (marked experimental in
+3.18.1); the tests that use them run on a throwaway sqlite store, as the judge tests do. The
+sampling and the agreement arithmetic run on plain values. Nothing here opens a database,
+reaches the network or calls a model.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections import Counter
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentic_librarian.evals import cli, labels
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.report import CaseResult
+from agentic_librarian.evals.rubrics import Rubric
+from agentic_librarian.evals.verdicts import JudgeContext
+
+MODEL = "claude-test-model"
+SOURCE = f"claude:{MODEL}"
+SHA = "a" * 64
+OTHER_SHA = "b" * 64
+MARKER = "ZQX-LABEL-MARKER-7731"
+
+
+def _rubric(name: str, version: int = 1, sha: str = SHA, question: str | None = None) -> Rubric:
+    return Rubric(
+        name=name,
+        version=version,
+        question=question or f"Question of {name}?",
+        instructions=f"Instructions of {name}.",
+        applies_to=["recommend"],
+        sha256=sha,
+    )
+
+
+RUBRICS = {name: _rubric(name) for name in ("fits", "reasons")}
+CONTEXT = JudgeContext(rubrics=RUBRICS, model=MODEL)
+
+
+# --- the store --------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """One throwaway sqlite tracking store for the module, MLflow's process-wide settings restored."""
+    import mlflow
+    from mlflow.tracking._tracking_service import utils as tracking_utils
+
+    saved_env = dict(os.environ)
+    saved_uri, saved_experiment = tracking_utils._tracking_uri, mlflow.tracking.fluent._active_experiment_id
+    uri = f"sqlite:///{(tmp_path_factory.mktemp('mlflow') / 'mlflow.db').as_posix()}"
+    try:
+        yield uri
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        tracking_utils._tracking_uri = saved_uri
+        mlflow.tracking.fluent._active_experiment_id = saved_experiment
+
+
+@pytest.fixture()
+def experiment(store: str, tmp_path: Path, request: pytest.FixtureRequest) -> str:
+    """A fresh experiment in the module's store, set as the tracking target."""
+    import mlflow
+
+    mlflow.set_tracking_uri(store)
+    return mlflow.create_experiment(request.node.name, artifact_location=(tmp_path / "artifacts").as_uri())
+
+
+def _schemas(experiment: str) -> dict[str, Any]:
+    """The experiment's label schemas by name, without MLflow's built-in default one."""
+    from mlflow.genai.label_schemas import list_label_schemas
+
+    return {s.name: s for s in list_label_schemas(experiment) if not s.is_default}
+
+
+def _judge_metadata(rubric: Rubric, judged_at: datetime | None = None, **over: str) -> dict[str, str]:
+    metadata = {
+        "rubric_version": str(rubric.version),
+        "rubric_sha256": rubric.sha256,
+        "judge_model": MODEL,
+        "steps": "1",
+        "judged_at": (judged_at or datetime.now(UTC)).isoformat(timespec="seconds"),
+    }
+    metadata.update(over)
+    return metadata
+
+
+def _log_judge(trace_id: str, rubric: Rubric, value: bool | None, rationale: str = "because", **over: str) -> None:
+    import mlflow
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    mlflow.log_feedback(
+        trace_id=trace_id,
+        name=f"judge.{rubric.name}",
+        value=value,
+        rationale=rationale,
+        source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=SOURCE),
+        metadata=_judge_metadata(rubric, **over),
+    )
+
+
+def _log_human(trace_id: str, name: str, value: str, rationale: str | None = None) -> None:
+    import mlflow
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    mlflow.log_feedback(
+        trace_id=trace_id,
+        name=name,
+        value=value,
+        rationale=rationale,
+        source=AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id="owner"),
+    )
+
+
+def _case(case_id: str, reader: str = "cosy") -> Case:
+    return Case.model_validate(
+        {"id": case_id, "reader": reader, "steps": [{"say": "Something cosy?", "expect": {"move": "recommend"}}]}
+    )
+
+
+def _log_run(experiment: str, cases: list[Case]) -> tuple[str, dict[str, str]]:
+    """One run with a bare ``case`` trace per case; returns the run id and each case id's trace id."""
+    import mlflow
+
+    with mlflow.start_run(experiment_id=experiment) as run:
+        trace_ids = []
+        for case in cases:
+            with mlflow.start_span(name="case", span_type="CHAIN") as span:
+                span.set_inputs({"case_id": case.id})
+                trace_ids.append(span.trace_id)
+        mlflow.flush_trace_async_logging()
+        for case, trace_id in zip(cases, trace_ids, strict=True):
+            mlflow.log_expectation(trace_id=trace_id, name="case", value=case.model_dump(mode="json"))
+    return run.info.run_id, {case.id: trace_id for case, trace_id in zip(cases, trace_ids, strict=True)}
+
+
+# --- label schemas ----------------------------------------------------------------------------
+
+
+def test_label_schemas_use_the_judge_names(experiment: str) -> None:
+
+    ids = labels.ensure_label_schemas(RUBRICS, experiment)
+
+    schemas = _schemas(experiment)
+    assert set(schemas) == {"judge.fits", "judge.reasons"}
+    assert ids == {name: schema.schema_id for name, schema in schemas.items()}
+    fits = schemas["judge.fits"]
+    assert fits.input.options == ["yes", "no", "cannot tell"] and not fits.input.multi_select
+    assert fits.instruction == "Question of fits?" and fits.enable_comment is True
+    assert str(fits.type) == "feedback" or fits.type.value == "feedback"
+
+
+def test_ensuring_the_schemas_again_reuses_them_and_follows_a_changed_question(experiment: str) -> None:
+
+    first = labels.ensure_label_schemas(RUBRICS, experiment)
+    reworded = {**RUBRICS, "fits": _rubric("fits", version=2, question="A new question?")}
+
+    second = labels.ensure_label_schemas(reworded, experiment)
+
+    assert second == first
+    schemas = _schemas(experiment)
+    assert len(schemas) == 2 and schemas["judge.fits"].instruction == "A new question?"
+
+
+def test_an_over_long_question_is_cut_to_the_instruction_limit(experiment: str) -> None:
+
+    labels.ensure_label_schemas({"fits": _rubric("fits", question="Q" * 1500)}, experiment)
+
+    (schema,) = _schemas(experiment).values()
+    assert len(schema.instruction) == 1000 and schema.instruction.endswith("…")
+
+
+# --- the sample -------------------------------------------------------------------------------
+
+
+def _candidates(rubrics: int = 6, traces: int = 60) -> list[labels.Candidate]:
+    found = []
+    for t in range(traces):
+        reader = ("cosy", "grim", "reader_a", "reader_b")[t % 4]
+        for r in range(rubrics):
+            if (t + r) % 7 == 0:
+                continue  # not every trace is judged on every rubric
+            found.append(labels.Candidate(f"tr-{t:03d}", f"rubric{r}", (True, False, None)[(t * (r + 1)) % 3], reader))
+    return found
+
+
+def test_queue_spreads_over_rubrics_and_verdicts() -> None:
+    candidates = _candidates()
+
+    chosen = labels.choose_sample(candidates, 12, seed=0)
+
+    assert len(chosen) == len(set(chosen)) == 12
+    by_trace = {c.trace_id: [] for c in candidates}
+    for c in candidates:
+        by_trace[c.trace_id].append(c)
+    # Every rubric has a verdict on some chosen trace, and each verdict kind appears.
+    covered = {c.rubric for t in chosen for c in by_trace[t]}
+    assert covered == {f"rubric{r}" for r in range(6)}
+    assert {c.verdict for t in chosen for c in by_trace[t]} == {True, False, None}
+    readers = Counter(by_trace[t][0].reader for t in chosen)
+    assert set(readers) == {"cosy", "grim", "reader_a", "reader_b"} and max(readers.values()) <= 4
+
+
+def test_the_sample_is_the_same_for_the_same_seed_and_differs_for_another() -> None:
+    candidates = _candidates()
+
+    assert labels.choose_sample(candidates, 12, seed=3) == labels.choose_sample(list(reversed(candidates)), 12, seed=3)
+    assert labels.choose_sample(candidates, 12, seed=3) != labels.choose_sample(candidates, 12, seed=4)
+
+
+def test_fewer_judged_traces_than_asked_are_all_queued() -> None:
+    candidates = [labels.Candidate("tr-1", "a", True, "cosy"), labels.Candidate("tr-2", "a", False, "cosy")]
+
+    assert sorted(labels.choose_sample(candidates, 40, seed=0)) == ["tr-1", "tr-2"]
+
+
+def test_a_rubric_with_only_one_kind_of_verdict_does_not_stall_the_rotation() -> None:
+    candidates = [labels.Candidate(f"tr-{i}", "a", True, "cosy") for i in range(5)]
+    candidates += [labels.Candidate(f"tr-{i}", "b", None, "grim") for i in range(5, 8)]
+
+    assert len(labels.choose_sample(candidates, 8, seed=0)) == 8
+
+
+def test_queue_holds_only_traces_with_a_counting_verdict(experiment: str) -> None:
+    from mlflow.genai.review_queues import list_review_queue_items
+
+    cases = [
+        _case("judged"),
+        _case("old_version"),
+        _case("real_judged", "reader_a"),
+        _case("real_unjudged", "reader_a"),
+    ]
+    cases += [_case("labelled")]
+    run_id, trace = _log_run(experiment, cases)
+    _log_judge(trace["judged"], RUBRICS["fits"], True)
+    _log_judge(trace["old_version"], _rubric("fits", version=1, sha=OTHER_SHA), True)
+    _log_judge(trace["real_judged"], RUBRICS["fits"], False)
+    _log_judge(trace["labelled"], RUBRICS["fits"], True)
+    _log_human(trace["labelled"], "judge.fits", "yes")
+
+    queue = labels.queue_for_labelling([run_id], RUBRICS, n=10, seed=0, model=MODEL, today=date(2026, 12, 16))
+
+    items = {i.item_id for i in list_review_queue_items(queue.queue_id)}
+    assert items == {trace["judged"], trace["real_judged"]} == set(queue.trace_ids)
+    assert queue.name == "label-2026-12-16" and (queue.requested, queue.queued) == (10, 2)
+    assert queue.by_rubric == {"fits": 2}
+    assert queue.link is None  # a sqlite store has no UI to link to
+
+
+def test_queue_carries_every_judge_schema_and_a_second_call_reuses_the_queue(experiment: str) -> None:
+    from mlflow.genai.review_queues import get_review_queue, list_review_queue_items
+
+    run_id, trace = _log_run(experiment, [_case("one"), _case("two")])
+    _log_judge(trace["one"], RUBRICS["fits"], True)
+    _log_judge(trace["two"], RUBRICS["reasons"], False)
+    today = date(2026, 12, 16)
+
+    first = labels.queue_for_labelling([run_id], RUBRICS, n=1, seed=0, model=MODEL, today=today)
+    second = labels.queue_for_labelling([run_id], RUBRICS, n=2, seed=0, model=MODEL, today=today)
+
+    assert second.queue_id == first.queue_id
+    assert len(list_review_queue_items(first.queue_id)) == 2
+    stored = get_review_queue(first.queue_id)
+    names = set(_schemas(experiment))
+    assert names == {"judge.fits", "judge.reasons"} and len(stored.schema_ids) == 2
+
+
+def test_comparison_adds_the_preference_schema_to_the_queue(experiment: str) -> None:
+    from mlflow.genai.review_queues import get_review_queue
+
+    run_id, trace = _log_run(experiment, [_case("one")])
+    _log_judge(trace["one"], RUBRICS["fits"], True)
+
+    queue = labels.queue_for_labelling([run_id], RUBRICS, model=MODEL, comparison="trial", today=date(2026, 12, 16))
+
+    schemas = _schemas(experiment)
+    assert set(schemas) == {"judge.fits", "judge.reasons", "owner.preference"}
+    assert schemas["owner.preference"].input.options == ["candidate better", "same", "base better"]
+    assert "trial" in schemas["owner.preference"].instruction
+    assert schemas["owner.preference"].schema_id in get_review_queue(queue.queue_id).schema_ids
+
+
+def test_runs_from_two_experiments_are_refused(store: str, tmp_path: Path) -> None:
+    import mlflow
+
+    mlflow.set_tracking_uri(store)
+    ids = [mlflow.create_experiment(f"two-{i}", artifact_location=(tmp_path / str(i)).as_uri()) for i in range(2)]
+    runs = [_log_run(experiment, [_case("one")])[0] for experiment in ids]
+
+    with pytest.raises(EvalInputError, match="one experiment"):
+        labels.queue_for_labelling(runs, RUBRICS, model=MODEL)
+
+
+# --- agreement --------------------------------------------------------------------------------
+
+
+def _result(
+    case_id: str,
+    reader: str = "cosy",
+    *,
+    verdict: bool | None | str = "absent",
+    label: bool | None | str = "absent",
+    rubric: str = "fits",
+    extra_labels: dict[str, Any] | None = None,
+) -> CaseResult:
+    scores = {} if verdict == "absent" else {f"judge.{rubric}": verdict}
+    human = {} if label == "absent" else {f"judge.{rubric}": label}
+    return CaseResult(case=_case(case_id, reader), record=None, scores=scores, labels={**human, **(extra_labels or {})})
+
+
+def test_agreement_counts() -> None:
+    results = [_result(f"a{i}", verdict=True, label=True) for i in range(5)]
+    results.append(_result("d", verdict=True, label=False))
+    results += [_result("ct1", verdict=None, label=True), _result("ct2", verdict=False, label=None)]
+    results += [_result("unjudged", label=True)]
+
+    found, unmatched = labels.agreement_from_results(results, RUBRICS)
+
+    fits = found["fits"]
+    assert (fits.labelled, fits.agreed, fits.cannot_tell) == (8, 5, 2)
+    assert fits.confusion == {(True, True): 5, (False, True): 1}
+    assert fits.rate == pytest.approx(5 / 6)
+    assert fits.no_verdict == 1 and fits.unreadable == 0
+    assert fits.trusted is False  # 6 comparable labels, fewer than 10
+    assert found["reasons"].rate is None and found["reasons"].labelled == 0 and not found["reasons"].trusted
+    assert unmatched == []
+
+
+def test_confusion_is_over_owner_label_then_judge_verdict() -> None:
+    results = [_result("a", verdict=True, label=False), _result("b", verdict=False, label=True)]
+    results += [_result("c", verdict=False, label=True)]
+
+    found, _ = labels.agreement_from_results(results, RUBRICS)
+
+    assert found["fits"].confusion == {(False, True): 1, (True, False): 2}
+
+
+def test_a_rubric_is_trusted_at_ten_comparable_labels_and_eighty_percent() -> None:
+    assert (labels.TRUST_MIN_LABELS, labels.TRUST_MIN_AGREEMENT) == (10, 0.8)
+    enough = [_result(f"y{i}", verdict=True, label=True) for i in range(8)]
+    enough += [_result(f"n{i}", verdict=True, label=False) for i in range(2)]
+    too_few_comparable = [_result(f"y{i}", verdict=True, label=True) for i in range(5)]
+    too_few_comparable += [_result(f"c{i}", verdict=None, label=True) for i in range(8)]
+    disagreeing = [_result(f"y{i}", verdict=True, label=True) for i in range(7)]
+    disagreeing += [_result(f"n{i}", verdict=True, label=False) for i in range(3)]
+
+    assert labels.agreement_from_results(enough, RUBRICS)[0]["fits"].trusted is True
+    assert labels.agreement_from_results(too_few_comparable, RUBRICS)[0]["fits"].trusted is False
+    assert labels.agreement_from_results(disagreeing, RUBRICS)[0]["fits"].trusted is False
+
+
+def test_an_unreadable_label_value_is_counted_not_guessed() -> None:
+    results = [_result("a", verdict=True, label="maybe")]
+
+    found, _ = labels.agreement_from_results(results, RUBRICS)
+
+    assert (found["fits"].unreadable, found["fits"].labelled) == (1, 0)
+
+
+def test_unmatched_label_names_are_listed() -> None:
+    results = [
+        _result("a", verdict=True, label=True, extra_labels={"judge.customised": True, "pick_count": False}),
+        _result("b", extra_labels={"owner.preference": "same"}),
+    ]
+
+    _, unmatched = labels.agreement_from_results(results, RUBRICS)
+
+    assert unmatched == ["judge.customised", "pick_count"]
+
+
+def test_agreement_reads_the_store_and_counts_only_current_verdicts(experiment: str) -> None:
+    cases = [_case(f"c{i}") for i in range(7)]
+    run_id, t = _log_run(experiment, cases)
+    fits = RUBRICS["fits"]
+    _log_judge(t["c0"], fits, True)
+    _log_human(t["c0"], "judge.fits", "yes")
+    _log_judge(t["c1"], fits, False)
+    _log_human(t["c1"], "judge.fits", "no")
+    _log_judge(t["c2"], fits, True)
+    _log_human(t["c2"], "judge.fits", "no")
+    _log_judge(t["c3"], fits, None)
+    _log_human(t["c3"], "judge.fits", "yes")
+    _log_judge(t["c4"], fits, True)
+    _log_human(t["c4"], "judge.fits", "cannot tell")
+    _log_judge(t["c5"], _rubric("fits", sha=OTHER_SHA), True)  # an edited rubric file: not a counting verdict
+    _log_human(t["c5"], "judge.fits", "yes")
+    _log_human(t["c6"], "judge.customised", "yes")
+
+    found, unmatched = labels.agreement([run_id], RUBRICS, model=MODEL)
+
+    fits_result = found["fits"]
+    assert (fits_result.labelled, fits_result.agreed, fits_result.cannot_tell) == (5, 2, 2)
+    assert fits_result.rate == pytest.approx(2 / 3) and fits_result.no_verdict == 1
+    assert unmatched == ["judge.customised"]
+
+
+def test_a_later_label_replaces_an_earlier_one(experiment: str) -> None:
+    run_id, t = _log_run(experiment, [_case("c0")])
+    _log_judge(t["c0"], RUBRICS["fits"], True)
+    _log_human(t["c0"], "judge.fits", "no")
+    _log_human(t["c0"], "judge.fits", "yes")
+
+    found, _ = labels.agreement([run_id], RUBRICS, model=MODEL)
+
+    assert found["fits"].confusion == {(True, True): 1}
+
+
+def test_preferences_count_the_owners_choices(experiment: str) -> None:
+    run_id, t = _log_run(experiment, [_case("c0"), _case("c1"), _case("c2")])
+    _log_human(t["c0"], "owner.preference", "candidate better")
+    _log_human(t["c1"], "owner.preference", "candidate better", rationale=MARKER)
+    _log_human(t["c2"], "owner.preference", "same")
+
+    assert labels.preferences([run_id]) == Counter({"candidate better": 2, "same": 1})
+
+
+# --- privacy and the commands -----------------------------------------------------------------
+
+
+def _private_run(experiment: str) -> str:
+    run_id, t = _log_run(experiment, [_case("secret_case_id", "reader_a"), _case("open_case_id", "cosy")])
+    fits = RUBRICS["fits"]
+    _log_judge(t["secret_case_id"], fits, True, rationale=f"judge says {MARKER} about a real reader")
+    _log_human(t["secret_case_id"], "judge.fits", "yes", rationale=f"owner says {MARKER} too")
+    _log_judge(t["open_case_id"], fits, False, rationale=f"judge says {MARKER} about a made-up reader")
+    _log_human(t["open_case_id"], "judge.fits", "no", rationale=f"owner says {MARKER} here")
+    _log_human(t["open_case_id"], "judge.typo", "yes", rationale=MARKER)
+    return run_id
+
+
+def _rubrics_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "rubrics"
+    directory.mkdir()
+    (directory / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
+    (directory / "fits.v1.toml").write_text(
+        'name = "fits"\nversion = 1\nquestion = "Fits?"\ninstructions = "Say."\napplies_to = ["recommend"]\n',
+        encoding="utf-8",
+    )
+    return directory
+
+
+def test_agreement_output_names_no_real_reader_case(
+    experiment: str,
+    store: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = _private_run(experiment)
+    rubrics_dir = _rubrics_dir(tmp_path)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    # The command's rubric file is not the module's: its sha256 differs from the logged one, so
+    # log the verdicts again against the file the command loads.
+    from agentic_librarian.evals.rubrics import load_rubrics
+
+    current = load_rubrics(rubrics_dir)["fits"]
+    import mlflow
+
+    traces = mlflow.search_traces(run_id=run_id, locations=[experiment], return_type="list")
+    for trace in traces:
+        case = trace.search_assessments("case", type="expectation")[0].expectation.value
+        _log_judge(trace.info.trace_id, current, case["reader"] == "reader_a", rationale=MARKER)
+
+    with caplog.at_level(logging.DEBUG):
+        code = cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
+
+    shown = capsys.readouterr()
+    text = shown.out + shown.err + caplog.text
+    assert code == 0
+    for secret in (MARKER, "secret_case_id", "open_case_id", "reader_a"):
+        assert secret not in text
+    assert "judge.fits" in text and "2 labels" in text and "real readers' cases: 1" in text
+    assert "judge.typo" in text  # a label name, not a case
+
+
+def test_label_command_prints_the_queue_name_and_link_not_its_members(
+    experiment: str,
+    store: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_id, trace = _log_run(experiment, [_case("secret_case_id", "reader_a")])
+    rubrics_dir = _rubrics_dir(tmp_path)
+    from agentic_librarian.evals.rubrics import load_rubrics
+
+    _log_judge(trace["secret_case_id"], load_rubrics(rubrics_dir)["fits"], True, rationale=MARKER)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    code = cli.main(["label", run_id, "--rubrics-dir", str(rubrics_dir), "--n", "5"])
+
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert code == 0
+    assert f"label-{datetime.now(UTC).date().isoformat()}" in text
+    assert "no link" in text  # a sqlite store has no UI; the link itself is tested in test_evals_review
+    assert "1 of 5" in text
+    for secret in (MARKER, "secret_case_id", trace["secret_case_id"], "reader_a"):
+        assert secret not in text
+
+
+def test_the_commands_parse() -> None:
+    parser = cli.build_parser()
+
+    label = parser.parse_args(["label", "r1", "r2", "--n", "20", "--comparison", "trial", "--seed", "3"])
+    assert (label.run_ids, label.n, label.comparison, label.seed) == (["r1", "r2"], 20, "trial", 3)
+    assert label.handler is cli.cmd_label
+    agree = parser.parse_args(["agreement", "r1"])
+    assert agree.run_ids == ["r1"] and agree.handler is cli.cmd_agreement
+    assert parser.parse_args(["label", "r1"]).n == 40
+
+
+def test_the_queue_is_named_for_the_day() -> None:
+    assert labels.queue_name(date(2026, 1, 2)) == "label-2026-01-02"

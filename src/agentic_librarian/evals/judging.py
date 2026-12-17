@@ -93,9 +93,8 @@ from agentic_librarian.evals.rubrics import (
     persona_profile,
     reads_section,
 )
+from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, SOURCE_PREFIX
 
-FEEDBACK_PREFIX = "judge."
-SOURCE_PREFIX = "claude:"
 FIRST_RETRY_WAIT_SECONDS = 30.0
 MAX_CONSECUTIVE_ERRORS = 3
 # MLflow's assessments table: name and source_id are String(250) there (a unit test reads them

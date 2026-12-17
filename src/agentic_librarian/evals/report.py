@@ -11,6 +11,11 @@ scorer) is averaged. The pass rate is passes over checkable (passes plus fails) 
 None, shown as "n/a", when nothing was checkable. The spread is the lowest and highest
 per-repeat pass rate.
 
+Where the scores come from: code scorers' feedback, and a judge's feedback only when it
+counts (``verdicts``: the current rubric version and file, the pinned judge model, the latest
+of several). The owner's own feedback (``HUMAN``) is never a score; it is read as labels and
+set against the judge's verdicts as an agreement measure (``labels``).
+
 The real readers' cases count in every total, but the markdown names no title, author,
 work id or case id of theirs.
 
@@ -32,8 +37,16 @@ from agentic_librarian.evals import constants
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices
 from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
+from agentic_librarian.evals.verdicts import (
+    FEEDBACK_PREFIX,
+    JudgeContext,
+    label_value,
+    latest_human,
+    read_judge_feedback,
+)
 
 REAL_READERS = frozenset(constants.REAL_READERS)
 GENERIC_TAG = "generic"
@@ -73,6 +86,12 @@ class CaseResult:
         scores: Each scorer's value (True, False, a rate, or None when not checkable).
         errors: Scorers that raised instead of scoring.
         rationales: Each scorer's rationale.
+        labels: The owner's latest label per feedback name (HUMAN feedback): True for yes,
+            False for no, None for cannot tell, any other text as written. Never a score.
+        uncounted_judges: Judge feedback names whose feedback counts for nothing (another
+            rubric version, rubric file or judge model, or the rubric files could not be
+            loaded).
+        trace_id: The case's trace.
     """
 
     case: Case
@@ -80,6 +99,9 @@ class CaseResult:
     scores: Mapping[str, bool | float | None]
     errors: frozenset[str] = frozenset()
     rationales: Mapping[str, str] = field(default_factory=dict)
+    labels: Mapping[str, bool | str | None] = field(default_factory=dict)
+    uncounted_judges: frozenset[str] = frozenset()
+    trace_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,12 +113,15 @@ class RepeatResult:
         params: The run's parameters (configuration, models, revision, snapshot, ...).
         metrics: The run's metrics (``measured_usd``).
         cases: Each case's result.
+        judges_unavailable: Judge feedback was found but the rubric files were not given, so
+            none of it was read.
     """
 
     run_id: str
     params: Mapping[str, str]
     metrics: Mapping[str, float]
     cases: tuple[CaseResult, ...]
+    judges_unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,6 +212,8 @@ class RunSummary:
             on the Interactions path filled in by ADK as input plus output when the API omits it).
         librarian_token_totals: The same over the Librarian's calls only: the Interactions path
             is the Librarian's alone, and the specialists' calls would dilute a discrepancy.
+        agreement: Per judge feedback name (``judge.<rubric>``), how far the judge agrees with
+            the owner's labels on these cases.
     """
 
     run_ids: tuple[str, ...]
@@ -209,6 +236,7 @@ class RunSummary:
     model_calls_without_usage: tuple[int, ...] = ()
     token_totals: tuple[int, int, int] = (0, 0, 0)
     librarian_token_totals: tuple[int, int, int] = (0, 0, 0)
+    agreement: dict[str, Agreement] = field(default_factory=dict)
 
     @property
     def too_many_errors(self) -> bool:
@@ -463,6 +491,23 @@ def _measured_warnings(
     return warnings
 
 
+def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
+    warnings = []
+    unread = [r.run_id for r in repeats if r.judges_unavailable]
+    if unread:
+        warnings.append(
+            f"run(s) {', '.join(unread)} carry judge verdicts, but the rubric files could not be loaded, so their"
+            " version cannot be checked; the judge columns are left out"
+        )
+    counted = sum(len(result.uncounted_judges) for r in repeats if not r.judges_unavailable for result in r.cases)
+    if counted:
+        warnings.append(
+            f"{counted} judge verdicts were not counted: written under another rubric version, rubric file or"
+            " judge model than the current ones (they stay on their traces)"
+        )
+    return warnings
+
+
 def summarise_repeats(
     repeats: Sequence[RepeatResult], prices: Prices, *, prices_sha256: str | None = None
 ) -> RunSummary:
@@ -510,7 +555,11 @@ def summarise_repeats(
         overlap_pairs=len(overlaps),
         failures=failures,
         cases_read=tuple(len(repeat.cases) for repeat in repeats),
-        warnings=(*_case_count_warnings(repeats), *_measured_warnings(errors, rerouted, repeats, prices_sha256)),
+        warnings=(
+            *_case_count_warnings(repeats),
+            *_measured_warnings(errors, rerouted, repeats, prices_sha256),
+            *_judge_warnings(repeats),
+        ),
         errors=errors,
         answering_models=answering,
         rerouted_calls=rerouted,
@@ -522,13 +571,15 @@ def summarise_repeats(
         ),
         token_totals=_token_totals(records),
         librarian_token_totals=_token_totals(records, LIBRARIAN_AGENT),
+        agreement=agreement_by_name([r for repeat in cases for r in repeat]),
     )
 
 
 # --- reading MLflow ---------------------------------------------------------------------------
 
 
-def _case_result(trace: Any) -> CaseResult:
+def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
+    """One trace's case, record, scores, labels and judge feedback (see ``verdicts`` for what counts)."""
     expectation = trace.search_assessments(CASE_EXPECTATION, type="expectation")
     if not expectation:
         raise EvalInputError(f"trace {trace.info.trace_id} has no {CASE_EXPECTATION!r} expectation")
@@ -539,19 +590,45 @@ def _case_result(trace: Any) -> CaseResult:
     scores: dict[str, bool | float | None] = {}
     errors: set[str] = set()
     rationales: dict[str, str] = {}
-    for feedback in trace.search_assessments(type="feedback"):
+    feedbacks = trace.search_assessments(type="feedback")
+    for feedback in feedbacks:
+        # HUMAN feedback is a label and LLM_JUDGE feedback goes through the trust rule: neither
+        # may write a score here, whatever it is named.
+        if str(feedback.source.source_type) in ("HUMAN", "LLM_JUDGE"):
+            continue
         if feedback.feedback.error is not None:
             errors.add(feedback.name)
         scores[feedback.name] = feedback.feedback.value
         rationales[feedback.name] = feedback.rationale or ""
-    return CaseResult(case=case, record=record, scores=scores, errors=frozenset(errors), rationales=rationales)
+    reading = read_judge_feedback(feedbacks, judge)
+    for name, verdict in reading.verdicts.items():
+        scores[name] = verdict.feedback.value
+        rationales[name] = verdict.rationale or ""
+    for name in reading.errors:
+        scores[name] = None
+        rationales[name] = ""
+    errors |= reading.errors
+    labels = {name: label_value(human.feedback.value) for name, human in latest_human(feedbacks).items()}
+    return CaseResult(
+        case=case,
+        record=record,
+        scores=scores,
+        errors=frozenset(errors),
+        rationales=rationales,
+        labels=labels,
+        uncounted_judges=reading.uncounted,
+        trace_id=trace.info.trace_id,
+    )
 
 
-def read_repeat(run_id: str) -> RepeatResult:
+def read_repeat(run_id: str, judge: JudgeContext | None = None) -> RepeatResult:
     """Read one evaluation run back from the current MLflow tracking store.
 
     Args:
         run_id: The MLflow run id.
+        judge: The current rubrics and judge model, which decide what judge feedback counts;
+            None when the rubric files could not be loaded (judge feedback is then left out
+            and the result says so).
 
     Returns:
         The run's parameters, metrics and per-case results.
@@ -560,25 +637,32 @@ def read_repeat(run_id: str) -> RepeatResult:
 
     run = mlflow.get_run(run_id)
     traces = mlflow.search_traces(run_id=run_id, locations=[run.info.experiment_id], return_type="list")
-    results = sorted((_case_result(trace) for trace in traces), key=lambda r: r.case.id)
+    results = sorted((_case_result(trace, judge) for trace in traces), key=lambda r: r.case.id)
     return RepeatResult(
-        run_id=run_id, params=dict(run.data.params), metrics=dict(run.data.metrics), cases=tuple(results)
+        run_id=run_id,
+        params=dict(run.data.params),
+        metrics=dict(run.data.metrics),
+        cases=tuple(results),
+        judges_unavailable=judge is None and any(r.uncounted_judges for r in results),
     )
 
 
-def summarise(run_ids: list[str], *, prices_path: Path = DEFAULT_PRICES) -> RunSummary:
+def summarise(
+    run_ids: list[str], *, prices_path: Path = DEFAULT_PRICES, judge: JudgeContext | None = None
+) -> RunSummary:
     """Summarise one or more runs (one per repeat) from the current MLflow tracking store.
 
     Args:
         run_ids: The MLflow run ids, e.g. those ``librarian-eval run`` printed.
         prices_path: The prices file for the cost measures; warned about when it differs
             from the one a run was priced with.
+        judge: The current rubrics and judge model (see ``read_repeat``).
 
     Returns:
         The summary.
     """
     return summarise_repeats(
-        [read_repeat(run_id) for run_id in run_ids],
+        [read_repeat(run_id, judge) for run_id in run_ids],
         load_prices(prices_path),
         prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
     )
@@ -610,6 +694,18 @@ def _scorer_table(tallies: Mapping[str, Tally]) -> list[str]:
         lines.append(
             f"| {name} | {tally.passed} | {tally.failed} | {tally.not_checkable} | {tally.scorer_errors} | {rate} | {spread} |"
         )
+    return lines
+
+
+def _agreement_lines(summary: RunSummary) -> list[str]:
+    """Under the scorer table: for each judge, whether the owner's labels have checked it."""
+    judges = [name for name in summary.scorers if name.startswith(FEEDBACK_PREFIX)]
+    if not judges:
+        return []
+    lines = ["", "Judge agreement with the owner's labels (comparable yes / no labels only):", ""]
+    for name in judges:
+        found = summary.agreement.get(name)
+        lines.append(f"- {name}: {found.describe() if found else 'unchecked: 0 labels'}")
     return lines
 
 
@@ -688,6 +784,7 @@ def to_markdown(summary: RunSummary) -> str:
         "",
     ]
     lines += _scorer_table(summary.scorers)
+    lines += _agreement_lines(summary)
     for tag, tallies in summary.by_tag.items():
         lines += ["", f"## Tag: {tag}", ""]
         lines += _scorer_table(tallies)
