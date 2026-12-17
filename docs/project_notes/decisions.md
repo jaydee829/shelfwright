@@ -5244,15 +5244,26 @@ Numbering: ADR-100 and ADR-101 exist on main but not yet on this branch; 102 avo
 **Decision:**
 - `librarian-eval readers holdout` (`evals/holdout.py::make_holdout_reader`) copies a template
   reader `template_email(key)` to `template_email(key + "__holdout")` inside the template,
-  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` distinct works with a read
-  rated `>= HOLDOUT_MIN_RATING = 4`, ordered by the work's latest finish date (newest first),
+  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` works whose latest RATED read
+  is rated `>= HOLDOUT_MIN_RATING = 4` (the app treats a reader's latest rating as their
+  verdict, so a book re-rated low is not a favourite), ordered by the latest finish among
+  rated reads, newest first (an unrated recent re-read does not move an old favourite up),
   ties broken by work id. Every read of those works is left out of the variant (older and
   unrated reads too), and so are its To Read and pitch rows for them, so the list and the
-  cooldown cannot hide them. Fewer than 10 qualifying works: what there is is held out and
+  cooldown cannot hide them.
+- The variant's copied rows carry no free text that could name a book: `suggestions.
+  because_title`, `justification` and `context`, and `reading_history.user_notes`, are
+  written as NULL (`SCRUBBED_COLUMNS`; every other text column of the copied tables is a
+  closed set, named in `KEPT_TEXT_COLUMNS`, and a unit test fails on an undecided one). A
+  kept pitch's reason often names a book the reader loved ("if you loved X"), and
+  `get_to_read_list` and `recall_pitches` show it to the model; a held-out title arriving that
+  way would inflate what the grader measures, by an amount that depends on the configuration.
+  The scrub is structural (every copied row), never text matching. So the variant also differs
+  from the reader in this: its pitch reasons and notes are blank. Fewer than 10 qualifying works: what there is is held out and
   counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
   `{"work_ids": [...], "min_rating": 4}`. Output, log lines and errors carry keys and counts.
-- The original is only read. Which tables to copy is decided from the ORM's foreign keys
-  (`user_owned_tables`): every user-owned table is either copied (`suggestions`, `to_read`,
+- The original is only read. Which tables to copy is decided from the ORM (`user_owned_tables`:
+  a `user_id` column or a foreign key to `users`, directly or through a parent): every user-owned table is either copied (`suggestions`, `to_read`,
   `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,
   `user_credentials`, `user_libraries`, `import_jobs`, `import_rows`); an undecided table
   refuses the copy and fails a unit test. A reader with rows in a skipped table is refused.

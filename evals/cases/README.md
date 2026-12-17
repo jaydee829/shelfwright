@@ -135,10 +135,14 @@ the reader wants ("something cosy, nothing gory"), never which books they have r
 
 A case with `holdout = true` runs against the reader's hold-out variant: a copy of the template
 reader, made once by `librarian-eval readers holdout` (default: every reader of a case with
-`holdout = true` or tagged `holdout`), without the 10 distinct works they most recently
-finished among those they rated 4 or more. Every read of those works is left out, and so are
-the variant's To Read entries and pitches for them, so neither the list nor the cooldown hides
-them. The held-out work ids are kept in the template's `eval_manifest` (`holdout.<reader>`).
+`holdout = true` or tagged `holdout`), without their 10 current favourites: the works whose
+latest rating is 4 or more, most recently finished (among rated reads) first. A book re-rated
+low is not a favourite, and an unrated re-read does not move an old favourite up. Every read
+of those works is left out, and so are the variant's To Read entries and pitches for them, so
+neither the list nor the cooldown hides them. The variant's copied pitches also carry no
+reasons or text (`because_title`, `justification`, `context` are blank) and its reads no
+notes: a pitch's reason often names a book the reader loved, the Librarian's tools show it to
+the model, and a held-out title must not reach the model that way. The held-out work ids are kept in the template's `eval_manifest` (`holdout.<reader>`).
 The command prints counts only. A variant that exists is never re-made; a run whose hold-out
 case has no variant is refused before any case starts, naming the command.
 

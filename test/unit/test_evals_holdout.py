@@ -53,12 +53,19 @@ def test_holdout_selects_recent_highly_rated() -> None:
     assert "JOIN reading_history ON reading_history.edition_id = editions.id" in sql
     assert "WHERE reading_history.user_id = %(user_id_1)s" in sql
     assert "GROUP BY editions.work_id" in sql
-    # Qualifies when any read of the work is rated at the floor or above (NULL ratings never do).
-    assert "HAVING max(reading_history.user_rating) >= %(max_1)s" in sql
-    # Newest finish of the work first, the work id breaking ties so two runs pick the same set.
-    assert "ORDER BY max(reading_history.date_completed) DESC, editions.work_id" in sql
-    assert "LIMIT %(param_1)s" in sql
-    assert compiled.params == {"user_id_1": ORIGINAL, "max_1": 4, "param_1": 10}
+    rated = "FILTER (WHERE reading_history.user_rating IS NOT NULL)"
+    # Qualifies by the rating of its latest rated read (the reader's current verdict): a book
+    # re-rated low is no longer a favourite. Unrated reads take no part.
+    assert (
+        "HAVING (array_agg(reading_history.user_rating ORDER BY reading_history.date_completed DESC,"
+        f" reading_history.id DESC) {rated})[%(param_1)s] >= %(param_2)s"
+    ) in sql
+    # Newest RATED finish first (an unrated re-read does not push an old favourite up), the work
+    # id breaking ties so two runs pick the same set.
+    assert f"ORDER BY max(reading_history.date_completed) {rated} DESC, editions.work_id" in sql
+    assert "LIMIT %(param_3)s" in sql
+    # Postgres arrays count from 1: the first element is the latest rated read.
+    assert compiled.params == {"user_id_1": ORIGINAL, "param_1": 1, "param_2": 4, "param_3": 10}
     assert (holdout.HOLDOUT_COUNT, holdout.HOLDOUT_MIN_RATING, holdout.HOLDOUT_SUFFIX) == (10, 4, "__holdout")
 
 
@@ -86,7 +93,10 @@ def test_a_new_user_owned_table_is_named_until_someone_decides() -> None:
         Column("note_id", ForeignKey("reading_notes.id")),
     )
 
-    assert holdout.uncovered_tables(metadata) == ["note_replies", "reading_notes"]
+    # A bare user_id with no foreign key is still the reader's.
+    Table("reading_moods", metadata, Column("id", Integer, primary_key=True), Column("user_id", Integer))
+
+    assert holdout.uncovered_tables(metadata) == ["note_replies", "reading_moods", "reading_notes"]
 
 
 def test_a_variant_refuses_while_a_user_owned_table_is_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,6 +130,35 @@ def test_copy_drops_every_read_list_entry_and_pitch_of_a_held_work_and_keeps_eve
     assert "CASE WHEN (to_read.suggestion_id IN (SELECT suggestions.id FROM suggestions WHERE" in to_read
     assert "suggestions.user_id = %(original_user_id)s::UUID AND (suggestions.work_id NOT IN" in to_read
     assert "ELSE NULL END AS suggestion_id" in to_read
+
+
+def test_the_variant_carries_no_pitch_text_or_notes() -> None:
+    from agentic_librarian.db.models import ReadingHistory, Suggestions, ToRead
+
+    statements = dict(holdout.copy_statements(ORIGINAL, VARIANT, HELD))
+    pitches = " ".join(_sql(statements["suggestions"]).split())
+    history = " ".join(_sql(statements["reading_history"]).split())
+    for column in ("context", "justification", "because_title"):
+        assert f"NULL AS {column}" in pitches
+    assert "NULL AS user_notes" in history
+    # Reasons that are not titles survive.
+    assert "suggestions.because_tropes AS because_tropes" in pitches
+    assert holdout.SCRUBBED_COLUMNS == {
+        "suggestions": ("context", "justification", "because_title"),
+        "reading_history": ("user_notes",),
+    }
+    # Every text column of a copied table is scrubbed or kept by name with its reason, so a
+    # free-text column added later fails here until someone decides.
+    models = {"suggestions": Suggestions, "to_read": ToRead, "reading_history": ReadingHistory}
+    from sqlalchemy import String
+
+    for name in holdout.COPIED_TABLES:
+        text_columns = {c.name for c in models[name].__table__.columns if isinstance(c.type, String)}
+        decided = set(holdout.SCRUBBED_COLUMNS.get(name, ())) | set(holdout.KEPT_TEXT_COLUMNS.get(name, {}))
+        assert text_columns == decided, name
+        # NULL is written, so a scrubbed column must allow it.
+        assert all(models[name].__table__.c[c].nullable for c in holdout.SCRUBBED_COLUMNS.get(name, ()))
+    assert all(reason.strip() for kept in holdout.KEPT_TEXT_COLUMNS.values() for reason in kept.values())
 
 
 def test_the_variant_user_copies_every_column_but_its_identity() -> None:
@@ -165,6 +204,79 @@ def test_the_app_database_is_refused_before_anything_is_read() -> None:
     with pytest.raises(NotAnEvalDatabaseError):
         holdout.make_holdout_reader(session, "sff_omnivore")
     assert session.statements == ["SELECT current_database()"]
+
+
+class _NoInsertSession:
+    """Answers the copy's reads from a script; any INSERT fails the test."""
+
+    def __init__(self, **state: Any) -> None:
+        self.state = {
+            "database": "eval_base_20261215",
+            "original": ORIGINAL,
+            "variant": None,
+            "manifest": None,
+            "skipped_rows": 0,
+            "held": list(HELD),
+            **state,
+        }
+        self.inserts = 0
+
+    def connection(self) -> Any:
+        class _LocalServer:  # no Cloud SQL role or setting
+            def execute(self, statement: Any) -> Any:
+                return MagicMock(scalar=MagicMock(return_value=None))
+
+        return _LocalServer()
+
+    def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        sql = str(statement)
+        if sql.lstrip().upper().startswith("INSERT"):
+            self.inserts += 1
+            raise AssertionError("an INSERT ran on a refused call")
+        result = MagicMock()
+        if "current_database" in sql:
+            result.scalar_one.return_value = self.state["database"]
+        elif "FROM users" in sql:
+            email = statement.compile().params.get("email_1", "")
+            found = self.state["variant"] if email.endswith("__holdout@example.invalid") else self.state["original"]
+            result.scalar.return_value = found
+            result.first.return_value = None if found is None else (found,)
+        elif "FROM eval_manifest" in sql:
+            result.first.return_value = self.state["manifest"]
+        elif "count(" in sql:
+            result.scalar_one.return_value = self.state["skipped_rows"]
+        elif "FROM editions" in sql:
+            result.scalars.return_value = iter(self.state["held"])
+        else:
+            raise AssertionError(f"unexpected statement: {sql}")
+        return result
+
+
+@pytest.mark.parametrize(
+    "state,match",
+    [
+        ({"database": "eval_run_20261216_ab12cd34_1"}, "run database"),
+        ({"original": None}, "no reader 'sff_omnivore'"),
+        ({"variant": VARIANT}, "already has a hold-out variant"),
+        ({"manifest": ("holdout.sff_omnivore",)}, "already has a hold-out variant"),
+        ({"skipped_rows": 2}, "does not copy"),
+        ({"held": []}, "no work whose latest rating is 4 or more"),
+    ],
+    ids=["run-database", "no-reader", "variant-exists", "manifest-row-exists", "rows-in-skipped", "none-qualify"],
+)
+def test_every_refusal_comes_before_any_insert(state: dict[str, Any], match: str) -> None:
+    session = _NoInsertSession(**state)
+    with pytest.raises(holdout.HoldoutRefusedError, match=match):
+        holdout.make_holdout_reader(session, "sff_omnivore")
+    assert session.inserts == 0
+
+
+def test_the_probe_does_see_an_insert() -> None:
+    # The probe itself: a call that is not refused reaches its first INSERT and is stopped there.
+    session = _NoInsertSession()
+    with pytest.raises(AssertionError, match="an INSERT ran"):
+        holdout.make_holdout_reader(session, "sff_omnivore")
+    assert session.inserts == 1
 
 
 def test_a_database_error_keeps_its_type_and_loses_its_data() -> None:

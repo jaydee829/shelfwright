@@ -100,7 +100,9 @@ def _user(session: Session, key: str) -> UUID:
     return user.id
 
 
-def _read(session: Session, user: UUID, edition: UUID, days_ago: int, rating: int | None) -> None:
+def _read(
+    session: Session, user: UUID, edition: UUID, days_ago: int, rating: int | None, notes: str | None = None
+) -> None:
     session.add(
         ReadingHistory(
             id=uuid4(),
@@ -109,17 +111,18 @@ def _read(session: Session, user: UUID, edition: UUID, days_ago: int, rating: in
             date_completed=SEEDED_ON - timedelta(days=days_ago),
             user_rating=rating,
             date_started=SEEDED_ON - timedelta(days=days_ago + 7),
+            user_notes=notes,
         )
     )
 
 
 def _catalog(session: Session) -> dict[int, UUID]:
-    """Fifteen made-up works, one edition each; edition ids by work number."""
+    """Seventeen made-up works, one edition each; edition ids by work number."""
     author = Author(id=uuid4(), name="Ilse Vantongeren")
     session.add(author)
     session.flush()
     editions: dict[int, UUID] = {}
-    for n in range(1, 16):
+    for n in range(1, 18):
         session.add(Work(id=_work_id(n), title=f"Holdout Marker {n:02d}"))
         session.flush()
         session.add(WorkContributor(work_id=_work_id(n), author_id=author.id, role="Author"))
@@ -151,8 +154,11 @@ EXPECTED_HELD = [_work_id(n) for n in (1, 2, 4, 5, 6, 7, 8, 9, 10, 11)]
 
 def _seed_reader(session: Session, editions: dict[int, UUID]) -> UUID:
     user = _user(session, KEY)
+    # A sign-in the variant must not inherit.
+    session.get(User, user).firebase_uid = "fixture-uid-holdout-reader"
     for n in range(1, 13):
-        _read(session, user, editions[n], DAYS_AGO[n], RATINGS[n])
+        # Notes on every read; one names a held-out book. The variant's reads carry none.
+        _read(session, user, editions[n], DAYS_AGO[n], RATINGS[n], notes=f"Reminded me of Holdout Marker 0{n % 9 + 1}")
     # An older, unrated read of held work 1: it goes with its work.
     _read(session, user, editions[1], 900, None)
     # An unrated read of work 13: never qualifies, always kept.
@@ -165,10 +171,27 @@ def _seed_reader(session: Session, editions: dict[int, UUID]) -> UUID:
         "held_cooling": Suggestions(id=uuid4(), user_id=user, work_id=_work_id(4), status="Suggested", suggested_at=at),
         # A dismissal of kept work 14, and a pitch of kept work 15 its list entry came from: kept.
         "kept_dismissed": Suggestions(
-            id=uuid4(), user_id=user, work_id=_work_id(14), status="Dismissed", suggested_at=at, verdict_at=at
+            id=uuid4(),
+            user_id=user,
+            work_id=_work_id(14),
+            status="Dismissed",
+            suggested_at=at,
+            verdict_at=at,
+            justification="Close to Holdout Marker 02 in mood.",
+            context="dismissed from chat",
         ),
+        # Its reasons name held-out work 1 by title: the variant's copy must not.
         "kept_saved": Suggestions(
-            id=uuid4(), user_id=user, work_id=_work_id(15), status="Suggested", suggested_at=at, because_tropes=["x"]
+            id=uuid4(),
+            user_id=user,
+            work_id=_work_id(15),
+            status="Suggested",
+            suggested_at=at,
+            because_tropes=["Lighthouse Keepers"],
+            because_title="Holdout Marker 01",
+            justification="If you loved Holdout Marker 01, this is its quieter cousin.",
+            context="recommendation turn",
+            turn_position=1,
         ),
     }
     session.add_all(pitches.values())
@@ -225,6 +248,17 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
         owned_before = holdout.owned_row_counts(session, original)
         rows_before = _rows(session, original)
         users_before = session.execute(select(User.__table__).where(User.id == original)).one()
+        pitch_columns = (
+            Suggestions.work_id,
+            Suggestions.status,
+            Suggestions.because_tropes,
+            Suggestions.suggested_at,
+            Suggestions.verdict_at,
+            Suggestions.turn_position,
+        )
+        original_pitches = {
+            row.work_id: row for row in session.execute(select(*pitch_columns).where(Suggestions.user_id == original))
+        }
         assert owned_before["reading_history"] == 14 and owned_before["to_read"] == 3
 
     with Session(template) as session:
@@ -267,6 +301,44 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
         assert variant_pitches[_work_id(14)][1] == "Dismissed"
         assert to_read[_work_id(15)] == variant_pitches[_work_id(15)][0]
         assert to_read[_work_id(12)] is None
+        # Kept pitches keep their verdict, reasons-by-trope, times and position.
+        variant_pitch_rows = {
+            row.work_id: row for row in session.execute(select(*pitch_columns).where(Suggestions.user_id == variant))
+        }
+        for work in (_work_id(14), _work_id(15)):
+            assert tuple(variant_pitch_rows[work]) == tuple(original_pitches[work])
+        assert variant_pitch_rows[_work_id(15)].because_tropes == ["Lighthouse Keepers"]
+        # No free text that could name a book: the variant's pitches and reads are blank there...
+        scrubbed = session.execute(
+            select(Suggestions.because_title, Suggestions.justification, Suggestions.context).where(
+                Suggestions.user_id == variant
+            )
+        ).all()
+        assert len(scrubbed) == 2 and all(row == (None, None, None) for row in scrubbed)
+        notes = session.execute(select(ReadingHistory.user_notes).where(ReadingHistory.user_id == variant)).scalars()
+        assert list(notes) == [None, None, None]
+        # ...while the original's are not (and are unchanged: _rows below).
+        assert session.execute(
+            select(Suggestions.because_title, Suggestions.justification, Suggestions.context).where(
+                Suggestions.user_id == original, Suggestions.work_id == _work_id(15)
+            )
+        ).one() == (
+            "Holdout Marker 01",
+            "If you loved Holdout Marker 01, this is its quieter cousin.",
+            "recommendation turn",
+        )
+        assert all(
+            session.execute(
+                select(ReadingHistory.user_notes).where(
+                    ReadingHistory.user_id == original, ReadingHistory.user_rating.is_not(None)
+                )
+            ).scalars()
+        )
+        # The variant's own user row: the original's name, no sign-in, its own address.
+        variant_user = session.execute(select(User.__table__).where(User.id == variant)).one()
+        assert variant_user.display_name == users_before.display_name == f"Eval persona {KEY}"
+        assert variant_user.firebase_uid is None and users_before.firebase_uid == "fixture-uid-holdout-reader"
+        assert variant_user.email == template_email(KEY + "__holdout")
         # Nothing in the tables the copy skips.
         owned_variant = holdout.owned_row_counts(session, variant)
         assert all(owned_variant[name] == 0 for name in holdout.SKIPPED_TABLES)
@@ -304,7 +376,16 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
         _read(session, sparse, editions[14], 3, 4)
         _read(session, sparse, editions[15], 9, 5)
         _read(session, sparse, editions[13], 1, 2)
+        # Rated 5, then re-read and rated 2: the latest rating is the verdict, so not a favourite.
+        _read(session, sparse, editions[16], 20, 5)
+        _read(session, sparse, editions[16], 10, 2)
+        # An old favourite re-read yesterday without a rating: it sorts by its rated finish
+        # (50 days ago), after 14 and 15, not first.
+        _read(session, sparse, editions[17], 50, 5)
+        _read(session, sparse, editions[17], 1, None)
+        # A favourite once, re-rated 3 since: no favourite left.
         low = _user(session, "low_rater")
+        _read(session, low, editions[14], 30, 5)
         _read(session, low, editions[14], 3, 3)
         chatty = _user(session, "chatty_reader")
         _read(session, chatty, editions[14], 3, 5)
@@ -313,7 +394,7 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
 
     for key, match in (
         ("nobody_here", "no reader 'nobody_here'"),
-        ("low_rater", "no work rated 4 or more"),
+        ("low_rater", "no work whose latest rating is 4 or more"),
         ("chatty_reader", r"rows in tables the hold-out copy does not copy: usage \(1\)"),
     ):
         with Session(template) as session:
@@ -328,6 +409,11 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
     with Session(template) as session:
         sparse_report = holdout.make_holdout_reader(session, "sparse_reader")
         session.commit()
-    assert (sparse_report.held_out, sparse_report.history_left) == (2, 1)
+    # Held: 14, 15, 17 (by rated finish); left: work 13 and both reads of work 16.
+    assert (sparse_report.held_out, sparse_report.history_left, sparse_report.history_removed) == (3, 3, 4)
     with Session(template) as session:
-        assert _manifest(session)["holdout.sparse_reader"]["work_ids"] == [str(_work_id(14)), str(_work_id(15))]
+        assert _manifest(session)["holdout.sparse_reader"]["work_ids"] == [
+            str(_work_id(14)),
+            str(_work_id(15)),
+            str(_work_id(17)),
+        ]

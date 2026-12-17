@@ -2,10 +2,18 @@
 
 ``make_holdout_reader`` copies the template reader ``template_email(key)`` to a variant,
 ``template_email(key + HOLDOUT_SUFFIX)``, inside the same template, without the
-``HOLDOUT_COUNT`` distinct works they most recently finished among those they rated
+``HOLDOUT_COUNT`` works they most recently finished among those whose latest rating is
 ``HOLDOUT_MIN_RATING`` or more. Every read of those works is left out of the variant (older
 and unrated reads included), and so are its To Read entries and pitches for them, so neither
-the list nor the cooldown can hide them from a search. The held-out work ids go to
+the list nor the cooldown can hide them from a search.
+
+The variant differs from the reader in one more way: its copied pitches carry no free text
+(``because_title``, ``justification``, ``context``) and its reads no notes (``user_notes``;
+``SCRUBBED_COLUMNS``). A kept pitch's reason often names a book the reader loved ("if you
+loved X"), and ``get_to_read_list`` and ``recall_pitches`` show that text to the model, so a
+held-out title would reach the model through it, by an amount that depends on the
+configuration measured. The columns are blanked structurally, for every copied row, never by
+matching titles in the text. The held-out work ids go to
 ``eval_manifest`` under ``holdout.<key>``. A hold-out case then runs as a copy of the
 variant (``runner.run_case``), and the grader (``scorers.holdout_*``) asks whether the
 hidden books, or books like them, come back.
@@ -15,8 +23,8 @@ holds a row owned by a user is found from the ORM's foreign keys (``user_owned_t
 is either copied (``COPIED_TABLES``) or skipped by name with the reason (``SKIPPED_TABLES``);
 an undecided table refuses the copy, so a table added later cannot be silently missed.
 
-Selection is structural and deterministic (CLAUDE.md, rule 7): rating and finish date only,
-the work id breaking ties. Known gap: the catalog has some duplicate works of one book (a
+Selection is structural and deterministic (CLAUDE.md, rule 7): ratings and finish dates
+only, the work id breaking ties (``selection_statement``). Known gap: the catalog has some duplicate works of one book (a
 second work row with the same title and a shared author). A duplicate of a held-out book
 stays in the variant's history, so presenting the held-out book is then a re-read to the
 app, and the grader still counts it as "presented". Not solved here.
@@ -38,9 +46,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import MetaData, Table, bindparam, case, func, insert, literal, null, select, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Insert, Select
+from sqlalchemy.sql.elements import Grouping
 
 from agentic_librarian.db.models import Base, Edition, ReadingHistory, Suggestions, ToRead, User
 from agentic_librarian.evals.cases import Case
@@ -61,6 +71,23 @@ HOLDOUT_COMMAND = "librarian-eval readers holdout"
 # Copied to the variant, parents first: to_read.suggestion_id must point at a pitch the
 # variant already has. These are the tables the per-case copy (readers.clone_reader) reads.
 COPIED_TABLES: tuple[str, ...] = ("suggestions", "to_read", "reading_history")
+
+# Free-text columns of the copied tables, written as NULL in the variant's rows: each can name
+# a book (a held-out one included) to the model. All are nullable (a unit test pins it).
+SCRUBBED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "suggestions": ("context", "justification", "because_title"),
+    "reading_history": ("user_notes",),
+}
+
+# Text columns of the copied tables kept as they are, each with the reason it cannot name a book.
+KEPT_TEXT_COLUMNS: dict[str, dict[str, str]] = {
+    "suggestions": {"status": "a closed set of verdicts (Suggested, Dismissed, ...)"},
+    "to_read": {
+        "source": "a closed set, CHECK ck_to_read_source",
+        "state": "a closed set, CHECK ck_to_read_state",
+        "format": "a closed set of four formats, CHECK ck_to_read_format_canonical",
+    },
+}
 
 # User-owned tables the variant does not get. A template reader holds no row in any of them
 # (seed_template_reader and copy_real_reader write only the copied tables), and the copy
@@ -119,7 +146,11 @@ def template_key(case: Case) -> str:
 
 
 def user_owned_tables(metadata: MetaData | None = None) -> frozenset[str]:
-    """Every table with a row owned by a user: a foreign key to ``users``, directly or through a parent.
+    """Every table with a row owned by a user: a ``user_id`` column or a foreign key to ``users``,
+    directly or through a parent.
+
+    A bare ``user_id`` with no foreign key counts too, so a table added without the constraint
+    cannot slip past ``uncovered_tables``.
 
     Args:
         metadata: The schema to read; the app's models by default.
@@ -135,7 +166,9 @@ def user_owned_tables(metadata: MetaData | None = None) -> frozenset[str]:
         for table in tables.values():
             if table.name == "users" or table.name in owned:
                 continue
-            if any(fk.column.table.name == "users" or fk.column.table.name in owned for fk in table.foreign_keys):
+            if "user_id" in table.c or any(
+                fk.column.table.name == "users" or fk.column.table.name in owned for fk in table.foreign_keys
+            ):
                 owned.add(table.name)
                 grew = True
     return frozenset(owned)
@@ -183,12 +216,14 @@ def owned_row_counts(session: Session, user_id: UUID, tables: Sequence[str] | No
 
 
 def selection_statement(user_id: UUID) -> Select[Any]:
-    """The works to hold out: most recently finished first, among those rated high enough.
+    """The works to hold out: the reader's current favourites, most recently finished first.
 
-    A work qualifies when any of the reader's reads of it is rated ``HOLDOUT_MIN_RATING`` or
-    more (an unrated read never qualifies it). It is ordered by its latest ``date_completed``
-    over all of the reader's reads of it, newest first, the work id breaking ties, and the
-    first ``HOLDOUT_COUNT`` are taken.
+    A work qualifies by the rating of its latest rated read (the app treats a reader's latest
+    rating as their verdict): ``HOLDOUT_MIN_RATING`` or more, so a book re-rated low is no
+    longer a favourite. Works are ordered by their latest finish among rated reads, newest
+    first, so an unrated recent re-read does not push an old favourite up; the work id breaks
+    ties, and the first ``HOLDOUT_COUNT`` are taken. Ties of two rated reads on one day are
+    broken by the read's id. A work with no rated read never qualifies.
 
     Args:
         user_id: The template reader.
@@ -196,14 +231,18 @@ def selection_statement(user_id: UUID) -> Select[Any]:
     Returns:
         A select of work ids.
     """
-    latest = func.max(ReadingHistory.date_completed)
+    rated = ReadingHistory.user_rating.is_not(None)
+    latest_rating = array_agg(
+        aggregate_order_by(ReadingHistory.user_rating, ReadingHistory.date_completed.desc(), ReadingHistory.id.desc())
+    ).filter(rated)
+    latest_rated_finish = func.max(ReadingHistory.date_completed).filter(rated)
     return (
         select(Edition.work_id)
         .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
         .where(ReadingHistory.user_id == user_id)
         .group_by(Edition.work_id)
-        .having(func.max(ReadingHistory.user_rating) >= HOLDOUT_MIN_RATING)
-        .order_by(latest.desc(), Edition.work_id)
+        .having(Grouping(latest_rating)[1] >= HOLDOUT_MIN_RATING)
+        .order_by(latest_rated_finish.desc(), Edition.work_id)
         .limit(HOLDOUT_COUNT)
     )
 
@@ -228,7 +267,8 @@ def copy_statements(original: UUID, variant: UUID, held: Sequence[UUID]) -> tupl
     them, and ``user_id`` is the variant. Left out: every reading-history row of an edition of
     a held work, and every To Read and pitch row of a held work. A kept To Read entry whose
     pitch was left out (or is not the original's) gets no pitch. Dates are copied as they are:
-    the variant sits in the template beside the original, on the same seed date.
+    the variant sits in the template beside the original, on the same seed date. The
+    ``SCRUBBED_COLUMNS`` are written as NULL (see the module docstring).
 
     Args:
         original: The template reader.
@@ -262,6 +302,8 @@ def copy_statements(original: UUID, variant: UUID, held: Sequence[UUID]) -> tupl
                 value = new_user
             elif column.name == "suggestion_id":
                 value = case((column.in_(copied_pitches), _derived_id(column, new_user)), else_=null())
+            elif column.name in SCRUBBED_COLUMNS.get(name, ()):
+                value = null()
             else:
                 value = column
             expressions.append(value.label(column.name))
@@ -298,8 +340,8 @@ def make_holdout_reader(session: Session, key: str) -> HoldoutReport:
     """Copy a template reader to its hold-out variant, without their recent favourites.
 
     See the module docstring for what is held out and what is copied. Everything happens in
-    the session's transaction and every refusal comes before the first write; flushes but
-    does not commit (the caller commits, or rolls back on error). Fewer than
+    the session's transaction and every refusal comes before the first write; it does not
+    commit (the caller commits, or rolls back on error). Fewer than
     ``HOLDOUT_COUNT`` qualifying works: those there are are held out, and the report says how
     many. A variant is never re-rolled: one that exists is refused.
 
@@ -355,7 +397,7 @@ def make_holdout_reader(session: Session, key: str) -> HoldoutReport:
         held = list(session.execute(selection_statement(original)).scalars())
         if not held:
             raise HoldoutRefusedError(
-                f"reader {key!r} has no work rated {HOLDOUT_MIN_RATING} or more; there is nothing to hold out"
+                f"reader {key!r} has no work whose latest rating is {HOLDOUT_MIN_RATING} or more; there is nothing to hold out"
             )
 
         variant = uuid4()
@@ -368,7 +410,6 @@ def make_holdout_reader(session: Session, key: str) -> HoldoutReport:
                 value={"work_ids": [str(work_id) for work_id in held], "min_rating": HOLDOUT_MIN_RATING},
             )
         )
-        session.flush()
         before = {model: _count(session, model, original) for model in (ReadingHistory, ToRead, Suggestions)}
         after = {model: _count(session, model, variant) for model in (ReadingHistory, ToRead, Suggestions)}
 

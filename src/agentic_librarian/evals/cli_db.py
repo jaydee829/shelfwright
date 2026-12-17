@@ -1,9 +1,10 @@
 """``librarian-eval``'s database and reader commands, and the settings and engines they use.
 
-``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` / ``holdout``. The parser,
-``main`` and the other commands live in ``cli.py``, which imports these back. The same rules hold
-here: settings come only from the environment, every engine hides bound parameters, only counts
-and synthetic data are printed, and a failure is shown through ``describe_error``.
+``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` /
+``holdout``. The parser, ``main`` and the other commands live in ``cli.py``, which imports
+these back. The same rules hold here: settings come only from the environment, every engine
+hides bound parameters, only counts and synthetic data are printed, and a failure is shown
+through ``describe_error``.
 
 Like ``cli.py`` this module imports neither ``google.adk``, the ``agentic_librarian.agents``
 package nor MLflow at import time; ``evals.readers`` (which brings MLflow) and ``evals.holdout``
@@ -365,7 +366,7 @@ def cmd_readers_holdout(args: argparse.Namespace) -> int:
         )
         if report.held_out < holdout.HOLDOUT_COUNT:
             print(
-                f"    fewer than {holdout.HOLDOUT_COUNT} works rated {holdout.HOLDOUT_MIN_RATING} or more:"
+                f"    fewer than {holdout.HOLDOUT_COUNT} works whose latest rating is {holdout.HOLDOUT_MIN_RATING} or more:"
                 f" all {report.held_out} held out"
             )
     return 1 if failures else 0

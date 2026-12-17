@@ -3,9 +3,9 @@
 Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
 ``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
 consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
-(the hold-out variants, local only), ``cases check``, ``run`` and ``report``. ``db clone`` and ``db drop`` make and remove scratch copies. The
-``db`` and ``readers`` commands, the settings, the engines and ``describe_error`` live in
-``cli_db.py``.
+(the hold-out variants, local only), ``cases check``, ``run`` and ``report``. ``db clone``
+and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
+settings, the engines and ``describe_error`` live in ``cli_db.py``.
 
 Settings come from the environment, never from arguments, so no secret reaches shell
 history or a process list: ``EVAL_PROD_URL`` (only ``db snapshot`` and ``readers copy``),
