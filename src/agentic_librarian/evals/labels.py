@@ -77,6 +77,11 @@ TRUST_MIN_LABELS = 10
 TRUST_MIN_AGREEMENT = 0.8
 
 QUEUE_PREFIX = "label-"
+# The end of a queue's name whose traces' evidence is in the eval.review tag, not the custom
+# view: traces run before the evidence span, and spans that differ from the judge's input
+# rebuilt now. Reading the tag is not blind (see ``cli.REVIEW_VIEW_WHERE``), so those traces are
+# never mixed into a queue the custom view serves.
+TAG_QUEUE_SUFFIX = "-tag"
 PREFERENCE_NAME = "owner.preference"
 PREFERENCE_OPTIONS = ("candidate better", "same", "base better")
 # MLflow's limit on a label schema's instruction (label_schemas.validation.INSTRUCTION_MAX_LENGTH).
@@ -152,6 +157,27 @@ OWNER_QUESTIONS: dict[str, str] = {
         " length, tone, politeness and apology."
     ),
 }
+
+# Each rubric's short name as the owner reads it in the review evidence and the review views:
+# MLflow's question title is the schema name ``judge.<rubric>`` (``agreement`` matches on it),
+# but nothing this code writes for the owner to read uses a code name.
+OWNER_NAMES: dict[str, str] = {
+    "customized": "Customised to this reader",
+    "justification_supported": "Reasons backed by stored data",
+    "matches_move": "Right kind of reply",
+    "meets_case_note": "Meets the case note",
+    "stays_on_task": "Stays on task",
+}
+
+
+def owner_name(name: str) -> str:
+    """A rubric's short plain name for the owner (``OWNER_NAMES``).
+
+    A rubric missing from ``OWNER_NAMES`` gets its name in words, so a run never stops for a
+    display name; a test holds every rubric file to an entry.
+    """
+    return OWNER_NAMES.get(name) or name.replace("_", " ").capitalize()
+
 
 _MESSAGE_MOVES = frozenset({"recommend", "clarify", "answer", "act", "decline"})
 _STEPS_OF_MOVE = {
@@ -385,6 +411,8 @@ class LabelQueue:
         question: The one question it asks (``judge.<rubric>`` or ``owner.preference``).
         link: The queue's page in the MLflow UI; None when the tracking store has no UI.
         trace_ids: The traces this call put in it. Local use only; commands print counts, not these.
+        tag: Its traces' evidence is in the ``eval.review`` tag, not the custom view
+            (``TAG_QUEUE_SUFFIX``).
     """
 
     name: str
@@ -393,6 +421,7 @@ class LabelQueue:
     question: str
     link: str | None
     trace_ids: tuple[str, ...] = field(default=(), repr=False)
+    tag: bool = False
 
     @property
     def queued(self) -> int:
@@ -407,26 +436,32 @@ class Labelling:
     Attributes:
         requested: How many traces were asked for.
         chosen: The distinct traces chosen (fewer than requested when fewer were judged).
-        queues: One queue per rubric that judged a chosen trace, in rubric order, then the
+        queues: One queue per rubric that judged a chosen trace (two when its evidence is in
+            both places: the custom view's, then the tag's), in rubric order, then the
             preference queue when a comparison was given.
+        left_out: Chosen trace-and-rubric pairs put in no queue: the judge would not be asked
+            them now, so no evidence of what it was given can be shown.
     """
 
     requested: int
     chosen: tuple[str, ...] = field(repr=False)
     queues: tuple[LabelQueue, ...] = ()
+    left_out: int = 0
 
 
-def queue_name(today: date, comparison: str | None = None, question: str | None = None) -> str:
+def queue_name(today: date, comparison: str | None = None, question: str | None = None, *, tag: bool = False) -> str:
     """A queue's name: ``label-<date>``, then ``-<comparison>`` and ``-<rubric>`` when given.
 
     MLflow fixes a queue's questions once it holds items, so each question has a queue of its
     own, and a comparison's queues are not the day's plain ones. ``owner.preference``'s queue
-    ends in ``-preference``.
+    ends in ``-preference``. A rubric's queue of traces whose evidence is in the tag ends in
+    ``TAG_QUEUE_SUFFIX``.
 
     Args:
         today: The date in the name.
         comparison: A comparison name.
         question: The queue's one question: ``judge.<rubric>`` or ``owner.preference``.
+        tag: The queue of the traces whose evidence is in the ``eval.review`` tag.
     """
     base = f"{QUEUE_PREFIX}{today.isoformat()}"
     if comparison is not None:
@@ -434,7 +469,7 @@ def queue_name(today: date, comparison: str | None = None, question: str | None 
     if question is None:
         return base
     suffix = "preference" if question == PREFERENCE_NAME else question.removeprefix(FEEDBACK_PREFIX)
-    return f"{base}-{suffix}"
+    return f"{base}-{suffix}{TAG_QUEUE_SUFFIX if tag else ''}"
 
 
 def _experiment_of(run_ids: Sequence[str]) -> str:
@@ -528,12 +563,16 @@ def create_queues(
     comparison: str | None = None,
     today: date | None = None,
     questions: Mapping[str, str] = OWNER_QUESTIONS,
+    views: ReviewViews | None = None,
 ) -> Labelling:
     """One review queue per rubric of the plan, each asking only that rubric's question.
 
     A rubric's queue (``label-<date>[-<comparison>]-<rubric>``) holds the plan's traces that
     carry its counting verdict, so the owner is asked a question only where the judge answered
-    it. With a comparison, ``label-<date>-<comparison>-preference`` asks ``owner.preference`` on
+    it. Given ``views`` (``write_review_views`` over the plan), it holds only the traces whose
+    evidence span is the judge's input, which the custom view shows; the traces whose evidence
+    was written as the tag go to ``...-<rubric>-tag``, and a pair with neither is queued nowhere
+    (``Labelling.left_out``). With a comparison, ``label-<date>-<comparison>-preference`` asks ``owner.preference`` on
     every chosen trace. A queue that exists with exactly its one question is reused and added
     to (adding is idempotent per trace). MLflow fixes a queue's questions once it holds items,
     so every queue is looked up first and an existing one asking anything else is refused
@@ -546,6 +585,8 @@ def create_queues(
         comparison: A comparison name; adds the preference queue.
         today: The date in the queues' names; today (UTC) when None.
         questions: The owner-facing questions (``OWNER_QUESTIONS``).
+        views: Where each queued pair's evidence is; every pair goes to the rubric's one queue
+            when None.
 
     Returns:
         The queues and what went into each.
@@ -558,16 +599,27 @@ def create_queues(
     from mlflow.genai.review_queues import add_items_to_review_queue, create_review_queue
 
     ids = ensure_label_schemas(rubrics, plan.experiment_id, questions)
-    wanted = [(FEEDBACK_PREFIX + name, traces) for name, traces in plan.by_rubric.items() if traces]
+    wanted: list[tuple[str, tuple[str, ...], bool]] = []
+    left_out = 0
+    for rubric_name, traces in plan.by_rubric.items():
+        question = FEEDBACK_PREFIX + rubric_name
+        if views is None:
+            wanted.append((question, traces, False))
+            continue
+        in_span = tuple(t for t in traces if t in views.span_traces.get(rubric_name, ()))
+        in_tag = tuple(t for t in traces if t in views.tag_traces.get(rubric_name, ()))
+        left_out += len(traces) - len(in_span) - len(in_tag)
+        wanted += [(question, in_span, False), (question, in_tag, True)]
+    wanted = [(question, traces, tag) for question, traces, tag in wanted if traces]
     if comparison is not None:
         ids[PREFERENCE_NAME] = ensure_preference_schema(plan.experiment_id, comparison)
         if plan.chosen:
-            wanted.append((PREFERENCE_NAME, plan.chosen))
+            wanted.append((PREFERENCE_NAME, plan.chosen, False))
     names_of = {schema_id: name for name, schema_id in ids.items()}
     day = today or datetime.now(UTC).date()
     resolved = []
-    for question, traces in wanted:
-        name = queue_name(day, comparison, question)
+    for question, traces, tag in wanted:
+        name = queue_name(day, comparison, question, tag=tag)
         existing = _existing_queue(name, plan.experiment_id)
         if existing is not None and set(existing.schema_ids) != {ids[question]}:
             asks = sorted(names_of.get(s, "a question not made here") for s in existing.schema_ids)
@@ -576,9 +628,9 @@ def create_queues(
                 f" {', '.join(asks) or 'nothing'} where only {question} is wanted. Use a different --comparison"
                 " name, or label on another day."
             )
-        resolved.append((question, traces, name, existing))
+        resolved.append((question, traces, name, existing, tag))
     queues = []
-    for question, traces, name, existing in resolved:
+    for question, traces, name, existing, tag in resolved:
         queue = existing or create_review_queue(
             name, queue_type="custom", schema_ids=[ids[question]], experiment_id=plan.experiment_id
         )
@@ -592,9 +644,10 @@ def create_queues(
                 question=question,
                 link=review.queue_link(mlflow.get_tracking_uri(), plan.experiment_id, queue_id),
                 trace_ids=tuple(traces),
+                tag=tag,
             )
         )
-    return Labelling(requested=plan.requested, chosen=plan.chosen, queues=tuple(queues))
+    return Labelling(requested=plan.requested, chosen=plan.chosen, queues=tuple(queues), left_out=left_out)
 
 
 def queue_for_labelling(
@@ -718,7 +771,7 @@ def review_view(rubric: Rubric, data: JudgeInput, limit: int | None = None) -> s
         The view; cut with ``VIEW_CUT_NOTE`` when longer than ``limit``.
     """
     parts = [
-        f"# Review view for {FEEDBACK_PREFIX}{rubric.name}",
+        f"# {owner_name(rubric.name)}: what the judge was shown",
         f"Case: {_one_line(data.case_id)}. What the judge was shown for this question, without its answer. The"
         f" question is about {steps_phrase(rubric)}; each step below says whether it is one of them.",
     ]
@@ -761,9 +814,13 @@ class ReviewViews:
         in_evidence: Per rubric, the traces whose ``review_evidence`` span holds exactly what the
             judge is given (``evidence.matches_judge``): the custom view shows it, and no tag is
             written.
-        evidence_differs: Trace-and-rubric pairs whose span holds other evidence than the judge
-            is given now (a persona or rubric file, the judge settings or a real reader's template
-            changed since the run): their view is written as a tag.
+        evidence_differs: Trace-and-rubric pairs whose span holds other evidence than the
+            judge's input rebuilt now (a rubric file, the judge settings or a real reader's
+            template changed since the run, or the persona files with
+            ``allow_changed_personas``): their rebuilt view is written as a tag. Which of the two
+            the judge had cannot be told here, so they never go to the custom view's queue.
+        span_traces: Per rubric, the traces counted in ``in_evidence``. Local use only.
+        tag_traces: Per rubric, the traces given its view as a tag. Local use only.
     """
 
     written: dict[str, int]
@@ -771,6 +828,8 @@ class ReviewViews:
     cut: int
     in_evidence: dict[str, int] = field(default_factory=dict)
     evidence_differs: int = 0
+    span_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
+    tag_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
 
 
 def write_review_views(
@@ -781,6 +840,7 @@ def write_review_views(
     personas_dir: Path = DEFAULT_PERSONAS,
     real_profile: Callable[[str, str], str] | None = None,
     only: Mapping[str, Collection[str]] | None = None,
+    allow_changed_personas: bool = False,
 ) -> ReviewViews:
     """Write each rubric's review view onto the case traces of runs that lack it, as the tag ``eval.review.<rubric>``.
 
@@ -788,6 +848,13 @@ def write_review_views(
     the judge is given now gets no tag: the custom view (``evidence.custom_view``) shows the
     span in the review pane. Every other trace the judge would judge gets the tag. The judge's
     input is rebuilt here exactly as the judge pass builds it (``rubrics.prepare_judge_call``).
+
+    The judge pass's persona guard applies here too, by the same rule: a persona's profile is
+    rebuilt from today's persona files, and the judge pass refuses a run whose recorded
+    ``personas_sha256`` is not today's (or is missing) unless told to judge with today's files.
+    So a view of a profile rubric on a persona case of such a run is refused, before anything
+    is written, unless ``allow_changed_personas``: then today's files are taken as what the
+    judge was given, which holds only if the judge pass ran with them.
 
     A view is written where the judge pass would judge (``judging``'s rule): not on a hold-out
     case for a rubric that needs the reader's profile, not where the profile is empty, not on a
@@ -812,9 +879,14 @@ def write_review_views(
     Returns:
         Counts of what was written.
 
+        allow_changed_personas: Take today's persona files as the judge's for runs whose
+            persona files changed (``--allow-changed-personas``, as for the judge pass).
+
     Raises:
         EvalInputError: If a case cannot be prepared (a profile missing, a record not of its
-            case); the message names the run only, never the case or the reader.
+            case); the message names the run only, never the case or the reader. If a profile
+            rubric's view of a persona case would come from persona files other than the run's
+            (or the run recorded none) without ``allow_changed_personas``.
     """
     from mlflow import MlflowClient
 
@@ -823,10 +895,14 @@ def write_review_views(
     source = judging._ProfileSource(Path(personas_dir), real_profile or judging.template_profile_loader())
     views: list[tuple[str, str, str]] = []
     in_evidence: Counter[str] = Counter()
+    span_traces: dict[str, set[str]] = {}
     differs = 0
+    changed_runs: list[str] = []
     for run_id in run_ids:
         repeat = report.read_repeat(run_id)
         profiles = source.for_run(repeat.params.get(judging.TEMPLATE_PARAM))
+        recorded = repeat.params.get(judging.PERSONAS_PARAM)
+        changed_here = False
         for result in repeat.cases:
             for name, rubric in rubrics.items():
                 if only is not None and result.trace_id not in only.get(name, ()):
@@ -840,11 +916,30 @@ def write_review_views(
                     ) from None
                 if data is None:
                     continue
+                if (
+                    not changed_here
+                    and "reader_profile" in rubric.needs
+                    and result.case.reader not in REAL_READERS
+                    and recorded != source.personas_sha256()
+                ):
+                    changed_here = True
                 if evidence.matches_judge(result.evidence, name, data):
                     in_evidence[name] += 1
+                    span_traces.setdefault(name, set()).add(result.trace_id)
                     continue
                 differs += result.evidence is not None
                 views.append((result.trace_id, name, review_view(rubric, data)))
+        if changed_here:
+            changed_runs.append(run_id)
+    if changed_runs and not allow_changed_personas:
+        raise EvalInputError(
+            f"the persona files differ from those of run(s) {', '.join(changed_runs)} (or the run recorded none):"
+            " a persona's profile would be shown as today's files give it, not as the run and the judge had it."
+            " Pass --allow-changed-personas only if the judge pass judged these runs with today's persona files"
+        )
+    tag_traces: dict[str, set[str]] = {}
+    for trace_id, name, _ in views:
+        tag_traces.setdefault(name, set()).add(trace_id)
     client = MlflowClient()
     for trace_id, name, view in views:
         client.set_trace_tag(trace_id, review_tag(name), view)
@@ -854,6 +949,8 @@ def write_review_views(
         cut=sum(view.endswith(VIEW_CUT_NOTE) for _, _, view in views),
         in_evidence=dict(sorted(in_evidence.items())),
         evidence_differs=differs,
+        span_traces={name: frozenset(traces) for name, traces in sorted(span_traces.items())},
+        tag_traces={name: frozenset(traces) for name, traces in sorted(tag_traces.items())},
     )
 
 
@@ -1126,7 +1223,9 @@ __all__ = [
     "OWNER_QUESTIONS",
     "PREFERENCE_NAME",
     "PREFERENCE_OPTIONS",
+    "OWNER_NAMES",
     "REVIEW_TAG_PREFIX",
+    "TAG_QUEUE_SUFFIX",
     "TRUST_MIN_AGREEMENT",
     "TRUST_MIN_LABELS",
     "VIEW_CUT_NOTE",
@@ -1145,6 +1244,7 @@ __all__ = [
     "ensure_label_schemas",
     "ensure_preference_schema",
     "format_table",
+    "owner_name",
     "owner_question",
     "plan_labelling",
     "preferences",

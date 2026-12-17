@@ -215,6 +215,22 @@ def test_every_rubric_file_has_an_owner_facing_question_in_plain_words() -> None
         assert "Yes if" in question and "No if" in question and "Cannot tell if" in question, name
 
 
+def test_every_rubric_file_has_a_short_plain_name_with_no_code_in_it() -> None:
+    """A new rubric file fails here until labels.OWNER_NAMES names it for the owner."""
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS, load_rubrics
+
+    rubrics = load_rubrics(DEFAULT_RUBRICS)
+
+    assert set(labels.OWNER_NAMES) == set(rubrics)
+    plain = list(labels.OWNER_NAMES.values())
+    assert len(set(plain)) == len(plain)
+    for name in rubrics:
+        shown = labels.owner_name(name)
+        assert shown == labels.OWNER_NAMES[name]
+        assert shown and len(shown) <= 40, name
+        assert "judge." not in shown and "_" not in shown and name not in shown, name
+
+
 @pytest.mark.parametrize(
     ("applies_to", "phrase"),
     [
@@ -435,6 +451,23 @@ def _result(
     return CaseResult(case=_case(case_id, reader), record=None, scores=scores, labels={**human, **(extra_labels or {})})
 
 
+def test_a_case_results_repr_carries_no_conversation_profile_or_reason() -> None:
+    """A stray %r or assertion message must not carry reader data into output or a log."""
+    case = Case.model_validate(
+        {"id": "c", "reader": "cosy", "steps": [{"say": f"Hello {MARKER}", "expect": {"move": "answer"}}]}
+    )
+    result = CaseResult(
+        case=case,
+        record=_rich_record("c", "cosy", MARKER),
+        scores={"judge.fits": True},
+        rationales={"judge.fits": MARKER},
+        evidence={"profile": MARKER},
+        trace_id="tr-1",
+    )
+
+    assert MARKER not in repr(result) and "tr-1" in repr(result)
+
+
 def test_agreement_counts() -> None:
     results = [_result(f"a{i}", verdict=True, label=True) for i in range(5)]
     results.append(_result("d", verdict=True, label=False))
@@ -608,7 +641,8 @@ def test_label_command_prints_the_queue_name_and_link_not_its_members(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_id, trace = _log_run(experiment, [_case("secret_case_id", "reader_a")])
+    # With a record, as the judge pass needs one to have judged the trace at all.
+    run_id, trace = _log_rich_run(experiment, [_plain_case("secret_case_id", "reader_a")])
     rubrics_dir = _rubrics_dir(tmp_path)
     from agentic_librarian.evals.rubrics import load_rubrics
 
@@ -1015,7 +1049,8 @@ def _view(rubric_name: str, profiles: dict[str, str] | None = None, limit: int |
 def test_the_review_view_shows_the_conversation_numbered_with_the_steps_the_question_is_about() -> None:
     view = _view("customized")
 
-    assert "judge.customized" in view and "Case: rich" in view
+    assert view.startswith("# Customised to this reader: what the judge was shown\n") and "Case: rich" in view
+    assert "judge." not in view and "customized" not in view
     assert "the steps where the reader asked for book recommendations" in view
     assert "### Step 1: this question is about this step" in view
     assert "### Step 2: a button press (context only)" in view
@@ -1095,22 +1130,29 @@ def test_a_long_review_view_is_cut_to_the_tag_limit_and_says_so() -> None:
 # --- writing the review views onto stored traces ------------------------------------------------
 
 
-def _log_rich_run(experiment: str, items: list[tuple[Case, Any]], template: str = "eval_base_test") -> tuple[str, dict]:
-    """A run whose case traces carry a record in the root span's outputs, as the suite writes them."""
-    import mlflow
+def _personas_sha256(toml: str = PERSONA_TOML) -> str:
+    """The ``personas_sha256`` a run logs when the persona directory holds ``cosy.toml`` with this text."""
+    import tempfile
 
-    with mlflow.start_run(experiment_id=experiment) as run:
-        mlflow.log_param("template", template)
-        trace_ids = []
-        for case, record in items:
-            with mlflow.start_span(name="case", span_type="CHAIN") as span:
-                span.set_inputs({"case_id": case.id})
-                span.set_outputs(record.to_dict())
-                trace_ids.append(span.trace_id)
-        mlflow.flush_trace_async_logging()
-        for (case, _), trace_id in zip(items, trace_ids, strict=True):
-            mlflow.log_expectation(trace_id=trace_id, name="case", value=case.model_dump(mode="json"))
-    return run.info.run_id, {case.id: trace_id for (case, _), trace_id in zip(items, trace_ids, strict=True)}
+    from agentic_librarian.evals.suite import _files_sha256
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "cosy.toml"
+        path.write_text(toml, encoding="utf-8")
+        return _files_sha256([path])
+
+
+SAME_PERSONAS = "same"
+
+
+def _log_rich_run(
+    experiment: str,
+    items: list[tuple[Case, Any]],
+    template: str = "eval_base_test",
+    personas: str | None = SAME_PERSONAS,
+) -> tuple[str, dict]:
+    """A run whose case traces carry a record in the root span's outputs, as the suite wrote them before the span."""
+    return _log_evidence_run(experiment, [(case, record, None) for case, record in items], template, personas)
 
 
 def _view_tags(trace_id: str) -> dict[str, str]:
@@ -1262,14 +1304,25 @@ def test_the_label_command_refreshes_the_views_of_runs_and_prints_counts_only(
 # --- the review evidence span written at run time --------------------------------------------------
 
 
-def _log_evidence_run(experiment: str, items: list[tuple[Case, Any, dict | None]]) -> tuple[str, dict]:
-    """A run as the suite writes it now: the record on the root span, the evidence on a child span."""
+def _log_evidence_run(
+    experiment: str,
+    items: list[tuple[Case, Any, dict | None]],
+    template: str = "eval_base_test",
+    personas: str | None = SAME_PERSONAS,
+) -> tuple[str, dict]:
+    """A run as the suite writes it now: the record on the root span, the evidence on a child span.
+
+    ``personas`` is the run's ``personas_sha256``: ``SAME_PERSONAS`` for the digest of the test's
+    persona files (``_personas``), None for a run that recorded none.
+    """
     import mlflow
 
     from agentic_librarian.evals import evidence
 
     with mlflow.start_run(experiment_id=experiment) as run:
-        mlflow.log_param("template", "eval_base_test")
+        mlflow.log_param("template", template)
+        if personas is not None:
+            mlflow.log_param("personas_sha256", _personas_sha256() if personas == SAME_PERSONAS else personas)
         trace_ids = []
         for case, record, built in items:
             with mlflow.start_span(name="case", span_type="CHAIN") as span:
@@ -1312,22 +1365,118 @@ def test_a_trace_whose_evidence_span_is_what_the_judge_is_given_gets_no_tag(expe
     assert written.traces == 1
 
 
-def test_a_trace_whose_evidence_differs_from_the_judges_input_gets_the_tag(experiment: str, tmp_path: Path) -> None:
+OLDER_PERSONA_TOML = PERSONA_TOML.replace('likes = ["found family"]', 'likes = ["space opera"]')
+
+
+def _older_persona_run(
+    experiment: str, personas: Path, recorded: str | None = SAME_PERSONAS, case_id: str = "rich"
+) -> tuple[str, dict]:
+    """A persona case run before its persona file was edited: the span holds the older profile."""
     from agentic_librarian.evals import evidence
 
-    personas = _personas(tmp_path)
-    case, record = _rich_case("rich", reader="cosy"), _rich_record("rich", "cosy")
-    # The persona file was edited after the run: the run wrote an older profile.
+    case, record = _rich_case(case_id, reader="cosy"), _rich_record(case_id, "cosy")
     older = _persona_profile(personas).replace("Likes: found family", "Likes: space opera")
+    assert older != _persona_profile(personas)
     built = evidence.build_evidence(record, case, _real_rubrics(), {"cosy": older}, "send")
-    run_id, t = _log_evidence_run(experiment, [(case, record, built)])
+    digest = _personas_sha256(OLDER_PERSONA_TOML) if recorded == SAME_PERSONAS else recorded
+    return _log_evidence_run(experiment, [(case, record, built)], personas=digest)
 
-    written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas)
+
+def test_views_are_refused_when_the_persona_files_changed_since_the_run(experiment: str, tmp_path: Path) -> None:
+    """The judge pass's own guard: today's files would show the owner a profile the judge never saw."""
+    personas = _personas(tmp_path)
+    changed, t = _older_persona_run(experiment, personas)
+    unrecorded, u = _older_persona_run(experiment, personas, recorded=None)
+
+    with pytest.raises(EvalInputError) as refused:
+        labels.write_review_views([changed, unrecorded], _real_rubrics(), personas_dir=personas)
+
+    message = str(refused.value)
+    assert changed in message and unrecorded in message and "--allow-changed-personas" in message
+    assert "rich" not in message and "cosy" not in message
+    # Refused before anything was written.
+    assert _view_tags(t["rich"]) == {} and _view_tags(u["rich"]) == {}
+
+
+def test_the_persona_guard_leaves_real_readers_alone(experiment: str, tmp_path: Path) -> None:
+    """As in the judge pass, a real reader's profile comes from the template, not the persona files."""
+    run_id, t = _log_rich_run(
+        experiment, [(_rich_case(), _rich_record())], personas=_personas_sha256(OLDER_PERSONA_TOML)
+    )
+
+    written = labels.write_review_views(
+        [run_id], _real_rubrics(), personas_dir=_personas(tmp_path), real_profile=lambda template, key: PROFILE
+    )
+
+    assert written.written["customized"] == 1 and "eval.review.customized" in _view_tags(t["rich"])
+
+
+def test_with_changed_personas_allowed_a_differing_span_gets_the_tag_and_is_routed_apart(
+    experiment: str, tmp_path: Path
+) -> None:
+    personas = _personas(tmp_path)
+    run_id, t = _older_persona_run(experiment, personas)
+
+    written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas, allow_changed_personas=True)
 
     assert set(_view_tags(t["rich"])) == {"eval.review.customized"}
     assert "Likes: found family" in _view_tags(t["rich"])["eval.review.customized"]
     assert written.evidence_differs == 1
     assert "customized" not in written.in_evidence and written.in_evidence["matches_move"] == 1
+    # Which queue each pair goes to: the custom view's only where the span is the judge's input.
+    assert written.tag_traces == {"customized": frozenset({t["rich"]})}
+    assert written.span_traces == {name: frozenset({t["rich"]}) for name in _real_rubrics() if name != "customized"}
+
+
+def test_a_span_that_differs_from_a_real_readers_template_now_is_routed_apart_with_no_flag(
+    experiment: str, tmp_path: Path
+) -> None:
+    from agentic_librarian.evals import evidence
+
+    case, record = _rich_case(), _rich_record()
+    built = evidence.build_evidence(record, case, _real_rubrics(), {"reader_a": PROFILE}, "send")
+    run_id, t = _log_evidence_run(experiment, [(case, record, built)])
+
+    written = labels.write_review_views(
+        [run_id],
+        _real_rubrics(),
+        personas_dir=_personas(tmp_path),
+        real_profile=lambda template, key: PROFILE + "\n- Newer Book by Some Writer: 4/5",
+    )
+
+    assert written.evidence_differs == 1 and written.tag_traces == {"customized": frozenset({t["rich"]})}
+    assert t["rich"] in written.span_traces["matches_move"] and "customized" not in written.span_traces
+
+
+def test_queues_split_each_rubric_by_where_its_evidence_is(experiment: str) -> None:
+    """The custom view's queue holds only pairs whose span is the judge's input; tag pairs get their own."""
+    from mlflow.genai.review_queues import get_review_queue, list_review_queue_items
+
+    run_id, trace = _log_run(experiment, [_case("span"), _case("tag"), _case("none")])
+    for case_id in trace:
+        _log_judge(trace[case_id], RUBRICS["fits"], True)
+    plan = labels.plan_labelling([run_id], RUBRICS, n=3, model=MODEL)
+    views = labels.ReviewViews(
+        written={"fits": 1},
+        traces=1,
+        cut=0,
+        span_traces={"fits": frozenset({trace["span"]})},
+        tag_traces={"fits": frozenset({trace["tag"]})},
+    )
+
+    labelling = labels.create_queues(plan, RUBRICS, today=date(2026, 12, 16), questions=QUESTIONS, views=views)
+
+    by_name = {queue.name: queue for queue in labelling.queues}
+    assert set(by_name) == {"label-2026-12-16-fits", "label-2026-12-16-fits-tag"}
+    plain, tagged = by_name["label-2026-12-16-fits"], by_name["label-2026-12-16-fits-tag"]
+    assert {i.item_id for i in list_review_queue_items(plain.queue_id)} == {trace["span"]}
+    assert {i.item_id for i in list_review_queue_items(tagged.queue_id)} == {trace["tag"]}
+    assert (plain.tag, tagged.tag) == (False, True)
+    assert plain.question == tagged.question == "judge.fits"
+    fits_schema = _schemas(experiment)["judge.fits"].schema_id
+    assert get_review_queue(tagged.queue_id).schema_ids == [fits_schema]
+    # A pair the judge would not be asked now has no evidence to show: queued nowhere, counted.
+    assert labelling.left_out == 1
 
 
 def test_the_label_command_installs_the_custom_view_and_points_to_it(
@@ -1375,6 +1524,78 @@ def test_the_label_command_installs_the_custom_view_and_points_to_it(
 
     assert cli.main(["label", "--install-view", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
     assert f"Custom view 'Judge evidence' on experiment {experiment}: unchanged." in capsys.readouterr().out
+
+
+def _real_rubrics_dir(tmp_path: Path) -> Path:
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS
+
+    rubrics_dir = tmp_path / "rubrics"
+    rubrics_dir.mkdir()
+    for path in DEFAULT_RUBRICS.glob("*.v*.toml"):
+        (rubrics_dir / path.name).write_bytes(path.read_bytes())
+    (rubrics_dir / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
+    return rubrics_dir
+
+
+def test_the_label_command_refuses_changed_personas_and_with_the_flag_queues_stale_pairs_apart(
+    experiment: str,
+    store: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operator's round trip: label refuses, then with --allow-changed-personas the pair whose span
+    is not the judge's input goes to the -tag queue and the rest to the custom view's queues."""
+    from mlflow.genai.review_queues import list_review_queue_items
+
+    personas = _personas(tmp_path)
+    run_id, t = _older_persona_run(experiment, personas, case_id="secret_case_id")
+    for rubric in _real_rubrics().values():
+        _log_judge(t["secret_case_id"], rubric, True)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    caplog.set_level(logging.DEBUG)
+    rubrics_dir = _real_rubrics_dir(tmp_path)
+    command = ["label", run_id, "--personas-dir", str(personas), "--rubrics-dir", str(rubrics_dir)]
+    day = datetime.now(UTC).date()
+
+    assert cli.main(command) == 1
+    refused = capsys.readouterr()
+    assert "--allow-changed-personas" in refused.err and run_id in refused.err
+    assert _view_tags(t["secret_case_id"]) == {}
+    assert labels._existing_queue(labels.queue_name(day, None, "judge.matches_move"), experiment) is None
+
+    assert cli.main([*command, "--allow-changed-personas"]) == 0
+
+    shown = capsys.readouterr()
+    text = shown.out + shown.err + caplog.text
+    stale = labels._existing_queue(labels.queue_name(day, None, "judge.customized", tag=True), experiment)
+    fresh = labels._existing_queue(labels.queue_name(day, None, "judge.matches_move"), experiment)
+    assert {i.item_id for i in list_review_queue_items(stale.queue_id)} == {t["secret_case_id"]}
+    assert {i.item_id for i in list_review_queue_items(fresh.queue_id)} == {t["secret_case_id"]}
+    assert labels._existing_queue(labels.queue_name(day, None, "judge.customized"), experiment) is None
+    assert set(_view_tags(t["secret_case_id"])) == {"eval.review.customized"}
+    assert f"{labels.queue_name(day, None, 'judge.customized', tag=True)} (judge.customized, 1 trace" in text
+    assert "which of the two the judge had cannot be told from here" in text
+    for secret in ("secret_case_id", t["secret_case_id"], "Glass Orchard", "space opera", "found family"):
+        assert secret not in text
+
+
+def test_the_label_command_warns_when_mlflow_is_not_the_version_the_view_was_checked_with(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mlflow
+
+    run_id, _ = _log_rich_run(experiment, [_plain_case("one")])
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    rubrics_dir = _real_rubrics_dir(tmp_path)
+
+    assert cli.main(["label", "--install-view", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
+    assert "was checked with MLflow" not in capsys.readouterr().out
+    monkeypatch.setattr(mlflow, "__version__", "9.9.9")
+    assert cli.main(["label", "--install-view", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "was checked with MLflow 3.18.1, and this is MLflow 9.9.9" in out
 
 
 def test_install_view_takes_no_other_flag(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

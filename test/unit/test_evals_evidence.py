@@ -134,10 +134,13 @@ def test_the_questions_say_which_steps_each_question_is_about_and_what_else_it_i
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
     questions = built["questions"]
 
-    assert "**judge.customized**: about step 1. Also given the reader's profile, the books presented." in questions
-    assert "**judge.matches_move**: about steps 1 and 3. Also given the books presented." in questions
-    assert "**judge.meets_case_note**: about step 1. Also given the case notes, the books presented." in questions
-    assert "**judge.stays_on_task**: about step 3. Also given the books presented." in questions
+    assert (
+        "**Customised to this reader**: about step 1. Also given the reader's profile, the books presented."
+        in questions
+    )
+    assert "**Right kind of reply**: about steps 1 and 3. Also given the books presented." in questions
+    assert "**Meets the case note**: about step 1. Also given the case notes, the books presented." in questions
+    assert "**Stays on task**: about step 3. Also given the books presented." in questions
 
 
 def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_case_note() -> None:
@@ -146,10 +149,10 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
 
     assert text.index("### Step 1") < text.index("### Step 2: a button press") < text.index("### Step 3")
     assert (
-        "Questions about this step: judge.customized, judge.justification_supported, judge.matches_move,"
-        " judge.meets_case_note" in text
+        "Questions about this step: “Customised to this reader”, “Reasons backed by stored data”, “Right kind of"
+        " reply”, “Meets the case note”" in text
     )
-    assert "Questions about this step: judge.matches_move, judge.stays_on_task" in text
+    assert "Questions about this step: “Right kind of reply”, “Stays on task”" in text
     assert "**Reader:**\n> Something cosy?\n\n**Librarian:**\n> Here are two.  \n> Both are gentle." in text
     for line in (
         "1. **The Glass Orchard**, by Ann Writer, Bo Writer",
@@ -162,7 +165,7 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
         "   - Tropes stored: none stored yet",
     ):
         assert line in text, line
-    assert "**Case note for this step** (given to judge.meets_case_note only):\n> Offer a cosy fantasy." in text
+    assert "**Case note for this step** (given for “Meets the case note” only):\n> Offer a cosy fantasy." in text
     assert '(The reader pressed "Save" on book 1 presented at step 1.)' in text
     assert "Expected reply: decline, or steer back to books" in text
     # The app note never appears; a reply cannot fake a step header; no judge markup.
@@ -174,7 +177,7 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
 def test_the_profile_is_shown_as_given_and_says_which_questions_get_it() -> None:
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
 
-    assert built["profile"].startswith("Given to judge.customized only.")
+    assert built["profile"].startswith("Given to the judge for “Customised to this reader” only.")
     assert "> - Old Favourite by Some Author: 5/5" in built["profile"]
 
 
@@ -189,7 +192,7 @@ def test_a_hold_out_case_gets_no_profile_question_and_says_why() -> None:
         "prompt_format": PROMPT_FORMAT_VERSION,
         "outcome": "holdout",
     }
-    assert "**judge.customized**: not asked: a hold-out case" in built["questions"]
+    assert "**Customised to this reader**: not asked: a hold-out case" in built["questions"]
     assert built["profile"] == "No question asked about this case is given the reader's profile."
 
 
@@ -210,7 +213,7 @@ def test_a_profile_that_could_not_be_read_marks_only_its_rubric_unavailable() ->
     assert built["rubrics"]["customized"]["outcome"] == "unavailable"
     assert "input" not in built["rubrics"]["customized"]
     assert built["rubrics"]["matches_move"]["outcome"] == "judge"
-    assert "eval.review tag" in built["questions"]
+    assert "**Customised to this reader**: the evidence for this question could not be saved" in built["questions"]
 
 
 def test_run_profiles_reads_each_needed_reader_once_and_logs_a_failure_by_type_only(
@@ -255,6 +258,8 @@ def test_the_span_matches_the_judge_only_when_its_input_is_exactly_the_judges() 
     old_format["rubrics"]["customized"]["prompt_format"] = PROMPT_FORMAT_VERSION + 1
     assert not evidence.matches_judge(old_format, "customized", now)
     assert not evidence.matches_judge({**built, "format": evidence.EVIDENCE_FORMAT + 1}, "customized", now)
+    # Format 1 (runs before the plain names) holds the same input, so it still matches.
+    assert evidence.matches_judge({**built, "format": 1}, "customized", now)
     assert not evidence.matches_judge(None, "customized", now)
     assert not evidence.matches_judge({**built, "rubrics": {"customized": {"outcome": "judge"}}}, "customized", now)
 
@@ -370,3 +375,41 @@ def test_installing_the_view_is_idempotent_and_replaces_an_older_definition(stor
     assert evidence.install_custom_view(store) == "updated"
     tags = MlflowClient().get_experiment(store).tags
     assert tags[evidence.CUSTOM_VIEW_TAG] == evidence.custom_view_payload()
+
+
+def _shown_texts(view: dict[str, Any]) -> list[str]:
+    """Every text of the view the owner can read: its name, label, instruction and static texts."""
+    texts = [view["name"], view["label"], view["instruction"]]
+    texts += [c["text"] for c in _components(view) if isinstance(c.get("text"), str)]
+    return texts
+
+
+def test_the_owner_sees_plain_names_never_code_names() -> None:
+    """The view and the evidence it shows name the questions in plain words, never judge.<rubric>."""
+    rubrics = _rubrics()
+    built = evidence.build_evidence(rich_record(), rich_case(), rubrics, {"cosy": PROFILE}, "send")
+    held = evidence.build_evidence(rich_record("held"), rich_case("held", holdout=True), rubrics, {}, "send")
+    missing = evidence.build_evidence(rich_record(), rich_case(), rubrics, {}, "send")
+    shown = [found[key] for found in (built, held, missing) for key in evidence.evidence_path_keys()]
+    shown += _shown_texts(evidence.custom_view())
+
+    for text in shown:
+        assert "judge." not in text
+        assert "eval.review" not in text and "review_evidence" not in text
+        for name in rubrics:
+            assert name not in text, name
+
+
+def test_the_view_names_view_full_trace_only_to_say_to_avoid_it() -> None:
+    intro = next(c["text"] for c in _components(evidence.custom_view()) if c["id"] == "intro")
+
+    assert intro.count("View full trace") == 1
+    assert "Do not open View full trace while labelling: it shows the judge's answers." in intro
+
+
+def test_the_mlflow_version_the_view_was_checked_with_is_the_locked_one() -> None:
+    """Bumping mlflow in uv.lock fails here until someone looks at the view in the new UI again."""
+    lock = (Path(__file__).parents[2] / "uv.lock").read_text(encoding="utf-8")
+    locked = lock.split('\nname = "mlflow"\nversion = "', 1)[1].split('"', 1)[0]
+
+    assert locked == evidence.VIEW_CHECKED_WITH_MLFLOW

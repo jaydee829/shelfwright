@@ -600,7 +600,12 @@ in its request preview (1000 characters each, local store only: they hold the re
 (`rubrics.prepare_judge_call`), plus Markdown for the owner. `label` saves the experiment custom view
 "Judge evidence" (`label --install-view` alone does only that), which shows that span in the review
 pane with no verdict; `label` writes the `eval.review.<rubric>` tag only on traces without the span or
-whose span differs from what the judge is given at labelling time. With an `http(s)` tracking URI,
+whose span differs from what the judge is given at labelling time, and queues those pairs apart in
+`label-<date>-<rubric>-tag` (their evidence is read through "View full trace", which is not blind).
+Like `judge`, `label` refuses runs whose persona files changed since the run unless
+`--allow-changed-personas` (use it only if the judge pass judged them with today's files). The owner
+reads each question by its plain name (`labels.OWNER_NAMES`), never `judge.<rubric>`, except as the
+title MLflow's pane gives the question. With an `http(s)` tracking URI,
 `run` prints each run's link.
 
 **Agreement is counted across the whole experiment**: an owner's label on any trace of the

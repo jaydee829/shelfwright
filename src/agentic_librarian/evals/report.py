@@ -103,17 +103,19 @@ class CaseResult:
             when the case ran; None for a trace without one or one read without its spans.
     """
 
-    case: Case
-    record: CaseRecord | None
+    # Out of the repr: these hold conversation text, a reader's profile or the judge's reasons,
+    # and a stray %r or assertion message would carry them into output or a log.
+    case: Case = field(repr=False)
+    record: CaseRecord | None = field(repr=False)
     scores: Mapping[str, bool | float | None]
     errors: frozenset[str] = frozenset()
-    rationales: Mapping[str, str] = field(default_factory=dict)
+    rationales: Mapping[str, str] = field(default_factory=dict, repr=False)
     labels: Mapping[str, bool | str | None] = field(default_factory=dict)
     uncounted_judges: frozenset[str] = frozenset()
     trace_id: str = ""
     stale_labels: frozenset[str] = frozenset()
     judge_applicable: frozenset[str] = frozenset()
-    evidence: Mapping[str, Any] | None = None
+    evidence: Mapping[str, Any] | None = field(default=None, repr=False)
 
     def has_verdict(self, name: str) -> bool:
         """Whether a counting verdict of judge ``name`` is on this trace (cannot tell included; an error is none)."""

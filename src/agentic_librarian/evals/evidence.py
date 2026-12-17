@@ -15,8 +15,13 @@ are the ones the judge reads back from the trace (the ``case`` expectation and t
 outputs); a book's genres, tropes and style tags are those the record captured when the step ran,
 for both. The rubric files, the persona files, the ``real_readers`` setting and the real readers'
 profiles (from the run's eval template) are read when the case runs here, and again when the
-judge pass runs. ``labels`` therefore compares each queued trace's span with the judge's input
-rebuilt at labelling time, and falls back to the ``eval.review.<rubric>`` tag where they differ.
+judge pass runs. ``labels`` therefore refuses, as the judge pass does, when the persona files
+differ from the run's, compares each queued trace's span with the judge's input rebuilt at
+labelling time, and where they differ writes the ``eval.review.<rubric>`` tag and queues the
+pair apart (``labels.TAG_QUEUE_SUFFIX``), never beside the pairs the custom view serves.
+
+The texts the owner reads name each question by its plain name (``labels.OWNER_NAMES``), never
+by its code name; the judge's prompt is built from ``input`` alone and is not touched by them.
 
 Privacy: the span holds conversation text, titles and a reader's rated reads, like the root
 span's outputs beside it, and stays in the local MLflow store. Nothing here prints or logs text
@@ -33,7 +38,7 @@ from typing import Any
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
-from agentic_librarian.evals.labels import _EXPECTED_REPLY, _quote, _view_pick
+from agentic_librarian.evals.labels import _EXPECTED_REPLY, _quote, _view_pick, owner_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import (
     PROMPT_FORMAT_VERSION,
@@ -43,13 +48,16 @@ from agentic_librarian.evals.rubrics import (
     Rubric,
     prepare_judge_call,
 )
-from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX
 
 logger = logging.getLogger(__name__)
 
 EVIDENCE_SPAN = "review_evidence"
-# Raised with any change to what the span holds or how its Markdown reads.
-EVIDENCE_FORMAT = 1
+# Raised with any change to what the span holds or how its Markdown reads. 2: the Markdown
+# names the questions in plain words (1 named them judge.<rubric>).
+EVIDENCE_FORMAT = 2
+# The formats whose ``rubrics.<name>.input`` is ``input_to_dict``'s JSON: only the Markdown
+# differs between them, so ``matches_judge`` reads them all.
+_INPUT_FORMATS = frozenset({1, 2})
 UNAVAILABLE = "unavailable"
 
 CUSTOM_VIEW_ID = "shelfwright-judge-evidence"
@@ -60,6 +68,10 @@ CUSTOM_VIEW_TAG = f"mlflow.customView.view.v1.{CUSTOM_VIEW_ID}"
 CUSTOM_VIEW_CREATED_AT_MS = 1
 # The A2UI template version MLflow 3.18.1's own demo view uses.
 A2UI_VERSION = "v0.9"
+# The MLflow whose UI was seen to draw this view (its Markdown component, ``renderIfSpan`` by
+# name and ``spanField.path`` are undocumented). A test holds it to uv.lock's mlflow, and
+# ``label`` warns when the installed MLflow differs: the view could then be silently empty.
+VIEW_CHECKED_WITH_MLFLOW = "3.18.1"
 
 _NOT_ASKED = {
     "refused": "not asked: real readers' cases are not sent to the judge",
@@ -67,9 +79,7 @@ _NOT_ASKED = {
     "not_applicable": "not asked: no step of this case is one it is about",
     "empty_profile": "not asked: the reader's profile lists no rated read",
     "not_checkable": "not asked: every step it is about errored or never ran",
-    UNAVAILABLE: (
-        "the evidence could not be prepared when the case ran; read the eval.review tag instead (View full trace)"
-    ),
+    UNAVAILABLE: "the evidence for this question could not be saved when the case ran, so it is not on this page",
 }
 _NEEDS = {"reader_profile": "the reader's profile", "picks": "the books presented", "note": "the case notes"}
 
@@ -199,7 +209,7 @@ def _numbers(numbers: Sequence[int]) -> str:
 
 
 def _names(names: Iterable[str]) -> str:
-    return ", ".join(FEEDBACK_PREFIX + name for name in names)
+    return ", ".join(f"“{owner_name(name)}”" for name in names)
 
 
 def questions_markdown(entries: Mapping[str, Mapping[str, Any]], asked: Mapping[str, tuple[Rubric, JudgeInput]]) -> str:
@@ -210,9 +220,9 @@ def questions_markdown(entries: Mapping[str, Mapping[str, Any]], asked: Mapping[
             rubric, data = asked[name]
             given = [_NEEDS[need] for need in rubric.needs if need in _NEEDS]
             also = f" Also given {', '.join(given)}." if given else ""
-            lines.append(f"- **{FEEDBACK_PREFIX}{name}**: about {_numbers([s.number for s in data.judged])}.{also}")
+            lines.append(f"- **{owner_name(name)}**: about {_numbers([s.number for s in data.judged])}.{also}")
         else:
-            lines.append(f"- **{FEEDBACK_PREFIX}{name}**: {_NOT_ASKED.get(entry['outcome'], 'not asked')}.")
+            lines.append(f"- **{owner_name(name)}**: {_NOT_ASKED.get(entry['outcome'], 'not asked')}.")
     intro = (
         "Each question is given every step below in order, numbered, as context; it is about the steps named here."
         " Answer the queue's question on what is shown on this page."
@@ -226,7 +236,7 @@ def profile_markdown(asked: Mapping[str, tuple[Rubric, JudgeInput]]) -> str:
     if not with_profile:
         return "No question asked about this case is given the reader's profile."
     profile = asked[with_profile[0]][1].reader_profile or ""
-    return f"Given to {_names(with_profile)} only.\n\n{_quote(profile)}"
+    return f"Given to the judge for {_names(with_profile)} only.\n\n{_quote(profile)}"
 
 
 def conversation_markdown(asked: Mapping[str, tuple[Rubric, JudgeInput]]) -> str:
@@ -248,7 +258,7 @@ def _step_of(data: JudgeInput, number: int) -> JudgeStep:
 
 
 def _only(names: Sequence[str], every: Sequence[str]) -> str:
-    return "" if list(names) == list(every) else f" (given to {_names(names)} only)"
+    return "" if list(names) == list(every) else f" (given for {_names(names)} only)"
 
 
 def _step_markdown(number: int, asked: Mapping[str, tuple[Rubric, JudgeInput]]) -> str:
@@ -352,9 +362,10 @@ def matches_judge(evidence: Mapping[str, Any] | None, rubric_name: str, data: Ju
         data: The judge's input rebuilt now (``rubrics.prepare_judge_call``).
 
     Returns:
-        True when the span is of this format and prompt format and its input equals ``data``.
+        True when the span's format holds the input as ``input_to_dict`` writes it, its prompt
+        format is this one, and its input equals ``data``.
     """
-    if not evidence or evidence.get("format") != EVIDENCE_FORMAT:
+    if not evidence or evidence.get("format") not in _INPUT_FORMATS:
         return False
     entry = (evidence.get("rubrics") or {}).get(rubric_name)
     if not isinstance(entry, Mapping) or entry.get("prompt_format") != PROMPT_FORMAT_VERSION:
@@ -385,10 +396,10 @@ def _section(key: str, title: str) -> list[dict[str, Any]]:
 
 
 _INTRO = (
-    "What the judge is given about this trace, written when the case ran. No verdict is shown here: answer the"
-    " question on the right from this page only, and do not open View full trace before answering (it shows the"
-    " judge's verdicts). If the three cards below are missing, the trace was run before this evidence existed;"
-    " its evidence is in the trace tag eval.review.<question> instead."
+    "What the judge is given about this conversation, saved when it ran. The judge's answers are not on this"
+    " page: answer the question on the right from this page alone. Do not open View full trace while labelling:"
+    " it shows the judge's answers. In a queue whose name ends in -tag this page is not the judge's evidence, so"
+    " do not answer from it there. If the cards below are empty, this conversation has no saved evidence: skip it."
 )
 
 
@@ -414,10 +425,10 @@ def custom_view() -> dict[str, Any]:
     return {
         "id": CUSTOM_VIEW_ID,
         "name": CUSTOM_VIEW_NAME,
-        "label": "What the judge is given, without its verdicts",
+        "label": "What the judge is given, without its answers",
         "instruction": (
-            "Show the review_evidence span: the questions asked, the reader's profile and the conversation with each"
-            " book's stored genres, tropes and style tags and the case notes. Never show the judge's verdicts."
+            "Shows what the judge is given: the questions asked, the reader's profile and the conversation with each"
+            " book's stored genres, tropes and style tags and the case notes. Never shows the judge's answers."
         ),
         "template": [{"version": A2UI_VERSION, "updateComponents": {"surfaceId": "main", "components": components}}],
         "createdAtMs": CUSTOM_VIEW_CREATED_AT_MS,

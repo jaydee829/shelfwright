@@ -449,19 +449,21 @@ def _plural(count: int, noun: str) -> str:
 # previews and never its tags, and the trace view that shows the tags also shows the judge's
 # feedback (labels.py's module docstring has the evidence).
 REVIEW_VIEW_WHERE = (
-    "Traces without the evidence span carry what the judge was shown for that queue's question (the numbered"
-    " steps and which of them the question is about, every book with its stored genres, tropes and style tags,"
-    " the case note, the reader's profile) as the trace tag eval.review.<rubric>. MLflow's review pane does not"
-    " show trace tags: in the pane click 'View full trace', then in the Tags row at the top of the trace view"
-    " hover over the eval.review.<rubric> tag to read it, or click it to copy it and paste it into a text editor."
-    " That trace view also shows the judge's verdicts and reasons in its right-hand pane: read the tag, not that"
-    " pane, until the question is answered."
+    "In the queues whose names end in -tag, the custom view does not hold what the judge was shown (the trace ran"
+    " before the evidence was saved, or its saved evidence differs from the judge's input rebuilt now). There it"
+    " is in the trace tag eval.review.<rubric>: the numbered steps and which of them the question is about,"
+    " every book with its stored genres, tropes and style tags, the case note, the reader's profile. MLflow's"
+    " review pane does not show trace tags: in the pane click 'View full trace', then in the Tags row at the top"
+    " of the trace view hover over the eval.review.<rubric> tag to read it, or click it to copy it and paste it"
+    " into a text editor. That trace view also shows the judge's verdicts and reasons in its right-hand pane, so"
+    " this route is not blind: read the tag, not that pane, until the question is answered."
 )
 CUSTOM_VIEW_WHERE = (
-    "In a queue item, switch the display above the trace from the default view to the custom view"
-    " '{name}': it shows the questions asked, the reader's profile and the conversation with every book's stored"
-    " genres, tropes and style tags and the case notes, exactly as the judge is given them, and no verdict."
-    " Answer from it; do not click 'View full trace' before answering (that view shows the judge's verdicts)."
+    "In the queues whose names do not end in -tag, switch the display above the trace from the default view to"
+    " the custom view '{name}': it shows the questions asked, the reader's profile and the conversation with"
+    " every book's stored genres, tropes and style tags and the case notes, exactly as the judge is given them,"
+    " and no verdict. Answer from it; do not click 'View full trace' before answering (that view shows the"
+    " judge's verdicts)."
 )
 
 
@@ -477,10 +479,11 @@ def _print_review_views(views: Any) -> None:
             print(f"  judge.{name}: {count}")
     if views.evidence_differs:
         print(
-            f"{_plural(views.evidence_differs, 'trace-question pair')} carry evidence from the run that differs from"
-            " what the judge is given now (a persona or rubric file, the judge settings or a real reader's template"
-            " changed since the run): the custom view is out of date there, so their evidence is also written as the"
-            " eval.review tag."
+            f"{_plural(views.evidence_differs, 'trace-question pair')}: the evidence saved when the case ran differs"
+            " from the judge's input rebuilt now (a rubric file, the judge settings or a real reader's template"
+            " changed since the run, or the persona files with --allow-changed-personas), and which of the two the"
+            " judge had cannot be told from here. The rebuilt evidence is written as the eval.review tag, and these"
+            " pairs go to the -tag queues, never to a queue the custom view serves."
         )
     if views.traces or not views.in_evidence:
         print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
@@ -503,10 +506,20 @@ def _print_where(views: Any) -> None:
 
 
 def _install_view(experiment_id: str) -> None:
-    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME, install_custom_view
+    import mlflow
+
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME, VIEW_CHECKED_WITH_MLFLOW, install_custom_view
 
     outcome = install_custom_view(experiment_id)
     print(f"Custom view '{CUSTOM_VIEW_NAME}' on experiment {experiment_id}: {outcome}.")
+    if mlflow.__version__ != VIEW_CHECKED_WITH_MLFLOW:
+        # The view's format is undocumented: a newer UI can draw it empty, which would send the
+        # owner to the tag route (not blind) with no tag written.
+        print(
+            f"Warning: the custom view '{CUSTOM_VIEW_NAME}' was checked with MLflow {VIEW_CHECKED_WITH_MLFLOW}, and"
+            f" this is MLflow {mlflow.__version__}. Before labelling, open one queue item in the custom view and"
+            " check that its cards show the questions, the profile and the conversation; if they are empty, stop."
+        )
 
 
 def cmd_label(args: argparse.Namespace) -> int:
@@ -514,9 +527,11 @@ def cmd_label(args: argparse.Namespace) -> int:
 
     Without a flag: choose the sample (``labels.plan_labelling``), write each queued trace's
     review view for its rubric where its ``review_evidence`` span does not already hold exactly
-    what the judge is given (``labels.write_review_views``), save the custom view that shows the
-    span on the runs' experiment (``evidence.install_custom_view``, idempotent), then make the
-    queues (``labels.create_queues``), and print each queue's name, trace count and link. With
+    what the judge is given (``labels.write_review_views``, which refuses changed persona files
+    as the judge pass does unless ``--allow-changed-personas``), save the custom view that shows
+    the span on the runs' experiment (``evidence.install_custom_view``, idempotent), then make
+    the queues (``labels.create_queues``: the pairs the custom view serves apart from the pairs
+    whose evidence is in the tag), and print each queue's name, trace count and link. With
     ``--refresh-view``: the same views and custom view for every case trace of the runs the judge
     pass would judge, and no queue. With ``--install-view``: only the custom view. Prints counts,
     queue names and links only; never a queue's members, a case id, a reason or anything of a
@@ -534,6 +549,9 @@ def cmd_label(args: argparse.Namespace) -> int:
         raise RefusedError("--install-view saves the custom view only; it takes no --comparison or --refresh-view")
     rubrics, model = _labelling_inputs(args)
     real_readers = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).real_readers
+    allow_changed = args.allow_changed_personas
+    if args.install_view and allow_changed:
+        raise RefusedError("--install-view saves the custom view only; it takes no --allow-changed-personas")
     import mlflow
     from mlflow.exceptions import MlflowException
 
@@ -548,7 +566,11 @@ def cmd_label(args: argparse.Namespace) -> int:
     if args.refresh_view:
         try:
             views = labels.write_review_views(
-                args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir
+                args.run_ids,
+                rubrics,
+                real_readers=real_readers,
+                personas_dir=args.personas_dir,
+                allow_changed_personas=allow_changed,
             )
             _install_view(labels._experiment_of(args.run_ids))
         except MlflowException as error:
@@ -562,10 +584,15 @@ def cmd_label(args: argparse.Namespace) -> int:
         for name in plan.by_rubric:
             labels.owner_question(name)  # refused before anything is written
         views = labels.write_review_views(
-            args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir, only=plan.by_rubric
+            args.run_ids,
+            rubrics,
+            real_readers=real_readers,
+            personas_dir=args.personas_dir,
+            only=plan.by_rubric,
+            allow_changed_personas=allow_changed,
         )
         _install_view(plan.experiment_id)
-        labelling = labels.create_queues(plan, rubrics, comparison=comparison)
+        labelling = labels.create_queues(plan, rubrics, comparison=comparison, views=views)
     except MlflowException as error:
         raise _mlflow_refused(error) from None
     chosen = len(labelling.chosen)
@@ -575,7 +602,13 @@ def cmd_label(args: argparse.Namespace) -> int:
     print("Queues, one per question, each asking it only on the traces the judge answered it on:")
     for queue in labelling.queues:
         link = queue.link or "no link (the tracking store is not an HTTP server)"
-        print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}): {link}")
+        where = "; evidence in the trace tag, not blind" if queue.tag else ""
+        print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}{where}): {link}")
+    if labelling.left_out:
+        print(
+            f"{_plural(labelling.left_out, 'trace-question pair')} of the sample went into no queue: the judge would"
+            " not be asked them now, so what it was given cannot be shown."
+        )
     _print_review_views(views)
     _print_where(views)
     if any(queue.question == labels.PREFERENCE_NAME for queue in labelling.queues):
@@ -863,6 +896,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--install-view",
         action="store_true",
         help="only save the custom view that shows a trace's review evidence on the runs' experiment (idempotent)",
+    )
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="show persona profiles from today's persona files even if they changed since the run; only when the"
+        " judge pass judged the runs with these same files (its --allow-changed-personas)",
     )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)

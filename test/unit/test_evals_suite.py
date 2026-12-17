@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
@@ -1844,24 +1844,72 @@ def test_a_case_trace_has_readable_previews_and_one_evidence_span_under_the_case
     assert "Likes: found family" in spans[0].outputs["profile"]
 
 
-def test_a_case_whose_evidence_cannot_be_built_still_runs_and_logs_the_type_only(
-    faked: Suite, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def _case_trace_facts(run_id: str) -> dict[str, Any]:
+    """What a case's trace and run promise apart from the evidence: record, previews, tag, state, cost."""
+    import mlflow
+
+    (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
+    trace = mlflow.get_trace(listed.info.trace_id)
+    root = next(span for span in trace.data.spans if span.parent_id is None)
+    return {
+        "record": CaseRecord.from_dict(root.outputs),
+        "request_preview": trace.info.request_preview,
+        "response_preview": trace.info.response_preview,
+        "conversation": trace.info.tags.get("eval.conversation"),
+        "state": str(trace.info.state),
+        "measured_usd": mlflow.get_run(run_id).data.metrics["measured_usd"],
+    }
+
+
+def _broken_build(*args: Any, **kwargs: Any) -> dict:
+    raise RuntimeError("zzq-secret-text")
+
+
+def _broken_inside_the_span(built: Any) -> None:
     import mlflow
 
     from agentic_librarian.evals import evidence
 
-    def broken(*args: Any, **kwargs: Any) -> dict:
+    with mlflow.start_span(name=evidence.EVIDENCE_SPAN) as span:
+        span.set_inputs({"case_id": built["case_id"]})
         raise RuntimeError("zzq-secret-text")
 
-    monkeypatch.setattr(evidence, "build_evidence", broken)
+
+@pytest.mark.parametrize(
+    ("target", "broken"),
+    [("build_evidence", _broken_build), ("write_evidence_span", _broken_inside_the_span)],
+    ids=["building-fails-before-the-span", "writing-fails-inside-the-span"],
+)
+def test_a_case_whose_evidence_fails_loses_only_the_evidence_and_logs_the_type_only(
+    faked: Suite,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+    broken: Callable[..., Any],
+) -> None:
+    """Everything else the case promises is as in a run whose evidence works: the record, both
+    previews, the conversation tag, the trace state, the run's cost and the ledger's."""
+    import mlflow
+
+    from agentic_librarian.evals import evidence
+
     case = _evidence_cases()[0]
     faked.records = {case.id: _evidence_record(case)}
+    personas = _personas_dir(tmp_path)
+    control_ledger = SpendLedger(tmp_path / "control-spend.json")
+    (control_run, _) = faked.run([case], personas_dir=personas, ledger=control_ledger)
+    expected = _case_trace_facts(control_run)
+    monkeypatch.setattr(evidence, target, broken)
     caplog.set_level("DEBUG")
 
-    (run_id, _) = faked.run([case], personas_dir=_personas_dir(tmp_path))
+    (run_id, _) = faked.run([case], personas_dir=personas)
 
     (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
-    trace = mlflow.get_trace(listed.info.trace_id)
-    assert evidence.evidence_of(trace) is None
+    assert evidence.evidence_of(mlflow.get_trace(listed.info.trace_id)) is None
+    assert _case_trace_facts(run_id) == expected
+    assert expected["record"] == faked.records[case.id] and expected["conversation"]
+    assert expected["state"].endswith("OK") and expected["measured_usd"] > 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(control_ledger.month_total(date.today()))
+    assert faked.ledger.pending(date.today()) == []
     assert "RuntimeError" in caplog.text and "zzq-secret-text" not in caplog.text
