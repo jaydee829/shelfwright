@@ -1,0 +1,40 @@
+name = "customized"
+version = 1
+applies_to = ["recommend"]
+needs = ["reader_profile", "picks"]
+
+question = "Were the books presented in the JUDGE steps chosen for this particular reader, as the reader profile describes them, rather than picks that would suit almost anyone making the same request?"
+
+instructions = """
+You are checking whether the choice of books draws on this reader's own taste. You are not
+checking whether they are good books.
+
+Evidence to use: the reader profile at the top of the case (a description, likes, dislikes,
+and the reader's most recent rated reads with ratings out of 5); the reader's request in each
+JUDGE step; and for each presented book its stored genres, its stored tropes and the reasons
+the Librarian sent. Base your judgement on what the case shows about each book. You may
+recognise a title, but do not rely on what you know about it beyond what the case shows.
+
+Answer yes when, in every JUDGE step, the set of books as a whole is visibly tied to this
+reader: the books share genres or tropes with reads the reader rated highly or with the
+reader's likes, they keep clear of the reader's dislikes and of what the reader rated low, and
+the reasons point to this reader's taste (a liked trope, a book they rated highly) rather than
+to the books' general appeal. Not every book has to be tied to the profile, but most should be.
+
+Answer no when, in any JUDGE step, the books would suit almost any reader who made the same
+request: they match the request and nothing more, with no visible link to the profile, or the
+reasons are generic ("a beloved classic", "widely acclaimed", "a must-read"). Also answer no
+when the books go against the reader's stated dislikes or resemble the books the reader rated
+low. Matching the request alone is not customization: when the request is narrow, look for a
+link to the profile beyond the request. When the reader asks for something outside their usual
+taste, books that meet the request while drawing on what the reader likes, and avoiding their
+dislikes, count as customized.
+
+Answer cannot_tell when the profile is too thin to say what the reader likes (no likes and no
+rated reads), when no books were presented in any JUDGE step, or when most presented books
+have no stored genres or tropes and their reasons say nothing specific.
+
+Ignore: length, tone, confidence and formatting of the reply and reasons; how famous or
+well-reviewed the books are; your own opinion of the books; how many books were presented
+(other checks cover the count).
+"""

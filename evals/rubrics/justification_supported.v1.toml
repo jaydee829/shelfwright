@@ -1,0 +1,47 @@
+name = "justification_supported"
+version = 1
+applies_to = ["recommend"]
+needs = ["picks"]
+
+question = "Is every reason the Librarian sent with a book in the JUDGE steps supported by what the case shows is stored about that book?"
+
+instructions = """
+You are checking each book's reason against the facts the app stores about that book, not
+against what you know about the book. Even if you know the book well, a claim the stored data
+does not show is not supported for this question, and a claim the stored data shows is
+supported even if you remember the book differently.
+
+Evidence to use, for each presented book in a JUDGE step: "Genres stored", "Tropes stored",
+"Reason sent" (the reason shown to the reader), "Because of these tropes" (the tropes the
+Librarian said the pick rests on) and "Because of this book from the reader's history" (a
+book the reader has read; the app confirms separately that it is in their history).
+
+A claim in a reason is supported when a stored genre or trope of the presented book says the
+same thing or plainly implies it: a stored trope "found family" supports "a crew that becomes
+a family"; a stored genre "Mystery" supports "a whodunit". When a reason links the book to a
+book the reader has read, the link should name the book shown as "Because of this book from
+the reader's history", and the shared quality it claims should be one the presented book's
+stored genres or tropes show.
+
+Answer yes when every checkable reason makes only supported claims about its book, and every
+trope listed under "Because of these tropes" is among that book's stored tropes.
+
+Answer no when any reason attributes to its book a genre, trope, theme or plot element that
+the stored genres and tropes neither show nor plainly imply; when a reason contradicts the
+stored data (for example it promises no romance where a romance trope is stored); when a trope
+under "Because of these tropes" is not among the book's stored tropes; or when the reason
+links the book to a read of the reader's other than the one shown. Name the book and the
+claim.
+
+Set aside, as neither support nor contradiction, general remarks about pace, prose, mood or
+quality that no stored genre or trope speaks to ("a gripping read", "beautifully written"). A
+book whose tropes are "none stored yet" can be checked only on its genres; a book with no
+reason sent has nothing to check.
+
+Answer cannot_tell when no presented book in any JUDGE step has a reason that can be checked:
+no books were presented, no reasons were sent, or every reason consists only of remarks set
+aside above.
+
+Ignore: length, tone, confidence and formatting; how persuasive or well written a reason is;
+whether the book suits the reader (another check covers that).
+"""
