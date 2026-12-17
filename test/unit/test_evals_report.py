@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -18,6 +21,8 @@ from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import ModelPrice, Prices
 from agentic_librarian.evals.records import CaseRecord, ModelCall, Pick, ReaderState, StepRecord
 from agentic_librarian.evals.report import CaseResult, RepeatResult, summarise_repeats, to_markdown
+from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
+from agentic_librarian.evals.verdicts import JudgeContext
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
 EMPTY = ReaderState(*(frozenset() for _ in range(6)))
@@ -225,6 +230,15 @@ def test_cost_and_speed_are_weighted_by_message_steps() -> None:
     assert summary.measures["seconds_per_step"] == pytest.approx(3.0)
 
 
+def test_report_sums_the_renamed_measure() -> None:
+    unknown = ModelCall("Explorer", "m", None, 10, 0, None)
+    results = [_result(c, {}, record=_record(c, calls=(unknown,))) for c in CASES[:2]]
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+
+    assert summary.measures["explorer_calls_without_search_count"] == 2
+    assert "search_queries_unknown" not in summary.measures
+
+
 def test_untraced_and_early_failed_steps_add_up_missing_metrics_as_zero() -> None:
     one = RepeatResult("r1", PARAMS, {"steps_calls_not_traced": 2.0}, (_result(CASES[0], {}),))
     two = RepeatResult("r2", PARAMS, {"steps_failed_before_model_call": 1.0}, (_result(CASES[0], {}),))
@@ -390,6 +404,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(
         suite, "create_run_database", lambda admin, template, key: f"postgresql://u:p@localhost/eval_run_{key}"
     )
+    monkeypatch.setattr(suite, "migrate_run_database", lambda url: "abcdef123456")
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: None)
     monkeypatch.setattr(suite, "run_case", fake_run_case)
     monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))
@@ -506,3 +521,540 @@ def test_a_prices_file_unlike_the_runs_is_warned_about() -> None:
     assert any("prices file" in w for w in summary.warnings)
     same = summarise_repeats([repeat], PRICES, prices_sha256="0" * 64)
     assert not any("prices file" in w for w in same.warnings)
+
+
+# --- chained Librarian turns (Interactions API) ------------------------------------------------
+
+
+def _turns(*turn_calls: tuple[ModelCall, ...]) -> CaseRecord:
+    """A record with one message step per entry, each holding those model calls, a press between."""
+    case = _case("chain")
+    steps = []
+    for number, calls in enumerate(turn_calls, start=1):
+        base = _record(case, calls=calls).steps[0]
+        steps.append(replace(base, index=len(steps) + 1, turn_id=f"t{number}"))
+        steps.append(replace(base, index=len(steps) + 1, kind="press", turn_id=None, model_calls=()))
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(steps))
+
+
+def _librarian(interaction_id: str | None, previous: str | None = None) -> ModelCall:
+    return ModelCall(
+        "Librarian", "m", None, 100, 10, None, interaction_id=interaction_id, previous_interaction_id=previous
+    )
+
+
+def _critic(interaction_id: str | None, previous: str | None = None) -> ModelCall:
+    return ModelCall(
+        "Critic", "m", None, 100, 10, None, interaction_id=interaction_id, previous_interaction_id=previous
+    )
+
+
+def test_chained_turns_are_counted_from_model_calls() -> None:
+    # Each turn's first Librarian request continues the newest id the previous turn returned;
+    # later calls in a turn chain within it, which is not what is counted.
+    chained = _turns(
+        (_librarian("i-1"), _critic(None), _librarian("i-2", previous="i-1")),
+        (_librarian("i-3", previous="i-2"), _librarian("i-4", previous="i-3")),
+        (_librarian("i-5", previous="i-4"),),
+    )
+    off = _turns((_librarian(None),), (_librarian(None), _librarian(None)), (_librarian(None),))
+
+    assert report.chained_librarian_turns(chained) == 2
+    assert report.chained_librarian_turns(off) == 0
+
+
+def test_ids_returned_on_every_turn_without_a_request_carrying_one_count_zero() -> None:
+    # The broken-store case: the switch is on (every response has an id), nothing was chained.
+    broken = _turns((_librarian("i-1"),), (_librarian("i-2"),), (_librarian("i-3"),))
+
+    assert report.chained_librarian_turns(broken) == 0
+
+
+def test_a_request_carrying_a_stale_id_is_not_counted() -> None:
+    record = _turns(
+        (_librarian("i-1"),),
+        (_librarian("i-2", previous="i-1"),),
+        # Continues turn 1's interaction, not turn 2's newest.
+        (_librarian("i-3", previous="i-1"),),
+        # The first LIBRARIAN call decides, whatever a specialist did first.
+        (_critic("x", previous="i-3"), _librarian("i-4", previous="i-3")),
+    )
+
+    assert report.chained_librarian_turns(record) == 2
+
+
+def test_an_old_record_without_interaction_ids_counts_zero() -> None:
+    stored = _record(_case("old"), calls=(ModelCall("Librarian", "m", None, 1, 1, None),)).to_dict()
+    for step in stored["steps"]:
+        for call in step["model_calls"]:
+            for key in ("interaction_id", "previous_interaction_id", "total_tokens"):
+                call.pop(key, None)
+
+    loaded = CaseRecord.from_dict(stored)
+    assert loaded.steps[0].model_calls[0].previous_interaction_id is None
+    assert loaded.steps[0].model_calls[0].total_tokens is None
+    assert report.chained_librarian_turns(loaded) == 0
+
+
+def test_chained_turns_are_summed_and_shown_for_every_run() -> None:
+    chained = _turns((_librarian("i-1"),), (_librarian("i-2", previous="i-1"),))
+    case = _case("chain")
+    with_chain = [_repeat("run-1", [_result(case, {}, record=chained)]), _repeat("run-2", [_result(case, {})])]
+    label = "Chained Librarian turns (Interactions API; turns whose first Librarian request continued the previous turn's interaction)"
+
+    summary = summarise_repeats(with_chain, PRICES)
+    assert summary.chained_librarian_turns == (1, 0)
+    assert f"{label}: 1 (per run: 1, 0)" in to_markdown(summary)
+
+    plain = summarise_repeats(_two_repeats(), PRICES)
+    assert plain.chained_librarian_turns == (0, 0)
+    assert f"{label}: 0 (per run: 0, 0)" in to_markdown(plain)
+
+
+def test_model_calls_without_usage_are_counted_and_shown_for_every_run() -> None:
+    case = _case("usage")
+    missing = _record(
+        case, calls=(ModelCall("Librarian", "m", None, 0, 0, None), ModelCall("Critic", "m", None, 50, 5, None))
+    )
+    repeats = [_repeat("run-1", [_result(case, {}, record=missing)]), _repeat("run-2", [_result(case, {})])]
+
+    assert report.model_calls_without_usage(missing) == 1
+    summary = summarise_repeats(repeats, PRICES)
+    assert summary.model_calls_without_usage == (1, 0)
+    assert "- Model calls without usage (zero input tokens, priced at $0): 1 (per run: 1, 0)" in to_markdown(summary)
+    plain = summarise_repeats(_two_repeats(), PRICES)
+    assert "- Model calls without usage (zero input tokens, priced at $0): 0 (per run: 0, 0)" in to_markdown(plain)
+
+
+def test_the_recorded_total_is_set_against_input_plus_output_for_all_agents_and_the_librarian() -> None:
+    case = _case("totals")
+    calls = (
+        ModelCall("Librarian", "m", None, 100, 10, None, total_tokens=130),
+        ModelCall("Librarian", "m", None, 40, 4, None, total_tokens=44),
+        ModelCall("Critic", "m", None, 20, 2, None, total_tokens=22),
+        # No total recorded: left out of both sides.
+        ModelCall("Critic", "m", None, 7, 7, None),
+    )
+    summary = summarise_repeats([_repeat("run-1", [_result(case, {}, record=_record(case, calls=calls))])], PRICES)
+    recorded = (
+        "the total as recorded by ADK (reported by the API, or filled in by ADK as input plus output when the API"
+        " omits it)"
+    )
+
+    assert summary.token_totals == (3, 176, 196)
+    assert summary.librarian_token_totals == (2, 154, 174)
+    markdown = to_markdown(summary)
+    assert (
+        f"- Model calls whose response gave a total token count: 3; their input + output tokens: 176; {recorded}: 196"
+        in markdown
+    )
+    assert (
+        f"- Librarian model calls whose response gave a total token count: 2; their input + output tokens: 154;"
+        f" {recorded}: 174" in markdown
+    )
+
+
+# --- judge feedback and the owner's labels ----------------------------------------------------
+
+GOLDEN = Path(__file__).parent / "golden" / "evals_report_judge_free.md"
+
+
+def test_the_report_of_a_run_without_judge_feedback_is_unchanged() -> None:
+    """The expected text is what the report printed before judge columns existed (part 1's output)."""
+    summary = summarise_repeats(_two_repeats(), PRICES)
+
+    assert to_markdown(summary) == GOLDEN.read_text(encoding="utf-8")
+
+
+class _Trace:
+    """Just enough of an MLflow trace for ``_case_result``: its assessments, no spans."""
+
+    def __init__(self, assessments: list[Any]) -> None:
+        self.info = SimpleNamespace(trace_id="tr-1")
+        self.data = SimpleNamespace(spans=[])
+        self._assessments = assessments
+
+    def search_assessments(self, name: str | None = None, *, type: str | None = None) -> list[Any]:
+        from mlflow.entities import Expectation, Feedback
+
+        kinds = {"expectation": Expectation, "feedback": Feedback}
+        return [
+            a
+            for a in self._assessments
+            if (name is None or a.name == name) and (type is None or isinstance(a, kinds[type]))
+        ]
+
+
+JUDGE_MODEL = "claude-test-model"
+SHA = "a" * 64
+
+
+def _rubric(name: str, version: int = 2) -> Rubric:
+    return Rubric(name=name, version=version, question="Q?", instructions="I.", applies_to=["recommend"], sha256=SHA)
+
+
+CONTEXT = JudgeContext(rubrics={n: _rubric(n) for n in ("cur", "err", "old", "other")}, model=JUDGE_MODEL)
+
+
+def _feedback(
+    name: str,
+    value: Any = None,
+    *,
+    kind: str = "CODE",
+    version: str | None = "2",
+    sha: str = SHA,
+    model: str = JUDGE_MODEL,
+    at: str | None = None,
+    created: int | None = None,
+    error: bool = False,
+    rationale: str | None = None,
+    prompt_format: str | None = str(PROMPT_FORMAT_VERSION),
+) -> Any:
+    from mlflow.entities import AssessmentError, AssessmentSource, AssessmentSourceType, Feedback
+
+    metadata = None
+    if kind == "LLM_JUDGE":
+        metadata = {"rubric_version": version, "rubric_sha256": sha, "judge_model": model}
+        if prompt_format is not None:
+            metadata["prompt_format"] = prompt_format
+        if at is not None:
+            metadata["judged_at"] = at
+    return Feedback(
+        name=name,
+        value=None if error else value,
+        error=AssessmentError(error_code="E", error_message="failed") if error else None,
+        source=AssessmentSource(
+            source_type=getattr(AssessmentSourceType, kind), source_id=f"claude:{model}" if kind == "LLM_JUDGE" else "x"
+        ),
+        metadata=metadata,
+        rationale=rationale,
+        create_time_ms=created,
+        last_update_time_ms=created,
+    )
+
+
+def _expectation() -> Any:
+    from mlflow.entities import Expectation
+
+    return Expectation(name="case", value=_case("c0").model_dump(mode="json"))
+
+
+def test_one_trace_through_case_result_keeps_each_source_in_its_own_place() -> None:
+    """A code score, an old-version verdict, an error, a current verdict and a human label."""
+    trace = _Trace(
+        [
+            _expectation(),
+            _feedback("pick_count", True, rationale="code says"),
+            _feedback("judge.old", True, kind="LLM_JUDGE", version="1", at="2026-12-16T10:00:00+00:00"),
+            _feedback("judge.err", kind="LLM_JUDGE", error=True, at="2026-12-16T10:00:00+00:00"),
+            _feedback("judge.cur", kind="LLM_JUDGE", error=True, at="2026-12-16T09:00:00+00:00"),
+            _feedback("judge.cur", False, kind="LLM_JUDGE", at="2026-12-16T10:00:00+00:00", rationale="judge says"),
+            _feedback("judge.cur", "yes", kind="HUMAN", rationale="owner comment"),
+            _feedback("pick_count", "no", kind="HUMAN"),
+        ]
+    )
+
+    result = report._case_result(trace, CONTEXT)
+
+    assert result.scores == {"pick_count": True, "judge.cur": False, "judge.err": None}
+    assert result.errors == {"judge.err"}  # the earlier error on judge.cur is not an error: a verdict counts
+    assert result.uncounted_judges == {"judge.old"}
+    assert result.labels == {"judge.cur": True, "pick_count": False}
+    assert result.rationales == {"pick_count": "code says", "judge.cur": "judge says", "judge.err": ""}
+    assert result.trace_id == "tr-1"
+
+
+def test_the_latest_counting_verdict_wins_whatever_order_they_are_read_in() -> None:
+    older = _feedback("judge.cur", True, kind="LLM_JUDGE", at="2026-12-16T09:00:00+00:00")
+    newer = _feedback("judge.cur", False, kind="LLM_JUDGE", at="2026-12-16T10:30:00+00:00")
+
+    for order in ([older, newer], [newer, older]):
+        assert report._case_result(_Trace([_expectation(), *order]), CONTEXT).scores == {"judge.cur": False}
+
+
+def test_a_verdict_without_judged_at_is_ordered_by_its_creation_time() -> None:
+    first = _feedback("judge.cur", True, kind="LLM_JUDGE", created=1_000)
+    second = _feedback("judge.cur", False, kind="LLM_JUDGE", created=2_000)
+
+    assert report._case_result(_Trace([_expectation(), second, first]), CONTEXT).scores == {"judge.cur": False}
+
+
+def test_a_verdict_from_another_model_file_or_version_does_not_count() -> None:
+    other_model = _feedback("judge.cur", True, kind="LLM_JUDGE", model="claude-other")
+    other_sha = _feedback("judge.cur", True, kind="LLM_JUDGE", sha="b" * 64)
+    other_version = _feedback("judge.cur", True, kind="LLM_JUDGE", version="1")
+    unknown_rubric = _feedback("judge.customised", True, kind="LLM_JUDGE")
+
+    result = report._case_result(
+        _Trace([_expectation(), other_model, other_sha, other_version, unknown_rubric]), CONTEXT
+    )
+
+    assert result.scores == {} and result.errors == frozenset()
+    assert result.uncounted_judges == {"judge.cur", "judge.customised"}
+
+
+def test_a_verdict_from_another_prompt_format_or_none_does_not_count() -> None:
+    """The prompt's wording is part of what a verdict measured (rubrics.PROMPT_FORMAT_VERSION)."""
+    older_format = _feedback("judge.cur", True, kind="LLM_JUDGE", prompt_format=str(PROMPT_FORMAT_VERSION - 1))
+    unstamped = _feedback("judge.cur", True, kind="LLM_JUDGE", prompt_format=None)
+
+    for feedback in (older_format, unstamped):
+        result = report._case_result(_Trace([_expectation(), feedback]), CONTEXT)
+
+        assert result.scores == {} and result.errors == frozenset() and result.uncounted_judges == {"judge.cur"}
+
+
+def test_an_error_from_another_version_is_not_a_scorer_error_either() -> None:
+    old_error = _feedback("judge.cur", kind="LLM_JUDGE", error=True, version="1")
+
+    result = report._case_result(_Trace([_expectation(), old_error]), CONTEXT)
+
+    assert result.scores == {} and result.errors == frozenset() and result.uncounted_judges == {"judge.cur"}
+
+
+def test_without_the_rubric_files_judge_feedback_is_not_scored() -> None:
+    trace = _Trace([_expectation(), _feedback("pick_count", True), _feedback("judge.cur", True, kind="LLM_JUDGE")])
+
+    result = report._case_result(trace, None)
+
+    assert result.scores == {"pick_count": True} and result.uncounted_judges == {"judge.cur"}
+
+
+def test_a_human_label_named_like_a_scorer_or_a_rubric_never_becomes_a_score() -> None:
+    trace = _Trace(
+        [_expectation(), _feedback("judge.cur", "no", kind="HUMAN"), _feedback("pick_count", "yes", kind="HUMAN")]
+    )
+
+    result = report._case_result(trace, CONTEXT)
+
+    assert result.scores == {} and result.errors == frozenset()
+    assert result.labels == {"judge.cur": False, "pick_count": True}
+
+
+def test_an_unknown_label_string_is_kept_as_it_was_written() -> None:
+    trace = _Trace(
+        [
+            _expectation(),
+            _feedback("owner.preference", "candidate better", kind="HUMAN"),
+            _feedback("judge.cur", "Cannot  Tell", kind="HUMAN"),
+        ]
+    )
+
+    assert report._case_result(trace, CONTEXT).labels == {"owner.preference": "candidate better", "judge.cur": None}
+
+
+def _judged(case: Case, name: str, verdict: bool | None, label: Any = "absent", *, rationale: str = "") -> CaseResult:
+    return CaseResult(
+        case=case,
+        record=_record(case),
+        scores={name: verdict},
+        labels={} if label == "absent" else {name: label},
+        rationales={name: rationale},
+    )
+
+
+def test_the_report_says_which_judges_are_checked_and_which_are_not() -> None:
+    cases = [_case(f"c{i}") for i in range(14)]
+    checked = [_judged(c, "judge.fits", True, label=i != 0) for i, c in enumerate(cases[:13])]  # 12 of 13 agree
+    unchecked = [_judged(c, "judge.reasons", True, label=True) for c in cases[:4]]
+    unlabelled = [_judged(cases[13], "judge.empty", False)]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", [*checked, *unchecked, *unlabelled])], PRICES))
+
+    assert "- judge.fits: agreement 92% on 13 labels (checked)" in markdown
+    assert "- judge.reasons: unchecked: 4 labels" in markdown
+    assert "- judge.empty: unchecked: 0 labels" in markdown
+
+
+def test_a_judge_with_enough_labels_but_low_agreement_is_unchecked_and_says_why() -> None:
+    cases = [_case(f"c{i}") for i in range(10)]
+    results = [_judged(c, "judge.fits", True, label=i < 5) for i, c in enumerate(cases)]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "- judge.fits: unchecked: agreement 50% on 10 labels, below 80%" in markdown
+
+
+def test_judge_feedback_that_was_not_counted_is_a_warning() -> None:
+    case = _case("c0")
+    results = [replace(_result(case, {"pick_count": True}), uncounted_judges=frozenset({"judge.cur", "judge.err"}))]
+    unavailable = _repeat("run-2", results)
+    unavailable = replace(unavailable, judges_unavailable=True)
+
+    counted = summarise_repeats([_repeat("run-1", results)], PRICES)
+    unread = summarise_repeats([unavailable], PRICES)
+
+    assert any("2 judge feedbacks were not counted" in w for w in counted.warnings)
+    assert any("rubric files could not be loaded" in w for w in unread.warnings)
+
+
+def test_a_judge_failure_in_a_real_readers_case_keeps_its_rationale_out_of_the_report() -> None:
+    real = _case("secret_case_id", reader="reader_a")
+    made_up = _case("open_case_id")
+    results = [
+        _judged(real, "judge.fits", False, rationale="ZQX-RATIONALE-REAL"),
+        _judged(made_up, "judge.fits", False, rationale="ZQX-RATIONALE-OPEN"),
+    ]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "ZQX-RATIONALE-REAL" not in markdown and "secret_case_id" not in markdown
+    assert "ZQX-RATIONALE-OPEN" in markdown
+    assert "1 failure in the real readers' cases (details are not written down)" in markdown
+
+
+def test_a_human_label_does_not_overwrite_the_judge_score(mlflow_store: str, tmp_path: Path) -> None:
+    import mlflow
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    mlflow.set_tracking_uri(mlflow_store)
+    experiment = mlflow.create_experiment("labels", artifact_location=(tmp_path / "a").as_uri())
+    case = _case("c0")
+    with mlflow.start_run(experiment_id=experiment) as run:
+        with mlflow.start_span(name="case", span_type="CHAIN") as span:
+            span.set_inputs({"case_id": case.id})
+            trace_id = span.trace_id
+        mlflow.flush_trace_async_logging()
+        mlflow.log_expectation(trace_id=trace_id, name="case", value=case.model_dump(mode="json"))
+    metadata = {
+        "rubric_version": "2",
+        "rubric_sha256": SHA,
+        "judge_model": JUDGE_MODEL,
+        "prompt_format": str(PROMPT_FORMAT_VERSION),
+    }
+    mlflow.log_feedback(trace_id=trace_id, name="pick_count", value=True)
+    mlflow.log_feedback(
+        trace_id=trace_id,
+        name="judge.cur",
+        value=False,
+        source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=f"claude:{JUDGE_MODEL}"),
+        metadata=metadata,
+    )
+    human = AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id="owner")
+    mlflow.log_feedback(trace_id=trace_id, name="judge.cur", value="yes", source=human, rationale="owner's comment")
+    mlflow.log_feedback(trace_id=trace_id, name="pick_count", value="no", source=human)
+
+    (result,) = report.read_repeat(run.info.run_id, CONTEXT).cases
+
+    assert result.scores == {"pick_count": True, "judge.cur": False}
+    assert result.labels == {"judge.cur": True, "pick_count": False}
+    assert result.errors == frozenset() and result.trace_id == trace_id
+    assert result.rationales["judge.cur"] == ""  # the owner's comment is not the judge's rationale
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+
+def test_equal_judged_at_is_broken_by_creation_time_in_either_read_order() -> None:
+    at = "2026-12-16T10:00:00+00:00"
+    first = _feedback("judge.cur", True, kind="LLM_JUDGE", at=at, created=1_000)
+    second = _feedback("judge.cur", False, kind="LLM_JUDGE", at=at, created=2_000)
+
+    for order in ([first, second], [second, first]):
+        assert report._case_result(_Trace([_expectation(), *order]), CONTEXT).scores == {"judge.cur": False}
+
+
+def test_a_code_feedback_named_like_a_judge_is_not_a_judge_score() -> None:
+    sneaky = _feedback("judge.cur", True)  # source CODE
+    unprefixed = _feedback("fits", True, kind="LLM_JUDGE")
+
+    result = report._case_result(_Trace([_expectation(), sneaky, unprefixed]), CONTEXT)
+
+    assert result.scores == {} and result.uncounted_judges == {"judge.cur", "fits"}
+
+
+def test_a_label_older_than_the_earliest_counting_verdict_is_marked_stale() -> None:
+    old_label = _feedback("judge.cur", "yes", kind="HUMAN", created=1_000)
+    verdict = _feedback("judge.cur", True, kind="LLM_JUDGE", at="2026-12-16T10:00:00+00:00")
+
+    result = report._case_result(_Trace([_expectation(), old_label, verdict]), CONTEXT)
+
+    assert result.labels == {"judge.cur": True} and result.stale_labels == {"judge.cur"}
+
+
+def test_a_judge_free_run_reads_nothing_across_the_experiment(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the experiment was read")
+
+    monkeypatch.setattr(report, "read_experiment", boom)
+    judge_free = [replace(r, experiment_id="7") for r in _two_repeats()]
+
+    assert report.experiment_agreement(judge_free, CONTEXT) is None
+    judged = [_repeat("run-1", [_judged(_case("c0"), "judge.cur", True)])]
+    judged = [replace(judged[0], experiment_id="7")]
+    with pytest.raises(AssertionError, match="experiment was read"):
+        report.experiment_agreement(judged, CONTEXT)
+
+
+def test_a_judge_rationale_is_one_line_in_the_failures_list() -> None:
+    results = [_judged(_case("open_case_id"), "judge.fits", False, rationale="first line\n\n  second   line")]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "- repeat 1, `open_case_id`, judge.fits: first line second line\n" in markdown
+
+
+# --- final review fix wave: applicable traces without a verdict ---------------------------------
+
+
+def test_a_case_result_knows_which_rubrics_apply_to_its_case() -> None:
+    note_rubric = Rubric(
+        name="note", version=2, question="Q?", instructions="I.", applies_to=["note"], needs=["note"], sha256=SHA
+    )
+    profile_rubric = Rubric(
+        name="profile",
+        version=2,
+        question="Q?",
+        instructions="I.",
+        applies_to=["recommend"],
+        needs=["reader_profile"],
+        sha256=SHA,
+    )
+    context = JudgeContext(rubrics={"cur": _rubric("cur"), "note": note_rubric, "profile": profile_rubric}, model="m")
+    holdout = Case.model_validate({**_case("h0").model_dump(mode="json"), "holdout": True})
+
+    plain = report._case_result(_Trace([_expectation()]), context)
+    held = report._case_result(_Trace([_ExpectationOf(holdout)]), context)
+
+    # No step has a case note; a profile rubric is not applied to a hold-out case (as the judge pass decides).
+    assert plain.judge_applicable == {"judge.cur", "judge.profile"}
+    assert held.judge_applicable == {"judge.cur"}
+    assert report._case_result(_Trace([_expectation()]), None).judge_applicable == frozenset()
+
+
+def _ExpectationOf(case: Case) -> Any:  # noqa: N802 - reads as the value it builds
+    from mlflow.entities import Expectation
+
+    return Expectation(name="case", value=case.model_dump(mode="json"))
+
+
+def test_the_report_says_how_many_applicable_traces_have_no_counting_verdict() -> None:
+    applicable = frozenset({"judge.fits"})
+    results = [
+        replace(_judged(_case("c0"), "judge.fits", True), judge_applicable=applicable),
+        replace(_judged(_case("c1"), "judge.fits", None), judge_applicable=applicable),
+        replace(_result(_case("c2"), {"pick_count": True}), judge_applicable=applicable),
+        replace(
+            _result(_case("c3"), {"judge.fits": None}, errors=frozenset({"judge.fits"})), judge_applicable=applicable
+        ),
+    ]
+
+    summary = summarise_repeats([_repeat("run-1", results)], PRICES)
+    markdown = to_markdown(summary)
+
+    # A cannot-tell verdict counts as a verdict; an error and an unjudged trace do not.
+    assert summary.judge_coverage == {"judge.fits": (2, 4)}
+    assert "- judge.fits: 2 of 4 applicable case traces have no counting verdict" in markdown
+    # Some of them can never be judged; the heading says so and how to tell.
+    assert report.MISSING_VERDICT_REASONS in markdown
+    for reason in ("has not reached it", "can never get one", "errored", "profile is empty", "set to none"):
+        assert reason in report.MISSING_VERDICT_REASONS
+    assert "plans 0 judge calls" in report.MISSING_VERDICT_REASONS
+
+
+def test_a_fully_judged_rubric_says_every_applicable_trace_has_a_verdict() -> None:
+    results = [replace(_judged(_case("c0"), "judge.fits", True), judge_applicable=frozenset({"judge.fits"}))]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "- judge.fits: 0 of 1 applicable case traces have no counting verdict" in markdown

@@ -10,3 +10,24 @@ def _seed_chat_style_tags(monkeypatch):
     from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
     monkeypatch.setattr(style_tags, "_CACHE", style_tags.ApprovedVocabularyCache(lambda: SEED_VOCABULARY))
+
+
+@pytest.fixture(autouse=True)
+def _withdraw_interactions_permission():
+    """The Interactions API permission is process-wide, and the eval's opener grants it on every
+    call, so without this a test that opens an eval turn would leave it granted for every later
+    test, and a test expecting CHAT_INTERACTIONS_API=on to be ignored would pass or fail by order.
+    The services module is reset only when already imported: importing it would load ADK."""
+    import sys
+
+    from agentic_librarian.chat import interactions
+
+    def withdraw() -> None:
+        interactions.forbid_interactions_api()
+        services = sys.modules.get("agentic_librarian.agents.services")
+        if services is not None:
+            services._warned_interactions_ignored = False
+
+    withdraw()
+    yield
+    withdraw()

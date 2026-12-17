@@ -1,13 +1,14 @@
 """``librarian-eval``'s database and reader commands, and the settings and engines they use.
 
-``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy``. The parser,
-``main`` and the other commands live in ``cli.py``, which imports these back. The same rules hold
-here: settings come only from the environment, every engine hides bound parameters, only counts
-and synthetic data are printed, and a failure is shown through ``describe_error``.
+``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` /
+``holdout``. The parser, ``main`` and the other commands live in ``cli.py``, which imports
+these back. The same rules hold here: settings come only from the environment, every engine
+hides bound parameters, only counts and synthetic data are printed, and a failure is shown
+through ``describe_error``.
 
 Like ``cli.py`` this module imports neither ``google.adk``, the ``agentic_librarian.agents``
-package nor MLflow at import time; ``evals.readers`` (which brings MLflow) is imported inside
-the two ``readers`` commands.
+package nor MLflow at import time; ``evals.readers`` (which brings MLflow) and ``evals.holdout``
+are imported inside the ``readers`` commands.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
+from agentic_librarian.evals.cases import load_cases
 from agentic_librarian.evals.constants import READ_ONLY_SESSION, REAL_READERS
 from agentic_librarian.evals.guard import assert_eval_database, assert_not_cloud_sql
 from agentic_librarian.evals.personas import load_personas, template_email
@@ -323,6 +325,50 @@ def cmd_readers_seed(args: argparse.Namespace) -> int:
             print(f"    not in the catalog: {title!r} by {author!r}")
         for title, author in report.ambiguous:
             print(f"    several works matched (the one with most tropes used): {title!r} by {author!r}")
+    return 1 if failures else 0
+
+
+HOLDOUT_TAG = "holdout"
+
+
+def _holdout_readers(args: argparse.Namespace) -> list[str]:
+    """The readers ``readers holdout`` works on: those named, else every reader of a hold-out case."""
+    if args.readers:
+        return list(dict.fromkeys(key.strip() for key in args.readers.split(",") if key.strip()))
+    cases = load_cases(args.cases_dir, [*load_personas(args.personas_dir), *REAL_READERS])
+    keys = sorted({case.reader for case in cases if case.holdout or HOLDOUT_TAG in case.tags})
+    if not keys:
+        raise RefusedError("no case is a hold-out case (holdout = true or tagged holdout); name readers with --readers")
+    return keys
+
+
+def cmd_readers_holdout(args: argparse.Namespace) -> int:
+    """Make the hold-out variant of each reader in the template, each in its own transaction; counts only."""
+    from agentic_librarian.evals import holdout
+
+    keys = _holdout_readers(args)
+    url = _template_url(admin_url(), args.template)
+    failures = 0
+    for key in keys:
+        with eval_session(url) as session:
+            try:
+                report = holdout.make_holdout_reader(session, key)
+                session.commit()
+            except Exception as error:
+                session.rollback()
+                failures += 1
+                print(f"{key}: failed: {describe_error(error)}")
+                continue
+        print(
+            f"{key}: {report.held_out} works held out; {report.history_left} history rows left in the variant"
+            f" ({report.history_removed} removed); {report.to_read_removed} To Read and {report.pitches_removed}"
+            " pitch rows removed"
+        )
+        if report.held_out < holdout.HOLDOUT_COUNT:
+            print(
+                f"    fewer than {holdout.HOLDOUT_COUNT} works whose latest rating is {holdout.HOLDOUT_MIN_RATING} or more:"
+                f" all {report.held_out} held out"
+            )
     return 1 if failures else 0
 
 

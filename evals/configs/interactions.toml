@@ -1,0 +1,58 @@
+# LEFT OUT OF THE FIRST COMPARISON. The paid smoke (run f05dadae73c74edb9515773aba4636e0, 2026-12-17,
+# the 8 multi-turn cases, one repeat) chained all 12 later turns but saved no input: Librarian input per
+# later-turn step 48,169 tokens against 46,283 with replayed history (per call 14,098 against 10,414),
+# with worse tool use on that small sample. See docs/project_notes/key_facts.md.
+#
+# One change from baseline.toml: the chat Librarian's model calls go through Gemini's Interactions
+# API, each turn continuing from the conversation's previous Librarian interaction (CHAT_INTERACTIONS_API).
+# The interaction ids are kept in the eval process only (chat/interactions.py); the specialists stay on
+# generate_content. The variable is honoured only in a process that allowed it in code (the eval's
+# opener calls chat.interactions.allow_interactions_api); set anywhere else, the web chat included,
+# it is ignored with a warning.
+#
+# A different context, not only a different transport. From the second turn the Librarian's context
+# is Google's stored interaction chain, not the app's history: it holds every earlier turn's tool
+# calls and results (the specialists' replies, candidate lists, intermediate steps) and every earlier
+# turn's app thread note (the note is prefixed to what the agent receives and never stored, so the
+# chained Librarian sees all the stale notes as well as the current one); no seed limit or 30-message
+# window applies; and it never sees the app's seeded history. So quality and cost differences against
+# the baseline mix a transport effect with a context effect and cannot be put down to the transport
+# alone.
+#
+# Retention. An Interactions run sends every selected case to Google to be RETAINED there: ADK 2.14.1
+# sends no `store` field and cannot set one (models/interactions_utils.py, checked in the installed
+# source), so the API default applies, which google-genai 2.34.0 documents as store=True; chaining
+# needs it. The retention period is Google's default, per Google's documentation (55 days as of the
+# plan; not re-verified). The owner approved on 2026-12-17 sending both consenting real readers' eval
+# cases in Interactions runs, retained there like every other case. That approval covers the EVAL
+# only: turning the switch on for the web app, for real readers' live chat, remains a separate
+# decision, and the code blocks it (the variable is ignored without the eval's permission).
+# Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
+# Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
+name = "interactions"
+backend = "adk"
+repeats = 3
+workers = 2
+max_usd = 8.0
+# A turn still running after this long is cancelled and recorded as timed out.
+turn_timeout_seconds = 300
+
+[models]
+librarian = "gemini-3.5-flash-lite"
+analyst = "gemini-3.1-flash-lite"
+critic = "gemini-3.1-flash-lite"
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+# ADK's ceiling on model calls per run (RunConfig.max_llm_calls, read from this variable
+# whenever a run starts; ADK's own default is 500). Prod does not set it. Each nested
+# AgentTool run gets its own count against the same ceiling, so one turn can make up to
+# 60 calls in the Librarian plus 60 in each sub-agent call.
+ADK_MAX_LLM_CALLS = "60"
+# The fast pass's web fallback (a grounded search plus an extraction call, made directly with
+# genai, outside any ADK span) when every catalog scout misses. Prod runs it on; the eval pins
+# it off so the measured cost stays traced. Where prod has it on, a book the catalog lacks
+# reaches prod's Librarian by the web and the eval's by nothing (ADR-095).
+WEB_FALLBACK_MODE = "off"
+# Evaluation-only switch, off in production.
+CHAT_INTERACTIONS_API = "on"

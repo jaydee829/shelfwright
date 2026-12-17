@@ -116,26 +116,42 @@ async def astart_conversation(
     on_event=None,
     session_id: str | None = None,
     history: list[dict] | None = None,
+    *,
+    previous_interaction_id: str | None = None,
 ) -> LibrarianConversation:
     """Open a conversation. `session_id` lets the caller pin the ADK session id to a
     stored conversation id (so usage rows line up). `history` (oldest first, each
     {'role': 'user'|'assistant', 'content': str}) is seeded into the session as events
-    so the mesh has prior context WITHOUT re-running earlier turns (Lift 2)."""
+    so the mesh has prior context WITHOUT re-running earlier turns (Lift 2).
+
+    `previous_interaction_id` (evaluation only, with CHAT_INTERACTIONS_API on; GH #193) is put
+    on the last seeded Librarian reply. ADK 2.14.1 continues an Interactions API conversation
+    from the newest session event authored by the agent that carries an interaction id
+    (flows/llm_flows/context/_interactions.py; read in ADK's source, not run against the API),
+    and then sends only the current turn instead of the seeded history. With no seeded reply
+    to carry it, the id is dropped and the whole history is sent as without it."""
     if runner is None:
         # GH #220: load the approved style tags off the loop before the sync mesh build reads them.
         await style_tags.awarm()
         runner = build_runner()
     session_id = session_id or uuid.uuid4().hex
     session = await runner.session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
+    turns = history or []
+    chained_reply = None
+    if previous_interaction_id is not None:
+        chained_reply = max((i for i, turn in enumerate(turns) if turn["role"] != "user"), default=None)
+        if chained_reply is None:
+            logger.warning("no earlier Librarian reply to carry the previous interaction id; sending the full history")
     # ADK compares an event's author with the running agent's name exactly, and hands any
     # other author's reply to the model as a quoted block from "another agent" inside a user
     # message. So the earlier replies carry the root agent's own name, read from the runner
     # so the two cannot drift apart (GH #271).
-    for turn in history or []:
+    for index, turn in enumerate(turns):
         role = "user" if turn["role"] == "user" else "model"
         author = "user" if turn["role"] == "user" else runner.agent.name
         content = types.Content(role=role, parts=[types.Part(text=turn["content"])])
-        await runner.session_service.append_event(session, Event(author=author, content=content))
+        chain = {"interaction_id": previous_interaction_id} if index == chained_reply else {}
+        await runner.session_service.append_event(session, Event(author=author, content=content, **chain))
     return LibrarianConversation(runner, user_id, session_id, on_event=on_event)
 
 

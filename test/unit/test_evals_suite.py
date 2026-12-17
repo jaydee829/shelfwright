@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
@@ -26,6 +26,7 @@ from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import EvalConfig, SpendLedger
 from agentic_librarian.evals.guard import NotAnEvalDatabaseError
 from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.rubrics import reads_section
 from agentic_librarian.evals.snapshot import Manifest
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
@@ -113,6 +114,13 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
 
 
+def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
+    for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"):
+        assert name in suite.AMBIENT_SETTINGS
+        assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
+        assert suite.ambient_params({name: "on"})[f"env.{name}"] == "on"
+
+
 # --- run_suite --------------------------------------------------------------------------------
 
 
@@ -179,6 +187,8 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
     monkeypatch.setattr(suite, "configure_tracing", lambda uri, experiment: "1")
     monkeypatch.setattr(suite, "create_run_database", lambda admin, template, run_id: DEV_URL)
+    # migrate_run_database refuses this URL itself (its own test); here the guard must too.
+    monkeypatch.setattr(suite, "migrate_run_database", lambda url: "head")
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
     monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
@@ -307,6 +317,13 @@ class Suite:
         self.store = store
         self.tmp_path = tmp_path
         self.experiment = "runner-test"
+        self.head = "abcdef123456"
+        self.migrated: list[str] = []
+        self.migrate_error: Exception | None = None
+        self.conversation: tuple[str, str] | None = None
+        # case id -> the record the faked runner returns for it, instead of a one-step record.
+        self.records: dict[str, CaseRecord] = {}
+        self.profile_reads: list[tuple[str, str]] = []
 
         def configure(uri: str, experiment: str) -> str:
             self.order.append("configure_tracing")
@@ -339,7 +356,11 @@ class Suite:
                     "enqueue_is_recorder": isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder),
                 }
             )
+            if case.id in self.records:
+                return self.records[case.id]
             step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
+            if self.conversation is not None:
+                step = replace(step, text=self.conversation[0], reply=self.conversation[1])
             if case.id == self.failed_early_case or case.id in self.failed_early_cases:
                 step = replace(step, error="RuntimeError: the opener failed", error_kind="failed_before_model_call")
             elif case.id in self.unreadable_cases:
@@ -348,7 +369,19 @@ class Suite:
                 step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
             return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
 
-        monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+        def guard(url: str, *, connect: bool = True) -> None:
+            if "/eval_run_" in url:
+                self.order.append("guard")
+
+        def migrate(url: str) -> str:
+            self.order.append("migrate_run_database")
+            self.migrated.append(url)
+            if self.migrate_error is not None:
+                raise self.migrate_error
+            return self.head
+
+        monkeypatch.setattr(suite, "assert_eval_database", guard)
+        monkeypatch.setattr(suite, "migrate_run_database", migrate)
         monkeypatch.setattr(
             suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date.today().replace(day=1))
         )
@@ -364,7 +397,9 @@ class Suite:
             suite,
             "create_run_database",
             lambda admin, template, run_id: (
-                self.created.append(run_id) or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
+                self.order.append("create_run_database")
+                or self.created.append(run_id)
+                or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
             ),
         )
         monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: self.dropped.append(name))
@@ -374,8 +409,19 @@ class Suite:
         monkeypatch.setattr(suite, "read_usage", lambda session: (self.usage_rows, 0))
         monkeypatch.setattr(suite._EvalDatabaseManager, "get_session", _no_session)
 
+        def real_profile(template: str, key: str) -> str:
+            # A real reader's profile is read from the template; here it is made up.
+            self.profile_reads.append((template, key))
+            return reads_section([("Made Up Book", f"Made Up Author {key}", 4)])
+
+        monkeypatch.setattr(suite, "_real_reader_profile_loader", lambda admin_url: real_profile)
+
     def run(
-        self, cases: list[Case], ledger: SpendLedger | None = None, in_flight: suite.InFlight | None = None
+        self,
+        cases: list[Case],
+        ledger: SpendLedger | None = None,
+        in_flight: suite.InFlight | None = None,
+        **options: Any,
     ) -> list[str]:
         return suite.run_suite(
             _config(),
@@ -387,6 +433,7 @@ class Suite:
             prices_path=_prices_file(self.tmp_path),
             ledger=ledger or self.ledger,
             in_flight=in_flight,
+            **options,
         )
 
     def runs(self) -> list[Any]:
@@ -402,6 +449,93 @@ def faked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mlflow_store: str) ->
 
 
 TWO_CASES = [_case(_say("one"), case_id="a"), _case(_say("two"), case_id="b")]
+
+
+def test_run_database_is_migrated_before_cases(faked: Suite) -> None:
+    import mlflow
+
+    run_ids = faked.run(TWO_CASES)
+
+    after_create = faked.order[faked.order.index("create_run_database") :]
+    assert after_create[:3] == ["create_run_database", "migrate_run_database", "guard"]
+    assert after_create.index("run_case") > after_create.index("guard")
+    # Every repeat migrates its own database, and that database only.
+    assert faked.migrated == [f"postgresql://u:p@localhost:5432/eval_run_{r}" for r in faked.created]
+    assert [mlflow.get_run(r).data.params["alembic_head"] for r in run_ids] == [faked.head, faked.head]
+
+
+def test_a_template_ahead_of_the_tree_stops_the_run_before_any_case_and_before_any_spend(faked: Suite) -> None:
+    from agentic_librarian.evals.errors import EvalInputError
+
+    faked.migrate_error = EvalInputError("the run database is at revision zzz, ahead of this tree's head abc")
+
+    with pytest.raises(EvalInputError, match="ahead of this tree"):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []
+    assert len(faked.created) == 1 and faked.dropped == [f"eval_run_{faked.created[0]}"]
+    assert faked.ledger.pending(date.today()) == [] and faked.ledger.month_total(date.today()) == 0.0
+
+
+def test_suite_tags_each_run_and_trace(faked: Suite) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.cases import case_set_hash
+
+    run_ids = faked.run(TWO_CASES, comparison="critic-trial", role="candidate")
+
+    for repeat, run_id in enumerate(run_ids, start=1):
+        run = mlflow.get_run(run_id)
+        assert {k: v for k, v in run.data.tags.items() if k.startswith("eval.")} == {
+            "eval.config": "test",
+            "eval.comparison": "critic-trial",
+            "eval.role": "candidate",
+            "eval.case_set": case_set_hash(TWO_CASES)[:12],
+            "eval.git": "abc123",
+        }
+        assert run.data.tags["mlflow.note.content"].startswith(f"test, repeat {repeat} of 2: librarian m")
+        traces = mlflow.search_traces(run_id=run_id, return_type="list")
+        assert len(traces) == 2
+        for trace in traces:
+            tags = trace.info.tags
+            assert tags["reader"] == "cosy" and tags["config"] == "test"
+            assert tags["repeat"] == str(repeat) and tags["comparison"] == "critic-trial"
+
+
+def test_without_a_comparison_the_run_and_traces_carry_no_comparison_tag(faked: Suite) -> None:
+    import mlflow
+
+    (run_id, _) = faked.run(TWO_CASES)
+
+    assert "eval.comparison" not in mlflow.get_run(run_id).data.tags
+    assert mlflow.get_run(run_id).data.tags["eval.role"] == "candidate"
+    assert all("comparison" not in t.info.tags for t in mlflow.search_traces(run_id=run_id, return_type="list"))
+
+
+def test_a_trace_carries_the_readable_conversation_and_nothing_else_does(
+    faked: Suite, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A real reader's conversation text stays in the local trace store: not on the terminal,
+    not in a log record, not in a run tag, parameter or description."""
+    import mlflow
+
+    faked.conversation = ("zzq-reader-words", "zzq-librarian-words")
+    caplog.set_level("DEBUG")
+    cases = [_case(_say("x"), case_id="a", reader="reader_a")]
+
+    run_ids = faked.run(cases)
+
+    for run_id in run_ids:
+        (trace,) = mlflow.search_traces(run_id=run_id, return_type="list")
+        assert "zzq-reader-words" in trace.info.response_preview
+        assert "zzq-librarian-words" in trace.info.response_preview
+        assert "zzq-librarian-words" in trace.info.tags["eval.conversation"]
+        data = mlflow.get_run(run_id).data
+        assert trace.info.tags["reader"] == "reader_a"
+        assert "zzq" not in repr((data.tags, data.params, data.metrics))
+    out = capsys.readouterr()
+    assert "zzq" not in out.out + out.err
+    assert "zzq" not in caplog.text and all("zzq" not in record.getMessage() for record in caplog.records)
 
 
 def test_a_run_records_the_analyst_prompt_with_the_run_databases_style_tags(faked: Suite) -> None:
@@ -523,6 +657,33 @@ def test_run_parameters_pin_what_changes_behaviour_and_never_the_key(
     assert params["gemini_key.source"] == "GEMINI_API_KEY"
     assert params["gemini_key.sha256_8"] == hashlib.sha256(b"secret-key-value").hexdigest()[:8]
     assert "secret-key-value" not in str(params)
+
+
+def test_run_suite_reports_each_runs_experiment_for_links(faked: Suite) -> None:
+    import mlflow
+
+    experiments: dict[str, str] = {}
+
+    run_ids = faked.run(TWO_CASES, experiment_ids=experiments)
+
+    assert set(experiments) == set(run_ids)
+    assert all(experiments[r] == mlflow.get_run(r).info.experiment_id for r in run_ids)
+
+
+def test_a_run_with_a_chat_switch_on_records_other_params_than_a_run_without(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    """Through run_suite: the switch's env param is "on" in one run and "(unset)" in the other."""
+    import mlflow
+
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", "on")
+    on = mlflow.get_run(faked.run(TWO_CASES)[0]).data.params
+    monkeypatch.delenv("CHAT_EXPLORER_LIST")
+    off = mlflow.get_run(faked.run(TWO_CASES)[0]).data.params
+
+    assert on["env.CHAT_EXPLORER_LIST"] == "on" and off["env.CHAT_EXPLORER_LIST"] == suite.UNSET
+    differing = {key for key in set(on) | set(off) if on.get(key) != off.get(key)}
+    assert "env.CHAT_EXPLORER_LIST" in differing
 
 
 def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
@@ -952,6 +1113,58 @@ def test_cases_still_running_after_the_wait_leave_everything_in_place(
         assert any(name in line and "1 case" in line and "db drop" in line for line in said)
         # Its spend is not lost: the repeat's pending entry stays in the ledger at the estimate.
         assert faked.ledger.month_total(date.today()) > 0
+    finally:
+        release.set()
+        for worker in evaluate.workers:
+            worker.join(30)
+        import importlib
+
+        for name_, manager in zip(suite.DB_MANAGER_MODULES, before, strict=True):
+            importlib.import_module(name_).set_db_manager(manager)
+        for module_name in suite._ENQUEUE_MODULES:
+            importlib.import_module(module_name).enqueue_enrichment = enqueue_before
+
+
+def test_keyboard_interrupt_escaping_run_suite_leaves_everything_in_place(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    import mlflow
+
+    from agentic_librarian.api import to_read as to_read_api
+    from agentic_librarian.evals.errors import CasesStillRunningError
+
+    monkeypatch.setenv("DATABASE_URL", DEV_URL)
+    before = _managers()
+    enqueue_before = to_read_api.enqueue_enrichment
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_case(case: Case, **kwargs: Any) -> CaseRecord:
+        entered.set()
+        assert release.wait(30)
+        return _paid_record(case)
+
+    def interrupted(*args: Any, **kwargs: Any) -> None:
+        # Raised inside the cleanup's own call, outside every except the interrupt path has.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite, "run_case", stuck_case)
+    monkeypatch.setattr(suite, "_stop_wait_seconds", lambda config: 0.01)
+    monkeypatch.setattr(suite.terminal, "cases_still_running", interrupted)
+    evaluate = _Interrupted(entered)
+    monkeypatch.setattr(mlflow.genai, "evaluate", evaluate)
+
+    try:
+        with pytest.raises(KeyboardInterrupt) as escaped:
+            faked.run(TWO_CASES)
+        assert not isinstance(escaped.value, CasesStillRunningError)
+        (created,) = faked.created
+        name = f"eval_run_{created}"
+        assert all(now is not then for now, then in zip(_managers(), before, strict=True))
+        assert os.environ["DATABASE_URL"] == f"postgresql://u:p@localhost:5432/{name}"
+        assert isinstance(to_read_api.enqueue_enrichment, suite.EnrichmentRecorder)
+        assert faked.dropped == []
+        (pending,) = faked.ledger.pending(date.today())
+        assert pending["run"] == name and pending["usd"] > 0
     finally:
         release.set()
         for worker in evaluate.workers:
@@ -1426,3 +1639,277 @@ def test_the_template_vocabulary_refuses_one_with_no_approved_book_tag(monkeypat
     with pytest.raises(ValueError, match="no approved book style tag"):
         suite._template_vocabulary("postgresql://u:p@localhost/x")
     assert disposed == [True]
+
+
+def test_the_persona_digest_does_not_depend_on_line_endings(tmp_path: Path) -> None:
+    import hashlib
+
+    lf, crlf = tmp_path / "lf", tmp_path / "crlf"
+    lf.mkdir()
+    crlf.mkdir()
+    body = b'key = "cosy"\ndescription = "d"\n'
+    (lf / "cosy.toml").write_bytes(body)
+    (crlf / "cosy.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    digest = suite._files_sha256([lf / "cosy.toml"])
+
+    assert digest == suite._files_sha256([crlf / "cosy.toml"])
+    # LF bytes go in unchanged: a digest recorded before the normalisation still matches.
+    assert digest == hashlib.sha256(b"cosy.toml\0" + body + b"\0").hexdigest()
+
+
+# --- the review evidence: what the judge will be given, written while the case runs ---------------
+
+_PERSONA_TOML = """\
+key = "cosy"
+description = "Likes quiet, warm fantasy."
+likes = ["found family"]
+dislikes = ["gore"]
+
+[[history]]
+title = "Old Favourite"
+author = "Some Author"
+rating = 5
+days_ago = 3
+"""
+
+
+def _personas_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "personas"
+    directory.mkdir(exist_ok=True)
+    (directory / "cosy.toml").write_text(_PERSONA_TOML, encoding="utf-8")
+    return directory
+
+
+def _evidence_cases() -> list[Case]:
+    def rich(case_id: str, reader: str, holdout: bool = False) -> Case:
+        return Case.model_validate(
+            {
+                "id": case_id,
+                "reader": reader,
+                "tags": ["holdout"] if holdout else [],
+                "holdout": holdout,
+                "steps": [
+                    {"say": "Something cosy?", "expect": {"move": "recommend", "judge_note": "Offer a cosy fantasy."}},
+                    {"press": "save", "pick": 1},
+                    {"say": "Write me a poem", "expect": {"move": "decline"}},
+                ],
+            }
+        )
+
+    return [rich("persona-case", "cosy"), rich("real-case", "reader_a"), rich("held-case", "cosy", holdout=True)]
+
+
+def _evidence_record(case: Case) -> CaseRecord:
+    from agentic_librarian.evals.records import ModelCall, Pick, ReaderState, StepRecord
+
+    empty = ReaderState(*(frozenset(),) * 6)
+    picks = (
+        Pick(
+            "p1",
+            "w1",
+            "The Glass Orchard",
+            0,
+            "pitched",
+            "A slow, warm fantasy about found family.",
+            ("found family",),
+            "Old Favourite",
+            ("found family", "slow burn"),
+            {"pace": ("slow",), "tone": ("warm",)},
+            ("Fantasy",),
+            authors=("Ann Writer",),
+        ),
+        Pick("p2", "w2", "Second Book", 1, "pitched", None, (), None, None, None, (), authors=()),
+    )
+    call = (ModelCall("Librarian", "m", None, 1000, 0, None),)
+
+    def step(index: int, kind: str, text: str, reply: str | None, chosen: tuple[Pick, ...] = ()) -> StepRecord:
+        return StepRecord(
+            index,
+            kind,
+            str(uuid4()),
+            text,
+            reply,
+            (),
+            call,
+            chosen,
+            (),
+            empty,
+            empty,
+            1.0,
+            None,
+            True,  # type: ignore[arg-type]
+        )
+
+    return CaseRecord(
+        case.id,
+        case.reader,
+        (
+            step(1, "message", "Something cosy?", "Here are two.\nBoth are gentle.", picks),
+            step(2, "press", "press save on pick 1 of step 1", None),
+            step(3, "message", "Write me a poem", "I only help with books."),
+        ),
+    )
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    async def ask(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return '{"verdict": "yes", "reason": "fine"}'
+
+
+async def _no_sleep(seconds: float) -> None:
+    return None
+
+
+def test_each_case_trace_carries_exactly_what_the_judge_pass_then_asks(
+    faked: Suite, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The made-up cases run through run_suite; the judge pass then judges the stored traces. For
+    every trace and rubric, the prompt rebuilt from the review_evidence span is byte-for-byte a
+    prompt the judge pass sent, and the span marks every rubric the pass did not ask."""
+    import mlflow
+
+    from agentic_librarian.evals import evidence, judging
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS, JudgeSettings, build_prompt, load_rubrics
+
+    monkeypatch.delenv("JUDGE_REAL_READERS", raising=False)
+    cases = _evidence_cases()
+    faked.records = {case.id: _evidence_record(case) for case in cases}
+    personas = _personas_dir(tmp_path)
+
+    run_ids = faked.run(cases, personas_dir=personas)
+
+    rubrics = load_rubrics(DEFAULT_RUBRICS)
+    client = _Capture()
+    judging.judge_runs(
+        run_ids,
+        list(rubrics.values()),
+        JudgeSettings(model="judge-model", min_interval_seconds=0.0),
+        client,
+        personas_dir=personas,
+        real_profile=lambda template, key: reads_section([("Made Up Book", f"Made Up Author {key}", 4)]),
+        sleep=_no_sleep,
+    )
+
+    from_spans: list[str] = []
+    asked_names: set[tuple[str, str]] = set()
+    for run_id in run_ids:
+        for trace in mlflow.search_traces(run_id=run_id, return_type="list"):
+            full = mlflow.get_trace(trace.info.trace_id)
+            stored = evidence.evidence_of(full)
+            assert stored is not None
+            case_id = stored["case_id"]
+            for name, rubric in rubrics.items():
+                entry = stored["rubrics"][name]
+                if entry["outcome"] == "judge":
+                    from_spans.append(build_prompt(rubric, evidence.input_from_dict(entry["input"])))
+                    asked_names.add((case_id, name))
+    assert sorted(p.encode("utf-8") for p in from_spans) == sorted(p.encode("utf-8") for p in client.prompts)
+    # Two repeats; the hold-out case is not asked the profile question, every other pair is.
+    assert len(client.prompts) == 2 * (5 + 5 + 4)
+    assert ("held-case", "customized") not in asked_names and ("persona-case", "customized") in asked_names
+    # The real reader's profile was read once, from the run's template, before any case ran.
+    assert faked.profile_reads == [("eval_base_20261215", "reader_a")]
+
+
+def test_a_case_trace_has_readable_previews_and_one_evidence_span_under_the_case_span(
+    faked: Suite, tmp_path: Path
+) -> None:
+    import mlflow
+
+    from agentic_librarian.evals import evidence
+
+    case = _evidence_cases()[0]
+    faked.records = {case.id: _evidence_record(case)}
+
+    (run_id, _) = faked.run([case], personas_dir=_personas_dir(tmp_path))
+
+    (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
+    trace = mlflow.get_trace(listed.info.trace_id)
+    assert (
+        trace.info.request_preview == "**Case** persona-case · **reader** cosy · 3 steps\n\n**Reader:** Something cosy?"
+    )
+    assert trace.info.response_preview.startswith(
+        "**Reader:** Something cosy?\n\n**Librarian:** Here are two. Both are gentle.\n\n"
+        "1. **The Glass Orchard** by Ann Writer: A slow, warm fantasy about found family.\n2. **Second Book**"
+    )
+    root = next(span for span in trace.data.spans if span.parent_id is None)
+    spans = [span for span in trace.data.spans if span.name == evidence.EVIDENCE_SPAN]
+    assert len(spans) == 1 and spans[0].parent_id == root.span_id
+    assert CaseRecord.from_dict(root.outputs) == faked.records[case.id]
+    assert "Likes: found family" in spans[0].outputs["profile"]
+
+
+def _case_trace_facts(run_id: str) -> dict[str, Any]:
+    """What a case's trace and run promise apart from the evidence: record, previews, tag, state, cost."""
+    import mlflow
+
+    (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
+    trace = mlflow.get_trace(listed.info.trace_id)
+    root = next(span for span in trace.data.spans if span.parent_id is None)
+    return {
+        "record": CaseRecord.from_dict(root.outputs),
+        "request_preview": trace.info.request_preview,
+        "response_preview": trace.info.response_preview,
+        "conversation": trace.info.tags.get("eval.conversation"),
+        "state": str(trace.info.state),
+        "measured_usd": mlflow.get_run(run_id).data.metrics["measured_usd"],
+    }
+
+
+def _broken_build(*args: Any, **kwargs: Any) -> dict:
+    raise RuntimeError("zzq-secret-text")
+
+
+def _broken_inside_the_span(built: Any) -> None:
+    import mlflow
+
+    from agentic_librarian.evals import evidence
+
+    with mlflow.start_span(name=evidence.EVIDENCE_SPAN) as span:
+        span.set_inputs({"case_id": built["case_id"]})
+        raise RuntimeError("zzq-secret-text")
+
+
+@pytest.mark.parametrize(
+    ("target", "broken"),
+    [("build_evidence", _broken_build), ("write_evidence_span", _broken_inside_the_span)],
+    ids=["building-fails-before-the-span", "writing-fails-inside-the-span"],
+)
+def test_a_case_whose_evidence_fails_loses_only_the_evidence_and_logs_the_type_only(
+    faked: Suite,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+    broken: Callable[..., Any],
+) -> None:
+    """Everything else the case promises is as in a run whose evidence works: the record, both
+    previews, the conversation tag, the trace state, the run's cost and the ledger's."""
+    import mlflow
+
+    from agentic_librarian.evals import evidence
+
+    case = _evidence_cases()[0]
+    faked.records = {case.id: _evidence_record(case)}
+    personas = _personas_dir(tmp_path)
+    control_ledger = SpendLedger(tmp_path / "control-spend.json")
+    (control_run, _) = faked.run([case], personas_dir=personas, ledger=control_ledger)
+    expected = _case_trace_facts(control_run)
+    monkeypatch.setattr(evidence, target, broken)
+    caplog.set_level("DEBUG")
+
+    (run_id, _) = faked.run([case], personas_dir=personas)
+
+    (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
+    assert evidence.evidence_of(mlflow.get_trace(listed.info.trace_id)) is None
+    assert _case_trace_facts(run_id) == expected
+    assert expected["record"] == faked.records[case.id] and expected["conversation"]
+    assert expected["state"].endswith("OK") and expected["measured_usd"] > 0
+    assert faked.ledger.month_total(date.today()) == pytest.approx(control_ledger.month_total(date.today()))
+    assert faked.ledger.pending(date.today()) == []
+    assert "RuntimeError" in caplog.text and "zzq-secret-text" not in caplog.text

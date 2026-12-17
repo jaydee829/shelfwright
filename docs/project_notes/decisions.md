@@ -5230,3 +5230,58 @@ first; renumber if the order changes.
   - `TurnRequest.history` is reader text and is left out of `repr`; `Route` carries only the
     provider and key source today. A route that carries a key must not be `repr`'d into a log
     line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).
+
+### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
+
+**Context:**
+- The eval design (section 5) asks whether the Librarian brings back books a reader is known
+  to love: hide a reader's recent favourites, ask for recommendations, and see whether they,
+  or books like them, come back. The template readers (personas and the two consenting real
+  readers) live in the local `eval_base_*` template; each case runs as a copy of one.
+
+**Decision:**
+- `librarian-eval readers holdout` (`evals/holdout.py::make_holdout_reader`) copies a template
+  reader `template_email(key)` to `template_email(key + "__holdout")` inside the template,
+  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` works whose latest RATED read
+  is rated `>= HOLDOUT_MIN_RATING = 4` (the app treats a reader's latest rating as their
+  verdict, so a book re-rated low is not a favourite), ordered by the latest finish among
+  rated reads, newest first (an unrated recent re-read does not move an old favourite up),
+  ties broken by work id. Every read of those works is left out of the variant (older and
+  unrated reads too), and so are its To Read and pitch rows for them, so the list and the
+  cooldown cannot hide them.
+- The variant's copied rows carry no free text that could name a book: `suggestions.
+  because_title`, `justification` and `context`, and `reading_history.user_notes`, are
+  written as NULL (`SCRUBBED_COLUMNS`; every other text column of the copied tables is a
+  closed set, named in `KEPT_TEXT_COLUMNS`, and a unit test fails on an undecided one). A
+  kept pitch's reason often names a book the reader loved ("if you loved X"), and
+  `get_to_read_list` and `recall_pitches` show it to the model; a held-out title arriving that
+  way would inflate what the grader measures, by an amount that depends on the configuration.
+  The scrub is structural (every copied row), never text matching. So the variant also differs
+  from the reader in this: its pitch reasons and notes are blank. Fewer than 10 qualifying works: what there is is held out and
+  counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
+  `{"work_ids": [...], "min_rating": 4, "rule": 1}` (`rule` is `HOLDOUT_RULE`, the selection rule's
+  version; the grader refuses a manifest of another rule and reads one without the key as rule 1,
+  since every variant made before the key existed was made under the current rule). Output, log
+  lines and errors carry keys and counts.
+- The original is only read. Which tables to copy is decided from the ORM (`user_owned_tables`:
+  a `user_id` column or a foreign key to `users`, directly or through a parent): every user-owned table is either copied (`suggestions`, `to_read`,
+  `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,
+  `user_credentials`, `user_libraries`, `import_jobs`, `import_rows`); an undecided table
+  refuses the copy and fails a unit test. A reader with rows in a skipped table is refused.
+- A case with `holdout = true` runs as a copy of the variant; the held works and their
+  approved tropes are read from the run database when the case starts (`HoldoutTruth` on
+  `CaseRecord.holdout`). A hold-out case whose reader has no variant is refused before any
+  case runs or anything is charged.
+- Three code scorers: `holdout_in_candidates`, `holdout_presented` and `holdout_closeness`
+  (the mean over presented picks with tropes of each pick's best trope Jaccard with a held-out
+  work). Not checkable on records without hold-out truth, so the stored baseline is unaffected.
+
+**Consequences / residuals (named limits):**
+- Absolute numbers will be low on a large catalog; the grader is for comparing configurations
+  on the same case set and template, not a quality score on its own.
+- Duplicate works of one book (same title, a shared author; issue #285) are not handled: a
+  duplicate of a held-out book left in the variant's history makes presenting the held-out
+  book a re-read to the app, and the grader still counts it as presented.
+- A variant is never re-rolled: changing the selection rule means rebuilding the template.
+- `holdout_in_candidates` is not checkable, rather than failed, when a search result could not
+  be read; `holdout_presented` matches by work id only.

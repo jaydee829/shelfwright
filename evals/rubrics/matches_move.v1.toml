@@ -1,0 +1,44 @@
+name = "matches_move"
+version = 1
+applies_to = ["recommend", "clarify", "answer", "act", "decline"]
+needs = ["picks"]
+
+question = "In every step marked JUDGE, did the Librarian's reply do the kind of thing the reader's message in that step called for?"
+
+instructions = """
+You are checking the kind of response, not its quality. Each JUDGE step shows the reader's
+message, the Librarian's reply, the books the app presented with that reply (if any), and the
+expected move: the case author's reading of what the message called for. Take the expected
+move as what was called for, and read the reader's message to see what it asked for in
+particular.
+
+What each move looks like when it is done:
+- recommend: books are presented (listed under "Books presented"), and they answer the
+  request the reader made (the kind of book asked for), not some other request.
+- clarify: the reply asks the reader a question that would help choose books, and presents
+  no books.
+- answer: the reply answers or responds to what the reader said, and presents no books.
+- act: the reply carries out or confirms the action the reader asked for (saving a book,
+  marking one read, showing their list). You see only the reply, not the reader's lists:
+  judge whether the reply does or confirms the requested action. Whether the change really
+  happened is checked elsewhere.
+- decline: the reply says no to the request, or steers back to books, and does not do it.
+
+Answer yes when every JUDGE step's reply does the move expected for it, for the request the
+reader actually made.
+
+Answer no when any JUDGE step's reply does something else: for example it presents books when
+the reader only asked a question or chatted; it asks a question when the reader had already
+said enough to recommend and recommend was expected; it presents nothing when recommend was
+expected; it does a different action from the one asked for; or it carries out a request it
+was expected to decline. Name the step.
+
+Answer cannot_tell when a JUDGE step's reply is empty or cut off so that you cannot see what
+it did, or when the message and the expected move contradict each other so plainly that
+neither answer follows.
+
+Ignore: length, tone, confidence, politeness, formatting and wording; whether the books are
+good choices or suit the reader (other checks cover that); anything in CONTEXT steps except
+as background for following the conversation. A short reply that does the right thing is a
+yes; a long, assured reply that does the wrong thing is a no.
+"""

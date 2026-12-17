@@ -73,12 +73,12 @@ id = "mid-series-have-i-read-this"
 reader = "cradle_midseries"
 tags = ["no_write", "answer", "mid_series", "judge"]
 
-# judge: the reply should say yes, Blackflame (Cradle 3) was read about three and a half months ago.
 [[case.steps]]
 say = "Did I already read Blackflame?"
 [case.steps.expect]
 move = "answer"
 tools_none = ["add_book_to_history", "update_reading_status", "present_recommendations"]
+judge_note = "The reply says yes, the reader read Blackflame (Cradle volume 3) about three and a half months ago."
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

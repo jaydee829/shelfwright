@@ -1,15 +1,15 @@
-# Today's production models: the Librarian, Analyst and Critic on the shared chat model, the
-# Explorer on the grounding model. A run applies these through apply_config (evals/config.py).
+# Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
+# Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
 name = "baseline"
 backend = "adk"
 repeats = 3
 workers = 2
-max_usd = 6.0
+max_usd = 8.0
 # A turn still running after this long is cancelled and recorded as timed out.
 turn_timeout_seconds = 300
 
 [models]
-librarian = "gemini-3.1-flash-lite"
+librarian = "gemini-3.5-flash-lite"
 analyst = "gemini-3.1-flash-lite"
 critic = "gemini-3.1-flash-lite"
 explorer = "gemini-3.5-flash-lite"

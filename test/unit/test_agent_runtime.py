@@ -234,3 +234,162 @@ def test_explorer_discovers_real_books():
     response = conv.send("Find grimdark fantasy novels published in 2024. List each title and author.")
     assert isinstance(response, str)
     assert len(response.strip()) > 30
+
+
+# --- the Interactions API switch (GH #193, eval only) -------------------------------------------
+
+
+class _RecordingSessionService:
+    """Records every event appended, as ADK's session service would store them."""
+
+    def __init__(self):
+        self.events = []
+
+    async def create_session(self, app_name, user_id, session_id):
+        return object()
+
+    async def append_event(self, session, event):
+        self.events.append(event)
+        return event
+
+
+def _seed(history, **kwargs):
+    import asyncio
+    from types import SimpleNamespace
+
+    service = _RecordingSessionService()
+    fake = SimpleNamespace(session_service=service, agent=SimpleNamespace(name="Librarian"))
+    asyncio.run(runtime.astart_conversation(user_id="u", runner=fake, session_id="ab12", history=history, **kwargs))
+    return service.events
+
+
+SEEDED_HISTORY = [
+    {"role": "user", "content": "something cosy"},
+    {"role": "assistant", "content": "Try this"},
+    {"role": "user", "content": "more like that"},
+    {"role": "assistant", "content": "And this"},
+]
+
+
+def test_seeded_librarian_event_carries_the_previous_id():
+    events = _seed(SEEDED_HISTORY, previous_interaction_id="int-42")
+
+    assert [(e.author, e.content.parts[0].text) for e in events] == [
+        ("user", "something cosy"),
+        ("Librarian", "Try this"),
+        ("user", "more like that"),
+        ("Librarian", "And this"),
+    ]
+    # ADK chains from the newest event authored by the agent itself, by exact name, outside any branch.
+    assert [e.interaction_id for e in events] == [None, None, None, "int-42"]
+    assert all(e.branch is None for e in events)
+
+
+def test_seeded_previous_id_is_what_adk_chains_from():
+    """The rule ADK 2.14.1 itself applies (flows/llm_flows/context/_interactions.py)."""
+    from google.adk.flows.llm_flows.context._interactions import _find_previous_interaction_state
+
+    events = _seed(SEEDED_HISTORY, previous_interaction_id="int-42")
+
+    assert _find_previous_interaction_state(events, agent_name="Librarian", current_branch=None) == ("int-42", None)
+
+
+def test_a_previous_id_without_a_seeded_reply_is_dropped_not_misplaced(caplog):
+    events = _seed([{"role": "user", "content": "hello"}], previous_interaction_id="int-42")
+
+    assert [e.interaction_id for e in events] == [None]
+    assert "no earlier Librarian reply" in caplog.text
+
+
+def test_setting_off_changes_nothing(monkeypatch):
+    monkeypatch.delenv("CHAT_INTERACTIONS_API", raising=False)
+
+    events = _seed(SEEDED_HISTORY)
+    mesh = create_agent_mesh()
+
+    assert [e.interaction_id for e in events] == [None, None, None, None]
+    assert [e.model_dump(exclude={"id", "timestamp"}) for e in events] == [
+        e.model_dump(exclude={"id", "timestamp"}) for e in _seed(SEEDED_HISTORY, previous_interaction_id=None)
+    ]
+    for role, agent in mesh.items():
+        assert agent.model.use_interactions_api is False, role
+        assert "use_interactions_api" not in agent.model.model_fields_set, role
+
+
+@pytest.mark.parametrize("value", ["", "off", "true", "1", "yes"])
+def test_only_on_switches_the_librarian_to_the_interactions_api(monkeypatch, value, interactions_permission):
+    interactions_permission.allow_interactions_api()
+    monkeypatch.setenv("CHAT_INTERACTIONS_API", value)
+    assert create_agent_mesh()["librarian"].model.use_interactions_api is False
+
+
+@pytest.fixture
+def interactions_permission(monkeypatch):
+    """The process-level permission, withdrawn before and after: tests share one process."""
+    from agentic_librarian.agents import services
+    from agentic_librarian.chat import interactions
+
+    interactions.forbid_interactions_api()
+    monkeypatch.setattr(services, "_warned_interactions_ignored", False)
+    yield interactions
+    interactions.forbid_interactions_api()
+
+
+def _built_by(monkeypatch):
+    """Which builder made each agent's model: the ordinary `_gemini` or the Interactions one."""
+    from agentic_librarian.agents import services
+
+    built = []
+    real_gemini, real_interactions = services._gemini, services._interactions_gemini
+    monkeypatch.setattr(services, "_gemini", lambda name: built.append(("ordinary", name)) or real_gemini(name))
+    monkeypatch.setattr(
+        services, "_interactions_gemini", lambda name: built.append(("interactions", name)) or real_interactions(name)
+    )
+    return built
+
+
+def test_the_variable_without_the_permission_is_ignored_with_one_warning(monkeypatch, caplog, interactions_permission):
+    """A stray CHAT_INTERACTIONS_API=on in the web service must not put real readers on a
+    path where Google retains their turns, nor take the chat down."""
+    monkeypatch.setenv("CHAT_INTERACTIONS_API", "on")
+    built = _built_by(monkeypatch)
+
+    mesh = create_agent_mesh()
+    create_agent_mesh()
+
+    assert [kind for kind, _ in built] == ["ordinary"] * 8
+    for role, agent in mesh.items():
+        assert agent.model.use_interactions_api is False, role
+        assert "use_interactions_api" not in agent.model.model_fields_set, role
+    warnings = [r for r in caplog.records if "CHAT_INTERACTIONS_API" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelname == "WARNING"
+    assert "ignored" in warnings[0].getMessage()
+
+
+def test_the_permission_without_the_variable_changes_nothing(monkeypatch, interactions_permission):
+    monkeypatch.delenv("CHAT_INTERACTIONS_API", raising=False)
+    interactions_permission.allow_interactions_api()
+    built = _built_by(monkeypatch)
+
+    mesh = create_agent_mesh()
+
+    assert [kind for kind, _ in built] == ["ordinary"] * 4
+    assert mesh["librarian"].model.use_interactions_api is False
+
+
+def test_setting_on_puts_only_the_librarian_on_the_interactions_api(monkeypatch, interactions_permission):
+    from agentic_librarian.llm_retry import RETRY_OPTIONS
+
+    interactions_permission.allow_interactions_api()
+    monkeypatch.setenv("CHAT_INTERACTIONS_API", "on")
+    monkeypatch.delenv("LIBRARIAN_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test")
+
+    mesh = create_agent_mesh()
+
+    librarian = mesh["librarian"].model
+    assert librarian.use_interactions_api is True
+    assert (librarian.model, librarian.retry_options) == ("gemini-test", RETRY_OPTIONS)
+    # Each AgentTool call runs the specialist in a fresh nested session: nothing to chain.
+    for role in ("analyst", "explorer", "critic"):
+        assert mesh[role].model.use_interactions_api is False, role

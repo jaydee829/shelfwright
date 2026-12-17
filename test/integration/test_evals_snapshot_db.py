@@ -7,6 +7,7 @@ A small source database stands in for prod. Every database this test touches is 
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
 from agentic_librarian.evals import snapshot
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.guard import assert_not_cloud_sql
 from agentic_librarian.evals.tables import CATALOG_TABLES, READER_TABLES
 from alembic import command
@@ -31,7 +33,8 @@ SNAPSHOT_ID = "20000101"
 TEMPLATE = f"eval_base_{SNAPSHOT_ID}"
 RUN_A = "test_snapshot_a"
 RUN_B = "test_snapshot_b"
-OURS = (SOURCE_DB, TEMPLATE, f"eval_run_{RUN_A}", f"eval_run_{RUN_B}")
+MIGRATE_RUN = "test_migrate_head"
+OURS = (SOURCE_DB, TEMPLATE, f"eval_run_{RUN_A}", f"eval_run_{RUN_B}", f"eval_run_{MIGRATE_RUN}")
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -324,3 +327,59 @@ def test_failed_restore_drops_the_half_built_template(source, tmp_path: Path) ->
     with pytest.raises(Exception):  # noqa: B017 - the driver's error class is not the point
         snapshot.restore_template(tmp_path / SNAPSHOT_ID, admin_url)
     assert not _database_exists(admin, TEMPLATE)
+
+
+@pytest.fixture()
+def run_database():
+    """(admin engine, run database URL): an empty ``eval_run_`` database of this test's own."""
+    admin = create_engine(_server_url("postgres"), isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    _drop_ours(admin)
+    with admin.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "eval_run_{MIGRATE_RUN}"'))
+    yield admin, _server_url(f"eval_run_{MIGRATE_RUN}")
+    _drop_ours(admin)
+    admin.dispose()
+
+
+def test_migrate_run_database_reaches_head(run_database) -> None:
+    _, url = run_database
+    cfg = _alembic_config()
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, EARLIER_REVISION)
+    head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
+    assert _scalar(url, "SELECT version_num FROM alembic_version") == EARLIER_REVISION
+    assert _scalar(url, "SELECT to_regclass('public.trope_decisions')") is None
+    before = os.environ.get("DATABASE_URL")
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+
+    revision = snapshot.migrate_run_database(url)
+
+    # alembic/env.py's fileConfig must not have taken over the process's logging.
+    assert root.handlers == handlers and root.level == level
+    assert revision == head
+    assert _scalar(url, "SELECT version_num FROM alembic_version") == head
+    assert _scalar(url, "SELECT to_regclass('public.trope_decisions')") is not None
+    assert os.environ.get("DATABASE_URL") == before
+    # Already at head: a second call changes nothing and still reports it.
+    assert snapshot.migrate_run_database(url) == head
+
+
+def test_template_ahead_of_tree_is_refused(run_database) -> None:
+    _, url = run_database
+    cfg = _alembic_config()
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "head")
+    head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
+    engine = _engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE alembic_version SET version_num = 'ffffffffffff'"))
+    engine.dispose()
+    tables_before = _scalar(url, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+
+    with pytest.raises(EvalInputError) as raised:
+        snapshot.migrate_run_database(url)
+
+    assert "ffffffffffff" in str(raised.value) and head in str(raised.value)
+    assert _scalar(url, "SELECT version_num FROM alembic_version") == "ffffffffffff"
+    assert _scalar(url, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == tables_before

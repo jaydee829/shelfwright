@@ -143,6 +143,11 @@ def _dirs(files: dict[str, Path]) -> list[str]:
         ),
         (["run", "--config", "c.toml", "--smoke"], {"smoke": True, "cases": None, "experiment": "librarian-eval"}),
         (["report", "r1", "r2"], {"run_ids": ["r1", "r2"]}),
+        (
+            ["compare", "--base", "b1", "b2", "--candidate", "c1"],
+            {"base": ["b1", "b2"], "candidate": ["c1"], "comparison": None},
+        ),
+        (["compare", "--comparison", "flash-lite"], {"comparison": "flash-lite", "base": None, "candidate": None}),
     ],
 )
 def test_every_command_parses(argv: list[str], expected: dict[str, Any]) -> None:
@@ -162,6 +167,11 @@ def test_every_command_parses(argv: list[str], expected: dict[str, Any]) -> None
         ["run", "--config", "c.toml", "--repeats", "0"],
         ["db", "clone"],
         ["report"],
+        ["compare"],
+        ["compare", "--base", "b1"],
+        ["compare", "--candidate", "c1"],
+        ["compare", "--comparison", "x", "--base", "b1", "--candidate", "c1"],
+        ["compare", "--comparison", "x", "--candidate", "c1"],
     ],
 )
 def test_bad_arguments_are_refused_by_the_parser(argv: list[str]) -> None:
@@ -195,6 +205,19 @@ def _manifest() -> Manifest:
         columns={"works": ("id",)},
         absent_tables=(),
     )
+
+
+def test_ctrl_c_prints_one_line_and_exits_130(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def interrupted(args: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "cmd_cases_check", interrupted)
+
+    assert cli.main(["cases", "check"]) == cli.INTERRUPTED_EXIT == 130
+    err = capsys.readouterr().err
+    assert err == "interrupted\n" and "Traceback" not in err
 
 
 def test_cases_check_counts_cases_by_tag_and_reader_and_prints_the_hash(
@@ -319,6 +342,154 @@ def test_run_prints_the_plan_then_runs_the_suite_with_every_scorer(
     assert "pw-local-123" not in out
 
 
+def _captured_run(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, *extra: str) -> dict[str, Any]:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///t.db")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(suite, "run_suite", lambda cfg, cases, **k: calls.append(k) or ["r"])
+    assert cli.main(_run_argv(files, *extra)) == 0
+    (call,) = calls
+    return call
+
+
+def test_run_prints_each_runs_link_when_the_tracking_store_is_a_server(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mlflow
+
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        kwargs["experiment_ids"].update({"run-a": "7", "run-b": "7"})
+        return ["run-a", "run-b"]
+
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    # Never contacted: the suite reports each run's experiment, so no server call is made.
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+    monkeypatch.setattr(mlflow, "get_run", lambda run_id: pytest.fail("asked the tracking server"))
+
+    assert cli.main(_run_argv(files)) == 0
+
+    out = capsys.readouterr().out
+    for run_id in ("run-a", "run-b"):
+        assert f"Run link: http://127.0.0.1:9/#/experiments/7/runs/{run_id}" in out
+    assert out.rstrip().splitlines()[-1] == "Next: librarian-eval report run-a run-b"
+
+
+def test_run_prints_no_run_link_for_a_local_store(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        kwargs["experiment_ids"].update({"run-a": "7"})
+        return ["run-a"]
+
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///t.db")
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files)) == 0
+
+    assert "Run link" not in capsys.readouterr().out
+
+
+def test_report_ends_naming_the_judge_command_with_the_run_ids(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 2), "r2": _repeat("r2", 2)})
+
+    assert cli.main(["report", "r1", "r2"]) == 0
+
+    assert capsys.readouterr().out.rstrip().splitlines()[-1] == "Next: librarian-eval judge r1 r2"
+
+
+def test_run_passes_the_comparison_and_the_role(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    call = _captured_run(files, monkeypatch, "--comparison", "critic-trial", "--role", "base")
+    assert call["comparison"] == "critic-trial" and call["role"] == "base"
+
+
+def test_run_role_is_candidate_unless_the_configuration_is_the_baseline(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _captured_run(files, monkeypatch)["role"] == "candidate"
+    assert _captured_run(files, monkeypatch)["comparison"] is None
+    files["config"].write_text(CONFIG.format(max_usd=5.0).replace('"test"', '"baseline"'), encoding="utf-8")
+    assert _captured_run(files, monkeypatch)["role"] == "base"
+    assert _captured_run(files, monkeypatch, "--role", "candidate")["role"] == "candidate"
+
+
+@pytest.mark.parametrize("name", ["Has Space", "UPPER", "a/b", ""])
+def test_run_refuses_a_malformed_comparison_before_anything_runs(
+    name: str,
+    files: dict[str, Path],
+    suite_probe: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+
+    assert cli.main(_run_argv(files, "--comparison", name)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "comparison" in out.err and "Plan:" not in out.out
+
+
+def test_run_names_a_misspelt_setting_to_the_operator_and_runs_nothing(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    files["config"].write_text(
+        CONFIG.format(max_usd=5.0) + '[settings]\nCHAT_INTERACTION_API = "on"\n', encoding="utf-8"
+    )
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out
+    assert "CHAT_INTERACTION_API" in out.err
+    assert all(known in out.err for known in config.KNOWN_SETTINGS)
+    assert "(root)" not in out.err
+
+
+@pytest.mark.parametrize("switch", ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"])
+def test_run_refuses_a_chat_switch_set_around_it_that_the_configuration_does_not_set(
+    switch: str,
+    files: dict[str, Path],
+    suite_probe: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv(switch, "stray-value-913")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out  # refused before the estimate, nothing charged
+    assert switch in out.err and "stray-value-913" not in out.err
+
+
+def test_run_takes_a_chat_switch_the_configuration_sets_whatever_the_environment_says(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", "off")
+    files["config"].write_text(CONFIG.format(max_usd=5.0) + '[settings]\nCHAT_EXPLORER_LIST = "on"\n', encoding="utf-8")
+
+    call = _captured_run(files, monkeypatch)
+
+    assert call["template"] == TEMPLATE  # it ran; the configuration's value is applied by run_suite
+
+
+def test_run_still_withholds_the_values_of_other_config_errors(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    files["config"].write_text(CONFIG.format(max_usd='"secret-value-xyz"'), encoding="utf-8")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    err = capsys.readouterr().err
+    assert "secret-value-xyz" not in err and "max_usd" in err
+
+
 def test_run_smoke_runs_the_smoke_cases_once(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -398,7 +569,7 @@ def report_runs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///tracking-marker.db")
     monkeypatch.setattr(mlflow, "set_tracking_uri", uris.append)
 
-    def read(run_id: str) -> Any:
+    def read(run_id: str, judge: Any = None) -> Any:
         found = runs[run_id]
         if isinstance(found, Exception):
             raise found
@@ -463,6 +634,109 @@ def test_report_warns_when_repeats_read_different_numbers_of_cases(
     assert "Warning:" in out.out
 
 
+COMPARE_PARAMS = {
+    "config.name": "test",
+    "case_set_hash": "h",
+    "snapshot_id": "20261215",
+    "template": "eval_base_20261215",
+    "template_readers_sha256": "r",
+    "prices_sha256": "p",
+    "personas_sha256": "s",
+}
+
+
+def _compare_repeat(run_id: str, n_cases: int, errored: int = 0, **params: str) -> Any:
+    from dataclasses import replace
+
+    return replace(_repeat(run_id, n_cases, errored=errored), params={**COMPARE_PARAMS, **params})
+
+
+def test_compare_prints_the_comparison_and_exits_non_zero_after_printing_when_a_side_mostly_errored(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update(
+        {
+            "b1": _compare_repeat("b1", 5),
+            "b2": _compare_repeat("b2", 5),
+            "c1": _compare_repeat("c1", 5, errored=2, **{"models.librarian": "m2"}),
+        }
+    )
+
+    assert cli.main(["compare", "--base", "b1", "b2", "--candidate", "c1"]) == 1
+
+    out = capsys.readouterr()
+    assert "# Librarian eval comparison" in out.out and "## Per scorer" in out.out
+    assert "candidate side's numbers are not reliable" in out.out
+    assert "models.librarian" in out.err and "more than 20%" in out.err and "candidate" in out.err
+
+
+def test_compare_refuses_sides_that_are_not_like_for_like(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"b1": _compare_repeat("b1", 5), "c1": _compare_repeat("c1", 5, case_set_hash="other")})
+
+    assert cli.main(["compare", "--base", "b1", "--candidate", "c1"]) == 1
+
+    out = capsys.readouterr()
+    assert "SideMismatch" in out.err and "case_set_hash" in out.err and "'other'" in out.err
+    assert "# Librarian eval comparison" not in out.out
+
+
+def test_compare_names_no_real_readers_case_on_the_terminal(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    def real(repeat: Any, flip: bool = False) -> Any:
+        cases = []
+        for i, result in enumerate(repeat.cases):
+            case = result.case.model_copy(update={"id": f"secret_case_{i}", "reader": "reader_a"})
+            scores = {"presented": not (flip and i == 0), "judge.fits": True}
+            cases.append(replace(result, case=case, scores=scores, uncounted_judges=frozenset({"judge.reasons"})))
+        return replace(repeat, cases=tuple(cases))
+
+    report_runs["runs"].update(
+        {
+            "b1": real(_compare_repeat("b1", 6)),
+            "c1": real(_compare_repeat("c1", 6, errored=1, **{"models.librarian": "m2"}), flip=True),
+        }
+    )
+
+    cli.main(["compare", "--base", "b1", "--candidate", "c1"])
+
+    out = capsys.readouterr()
+    assert "Warning:" in out.err and "judge.reasons" in out.err  # warnings were printed...
+    assert "secret_case" not in out.err and "secret_case" not in out.out  # ...naming no case of theirs
+    assert "1 of the real readers' cases became failing" in out.out
+
+
+def test_compare_by_name_reads_the_sides_the_tags_name(
+    report_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import compare
+
+    report_runs["runs"].update({"b1": _compare_repeat("b1", 5), "c1": _compare_repeat("c1", 5)})
+    asked: list[tuple[str, str | None]] = []
+
+    def find(name: str, candidate_config: str | None = None) -> tuple[list[str], list[str]]:
+        asked.append((name, candidate_config))
+        return ["b1"], ["c1"]
+
+    monkeypatch.setattr(compare, "find_comparison_runs", find)
+
+    assert cli.main(["compare", "--comparison", "flash-lite"]) == 0
+    assert cli.main(["compare", "--comparison", "flash-lite", "--candidate-config", "critic-on"]) == 0
+
+    assert asked == [("flash-lite", None), ("flash-lite", "critic-on")]
+    assert "| Runs (one per repeat) | b1 | c1 |" in capsys.readouterr().out
+
+
+def test_candidate_config_belongs_with_comparison(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["compare", "--base", "b1", "--candidate", "c1", "--candidate-config", "x"])
+    assert "--candidate-config" in capsys.readouterr().err
+
+
 # --- run logging -------------------------------------------------------------------------------
 
 
@@ -471,7 +745,7 @@ def test_run_sends_every_log_record_to_the_file_and_only_the_terminal_loggers_to
 ) -> None:
     marker = "MARKER-TITLE-LOG-4b2c"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     root = logging.getLogger()
     before = (list(root.handlers), root.level)
 
@@ -505,7 +779,7 @@ def test_run_restores_logging_when_the_suite_fails(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     root = logging.getLogger()
     before = (list(root.handlers), root.level)
 
@@ -534,7 +808,7 @@ def test_run_sends_anything_printed_during_the_suite_to_the_log_file(
 
     marker = "MARKER-TITLE-STREAM-c4d2"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     # A library logger built before the run, holding the terminal stream and not propagating.
     library = logging.getLogger("fake.library.with.own.handler")
     library.addHandler(logging.StreamHandler(sys.stderr))
@@ -574,7 +848,7 @@ def test_run_restores_the_streams_and_reports_the_error_on_the_terminal_when_the
 
     marker = "MARKER-TITLE-FAIL-77ab"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     streams_before = (sys.stdout, sys.stderr)
 
     def run_suite(*a: Any, **k: Any) -> list[str]:

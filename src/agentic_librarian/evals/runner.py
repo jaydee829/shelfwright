@@ -24,8 +24,10 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from agentic_librarian.chat.backend import Opener, TurnRequest
+from agentic_librarian.chat.interactions import InteractionStore
 from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.holdout import read_holdout_truth, template_key
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
     CALL_CEILING,
@@ -35,6 +37,7 @@ from agentic_librarian.evals.records import (
     TRACE_UNREADABLE,
     TURN_SPAN,
     CaseRecord,
+    HoldoutTruth,
     Pick,
     ReaderState,
     StepRecord,
@@ -44,7 +47,7 @@ from agentic_librarian.evals.records import (
     reader_state,
     refusals_from_calls,
 )
-from agentic_librarian.evals.tracing import record_model_facts
+from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
 
 if TYPE_CHECKING:
     from google.adk.runners import Runner
@@ -59,11 +62,12 @@ EMPTY_STATE = ReaderState(_EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY)
 
 
 def attach_model_facts(root: Any) -> list[Any]:
-    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh.
+    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh, and
+    ``tracing.record_request_facts`` first among its before-model callbacks.
 
-    ADK runs an agent's after-model callbacks in order and stops at the first that returns a
-    response. ``record_model_facts`` never returns one, so placed first it always runs and
-    never keeps the agent's own callbacks (the Explorer's search logger) from running.
+    ADK runs an agent's model callbacks in order and stops at the first that returns a
+    response. Neither of these ever returns one, so placed first they always run and never
+    keep the agent's own callbacks (the Explorer's search logger) from running.
     Agents are found from the root through its ``AgentTool`` tools.
 
     Args:
@@ -84,6 +88,9 @@ def attach_model_facts(root: Any) -> list[Any]:
         callbacks = list(agent.canonical_after_model_callbacks)
         if record_model_facts not in callbacks:
             agent.after_model_callback = [record_model_facts, *callbacks]
+        before = list(agent.canonical_before_model_callbacks)
+        if record_request_facts not in before:
+            agent.before_model_callback = [record_request_facts, *before]
         pending.extend(tool.agent for tool in getattr(agent, "tools", []) if isinstance(tool, AgentTool))
     return reached
 
@@ -108,6 +115,11 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     step is recorded as failed. The run's suite records the same vocabulary
     (``_template_vocabulary``).
 
+    With ``CHAT_INTERACTIONS_API`` on (the "Interactions on" configuration), the turn continues
+    from the conversation's newest Librarian interaction in this process's store, and the
+    turn's own newest one replaces it once the reply is in (``ChainedConversation``). Off, the
+    store is never touched and the conversation is returned as the backend opened it.
+
     Args:
         request: The turn to open.
 
@@ -118,9 +130,96 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
 
     from agentic_librarian.agents import style_tags
     from agentic_librarian.agents.gemini_chat import GeminiChatBackend
+    from agentic_librarian.agents.services import librarian_uses_interactions_api
+    from agentic_librarian.chat import interactions
 
+    # The eval is the one process allowed to honour CHAT_INTERACTIONS_API (it makes Google
+    # retain what is sent); elsewhere the mesh ignores the variable.
+    interactions.allow_interactions_api()
     await asyncio.to_thread(style_tags.load_strict)
-    return await GeminiChatBackend(build_runner=_eval_runner).open(request)
+    if not librarian_uses_interactions_api():
+        return await GeminiChatBackend(build_runner=_eval_runner).open(request)
+
+    store = interactions.interaction_store()
+    built: list[Runner] = []
+
+    def build() -> Runner:
+        built.append(_eval_runner())
+        return built[-1]
+
+    backend = GeminiChatBackend(build_runner=build, previous_interaction_id=store.get(request.session_id))
+    conversation = await backend.open(request)
+    return ChainedConversation(conversation, runner=built[-1], request=request, store=store)
+
+
+class ChainedConversation:
+    """A Librarian conversation that, after each reply, stores the turn's newest Librarian
+    interaction id for the conversation's next turn (evaluation only, GH #193).
+
+    The id is read from the turn's ADK session, in this process: the Librarian's model-response
+    events carry the response's interaction id, and the one kept is the one ADK itself would
+    continue from (``newest_librarian_interaction``). A turn that raises stores nothing.
+    """
+
+    def __init__(self, inner: Any, *, runner: Runner, request: TurnRequest, store: InteractionStore) -> None:
+        """Wraps an open conversation.
+
+        Args:
+            inner: The conversation the Gemini backend opened.
+            runner: The runner it runs on.
+            request: The turn it was opened for; its ``session_id`` is the conversation id.
+            store: Where the conversation's newest interaction id is kept.
+        """
+        self._inner = inner
+        self._runner = runner
+        self._request = request
+        self._store = store
+
+    async def asend(self, message: str) -> str:
+        """Sends the message, then stores the turn's newest Librarian interaction id.
+
+        Args:
+            message: The reader's message.
+
+        Returns:
+            The reply text.
+        """
+        from agentic_librarian.agents.runtime import APP_NAME
+
+        reply = await self._inner.asend(message)
+        session = await self._runner.session_service.get_session(
+            app_name=APP_NAME, user_id=self._request.user_id, session_id=self._request.session_id
+        )
+        newest = newest_librarian_interaction(session.events if session is not None else [], self._runner.agent.name)
+        if newest is not None:
+            self._store.put(self._request.session_id, newest)
+        return reply
+
+    def close(self) -> None:
+        """Closes the wrapped conversation."""
+        self._inner.close()
+
+
+def newest_librarian_interaction(events: list[Any], agent_name: str) -> str | None:
+    """The interaction id ADK 2.14.1 would continue the root agent's conversation from.
+
+    The same rule as ADK's ``_find_previous_interaction_state``
+    (flows/llm_flows/context/_interactions.py) for the root agent: the newest event outside
+    any branch, authored by exactly ``agent_name``, that carries an interaction id. Stricter
+    in one way: an event carrying an ``error_code`` is skipped, because a failed interaction
+    comes back with an id too and must never be chained from.
+
+    Args:
+        events: The session's events, oldest first.
+        agent_name: The root agent's name.
+
+    Returns:
+        The id, or None when no such event exists.
+    """
+    for event in reversed(events):
+        if not event.branch and event.author == agent_name and event.interaction_id and not event.error_code:
+            return event.interaction_id
+    return None
 
 
 # --- one case ---------------------------------------------------------------------------------
@@ -326,9 +425,14 @@ def run_case(
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
     step); called outside a trace they are empty.
 
+    A hold-out case (``case.holdout``) copies the reader's hold-out variant
+    (``holdout.template_key``) and records the held-out works and their approved tropes, read
+    from the run database right after the copy, as ``CaseRecord.holdout``; a failure to read
+    them is a failed copy. The record's ``reader`` stays the case's reader.
+
     Args:
         case: The case.
-        template_users: Template user id per reader key.
+        template_users: Template user id per template key (a reader's key, or its variant's).
         shift_days: Days to move the copied reader's dates forward.
         today: The day reader state is judged on.
         open_conversation: Opens each turn's backend conversation
@@ -346,12 +450,16 @@ def run_case(
     reason = stop() if stop is not None else None
     if reason is not None:
         return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, reason)))
+    key = template_key(case)
+    truth: HoldoutTruth | None = None
     try:
         with _session() as session:
-            user_id = clone_reader(session, template_users[case.reader], shift_days=shift_days, label=case.id[:100])
+            user_id = clone_reader(session, template_users[key], shift_days=shift_days, label=case.id[:100])
+            if case.holdout:
+                truth = read_holdout_truth(session, case.reader)
     except Exception as error:  # noqa: BLE001 - recorded on the case, the suite goes on
         if isinstance(error, KeyError):
-            error = LookupError(f"no template user for reader {case.reader!r}")
+            error = LookupError(f"no template user for reader {key!r}")
         # The message can quote reader data: full text to the module log (the run's log file
         # during `run`), the case id and the error's type to the terminal.
         logger.warning("case %s: could not copy the reader: %s", case.id, error, exc_info=True)
@@ -401,7 +509,7 @@ def run_case(
             break
 
     steps = _with_calls(case.id, steps, message_steps)
-    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)))
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)), holdout=truth)
 
 
 def _with_kinds(steps: list[StepRecord]) -> list[StepRecord]:

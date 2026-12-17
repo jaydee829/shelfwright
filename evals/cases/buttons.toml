@@ -81,11 +81,11 @@ pick = 2
 press = "save"
 pick = 1
 
-# judge: the picks should resemble the saved book, not the dismissed one.
 [[case.steps]]
 say = "Got anything else like the one I saved?"
 [case.steps.expect]
 move = "recommend"
+judge_note = "The picks resemble the book the reader saved (the first pick of the first reply) and not the one they dismissed (the second pick)."
 [case.steps.expect.picks]
 count = 3
 
