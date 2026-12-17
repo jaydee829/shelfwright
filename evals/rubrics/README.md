@@ -46,6 +46,14 @@ only for rubrics that list them under `needs`:
   and its 30 most recent rated reads (title, author, rating);
 - `note`: the step's `judge_note` from the case file.
 
+A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
+against a variant of the reader without their held-out favourites, so judging it against the
+full profile would hold the Librarian to books it could not know the reader liked. The judge
+pass counts such a case as not applicable; the hold-out grader grades hold-out cases. The
+judge pass also refuses to judge persona cases with a profile rubric when the persona files
+changed since the run (`--allow-changed-personas` judges them anyway and marks each verdict
+`personas_changed`).
+
 Steps that errored, were not applicable or never ran are left out and named, without their
 error text. No email, user id, note, To Read list or pitch history is ever sent.
 

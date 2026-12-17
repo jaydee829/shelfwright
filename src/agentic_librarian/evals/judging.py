@@ -10,10 +10,19 @@ named ``judge.<rubric>``, beside the code scorers' feedback.
 What each feedback holds: the value (True for yes, False for no, None for cannot tell), the
 judge's reason as the rationale (cut to ``RATIONALE_MAX_CHARS``), the source
 ``LLM_JUDGE`` / ``claude:<model>``, and metadata ``rubric_version``, ``rubric_sha256``,
-``judge_model``, ``steps`` (the judged step numbers) and ``judged_at`` (UTC, ISO 8601). A case
-whose judge call kept failing, or whose answer held no readable verdict, after
-``max_attempts`` gets a feedback with an ``error`` (the exception's type and a fixed message)
-and no value: never a pass, never a cannot tell.
+``judge_model``, ``steps`` (the judged step numbers), ``judged_at`` (UTC, ISO 8601) and, when
+the persona files changed since the run and the operator allowed it, ``personas_changed``. A
+pair whose judge call kept failing, or whose answer held no readable verdict, after
+``max_attempts`` gets a feedback with an ``error`` (the exception's type and a fixed message,
+with the SDK's status word when there is one) and no value: never a pass, never a cannot tell.
+
+When the pass stops early: it stops at once, writing nothing for the pair in hand or any pair
+after it, when the judge reports a status that retrying cannot fix (``STOP_STATUSES``: a rate
+or usage limit, a failed sign-in, a billing problem; read from the SDK's fixed status fields,
+never from message text); and it stops after writing the error feedback of the
+``MAX_CONSECUTIVE_ERRORS``-th pair in a row that ended in an error. Either way, or when writing
+to MLflow fails, ``judge_runs`` raises ``JudgePassStopped`` with the reason and the calls made;
+running the same command again judges what is still missing.
 
 Which feedback to trust: a case can carry several ``judge.<rubric>`` feedbacks (a re-run, an
 edited rubric file: MLflow keeps every one). Trust the error-free one whose source id is the
@@ -22,17 +31,23 @@ current ones; if several match (``--rerun``), the latest ``judged_at``. Feedback
 version or an older file at the same version stays on the trace and is not that rubric's
 current verdict.
 
-Already judged: a case and rubric with such a trusted feedback is skipped unless ``rerun``,
-so a pass stopped by a subscription limit resumes where it stopped (error feedbacks are
-judged again).
+Already judged: a case and rubric with such a trusted feedback is skipped unless ``rerun``
+(error feedbacks are judged again).
+
+Profiles: a rubric that needs ``reader_profile`` is not applied to a hold-out case (it ran
+against a variant without the held-out favourites, and the hold-out grader grades it). A
+persona's profile comes from today's persona files, so a run whose ``personas_sha256``
+parameter differs from them (or lacks it) is refused before any call unless the operator
+allows it. A real reader's profile comes from the run's template; profiles are cached per
+(template, reader), so two runs on different templates load a real reader once each.
 
 Privacy (the plan's decision 1 and Global Constraints): under ``real_readers = "none"`` a real
-reader's case is refused by ``judge_input`` before its record is parsed or its profile looked
-up. Under ``"send"`` their cases go to the judge like any other; their verdicts and
-rationales are written only to the local MLflow store as feedback. Nothing here prints or
-logs, the summary holds counts only, and an error written as feedback carries the
-exception's type and a fixed message, never the exception's text (an SDK error can echo the
-prompt) and never the judge's answer.
+reader's case is refused by ``judge_input`` before its record is fetched or its profile looked
+up (planning lists traces without their spans; a trace's spans are fetched only when a pair on
+it is to be judged). Under ``"send"`` their cases go to the judge like any other; their
+verdicts and rationales are written only to the local MLflow store as feedback. Nothing here
+prints or logs, the summary holds counts only, and an error written as feedback never carries
+the exception's text (an SDK error can echo the prompt) or the judge's answer.
 
 Like ``report.py`` this module imports MLflow only inside the functions that use it, and
 ``claude_agent_sdk`` (the optional ``claude`` extra) only inside ``ClaudeSubscriptionJudge.ask``.
@@ -41,9 +56,11 @@ Like ``report.py`` this module imports MLflow only inside the functions that use
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,16 +97,47 @@ from agentic_librarian.evals.rubrics import (
 FEEDBACK_PREFIX = "judge."
 SOURCE_PREFIX = "claude:"
 FIRST_RETRY_WAIT_SECONDS = 30.0
+MAX_CONSECUTIVE_ERRORS = 3
 # MLflow's assessments table: name and source_id are String(250) there (a unit test reads them
 # from MLflow's model). The rationale column is unbounded Text in 3.18.1; the cut is ours, so
 # a runaway answer cannot fill the store, and it is checked against MLflow's column too.
 NAME_MAX_CHARS = 250
 SOURCE_ID_MAX_CHARS = 250
 RATIONALE_MAX_CHARS = 2000
-API_KEY_ENV = "ANTHROPIC_API_KEY"
+# Each routes the Claude CLI away from the owner's subscription (an API key or token, or a
+# cloud provider), so the pass refuses to start while any is set.
+ROUTING_ENV: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+)
 CLAUDE_EXTRA_COMMAND = "uv sync --locked --extra dev --extra claude"
 TEMPLATE_PARAM = "template"
+PERSONAS_PARAM = "personas_sha256"
 AUTHOR_ROLE = "Author"
+
+# Status words, all fixed by the SDK (claude_agent_sdk 0.2.190): AssistantMessage.error is the
+# Literal AssistantMessageError; ResultMessage.subtype the CLI's result subtypes;
+# RateLimitInfo.status "rejected"; HTTP statuses as http_<code>. Nothing else is ever stored.
+_ASSISTANT_ERRORS = frozenset(
+    {"authentication_failed", "billing_error", "rate_limit", "invalid_request", "server_error", "unknown"}
+)
+_RESULT_SUBTYPES = frozenset(
+    {
+        "success",
+        "error_max_turns",
+        "error_during_execution",
+        "error_max_budget_usd",
+        "error_max_structured_output_retries",
+    }
+)
+RATE_LIMIT_REJECTED = "rate_limit_rejected"
+_STOP_HTTP = frozenset({401, 403, 429})
+STOP_STATUSES = frozenset(
+    {"rate_limit", "authentication_failed", "billing_error", RATE_LIMIT_REJECTED}
+    | {f"http_{code}" for code in _STOP_HTTP}
+)
 
 _REAL_READERS = frozenset(REAL_READERS)
 _CALL_FAILED = "the judge call failed on every attempt"
@@ -97,11 +145,39 @@ _UNREADABLE = "the judge's answer held no readable verdict on any attempt"
 
 
 class ApiKeySetError(EvalInputError):
-    """``ANTHROPIC_API_KEY`` is set: the judge would bill that key instead of the subscription."""
+    """A variable is set that would route the judge away from the subscription; it is named, its value never read."""
 
 
 class JudgeCallError(Exception):
-    """A judge call ended without an answer; the message holds only the SDK's fixed status words."""
+    """A judge call ended without an answer.
+
+    Attributes:
+        status: A fixed status word from the SDK (see the module's status words), or "unknown".
+    """
+
+    def __init__(self, status: str) -> None:
+        super().__init__(f"the judge call failed ({status})")
+        self.status = status
+
+
+class JudgeLimitError(JudgeCallError):
+    """The judge reported a status in ``STOP_STATUSES``: no retry of any pair will succeed now."""
+
+
+class JudgePassStopped(RuntimeError):  # noqa: N818 - reads as what happened; it is not a fault of the caller
+    """The pass stopped before its last pair; what was written stays.
+
+    Attributes:
+        reason: Why, in fixed words (a status word, a count, an exception type).
+        calls: Judge calls made, retries included.
+        summary: The counts up to the stop.
+    """
+
+    def __init__(self, reason: str, calls: int, summary: JudgePassSummary) -> None:
+        super().__init__(f"the judge pass stopped: {reason}")
+        self.reason = reason
+        self.calls = calls
+        self.summary = summary
 
 
 class JudgeClient(Protocol):
@@ -113,19 +189,20 @@ class JudgeClient(Protocol):
 
 
 def refuse_api_key() -> None:
-    """Refuse to judge while ``ANTHROPIC_API_KEY`` is in the environment (its value is never read).
+    """Refuse to judge while any ``ROUTING_ENV`` variable is in the environment (values are never read).
 
-    The Claude CLI the SDK starts inherits the environment, and with a key there it bills the
-    key, not the owner's subscription.
+    The Claude CLI the SDK starts inherits the environment; with one of these set it bills a
+    key or a cloud account, not the owner's subscription.
 
     Raises:
-        ApiKeySetError: If the variable is set, even to an empty value.
+        ApiKeySetError: Naming the first variable set, even to an empty value.
     """
-    if API_KEY_ENV in os.environ:
-        raise ApiKeySetError(
-            f"{API_KEY_ENV} is set: the judge runs on the Claude subscription, and with that variable set the"
-            f" call would bill the key instead. Unset it (and remove it from .env) and run again"
-        )
+    for name in ROUTING_ENV:
+        if name in os.environ:
+            raise ApiKeySetError(
+                f"{name} is set: the judge runs on the Claude subscription, and with that variable set the"
+                f" call would go elsewhere. Unset it (and remove it from .env) and run again"
+            )
 
 
 def require_claude_extra() -> None:
@@ -146,6 +223,15 @@ def _discard(line: str) -> None:
     """Takes the Claude CLI's stderr lines so they never reach the terminal."""
 
 
+def _http_error(api_status: int | None, subtype: str | None) -> JudgeCallError:
+    """The error for a failed result: a limit when its HTTP status is one retrying cannot fix."""
+    if isinstance(api_status, int) and api_status in _STOP_HTTP:
+        return JudgeLimitError(f"http_{api_status}")
+    if isinstance(api_status, int):
+        return JudgeCallError(f"http_{api_status}")
+    return JudgeCallError(subtype if subtype in _RESULT_SUBTYPES else "unknown")
+
+
 class ClaudeSubscriptionJudge:
     """The judge on the owner's Claude subscription, through ``claude_agent_sdk``.
 
@@ -161,7 +247,7 @@ class ClaudeSubscriptionJudge:
             model: The exact model id (``JudgeSettings.model``).
 
         Raises:
-            ApiKeySetError: If ``ANTHROPIC_API_KEY`` is set.
+            ApiKeySetError: If a ``ROUTING_ENV`` variable is set.
         """
         refuse_api_key()
         self.model = model
@@ -170,11 +256,21 @@ class ClaudeSubscriptionJudge:
         """Make one call and return the text of the final assistant message.
 
         Raises:
-            ApiKeySetError: If ``ANTHROPIC_API_KEY`` was set since the judge was made.
-            JudgeCallError: If the session ended in an error or with no assistant text.
+            ApiKeySetError: If a ``ROUTING_ENV`` variable was set since the judge was made.
+            JudgeLimitError: If the SDK reported a rate or usage limit, a failed sign-in or a
+                billing problem (``STOP_STATUSES``).
+            JudgeCallError: If the session ended in another error or with no assistant text.
         """
         refuse_api_key()
-        from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
+        from claude_agent_sdk import (
+            AssistantMessage,
+            ClaudeAgentOptions,
+            RateLimitEvent,
+            ResultError,
+            ResultMessage,
+            TextBlock,
+            query,
+        )
 
         options = ClaudeAgentOptions(
             model=self.model,
@@ -187,18 +283,26 @@ class ClaudeSubscriptionJudge:
             stderr=_discard,
         )
         final: str | None = None
-        async for message in query(prompt=prompt, options=options):
-            if isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
-                if message.error is not None:
-                    raise JudgeCallError(f"the judge's reply carried an error ({message.error})")
-                text = "".join(block.text for block in message.content if isinstance(block, TextBlock))
-                if text:
-                    final = text
-            elif isinstance(message, ResultMessage) and message.is_error:
-                status = f", HTTP {message.api_error_status}" if message.api_error_status else ""
-                raise JudgeCallError(f"the judge session ended in an error ({message.subtype}{status})")
+        try:
+            # aclosing: an error raised mid-stream closes the generator, and with it the CLI process.
+            async with contextlib.aclosing(query(prompt=prompt, options=options)) as messages:
+                async for message in messages:
+                    if isinstance(message, RateLimitEvent) and message.rate_limit_info.status == "rejected":
+                        raise JudgeLimitError(RATE_LIMIT_REJECTED)
+                    if isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+                        if message.error is not None:
+                            status = message.error if message.error in _ASSISTANT_ERRORS else "unknown"
+                            raise (JudgeLimitError if status in STOP_STATUSES else JudgeCallError)(status)
+                        text = "".join(block.text for block in message.content if isinstance(block, TextBlock))
+                        if text:
+                            final = text
+                    elif isinstance(message, ResultMessage) and message.is_error:
+                        raise _http_error(message.api_error_status, message.subtype)
+        except ResultError as error:
+            # Its text quotes the CLI's output; only the structured fields are kept.
+            raise _http_error(error.api_error_status, error.subtype) from None
         if final is None:
-            raise JudgeCallError("the judge session ended with no assistant text")
+            raise JudgeCallError("unknown")
         return final
 
 
@@ -241,7 +345,7 @@ def real_reader_profile(session: Session, user_id: UUID) -> str:
     read (``real_reader_profile_statement`` selects title, author and rating only).
 
     Args:
-        session: A read-only session on the eval template (see ``template_profile_loader``).
+        session: A read-only session on the eval template (``template_session``).
         user_id: The template user.
 
     Returns:
@@ -251,34 +355,49 @@ def real_reader_profile(session: Session, user_id: UUID) -> str:
     return reads_section([(title, author or "an uncredited author", rating) for title, author, rating in rows])
 
 
+@contextmanager
+def template_session(template: str) -> Iterator[Session]:
+    """A read-only session on an eval template, opened only after the eval-database guard.
+
+    ``cli_db._template_url`` refuses a name that is not ``eval_base_<id>`` before connecting,
+    then runs ``guard.assert_eval_database`` (local host, ``eval_`` name, not Cloud SQL); only
+    then is the session's engine made, with every transaction read-only at the server
+    (``default_transaction_read_only``). The admin URL comes from the environment
+    (``cli_db.admin_url``).
+
+    Args:
+        template: The template's name (a run's ``template`` parameter).
+
+    Yields:
+        The session; its engine is disposed afterwards.
+    """
+    from agentic_librarian.evals import cli_db
+
+    url = cli_db._template_url(cli_db.admin_url(), template)
+    engine = cli_db.make_engine(url, connect_args={"options": READ_ONLY_SESSION})
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
 def template_profile_loader() -> Callable[[str, str], str]:
     """The real readers' profile source of a pass: ``(template, reader key) -> profile``.
 
-    Each call opens the named template read-only (``default_transaction_read_only``) after
-    ``guard.assert_eval_database``, finds the reader's template user, and reads the profile.
-    The admin URL is resolved at the first call, so a pass that needs no profile needs no
-    database setting.
+    Each call opens ``template_session`` on the named template, finds the reader's template
+    user and reads the profile. Settings are read at the call, so a pass that needs no profile
+    needs no database setting.
     """
 
     def load(template: str, key: str) -> str:
-        from sqlalchemy.engine import make_url
-
-        from agentic_librarian.evals.cli_db import admin_url, make_engine, resolve_template
-        from agentic_librarian.evals.guard import assert_eval_database
         from agentic_librarian.evals.personas import template_email
 
-        name = resolve_template(admin_url(), template)  # validates the name; connects to nothing
-        url = make_url(admin_url()).set(database=name).render_as_string(hide_password=False)
-        assert_eval_database(url)
-        engine = make_engine(url, connect_args={"options": READ_ONLY_SESSION})
-        try:
-            with Session(engine) as session:
-                user_id = session.execute(select(User.id).where(User.email == template_email(key))).scalar()
-                if user_id is None:
-                    raise EvalInputError(f"template {name} has no reader {key!r}")
-                return real_reader_profile(session, user_id)
-        finally:
-            engine.dispose()
+        with template_session(template) as session:
+            user_id = session.execute(select(User.id).where(User.email == template_email(key))).scalar()
+            if user_id is None:
+                raise EvalInputError(f"template {template} has no reader {key!r}")
+            return real_reader_profile(session, user_id)
 
     return load
 
@@ -286,8 +405,9 @@ def template_profile_loader() -> Callable[[str, str], str]:
 class _ProfileSource:
     """Reader profiles for one pass: personas from their files, real readers from the run's template.
 
-    Each profile is built at most once per pass (per template, for a real reader), and only
-    when ``judge_input`` asks for it: for a rubric that needs one, on a case it applies to.
+    Each profile is built at most once per pass (per template, for a real reader, so two runs
+    on different templates load a real reader once each), and only when ``judge_input`` asks
+    for it: for a rubric that needs one, on a case it applies to.
     """
 
     def __init__(self, personas_dir: Path, real_profile: Callable[[str, str], str]) -> None:
@@ -295,9 +415,18 @@ class _ProfileSource:
         self._real_profile = real_profile
         self._personas: dict[str, Any] | None = None
         self._cache: dict[tuple[str | None, str], str] = {}
+        self._personas_sha256: str | None = None
 
     def for_run(self, template: str | None) -> Mapping[str, str]:
         return _RunProfiles(self, template)
+
+    def personas_sha256(self) -> str:
+        """The digest ``suite.run_suite`` logs as ``personas_sha256``, of today's persona files."""
+        if self._personas_sha256 is None:
+            from agentic_librarian.evals.suite import _files_sha256
+
+            self._personas_sha256 = _files_sha256(list(Path(self._personas_dir).glob("*.toml")))
+        return self._personas_sha256
 
     def get(self, template: str | None, key: str) -> str | None:
         if key in _REAL_READERS:
@@ -360,7 +489,8 @@ class RubricCounts:
         errors: Error feedbacks written (calls that kept failing, answers never readable).
         skipped: Already judged with this rubric version and file by this model.
         refused: Real readers' cases not sent (``real_readers = "none"``).
-        not_applicable: Cases with no step the rubric applies to.
+        not_applicable: Cases with no step the rubric applies to, and hold-out cases for a
+            rubric that needs the reader's profile.
         not_checkable: Cases whose applicable steps all errored or never ran (no call made).
     """
 
@@ -423,12 +553,20 @@ class _Job:
     rubric: Rubric
     prompt: str
     steps: tuple[int, ...]
+    personas_changed: bool = False
 
 
 @dataclass
 class _Plan:
     jobs: list[_Job] = field(default_factory=list)
     cases: int = 0
+    changed_persona_runs: list[str] = field(default_factory=list)
+
+
+class _Stop(Exception):  # noqa: N818 - internal signal, turned into JudgePassStopped
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 # --- reading the runs -------------------------------------------------------------------------
@@ -462,13 +600,22 @@ def _stored_case(trace: Any) -> Case:
     return Case.model_validate(expectation[0].expectation.value)
 
 
-def _stored_record(trace: Any, case: Case) -> CaseRecord:
-    """The record on the trace; an empty one (every step "not run") when the case left none."""
-    root = next((span for span in trace.data.spans if span.parent_id is None), None)
+def _stored_record(trace_id: str, case: Case) -> CaseRecord:
+    """The record on the trace, fetched with its spans; an empty one (every step "not run") when the case left none."""
+    import mlflow
+
+    trace = mlflow.get_trace(trace_id)
+    root = next((span for span in trace.data.spans if span.parent_id is None), None) if trace else None
     outputs = root.outputs if root is not None else None
     if isinstance(outputs, Mapping):
         return CaseRecord.from_dict(outputs)
     return CaseRecord(case_id=case.id, reader=case.reader, steps=())
+
+
+@dataclass(frozen=True)
+class _RunContext:
+    profiles: Mapping[str, str]
+    personas_changed: bool
 
 
 def _plan_trace(
@@ -476,17 +623,19 @@ def _plan_trace(
     case: Case,
     rubrics: Sequence[Rubric],
     settings: JudgeSettings,
-    profiles: Mapping[str, str],
+    run: _RunContext,
     counts: dict[str, RubricCounts],
     plan: _Plan,
     rerun: bool,
-) -> None:
+) -> bool:
+    """Plan one trace's pairs; returns whether a job used a persona profile from changed files."""
     record: CaseRecord | None = None
+    used_changed_persona = False
     for rubric in rubrics:
         tally = counts[rubric.name]
         if settings.real_readers == "none" and case.reader in _REAL_READERS:
             # judge_input owns the refusal; it raises before it reads anything of the record,
-            # so the stand-in keeps the real record unparsed.
+            # so the stand-in keeps the real record unfetched.
             stand_in = CaseRecord(case_id=case.id, reader=case.reader, steps=())
             try:
                 judge_input(stand_in, case, rubric, {}, settings.real_readers)
@@ -494,12 +643,21 @@ def _plan_trace(
                 tally.refused += 1
                 continue
             raise AssertionError("judge_input did not refuse a real reader under 'none'")  # pragma: no cover
+        needs_profile = "reader_profile" in rubric.needs
+        if needs_profile and case.holdout:
+            tally.not_applicable += 1
+            continue
         if not rerun and _already_judged(trace, rubric, settings.model):
             tally.skipped += 1
             continue
         if record is None:
-            record = _stored_record(trace, case)
-        data: JudgeInput | None = judge_input(record, case, rubric, profiles, settings.real_readers)
+            record = _stored_record(trace.info.trace_id, case)
+        try:
+            data: JudgeInput | None = judge_input(record, case, rubric, run.profiles, settings.real_readers)
+        except RealReaderRefused:
+            # Only a record whose reader is real under a case whose reader is not: a corrupt trace.
+            tally.refused += 1
+            continue
         if data is None:
             tally.not_applicable += 1
             continue
@@ -508,7 +666,10 @@ def _plan_trace(
         except NothingToJudge:
             tally.not_checkable += 1
             continue
-        plan.jobs.append(_Job(trace.info.trace_id, rubric, prompt, tuple(step.number for step in data.judged)))
+        changed = needs_profile and case.reader not in _REAL_READERS and run.personas_changed
+        used_changed_persona |= changed
+        plan.jobs.append(_Job(trace.info.trace_id, rubric, prompt, tuple(step.number for step in data.judged), changed))
+    return used_changed_persona
 
 
 def _plan(
@@ -525,17 +686,27 @@ def _plan(
     plan = _Plan()
     for run_id in run_ids:
         run = mlflow.get_run(run_id)
-        traces = mlflow.search_traces(run_id=run_id, locations=[run.info.experiment_id], return_type="list")
+        # Without spans: a trace's record is fetched only when one of its pairs is to be judged.
+        traces = mlflow.search_traces(
+            run_id=run_id, locations=[run.info.experiment_id], return_type="list", include_spans=False
+        )
         if not traces:
             raise EvalInputError(f"run {run_id} has no case traces: check the run id and MLFLOW_TRACKING_URI")
-        run_profiles = profiles.for_run(run.data.params.get(TEMPLATE_PARAM))
+        params = run.data.params
+        context = _RunContext(
+            profiles=profiles.for_run(params.get(TEMPLATE_PARAM)),
+            personas_changed=params.get(PERSONAS_PARAM) != profiles.personas_sha256()
+            if any("reader_profile" in r.needs for r in rubrics)
+            else False,
+        )
         stored = sorted(((_stored_case(trace), trace) for trace in traces), key=lambda pair: pair[0].id)
+        changed_here = False
         for case, trace in stored:
             if cases is not None and cases not in case.tags:
                 continue
             plan.cases += 1
             try:
-                _plan_trace(trace, case, rubrics, settings, run_profiles, counts, plan, rerun)
+                changed_here |= _plan_trace(trace, case, rubrics, settings, context, counts, plan, rerun)
             except EvalInputError as error:
                 if case.reader in _REAL_READERS:
                     # judge_input's messages name the case id, which stays out of output for them.
@@ -544,6 +715,8 @@ def _plan(
                         f" ({type(error).__name__})"
                     ) from None
                 raise
+        if changed_here:
+            plan.changed_persona_runs.append(run_id)
     if cases is not None and plan.cases == 0:
         raise EvalInputError(f"no stored case carries the tag {cases!r} in the runs given")
     return plan
@@ -560,13 +733,16 @@ def cut_rationale(text: str) -> str:
 
 
 def _metadata(job: _Job, model: str) -> dict[str, str]:
-    return {
+    metadata = {
         "rubric_version": str(job.rubric.version),
         "rubric_sha256": job.rubric.sha256,
         "judge_model": model,
         "steps": ",".join(str(number) for number in job.steps),
         "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if job.personas_changed:
+        metadata["personas_changed"] = "true"
+    return metadata
 
 
 def _write(job: _Job, model: str, verdict: Verdict | None, failure: BaseException | None) -> None:
@@ -587,8 +763,14 @@ def _write(job: _Job, model: str, verdict: Verdict | None, failure: BaseExceptio
         return
     assert failure is not None
     # An AssessmentError built here, never the exception itself: MLflow would store str(exc)
-    # and its stack trace, and either can quote the prompt or the answer.
-    message = _UNREADABLE if isinstance(failure, UnreadableVerdict) else _CALL_FAILED
+    # and its stack trace, and either can quote the prompt or the answer. A JudgeCallError's
+    # status is one of the SDK's fixed words.
+    if isinstance(failure, UnreadableVerdict):
+        message = _UNREADABLE
+    elif isinstance(failure, JudgeCallError):
+        message = f"{_CALL_FAILED} (status: {failure.status})"
+    else:
+        message = _CALL_FAILED
     mlflow.log_feedback(
         trace_id=job.trace_id,
         name=name,
@@ -613,6 +795,7 @@ async def _judge(
     on_progress: Callable[[int, int], None] | None,
 ) -> None:
     last_call: float | None = None
+    errors_in_a_row = 0
     for job in jobs:
         verdict: Verdict | None = None
         failure: BaseException | None = None
@@ -628,6 +811,11 @@ async def _judge(
             # Exception, not BaseException: a Ctrl-C or a cancellation stops the pass.
             try:
                 answer = await client.ask(job.prompt)
+            except EvalInputError:
+                raise  # a refusal (a routing variable set mid-pass) is not a failed call
+            except JudgeLimitError as error:
+                # Nothing is written for this pair, so a re-run judges it.
+                raise _Stop(f"the judge reported {error.status}") from None
             except Exception as error:  # noqa: BLE001 - recorded by type only, see _write
                 failure = error
                 continue
@@ -637,11 +825,16 @@ async def _judge(
                 failure = error
                 continue
             break
-        _write(job, settings.model, verdict, failure)
+        try:
+            _write(job, settings.model, verdict, failure)
+        except Exception as error:  # noqa: BLE001 - its text can quote the request; the type is enough
+            raise _Stop(f"writing a verdict to MLflow failed ({type(error).__name__})") from None
         tally = counts[job.rubric.name]
         if verdict is None:
             tally.errors += 1
+            errors_in_a_row += 1
         else:
+            errors_in_a_row = 0
             tally.judged += 1
             if verdict.value is True:
                 tally.yes += 1
@@ -652,6 +845,8 @@ async def _judge(
         progress.done += 1
         if on_progress is not None:
             on_progress(progress.done, len(jobs))
+        if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS and progress.done < len(jobs):
+            raise _Stop(f"{MAX_CONSECUTIVE_ERRORS} cases in a row failed")
 
 
 def judge_runs(
@@ -662,6 +857,7 @@ def judge_runs(
     *,
     cases: str | None = None,
     rerun: bool = False,
+    allow_changed_personas: bool = False,
     personas_dir: Path = DEFAULT_PERSONAS,
     real_profile: Callable[[str, str], str] | None = None,
     announce: Callable[[JudgePlan], None] | None = None,
@@ -676,9 +872,11 @@ def judge_runs(
     before the first call, so ``announce`` hears how many calls the pass will make. Calls run
     one at a time, at least ``min_interval_seconds`` apart (start to start); a call that raises
     or an answer ``parse_verdict`` cannot read is tried again after 30 s, 60 s, ... up to
-    ``max_attempts`` calls, then written as an error feedback, and the pass goes on. A
-    ``KeyboardInterrupt`` or a cancellation stops the pass at once: what was written stays,
-    and ``progress.calls`` says how many calls were made.
+    ``max_attempts`` calls, then written as an error feedback. The pass stops early (see the
+    module docstring) on a status in ``STOP_STATUSES``, after ``MAX_CONSECUTIVE_ERRORS`` pairs
+    in a row end in an error, or when writing to MLflow fails. A ``KeyboardInterrupt`` or a
+    cancellation stops it at once and propagates; what was written stays, and
+    ``progress.calls`` says how many calls were made.
 
     Args:
         run_ids: MLflow runs of ``librarian-eval run``.
@@ -687,6 +885,8 @@ def judge_runs(
         client: The judge.
         cases: Only cases whose stored case carries this tag.
         rerun: Judge again cases already judged with this rubric version, file and model.
+        allow_changed_personas: Judge persona cases with today's persona profiles even when
+            the persona files differ from the run's; each such feedback says so.
         personas_dir: Where the persona files are, for persona profiles.
         real_profile: ``(template, reader key) -> profile`` for the real readers; the template
             is the run's ``template`` parameter. Defaults to ``template_profile_loader()``.
@@ -700,9 +900,13 @@ def judge_runs(
         The counts per rubric and the calls made.
 
     Raises:
-        EvalInputError: If the judge model's source id or a rubric's feedback name is too long
-            for MLflow's columns, a run has no case trace, ``cases`` matches no stored case,
-            or a case cannot be prepared (a real reader's named by run only).
+        EvalInputError: Before any call, if the judge model's source id or a rubric's feedback
+            name is too long for MLflow's columns, a run has no case trace, ``cases`` matches no
+            stored case, a case cannot be prepared (a real reader's named by run only), or a
+            profile rubric would judge persona cases of runs whose persona files changed (or
+            are unrecorded) without ``allow_changed_personas``; during the pass, if the client
+            refuses (``ApiKeySetError``).
+        JudgePassStopped: If the pass stopped early.
     """
     if len(_source_id(settings.model)) > SOURCE_ID_MAX_CHARS:
         raise EvalInputError(
@@ -714,8 +918,20 @@ def judge_runs(
     counts = {rubric.name: RubricCounts() for rubric in rubrics}
     profiles = _ProfileSource(personas_dir, real_profile or template_profile_loader())
     plan = _plan(run_ids, rubrics, settings, profiles, counts, cases, rerun)
+    if plan.changed_persona_runs and not allow_changed_personas:
+        raise EvalInputError(
+            f"the persona files differ from those of run(s) {', '.join(plan.changed_persona_runs)} (or the run"
+            " recorded none), and a rubric that needs the reader's profile would judge their persona cases with"
+            " today's profiles; pass --allow-changed-personas to judge them anyway (each verdict is marked)"
+        )
     if announce is not None:
         announce(JudgePlan(settings.model, plan.cases, len(plan.jobs), settings.max_attempts))
     progress = progress if progress is not None else JudgeProgress()
-    asyncio.run(_judge(plan.jobs, settings, client, counts, progress, sleep or _real_sleep, clock, on_progress))
-    return JudgePassSummary(model=settings.model, rubrics=counts, calls=progress.calls)
+    summary = JudgePassSummary(model=settings.model, rubrics=counts)
+    try:
+        asyncio.run(_judge(plan.jobs, settings, client, counts, progress, sleep or _real_sleep, clock, on_progress))
+    except _Stop as stop:
+        summary.calls = progress.calls
+        raise JudgePassStopped(stop.reason, progress.calls, summary) from None
+    summary.calls = progress.calls
+    return summary

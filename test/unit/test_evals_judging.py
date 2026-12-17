@@ -66,12 +66,13 @@ def _step(index: int, text: str = "Something cosy please.", reply: str = "Here a
     return StepRecord(**fields)
 
 
-def _case(case_id: str, reader: str, *moves: str, tags: tuple[str, ...] = ()) -> Case:
+def _case(case_id: str, reader: str, *moves: str, tags: tuple[str, ...] = (), holdout: bool = False) -> Case:
     return Case.model_validate(
         {
             "id": case_id,
             "reader": reader,
             "tags": list(tags),
+            "holdout": holdout,
             "steps": [{"say": f"say {i}", "expect": {"move": move}} for i, move in enumerate(moves, start=1)],
         }
     )
@@ -161,12 +162,17 @@ def experiment(store: str, tmp_path: Path, request: pytest.FixtureRequest) -> st
     return mlflow.create_experiment(request.node.name, artifact_location=(tmp_path / "artifacts").as_uri())
 
 
-def _log_run(experiment: str, pairs: list[tuple[Case, CaseRecord | None]], template: str = TEMPLATE) -> str:
+def _log_run(
+    experiment: str,
+    pairs: list[tuple[Case, CaseRecord | None]],
+    template: str = TEMPLATE,
+    params: dict[str, str] | None = None,
+) -> str:
     """One run holding a ``case`` trace per pair, written as suite.run_suite writes them."""
     import mlflow
 
     with mlflow.start_run(experiment_id=experiment) as run:
-        mlflow.log_param("template", template)
+        mlflow.log_params({"template": template, **(params or {})})
         trace_ids = []
         for case, record in pairs:
             with mlflow.start_span(name="case", span_type="CHAIN") as span:
@@ -447,7 +453,9 @@ def test_real_readers_are_counted_as_refused_and_never_sent_with_none(experiment
     real = _case("real-1", REAL, "recommend")
     persona = _case("persona-1", PERSONA, "recommend")
     run_id = _log_run(
-        experiment, [(real, _record(real, text=f"real reader text {MARKER}")), (persona, _record(persona))]
+        experiment,
+        [(real, _record(real, text=f"real reader text {MARKER}")), (persona, _record(persona))],
+        params={"personas_sha256": _current_personas_sha256()},
     )
     loads: list[str] = []
 
@@ -695,3 +703,433 @@ def test_real_reader_profile_has_the_shape_of_a_personas_reads() -> None:
     assert profile == reads
     assert "Description" not in profile and "Likes" not in profile
     assert judging.real_reader_profile(_Session([]), UUID(int=1)).endswith("- none")
+
+
+# --- stopping early ---------------------------------------------------------------------------
+
+
+def _answers(*items: object) -> Callable[[str], str]:
+    """A fake judge's answers in order; an exception in the list is raised instead."""
+    queue = list(items)
+
+    def answer(prompt: str) -> str:
+        item = queue.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return str(item)
+
+    return answer
+
+
+def test_a_subscription_limit_stops_the_pass_at_once_and_a_rerun_judges_what_is_left(experiment: str) -> None:
+    cases = [_case(f"c{i}", PERSONA, "recommend") for i in range(3)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    rubric = _rubric("picks_fit", ["recommend"])
+    clock = FakeClock()
+    client = FakeJudge(_answers(YES, judging.JudgeLimitError("rate_limit")), clock)
+
+    with pytest.raises(judging.JudgePassStopped) as stopped:
+        _judge([run_id], [rubric], client, clock)
+
+    assert "rate_limit" in stopped.value.reason and stopped.value.calls == 2
+    assert len(client.prompts) == 2 and 30.0 not in clock.sleeps  # no attempt left was spent
+    found = _feedback(run_id)
+    assert [len(found[f"c{i}"]) for i in range(3)] == [1, 0, 0]  # nothing for the pair that tripped
+    assert stopped.value.summary.rubrics["picks_fit"].yes == 1
+
+    rerun = FakeJudge(YES, clock)
+    summary = _judge([run_id], [rubric], rerun, clock)
+    assert len(rerun.prompts) == 2 and summary.rubrics["picks_fit"].skipped == 1
+    assert [len(v) for v in _feedback(run_id).values()] == [1, 1, 1]
+
+
+def test_three_failures_in_a_row_stop_the_pass(experiment: str) -> None:
+    cases = [_case(f"c{i}", PERSONA, "recommend") for i in range(4)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    clock = FakeClock()
+    client = FakeJudge(_answers(*(judging.JudgeCallError("server_error") for _ in range(4))), clock)
+
+    with pytest.raises(judging.JudgePassStopped) as stopped:
+        _judge([run_id], [_rubric("picks_fit", ["recommend"])], client, clock, settings=_settings(max_attempts=1))
+
+    assert stopped.value.reason == "3 cases in a row failed" and stopped.value.calls == 3
+    found = _feedback(run_id)
+    assert [len(found[f"c{i}"]) for i in range(4)] == [1, 1, 1, 0]
+    error = found["c0"][0].feedback.error
+    assert error.error_code == "JudgeCallError" and "(status: server_error)" in error.error_message
+
+
+def test_two_failures_then_a_success_do_not_stop_the_pass(experiment: str) -> None:
+    cases = [_case(f"c{i}", PERSONA, "recommend") for i in range(4)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    clock = FakeClock()
+    failure = RuntimeError("flaky")
+    client = FakeJudge(_answers(failure, failure, YES, failure), clock)
+
+    summary = _judge([run_id], [_rubric("picks_fit", ["recommend"])], client, clock, settings=_settings(max_attempts=1))
+
+    assert (summary.rubrics["picks_fit"].errors, summary.rubrics["picks_fit"].yes) == (3, 1)
+
+
+def test_a_refusal_from_the_client_stops_the_pass_without_feedback(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    client = FakeJudge(_answers(judging.ApiKeySetError("ANTHROPIC_API_KEY is set")), clock)
+
+    with pytest.raises(judging.ApiKeySetError):
+        _judge([run_id], [_rubric("picks_fit", ["recommend"])], client, clock)
+
+    assert len(client.prompts) == 1 and _feedback(run_id)["c1"] == []
+
+
+def test_mlflow_failing_mid_pass_says_how_many_calls(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import cli
+
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    _fake_command_client(monkeypatch, lambda prompt: YES)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    def unreachable(**kwargs: Any) -> None:
+        raise MlflowException(f"server gone while sending {MARKER}")
+
+    monkeypatch.setattr(mlflow, "log_feedback", unreachable)
+
+    assert cli.main(["judge", run_id, "--rubrics-dir", str(_rubrics_dir(tmp_path))]) == 1
+
+    out, err = capsys.readouterr()
+    assert "1 judge call made" in err and "MlflowException" in err and "again to resume" in err
+    assert MARKER not in out + err
+
+
+def test_cancellation_exits_130_saying_how_many_calls(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import asyncio
+
+    from agentic_librarian.evals import cli
+
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    _fake_command_client(monkeypatch, _answers(asyncio.CancelledError()))
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    assert cli.main(["judge", run_id, "--rubrics-dir", str(_rubrics_dir(tmp_path))]) == cli.INTERRUPTED_EXIT
+    assert "1 judge call made" in capsys.readouterr().err
+    assert _feedback(run_id)["c1"] == []
+
+
+# --- profiles: hold-out cases and changed personas ----------------------------------------------
+
+
+def _current_personas_sha256() -> str:
+    from agentic_librarian.evals.suite import _files_sha256
+
+    return _files_sha256(list((_REPO / "evals" / "personas").glob("*.toml")))
+
+
+def test_profile_rubrics_skip_holdout_cases(experiment: str) -> None:
+    case = _case("c-holdout", PERSONA, "recommend", holdout=True)
+    run_id = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+    rubrics = [_rubric("customized", ["recommend"], ["reader_profile"]), _rubric("picks_fit", ["recommend"])]
+
+    summary = _judge([run_id], rubrics, client, clock)
+
+    assert len(client.prompts) == 1 and "Question of picks_fit" in client.prompts[0]
+    assert summary.rubrics["customized"].not_applicable == 1 and summary.rubrics["customized"].judged == 0
+    assert [f.name for f in _feedback(run_id)["c-holdout"]] == ["judge.picks_fit"]
+
+
+def test_changed_or_unrecorded_personas_are_refused_before_any_call(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    changed = _log_run(experiment, [(case, _record(case))], params={"personas_sha256": "0" * 64})
+    unrecorded = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+    rubric = _rubric("customized", ["recommend"], ["reader_profile"])
+
+    with pytest.raises(judging.EvalInputError) as refused:
+        _judge([changed, unrecorded], [rubric], client, clock)
+
+    assert changed in str(refused.value) and unrecorded in str(refused.value)
+    assert "--allow-changed-personas" in str(refused.value)
+    assert client.prompts == []
+    # A rubric that needs no profile is not affected.
+    _judge([changed], [_rubric("picks_fit", ["recommend"])], client, clock)
+    assert len(client.prompts) == 1
+
+
+def test_allowed_changed_personas_are_marked_on_each_verdict(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    changed = _log_run(experiment, [(case, _record(case))], params={"personas_sha256": "0" * 64})
+    same = _log_run(experiment, [(case, _record(case))], params={"personas_sha256": _current_personas_sha256()})
+    clock = FakeClock()
+    rubric = _rubric("customized", ["recommend"], ["reader_profile"])
+
+    _judge([changed, same], [rubric], FakeJudge(YES, clock), clock, allow_changed_personas=True)
+
+    (marked,) = _feedback(changed)["c1"]
+    (plain,) = _feedback(same)["c1"]
+    assert marked.metadata["personas_changed"] == "true"
+    assert "personas_changed" not in plain.metadata
+
+
+# --- planning edge cases ----------------------------------------------------------------------
+
+
+def test_a_trace_with_no_record_is_not_checkable(experiment: str) -> None:
+    case = _case("c-norecord", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, None)])
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+
+    summary = _judge([run_id], [_rubric("picks_fit", ["recommend"])], client, clock)
+
+    assert client.prompts == [] and summary.rubrics["picks_fit"].not_checkable == 1
+    assert _feedback(run_id)["c-norecord"] == []
+
+
+def test_a_real_readers_case_that_cannot_be_prepared_is_named_by_run_only(experiment: str) -> None:
+    case = _case("real-secret-case", REAL, "recommend")
+    other = _case("real-other", REAL, "recommend")
+    run_id = _log_run(experiment, [(case, _record(other))])  # a record of another case
+    clock = FakeClock()
+
+    with pytest.raises(judging.EvalInputError) as refused:
+        _judge([run_id], [_rubric("picks_fit", ["recommend"])], FakeJudge(YES, clock), clock)
+
+    assert "real reader's case" in str(refused.value) and run_id in str(refused.value)
+    assert "real-secret-case" not in str(refused.value) and "real-other" not in str(refused.value)
+
+
+def test_a_record_of_a_real_reader_under_a_persona_case_is_refused_with_none(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    corrupt = CaseRecord(case_id="c1", reader=REAL, steps=_record(case).steps)
+    run_id = _log_run(experiment, [(case, corrupt)])
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+
+    summary = _judge(
+        [run_id], [_rubric("picks_fit", ["recommend"])], client, clock, settings=_settings(real_readers="none")
+    )
+
+    assert client.prompts == [] and summary.rubrics["picks_fit"].refused == 1
+
+
+def test_a_long_reason_is_stored_cut(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    answer = '{"verdict": "yes", "reason": "' + "r" * 10_000 + '"}'
+
+    _judge([run_id], [_rubric("picks_fit", ["recommend"])], FakeJudge(answer, clock), clock)
+
+    (feedback,) = _feedback(run_id)["c1"]
+    assert len(feedback.rationale) == judging.RATIONALE_MAX_CHARS and feedback.rationale.endswith("r…")
+
+
+# --- routing variables ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", judging.ROUTING_ENV)
+def test_each_routing_variable_refuses_the_judge(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    for other in judging.ROUTING_ENV:
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, "secret-value-31")
+
+    with pytest.raises(judging.ApiKeySetError) as refused:
+        judging.ClaudeSubscriptionJudge(MODEL)
+
+    assert name in str(refused.value) and "secret-value-31" not in str(refused.value)
+
+
+# --- the SDK client, against a stand-in SDK module ----------------------------------------------
+
+
+class _TextBlock:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _AssistantMessage:
+    def __init__(self, text: str = "", error: str | None = None) -> None:
+        self.content = [_TextBlock(text)] if text else []
+        self.error = error
+        self.parent_tool_use_id = None
+
+
+class _ResultMessage:
+    def __init__(self, is_error: bool = False, subtype: str = "success", api_error_status: int | None = None) -> None:
+        self.is_error = is_error
+        self.subtype = subtype
+        self.api_error_status = api_error_status
+
+
+class _RateLimitInfo:
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+
+class _RateLimitEvent:
+    def __init__(self, status: str) -> None:
+        self.rate_limit_info = _RateLimitInfo(status)
+
+
+class _ResultError(Exception):
+    def __init__(self, message: str, api_error_status: int | None = None, subtype: str | None = None) -> None:
+        super().__init__(message)
+        self.api_error_status = api_error_status
+        self.subtype = subtype
+
+
+class _Options:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+def _stand_in_sdk(monkeypatch: pytest.MonkeyPatch, messages: list[Any], then: BaseException | None = None) -> dict:
+    import types
+
+    state: dict[str, Any] = {"closed": False, "options": None}
+
+    async def query(*, prompt: str, options: _Options) -> Any:
+        state["options"] = options
+        try:
+            for message in messages:
+                yield message
+            if then is not None:
+                raise then
+        finally:
+            state["closed"] = True
+
+    module = types.ModuleType("claude_agent_sdk")
+    module.__dict__.update(
+        AssistantMessage=_AssistantMessage,
+        ClaudeAgentOptions=_Options,
+        RateLimitEvent=_RateLimitEvent,
+        ResultError=_ResultError,
+        ResultMessage=_ResultMessage,
+        TextBlock=_TextBlock,
+        query=query,
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)
+    for name in judging.ROUTING_ENV:
+        monkeypatch.delenv(name, raising=False)
+    return state
+
+
+def _ask(state: dict) -> tuple[str | None, BaseException | None, bool]:
+    """Ask once; returns (answer, error, whether the stream was closed when the error arrived)."""
+    import asyncio
+
+    async def run() -> tuple[str | None, BaseException | None, bool]:
+        try:
+            return await judging.ClaudeSubscriptionJudge(MODEL).ask(f"prompt {MARKER}"), None, state["closed"]
+        except Exception as error:  # noqa: BLE001 - the test inspects it
+            return None, error, state["closed"]
+
+    return asyncio.run(run())
+
+
+def test_the_client_returns_the_final_assistant_text_with_the_briefs_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _stand_in_sdk(monkeypatch, [_AssistantMessage("first"), _AssistantMessage(YES), _ResultMessage()])
+
+    answer, error, _closed = _ask(state)
+
+    assert (answer, error) == (YES, None)
+    options = state["options"].kwargs
+    assert options["model"] == MODEL and options["max_turns"] == 1
+    assert (options["tools"], options["allowed_tools"], options["setting_sources"], options["mcp_servers"]) == (
+        [],
+        [],
+        [],
+        {},
+    )
+    assert options["strict_mcp_config"] is True and callable(options["stderr"]) and "env" not in options
+
+
+@pytest.mark.parametrize(
+    ("messages", "then", "limit", "status"),
+    [
+        ([_AssistantMessage(error="rate_limit")], None, True, "rate_limit"),
+        ([_AssistantMessage(error="authentication_failed")], None, True, "authentication_failed"),
+        ([_RateLimitEvent("rejected")], None, True, "rate_limit_rejected"),
+        ([_ResultMessage(is_error=True, api_error_status=429)], None, True, "http_429"),
+        ([], _ResultError(f"API Error: {MARKER}", api_error_status=401), True, "http_401"),
+        ([_AssistantMessage(error="server_error")], None, False, "server_error"),
+        ([_AssistantMessage(error="something new")], None, False, "unknown"),
+        ([_ResultMessage(is_error=True, api_error_status=500)], None, False, "http_500"),
+        ([_ResultMessage(is_error=True, subtype="error_max_turns")], None, False, "error_max_turns"),
+        ([_RateLimitEvent("allowed_warning"), _ResultMessage()], None, False, "unknown"),
+    ],
+)
+def test_the_client_reads_only_the_sdks_fixed_status_words(
+    monkeypatch: pytest.MonkeyPatch, messages: list[Any], then: BaseException | None, limit: bool, status: str
+) -> None:
+    state = _stand_in_sdk(monkeypatch, messages, then)
+
+    answer, error, closed = _ask(state)
+
+    assert answer is None and isinstance(error, judging.JudgeCallError)
+    assert isinstance(error, judging.JudgeLimitError) is limit
+    assert error.status == status and MARKER not in str(error) and error.__cause__ is None
+    assert closed  # the stream (and the CLI behind it) was closed before the error reached the caller
+
+
+# --- the template session ---------------------------------------------------------------------
+
+
+def _probe_template_session(monkeypatch: pytest.MonkeyPatch, guard_passes: bool) -> list[str]:
+    from sqlalchemy import create_engine
+
+    from agentic_librarian.evals import cli_db
+    from agentic_librarian.evals.guard import NotAnEvalDatabaseError
+
+    events: list[str] = []
+    monkeypatch.setenv("EVAL_ADMIN_URL", "postgresql://u:pw@localhost:1/postgres")
+
+    def guard(url: str, *, connect: bool = True) -> None:
+        events.append("guard")
+        if not guard_passes:
+            raise NotAnEvalDatabaseError("refusing: probe")
+
+    def engine(url: str, **kwargs: Any) -> Any:
+        events.append(f"engine {kwargs['connect_args']['options']}")
+        return create_engine("sqlite://")
+
+    monkeypatch.setattr(cli_db, "assert_eval_database", guard)
+    monkeypatch.setattr(cli_db, "make_engine", engine)
+    return events
+
+
+def test_the_template_session_runs_the_guard_before_any_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals.constants import READ_ONLY_SESSION
+    from agentic_librarian.evals.guard import NotAnEvalDatabaseError
+
+    events = _probe_template_session(monkeypatch, guard_passes=False)
+    with pytest.raises(NotAnEvalDatabaseError), judging.template_session(TEMPLATE):
+        pass
+    assert events == ["guard"]
+
+    events = _probe_template_session(monkeypatch, guard_passes=True)
+    with judging.template_session(TEMPLATE):
+        pass
+    assert events == ["guard", f"engine {READ_ONLY_SESSION}"]
+
+
+def test_the_template_session_refuses_a_database_that_is_not_a_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals.cli_db import RefusedError
+
+    events = _probe_template_session(monkeypatch, guard_passes=True)
+    for name in ("agentic_librarian", "eval_run_x", "mlflow"):
+        with pytest.raises(RefusedError), judging.template_session(name):
+            pass
+    assert events == []

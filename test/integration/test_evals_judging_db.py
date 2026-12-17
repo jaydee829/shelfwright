@@ -1,8 +1,10 @@
-"""A real reader's judge profile read from a local Postgres, on a read-only connection.
+"""A real reader's judge profile read through the judge pass's own loader, on a local Postgres.
 
-The test builds its own ``eval_test_judging`` database (migrated to head, every table then
-emptied as the real template is) with a made-up catalog and reader, and drops it afterwards;
-it touches no other database.
+The test builds its own ``eval_base_test_judging`` database (named like a template, so the
+loader's name check passes; migrated to head, every table then emptied as the real template
+is) with a made-up catalog and reader, points the loader at the test server through
+``EVAL_ADMIN_URL`` as the command reads it, and drops the database afterwards; it touches no
+other database.
 """
 
 from __future__ import annotations
@@ -11,25 +13,25 @@ import os
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import Author, Base, Edition, ReadingHistory, User, Work, WorkContributor
-from agentic_librarian.evals.constants import READ_ONLY_SESSION
-from agentic_librarian.evals.judging import real_reader_profile
+from agentic_librarian.evals import judging
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.rubrics import PROFILE_READS
 from alembic import command
 
 pytestmark = pytest.mark.db_integration
 
-DB_NAME = "eval_test_judging"
+DB_NAME = "eval_base_test_judging"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SEEDED_ON = date(2026, 12, 1)
 
@@ -48,14 +50,15 @@ def _drop_ours(admin: Engine) -> None:
 
 
 @pytest.fixture()
-def template() -> Iterator[str]:
-    """The URL of an eval database at head with no rows at all, like a restored template."""
+def template(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The URL of an eval template at head with no rows at all, the loader pointed at its server."""
     admin = create_engine(_server_url("postgres"), isolation_level="AUTOCOMMIT", poolclass=NullPool)
     _drop_ours(admin)
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{DB_NAME}"'))
     url = _server_url(DB_NAME)
     engine = create_engine(url, poolclass=NullPool)
+    monkeypatch.setenv("EVAL_ADMIN_URL", _server_url("postgres"))  # restored by monkeypatch
     try:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -73,8 +76,8 @@ def template() -> Iterator[str]:
         admin.dispose()
 
 
-def _seed(url: str) -> UUID:
-    """A reader with 33 rated reads, an unrated newest read, notes on every read, a two-author work."""
+def _seed(url: str) -> None:
+    """reader_a with 34 rated reads, an unrated newest read, notes on every read, a two-author work."""
     engine = create_engine(url, poolclass=NullPool)
     try:
         with Session(engine) as session:
@@ -100,32 +103,35 @@ def _seed(url: str) -> UUID:
                         edition_id=edition.id,
                         user_id=user.id,
                         date_completed=SEEDED_ON - timedelta(days=n),
-                        # Work 0 is the newest read and unrated; work 34 is too old to be shown.
+                        # Work 0 is the newest read and unrated; works past 30 are too old to show.
                         user_rating=None if n == 0 else 1 + n % 5,
                         user_notes=f"private note {n}",
                     )
                 )
             session.commit()
-            return user.id
     finally:
         engine.dispose()
 
 
-def test_real_reader_profile_reads_the_newest_rated_reads_read_only(template: str) -> None:
-    user_id = _seed(template)
-    engine = create_engine(template, poolclass=NullPool, connect_args={"options": READ_ONLY_SESSION})
-    try:
-        with Session(engine) as session:
-            profile = real_reader_profile(session, user_id)
-            read_only = session.execute(text("SHOW transaction_read_only")).scalar_one()
-    finally:
-        engine.dispose()
+def test_the_loader_reads_the_newest_rated_reads_on_a_read_only_connection(template: str) -> None:
+    _seed(template)
+
+    profile = judging.template_profile_loader()(DB_NAME, "reader_a")
 
     lines = profile.splitlines()
-    assert read_only == "on"
     assert lines[0] == f"Recent rated reads, most recent first (up to {PROFILE_READS}):"
     assert len(lines) == 1 + PROFILE_READS
     assert lines[1] == "- Judging Marker 01 by Jonas Orme, Petra Vale: 2/5"
     assert lines[2] == "- Judging Marker 02 by Petra Vale: 3/5"  # a narrator is not an author
     assert lines[-1] == f"- Judging Marker {PROFILE_READS:02d} by Petra Vale: {1 + PROFILE_READS % 5}/5"
     assert "Judging Marker 00" not in profile and "note" not in profile
+
+    # The loader's own connection refuses writes at the server.
+    with judging.template_session(DB_NAME) as session, pytest.raises(DBAPIError) as refused:
+        session.execute(text("CREATE TABLE judging_write_probe (x integer)"))
+    assert "read-only" in str(refused.value.orig)
+
+
+def test_the_loader_refuses_a_template_without_the_reader(template: str) -> None:
+    with pytest.raises(judging.EvalInputError, match="reader_b"):
+        judging.template_profile_loader()(DB_NAME, "reader_b")

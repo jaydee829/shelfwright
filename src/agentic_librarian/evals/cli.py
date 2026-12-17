@@ -343,11 +343,14 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_judge(args: argparse.Namespace) -> int:
     """Judge the stored cases of runs with Claude on the owner's subscription; print counts only.
 
-    Refuses before anything else when the ``claude`` extra is missing or ``ANTHROPIC_API_KEY``
-    is set (the call would bill the key). Prints the plan (calls and judge model) before the
-    first call, a progress line every ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts
-    at the end. No line names a case, a rationale or a reply: verdicts and reasons live on the
-    traces in MLflow. On Ctrl-C it says how many calls were made; what was written stays.
+    Refuses before anything else when the ``claude`` extra is missing or a variable that routes
+    the call away from the subscription is set (``judging.ROUTING_ENV``). Prints the plan
+    (calls and judge model) before the first call, a progress line every
+    ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts at the end. No line names a case,
+    a rationale or a reply: verdicts and reasons live on the traces in MLflow. When the pass
+    stops early (a subscription limit, failures in a row, MLflow unwritable) it prints why and
+    how many calls were made and exits 1; on Ctrl-C the same line, exit 130. What was written
+    stays, and the same command resumes.
     """
     from agentic_librarian.evals import judging
     from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
@@ -379,6 +382,10 @@ def cmd_judge(args: argparse.Namespace) -> int:
         if done % JUDGE_PROGRESS_EVERY == 0 or done == total:
             print(f"progress: {done} of {total}", flush=True)
 
+    def calls_made(calls: int) -> str:
+        return f"{calls} judge call{'' if calls == 1 else 's'} made"
+
+    resume = "the verdicts written so far stay on their traces; run the same command again to resume"
     progress = judging.JudgeProgress()
     try:
         summary = judging.judge_runs(
@@ -388,26 +395,36 @@ def cmd_judge(args: argparse.Namespace) -> int:
             client,
             cases=args.cases,
             rerun=args.rerun,
+            allow_changed_personas=args.allow_changed_personas,
             personas_dir=args.personas_dir,
             announce=announce,
             on_progress=on_progress,
             progress=progress,
         )
+    except judging.JudgePassStopped as stopped:
+        _print_judge_counts(stopped.summary, chosen)
+        print(f"stopped: {stopped.reason}; {calls_made(stopped.calls)}; {resume}", file=sys.stderr)
+        return 1
     except (KeyboardInterrupt, asyncio.CancelledError) as stop:
-        print(
-            f"stopped after {progress.calls} judge call{'' if progress.calls == 1 else 's'}; the verdicts written"
-            " so far stay on their traces, and the same command judges only what is missing",
-            file=sys.stderr,
-        )
+        print(f"stopped: interrupted; {calls_made(progress.calls)}; {resume}", file=sys.stderr)
         if isinstance(stop, KeyboardInterrupt):
             raise
         return INTERRUPTED_EXIT
-    print(f"Judge pass with {summary.model}: {summary.calls} judge call{'' if summary.calls == 1 else 's'} made.")
-    for name, counts in summary.rubrics.items():
-        print(counts.line(name))
+    print(f"Judge pass with {summary.model}: {calls_made(summary.calls)}.")
+    _print_judge_counts(summary, chosen)
     if any(counts.errors for counts in summary.rubrics.values()):
         print("Errors are written as error feedback; run the same command again to judge them again.")
     return 0
+
+
+def _print_judge_counts(summary: Any, chosen: Sequence[Any]) -> None:
+    for name, counts in summary.rubrics.items():
+        print(counts.line(name))
+    if any("reader_profile" in rubric.needs for rubric in chosen):
+        print(
+            "Rubrics that need the reader's profile count hold-out cases as not applicable: the hold-out grader"
+            " grades those."
+        )
 
 
 # --- parsing ----------------------------------------------------------------------------------
@@ -496,6 +513,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--rubric", action="append", help="a rubric to judge (repeatable; default: every rubric)")
     sub.add_argument("--cases", help="only stored cases carrying this tag")
     sub.add_argument("--rerun", action="store_true", help="judge again cases already judged with this rubric")
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="judge persona cases with today's persona files even if they changed since the run (marked)",
+    )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
     return parser
