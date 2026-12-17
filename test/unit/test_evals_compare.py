@@ -344,14 +344,22 @@ CONTEXT = JudgeContext(
 )
 
 
-def _judge_feedback(name: str, value: Any, *, version: str = "2", rationale: str | None = None) -> Any:
+def _judge_feedback(
+    name: str,
+    value: Any,
+    *,
+    version: str = "2",
+    sha: str = SHA,
+    model: str = JUDGE_MODEL,
+    rationale: str | None = None,
+) -> Any:
     from mlflow.entities import AssessmentSource, AssessmentSourceType, Feedback
 
     return Feedback(
         name=name,
         value=value,
-        source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=f"claude:{JUDGE_MODEL}"),
-        metadata={"rubric_version": version, "rubric_sha256": SHA, "judge_model": JUDGE_MODEL},
+        source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=f"claude:{model}"),
+        metadata={"rubric_version": version, "rubric_sha256": sha, "judge_model": model},
         rationale=rationale,
     )
 
@@ -371,10 +379,16 @@ def _read(case: Case, trace_id: str, feedbacks: list[Any]) -> CaseResult:
     return report._case_result(_Trace(trace_id, [expectation, *feedbacks]), CONTEXT)
 
 
-def test_judge_column_dropped_on_rubric_mismatch() -> None:
-    """Base judged under rubric version 1, candidate under the current version 2: judge.fits
-    has no counting verdict on the base side, so its row is left out with a warning; a judge
-    judged at the current version on both sides keeps its row."""
+@pytest.mark.parametrize(
+    "stale",
+    [{"version": "1"}, {"sha": "b" * 64}, {"model": "claude-other-model"}],
+    ids=["rubric-version", "rubric-sha", "judge-model"],
+)
+def test_judge_column_dropped_on_rubric_mismatch(stale: dict[str, str]) -> None:
+    """Base judged under another rubric version, rubric file or judge model than the current
+    ones, the candidate under the current ones: judge.fits has no counting verdict on the base
+    side, so its row is left out with a warning and named under the scorer table; a judge
+    judged at the current rubric and model on both sides keeps its row."""
     cases = [_case(f"c{i}") for i in range(6)]
     base = [
         _repeat(
@@ -385,7 +399,7 @@ def test_judge_column_dropped_on_rubric_mismatch() -> None:
                     f"b-{c.id}",
                     [
                         _code_feedback("pick_count", True),
-                        _judge_feedback("judge.fits", True, version="1"),
+                        _judge_feedback("judge.fits", True, **stale),
                         _judge_feedback("judge.reasons", True),
                     ],
                 )
@@ -419,6 +433,9 @@ def test_judge_column_dropped_on_rubric_mismatch() -> None:
     markdown = comparison_markdown(found, None)
     assert "| judge.fits |" not in markdown and "| judge.reasons |" in markdown
     assert "judge.fits" in markdown  # named in the warning, not hidden
+    per_scorer = markdown.split("## Per scorer", 1)[1].split("\n## ", 1)[0]
+    assert "- left out: judge.fits (see the warnings under What each side ran)" in per_scorer
+    assert found.dropped_judges == ("judge.fits",)
 
 
 def test_a_judge_row_carries_each_sides_agreement_status() -> None:
@@ -661,3 +678,165 @@ def test_the_owner_preferences_section_is_left_out_when_none_exist() -> None:
     found = _compare(_side("b", {c: [True] for c in cases}), _side("c", {c: [True] for c in cases}))
 
     assert "## The owner's preferences" not in comparison_markdown(found, None)
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+
+def _multi_step(case_id: str, steps: int, seconds: float) -> tuple[Case, CaseRecord]:
+    case = Case.model_validate(
+        {
+            "id": case_id,
+            "reader": "cosy",
+            "steps": [{"say": f"message {n}", "expect": {"move": "recommend"}} for n in range(steps)],
+        }
+    )
+    one = _record(case, seconds=seconds).steps[0]
+    record = CaseRecord(
+        case_id=case.id,
+        reader=case.reader,
+        steps=tuple(replace(one, index=n + 1, text=f"message {n}") for n in range(steps)),
+    )
+    return case, record
+
+
+def test_a_cost_or_speed_row_shows_one_estimator_and_its_word_agrees_with_it() -> None:
+    """Ten one-step cases get faster (1.0 to 0.6 s), ten five-step cases slower (1.0 to 1.1 s).
+    Over all steps the candidate is slower (+0.017 s); over cases it is faster (-0.15 s). The row's
+    Difference, interval and word all come from the case means; the all-steps figures sit apart."""
+
+    def side(name: str, quick: float, slow: float) -> list[RepeatResult]:
+        results = []
+        for i in range(10):
+            for case_id, steps, seconds in ((f"one{i}", 1, quick), (f"five{i}", 5, slow)):
+                case, record = _multi_step(case_id, steps, seconds)
+                results.append(_result(case, {"pick_count": True}, f"{name}-{case_id}", record=record))
+        return [_repeat(f"{name}-run-0", results)]
+
+    found = _compare(side("b", 1.0, 1.0), side("c", 0.6, 1.1))
+
+    row = next(m for m in found.measures if m.name == "seconds_per_step")
+    assert row.difference is not None
+    assert row.difference.diff == pytest.approx(-0.15)
+    assert row.difference.low <= row.difference.diff <= row.difference.high
+    assert row.difference.high < 0 and row.reading == "better"  # lower is better for seconds
+    assert row.base_all_steps == pytest.approx(1.0)
+    assert row.candidate_all_steps == pytest.approx((10 * 0.6 + 50 * 1.1) / 60)
+    markdown = comparison_markdown(found, None)
+    line = next(line for line in markdown.splitlines() if line.startswith("| seconds_per_step |"))
+    cells = [cell.strip() for cell in line.strip("|").split("|")]
+    shown_diff = float(cells[3])
+    low, high = (float(x) for x in cells[4].strip("[]").split(","))
+    assert low <= shown_diff <= high and shown_diff < 0 and cells[7] == "better"
+    assert cells[8:] == ["1", "1.017"]
+    assert "Per message step, all steps: base" in markdown and "the reading comes only from them" in markdown
+
+
+def test_sparse_single_repeat_failures_read_as_the_header_says() -> None:
+    """43 cases x 3 repeats all passing at base; the candidate fails single repeats of a few
+    cases. With the default resamples, 4 such failures read "worse" and 3 "within noise": the
+    behaviour the header sentence warns about."""
+    cases = [f"c{i:02d}" for i in range(43)]
+    base = _side("b", {c: [True, True, True] for c in cases})
+
+    def candidate(failures: int) -> list[RepeatResult]:
+        return _side("c", {c: [True, True, i >= failures] for i, c in enumerate(cases)})
+
+    four = compare_repeats(base, candidate(4), PRICES)
+    three = compare_repeats(base, candidate(3), PRICES)
+
+    assert next(r for r in four.scorers if r.name == "pick_count").reading == "worse"
+    assert next(r for r in three.scorers if r.name == "pick_count").reading == "within noise"
+    markdown = comparison_markdown(four, None)
+    header = markdown.split("## What each side ran", 1)[0]
+    assert compare.INTERVAL_LEAVES_OUT in header
+    assert "does not include a case's own run-to-run variation" in header and "Cases that changed" in header
+    assert "Base: pooled pass rate (spread across repeats)" in markdown
+
+
+def test_a_code_scorers_regression_reads_worse_and_its_improvement_better() -> None:
+    cases = [f"c{i}" for i in range(8)]
+    base = _side("b", {c: [True] for c in cases}, scorer="presented")
+    worse = _side("c", {c: [False] for c in cases}, scorer="presented")
+    better_base = _side("b", {c: [False] for c in cases}, scorer="presented")
+
+    def reading_in_markdown(found: compare.Comparison) -> str:
+        markdown = comparison_markdown(found, None)
+        line = next(line for line in markdown.splitlines() if line.startswith("| presented |"))
+        return [cell.strip() for cell in line.strip("|").split("|")][7]
+
+    assert reading_in_markdown(_compare(base, worse)) == "worse"
+    assert reading_in_markdown(_compare(better_base, _side("c", {c: [True] for c in cases}, scorer="presented"))) == (
+        "better"
+    )
+
+
+def test_an_unchecked_judges_reading_says_so() -> None:
+    cases = [f"c{i}" for i in range(8)]
+    base = _side("b", {c: [False] for c in cases}, scorer="judge.fits")
+    candidate = _side("c", {c: [True] for c in cases}, scorer="judge.fits")
+    checked = {"judge.fits": report.Agreement(rubric="judge.fits", labelled=10, agreed=10)}
+    unchecked = {"judge.fits": report.Agreement(rubric="judge.fits", labelled=3, agreed=3)}
+
+    def reading(agreement: dict[str, report.Agreement] | None) -> str:
+        found = _compare(base, candidate, base_agreement=agreement, candidate_agreement=agreement)
+        return next(r for r in found.scorers if r.name == "judge.fits").reading
+
+    assert reading(checked) == "better"
+    assert reading(unchecked) == "better (judge unchecked)"
+    assert reading(None) == "better (judge unchecked)"
+    same = _compare(base, _side("c", {c: [False] for c in cases}, scorer="judge.fits"))
+    assert next(r for r in same.scorers if r.name == "judge.fits").reading == "within noise (judge unchecked)"
+
+
+def test_a_revision_change_a_dirty_tree_and_a_backend_change_are_called_out() -> None:
+    revised = {**PARAMS, "git_revision": "def456", "git_dirty": "True"}
+    warnings = check_like_for_like(_side("b", {"c0": [True]}), _side("c", {"c0": [True]}, params=revised))
+
+    assert any("scored and recorded by its own revision's code" in w for w in warnings)
+    assert any("candidate side ran from a tree with uncommitted changes" in w for w in warnings)
+    assert not any("not a one-change comparison" in w for w in warnings)
+
+    backend_and_model = {**PARAMS, "config.backend": "claude", "models.librarian": "m2"}
+    base = _side("b", {"c0": [True]}, params={**PARAMS, "config.backend": "adk"})
+    two = check_like_for_like(base, _side("c", {"c0": [True]}, params=backend_and_model))
+    assert "not a one-change comparison" in two[0] and "backend" in two[0] and "models" in two[0]
+
+
+def test_the_backend_is_shown_in_what_each_side_ran() -> None:
+    cases = [f"c{i}" for i in range(5)]
+    params = {**PARAMS, "config.backend": "adk"}
+    found = _compare(
+        _side("b", {c: [True] for c in cases}, params=params), _side("c", {c: [True] for c in cases}, params=params)
+    )
+
+    assert "| config.backend | adk | adk |" in comparison_markdown(found, None)
+
+
+def test_a_run_given_twice_on_one_side_is_refused() -> None:
+    base = _side("b", {"c0": [True]})
+
+    with pytest.raises(SideMismatch, match="b-run-0 is given more than once on the base side"):
+        check_like_for_like([base[0], base[0]], _side("c", {"c0": [True]}))
+
+
+def test_one_experiment_shared_by_both_sides_is_read_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cases = [f"c{i}" for i in range(5)]
+    runs = {r.run_id: r for r in (*_side("b", {c: [True] for c in cases}), *_side("c", {c: [True] for c in cases}))}
+    reads: list[list[str]] = []
+
+    def agreement(repeats: list[RepeatResult], judge: Any) -> None:
+        reads.append([r.run_id for r in repeats])
+
+    monkeypatch.setattr(report, "read_repeat", lambda run_id, judge=None: runs[run_id])
+    monkeypatch.setattr(report, "experiment_agreement", agreement)
+    prices = tmp_path / "prices.toml"
+    prices.write_text(
+        'search_per_1000_usd = 10.0\nsearch_source = "t"\nsearch_read_on = 2026-12-01\n'
+        '[models.m]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\nsource = "t"\nread_on = 2026-12-01\n',
+        encoding="utf-8",
+    )
+
+    compare.compare_sides(["b-run-0"], ["c-run-0"], prices_path=prices, resamples=FAST)
+
+    assert reads == [["b-run-0", "c-run-0"]]

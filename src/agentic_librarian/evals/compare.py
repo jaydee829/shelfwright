@@ -106,8 +106,14 @@ _CHANGE_GROUPS: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("settings", lambda key: key.startswith("settings.")),
     ("prompts", lambda key: key.startswith(report.PROMPT_PARAM_PREFIX)),
     ("revision", lambda key: key == "git_revision"),
+    ("backend", lambda key: key == "config.backend"),
 )
 _MISSING = "(missing)"
+INTERVAL_LEAVES_OUT = (
+    "What the interval leaves out: it does not include a case's own run-to-run variation beyond averaging its"
+    " repeats. So a few single-repeat failures on a check that otherwise always passes can read as worse: read"
+    ' "Cases that changed" before treating a code check as worse.'
+)
 RULE_OF_THUMB = (
     "a change must not make any code scorer worse beyond noise; among changes that pass, judge scores, hold-out"
     " and the owner's reading are weighed against cost and speed"
@@ -156,7 +162,7 @@ def check_like_for_like(base: Sequence[RepeatResult], candidate: Sequence[Repeat
     Refused (``SideMismatch``, naming each parameter and both values): the sides differ in, or
     either side lacks, one of ``LIKE_FOR_LIKE_KEYS`` (an older run without the parameter is a
     mismatch, not a pass); the repeats within one side differ among themselves in any parameter
-    but ``FREE_WITHIN_SIDE``; a side has no run; a run is on both sides.
+    but ``FREE_WITHIN_SIDE``; a side has no run; a run is on both sides, or twice on one.
 
     Args:
         base: The base side's repeats.
@@ -164,8 +170,10 @@ def check_like_for_like(base: Sequence[RepeatResult], candidate: Sequence[Repeat
 
     Returns:
         One warning per other parameter that differs between the sides (what is being compared:
-        revision, models, settings, prompts, Alembic head, environment), led by a plain
-        statement when more than one of models, settings, prompts and revision differ.
+        revision, backend, models, settings, prompts, Alembic head, environment), led by a plain
+        statement when more than one of models, settings, prompts, revision and backend differ;
+        then, when the revisions differ, that each side was scored by its own revision's code,
+        and when a side ran from a dirty tree, that its revision does not identify the code.
 
     Raises:
         SideMismatch: As above.
@@ -175,6 +183,9 @@ def check_like_for_like(base: Sequence[RepeatResult], candidate: Sequence[Repeat
         raise SideMismatch("; ".join(problems))
     shared = sorted({r.run_id for r in base} & {r.run_id for r in candidate})
     problems += [f"run {run_id} is on both sides" for run_id in shared]
+    for label, side in ((BASE, base), (CANDIDATE, candidate)):
+        repeated = sorted(run_id for run_id, n in Counter(r.run_id for r in side).items() if n > 1)
+        problems += [f"run {run_id} is given more than once on the {label} side" for run_id in repeated]
     problems += _within_side(BASE, base) + _within_side(CANDIDATE, candidate)
     b, c = base[0].params, candidate[0].params
     for key in LIKE_FOR_LIKE_KEYS:
@@ -187,6 +198,17 @@ def check_like_for_like(base: Sequence[RepeatResult], candidate: Sequence[Repeat
         raise SideMismatch("the sides are not like for like: " + "; ".join(problems))
     differing = sorted(key for key in set(b) | set(c) if key not in LIKE_FOR_LIKE_KEYS and b.get(key) != c.get(key))
     warnings = [f"the sides differ in {key}: base {_shown(b, key)}, candidate {_shown(c, key)}" for key in differing]
+    if "git_revision" in differing:
+        warnings.append(
+            "each side was scored and recorded by its own revision's code: a change to a scorer or to the records"
+            " between the revisions can read as better or worse"
+        )
+    dirty = [label for label, params in ((BASE, b), (CANDIDATE, c)) if str(params.get("git_dirty")) == "True"]
+    if dirty:
+        warnings.append(
+            f"the {' and '.join(dirty)} side ran from a tree with uncommitted changes (git_dirty): its revision does"
+            " not identify the code that ran"
+        )
     groups = [name for name, matches in _CHANGE_GROUPS if any(matches(key) for key in differing)]
     if len(groups) > 1:
         warnings.insert(
@@ -329,18 +351,37 @@ class ScorerRow:
 
     @property
     def reading(self) -> str:
-        """ "better", "worse", "within noise", "higher/lower, beyond noise" (no direction) or too few cases."""
-        return _reading(self.difference, self.direction)
+        """ "better", "worse", "within noise", "higher/lower, beyond noise" (no direction) or too few cases.
+
+        A judge's reading ends in "(judge unchecked)" unless the owner's labels have checked it
+        as read on both sides, so an unconfirmed judge's word is never read bare.
+        """
+        reading = _reading(self.difference, self.direction)
+        if self.is_judge and not (
+            self.base_agreement is not None
+            and self.base_agreement.trusted
+            and self.candidate_agreement is not None
+            and self.candidate_agreement.trusted
+        ):
+            reading += " (judge unchecked)"
+        return reading
 
 
 @dataclass(frozen=True)
 class MeasureRow:
     """One cost or speed measure compared.
 
+    Two estimators, kept apart: ``difference`` (base, candidate, difference, interval and the
+    reading) is over paired cases, each case weighing the same; ``base_all_steps`` and
+    ``candidate_all_steps`` are the run report's figures, every message step of the side
+    weighing the same. They can disagree, even in sign, when cases with many steps move one
+    way and cases with few the other; only ``difference`` decides the reading.
+
     Attributes:
         name: The ``cost_and_speed`` key.
-        base: The base side's value (``report``: per message step, weighted by steps; or a total).
-        candidate: The candidate side's.
+        base_all_steps: The base side's value as the run report gives it (per message step over
+            all its steps, or a total).
+        candidate_all_steps: The candidate side's.
         direction: ``direction_of(name)``.
         is_total: A total over the side, not a per-step measure; it gets no interval.
         paired_cases: Cases with the measure on both sides.
@@ -349,8 +390,8 @@ class MeasureRow:
     """
 
     name: str
-    base: float | None
-    candidate: float | None
+    base_all_steps: float | None
+    candidate_all_steps: float | None
     direction: str | None
     is_total: bool
     paired_cases: int = 0
@@ -398,6 +439,7 @@ class Comparison:
         real_flips: Per scorer, the real readers' cases that became failing and passing (counts).
         preferences: The owner's ``owner.preference`` answers on the candidate's traces.
         resamples: The bootstrap resamples behind every interval.
+        dropped_judges: Judges left out of the scorer rows (the reason is in ``warnings``).
     """
 
     base: RunSummary
@@ -410,6 +452,7 @@ class Comparison:
     real_flips: Mapping[str, tuple[int, int]]
     preferences: Mapping[str, int] = field(default_factory=dict)
     resamples: int = DEFAULT_RESAMPLES
+    dropped_judges: tuple[str, ...] = ()
 
     @property
     def unreliable_sides(self) -> tuple[str, ...]:
@@ -626,8 +669,8 @@ def compare_repeats(
         measures.append(
             MeasureRow(
                 name=name,
-                base=summaries[BASE].measures.get(name),
-                candidate=summaries[CANDIDATE].measures.get(name),
+                base_all_steps=summaries[BASE].measures.get(name),
+                candidate_all_steps=summaries[CANDIDATE].measures.get(name),
                 direction=direction_of(name),
                 is_total=is_total,
                 paired_cases=0 if is_total else len(_paired_ids(before, after)),
@@ -647,6 +690,7 @@ def compare_repeats(
         real_flips=real,
         preferences=dict(preferences or {}),
         resamples=resamples,
+        dropped_judges=tuple(dropped),
     )
 
 
@@ -742,7 +786,15 @@ def compare_sides(
     candidate = [_read(run_id, judge) for run_id in candidate_run_ids]
     check_like_for_like(base, candidate)  # before the experiment-wide read, which can be long
     try:
-        wide = [report.experiment_agreement(side, judge) for side in (base, candidate)]
+        if {r.experiment_id for r in base} == {r.experiment_id for r in candidate}:
+            # Trust belongs to the rubric across the experiment: one read serves both sides.
+            shared = report.experiment_agreement([*base, *candidate], judge)
+            wide = [shared, shared]
+            # The skipped traces were counted once; warn about them once, on the base side.
+            skipped = (shared[1] if shared else 0, 0)
+        else:
+            wide = [report.experiment_agreement(side, judge) for side in (base, candidate)]
+            skipped = (wide[0][1] if wide[0] else 0, wide[1][1] if wide[1] else 0)
     except MlflowException:
         raise EvalInputError("MLflow could not read the experiment's traces: check MLFLOW_TRACKING_URI") from None
     return compare_repeats(
@@ -752,7 +804,7 @@ def compare_sides(
         prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
         base_agreement=wide[0][0] if wide[0] else None,
         candidate_agreement=wide[1][0] if wide[1] else None,
-        skipped_traces=(wide[0][1] if wide[0] else 0, wide[1][1] if wide[1] else 0),
+        skipped_traces=skipped,
         preferences=count_preferences(r for repeat in candidate for r in repeat.cases),
         resamples=resamples,
         seed=seed,
@@ -816,7 +868,7 @@ def _sides_table(c: Comparison, tracking_uri: str | None) -> list[str]:
         {key for p in (*b, *k) for key in p if key.startswith(("config.name", "models.", "settings."))},
         key=lambda key: (not key.startswith("config."), not key.startswith("models."), key),
     )
-    keys += ["git_revision", "git_dirty", "alembic_head"]
+    keys += ["config.backend", "git_revision", "git_dirty", "alembic_head"]
     lines = ["| | Base | Candidate |", "|---|---|---|"]
     lines.append(
         f"| Runs (one per repeat) | {_run_cell(c.base, c, tracking_uri)} | {_run_cell(c.candidate, c, tracking_uri)} |"
@@ -903,6 +955,8 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         f" difference varies across cases, given these repeats, and with {_repeats_phrase(c)} it is coarse. Many"
         ' checks are compared at once, so a few "better" or "worse" readings are expected by chance.',
         "",
+        INTERVAL_LEAVES_OUT,
+        "",
     ]
     for side in c.unreliable_sides:
         lines.append(
@@ -939,15 +993,16 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         "",
         "Base and Candidate are means over the paired cases (each case's mean over its repeats): a pass rate for a"
         " pass/fail check, the mean value for a rate. Difference is candidate minus base (pts: percentage points)."
-        " The pass rate (spread) columns are each side's pooled rate over all its cases, with the lowest and highest"
-        " single repeat, as the run report gives them. A judge counts only its verdicts at the current rubric and"
-        ' judge model; "unchecked" means the owner\'s labels have not yet confirmed it.',
+        " The pooled columns are another kind of number: each side's pass rate pooled over all its cases and"
+        " repeats, with the lowest and highest single repeat, as the run report gives them; the reading comes only"
+        " from the paired case means. A judge counts only its verdicts at the current rubric and judge model;"
+        ' "(judge unchecked)" means the owner\'s labels have not yet confirmed it.',
         "",
     ]
     judges = any(row.is_judge for row in c.scorers)
     header = (
         "| Scorer | Base | Candidate | Difference | 95% interval | Paired cases | Better when | Reading"
-        " | Base pass rate (spread) | Candidate pass rate (spread) |"
+        " | Base: pooled pass rate (spread across repeats) | Candidate: pooled pass rate (spread across repeats) |"
     )
     lines += [
         header + (" Judge agreement |" if judges else ""),
@@ -972,28 +1027,40 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     if not c.scorers:
         lines.append("No scorer was read on either side.")
+    for name in c.dropped_judges:
+        lines.append(f"- left out: {name} (see the warnings under What each side ran)")
 
     lines += [
         "",
         "## Cost and speed (per message step)",
         "",
-        "Base and Candidate are per message step over every record of the side, weighted by message steps, as the"
-        " run report gives them; totals are marked. The interval is a paired bootstrap of each case's own per-step"
-        " value, so it can sit a little off the difference of the weighted values.",
+        "Two kinds of number appear here. Base, Candidate, Difference and the interval are means over the paired"
+        " cases of each case's own per-step value (every case weighs the same), as in the scorer table; the"
+        " reading comes only from them. The last two columns are the run report's figures, over all message steps"
+        " of each side (every step weighs the same; for a total, the total): when cases with many steps move one way"
+        " and cases with few the other, the two kinds can differ, even in sign.",
         "",
-        "| Measure | Base | Candidate | Difference | 95% interval (per case) | Paired cases | Better when | Reading |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Measure | Base | Candidate | Difference | 95% interval | Paired cases | Better when | Reading"
+        " | Per message step, all steps: base | Per message step, all steps: candidate |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for m in c.measures:
-        diff = None if m.base is None or m.candidate is None else m.candidate - m.base
-        interval = f"[{m.difference.low:+.4g}, {m.difference.high:+.4g}]" if m.difference else "n/a"
-        lines.append(
-            f"| {m.name}{' (total)' if m.is_total else ''} | {_number(m.base)} | {_number(m.candidate)} |"
-            f" {'n/a' if diff is None else f'{diff:+.4g}'} | {interval} | {m.paired_cases if not m.is_total else ''} |"
-            f" {m.direction or 'no direction'} | {m.reading} |"
-        )
+        d = m.difference
+        cells = [
+            f"{m.name} (total)" if m.is_total else m.name,
+            _number(d.base_mean) if d else "n/a",
+            _number(d.candidate_mean) if d else "n/a",
+            f"{d.diff:+.4g}" if d else "n/a",
+            f"[{d.low:+.4g}, {d.high:+.4g}]" if d else "n/a",
+            "" if m.is_total else str(m.paired_cases),
+            m.direction or "no direction",
+            m.reading,
+            _number(m.base_all_steps),
+            _number(m.candidate_all_steps),
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
     if not c.measures:
-        lines.append("| (no message step was recorded) | | | | | | | |")
+        lines.append("| (no message step was recorded) | | | | | | | | | |")
     lines += [
         "",
         f"Measured cost of the runs: base ${c.base.measured_usd:.2f}, candidate ${c.candidate.measured_usd:.2f}",

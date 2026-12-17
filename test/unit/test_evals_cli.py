@@ -604,6 +604,34 @@ def test_compare_refuses_sides_that_are_not_like_for_like(
     assert "# Librarian eval comparison" not in out.out
 
 
+def test_compare_names_no_real_readers_case_on_the_terminal(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    def real(repeat: Any, flip: bool = False) -> Any:
+        cases = []
+        for i, result in enumerate(repeat.cases):
+            case = result.case.model_copy(update={"id": f"secret_case_{i}", "reader": "reader_a"})
+            scores = {"presented": not (flip and i == 0), "judge.fits": True}
+            cases.append(replace(result, case=case, scores=scores, uncounted_judges=frozenset({"judge.reasons"})))
+        return replace(repeat, cases=tuple(cases))
+
+    report_runs["runs"].update(
+        {
+            "b1": real(_compare_repeat("b1", 6)),
+            "c1": real(_compare_repeat("c1", 6, errored=1, **{"models.librarian": "m2"}), flip=True),
+        }
+    )
+
+    cli.main(["compare", "--base", "b1", "--candidate", "c1"])
+
+    out = capsys.readouterr()
+    assert "Warning:" in out.err and "judge.reasons" in out.err  # warnings were printed...
+    assert "secret_case" not in out.err and "secret_case" not in out.out  # ...naming no case of theirs
+    assert "1 of the real readers' cases became failing" in out.out
+
+
 def test_compare_by_name_reads_the_sides_the_tags_name(
     report_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
