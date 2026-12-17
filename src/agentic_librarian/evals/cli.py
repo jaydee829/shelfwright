@@ -441,45 +441,95 @@ def _mlflow_refused(error: Exception) -> RefusedError:
     return RefusedError(f"MLflow refused the request ({type(error).__name__}, {getattr(error, 'error_code', '')})")
 
 
-def cmd_label(args: argparse.Namespace) -> int:
-    """Create the label schemas and a review queue holding a sample of judged traces; print counts and a link.
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
 
-    Prints the queue's name, how many traces went in and the link to the queue in the MLflow
-    UI; never the queue's members, a case id or a reason. The owner labels in the UI; the
-    labels' comments stay in MLflow.
+
+# Where the owner finds a trace's review view: MLflow 3.18.1's review pane shows the trace's
+# previews and never its tags, and the trace view that shows the tags also shows the judge's
+# feedback (labels.py's module docstring has the evidence).
+REVIEW_VIEW_WHERE = (
+    "Each queued trace carries what the judge was shown for that queue's question (the numbered steps and which"
+    " of them the question is about, every book with its stored genres, tropes and style tags, the case note,"
+    " the reader's profile) as the trace tag eval.review.<rubric>. MLflow's review pane does not show trace tags:"
+    " in the pane click 'View full trace', then in the Tags row at the top of the trace view hover over the"
+    " eval.review.<rubric> tag to read it, or click it to copy it and paste it into a text editor. That trace"
+    " view also shows the judge's verdicts and reasons in its right-hand pane: read the tag, not that pane, until"
+    " the question is answered."
+)
+
+
+def _print_review_views(views: Any) -> None:
+    print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
+    for name, count in views.written.items():
+        print(f"  judge.{name}: {count}")
+    if views.cut:
+        print(
+            f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"
+            " where the rest was cut."
+        )
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    """Queue a sample of judged traces for the owner, one review queue per rubric; or refresh the review views.
+
+    Without ``--refresh-view``: choose the sample (``labels.plan_labelling``), write each queued
+    trace's review view for its rubric (``labels.write_review_views``), then make the queues
+    (``labels.create_queues``), and print each queue's name, trace count and link. With
+    ``--refresh-view``: write the review views onto every case trace of the runs the judge pass
+    would judge, and queue nothing. Prints counts, queue names and links only; never a queue's
+    members, a case id, a reason or anything of a review view. The owner labels in the UI; the
+    labels' comments and the views stay in MLflow.
     """
     from agentic_librarian.evals import labels
     from agentic_librarian.evals.review import check_comparison
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings
 
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     comparison = None if args.comparison is None else check_comparison(args.comparison)
+    if args.refresh_view and comparison is not None:
+        raise RefusedError("--refresh-view writes the review views only; it takes no --comparison")
     rubrics, model = _labelling_inputs(args)
+    real_readers = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).real_readers
     import mlflow
     from mlflow.exceptions import MlflowException
 
     mlflow.set_tracking_uri(tracking_uri)
+    runs = " ".join(args.run_ids)
+    if args.refresh_view:
+        try:
+            views = labels.write_review_views(
+                args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir
+            )
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+        _print_review_views(views)
+        print(REVIEW_VIEW_WHERE)
+        print(f"Next: librarian-eval label {runs}")
+        return 0
     try:
-        queue = labels.queue_for_labelling(
-            args.run_ids, rubrics, n=args.n, seed=args.seed, model=model, comparison=comparison
+        plan = labels.plan_labelling(args.run_ids, rubrics, n=args.n, seed=args.seed, model=model)
+        for name in plan.by_rubric:
+            labels.owner_question(name)  # refused before anything is written
+        views = labels.write_review_views(
+            args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir, only=plan.by_rubric
         )
+        labelling = labels.create_queues(plan, rubrics, comparison=comparison)
     except MlflowException as error:
         raise _mlflow_refused(error) from None
-    print(f"Queue: {queue.name}")
-    print(f"Link: {queue.link}" if queue.link else "Link: no link (the tracking store is not an HTTP server)")
-    print(f"Queued {queue.queued} of {queue.requested} requested traces.")
-    if queue.queued < queue.requested:
-        print(
-            f"Only {queue.queued} judged trace{'' if queue.queued == 1 else 's'} qualified; judge more runs for more."
-        )
-    for name, count in queue.by_rubric.items():
-        print(f"  judge.{name}: {count} queued trace{'' if count == 1 else 's'} carry a verdict")
-    print(
-        "Open the queue in the MLflow UI and answer each question on a trace; the UI asks every question, and an"
-        " answer where the judge gave no verdict is not compared."
-    )
-    if labels.PREFERENCE_NAME in queue.schema_names:
+    chosen = len(labelling.chosen)
+    print(f"Queued {chosen} of {labelling.requested} requested traces.")
+    if chosen < labelling.requested:
+        print(f"Only {_plural(chosen, 'judged trace')} qualified; judge more runs for more.")
+    print("Queues, one per question, each asking it only on the traces the judge answered it on:")
+    for queue in labelling.queues:
+        link = queue.link or "no link (the tracking store is not an HTTP server)"
+        print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}): {link}")
+    _print_review_views(views)
+    print(REVIEW_VIEW_WHERE)
+    if any(queue.question == labels.PREFERENCE_NAME for queue in labelling.queues):
         print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
-    print(f"Next (after labelling in the queue): librarian-eval agreement {' '.join(args.run_ids)}")
+    print(f"Next (after labelling in the queues): librarian-eval agreement {runs}")
     return 0
 
 
@@ -748,12 +798,18 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
 
-    sub = add(commands, "label", cmd_label, "put a sample of judged traces in an MLflow review queue for the owner")
+    sub = add(commands, "label", cmd_label, "put a sample of judged traces in MLflow review queues (one per rubric)")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
     sub.add_argument("--n", type=_positive, default=40, help="how many traces to queue (default 40)")
     sub.add_argument("--seed", type=int, default=0, help="the sampling seed")
     sub.add_argument("--comparison", help="a comparison name: also creates owner.preference")
+    sub.add_argument(
+        "--refresh-view",
+        action="store_true",
+        help="write the review views (eval.review.<rubric> trace tags) onto every case trace of the runs; queue nothing",
+    )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
 
     sub = add(commands, "agreement", cmd_agreement, "how far the judges agree with the owner's labels")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
