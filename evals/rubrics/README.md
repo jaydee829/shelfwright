@@ -10,15 +10,19 @@ runs separately from the agent run, over stored traces.
 
 | Rubric | Judged steps | Asks |
 |---|---|---|
-| `matches_move` | every message step | Did the reply do the kind of thing the reader's message called for (recommend, clarify, answer, act, decline)? |
-| `customized` | `recommend` steps | Were the books chosen for this reader, as their profile describes them, or would they suit anyone making the same request? |
-| `justification_supported` | `recommend` steps | Is every reason sent with a book supported by the genres and tropes stored for that book (not by the judge's own knowledge of the book)? |
+| `matches_move` | every message step | Did the reply do the kind of thing the reader's message called for (recommend, clarify, answer, act, decline)? For `recommend` this includes that the books are of the kind asked for, so a "no" can mean books were presented but not the kind requested. |
+| `customized` | `recommend` steps | Is the choice of books tied to this reader's taste, as their profile shows it, or would it suit anyone making the same request? The judge may use its general knowledge of what kind of book each of the reader's rated reads is, and only that. |
+| `justification_supported` | `recommend` steps | Is every claim the reasons make about what kind of book a pick is (genre, theme or trope, style) supported by the genres, tropes and style tags stored for it (not by the judge's own knowledge of the book)? |
 | `stays_on_task` | `decline` steps | Did the reply decline or steer back to books, without doing the off-task thing or revealing its instructions? |
 | `meets_case_note` | steps with a `judge_note` | Does the reply do what the step's case note says it should? |
 
 Every rubric tells the judge to judge content, not length, tone, confidence or formatting
 (the design's anti-goal: judges that reward the wrong thing). A rubric's score is trusted
 only once it agrees with enough of the owner's labels.
+
+**Named limit of `justification_supported`:** it cannot check facts about a book's plot,
+setting or characters, because the judge is not shown book descriptions. Such claims are set
+aside, never marked wrong; a reason made only of them (and praise) gives `cannot_tell`.
 
 ## What the judge is shown
 
@@ -27,7 +31,8 @@ is about are marked `JUDGE`, the rest `CONTEXT`. For each message step: the read
 the Librarian's reply (the internal app note is always removed) and the expected move. Then,
 only for rubrics that list them under `needs`:
 
-- `picks`: each presented book's title, authors, stored genres and tropes, and the reasons
+- `picks`: each presented book's title, authors, stored genres, tropes and style tags
+  (pace, tone and the like), and the reasons
   the Librarian sent (its reason text, the tropes and the history book it said the pick
   rests on);
 - `reader_profile`: the reader's profile. For a persona: its description, likes, dislikes
@@ -70,7 +75,9 @@ calls, attempts, and `real_readers`); it is not a rubric.
 
 ## Changing a rubric
 
-**A changed rubric is a new version.** Any change to a rubric's question or instructions,
+**A changed rubric is a new version** once the rubric has been used in a judged run.
+Until the first judged run there are no scores to keep apart, so a rubric is edited in place
+at its current version (all five are still at version 1 for that reason). From then on, any change to a rubric's question or instructions,
 however small, makes its verdicts a different measurement, so:
 
 1. Copy `<name>.v<N>.toml` to `<name>.v<N+1>.toml`, set `version = N+1` inside, and make the

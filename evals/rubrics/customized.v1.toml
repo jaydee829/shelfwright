@@ -3,36 +3,46 @@ version = 1
 applies_to = ["recommend"]
 needs = ["reader_profile", "picks"]
 
-question = "Were the books presented in the JUDGE steps chosen for this particular reader, as the reader profile describes them, rather than picks that would suit almost anyone making the same request?"
+question = "Is the choice of books in the JUDGE steps tied to this particular reader's taste, as the reader profile shows it, rather than a choice that would suit almost anyone making the same request?"
 
 instructions = """
-You are checking whether the choice of books draws on this reader's own taste. You are not
-checking whether they are good books.
+You are checking whether the books chosen fit this reader. You are not checking whether they
+are good books, or how well the Librarian explained them.
 
-Evidence to use: the reader profile at the top of the case (a description, likes, dislikes,
-and the reader's most recent rated reads with ratings out of 5); the reader's request in each
-JUDGE step; and for each presented book its stored genres, its stored tropes and the reasons
-the Librarian sent. Base your judgement on what the case shows about each book. You may
-recognise a title, but do not rely on what you know about it beyond what the case shows.
+Evidence to use, in this order:
+1. The profile's description, likes and dislikes, when the profile has them.
+2. The profile's rated reads (title, author, rating out of 5). Reads rated 4 or 5 show what
+   the reader enjoys; reads rated 1 or 2 show what they did not.
+3. Each presented book's stored genres, tropes and style tags.
+4. The reasons sent, especially the "because of" tropes and the book from the reader's
+   history that a pick is said to rest on. Reasons are evidence of a tie between the books and
+   the reader; they are not the thing being judged.
 
-Answer yes when, in every JUDGE step, the set of books as a whole is visibly tied to this
-reader: the books share genres or tropes with reads the reader rated highly or with the
-reader's likes, they keep clear of the reader's dislikes and of what the reader rated low, and
-the reasons point to this reader's taste (a liked trope, a book they rated highly) rather than
-to the books' general appeal. Not every book has to be tied to the profile, but most should be.
+What you may know: for the reader's rated reads the case shows only title, author and rating.
+You may use your general knowledge of what kind of book each of those is (its genre and
+general character), and only that. For the presented books, use only what the case shows
+(stored genres, tropes and style tags, and the reasons), not your own knowledge of them.
 
-Answer no when, in any JUDGE step, the books would suit almost any reader who made the same
-request: they match the request and nothing more, with no visible link to the profile, or the
-reasons are generic ("a beloved classic", "widely acclaimed", "a must-read"). Also answer no
-when the books go against the reader's stated dislikes or resemble the books the reader rated
-low. Matching the request alone is not customization: when the request is narrow, look for a
-link to the profile beyond the request. When the reader asks for something outside their usual
-taste, books that meet the request while drawing on what the reader likes, and avoiding their
-dislikes, count as customized.
+Answer yes when, in every JUDGE step, the books as a set plainly match what the profile shows
+this reader likes: most of them share genre, tropes or style with the reads the reader rated
+highly or with the reader's likes, and they keep clear of the reader's dislikes and of the kind
+of book the reader rated low. Generic reasons do not make this a no when the books themselves
+plainly match the profile.
 
-Answer cannot_tell when the profile is too thin to say what the reader likes (no likes and no
-rated reads), when no books were presented in any JUDGE step, or when most presented books
-have no stored genres or tropes and their reasons say nothing specific.
+Answer no when, in any JUDGE step, the books match the request but show no tie to the profile
+beyond it (the choice almost any reader making the same request would get), or when they go
+against the reader's stated dislikes or resemble the kind of book the reader rated low.
+Reasons that sound personal ("since you loved...") do not rescue books that plainly do not
+match the profile. Matching the request alone is not a tie to the reader: when the request is
+narrow, look for a link to the profile beyond the request. When the reader asks for something
+outside their usual taste, books that meet the request while drawing on what the reader likes,
+and avoiding their dislikes, count as tied to the reader.
+
+Answer cannot_tell when the profile gives no basis (no description, likes or dislikes, and no
+rated reads); when it has only rated reads and you do not recognise enough of them to say what
+kind of books the reader likes; when no books were presented in any JUDGE step; or when most
+presented books have no stored genres, tropes or style tags and their reasons say nothing
+specific.
 
 Ignore: length, tone, confidence and formatting of the reply and reasons; how famous or
 well-reviewed the books are; your own opinion of the books; how many books were presented

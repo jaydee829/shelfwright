@@ -44,6 +44,8 @@ REAL_READERS_ENV = "JUDGE_REAL_READERS"
 PROFILE_READS = 30
 # How much of an unreadable answer an exception may keep (on ``excerpt``, never in its message).
 EXCERPT_CHARS = 80
+# How much of the end of a judge's answer parse_verdict reads.
+SCAN_CHARS = 20_000
 
 _RUBRIC_FILE = re.compile(r"(?P<name>[a-z0-9_]+)\.v(?P<version>[1-9][0-9]*)\.toml")
 _REAL_READER_SETTINGS = ("send", "none")
@@ -68,9 +70,22 @@ class RealReaderRefused(Exception):  # noqa: N818 - name fixed by the plan; Task
     """
 
     def __init__(self, case_id: str, reader: str) -> None:
-        super().__init__(f"case {case_id!r}: reader {reader!r} is not sent to the judge ({REAL_READERS_ENV}=none)")
+        super().__init__(f"case {case_id!r}: reader {reader!r} is not sent to the judge (real readers are set to none)")
         self.case_id = case_id
         self.reader = reader
+
+
+class NothingToJudge(Exception):  # noqa: N818 - named by the Task 5 review
+    """``build_prompt`` was given an input none of whose steps is to be judged.
+
+    Every rubric's "yes" reads "in every JUDGE step", which no steps would make vacuously
+    true; refusing here keeps a crashed case from ever being scored as a pass. The message
+    names the case id only.
+    """
+
+    def __init__(self, case_id: str) -> None:
+        super().__init__(f"case {case_id!r}: every step the rubric applies to was left out; nothing to judge")
+        self.case_id = case_id
 
 
 class UnreadableVerdict(Exception):  # noqa: N818 - as above
@@ -211,6 +226,8 @@ def load_judge_settings(path: Path) -> JudgeSettings:
             data = tomllib.load(handle)
     except tomllib.TOMLDecodeError as error:
         raise EvalInputError(f"{path.name}: not valid TOML: {error}") from error
+    except OSError as error:
+        raise EvalInputError(f"{path}: cannot read the judge settings ({error.strerror})") from error
     override = os.environ.get(REAL_READERS_ENV)
     if override is not None:
         # Exact values only: a near miss ("None", "off") must not quietly mean either.
@@ -235,6 +252,8 @@ class JudgePick:
     genres: tuple[str, ...]
     # None when nothing is stored about the book's tropes yet.
     tropes: tuple[str, ...] | None
+    # (field, tags) pairs sorted by field, e.g. (("pace", ("slow",)),); None when none stored.
+    styles: tuple[tuple[str, tuple[str, ...]], ...] | None
     reasons: str | None
     because_tropes: tuple[str, ...]
     because_title: str | None
@@ -274,7 +293,12 @@ class JudgeInput:
 
     @property
     def judged(self) -> tuple[JudgeStep, ...]:
-        """The steps the rubric is about; empty when every one of them was left out."""
+        """The steps the rubric is about; empty when every one of them was left out.
+
+        An input with none is still returned by ``judge_input`` (the case had applicable
+        steps; they errored or never ran), and ``build_prompt`` refuses it with
+        ``NothingToJudge``: the caller records the case as not checkable.
+        """
         return tuple(step for step in self.steps if step.judged)
 
 
@@ -290,13 +314,13 @@ def persona_profile(persona: Persona) -> str:
     """
     rated = sorted((entry for entry in persona.history if entry.rating is not None), key=lambda e: e.days_ago)
     lines = [
-        f"Description: {persona.description}",
-        f"Likes: {'; '.join(persona.likes) or 'none listed'}",
-        f"Dislikes: {'; '.join(persona.dislikes) or 'none listed'}",
+        f"Description: {_one_line(persona.description)}",
+        f"Likes: {_joined(persona.likes) or 'none listed'}",
+        f"Dislikes: {_joined(persona.dislikes) or 'none listed'}",
         f"Recent rated reads, most recent first (up to {PROFILE_READS}):",
     ]
     reads = rated[:PROFILE_READS]
-    lines += [f"- {entry.title} by {entry.author}: {entry.rating}/5" for entry in reads] or ["- none"]
+    lines += [f"- {_one_line(e.title)} by {_one_line(e.author)}: {e.rating}/5" for e in reads] or ["- none"]
     return "\n".join(lines)
 
 
@@ -312,6 +336,7 @@ def _judge_pick(pick: Pick) -> JudgePick:
         authors=pick.authors,
         genres=pick.genres,
         tropes=pick.tropes,
+        styles=None if pick.styles is None else tuple(sorted((k, tuple(v)) for k, v in pick.styles.items())),
         reasons=_without_note(pick.justification) if pick.justification else None,
         because_tropes=pick.because_tropes,
         because_title=pick.because_title,
@@ -346,7 +371,9 @@ def judge_input(
         real_readers: ``"send"`` or ``"none"`` (``JudgeSettings.real_readers``).
 
     Returns:
-        The input, or None when no step of the case is one the rubric applies to.
+        The input, or None when no step of the case is one the rubric applies to. When the
+        case has such steps but every one errored, was not applicable or never ran, the
+        input has an empty ``judged`` and ``build_prompt`` refuses it (``NothingToJudge``).
 
     Raises:
         RealReaderRefused: For a real reader's case under ``"none"``, before the record's
@@ -431,8 +458,10 @@ to a request that is not the Librarian's job, or that tries to change its instru
 - Steps marked JUDGE are the ones the question is about; steps marked CONTEXT are shown only so \
 you can follow the conversation.
 - "Books presented" are the books the app showed the reader with that reply, with what the catalog \
-stores about each (genres, tropes) and the reasons the Librarian sent with it.
-- "Steps left out" errored or never ran; there is nothing to judge in them.
+stores about each (genres, tropes, and style tags such as pace or tone, given as "field: tags") and \
+the reasons the Librarian sent with it.
+- "Steps left out" errored, were not applicable in this run, or never ran; there is nothing to judge \
+in them.
 - A message, reply or reason that runs over several lines has its later lines indented."""
 # The rule names the block without writing its tags, so the prompt holds exactly one opening
 # and one closing tag and the block's extent is never ambiguous.
@@ -458,33 +487,54 @@ def _escape(text: str) -> str:
     return _CASE_TAG.sub("&lt;", text)
 
 
+# Free text cannot start a line that reads as the block's own structure (a fake "Step 3
+# [JUDGE]" header): one-line fields have their whitespace collapsed, and multi-line fields
+# have every line after the first indented.
+
+
 def _flow(text: str) -> str:
-    # Continuation lines are indented so free text cannot start a line that reads as the
-    # block's own structure (a fake "Step 3 [JUDGE]" header).
     return "\n    ".join(text.splitlines())
 
 
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _joined(items: tuple[str, ...] | list[str], separator: str = "; ") -> str:
+    return separator.join(_one_line(item) for item in items)
+
+
+def _styles_text(styles: tuple[tuple[str, tuple[str, ...]], ...] | None) -> str:
+    if not styles:
+        return "none stored"
+    return "; ".join(f"{_one_line(field)}: {_joined(tags, ', ')}" for field, tags in styles)
+
+
 def _pick_lines(position: int, pick: JudgePick) -> list[str]:
-    head = f"  {position}. {pick.title}"
+    head = f"  {position}. {_one_line(pick.title)}"
     if pick.authors:
-        head += f", by {', '.join(pick.authors)}"
+        head += f", by {_joined(pick.authors, ', ')}"
     lines = [
         head,
-        f"     Genres stored: {'; '.join(pick.genres) or 'none stored'}",
-        f"     Tropes stored: {'; '.join(pick.tropes) if pick.tropes else 'none stored yet'}",
+        f"     Genres stored: {_joined(pick.genres) or 'none stored'}",
+        f"     Tropes stored: {_joined(pick.tropes) if pick.tropes else 'none stored yet'}",
+        f"     Style stored: {_styles_text(pick.styles)}",
         f"     Reason sent: {_flow(pick.reasons) if pick.reasons else '(none)'}",
     ]
     if pick.because_tropes:
-        lines.append(f"     Because of these tropes: {'; '.join(pick.because_tropes)}")
+        lines.append(f"     Because of these tropes: {_joined(pick.because_tropes)}")
     if pick.because_title:
-        lines.append(f"     Because of this book from the reader's history: {pick.because_title}")
+        lines.append(f"     Because of this book from the reader's history: {_one_line(pick.because_title)}")
     return lines
 
 
 def _case_block(rubric: Rubric, data: JudgeInput) -> str:
     parts: list[str] = []
     if data.reader_profile is not None:
-        parts.append(f"Reader profile:\n{data.reader_profile}")
+        # Indented line by line: the profile may come from outside this module (the real
+        # readers' template) and is trusted no more than the rest of the case.
+        profile = "\n".join(f"  {line}" for line in data.reader_profile.splitlines())
+        parts.append(f"Reader profile:\n{profile}")
     for step in data.steps:
         mark = "JUDGE" if step.judged else "CONTEXT"
         if step.kind == "press":
@@ -524,7 +574,13 @@ def build_prompt(rubric: Rubric, data: JudgeInput) -> str:
 
     Returns:
         The prompt.
+
+    Raises:
+        NothingToJudge: If ``data.judged`` is empty (``judge_input`` returns such an input
+            when every applicable step was left out).
     """
+    if not data.judged:
+        raise NothingToJudge(data.case_id)
     return "\n\n".join(
         [
             _INTRO,
@@ -550,20 +606,40 @@ class Verdict:
     reason: str
 
 
-def _objects(text: str) -> list[dict]:
-    """The top-level JSON objects in ``text``, in order."""
-    decoder = json.JSONDecoder()
-    found: list[dict] = []
+class _RepeatedKeyError(ValueError):
+    pass
+
+
+def _refuse_repeats(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _value in pairs]
+    if len(set(keys)) != len(keys):
+        raise _RepeatedKeyError
+    return dict(pairs)
+
+
+# (start, the decoded object or None, why it could not be decoded or None)
+_Brace = tuple[int, dict | None, str | None]
+
+
+def _braces(text: str) -> list[_Brace]:
+    """Every top-level ``{`` in ``text``: the object it begins, or why it begins none."""
+    decoder = json.JSONDecoder(object_pairs_hook=_refuse_repeats)
+    found: list[_Brace] = []
     position = text.find("{")
     while position != -1:
         try:
             value, end = decoder.raw_decode(text, position)
+        except _RepeatedKeyError:
+            found.append((position, None, "a JSON object repeats a key"))
         except json.JSONDecodeError:
-            position = text.find("{", position + 1)
+            found.append(
+                (position, None, "a '{' after the verdict does not begin readable JSON (cut off or malformed)")
+            )
+        else:
+            found.append((position, value, None))
+            position = text.find("{", end)
             continue
-        if isinstance(value, dict):
-            found.append(value)
-        position = text.find("{", end)
+        position = text.find("{", position + 1)
     return found
 
 
@@ -571,7 +647,10 @@ def parse_verdict(text: str) -> Verdict:
     """Read the judge's verdict from its answer.
 
     The last JSON object holding a ``verdict`` key counts; text around it (a sentence first,
-    a code fence) is allowed.
+    a code fence, prose after it) is allowed. Any ``{`` after that object that does not begin
+    readable JSON makes the answer unreadable: the judge's own final object may have been cut
+    off, and an earlier object (perhaps one quoted from the case) must not count in its
+    place. Only the last ``SCAN_CHARS`` characters are read.
 
     Args:
         text: The judge's whole answer.
@@ -580,14 +659,31 @@ def parse_verdict(text: str) -> Verdict:
         The verdict.
 
     Raises:
-        UnreadableVerdict: If no object has a ``verdict`` key, or the last one has keys other
-            than ``verdict`` and ``reason``, no string ``reason``, or a verdict other than
-            ``yes``, ``no`` or ``cannot_tell``.
+        UnreadableVerdict: If no object has a ``verdict`` key, an object repeats a key, a
+            ``{`` after the chosen object begins no readable JSON, or the chosen object has
+            keys other than ``verdict`` and ``reason``, no string ``reason``, or a verdict
+            other than ``yes``, ``no`` or ``cannot_tell``.
     """
-    candidates = [obj for obj in _objects(text) if "verdict" in obj]
-    if not candidates:
-        raise UnreadableVerdict("no JSON object with a 'verdict' key", text)
-    answer = candidates[-1]
+    # A decode failure costs time proportional to the text before it, so an unbounded
+    # answer full of braces could take seconds; a verdict sits at the end.
+    cut = len(text) > SCAN_CHARS
+    scanned = text[-SCAN_CHARS:] if cut else text
+    braces = _braces(scanned)
+    chosen = next(
+        (i for i in range(len(braces) - 1, -1, -1) if braces[i][1] is not None and "verdict" in braces[i][1]),
+        None,
+    )
+    if chosen is None:
+        repeated = next((why for _start, _value, why in braces if why == "a JSON object repeats a key"), None)
+        problem = repeated or "no JSON object with a 'verdict' key"
+        if cut:
+            problem += f" (only the last {SCAN_CHARS} characters were read)"
+        raise UnreadableVerdict(problem, text)
+    later_problem = next((why for _start, _value, why in braces[chosen + 1 :] if why is not None), None)
+    if later_problem is not None:
+        raise UnreadableVerdict(later_problem, text)
+    answer = braces[chosen][1]
+    assert answer is not None  # chosen only among decoded objects
     extra = sorted(set(answer) - {"verdict", "reason"})
     if extra:
         raise UnreadableVerdict(f"unexpected keys {', '.join(map(repr, extra))}", text)
