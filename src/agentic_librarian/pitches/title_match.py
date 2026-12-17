@@ -152,6 +152,7 @@ SERIES_WORDS = frozenset(
 _NUMBER = r"(?:[0-9]+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 # What follows a colon that says nothing about which book it is (folded, article kept).
 _GENERIC_SUBTITLE = re.compile(rf"^(?:a (?:novel|memoir|thriller)|stories|or .+|(?:book|volume|part) {_NUMBER})$")
+_VOLUME_SUBTITLE = re.compile(rf"^(?:book|volume|part) {_NUMBER}$")
 # The numbering inside a series parenthetical: "#1", "Book 2", "Vol. 3", "4".
 _VOLUME_NUMBER = re.compile(r"(?:\b(?:book|vol|volume|part)\b\.?)?\s*#?\s*\d+(?:\.\d+)?", re.IGNORECASE)
 _BRACKETS = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
@@ -184,8 +185,9 @@ def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str]
     trailing series parentheticals, and the part before its first colon when what follows is
     a generic subtitle ("Project Hail Mary: A Novel") or when that part is neither another
     same-author work's title (`sibling_titles`, folded) nor the series name of a numbered
-    volume. A head that is also the part before a sibling's colon is the series and never
-    counts, generic subtitle or not ("Cradle" in "Cradle: Volume 2" beside "Cradle: Volume 1")."""
+    volume. A head that is also the part before a sibling's colon is the series and does not
+    count ("Cradle" in "Cradle: Volume 2" beside "Cradle: Volume 1"), unless this title's own
+    subtitle is plain-generic ("Project Hail Mary: A Novel" beside "...: The Graphic Novel")."""
     full = _compat(catalog)
     raw = [full, *_without_brackets(full)]
     heads = []
@@ -194,9 +196,12 @@ def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str]
             continue
         head, tail = form.split(":", 1)
         folded_head = fold_title(head)
-        if folded_head in sibling_heads:
+        folded_tail = _fold(tail, strip_article=False)
+        generic = bool(_GENERIC_SUBTITLE.match(folded_tail))
+        # A sibling sharing the head makes it a series name, unless this title's own subtitle
+        # is plain-generic ("a novel"): editions such as "X: The Graphic Novel" share it too.
+        if folded_head in sibling_heads and (not generic or _VOLUME_SUBTITLE.match(folded_tail)):
             continue
-        generic = bool(_GENERIC_SUBTITLE.match(_fold(tail, strip_article=False)))
         if generic or (folded_head not in sibling_titles and not _numbered_series_name(full, head)):
             heads.append(head)
     return {variant for form in (*raw, *heads) for variant in _title_variants(form)}

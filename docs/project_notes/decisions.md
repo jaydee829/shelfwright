@@ -5082,7 +5082,10 @@ Numbering: ADR-099 is the highest on main when written; renumber if another PR l
     part before the first colon also counts when what follows is a generic subtitle ("a
     novel", "a memoir", "a thriller", "stories", "or ...", "book/volume/part N"), or when it
     is neither the title of another work sharing an author with the pick nor the series name
-    in the title's own numbered parenthetical.
+    in the title's own numbered parenthetical. A head that is also the part before a
+    same-author work's colon is a series name and does not count, unless the title's own
+    subtitle is plain-generic ("a novel", "a memoir", "stories", "or ..."; a volume marker such
+    as "Book 2" is not).
   - A match does not count when a series word follows it (book, books, series, saga, trilogy,
     cycle, novels, universe, sequel, sequels, chronicles; a lone "s" skipped), or when the
     reader wrote a longer title of another work sharing an author with the pick at that place
@@ -5112,8 +5115,10 @@ Numbering: ADR-099 is the highest on main when written; renumber if another PR l
 - The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
   author rows, an initials-only author spelling or a variant title is not marked. A book
   pitched and finished on the same day is marked (the bound is the pitch's day, not its time):
-  history holds dates without times, so a same-day finish cannot be ordered against the pitch,
-  and marking errs toward telling the reader they have read it, which is never false.
+  history holds dates without times, so a same-day finish cannot be ordered against the pitch.
+  The date shown is always a real finish; the word "Re-read" is not quite true when that finish
+  came after the pitch (the same day, or the next local day west of UTC), and the rule accepts
+  that small overstatement rather than miss marks on genuine re-reads.
 - Time zones: the finish date is the reader's local date and the pitch day is the pitch's UTC
   date. West of UTC, a book pitched in the local evening (already the next UTC day) and
   finished the next local day is still marked; east of UTC, a book finished early in the local

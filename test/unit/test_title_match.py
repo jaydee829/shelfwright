@@ -293,3 +293,22 @@ def test_names_title_residual_the_article_and_word_in_ordinary_prose():
     """A named limit (ADR-100): the article rule needs "the road" written, and ordinary
     prose can contain exactly that ("on the road trip"). Words alone cannot tell them apart."""
     assert names_title(["what should I read on the road trip"], "The Road") is True
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings,expected",
+    [
+        # a plain-generic subtitle keeps its head whatever same-author editions exist
+        (["I loved Project Hail Mary"], "Project Hail Mary: A Novel", ("Project Hail Mary: The Graphic Novel",), True),
+        # a volume marker beside a sibling volume: the head is the series
+        (["what's next in Saltglass Harbour?"], "Saltglass Harbour: Book 2", ("Saltglass Harbour: Book 1",), False),
+        (["more Cradle please"], "Cradle: Volume 2", ("Cradle: Volume 1",), False),
+        # the volume itself, with or without the colon
+        (["Cradle: Volume 2 again"], "Cradle: Volume 2", ("Cradle: Volume 1",), True),
+        (["Cradle Volume 2 again"], "Cradle: Volume 2", ("Cradle: Volume 1",), True),
+        (["re-read Red Rising"], "Red Rising", ("Red Rising: Sons of Ares",), True),
+        (["I want Dune Messiah"], "Dune", ("Dune Messiah",), False),
+    ],
+)
+def test_names_title_sibling_heads_only_block_a_series_head(texts, catalog, siblings, expected):
+    assert names_title(texts, catalog, siblings) is expected
