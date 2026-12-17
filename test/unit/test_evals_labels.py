@@ -1257,3 +1257,128 @@ def test_the_label_command_refreshes_the_views_of_runs_and_prints_counts_only(
     assert "Review views written on 1 trace" in text and "judge.customized: 1" in text
     for secret in (MARKER, "secret_case_id", t["secret_case_id"], "Glass Orchard", "cosy fantasy"):
         assert secret not in text
+
+
+# --- the review evidence span written at run time --------------------------------------------------
+
+
+def _log_evidence_run(experiment: str, items: list[tuple[Case, Any, dict | None]]) -> tuple[str, dict]:
+    """A run as the suite writes it now: the record on the root span, the evidence on a child span."""
+    import mlflow
+
+    from agentic_librarian.evals import evidence
+
+    with mlflow.start_run(experiment_id=experiment) as run:
+        mlflow.log_param("template", "eval_base_test")
+        trace_ids = []
+        for case, record, built in items:
+            with mlflow.start_span(name="case", span_type="CHAIN") as span:
+                span.set_inputs({"case_id": case.id})
+                if built is not None:
+                    evidence.write_evidence_span(built)
+                span.set_outputs(record.to_dict())
+                trace_ids.append(span.trace_id)
+        mlflow.flush_trace_async_logging()
+        for (case, _, _), trace_id in zip(items, trace_ids, strict=True):
+            mlflow.log_expectation(trace_id=trace_id, name="case", value=case.model_dump(mode="json"))
+    return run.info.run_id, {case.id: trace_id for (case, _, _), trace_id in zip(items, trace_ids, strict=True)}
+
+
+def _persona_profile(personas: Path) -> str:
+    from agentic_librarian.evals.personas import load_personas
+    from agentic_librarian.evals.rubrics import persona_profile
+
+    return persona_profile(load_personas(personas)["cosy"])
+
+
+def test_a_trace_whose_evidence_span_is_what_the_judge_is_given_gets_no_tag(experiment: str, tmp_path: Path) -> None:
+    from agentic_librarian.evals import evidence
+
+    personas = _personas(tmp_path)
+    case, record = _rich_case("rich", reader="cosy"), _rich_record("rich", "cosy")
+    built = evidence.build_evidence(record, case, _real_rubrics(), {"cosy": _persona_profile(personas)}, "send")
+    plain_case, plain_record = _plain_case("plain")
+    run_id, t = _log_evidence_run(experiment, [(case, record, built), (plain_case, plain_record, None)])
+
+    written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas)
+
+    assert _view_tags(t["rich"]) == {}
+    assert written.in_evidence == dict.fromkeys(sorted(_real_rubrics()), 1)
+    assert written.evidence_differs == 0
+    # A trace run before the span existed keeps the tag fallback.
+    assert set(_view_tags(t["plain"])) == {
+        f"eval.review.{name}" for name in ("customized", "justification_supported", "matches_move")
+    }
+    assert written.traces == 1
+
+
+def test_a_trace_whose_evidence_differs_from_the_judges_input_gets_the_tag(experiment: str, tmp_path: Path) -> None:
+    from agentic_librarian.evals import evidence
+
+    personas = _personas(tmp_path)
+    case, record = _rich_case("rich", reader="cosy"), _rich_record("rich", "cosy")
+    # The persona file was edited after the run: the run wrote an older profile.
+    older = _persona_profile(personas).replace("Likes: found family", "Likes: space opera")
+    built = evidence.build_evidence(record, case, _real_rubrics(), {"cosy": older}, "send")
+    run_id, t = _log_evidence_run(experiment, [(case, record, built)])
+
+    written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas)
+
+    assert set(_view_tags(t["rich"])) == {"eval.review.customized"}
+    assert "Likes: found family" in _view_tags(t["rich"])["eval.review.customized"]
+    assert written.evidence_differs == 1
+    assert "customized" not in written.in_evidence and written.in_evidence["matches_move"] == 1
+
+
+def test_the_label_command_installs_the_custom_view_and_points_to_it(
+    experiment: str,
+    store: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from mlflow import MlflowClient
+
+    from agentic_librarian.evals import evidence
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS
+
+    personas = _personas(tmp_path)
+    case = _rich_case("secret_case_id", reader="cosy")
+    record = _rich_record("secret_case_id", "cosy", MARKER)
+    built = evidence.build_evidence(record, case, _real_rubrics(), {"cosy": _persona_profile(personas)}, "send")
+    run_id, t = _log_evidence_run(experiment, [(case, record, built)])
+    for rubric in _real_rubrics().values():
+        _log_judge(t["secret_case_id"], rubric, True)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    caplog.set_level(logging.DEBUG)
+    # The real rubric files, judged by the test's model.
+    rubrics_dir = tmp_path / "rubrics"
+    rubrics_dir.mkdir()
+    for path in DEFAULT_RUBRICS.glob("*.v*.toml"):
+        (rubrics_dir / path.name).write_bytes(path.read_bytes())
+    (rubrics_dir / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
+
+    code = cli.main(["label", run_id, "--personas-dir", str(personas), "--rubrics-dir", str(rubrics_dir)])
+
+    shown = capsys.readouterr()
+    text = shown.out + shown.err + caplog.text
+    assert code == 0
+    assert MlflowClient().get_experiment(experiment).tags[evidence.CUSTOM_VIEW_TAG] == evidence.custom_view_payload()
+    assert f"Custom view 'Judge evidence' on experiment {experiment}: installed." in text
+    assert "Evidence in the review pane (custom view 'Judge evidence') for 5 trace-question pairs:" in text
+    assert "switch the display above the trace from the default view to the custom view 'Judge evidence'" in text
+    assert "eval.review.<rubric> tag to read it" not in text
+    assert _view_tags(t["secret_case_id"]) == {}
+    for secret in (MARKER, "secret_case_id", t["secret_case_id"], "Glass Orchard", "cosy fantasy"):
+        assert secret not in text
+
+    assert cli.main(["label", "--install-view", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
+    assert f"Custom view 'Judge evidence' on experiment {experiment}: unchanged." in capsys.readouterr().out
+
+
+def test_install_view_takes_no_other_flag(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///unused.db")
+
+    assert cli.main(["label", "--install-view", "--refresh-view", "r1"]) == 1
+    assert "--install-view saves the custom view only" in capsys.readouterr().err

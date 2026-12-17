@@ -874,3 +874,67 @@ def test_the_golden_input_shows_every_fallback() -> None:
         "Reason sent: (none)",
     ):
         assert text in prompt, text
+
+
+# --- the one rule for whether the judge is asked ------------------------------------------------
+
+
+def _held_out(reader: str) -> Case:
+    return Case.model_validate(
+        {
+            "id": "held",
+            "reader": reader,
+            "tags": ["holdout"],
+            "holdout": True,
+            "steps": [{"say": "s1", "expect": {"move": "recommend"}}],
+        }
+    )
+
+
+def test_prepare_judge_call_names_every_outcome_and_gives_the_input_only_for_a_call() -> None:
+    profile_rubric = _rubric("fit", ["recommend"], ["reader_profile", "picks"])
+    plain_rubric = _rubric("moves", ["recommend", "answer"], ["picks"])
+    persona_case = _case("cosy", "recommend", "answer")
+    record = CaseRecord("c1", "cosy", (_step(1, picks=(_pick(),)), _step(2)))
+    profiles = {"cosy": "Description: cosy\n" + rubrics.reads_section([("A", "B", 5)])}
+
+    called = rubrics.prepare_judge_call(record, persona_case, profile_rubric, profiles, "send")
+    assert called.outcome == "judge"
+    assert called.data == judge_input(record, persona_case, profile_rubric, profiles, "send")
+
+    real_case = _case("reader_a", "recommend")
+    real_record = CaseRecord("c1", "reader_a", (_step(1),))
+    assert rubrics.prepare_judge_call(real_record, real_case, plain_rubric, {}, "none") == rubrics.Prepared("refused")
+
+    held = _held_out("cosy")
+    held_record = CaseRecord("held", "cosy", (_step(1),))
+    assert rubrics.prepare_judge_call(held_record, held, profile_rubric, profiles, "send").outcome == "holdout"
+    # A hold-out case is still judged on a rubric that needs no profile.
+    assert rubrics.prepare_judge_call(held_record, held, plain_rubric, {}, "send").outcome == "judge"
+
+    decline_case = _case("cosy", "decline")
+    decline_record = CaseRecord("c1", "cosy", (_step(1),))
+    assert rubrics.prepare_judge_call(decline_record, decline_case, plain_rubric, {}, "send") == rubrics.Prepared(
+        "not_applicable"
+    )
+
+    empty = {"cosy": rubrics.reads_section([])}
+    assert rubrics.prepare_judge_call(record, persona_case, profile_rubric, empty, "send").outcome == "empty_profile"
+
+    errored = CaseRecord("c1", "cosy", (_step(1, error="boom", error_kind="errored"), _step(2)))
+    one_step = _case("cosy", "recommend")
+    errored_one = CaseRecord("c1", "cosy", (_step(1, error="boom", error_kind="errored"),))
+    assert rubrics.prepare_judge_call(errored_one, one_step, plain_rubric, {}, "send").outcome == "not_checkable"
+    # A left-out step costs only that step while another applicable step remains.
+    assert rubrics.prepare_judge_call(errored, persona_case, plain_rubric, {}, "send").outcome == "judge"
+
+
+def test_prepare_judge_call_refuses_an_unknown_real_reader_setting_and_a_missing_profile() -> None:
+    profile_rubric = _rubric("fit", ["recommend"], ["reader_profile"])
+    case = _case("cosy", "recommend")
+    record = CaseRecord("c1", "cosy", (_step(1),))
+
+    with pytest.raises(EvalInputError, match="real_readers"):
+        rubrics.prepare_judge_call(record, case, profile_rubric, {}, "maybe")
+    with pytest.raises(EvalInputError, match="needs a profile"):
+        rubrics.prepare_judge_call(record, case, profile_rubric, {}, "send")

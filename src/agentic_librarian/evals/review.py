@@ -125,22 +125,132 @@ def _without_note(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not any(marker in line for marker in _NOTE_LEAKS)).strip()
 
 
-def case_preview(record: CaseRecord, case: Case, limit: int | None = None) -> str:
-    """The conversation as the owner reads it, for the trace's response column.
+def request_preview_limit() -> int:
+    """The longest ``request_preview`` the tracking store accepts (as ``response_preview_limit``)."""
+    try:
+        from mlflow.store.tracking.dbmodels.models import SqlTraceInfo
+        from mlflow.tracing.constant import TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
 
-    Each step is ``Reader: ...``, ``Librarian: ...`` and then its picks as
-    ``1. Title by Author: reason``, with a blank line between steps. The app note never
-    appears. Cut to ``limit`` with a closing ``…``.
+        return min(SqlTraceInfo.request_preview.type.length, TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS)
+    except (ImportError, AttributeError, TypeError):
+        return PREVIEW_CHARS
+
+
+def _clip(text: str, cap: int | None) -> str:
+    one = " ".join(text.split())
+    return one if cap is None or len(one) <= cap else one[: cap - 1].rstrip() + "…"
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+_PRESSED = {"save": "Save", "not_for_me": "Not for me"}
+# Each field's most characters, and whether the picks keep their reasons, tried in turn until
+# the preview fits: every step stays visible, shortened, before anything is cut off.
+_PREVIEW_LEVELS: tuple[tuple[int | None, bool], ...] = (
+    (None, True),
+    (300, True),
+    (150, True),
+    (150, False),
+    (80, False),
+    (40, False),
+)
+
+
+def _pressed(case: Case, number: int, fallback: str) -> str:
+    scripted = case.steps[number - 1] if number <= len(case.steps) else None
+    if scripted is None or scripted.press is None:
+        return f"_({_clip(fallback, 120)})_"
+    return f'_(pressed "{_PRESSED[scripted.press]}" on book {scripted.pick} of step {case.press_target(number - 1)})_'
+
+
+def _markdown_conversation(record: CaseRecord, case: Case, cap: int | None, reasons: bool) -> str:
+    blocks = []
+    for number, step in enumerate(record.steps, start=1):
+        if step.kind == "press":
+            blocks.append(f"**Reader:** {_pressed(case, number, step.text)}")
+            continue
+        lines = [
+            f"**Reader:** {_clip(_without_note(step.text), cap) or '(nothing)'}",
+            "",
+            f"**Librarian:** {_clip(_without_note(step.reply or ''), cap) or '(no reply)'}",
+        ]
+        if step.picks:
+            lines.append("")
+            for position, pick in enumerate(step.picks, start=1):
+                line = f"{position}. **{_clip(pick.title, 120)}**"
+                if pick.authors:
+                    line += f" by {_clip(', '.join(pick.authors), 120)}"
+                reason = _clip(_without_note(pick.justification), cap) if reasons and pick.justification else ""
+                lines.append(f"{line}: {reason}" if reason else line)
+        blocks.append("\n".join(lines))
+    skipped = len(case.steps) - len(record.steps)
+    if skipped > 0:
+        blocks.append(f"_({skipped} later step{'s' if skipped != 1 else ''} not run)_")
+    return "\n\n---\n\n".join(blocks)
+
+
+def case_preview(record: CaseRecord, case: Case, limit: int | None = None) -> str:
+    """The conversation as the owner reads it in the review pane and the trace list (``response_preview``).
+
+    Markdown, which is how the pane renders it (a single newline is no line break there): each
+    step is ``**Reader:** ...``, a blank line, ``**Librarian:** ...``, then its picks as a
+    numbered list ``1. **Title** by Author: reason``; steps are parted by a rule. A button press
+    reads as what the reader did. Each text is one paragraph. When it is longer than ``limit``,
+    the texts are shortened (closing ``…``) and the reasons dropped, step by step down to a
+    floor, so every step still shows; only then is the whole cut with a closing ``…``. The app
+    note never appears. The full conversation is in the trace's ``review_evidence`` span.
 
     Args:
         record: What the case did.
-        case: The case, for how many steps it had.
-        limit: The most characters, closing ``…`` included; the tracking store's
-            ``response_preview`` limit when None.
+        case: The case, for how many steps it had and what each press was.
+        limit: The most characters; the tracking store's ``response_preview`` limit when None.
 
     Returns:
         The preview. Local only: it holds conversation text and titles.
     """
+    limit = response_preview_limit() if limit is None else limit
+    preview = ""
+    for cap, reasons in _PREVIEW_LEVELS:
+        preview = _markdown_conversation(record, case, cap, reasons)
+        if len(preview) <= limit:
+            return preview
+    return _cut(preview, limit)
+
+
+def case_request_preview(record: CaseRecord, case: Case, limit: int | None = None) -> str:
+    """The trace's ``request_preview``: the case, its reader and step count, and the reader's first message.
+
+    Args:
+        record: What the case did (unused beyond its case; the first message comes from the case).
+        case: The case.
+        limit: The most characters; the tracking store's ``request_preview`` limit when None.
+
+    Returns:
+        Markdown: ``**Case** <id> · **reader** <key> · N steps``, a blank line, ``**Reader:** <first message>``.
+    """
+    limit = request_preview_limit() if limit is None else limit
+    count = len(case.steps)
+    head = f"**Case** {case.id} · **reader** {case.reader} · {count} step{'s' if count != 1 else ''}"
+    first = next((step.say for step in case.steps if step.say is not None), None)
+    if first is None:
+        return _cut(head, limit)
+    prefix = f"{head}\n\n**Reader:** "
+    return _cut(prefix + _clip(first, max(limit - len(prefix), 1)), limit)
+
+
+def case_conversation(record: CaseRecord, case: Case) -> str:
+    """The conversation as plain lines, cut to what a trace tag can hold (``eval.conversation``).
+
+    Each step is ``Reader: ...``, ``Librarian: ...`` and then its picks as
+    ``1. Title by Author: reason``, with a blank line between steps. The app note never appears.
+    Cut with a closing ``…``.
+    """
+    return _plain_conversation(record, case, conversation_tag_limit())
+
+
+def _plain_conversation(record: CaseRecord, case: Case, limit: int) -> str:
     blocks = []
     for step in record.steps:
         lines = [
@@ -158,14 +268,7 @@ def case_preview(record: CaseRecord, case: Case, limit: int | None = None) -> st
     skipped = len(case.steps) - len(record.steps)
     if skipped > 0:
         blocks.append(f"({skipped} later step{'s' if skipped != 1 else ''} not run)")
-    preview = "\n\n".join(blocks)
-    limit = response_preview_limit() if limit is None else limit
-    return preview if len(preview) <= limit else preview[: limit - 1] + "…"
-
-
-def case_conversation(record: CaseRecord, case: Case) -> str:
-    """The same conversation, cut to what a trace tag can hold (``eval.conversation``)."""
-    return case_preview(record, case, conversation_tag_limit())
+    return _cut("\n\n".join(blocks), limit)
 
 
 def _server(tracking_uri: str) -> str | None:

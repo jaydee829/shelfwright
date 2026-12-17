@@ -75,7 +75,9 @@ def test_run_tags_and_description() -> None:
     )
 
 
-def test_case_preview_reads_as_a_conversation() -> None:
+def test_case_preview_reads_as_a_conversation_in_markdown() -> None:
+    """Blank lines between the speakers and between steps: the review pane renders the preview as
+    Markdown, where a single newline is no line break."""
     picks = (
         _pick(0, "Dune", ("Frank Herbert",), "Desert politics, like the book you loved."),
         _pick(1, "Anonymous Work", (), None),
@@ -90,14 +92,27 @@ def test_case_preview_reads_as_a_conversation() -> None:
     preview = review.case_preview(record, _case())
 
     assert preview == (
-        "Reader: Something epic please\n"
-        "Librarian: Here you go.\n"
-        "1. Dune by Frank Herbert: Desert politics, like the book you loved.\n"
-        "2. Anonymous Work\n"
+        "**Reader:** Something epic please\n"
         "\n"
-        "Reader: Thanks\n"
-        "Librarian:"
+        "**Librarian:** Here you go.\n"
+        "\n"
+        "1. **Dune** by Frank Herbert: Desert politics, like the book you loved.\n"
+        "2. **Anonymous Work**\n"
+        "\n"
+        "---\n"
+        "\n"
+        "**Reader:** Thanks\n"
+        "\n"
+        "**Librarian:** (no reply)"
     )
+
+
+def test_a_multi_line_reply_is_one_paragraph_in_the_preview() -> None:
+    record = CaseRecord("c", "cosy", (_step(1, "hi\nthere", "line one\nline two\n\n- a list item"),))
+
+    preview = review.case_preview(record, _case(1))
+
+    assert preview == "**Reader:** hi there\n\n**Librarian:** line one line two - a list item"
 
 
 def test_the_app_note_never_appears_in_a_preview() -> None:
@@ -105,23 +120,67 @@ def test_the_app_note_never_appears_in_a_preview() -> None:
     record = CaseRecord("c", "cosy", (_step(1, "hi", reply),))
 
     preview = review.case_preview(record, _case(1))
+    conversation = review.case_conversation(record, _case(1))
 
-    assert "secret" not in preview and "APP NOTE" not in preview and NOTE_HEADER not in preview
-    assert "before" in preview and "last" in preview
+    for text in (preview, conversation):
+        assert "secret" not in text and "APP NOTE" not in text and NOTE_HEADER not in text
+        assert "before" in text and "last" in text
 
 
-def test_a_preview_is_cut_at_the_limit_with_a_closing_ellipsis() -> None:
-    record = CaseRecord("c", "cosy", (_step(1, "hi", "x" * 20_000),))
+def test_a_long_conversation_is_shortened_field_by_field_so_every_step_still_shows() -> None:
+    picks = tuple(_pick(i, f"Book {i}", ("An Author",), "r" * 400) for i in range(3))
+    record = CaseRecord("c", "cosy", tuple(_step(i, f"ask {i} " + "q" * 600, "x" * 3000, picks) for i in range(1, 4)))
     limit = review.response_preview_limit()
 
-    preview = review.case_preview(record, _case(1))
-    conversation = review.case_conversation(record, _case(1))
+    preview = review.case_preview(record, _case(3))
+
+    assert len(preview) <= limit
+    assert preview.count("**Reader:** ask") == 3 and preview.count("**Librarian:**") == 3
+    assert "…" in preview
+
+
+def test_a_preview_that_cannot_fit_even_shortened_is_cut_with_a_closing_ellipsis() -> None:
+    record = CaseRecord("c", "cosy", tuple(_step(i, "hi", "x" * 200) for i in range(1, 60)))
+    limit = review.response_preview_limit()
+
+    preview = review.case_preview(record, _case(59))
+    conversation = review.case_conversation(record, _case(59))
 
     assert len(preview) == limit and preview.endswith("…")
     assert len(conversation) == review.conversation_tag_limit() and conversation.endswith("…")
-    assert len(conversation) > len(preview)
     short = CaseRecord("c", "cosy", (_step(1, "hi", "short"),))
-    assert review.case_preview(short, _case(1)) == "Reader: hi\nLibrarian: short"
+    assert review.case_conversation(short, _case(1)) == "Reader: hi\nLibrarian: short"
+
+
+def test_the_request_preview_names_the_case_and_the_readers_first_message() -> None:
+    record = CaseRecord("c", "cosy", (_step(1, "Something epic please", "ok"),))
+
+    request = review.case_request_preview(record, _case(2))
+
+    assert request == "**Case** c · **reader** cosy · 2 steps\n\n**Reader:** s0"
+    long_case = Case.model_validate(
+        {"id": "c", "reader": "cosy", "steps": [{"say": "w " * 2000, "expect": {"move": "recommend"}}]}
+    )
+    cut = review.case_request_preview(record, long_case)
+    assert len(cut) <= review.request_preview_limit() and cut.endswith("…")
+
+
+def test_a_button_press_reads_as_what_the_reader_did() -> None:
+    case = Case.model_validate(
+        {
+            "id": "c",
+            "reader": "cosy",
+            "steps": [{"say": "Recommend one", "expect": {"move": "recommend"}}, {"press": "save", "pick": 1}],
+        }
+    )
+    press = StepRecord(
+        2, "press", "t", "press save on pick 1 of step 1", None, (), (), (), (), _EMPTY, _EMPTY, 1.0, None, True
+    )
+    record = CaseRecord("c", "cosy", (_step(1, "Recommend one", "Here", (_pick(0, "Dune", (), None),)), press))
+
+    preview = review.case_preview(record, case)
+
+    assert preview.endswith('---\n\n**Reader:** _(pressed "Save" on book 1 of step 1)_')
 
 
 def test_the_limits_are_the_ones_the_installed_mlflow_enforces() -> None:
@@ -131,6 +190,8 @@ def test_the_limits_are_the_ones_the_installed_mlflow_enforces() -> None:
 
     assert review.response_preview_limit() == SqlTraceInfo.response_preview.type.length
     assert review.response_preview_limit() <= TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
+    assert review.request_preview_limit() == SqlTraceInfo.request_preview.type.length
+    assert review.request_preview_limit() <= TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
     assert review.conversation_tag_limit() == SqlTraceTag.value.type.length
 
 
@@ -139,7 +200,8 @@ def test_steps_that_did_not_run_are_counted_not_invented() -> None:
 
     preview = review.case_preview(record, _case(3))
 
-    assert preview.endswith("(2 later steps not run)")
+    assert preview.endswith("_(2 later steps not run)_")
+    assert review.case_conversation(record, _case(3)).endswith("(2 later steps not run)")
 
 
 def test_links_only_for_http_servers() -> None:

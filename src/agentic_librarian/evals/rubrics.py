@@ -505,6 +505,66 @@ def judge_input(
     )
 
 
+Outcome = Literal["judge", "refused", "holdout", "not_applicable", "empty_profile", "not_checkable"]
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """What the judge pass does with one case and one rubric, and what the judge is given.
+
+    ``outcome`` is ``"judge"`` exactly when a call is made; ``data`` is then the input its
+    prompt is built from (``build_prompt``). Every other outcome makes no call: a real reader's
+    case under ``real_readers = "none"`` (``refused``), a hold-out case for a rubric that needs
+    the reader's profile (``holdout``), no step the rubric applies to (``not_applicable``), a
+    profile with nothing to judge against (``empty_profile``), every applicable step left out
+    (``not_checkable``).
+    """
+
+    outcome: Outcome
+    data: JudgeInput | None = None
+
+
+def prepare_judge_call(
+    record: CaseRecord, case: Case, rubric: Rubric, profiles: Mapping[str, str], real_readers: str
+) -> Prepared:
+    """The one rule for whether the judge is asked a rubric's question about a case, and on what.
+
+    The judge pass plans its calls with it, and the run writes the review evidence with it, so
+    the owner reads exactly what the judge is given.
+
+    Args:
+        record: What the case did.
+        case: The case.
+        rubric: The rubric.
+        profiles: Reader key to profile text, as ``judge_input`` reads them.
+        real_readers: ``"send"`` or ``"none"``.
+
+    Returns:
+        The outcome, with the judge's input when a call is made.
+
+    Raises:
+        EvalInputError: As ``judge_input`` (the record is not of this case, a needed profile is
+            missing, an unknown ``real_readers``).
+    """
+    if real_readers not in _REAL_READER_SETTINGS:
+        raise EvalInputError(f"real_readers must be 'send' or 'none'; got {real_readers!r}")
+    if real_readers == "none" and case.reader in REAL_READERS:
+        return Prepared("refused")
+    if "reader_profile" in rubric.needs and case.holdout:
+        return Prepared("holdout")
+    try:
+        data = judge_input(record, case, rubric, profiles, real_readers)
+    except RealReaderRefused:
+        return Prepared("refused")
+    if data is None:
+        return Prepared("not_applicable")
+    if data.reader_profile is not None and profile_is_empty(data.reader_profile):
+        return Prepared("empty_profile")
+    if not data.judged:
+        return Prepared("not_checkable")
+    return Prepared("judge", data)
+
+
 # --- the prompt -------------------------------------------------------------------------------
 
 _INTRO = (

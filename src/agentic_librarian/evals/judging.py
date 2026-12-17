@@ -110,7 +110,7 @@ from agentic_librarian.evals.rubrics import (
     judge_input,
     parse_verdict,
     persona_profile,
-    profile_is_empty,
+    prepare_judge_call,
     reads_section,
 )
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, SOURCE_PREFIX, has_counting_verdict
@@ -404,7 +404,7 @@ def real_reader_profile(session: Session, user_id: UUID) -> str:
 
 
 @contextmanager
-def template_session(template: str) -> Iterator[Session]:
+def template_session(template: str, admin_url: str | None = None) -> Iterator[Session]:
     """A read-only session on an eval template, opened only after the eval-database guard.
 
     ``cli_db._template_url`` refuses a name that is not ``eval_base_<id>`` before connecting,
@@ -415,13 +415,14 @@ def template_session(template: str) -> Iterator[Session]:
 
     Args:
         template: The template's name (a run's ``template`` parameter).
+        admin_url: The maintenance URL; the environment's (``cli_db.admin_url``) when None.
 
     Yields:
         The session; its engine is disposed afterwards.
     """
     from agentic_librarian.evals import cli_db
 
-    url = cli_db._template_url(cli_db.admin_url(), template)
+    url = cli_db._template_url(admin_url or cli_db.admin_url(), template)
     engine = cli_db.make_engine(url, connect_args={"options": READ_ONLY_SESSION})
     try:
         with Session(engine) as session:
@@ -430,18 +431,19 @@ def template_session(template: str) -> Iterator[Session]:
         engine.dispose()
 
 
-def template_profile_loader() -> Callable[[str, str], str]:
+def template_profile_loader(admin_url: str | None = None) -> Callable[[str, str], str]:
     """The real readers' profile source of a pass: ``(template, reader key) -> profile``.
 
     Each call opens ``template_session`` on the named template, finds the reader's template
     user and reads the profile. Settings are read at the call, so a pass that needs no profile
-    needs no database setting.
+    needs no database setting. A run's review evidence uses the same loader with the run's own
+    maintenance URL (``admin_url``).
     """
 
     def load(template: str, key: str) -> str:
         from agentic_librarian.evals.personas import template_email
 
-        with template_session(template) as session:
+        with template_session(template, admin_url) as session:
             user_id = session.execute(select(User.id).where(User.email == template_email(key))).scalar()
             if user_id is None:
                 raise EvalInputError(f"template {template} has no reader {key!r}")
@@ -697,19 +699,23 @@ def _plan_trace(
             continue
         if record is None:
             record = _stored_record(trace.info.trace_id, case)
-        try:
-            data: JudgeInput | None = judge_input(record, case, rubric, run.profiles, settings.real_readers)
-        except RealReaderRefused:
+        # The same rule writes the review evidence at run time (``evidence``).
+        prepared = prepare_judge_call(record, case, rubric, run.profiles, settings.real_readers)
+        if prepared.outcome == "refused":
             # Only a record whose reader is real under a case whose reader is not: a corrupt trace.
             tally.refused += 1
             continue
-        if data is None:
+        if prepared.outcome in ("not_applicable", "holdout"):
             tally.not_applicable += 1
             continue
-        if data.reader_profile is not None and profile_is_empty(data.reader_profile):
+        if prepared.outcome == "empty_profile":
             # The judge could only answer cannot tell; a call would spend a limit to say so.
             tally.not_applicable += 1
             tally.empty_profile += 1
+            continue
+        data: JudgeInput | None = prepared.data
+        if prepared.outcome == "not_checkable" or data is None:
+            tally.not_checkable += 1
             continue
         try:
             prompt = build_prompt(rubric, data)

@@ -594,8 +594,14 @@ labels there) → `agreement <run ids>` → `compare --comparison NAME --candida
 What a run leaves in MLflow: run tags `eval.config`, `eval.comparison` (when given), `eval.role`,
 `eval.case_set`, `eval.git`, and a one-line description; per case trace the tags `reader`, `config`,
 `repeat`, `comparison` (when given) and `eval.conversation` (the readable conversation, cut to the tag
-limit), and the same conversation as the trace's response preview (local store only: it holds the
-reader's text). With an `http(s)` tracking URI, `run` prints each run's link.
+limit), the conversation as Markdown in the trace's response preview and the case and first message
+in its request preview (1000 characters each, local store only: they hold the reader's text), and a
+`review_evidence` child span: per rubric, exactly the input the judge pass builds its prompt from
+(`rubrics.prepare_judge_call`), plus Markdown for the owner. `label` saves the experiment custom view
+"Judge evidence" (`label --install-view` alone does only that), which shows that span in the review
+pane with no verdict; `label` writes the `eval.review.<rubric>` tag only on traces without the span or
+whose span differs from what the judge is given at labelling time. With an `http(s)` tracking URI,
+`run` prints each run's link.
 
 **Agreement is counted across the whole experiment**: an owner's label on any trace of the
 experiment counts toward its rubric's trust, so trust carries across case sets and configurations at

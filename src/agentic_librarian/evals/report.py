@@ -36,6 +36,7 @@ from agentic_librarian.evals import constants
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.evidence import EVIDENCE_SPAN
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import applies_to_case
@@ -98,6 +99,8 @@ class CaseResult:
         judge_applicable: Judge feedback names (``judge.<rubric>``) of the current rubrics
             that apply to this case (``rubrics.applies_to_case``); empty without the rubric
             files.
+        evidence: The outputs of the trace's ``review_evidence`` span (``evidence``), written
+            when the case ran; None for a trace without one or one read without its spans.
     """
 
     case: Case
@@ -110,6 +113,7 @@ class CaseResult:
     trace_id: str = ""
     stale_labels: frozenset[str] = frozenset()
     judge_applicable: frozenset[str] = frozenset()
+    evidence: Mapping[str, Any] | None = None
 
     def has_verdict(self, name: str) -> bool:
         """Whether a counting verdict of judge ``name`` is on this trace (cannot tell included; an error is none)."""
@@ -659,6 +663,9 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
     root = next((span for span in trace.data.spans if span.parent_id is None), None)
     outputs = root.outputs if root is not None else None
     record = CaseRecord.from_dict(outputs) if isinstance(outputs, Mapping) else None
+    evidence = next(
+        (s.outputs for s in trace.data.spans if s.name == EVIDENCE_SPAN and isinstance(s.outputs, Mapping)), None
+    )
     scores: dict[str, bool | float | None] = {}
     errors: set[str] = set()
     rationales: dict[str, str] = {}
@@ -707,6 +714,7 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         trace_id=trace.info.trace_id,
         stale_labels=frozenset(stale),
         judge_applicable=applicable,
+        evidence=evidence,
     )
 
 

@@ -58,13 +58,11 @@ from agentic_librarian.evals.rubrics import (
     JudgeInput,
     JudgePick,
     JudgeStep,
-    RealReaderRefused,
     Rubric,
     _joined,
     _one_line,
     _styles_text,
-    judge_input,
-    profile_is_empty,
+    prepare_judge_call,
 )
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, LABEL_OPTIONS, JudgeContext
 
@@ -740,23 +738,16 @@ def review_view(rubric: Rubric, data: JudgeInput, limit: int | None = None) -> s
     return text[: limit - len(VIEW_CUT_NOTE)].rstrip() + VIEW_CUT_NOTE
 
 
-def _view_of(result: CaseResult, rubric: Rubric, profiles: Mapping[str, str], real_readers: str) -> str | None:
-    """The rubric's review view of a case, or None where the judge pass would make no call."""
+def _judged_input(
+    result: CaseResult, rubric: Rubric, profiles: Mapping[str, str], real_readers: str
+) -> JudgeInput | None:
+    """What the judge pass gives the judge for this rubric on the stored case, or None when it makes no call."""
     case = result.case
     if real_readers == "none" and case.reader in REAL_READERS:
-        return None
-    if "reader_profile" in rubric.needs and case.holdout:
+        # Before the record is read, as the judge pass does.
         return None
     record = result.record or CaseRecord(case_id=case.id, reader=case.reader, steps=())
-    try:
-        data = judge_input(record, case, rubric, profiles, real_readers)
-    except RealReaderRefused:
-        return None
-    if data is None or not data.judged:
-        return None
-    if data.reader_profile is not None and profile_is_empty(data.reader_profile):
-        return None
-    return review_view(rubric, data)
+    return prepare_judge_call(record, case, rubric, profiles, real_readers).data
 
 
 @dataclass(frozen=True)
@@ -764,14 +755,22 @@ class ReviewViews:
     """What ``write_review_views`` wrote: counts only.
 
     Attributes:
-        written: Per rubric, the traces given its view.
-        traces: The traces given at least one view.
+        written: Per rubric, the traces given its view as a tag.
+        traces: The traces given at least one view as a tag.
         cut: Views longer than a trace tag holds, cut with ``VIEW_CUT_NOTE``.
+        in_evidence: Per rubric, the traces whose ``review_evidence`` span holds exactly what the
+            judge is given (``evidence.matches_judge``): the custom view shows it, and no tag is
+            written.
+        evidence_differs: Trace-and-rubric pairs whose span holds other evidence than the judge
+            is given now (a persona or rubric file, the judge settings or a real reader's template
+            changed since the run): their view is written as a tag.
     """
 
     written: dict[str, int]
     traces: int
     cut: int
+    in_evidence: dict[str, int] = field(default_factory=dict)
+    evidence_differs: int = 0
 
 
 def write_review_views(
@@ -783,7 +782,12 @@ def write_review_views(
     real_profile: Callable[[str, str], str] | None = None,
     only: Mapping[str, Collection[str]] | None = None,
 ) -> ReviewViews:
-    """Write each rubric's review view onto the case traces of runs, as the tag ``eval.review.<rubric>``.
+    """Write each rubric's review view onto the case traces of runs that lack it, as the tag ``eval.review.<rubric>``.
+
+    A trace whose ``review_evidence`` span (written when the case ran) holds exactly the input
+    the judge is given now gets no tag: the custom view (``evidence.custom_view``) shows the
+    span in the review pane. Every other trace the judge would judge gets the tag. The judge's
+    input is rebuilt here exactly as the judge pass builds it (``rubrics.prepare_judge_call``).
 
     A view is written where the judge pass would judge (``judging``'s rule): not on a hold-out
     case for a rubric that needs the reader's profile, not where the profile is empty, not on a
@@ -814,10 +818,12 @@ def write_review_views(
     """
     from mlflow import MlflowClient
 
-    from agentic_librarian.evals import judging, report
+    from agentic_librarian.evals import evidence, judging, report
 
     source = judging._ProfileSource(Path(personas_dir), real_profile or judging.template_profile_loader())
     views: list[tuple[str, str, str]] = []
+    in_evidence: Counter[str] = Counter()
+    differs = 0
     for run_id in run_ids:
         repeat = report.read_repeat(run_id)
         profiles = source.for_run(repeat.params.get(judging.TEMPLATE_PARAM))
@@ -826,14 +832,19 @@ def write_review_views(
                 if only is not None and result.trace_id not in only.get(name, ()):
                     continue
                 try:
-                    view = _view_of(result, rubric, profiles, real_readers)
+                    data = _judged_input(result, rubric, profiles, real_readers)
                 except EvalInputError as error:
                     # Its message can name the case and the reader; the type is enough here.
                     raise EvalInputError(
                         f"run {run_id}: a case could not be prepared for its review view ({type(error).__name__})"
                     ) from None
-                if view is not None:
-                    views.append((result.trace_id, name, view))
+                if data is None:
+                    continue
+                if evidence.matches_judge(result.evidence, name, data):
+                    in_evidence[name] += 1
+                    continue
+                differs += result.evidence is not None
+                views.append((result.trace_id, name, review_view(rubric, data)))
     client = MlflowClient()
     for trace_id, name, view in views:
         client.set_trace_tag(trace_id, review_tag(name), view)
@@ -841,6 +852,8 @@ def write_review_views(
         written=dict(sorted(Counter(name for _, name, _ in views).items())),
         traces=len({trace_id for trace_id, _, _ in views}),
         cut=sum(view.endswith(VIEW_CUT_NOTE) for _, _, view in views),
+        in_evidence=dict(sorted(in_evidence.items())),
+        evidence_differs=differs,
     )
 
 

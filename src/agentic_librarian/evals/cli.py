@@ -449,20 +449,43 @@ def _plural(count: int, noun: str) -> str:
 # previews and never its tags, and the trace view that shows the tags also shows the judge's
 # feedback (labels.py's module docstring has the evidence).
 REVIEW_VIEW_WHERE = (
-    "Each queued trace carries what the judge was shown for that queue's question (the numbered steps and which"
-    " of them the question is about, every book with its stored genres, tropes and style tags, the case note,"
-    " the reader's profile) as the trace tag eval.review.<rubric>. MLflow's review pane does not show trace tags:"
-    " in the pane click 'View full trace', then in the Tags row at the top of the trace view hover over the"
-    " eval.review.<rubric> tag to read it, or click it to copy it and paste it into a text editor. That trace"
-    " view also shows the judge's verdicts and reasons in its right-hand pane: read the tag, not that pane, until"
-    " the question is answered."
+    "Traces without the evidence span carry what the judge was shown for that queue's question (the numbered"
+    " steps and which of them the question is about, every book with its stored genres, tropes and style tags,"
+    " the case note, the reader's profile) as the trace tag eval.review.<rubric>. MLflow's review pane does not"
+    " show trace tags: in the pane click 'View full trace', then in the Tags row at the top of the trace view"
+    " hover over the eval.review.<rubric> tag to read it, or click it to copy it and paste it into a text editor."
+    " That trace view also shows the judge's verdicts and reasons in its right-hand pane: read the tag, not that"
+    " pane, until the question is answered."
+)
+CUSTOM_VIEW_WHERE = (
+    "In a queue item, switch the display above the trace from the default view to the custom view"
+    " '{name}': it shows the questions asked, the reader's profile and the conversation with every book's stored"
+    " genres, tropes and style tags and the case notes, exactly as the judge is given them, and no verdict."
+    " Answer from it; do not click 'View full trace' before answering (that view shows the judge's verdicts)."
 )
 
 
 def _print_review_views(views: Any) -> None:
-    print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
-    for name, count in views.written.items():
-        print(f"  judge.{name}: {count}")
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME
+
+    if views.in_evidence:
+        total = sum(views.in_evidence.values())
+        print(
+            f"Evidence in the review pane (custom view '{CUSTOM_VIEW_NAME}') for {_plural(total, 'trace-question pair')}:"
+        )
+        for name, count in views.in_evidence.items():
+            print(f"  judge.{name}: {count}")
+    if views.evidence_differs:
+        print(
+            f"{_plural(views.evidence_differs, 'trace-question pair')} carry evidence from the run that differs from"
+            " what the judge is given now (a persona or rubric file, the judge settings or a real reader's template"
+            " changed since the run): the custom view is out of date there, so their evidence is also written as the"
+            " eval.review tag."
+        )
+    if views.traces or not views.in_evidence:
+        print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
+        for name, count in views.written.items():
+            print(f"  judge.{name}: {count}")
     if views.cut:
         print(
             f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"
@@ -470,16 +493,34 @@ def _print_review_views(views: Any) -> None:
         )
 
 
+def _print_where(views: Any) -> None:
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME
+
+    if views.in_evidence:
+        print(CUSTOM_VIEW_WHERE.format(name=CUSTOM_VIEW_NAME))
+    if views.traces:
+        print(REVIEW_VIEW_WHERE)
+
+
+def _install_view(experiment_id: str) -> None:
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME, install_custom_view
+
+    outcome = install_custom_view(experiment_id)
+    print(f"Custom view '{CUSTOM_VIEW_NAME}' on experiment {experiment_id}: {outcome}.")
+
+
 def cmd_label(args: argparse.Namespace) -> int:
     """Queue a sample of judged traces for the owner, one review queue per rubric; or refresh the review views.
 
-    Without ``--refresh-view``: choose the sample (``labels.plan_labelling``), write each queued
-    trace's review view for its rubric (``labels.write_review_views``), then make the queues
-    (``labels.create_queues``), and print each queue's name, trace count and link. With
-    ``--refresh-view``: write the review views onto every case trace of the runs the judge pass
-    would judge, and queue nothing. Prints counts, queue names and links only; never a queue's
-    members, a case id, a reason or anything of a review view. The owner labels in the UI; the
-    labels' comments and the views stay in MLflow.
+    Without a flag: choose the sample (``labels.plan_labelling``), write each queued trace's
+    review view for its rubric where its ``review_evidence`` span does not already hold exactly
+    what the judge is given (``labels.write_review_views``), save the custom view that shows the
+    span on the runs' experiment (``evidence.install_custom_view``, idempotent), then make the
+    queues (``labels.create_queues``), and print each queue's name, trace count and link. With
+    ``--refresh-view``: the same views and custom view for every case trace of the runs the judge
+    pass would judge, and no queue. With ``--install-view``: only the custom view. Prints counts,
+    queue names and links only; never a queue's members, a case id, a reason or anything of a
+    review view. The owner labels in the UI; the labels' comments and the views stay in MLflow.
     """
     from agentic_librarian.evals import labels
     from agentic_librarian.evals.review import check_comparison
@@ -489,6 +530,8 @@ def cmd_label(args: argparse.Namespace) -> int:
     comparison = None if args.comparison is None else check_comparison(args.comparison)
     if args.refresh_view and comparison is not None:
         raise RefusedError("--refresh-view writes the review views only; it takes no --comparison")
+    if args.install_view and (comparison is not None or args.refresh_view):
+        raise RefusedError("--install-view saves the custom view only; it takes no --comparison or --refresh-view")
     rubrics, model = _labelling_inputs(args)
     real_readers = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).real_readers
     import mlflow
@@ -496,15 +539,22 @@ def cmd_label(args: argparse.Namespace) -> int:
 
     mlflow.set_tracking_uri(tracking_uri)
     runs = " ".join(args.run_ids)
+    if args.install_view:
+        try:
+            _install_view(labels._experiment_of(args.run_ids))
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+        return 0
     if args.refresh_view:
         try:
             views = labels.write_review_views(
                 args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir
             )
+            _install_view(labels._experiment_of(args.run_ids))
         except MlflowException as error:
             raise _mlflow_refused(error) from None
         _print_review_views(views)
-        print(REVIEW_VIEW_WHERE)
+        _print_where(views)
         print(f"Next: librarian-eval label {runs}")
         return 0
     try:
@@ -514,6 +564,7 @@ def cmd_label(args: argparse.Namespace) -> int:
         views = labels.write_review_views(
             args.run_ids, rubrics, real_readers=real_readers, personas_dir=args.personas_dir, only=plan.by_rubric
         )
+        _install_view(plan.experiment_id)
         labelling = labels.create_queues(plan, rubrics, comparison=comparison)
     except MlflowException as error:
         raise _mlflow_refused(error) from None
@@ -526,7 +577,7 @@ def cmd_label(args: argparse.Namespace) -> int:
         link = queue.link or "no link (the tracking store is not an HTTP server)"
         print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}): {link}")
     _print_review_views(views)
-    print(REVIEW_VIEW_WHERE)
+    _print_where(views)
     if any(queue.question == labels.PREFERENCE_NAME for queue in labelling.queues):
         print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
     print(f"Next (after labelling in the queues): librarian-eval agreement {runs}")
@@ -807,6 +858,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--refresh-view",
         action="store_true",
         help="write the review views (eval.review.<rubric> trace tags) onto every case trace of the runs; queue nothing",
+    )
+    sub.add_argument(
+        "--install-view",
+        action="store_true",
+        help="only save the custom view that shows a trace's review evidence on the runs' experiment (idempotent)",
     )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)

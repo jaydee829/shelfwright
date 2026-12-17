@@ -33,7 +33,7 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.evals import review, terminal
+from agentic_librarian.evals import evidence, review, terminal
 from agentic_librarian.evals.cases import Case, case_set_hash
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
@@ -61,6 +61,13 @@ from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX, tem
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
 from agentic_librarian.evals.records import MESSAGE_ERROR_KINDS, CaseRecord
+from agentic_librarian.evals.rubrics import (
+    DEFAULT_RUBRICS,
+    JUDGE_SETTINGS_FILE,
+    Rubric,
+    load_judge_settings,
+    load_rubrics,
+)
 from agentic_librarian.evals.runner import not_run_steps, run_case
 from agentic_librarian.evals.snapshot import (
     RUN_PREFIX,
@@ -554,6 +561,7 @@ def _set_preview(record: CaseRecord, case: Case) -> None:
 
     try:
         mlflow.update_current_trace(
+            request_preview=review.case_request_preview(record, case),
             response_preview=review.case_preview(record, case),
             # Trace-level only (never a run tag): it holds the conversation text.
             tags={"eval.conversation": review.case_conversation(record, case)},
@@ -561,6 +569,33 @@ def _set_preview(record: CaseRecord, case: Case) -> None:
     except Exception:  # noqa: BLE001 - the case was paid for; the record still reaches the trace's outputs
         # No exc_info: the traceback could quote the conversation text.
         logger.warning("could not set the preview of case %s", case.id)
+
+
+class EvidenceContext:
+    """What a run's review evidence is built from: the rubrics, the profiles and ``real_readers``.
+
+    Read once before any case runs (``evidence.run_profiles``), so the cases' threads only read it.
+    """
+
+    def __init__(self, rubrics: Mapping[str, Rubric], profiles: Mapping[str, str], real_readers: str) -> None:
+        self.rubrics = rubrics
+        self.profiles = profiles
+        self.real_readers = real_readers
+
+
+def _write_evidence(record: CaseRecord, case: Case, context: EvidenceContext | None) -> None:
+    """Write the case's ``review_evidence`` span; a failure costs the span only (the case was paid for)."""
+    if context is None:
+        return
+    try:
+        # The record as the judge reads it back from the root span's outputs.
+        stored = CaseRecord.from_dict(record.to_dict())
+        evidence.write_evidence_span(
+            evidence.build_evidence(stored, case, context.rubrics, context.profiles, context.real_readers)
+        )
+    except Exception as error:  # noqa: BLE001 - the record still reaches the trace's outputs
+        # The type only: a message or traceback could quote the conversation.
+        logger.warning("could not write the review evidence of case %s (%s)", case.id, type(error).__name__)
 
 
 def _predict_fn(
@@ -573,6 +608,7 @@ def _predict_fn(
     prices: Prices,
     repeat: int = 1,
     comparison: str | None = None,
+    evidence_context: EvidenceContext | None = None,
 ) -> tuple[Callable[[str], dict], list[CaseRecord]]:
     """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills.
 
@@ -597,6 +633,7 @@ def _predict_fn(
             with lock:
                 records.append(record)
             _set_preview(record, case)
+            _write_evidence(record, case, evidence_context)
             return record.to_dict()
         usd = 0.0
         try:
@@ -614,6 +651,7 @@ def _predict_fn(
         finally:
             control.leave(usd)
         _set_preview(record, case)
+        _write_evidence(record, case, evidence_context)
         return record.to_dict()
 
     return predict_fn, records
@@ -636,6 +674,8 @@ def run_suite(
     comparison: str | None = None,
     role: str = "candidate",
     experiment_ids: dict[str, str] | None = None,
+    rubrics_dir: Path = DEFAULT_RUBRICS,
+    real_profile: Callable[[str, str], str] | None = None,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -673,7 +713,11 @@ def run_suite(
     given), ``eval.role``, ``eval.case_set`` and ``eval.git`` and described in one line
     (``review.run_tags``, ``review.run_description``); every case trace is tagged ``reader``,
     ``config``, ``repeat`` and ``comparison`` (when given) and carries the readable
-    conversation as its response preview (local store only: it holds the reader's text).
+    conversation as its response preview, the case and first message as its request preview,
+    and a ``review_evidence`` child span holding, per rubric of ``rubrics_dir``, what the judge
+    pass will be given (``evidence.build_evidence``; local store only: all of it holds the
+    reader's text). The profiles for that span are read before the first run database is copied
+    (the persona files, and a real reader's rows in the template through ``real_profile``).
 
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
@@ -712,6 +756,9 @@ def run_suite(
         role: ``base`` or ``candidate``: the run tag ``eval.role``.
         experiment_ids: Filled with each finished run's experiment id, by run id, so the caller
             can link to the runs without asking the tracking server again.
+        rubrics_dir: The rubric files and ``judge.toml`` the review evidence is built with.
+        real_profile: ``(template, reader key) -> profile`` for the real readers' evidence;
+            the judge pass's own loader on ``admin_url`` when None.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -737,6 +784,8 @@ def run_suite(
     # Before the budget check and before tracing: a missing variant spends nothing.
     template_users, seeded_on = _template_readers(template_url, sorted({template_key(c) for c in cases}))
     snapshot_id = read_manifest(template_url).snapshot_id
+    # Before the first run database is copied from the template: a real reader's profile is read there.
+    evidence_context = _evidence_context(cases, rubrics_dir, personas_dir, admin_url, template, real_profile)
 
     today = date.today()
     ledger = ledger or SpendLedger()
@@ -817,7 +866,16 @@ def run_suite(
                 # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
                 pending = ledger.add_pending(repeat_estimate, database, today)
                 predict_fn, records = _predict_fn(
-                    by_id, template_users, shift_days, today, control, config, prices, repeat, comparison
+                    by_id,
+                    template_users,
+                    shift_days,
+                    today,
+                    control,
+                    config,
+                    prices,
+                    repeat,
+                    comparison,
+                    evidence_context,
                 )
                 with (
                     run_database(run_url, config.workers, hold) as manager,
@@ -893,6 +951,38 @@ def run_suite(
                     f" than {ERRORED_STOP_SHARE:.0%}; the run stopped after it"
                 )
     return run_ids
+
+
+def _real_reader_profile_loader(admin_url: str) -> Callable[[str, str], str]:
+    """The judge pass's own reader of the real readers' profiles, on this run's maintenance URL."""
+    from agentic_librarian.evals import judging
+
+    return judging.template_profile_loader(admin_url)
+
+
+def _evidence_context(
+    cases: Sequence[Case],
+    rubrics_dir: Path,
+    personas_dir: Path,
+    admin_url: str,
+    template: str,
+    real_profile: Callable[[str, str], str] | None,
+) -> EvidenceContext:
+    """The rubrics, ``real_readers`` and profiles the judge pass would use now, for the review evidence.
+
+    The profiles come from the judge pass's own source (``judging._ProfileSource``: the persona
+    files, and the real readers' rows in this run's template), read before any case runs.
+
+    Raises:
+        EvalInputError: If a rubric file or the judge settings cannot be read (before anything is spent).
+    """
+    from agentic_librarian.evals import judging
+
+    rubrics = load_rubrics(rubrics_dir)
+    settings = load_judge_settings(Path(rubrics_dir) / JUDGE_SETTINGS_FILE)
+    source = judging._ProfileSource(Path(personas_dir), real_profile or _real_reader_profile_loader(admin_url))
+    profiles = evidence.run_profiles(cases, rubrics, settings.real_readers, lambda reader: source.get(template, reader))
+    return EvidenceContext(rubrics, profiles, settings.real_readers)
 
 
 def _unmeasured_diagnosis(cost: RunCost) -> str:
