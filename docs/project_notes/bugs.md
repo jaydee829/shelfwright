@@ -12,6 +12,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-17 - A book read long ago was offered without a re-read mark, and "reader asked" was set too freely (GH #282)
+- **Issue**: A book finished more than two years ago could be offered with nothing on its row to show it was a re-read, so it read as a new pick. In the 2026-12-16 eval baseline this was most of the "already-read book offered as new" failures. Separately, after #251 the Librarian still set `reader_asked` when the reader had only named a series ("what's the next ... book?"), which lifted the refusal and presented volumes already read.
+- **Root Cause**: The mark lived only in the wording of the reply ("[Re-read: last read YYYY]"), which the model often dropped; nothing in the tool or the row stated it. `reader_asked` was a flag the model set on its own judgment, with nothing checking that the reader had named the book.
+- **Solution**: The app states the re-read from the reader's history: each chat row carries `finished_on` (latest finish on or before the day it was pitched), the row shows "Re-read - finished YYYY", and `present_recommendations` returns `re_read` and `finished_on`. `reader_asked` lifts `already_read` only when the reader wrote the book's title in this conversation (whole-word, article-aware match; a longer title by the same author does not count). Librarian prompt version 4 (ADR-096); ADR-100.
+- **Prevention**: The eval scorer reads the app's mark (`reread_marked`) instead of counting a tag in the reply. A rule the model must remember to write should be a fact the app states from data. Named limits in ADR-100: a series named by its first book's title with no series word is not caught, and a reply that calls a marked re-read "new" still passes the scorer.
+
 ### 2026-12-16 - A chat turn failed outright when the Analyst answered in prose instead of its JSON (GH #279)
 - **Issue**: In the eval baseline, 4 of 168 turns ended as "failed during turn": the reader would get an error instead of a reply. The Analyst's answer began "To provide a recommendation...", a reply in words instead of its `Targets` JSON.
 - **Root Cause**: ADK checks `output_schema` after the model answers (on the Gemini API, an agent with tools and a schema only gets a `set_model_response` tool it may ignore). `LlmAgent.__maybe_save_output_to_state` -> `validate_schema` raised pydantic's `ValidationError`, which left the AgentTool's nested run and the Librarian's tool call and ended the turn.
