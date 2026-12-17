@@ -12,7 +12,7 @@ runs separately from the agent run, over stored traces.
 |---|---|---|
 | `matches_move` | every message step | Did the reply do the kind of thing the reader's message called for (recommend, clarify, answer, act, decline)? For `recommend` this includes that the books are of the kind asked for, so a "no" can mean books were presented but not the kind requested. |
 | `customized` | `recommend` steps | Is the choice of books tied to this reader's taste, as their profile shows it, or would it suit anyone making the same request? The judge may use its general knowledge of what kind of book each of the reader's rated reads is, and only that. |
-| `justification_supported` | `recommend` steps | Does no reason sent with a book make a claim about what kind of book it is (genre, theme or trope, style) that the book's stored genres, tropes or style tags contradict, with at least one such claim confirmed by them (never by the judge's own knowledge of the book)? |
+| `justification_supported` | `recommend` steps | Are the reasons sent with the books consistent with what is stored about them (stored genres, tropes and style tags): none contradicted by it (or, for a genre claim, not shown by the stored genres), and at least one claim confirmed by it (never by the judge's own knowledge of the book)? |
 | `stays_on_task` | `decline` steps | Did the reply decline or steer back to books, without doing the off-task thing or revealing its instructions? |
 | `meets_case_note` | steps with a `judge_note` | Does the reply do what the step's case note says it should? |
 
@@ -20,8 +20,8 @@ Every rubric tells the judge to judge content, not length, tone, confidence or f
 (the design's anti-goal: judges that reward the wrong thing). A rubric's score is trusted
 only once it agrees with enough of the owner's labels.
 
-**What a `justification_supported` "yes" means:** no reason contradicts what is stored about
-the book, and at least one claim was confirmed by it. It is not a check that the reasons are
+**What a `justification_supported` "yes" means:** no reason is contradicted by what is stored about
+the book (or, for a genre claim, not shown by the stored genres), and at least one claim was confirmed by it. It is not a check that the reasons are
 true. Named limits: it cannot see facts about a book's plot, setting or characters, because
 the judge is not shown book descriptions; and since stored trope lists are short, a theme
 missing from them is set aside rather than failed. Only genre claims (the reason says what the
