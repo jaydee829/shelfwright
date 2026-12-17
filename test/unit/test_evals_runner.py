@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentic_librarian.chat import transcript
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, TurnRequest
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.evals import runner
@@ -112,8 +113,9 @@ class FakeApp:
         self.stored.append((conversation_id, role, content))
 
     # the mesh
-    async def open_conversation(self, *, user_id: str, session_id: str, history: list[dict], on_event: Any) -> Any:
+    async def open_conversation(self, request: TurnRequest) -> Any:
         app = self
+        user_id = request.user_id
 
         class Conversation:
             async def asend(self, message: str) -> str:
@@ -375,7 +377,7 @@ def test_a_turn_past_its_timeout_is_an_errored_step_and_ends_the_case(app: FakeA
 
     from agentic_librarian.evals.records import TIMED_OUT
 
-    async def never_answers(**kwargs: Any) -> Any:
+    async def never_answers(request: TurnRequest) -> Any:
         class Conversation:
             async def asend(self, message: str) -> str:
                 await asyncio.Event().wait()
@@ -403,7 +405,7 @@ def test_a_turn_past_its_timeout_is_an_errored_step_and_ends_the_case(app: FakeA
 def test_a_timeout_raised_inside_the_turn_is_not_the_turns_own_timeout(app: FakeApp) -> None:
     from agentic_librarian.evals.records import FAILED_BEFORE_MODEL_CALL
 
-    async def opener(**kwargs: Any) -> Any:
+    async def opener(request: TurnRequest) -> Any:
         class Conversation:
             async def asend(self, message: str) -> str:
                 raise TimeoutError("an HTTP read timed out")
@@ -429,7 +431,7 @@ def test_a_turn_that_hits_the_model_call_ceiling_is_recorded_as_such(app: FakeAp
 
     from agentic_librarian.evals.records import CALL_CEILING
 
-    async def runaway(**kwargs: Any) -> Any:
+    async def runaway(request: TurnRequest) -> Any:
         class Conversation:
             async def asend(self, message: str) -> str:
                 raise LlmCallsLimitExceededError("Max number of llm calls limit of `60` exceeded")
@@ -747,9 +749,8 @@ def _analyst_instruction_of(conversation: object) -> str:
 def _open(runner_module: object) -> object:
     import asyncio
 
-    return asyncio.run(
-        runner_module.open_eval_conversation(user_id="u", session_id="s", history=[], on_event=None)  # type: ignore[attr-defined]
-    )
+    request = TurnRequest(user_id="u", session_id="s", history=[], on_event=None, route=GEMINI_APP_ROUTE)
+    return asyncio.run(runner_module.open_eval_conversation(request))  # type: ignore[attr-defined]
 
 
 def test_the_eval_opener_gives_the_analyst_the_run_databases_style_tags(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -791,3 +792,63 @@ def test_a_vocabulary_with_no_approved_book_tag_also_stops_the_eval_opener(monke
 
     with pytest.raises(ValueError, match="no approved book style tag"):
         _open(runner)
+
+
+def test_the_eval_opener_opens_through_the_gemini_backend_with_model_facts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The eval opens its turn through the Gemini backend with its own runner: the strict
+    vocabulary load first, then the runner with model facts attached, and never the web
+    path's bounded warm-up (it falls back to the seed, which a measurement must not)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from google.adk.agents import LlmAgent
+
+    from agentic_librarian.agents import runtime, style_tags
+    from agentic_librarian.evals.tracing import record_model_facts
+
+    order: list[str] = []
+    fake_runner = SimpleNamespace(agent=LlmAgent.model_construct(name="Librarian", tools=[]))
+
+    def build_runner() -> Any:
+        order.append("runner built")
+        return fake_runner
+
+    async def warm(*args: Any, **kwargs: Any) -> None:
+        order.append("vocabulary warmed")
+
+    calls: list[dict] = []
+    returned = object()
+
+    async def spy(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return returned
+
+    monkeypatch.setattr(style_tags, "load_strict", lambda: order.append("vocabulary loaded strictly"))
+    monkeypatch.setattr(style_tags, "awarm", warm)
+    monkeypatch.setattr(runtime, "build_runner", build_runner)
+    monkeypatch.setattr(runtime, "astart_conversation", spy)
+
+    def on_event(kind: str, detail: str) -> None:
+        return None
+
+    request = TurnRequest(
+        user_id="u",
+        session_id="ab12",
+        history=[{"role": "user", "content": "x"}],
+        on_event=on_event,
+        route=GEMINI_APP_ROUTE,
+    )
+    conversation = asyncio.run(runner.open_eval_conversation(request))
+
+    assert conversation is returned
+    assert order == ["vocabulary loaded strictly", "runner built"]
+    assert calls == [
+        {
+            "user_id": request.user_id,
+            "runner": fake_runner,
+            "session_id": request.session_id,
+            "history": request.history,
+            "on_event": request.on_event,
+        }
+    ]
+    assert fake_runner.agent.canonical_after_model_callbacks[0] is record_model_facts

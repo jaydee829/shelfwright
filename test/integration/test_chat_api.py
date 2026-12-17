@@ -35,7 +35,7 @@ def client(db_url, monkeypatch):
 
         def close(self): ...
 
-    async def _fake_open(**kwargs):
+    async def _fake_open(request):
         return _FakeConv()
 
     monkeypatch.setattr(api_main, "_open_conversation", _fake_open)
@@ -87,7 +87,7 @@ def test_usage_rows_reference_the_conversation(client, db_url, monkeypatch):
 
         def close(self): ...
 
-    async def _using_open(**kwargs):
+    async def _using_open(request):
         return _UsingConv()
 
     monkeypatch.setattr(api_main, "_open_conversation", _using_open)
@@ -187,7 +187,7 @@ def pitching(client, db_url, monkeypatch):
 
         def close(self): ...
 
-    async def _open(**kwargs):
+    async def _open(request):
         return _PitchingConv()
 
     monkeypatch.setattr(api_main, "_open_conversation", _open)
@@ -484,8 +484,8 @@ def test_two_turns_in_flight_keep_their_own_rows(pitching):
         from agentic_librarian.chat import stream
         from agentic_librarian.chat.turn import TurnPlan
 
-        async def _open(*, on_event, **kwargs):
-            return _conversation(work_id, wait)(on_event)
+        async def _open(request):
+            return _conversation(work_id, wait)(request.on_event)
 
         lines = []
         plan = TurnPlan(ctx=ctx, note="", turn_id=turn_id)
@@ -524,7 +524,7 @@ def test_the_note_lists_a_turns_books_in_the_order_the_rows_show_them(pitching):
 
         def close(self): ...
 
-    async def _open(**kwargs):
+    async def _open(request):
         return _TwoCalls()
 
     pitching["monkeypatch"].setattr(api_main, "_open_conversation", _open)
@@ -573,7 +573,7 @@ def test_a_turn_that_only_saves_a_book_gives_it_a_row_and_a_reason(pitching):
 
         def close(self): ...
 
-    async def _open(**kwargs):
+    async def _open(request):
         return _SavesOnRequest()
 
     pitching["monkeypatch"].setattr(api_main, "_open_conversation", _open)
