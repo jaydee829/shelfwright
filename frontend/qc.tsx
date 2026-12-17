@@ -216,6 +216,20 @@ const baseConversation = {
     },
   ],
 }
+// #282: `?chat=reread` is one reply with a book the reader finished years ago (its row says
+// "Re-read · finished 2021") beside two new books, one with a long title.
+const rereadMessages = [
+  { role: 'user', content: 'Something to sink into over the holidays — I would not mind an old favourite.' },
+  {
+    role: 'assistant',
+    content: 'An old friend first: **The Lantern Cartographer** — you read it in 2021, and it rewards a second pass. New to you: **Saltglass Harbour**, and **The Unhurried Ledger of the Thirteenth Lighthouse Keeper** for something slower.',
+    recommendations: [
+      rec({ pitch_id: 'r1', work_id: 'r-w1', title: 'The Lantern Cartographer', authors: ['Odile Varnay'], finished_on: '2021-03-14' }),
+      rec({ pitch_id: 'r2', work_id: 'r-w2', title: 'Saltglass Harbour', authors: ['Peregrine Holt'] }),
+      rec({ pitch_id: 'r3', work_id: 'r-w3', title: 'The Unhurried Ledger of the Thirteenth Lighthouse Keeper', authors: ['Imogen Achterberg'] }),
+    ],
+  },
+]
 // `?chat=long` repeats the exchange above to 34 messages (scroll tests for the sticky toolbar);
 // `?chat=short` is two plain messages; `?chat=empty` is no messages.
 const chatMode = new URLSearchParams(location.search).get('chat')
@@ -231,7 +245,9 @@ const conversation = {
           ]
         : chatMode === 'empty'
           ? []
-          : baseConversation.messages,
+          : chatMode === 'reread'
+            ? rereadMessages
+            : baseConversation.messages,
 }
 // #264: `?chat=dormant` opens a blank chat offering to continue the conversation above (last
 // active yesterday); `?chat=expired` opens a blank chat with nothing to continue.

@@ -651,6 +651,20 @@ eval_run_<...>` removes a kept run database (templates are refused). The spend l
   `plan_turn(user_id, *, continue_conversation=None)`. QC harness: `qc.html?chat=dormant#/`
   and `?chat=expired`.
 
+## Chat backend interface (ADR-101, GH #189 stage 1)
+- **Contract**: `chat/backend.py` (stdlib only: `TurnRequest`, `Route`, protocols,
+  `ChatBackendError`, registry `get_chat_backend` / `open_backend`). Opener = one `TurnRequest`.
+- **Gemini adapter**: `agents/gemini_chat.py` (`GeminiChatBackend`; default path leaves the
+  style-tag warm-up and runner build to `runtime.astart_conversation`; a `build_runner=` caller
+  loads the vocabulary itself). Imported at startup by `api/main.py`.
+- **Tool registry**: `agents/tool_registry.py`, a second list compared with live ADK by
+  `test/unit/test_tool_registry.py`.
+- **Golden tests (frozen)**: `test_gemini_turn_golden.py`, `test_adk_mesh_declarations.py`,
+  `adk_scripted.py`, `test/data/chat/adk_mesh_declarations.json`.
+- **Conformance suite**: `test/unit/chat_conformance.py` (steps, harness protocol, `drive_turn`),
+  `conformance_gemini.py` (harness), `test_chat_backend_conformance.py` (appendix H items; add a
+  harness to `HARNESSES`). Items 11 and 12 skip on Gemini by design.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

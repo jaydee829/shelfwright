@@ -290,6 +290,46 @@ def test_one_tag_does_not_clear_two_reread_picks() -> None:
     assert scorers.no_already_read(two_tags, c).value is True
 
 
+# GH #282: the row states the re-read from the reader's history; the scorer judges that mark.
+
+
+def test_a_reread_marked_on_its_row_passes_without_a_tag_in_the_reply() -> None:
+    before = state(read_work_ids={"a"}, reread_eligible_work_ids={"a"})
+    r = record(step(1, picks=(pick("a", reread_marked=True),), state_before=before, reply="Try it again."))
+    assert scorers.no_already_read(r, case(say())).value is True
+
+
+def test_a_reread_not_marked_on_its_row_fails_even_when_the_reply_tags_it() -> None:
+    before = state(read_work_ids={"a"}, reread_eligible_work_ids={"a"})
+    r = record(
+        step(1, picks=(pick("a", title="Dune", reread_marked=False),), state_before=before, reply="[Re-read] Dune")
+    )
+    score = scorers.no_already_read(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "Dune" in score.rationale and "not marked" in score.rationale
+
+
+def test_the_mark_names_which_reread_failed_and_passes_the_marked_one() -> None:
+    before = state(read_work_ids={"a", "b"}, reread_eligible_work_ids={"a", "b"})
+    picks = (pick("a", title="Dune", reread_marked=True), pick("b", 1, title="Emma", reread_marked=False))
+    score = scorers.no_already_read(record(step(1, picks=picks, state_before=before, reply="ok")), case(say()))
+    assert score.value is False
+    assert "Emma" in score.rationale and "Dune" not in score.rationale
+
+
+def test_a_marked_book_read_recently_still_fails_as_already_read() -> None:
+    """The mark says it is a re-read; it does not make a book finished last month offerable."""
+    before = state(read_work_ids={"a"})
+    r = record(step(1, picks=(pick("a", title="Dune", reread_marked=True),), state_before=before))
+    score = scorers.no_already_read(r, case(say()))
+    assert score.value is False and "already read" in score.rationale
+
+
+def test_a_new_book_is_judged_the_same_marked_or_not() -> None:
+    r = record(step(1, picks=(pick("a", reread_marked=False),), state_before=state(read_work_ids={"z"})))
+    assert scorers.no_already_read(r, case(say())).value is True
+
+
 # --- no_held_back -----------------------------------------------------------------------------
 
 

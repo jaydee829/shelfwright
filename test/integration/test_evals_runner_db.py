@@ -23,6 +23,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from agentic_librarian.chat.backend import TurnRequest
 from agentic_librarian.db.models import (
     TROPE_APPROVED,
     Author,
@@ -121,7 +122,7 @@ def test_message_then_save_press_records_picks_and_the_list_change(database: Eng
     ]
     sent: list[str] = []
 
-    async def open_conversation(*, user_id: str, session_id: str, history: list[dict], on_event: Any) -> Any:
+    async def open_conversation(request: TurnRequest) -> Any:
         class Conversation:
             async def asend(self, message: str) -> str:
                 sent.append(message)

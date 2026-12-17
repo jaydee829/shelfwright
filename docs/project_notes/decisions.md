@@ -4989,7 +4989,8 @@ Numbering: ADR-097 is the highest on main when written; renumber if another PR l
 - The title join has no functional index. Fine at today's catalog size; revisit at about
   100,000 works.
 - The duplicate works themselves are tracked in issue #285.
-- `reader_asked` cannot be verified by the tool; the wording is the only guard.
+- `reader_asked` cannot be verified by the tool; the wording is the only guard. (Superseded
+  by ADR-100: for a recent read the tool now checks that the reader wrote the title.)
 
 ### ADR-099: A chat specialist's answer that fails its output schema becomes a short error result for the Librarian, not a failed turn (2026-12-16)
 
@@ -5034,6 +5035,201 @@ Numbering: ADR-098 is the highest on main when written; renumber if another PR l
   direction); the tests would show it.
 - Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
   given one later.
+
+### ADR-100: A re-read is stated on the book's row from the reader's history, and `reader_asked` lifts "already_read" only when the reader wrote the book's title (2026-12-16)
+
+Numbering: ADR-099 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- GH #282. A book finished more than two years ago may be offered again, and the reader is to
+  be told it is a re-read. That lived only in the reply's wording ("[Re-read: last read
+  YYYY]"), which the Librarian often dropped: in the 2026-12-16 eval baseline it was the bulk
+  of the "already-read book offered as new" failures. The row showed nothing (its `state` is
+  the reader's To Read and verdict state, "finished" only for a book finished through the list).
+- After ADR-098 and a tighter prompt, the Librarian still set `reader_asked` when the reader
+  had only named a series ("What's the next Cradle book?") and presented volumes they had read.
+
+**Decision:**
+- One matcher, moved from `mcp/server.py` to `pitches.service`: `reread_eligibility`,
+  `completion_dates` (every finish of the work itself, or of a same-normalized-title work
+  sharing an author, in one query) and `latest_completions` (the latest of those).
+  `mcp.server` keeps `reread_eligibility` and `_latest_completions` as aliases.
+- Every chat row carries `finished_on`: the latest date the reader finished the book ON OR
+  BEFORE THE DAY IT WAS PITCHED (`suggested_at`'s UTC date). A book pitched, saved and then
+  finished was new when it was offered, so its row shows "Finished" and no mark; an import of
+  later reads does not mark old rows; a book read before the pitch and again after keeps the
+  earlier read's mark (all finishes are fetched, so the bound costs no query). It is judged
+  when the row is read, like the "because" line: no column, no migration.
+  `recommendations_for_turns` makes one history lookup for all rows of all turns; `rec_item`
+  takes the caller's history, makes one lookup when given none, and the verdict routes pass
+  `history={}` because they answer only the state. The row shows "Re-read · finished YYYY".
+- `present_recommendations` returns `re_read` and `finished_on` on every presented pick (the
+  pitch is made today, so the latest finish is the one before it), and its docstring tells the
+  Librarian to say so in the reply.
+- The eval's `Pick` records `reread_marked`; `no_already_read` passes an eligible re-read when
+  its row marked it. Records stored before the field (None) keep the tag-count rule. For new
+  records the scorer certifies the app's mark only, not the reply's wording: a reply calling a
+  marked re-read "new" passes. A reply check would be a separate scorer.
+- `reader_asked` on a pick the reader finished less than 2 years ago lifts the refusal only
+  when the reader wrote the book's title in this conversation:
+  - What the reader wrote: the running turn's message (handed to the tools through
+    `turn_context`, since it is stored only after the reply; never the app note) and their
+    messages among the newest `transcript.seed_limit()` messages of their own conversation
+    (the window the model is seeded with; one query, run only when a pick needs the check).
+  - The title (`title_match.names_title`), as whole words, folded as `fold_title` folds it but
+    with the reader's articles kept: in full or without trailing series parentheticals. A
+    title that is an article plus one word needs the article ("the road", not "road"). The
+    part before the first colon also counts when what follows is a generic subtitle ("a
+    novel", "a memoir", "a thriller", "stories", "or ...", "book/volume/part N"), or when it
+    is neither the title of another work sharing an author with the pick nor the series name
+    in the title's own numbered parenthetical. A head that is also the part before a
+    same-author work's colon is a series name and does not count, unless the title's own
+    subtitle is plain-generic ("a novel", "a memoir", "stories", "or ..."; a volume marker such
+    as "Book 2" is not).
+  - A match does not count when a series word follows it (book, books, series, saga, trilogy,
+    cycle, novels, universe, sequel, sequels, chronicles; a lone "s" skipped), or when the
+    reader wrote a longer title of another work sharing an author with the pick at that place
+    ("Dune Messiah" is not "Dune"). Those sibling titles come from one query per pick that
+    needs the check, at most 500.
+  - Otherwise the pick is refused as `already_read` with a message saying the reader has to
+    name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+- The Librarian prompt, version 4, says that for a book the reader finished recently only its
+  title, written by the reader, counts.
+
+**Consequences / residuals (named limits):**
+- A series named by its first book's title with no series word ("what's next in Red
+  Rising?") still names that book. So does a series name before a colon when the catalog has
+  no same-author work of that title and no numbered parenthetical ("Cradle" for "Cradle:
+  Unsouled"), and a head shared with another author's work ("Dune" for "Dune: House
+  Atreides", whose authors did not write "Dune").
+- An article and one word in ordinary prose still match ("on the road trip" names "The
+  Road"); a title that is a common word with no article ("It") is found in ordinary text.
+- Naming is not asking: a recent read mentioned in passing ("I loved Dune") lets
+  `reader_asked` through for it.
+- A book described without its title, or named by a short form not covered above, a
+  nickname, a translation, a misspelling or a possessive ("Dune's"), is refused; the message
+  lets the Librarian ask the reader to name it. A title written longer ago than the seed
+  window no longer counts.
+- Without a conversation (the CLI, the Claude backend today) only a turn message given to
+  `as_turn` counts, so there `reader_asked` cannot lift `already_read`.
+- The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
+  author rows, an initials-only author spelling or a variant title is not marked. A book
+  pitched and finished on the same day is marked (the bound is the pitch's day, not its time):
+  history holds dates without times, so a same-day finish cannot be ordered against the pitch.
+  The date shown is always a real finish; the word "Re-read" is not quite true when that finish
+  came after the pitch (the same day, or the next local day west of UTC), and the rule accepts
+  that small overstatement rather than miss marks on genuine re-reads.
+- Time zones: the finish date is the reader's local date and the pitch day is the pitch's UTC
+  date. West of UTC, a book pitched in the local evening (already the next UTC day) and
+  finished the next local day is still marked; east of UTC, a book finished early in the local
+  day and pitched before the UTC date rolls over is not.
+- Known false refusals, each costing the reader one retry with the title: "the Dune book"
+  (the series-word rule reads it as the series), "The Hobbit" for "The Hobbit, or There and
+  Back Again" (a comma is not treated like a colon), and a CJK title written without the
+  spaces the catalog title has.
+- A book finished through the To Read list still shows the row state "Finished" with no Save,
+  even when it is offered again as a re-read (unchanged here).
+- The mark is in the chat row only; the To Read card and the app note do not show it.
+
+### ADR-101: The chat backend interface (stage 1 of the Claude backend): one request object, a lazy registry, ADK left unwrapped, and a conformance suite run on Gemini (2026-12-16)
+
+Numbering: ADR-098 and ADR-099 are on main and ADR-100 is taken by open PR #289, which merges
+first; renumber if the order changes.
+
+**Context:**
+- GH #189, stage 1 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`. The design
+  adds a second chat provider (the Claude Messages API, on the reader's own key) behind the
+  turn the web chat and the eval already share (`chat/turn.run_turn`). Stage 1 puts only the
+  existing Gemini turn behind a provider-neutral interface and changes nothing a reader sees.
+
+**Decision:**
+- `chat/backend.py` holds the contract and imports only the standard library, so the eval and
+  `chat/` load no ADK: `Route` and `GEMINI_APP_ROUTE`, `TurnRequest`, the `ChatConversation`
+  and `ChatBackend` protocols, `Opener`, `ChatBackendError` with `ERROR_KINDS`, and the
+  registry (`get_chat_backend`, `open_backend`). The registry names a module and class and
+  imports them on first use; an unknown provider raises `ValueError("unknown chat provider
+  ...")`.
+- The opener receives one `TurnRequest` (user, session, history, `on_event`, route) instead of
+  four keywords, and a backend's `open` is an opener. `plan_turn` fixes the route to
+  `GEMINI_APP_ROUTE` until routing exists (#190); `run_turn` builds the request.
+- `agents/gemini_chat.py` is the `gemini` backend. ADK is not wrapped: it raises what it
+  raises today, and the eval's call-ceiling rule still matches ADK's class by name.
+  `api/main.py` imports the module at startup so ADK loads at deploy, not on the first turn.
+- `agents/tool_registry.py` lists each agent's tools a second time as plain data (no ADK).
+  `services.py` is unchanged, so `test_tool_registry.py` compares the two tool by tool against
+  live ADK. A later PR makes ADK read this list.
+- The conformance suite (`test/unit/chat_conformance.py`, `conformance_gemini.py`,
+  `test_chat_backend_conformance.py`) is appendix H of the design: one test per item, taking
+  a `harness` fixture parametrized over `HARNESSES`. A harness turns neutral script steps
+  (`Reply`, `CallTools`, `Fail`, `BLOCK`, `FOREVER`) into its fake model; stage 2 adds
+  `conformance_claude.py`. Stage 1 beyond the brief's sketch: the harness also exposes
+  `route`, its `rows`, `stored` and `tool_seen` recorders, and `rendezvous_tool_calls`, which
+  makes two overlapping turns wait for each other at their tool calls so the concurrency test
+  is deterministic instead of depending on thread timing.
+- The golden tests (`test_gemini_turn_golden.py`, `test_adk_mesh_declarations.py` with its
+  snapshot, `adk_scripted.py`) pin the live Gemini path. They are never edited to make a
+  refactor pass; a PR that deliberately changes a prompt or a tool declaration regenerates the
+  snapshot in that same PR.
+
+**Relation to `agents/backends/` and `AGENT_BACKEND` (ADR-045):**
+- That older, synchronous abstraction serves the one-shot pipeline and the command-line chat.
+  It is not on the web chat's or the eval's path and stays as it is. The new interface serves
+  only the turn seam; its `gemini` backend reuses `runtime.astart_conversation`, the function
+  `ADKBackend.start_conversation` also reaches. The two share no names.
+- From stage 2 the word `claude` means two things: `AGENT_BACKEND=claude` (the Claude Agent
+  SDK, on the owner's subscription, command line only) and the chat provider `claude` (the
+  Messages API). Retiring the old abstraction is a later decision.
+
+**Consequences / residuals (named limits):**
+- The suite proves the Gemini backend meets appendix H on a scripted model. It does not prove
+  anything about the real Gemini API, and it checks what the model is sent only where it says
+  so: item 2 checks that each agent's instruction contains its prompt text (the golden tests
+  pin the exact digest), and item 1 compares tool names, descriptions and required fields, not
+  parameter types. Stage 2's schema generator must test types against the snapshot itself.
+- Item 11 (no secret in a provider failure) is skipped because Gemini is handed no credential
+  in this arc; item 12 (spans to eval records) is skipped here because it needs its own
+  process and is run by `test_evals_runner.py::test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps`.
+  Neither is proven by this suite on any backend yet. Each skip is followed by `pytest.fail`,
+  and a test proves a harness that does not meet the skip condition fails both items, so the
+  first backend handed a credential, or not named `gemini`, cannot pass them with an empty body. No item is `xfail`: items 1 to 10 and 13
+  passed on Gemini, including item 5 with a history that starts with an assistant message and
+  item 10.
+- Item 9 passes with ADK's own `LlmCallsLimitExceededError` classified by name: the interface's
+  `ChatBackendError` is defined but nothing raises it in stage 1.
+- Item 10 asserts no further model call and exactly one `close` after the turn is cancelled
+  and the loop has yielded ten times. It does not show that a tool already running in a worker
+  thread stops.
+- The concurrency test opens a fresh backend per turn (as `run_turn` callers do); it proves two
+  readers' turns keep their own context and rows, not that one backend instance is safe to
+  share. The fake model's scripts are module state in `adk_scripted`, so the suite cannot run
+  its tests in parallel inside one process.
+- Still Gemini-shaped: `GeminiChatBackend(build_runner=...)` leaves the style-tag vocabulary
+  to the caller (the eval loads it strictly; a second caller must too, or its Analyst runs on
+  the seed tags); the eval checks the vocabulary before the adapter checks the route;
+  `EvalConfig.backend` is still `"adk"`; `LibrarianConversation.close`'s docstring still cites
+  `BackendConversation`.
+- Smaller deferred items: `ERROR_KINDS` repeats the `ErrorKind` literal by hand (a test guards
+  drift); `ChatBackendError` does not survive pickling; `ParameterSpec.annotation` can be a
+  string annotation (stage 2 resolves it with `typing.get_type_hints`); the tool-registry
+  comparison's agent list is fixed in the test.
+- Executed locally with the database unreachable: the conformance suite, the chat, Gemini
+  backend, golden, snapshot, tool-registry and eval-runner unit tests. CI is the gate for the
+  full unit suite and for the `db_integration` fakes, which patch the opener seam.
+- Notes for stage 2:
+  - The registry imports a provider lazily. A second backend must be imported eagerly at web
+    startup, as `gemini_chat` is in `api/main.py`, or its SDK import lands on the event loop on a
+    cold instance's first turn.
+  - Build a `ChatBackendError` outside the `except` block, or coerce an unknown kind: a
+    constructor that raises inside `except SdkError:` chains the SDK exception as `__context__`.
+  - The suite is Gemini-shaped in places: item 5 asserts ADK's one `(role, [text])` entry per
+    stored message; the recorders live in the ADK-importing `adk_scripted.py` and `record_tool`
+    patches `agents.services`; item 3 does not prove two same-step calls overlapped. A Claude
+    harness needs its own recorders and an expectation hook, not a weakened Gemini assertion.
+  - A bad or mis-cased route raises a bare `ValueError` inside `run_turn` today (a generic SSE
+    error, nothing left open). Classify it as `ChatBackendError` once routing exists (#190).
+  - `TurnRequest.history` is reader text and is left out of `repr`; `Route` carries only the
+    provider and key source today. A route that carries a key must not be `repr`'d into a log
+    line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).
 
 ### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
 

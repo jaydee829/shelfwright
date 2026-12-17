@@ -549,6 +549,80 @@ def test_a_record_stored_before_to_read_titles_existed_still_loads() -> None:
     assert loaded.steps[0].state_before.history_titles == frozenset({"Emma"})
 
 
+def _picked_step(*picks: Pick) -> StepRecord:
+    state = _state()
+    return StepRecord(
+        index=0,
+        kind="message",
+        turn_id=None,
+        text="hello",
+        reply="hi",
+        tool_calls=(),
+        model_calls=(),
+        picks=picks,
+        refusals=(),
+        state_before=state,
+        state_after=state,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+
+
+def _a_pick(**extra: Any) -> Pick:
+    return Pick(
+        pitch_id="p1",
+        work_id="w1",
+        title="Brass Meridian",
+        position=0,
+        state="none",
+        justification=None,
+        because_tropes=(),
+        because_title=None,
+        tropes=None,
+        styles=None,
+        genres=(),
+        **extra,
+    )
+
+
+def test_a_picks_reread_mark_round_trips() -> None:
+    record = CaseRecord(case_id="c", reader="cosy", steps=(_picked_step(_a_pick(reread_marked=True)),))
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(record.to_dict())))
+    assert loaded == record
+    assert loaded.steps[0].picks[0].reread_marked is True
+
+
+def test_a_pick_stored_before_the_reread_mark_existed_loads_as_unknown() -> None:
+    # Runs before GH #282 carry no such key: unknown (None), so the scorer falls back to the
+    # reply's tags for them, never "not marked".
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(_picked_step(_a_pick(reread_marked=True)),)).to_dict()
+    del stored["steps"][0]["picks"][0]["reread_marked"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded.steps[0].picks[0].reread_marked is None
+    assert loaded.steps[0].picks[0].title == "Brass Meridian"
+
+
+def test_a_record_stored_by_main_with_the_reread_mark_but_none_of_this_branchs_fields_loads() -> None:
+    # Main's records carry reread_marked but no authors, formats, call timing, interaction ids,
+    # history authors or hold-out truth; neither shape may be read as damaged.
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(_picked_step(_a_pick(reread_marked=True)),)).to_dict()
+    step = stored["steps"][0]
+    for key in ("authors", "formats"):
+        del step["picks"][0][key]
+    for key in ("state_before", "state_after"):
+        del step[key]["history_authors"]
+    del stored["holdout"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    pick = loaded.steps[0].picks[0]
+    assert (pick.reread_marked, pick.authors, pick.formats) == (True, (), None)
+    assert loaded.holdout is None and loaded.steps[0].state_before.history_authors == frozenset()
+
+
 def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:
     """The fixture with one tool span's raw (JSON-encoded) attributes replaced."""
     edited = json.loads(json.dumps(trace_json))

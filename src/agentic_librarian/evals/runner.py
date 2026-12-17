@@ -18,11 +18,12 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from agentic_librarian.chat.backend import Opener, TurnRequest
 from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.holdout import read_holdout_truth, template_key
@@ -47,12 +48,13 @@ from agentic_librarian.evals.records import (
 )
 from agentic_librarian.evals.tracing import record_model_facts
 
+if TYPE_CHECKING:
+    from google.adk.runners import Runner
+
 logger = logging.getLogger(__name__)
 
 _EMPTY: frozenset[str] = frozenset()
 EMPTY_STATE = ReaderState(_EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY)
-
-Opener = Callable[..., Awaitable[Any]]
 
 
 # --- the mesh ---------------------------------------------------------------------------------
@@ -88,27 +90,39 @@ def attach_model_facts(root: Any) -> list[Any]:
     return reached
 
 
-async def open_eval_conversation(*, user_id: str, session_id: str, history: list[dict], on_event: Any) -> Any:
+def _eval_runner() -> Runner:
+    """A fresh metered runner (``runtime.build_runner``) with model facts on every agent."""
+    from agentic_librarian.agents import runtime
+
+    runner = runtime.build_runner()
+    attach_model_facts(runner.agent)
+    return runner
+
+
+async def open_eval_conversation(request: TurnRequest) -> Any:
     """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
 
-    Like the endpoint it builds a fresh metered runner for every turn
-    (``runtime.build_runner``) and opens the conversation with ``runtime.astart_conversation``;
-    the differences are ``attach_model_facts`` on the built mesh and the style tags: passing
-    a runner skips the endpoint's ``style_tags.awarm``, and that falls back to the seed list
-    when the load is slow or fails. A measurement must not, so the vocabulary of the run's
-    database is loaded first, without that fallback; a failure raises and the step is
-    recorded as failed. The run's suite records the same vocabulary (``_template_vocabulary``).
+    Like the endpoint it opens the turn on the Gemini backend with a fresh metered runner for
+    every turn; the differences are ``attach_model_facts`` on the built mesh and the style
+    tags: passing a runner skips the endpoint's ``style_tags.awarm``, and that falls back to
+    the seed list when the load is slow or fails. A measurement must not, so the vocabulary
+    of the run's database is loaded first, without that fallback; a failure raises and the
+    step is recorded as failed. The run's suite records the same vocabulary
+    (``_template_vocabulary``).
+
+    Args:
+        request: The turn to open.
+
+    Returns:
+        The open conversation.
     """
     import asyncio
 
-    from agentic_librarian.agents import runtime, style_tags
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.agents.gemini_chat import GeminiChatBackend
 
     await asyncio.to_thread(style_tags.load_strict)
-    runner = runtime.build_runner()
-    attach_model_facts(runner.agent)
-    return await runtime.astart_conversation(
-        user_id=user_id, runner=runner, session_id=session_id, history=history, on_event=on_event
-    )
+    return await GeminiChatBackend(build_runner=_eval_runner).open(request)
 
 
 # --- one case ---------------------------------------------------------------------------------
@@ -324,8 +338,9 @@ def run_case(
         template_users: Template user id per template key (a reader's key, or its variant's).
         shift_days: Days to move the copied reader's dates forward.
         today: The day reader state is judged on.
-        open_conversation: Opens the mesh conversation (``chat.turn.run_turn``'s seam);
-            defaults to ``open_eval_conversation``.
+        open_conversation: Opens each turn's backend conversation
+            (``chat.turn.run_turn``'s seam); called with one ``TurnRequest``. Defaults to
+            ``open_eval_conversation``.
         stop: Says why the case must not go on, or None to go on.
         turn_timeout: Seconds one turn may run; None for no limit.
 

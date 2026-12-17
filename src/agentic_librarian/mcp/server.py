@@ -6,12 +6,13 @@ from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import ScalarSelect, Select, func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
+from agentic_librarian.chat import transcript
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import get_required_user_id
@@ -19,7 +20,9 @@ from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     TROPE_APPROVED,
     Author,
+    Conversation,
     Edition,
+    Message,
     ReadingHistory,
     Suggestions,
     ToRead,
@@ -35,8 +38,7 @@ from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
-from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
-from agentic_librarian.scouts.record_guard import author_listed
+from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -535,12 +537,9 @@ def get_excluded_work_ids() -> set[str]:
         return {str(wid) for wid in pitches.excluded_work_ids(session, user_id=user_id)}
 
 
-def reread_eligibility(date_completed: date, today: date | None = None) -> tuple[bool, float]:
-    """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
-    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion).
-    `today` defaults to the real date; the eval suite passes its own."""
-    years_since = ((today or date.today()) - date_completed).days / 365.25
-    return years_since > 2.0, years_since
+# The re-read rule and the history matcher live with the pitch rules (pitches.service), where
+# the chat rows use them too; these names are what the tools and the eval suite import.
+reread_eligibility = pitches.reread_eligibility
 
 
 @mcp.tool()
@@ -1053,7 +1052,7 @@ _REFUSALS = {
     ),
     "already_read": (
         "The reader finished this book less than 2 years ago. Recommend a different book. Only if the reader"
-        " named or described this book in this conversation and asked for it, call again with reader_asked=true."
+        " wrote this book's title in this conversation and asked for it, call again with reader_asked=true."
     ),
     "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
     "missing_title": (
@@ -1061,6 +1060,15 @@ _REFUSALS = {
         " this pick. Call again with it."
     ),
 }
+
+# GH #282: reader_asked was set on books the reader had not asked for (a series named, a volume
+# already read presented), so for a recent read the tool checks the reader's own words.
+_UNNAMED_READ = (
+    "The reader finished this book less than 2 years ago, and they have not written its title in this"
+    " conversation, so reader_asked does not apply. Nothing was recorded for this pick: leave it out of your"
+    " reply. If you think they want it again, tell them it is one they finished recently and that they can"
+    " name it to see it again."
+)
 
 # The titles in a refusal are catalog text (web-derived) and model text: one line, bounded.
 _MAX_ECHO_CHARS = 120
@@ -1156,7 +1164,8 @@ class RecommendationPick(BaseModel):
             "true ONLY when the reader named or described this book in this conversation and asked for it."
             " Naming a series, an author or a genre is not naming the book, and asking what to read next in a"
             " series never asks for a volume already read. It overrides the hold on recently pitched, recently"
-            " read and Not for me books."
+            " read and Not for me books; for a book the reader finished less than 2 years ago it works only when"
+            " the reader wrote the book's title in this conversation."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1179,68 +1188,58 @@ class RecommendationPick(BaseModel):
     )
 
 
-def _author_names(work: type[Work]) -> ScalarSelect:
-    """A correlated subquery for one work's author names.
+_latest_completions = pitches.latest_completions
 
-    Args:
-        work: The (aliased) `Work` entity whose contributors are collected.
 
-    Returns:
-        A scalar subquery yielding the names as one array (NULL when the work has no
-        author rows), so the names ride in the same statement as the history lookup.
-    """
+def _reader_messages_select(user_id: UUID, conversation_id: UUID) -> Select:
+    """The newest stored messages of one of the reader's own conversations, as many as the
+    model is seeded with (`transcript.seed_limit`), newest first, with their role."""
     return (
-        select(func.array_agg(Author.name))
-        .select_from(WorkContributor)
-        .join(Author, Author.id == WorkContributor.author_id)
-        .where(WorkContributor.work_id == work.id)
-        .scalar_subquery()
+        select(Message.role, Message.content)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(transcript.seed_limit())
     )
 
 
-def _latest_completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
-    """For each given work, every work of the same normalized title that this reader has
-    finished (the work itself included) with its most recent completion and both works'
-    author names. History rows are per edition, so a work counts as read when any of its
-    editions was finished. Whether a same-title work is the same book is decided by
-    `_latest_completions`, which compares the authors."""
-    pick = aliased(Work)
-    read = aliased(Work)
+def _reader_texts(session, user_id: UUID, conversation_id: UUID | None) -> list[str]:
+    """What the reader wrote in this conversation: the running turn's message, which is
+    stored only after the reply (chat/turn.py), then the stored ones; one query. With no
+    conversation (the CLI, the Claude backend) only the turn's message, if any, is known."""
+    current = turn_context.get_reader_message()
+    texts = [current] if current else []
+    if conversation_id is not None:
+        rows = session.execute(_reader_messages_select(user_id, conversation_id)).all()
+        texts.extend(content for role, content in rows if role == "user")
+    return texts
+
+
+_SIBLING_POOL = 500  # other works by the pick's authors looked at; more than any author has
+
+
+def _sibling_titles_select(work_id: UUID) -> Select:
+    """Titles of the other catalog works that share an author with `work_id`."""
+    by_pick = aliased(WorkContributor)
     return (
-        select(
-            pick.id,
-            read.id,
-            func.max(ReadingHistory.date_completed),
-            _author_names(pick),
-            _author_names(read),
+        select(Work.title)
+        .distinct()
+        .join(WorkContributor, WorkContributor.work_id == Work.id)
+        .where(
+            Work.id != work_id,
+            WorkContributor.role == "Author",
+            WorkContributor.author_id.in_(
+                select(by_pick.author_id).where(by_pick.work_id == work_id, by_pick.role == "Author")
+            ),
         )
-        .select_from(pick)
-        .join(read, _normalized_col(read.title) == _normalized_col(pick.title))
-        .join(Edition, Edition.work_id == read.id)
-        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
-        .where(ReadingHistory.user_id == user_id, pick.id.in_(work_ids))
-        .group_by(pick.id, read.id)
+        .limit(_SIBLING_POOL)
     )
 
 
-def _latest_completions(session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
-    """{work_id: latest date_completed} for the picks this reader has finished; one query.
-
-    A pick counts as finished when the reader finished it or another work with the same
-    normalized title that shares an author with it: the catalog can hold one book twice
-    (the author spelled "James S.A. Corey" and "James S. A. Corey"), and the model may
-    present the copy the reader has no history on. Same title with no author in common is
-    a different book. Authors are compared as the scouts compare them (`author_listed`)."""
-    if not work_ids:
-        return {}
-    latest: dict[UUID, date] = {}
-    for pick_id, read_id, finished, pick_authors, read_authors in session.execute(
-        _latest_completions_select(user_id, work_ids)
-    ).all():
-        same_book = pick_id == read_id or any(author_listed(name, read_authors or []) for name in (pick_authors or []))
-        if same_book and (pick_id not in latest or finished > latest[pick_id]):
-            latest[pick_id] = finished
-    return latest
+def _sibling_titles(session, work_id: UUID) -> list[str]:
+    """`_sibling_titles_select`, run: what `names_title` needs to tell "Dune" from "Dune
+    Messiah" and a series name before a colon from a title."""
+    return list(session.execute(_sibling_titles_select(work_id)).scalars())
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
@@ -1280,11 +1279,16 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     enrich_and_persist_work and present that.
 
     Returns {"presented": [{work_id, title, authors, state, because_tropes, because_title,
-    note?}], "refused": [{work_id, reason, message}]}. title and authors are the CATALOG
-    title and authors of the book that was recorded: that is the book the reader gets a row
-    for, so name that book in your reply. state is what the reader has done with the
-    book: "none", "saved", "reading", "finished" or "dismissed". A "note" means that book's
-    justification was not stored: call again for that work_id with a shorter one.
+    re_read, finished_on, note?}], "refused": [{work_id, reason, message}]}. title and
+    authors are the CATALOG title and authors of the book that was recorded: that is the
+    book the reader gets a row for, so name that book in your reply. state is what the
+    reader has done with the book: "none", "saved", "reading", "finished" or "dismissed". A
+    "note" means that book's justification was not stored: call again for that work_id with
+    a shorter one.
+
+    re_read is true when the reader has finished that book before, by their history;
+    finished_on is the date they last finished it (null when never). The book's row shows it
+    as a re-read with that year, so say in your reply that it is a re-read.
 
     because_tropes and because_title in the result are what was KEPT of the ones you sent:
     a trope that is not on the book, or a title that is not in the reader's history, is
@@ -1295,7 +1299,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     "already_read" (the reader finished it less than 2 years ago), "unknown_work" /
     "invalid_work_id" (not a catalog id), "title_mismatch" (the title is not this
     work_id's title), "missing_title", "too_many". The other books in the same call
-    are still presented.
+    are still presented. For "already_read", reader_asked lifts the refusal only when the
+    reader wrote the book's title in this conversation; when they did not, the message says
+    so.
 
     Args:
         picks: The books, at most 10. Each has work_id, title, justification, reader_asked
@@ -1332,6 +1338,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
             position = _next_turn_position(session, user_id, turn_id)
             candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
             last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
+            reader_texts: list[str] | None = None  # read once, only if a pick needs it
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
@@ -1356,14 +1363,21 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     continue
                 if work_id in seen:
                     continue  # the same book twice in one call is one row
+                # The candidate-search rule (reread_eligibility), applied here too because
+                # the model can present ids from anywhere. Unlike block_reason's holds, a
+                # To Read entry does not lift it: the book is still one they just read.
+                recently_read = work_id in last_read and not reread_eligibility(last_read[work_id])[0]
+                if reader_asked and recently_read:
+                    if reader_texts is None:
+                        reader_texts = _reader_texts(session, user_id, conversation_id)
+                    if not names_title(reader_texts, title, _sibling_titles(session, work_id)):
+                        _refuse(raw_id, "already_read", _UNNAMED_READ)
+                        continue
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
                     reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
-                    # The candidate-search rule (reread_eligibility), applied here too because
-                    # the model can present ids from anywhere. Unlike block_reason's holds, a
-                    # To Read entry does not lift it: the book is still one they just read.
-                    if reason is None and work_id in last_read and not reread_eligibility(last_read[work_id])[0]:
+                    if reason is None and recently_read:
                         reason = "already_read"
                     if reason is not None:
                         _refuse(raw_id, reason)
@@ -1392,7 +1406,11 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 )
                 if position is not None and pitch.turn_position == position:
                     position += 1
-                row = pitches.rec_item(session, pitch)
+                # Only the latest finish is at hand. The pitch is made today, so it is the one on
+                # or before the pitch; this row is read for authors and state only, and the
+                # result's finished_on comes from last_read below.
+                row = pitches.rec_item(session, pitch, history={w: [d] for w, d in last_read.items()})
+                finished_on = last_read.get(work_id)
                 item = {
                     "work_id": str(work_id),
                     # the catalog's title and authors: what the reader's row will say
@@ -1402,6 +1420,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     # what the row holds, so the Librarian never claims a dropped reason
                     "because_tropes": list(pitch.because_tropes or []),
                     "because_title": pitch.because_title,
+                    # stated from the reader's history, so the reply can say so (GH #282)
+                    "re_read": finished_on is not None,
+                    "finished_on": finished_on.isoformat() if finished_on is not None else None,
                 }
                 if problem:
                     item["note"] = problem

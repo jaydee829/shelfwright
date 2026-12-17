@@ -13,6 +13,7 @@ from agentic_librarian.pitches.title_match import (
     NO_MATCH,
     fold_title,
     match_strength,
+    names_title,
     titles_match,
 )
 
@@ -187,3 +188,127 @@ def test_a_pathological_title_is_cheap_to_compare(title):
     match_strength("b", title)
     match_strength(title, title)
     assert time.perf_counter() - started < 0.5
+
+
+# --- names_title: did the reader write this book's title? (GH #282) -------------------------------
+
+
+@pytest.mark.parametrize(
+    "texts,catalog",
+    [
+        (["Tell me about The Hollow Orrery again"], "The Hollow Orrery"),
+        # folded as the app folds titles: case, punctuation, apostrophes, a leading article
+        (["can I reread the hollow orrery?"], "The Hollow Orrery"),
+        (["I want to re-read  HOLLOW ORRERY!"], "The Hollow Orrery"),
+        (["Saint Ives's Clockwork, please"], "Saint Ives’s Clockwork"),
+        # a trailing series parenthetical is not something a reader writes
+        (["What about Unsung Gears"], "Unsung Gears (The Brass Cycle, #2)"),
+        # any of the reader's messages in the conversation counts
+        (["hello", "I loved Unsung Gears", "what next?"], "Unsung Gears (The Brass Cycle, #2)"),
+        (["The Hollow Orrery"], "The Hollow Orrery"),
+    ],
+)
+def test_names_title_finds_the_title_in_what_the_reader_wrote(texts, catalog):
+    assert names_title(texts, catalog) is True
+
+
+@pytest.mark.parametrize(
+    "texts,catalog",
+    [
+        # the eval's failure: a series named, a volume already read presented
+        (["What's the next Brass Cycle book I should read?"], "Unsung Gears (The Brass Cycle, #2)"),
+        # a series name in front of a colon is the series, not the book
+        (["Which Brass Cycle book should I listen to next?"], "Brass Cycle: Unsung Gears"),
+        # only whole words: a title inside a longer word is not named
+        (["I adore orreries"], "Orrer"),
+        (["the hollow orrerys"], "The Hollow Orrery"),
+        # described, not named
+        (["the one with the clockwork observatory"], "The Hollow Orrery"),
+        ([], "The Hollow Orrery"),
+        ([None, "", "   "], "The Hollow Orrery"),
+        (["anything"], ""),
+        (["!!!"], "!!!"),
+    ],
+)
+def test_names_title_refuses_what_does_not_name_the_book(texts, catalog):
+    assert names_title(texts, catalog) is False
+
+
+# Review of #289: a series named after its first book, a sequel containing the first book's
+# title, a one-word title after "The", and catalog subtitles.
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings",
+    [
+        # a series word right after the title makes it the series, not the book
+        (["What is the next Red Rising book?"], "Red Rising", ()),
+        (["next in the Foundation series"], "Foundation (Foundation, #1)", ()),
+        (["any more Hollow Orrery novels?"], "The Hollow Orrery", ()),
+        # the reader named a longer title by the same author that contains this one
+        (["I want Dune Messiah"], "Dune", ("Dune Messiah", "Children of Dune")),
+        # "The" + one word: the article must be written
+        (["what should I read on a road trip"], "The Road", ()),
+        (["I can not stand slow books"], "The Stand", ()),
+        # the part before the colon is another work's title by the same author
+        (["Dune again please"], "Dune: House of Sand", ("Dune",)),
+        # ... or the series name of a numbered volume
+        (["the next mistborn please"], "Mistborn: The Final Empire (Mistborn, #1)", ()),
+        # a volume-number subtitle whose head is also a sibling's head: the head is the series
+        (["what's next in Saltglass Harbour?"], "Saltglass Harbour: Book 2", ("Saltglass Harbour: Book 1",)),
+        (["more Cradle please"], "Cradle: Volume 2", ("Cradle: Volume 1",)),
+    ],
+)
+def test_names_title_refuses_a_series_a_sequel_and_a_bare_common_word(texts, catalog, siblings):
+    assert names_title(texts, catalog, siblings) is False
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings",
+    [
+        (["show me Dune again"], "Dune", ("Dune Messiah",)),
+        (["I'd like to re-read Red Rising"], "Red Rising", ()),
+        # a longer title that is NOT given as a sibling (another author's) does not interfere
+        (["I want Dune Messiah"], "Dune", ()),
+        (["I want to reread The Road"], "The Road", ()),
+        (["the stand, again please"], "The Stand", ()),
+        # two or more words after the article may match without it
+        (["memory called empire again"], "A Memory Called Empire", ()),
+        # a generic subtitle: the part before the colon is the title
+        (["I loved Project Hail Mary"], "Project Hail Mary: A Novel", ()),
+        (["Babel please"], "Babel: Or the Necessity of Violence", ()),
+        (["Saltglass Harbour again"], "Saltglass Harbour: Book 2", ()),
+        # not generic, but no other work by the author has that title
+        (["can I have Wayfarers again"], "Wayfarers: A Long Way Out", ("Record of a Spaceborn Few",)),
+        # the full title still counts
+        (["Mistborn: The Final Empire again"], "Mistborn: The Final Empire (Mistborn, #1)", ()),
+        (["The Final Empire please"], "The Final Empire (Mistborn, #1)", ()),
+    ],
+)
+def test_names_title_still_finds_a_named_book(texts, catalog, siblings):
+    assert names_title(texts, catalog, siblings) is True
+
+
+def test_names_title_residual_the_article_and_word_in_ordinary_prose():
+    """A named limit (ADR-100): the article rule needs "the road" written, and ordinary
+    prose can contain exactly that ("on the road trip"). Words alone cannot tell them apart."""
+    assert names_title(["what should I read on the road trip"], "The Road") is True
+
+
+@pytest.mark.parametrize(
+    "texts,catalog,siblings,expected",
+    [
+        # a plain-generic subtitle keeps its head whatever same-author editions exist
+        (["I loved Project Hail Mary"], "Project Hail Mary: A Novel", ("Project Hail Mary: The Graphic Novel",), True),
+        # a volume marker beside a sibling volume: the head is the series
+        (["what's next in Saltglass Harbour?"], "Saltglass Harbour: Book 2", ("Saltglass Harbour: Book 1",), False),
+        (["more Cradle please"], "Cradle: Volume 2", ("Cradle: Volume 1",), False),
+        # the volume itself, with or without the colon
+        (["Cradle: Volume 2 again"], "Cradle: Volume 2", ("Cradle: Volume 1",), True),
+        (["Cradle Volume 2 again"], "Cradle: Volume 2", ("Cradle: Volume 1",), True),
+        (["re-read Red Rising"], "Red Rising", ("Red Rising: Sons of Ares",), True),
+        (["I want Dune Messiah"], "Dune", ("Dune Messiah",), False),
+    ],
+)
+def test_names_title_sibling_heads_only_block_a_series_head(texts, catalog, siblings, expected):
+    assert names_title(texts, catalog, siblings) is expected

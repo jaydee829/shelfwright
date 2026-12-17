@@ -63,3 +63,27 @@ def test_post_to_read_rejects_two_shapes(body):
 def test_blank_title_and_author_beside_a_pitch_id_is_still_one_shape():
     req = to_read_api.AddToReadRequest(pitch_id=uuid4(), title="  ", author="")
     assert to_read_api._book_reference(req)[0] == "pitch"
+
+
+def test_a_verdict_answers_the_state_without_a_history_lookup(monkeypatch):
+    """GH #282: the routes answer only `state`, so rec_item must not run the re-read lookup."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from agentic_librarian.api import pitches as api
+    from agentic_librarian.pitches import service
+
+    lookup = MagicMock(return_value={})
+    monkeypatch.setattr(service, "completion_dates", lookup)
+    db = MagicMock()
+    monkeypatch.setattr(api, "db_manager", db)
+    session = db.get_session.return_value.__enter__.return_value
+    pitch = SimpleNamespace(id=uuid4(), user_id=uuid4(), work_id=uuid4(), status="Dismissed", suggested_at=None)
+
+    out = api._verdict(pitch.user_id, pitch.id, lambda s: pitch)
+
+    assert out == {"pitch_id": str(pitch.id), "state": "dismissed"}
+    lookup.assert_not_called()
+    # the title, the authors and the list entry: three statements, none of them history
+    assert session.execute.call_count == 3

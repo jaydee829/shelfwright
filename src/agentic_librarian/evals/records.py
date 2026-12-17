@@ -115,7 +115,9 @@ class Pick:
     ``position`` counts from 0 in the order the reader sees the rows. ``tropes`` and
     ``styles`` are None when nothing is known yet about the book. ``authors`` are the work's
     contributors with role Author; ``formats`` its distinct edition formats, None when no
-    edition has one.
+    edition has one. ``reread_marked`` is whether the row marked the book as a re-read
+    (GH #282); None in records stored before the field existed, which are judged by the
+    reply's tags instead.
     """
 
     pitch_id: str
@@ -132,6 +134,7 @@ class Pick:
     # Defaulted because records stored before 2026-12-16 do not carry them.
     authors: tuple[str, ...] = ()
     formats: tuple[str, ...] | None = None
+    reread_marked: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -650,6 +653,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 genres=tuple(genres.get(work_id) or ()),
                 authors=tuple(dict.fromkeys(authors.get(work_id, ()))),
                 formats=tuple(sorted(formats[work_id])) if work_id in formats else None,
+                reread_marked=row["finished_on"] is not None,
             )
         )
     return tuple(picks)
