@@ -45,6 +45,8 @@ DEFAULT_PRICES = constants.DEFAULT_PRICES
 # Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
 CALLS_NOT_TRACED = "steps_calls_not_traced"
 FAILED_BEFORE_CALL = "steps_failed_before_model_call"
+# The root agent's name in the turn records (ModelCall.agent).
+LIBRARIAN_AGENT = "Librarian"
 
 # More than this share of a repeat's message steps errored: a warning in the summary...
 ERROR_WARN_SHARE = 0.1
@@ -175,6 +177,8 @@ class RunSummary:
         answering_models: Per agent, the distinct model versions that answered (the
             requested model where the response named none).
         rerouted_calls: Model calls answered by another model than the one requested.
+        chained_librarian_turns: Per run, the Librarian turns that continued an Interactions
+            API interaction (``chained_librarian_turns``); all zero when the switch is off.
     """
 
     run_ids: tuple[str, ...]
@@ -193,6 +197,7 @@ class RunSummary:
     errors: tuple[RepeatErrors, ...] = ()
     answering_models: dict[str, tuple[str, ...]] = field(default_factory=dict)
     rerouted_calls: int = 0
+    chained_librarian_turns: tuple[int, ...] = ()
 
     @property
     def too_many_errors(self) -> bool:
@@ -357,6 +362,33 @@ def _answering_models(records: Iterable[CaseRecord]) -> tuple[dict[str, tuple[st
     return {agent: tuple(sorted(names)) for agent, names in sorted(models.items())}, rerouted
 
 
+def chained_librarian_turns(record: CaseRecord) -> int:
+    """The case's Librarian turns, after its first, that continued an Interactions API interaction.
+
+    Counted from the stored model calls only, so it also reads old records (0 there): a message
+    step counts when its first Librarian model call carries an interaction id and the message
+    step before it produced one. It is evidence that the switch took effect on both turns
+    (ids were returned); that the request named the previous id is what the eval's opener
+    does with them, which the records do not show.
+
+    Args:
+        record: The case record.
+
+    Returns:
+        The number of chained turns.
+    """
+    chained = 0
+    previous_produced: bool | None = None
+    for step in record.steps:
+        if step.kind != "message":
+            continue
+        ids = [call.interaction_id for call in step.model_calls if call.agent == LIBRARIAN_AGENT]
+        if previous_produced and ids and ids[0]:
+            chained += 1
+        previous_produced = any(ids)
+    return chained
+
+
 def _measured_warnings(
     errors: Sequence[RepeatErrors], rerouted: int, repeats: Sequence[RepeatResult], prices_sha256: str | None
 ) -> list[str]:
@@ -432,6 +464,9 @@ def summarise_repeats(
         errors=errors,
         answering_models=answering,
         rerouted_calls=rerouted,
+        chained_librarian_turns=tuple(
+            sum(chained_librarian_turns(r.record) for r in repeat if r.record is not None) for repeat in cases
+        ),
     )
 
 
@@ -583,6 +618,11 @@ def to_markdown(summary: RunSummary) -> str:
         lines.append(f"- {summary.rerouted_calls} calls were rerouted to another model than the one requested")
     lines += [""]
     lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
+    per_run = ", ".join(str(n) for n in summary.chained_librarian_turns)
+    lines += [
+        f"Chained Librarian turns (Interactions API): {sum(summary.chained_librarian_turns)} (per run: {per_run})",
+        "",
+    ]
     lines += [
         "A result is passed, failed, not checkable (nothing to check) or a scorer error (the scorer",
         "raised). Pass rate = passed / (passed + failed); n/a when nothing was checkable. Spread is",

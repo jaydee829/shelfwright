@@ -20,7 +20,9 @@ class GeminiChatBackend:
 
     name = "gemini"
 
-    def __init__(self, *, build_runner: Callable[[], Runner] | None = None) -> None:
+    def __init__(
+        self, *, build_runner: Callable[[], Runner] | None = None, previous_interaction_id: str | None = None
+    ) -> None:
         """Creates the backend.
 
         Args:
@@ -28,8 +30,13 @@ class GeminiChatBackend:
                 ``runtime.astart_conversation`` warms the style tags and builds the runner
                 itself. A caller that passes one (the eval) owns the style-tag load: the
                 warm-up does not run.
+            previous_interaction_id: The Interactions API interaction the Librarian continues
+                from (evaluation only, with ``CHAT_INTERACTIONS_API`` on; GH #193). It is
+                Gemini's, so it is this backend's argument, never a ``TurnRequest`` field. The
+                web chat never passes it.
         """
         self._build_runner = build_runner
+        self._previous_interaction_id = previous_interaction_id
 
     async def open(self, request: TurnRequest) -> LibrarianConversation:
         """Opens a conversation for the request.
@@ -49,10 +56,15 @@ class GeminiChatBackend:
         # (GH #220); building it here would skip that, and readers' Analyst would fall back to
         # the seed tags. runtime.astart_conversation is looked up at call time: tests patch it.
         runner = self._build_runner() if self._build_runner is not None else None
+        # Passed only when set, so the web chat's call stays exactly what it was.
+        chain = (
+            {} if self._previous_interaction_id is None else {"previous_interaction_id": self._previous_interaction_id}
+        )
         return await runtime.astart_conversation(
             user_id=request.user_id,
             runner=runner,
             session_id=request.session_id,
             history=request.history,
             on_event=request.on_event,
+            **chain,
         )

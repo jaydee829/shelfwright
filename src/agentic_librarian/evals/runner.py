@@ -24,6 +24,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from agentic_librarian.chat.backend import Opener, TurnRequest
+from agentic_librarian.chat.interactions import InteractionStore
 from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.holdout import read_holdout_truth, template_key
@@ -110,6 +111,11 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     step is recorded as failed. The run's suite records the same vocabulary
     (``_template_vocabulary``).
 
+    With ``CHAT_INTERACTIONS_API`` on (the "Interactions on" configuration), the turn continues
+    from the conversation's newest Librarian interaction in this process's store, and the
+    turn's own newest one replaces it once the reply is in (``ChainedConversation``). Off, the
+    store is never touched and the conversation is returned as the backend opened it.
+
     Args:
         request: The turn to open.
 
@@ -120,9 +126,92 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
 
     from agentic_librarian.agents import style_tags
     from agentic_librarian.agents.gemini_chat import GeminiChatBackend
+    from agentic_librarian.agents.services import librarian_uses_interactions_api
 
     await asyncio.to_thread(style_tags.load_strict)
-    return await GeminiChatBackend(build_runner=_eval_runner).open(request)
+    if not librarian_uses_interactions_api():
+        return await GeminiChatBackend(build_runner=_eval_runner).open(request)
+
+    from agentic_librarian.chat import interactions
+
+    store = interactions.interaction_store()
+    built: list[Runner] = []
+
+    def build() -> Runner:
+        built.append(_eval_runner())
+        return built[-1]
+
+    backend = GeminiChatBackend(build_runner=build, previous_interaction_id=store.get(request.session_id))
+    conversation = await backend.open(request)
+    return ChainedConversation(conversation, runner=built[-1], request=request, store=store)
+
+
+class ChainedConversation:
+    """A Librarian conversation that, after each reply, stores the turn's newest Librarian
+    interaction id for the conversation's next turn (evaluation only, GH #193).
+
+    The id is read from the turn's ADK session, in this process: the Librarian's model-response
+    events carry the response's interaction id, and the one kept is the one ADK itself would
+    continue from (``newest_librarian_interaction``). A turn that raises stores nothing.
+    """
+
+    def __init__(self, inner: Any, *, runner: Runner, request: TurnRequest, store: InteractionStore) -> None:
+        """Wraps an open conversation.
+
+        Args:
+            inner: The conversation the Gemini backend opened.
+            runner: The runner it runs on.
+            request: The turn it was opened for; its ``session_id`` is the conversation id.
+            store: Where the conversation's newest interaction id is kept.
+        """
+        self._inner = inner
+        self._runner = runner
+        self._request = request
+        self._store = store
+
+    async def asend(self, message: str) -> str:
+        """Sends the message, then stores the turn's newest Librarian interaction id.
+
+        Args:
+            message: The reader's message.
+
+        Returns:
+            The reply text.
+        """
+        from agentic_librarian.agents.runtime import APP_NAME
+
+        reply = await self._inner.asend(message)
+        session = await self._runner.session_service.get_session(
+            app_name=APP_NAME, user_id=self._request.user_id, session_id=self._request.session_id
+        )
+        newest = newest_librarian_interaction(session.events if session is not None else [], self._runner.agent.name)
+        if newest is not None:
+            self._store.put(self._request.session_id, newest)
+        return reply
+
+    def close(self) -> None:
+        """Closes the wrapped conversation."""
+        self._inner.close()
+
+
+def newest_librarian_interaction(events: list[Any], agent_name: str) -> str | None:
+    """The interaction id ADK 2.14.1 would continue the root agent's conversation from.
+
+    The same rule as ADK's ``_find_previous_interaction_state``
+    (flows/llm_flows/context/_interactions.py) for the root agent: the newest event outside
+    any branch, authored by exactly ``agent_name``, that carries an interaction id.
+
+    Args:
+        events: The session's events, oldest first.
+        agent_name: The root agent's name.
+
+    Returns:
+        The id, or None when no such event exists.
+    """
+    for event in reversed(events):
+        if not event.branch and event.author == agent_name and event.interaction_id:
+            return event.interaction_id
+    return None
 
 
 # --- one case ---------------------------------------------------------------------------------

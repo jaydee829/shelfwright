@@ -852,3 +852,153 @@ def test_the_eval_opener_opens_through_the_gemini_backend_with_model_facts(monke
         }
     ]
     assert fake_runner.agent.canonical_after_model_callbacks[0] is record_model_facts
+
+
+# --- the Interactions API switch (Task 11) ------------------------------------------------------
+
+
+class _ChainingRunner:
+    """Stands in for ADK's runner: each turn appends the Librarian's events to the session the
+    way ADK does (the model-response events carry the response's interaction id) and records
+    what the session held when the turn began."""
+
+    def __init__(self, ids: list[str], fail: bool = False) -> None:
+        from google.adk.agents import LlmAgent
+        from google.adk.sessions import InMemorySessionService
+
+        self.agent = LlmAgent.model_construct(name="Librarian", tools=[])
+        self.session_service = InMemorySessionService()
+        self.seen_at_start: list[Any] = []
+        self._ids = ids
+        self._fail = fail
+
+    async def run_async(self, user_id: str, session_id: str, new_message: Any) -> Any:
+        from google.adk.events import Event
+        from google.genai import types
+
+        from agentic_librarian.agents.runtime import APP_NAME
+
+        session = await self.session_service.get_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
+        self.seen_at_start = list(session.events)
+        if self._fail:
+            raise RuntimeError("model unavailable")
+
+        def text(value: str) -> types.Content:
+            return types.Content(role="model", parts=[types.Part(text=value)])
+
+        appended = [
+            Event(author="user", content=new_message),
+            Event(author="Librarian", content=text("calling a tool"), interaction_id=self._ids[0]),
+            # A tool result: authored by the agent, carrying no interaction id.
+            Event(author="Librarian", content=text("tool result")),
+            Event(author="Librarian", content=text("the reply"), interaction_id=self._ids[1]),
+            # An event outside the root branch is never one the Librarian chains from.
+            Event(author="Librarian", content=text("elsewhere"), interaction_id="other-branch", branch="x"),
+        ]
+        for event in appended:
+            await self.session_service.append_event(session, event)
+        yield appended[3]
+
+
+@pytest.fixture
+def chaining(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The opener with the switch on, a fresh store, and runners built from a queue."""
+    from agentic_librarian.agents import runtime, style_tags
+    from agentic_librarian.chat import interactions
+
+    monkeypatch.setenv("CHAT_INTERACTIONS_API", "on")
+    monkeypatch.setattr(style_tags, "load_strict", lambda: None)
+    store = interactions.InMemoryInteractionStore()
+    monkeypatch.setattr(interactions, "interaction_store", lambda: store)
+    runners: list[_ChainingRunner] = []
+    monkeypatch.setattr(runtime, "build_runner", lambda: runners.pop(0))
+    return store, runners
+
+
+def _chained_turn(conversation_id: str, history: list[dict], message: str = "more") -> str:
+    import asyncio
+
+    request = TurnRequest(
+        user_id="u", session_id=conversation_id, history=history, on_event=None, route=GEMINI_APP_ROUTE
+    )
+
+    async def turn() -> str:
+        conversation = await runner.open_eval_conversation(request)
+        try:
+            return await conversation.asend(message)
+        finally:
+            conversation.close()
+
+    return asyncio.run(turn())
+
+
+def test_with_interactions_on_each_turn_chains_from_the_previous_turns_newest_librarian_id(chaining: Any) -> None:
+    store, runners = chaining
+    first, second = _ChainingRunner(["a1", "a2"]), _ChainingRunner(["a3", "a4"])
+    runners.extend([first, second])
+
+    assert _chained_turn("conv-a", []) == "the reply"
+    assert store.get("conv-a") == "a2"
+    assert first.seen_at_start == []
+
+    history = [{"role": "user", "content": "more"}, {"role": "assistant", "content": "the reply"}]
+    _chained_turn("conv-a", history)
+
+    seeded = [(e.author, e.interaction_id) for e in second.seen_at_start]
+    assert seeded == [("user", None), ("Librarian", "a2")]
+    assert store.get("conv-a") == "a4"
+
+
+def test_two_conversations_through_the_opener_never_chain_from_each_other(chaining: Any) -> None:
+    store, runners = chaining
+    a1, b1, a2, b2 = (_ChainingRunner([f"{k}-1", f"{k}-2"]) for k in ("a", "b", "a2", "b2"))
+    runners.extend([a1, b1, a2, b2])
+    history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+
+    _chained_turn("conv-a", [])
+    _chained_turn("conv-b", [])
+    _chained_turn("conv-a", history)
+    _chained_turn("conv-b", history)
+
+    assert [e.interaction_id for e in a2.seen_at_start] == [None, "a-2"]
+    assert [e.interaction_id for e in b2.seen_at_start] == [None, "b-2"]
+    assert (store.get("conv-a"), store.get("conv-b")) == ("a2-2", "b2-2")
+
+
+def test_a_failed_turn_stores_no_id(chaining: Any) -> None:
+    store, runners = chaining
+    store.put("conv-a", "before")
+    runners.append(_ChainingRunner(["x", "y"], fail=True))
+
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        _chained_turn("conv-a", [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}])
+    assert store.get("conv-a") == "before"
+
+
+def test_with_interactions_off_the_opener_never_touches_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from google.adk.agents import LlmAgent
+
+    from agentic_librarian.agents import runtime, style_tags
+    from agentic_librarian.chat import interactions
+
+    monkeypatch.delenv("CHAT_INTERACTIONS_API", raising=False)
+    monkeypatch.setattr(style_tags, "load_strict", lambda: None)
+    monkeypatch.setattr(interactions, "interaction_store", lambda: pytest.fail("the store must not be used"))
+    monkeypatch.setattr(
+        runtime, "build_runner", lambda: SimpleNamespace(agent=LlmAgent.model_construct(name="Librarian", tools=[]))
+    )
+    calls: list[dict] = []
+    returned = object()
+
+    async def spy(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return returned
+
+    monkeypatch.setattr(runtime, "astart_conversation", spy)
+    request = TurnRequest(user_id="u", session_id="ab12", history=[], on_event=None, route=GEMINI_APP_ROUTE)
+
+    assert asyncio.run(runner.open_eval_conversation(request)) is returned
+    assert "previous_interaction_id" not in calls[0]

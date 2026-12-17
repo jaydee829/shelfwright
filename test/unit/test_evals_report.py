@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -516,3 +517,68 @@ def test_a_prices_file_unlike_the_runs_is_warned_about() -> None:
     assert any("prices file" in w for w in summary.warnings)
     same = summarise_repeats([repeat], PRICES, prices_sha256="0" * 64)
     assert not any("prices file" in w for w in same.warnings)
+
+
+# --- chained Librarian turns (Interactions API) ------------------------------------------------
+
+
+def _turns(*turn_calls: tuple[ModelCall, ...]) -> CaseRecord:
+    """A record with one message step per entry, each holding those model calls, a press between."""
+    case = _case("chain")
+    steps = []
+    for number, calls in enumerate(turn_calls, start=1):
+        base = _record(case, calls=calls).steps[0]
+        steps.append(replace(base, index=len(steps) + 1, turn_id=f"t{number}"))
+        steps.append(replace(base, index=len(steps) + 1, kind="press", turn_id=None, model_calls=()))
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(steps))
+
+
+def _librarian(interaction_id: str | None) -> ModelCall:
+    return ModelCall("Librarian", "m", None, 100, 10, None, interaction_id=interaction_id)
+
+
+def _critic(interaction_id: str | None) -> ModelCall:
+    return ModelCall("Critic", "m", None, 100, 10, None, interaction_id=interaction_id)
+
+
+def test_chained_turns_are_counted_from_model_calls() -> None:
+    on = _turns(
+        (_librarian("i-1"), _critic(None), _librarian("i-2")),
+        (_librarian("i-3"), _librarian("i-4")),
+        (_librarian("i-5"),),
+    )
+    off = _turns((_librarian(None),), (_librarian(None), _librarian(None)), (_librarian(None),))
+
+    # Turns 2 and 3: each one's first Librarian call carries an id and the turn before produced one.
+    assert report.chained_librarian_turns(on) == 2
+    assert report.chained_librarian_turns(off) == 0
+
+
+def test_a_turn_after_one_without_an_id_is_not_chained() -> None:
+    record = _turns((_librarian("i-1"),), (_librarian(None),), (_librarian("i-3"),), (_critic("x"), _librarian("i-4")))
+
+    # Turn 2 has none; turn 3's previous produced none; turn 4's first LIBRARIAN call carries one.
+    assert report.chained_librarian_turns(record) == 1
+
+
+def test_an_old_record_without_interaction_ids_counts_zero() -> None:
+    stored = _record(_case("old"), calls=(ModelCall("Librarian", "m", None, 1, 1, None),)).to_dict()
+    for step in stored["steps"]:
+        for call in step["model_calls"]:
+            call.pop("interaction_id", None)
+
+    assert report.chained_librarian_turns(CaseRecord.from_dict(stored)) == 0
+
+
+def test_chained_turns_are_summed_and_shown_for_every_run() -> None:
+    chained = _turns((_librarian("i-1"),), (_librarian("i-2"),))
+    case = _case("chain")
+    with_chain = [_repeat("run-1", [_result(case, {}, record=chained)]), _repeat("run-2", [_result(case, {})])]
+
+    summary = summarise_repeats(with_chain, PRICES)
+    assert summary.chained_librarian_turns == (1, 0)
+    assert "Chained Librarian turns (Interactions API): 1 (per run: 1, 0)" in to_markdown(summary)
+
+    plain = summarise_repeats(_two_repeats(), PRICES)
+    assert plain.chained_librarian_turns == (0, 0)
+    assert "Chained Librarian turns (Interactions API): 0 (per run: 0, 0)" in to_markdown(plain)

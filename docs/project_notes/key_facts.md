@@ -590,6 +590,24 @@ smoke run. Candidate configurations: `evals/configs/critic-verdict.toml`, `explo
 is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
 Explorer on `gemini-3.5-flash-lite`).
 
+A third evaluation-only switch, `CHAT_INTERACTIONS_API` (same rule: off unless `on`; production and
+the web chat never set it), puts the Librarian's model on Gemini's Interactions API
+(`Gemini(use_interactions_api=True)`; the specialists are unchanged). The eval's opener keeps each
+conversation's newest Librarian interaction id in the eval process's memory only
+(`chat/interactions.py`, no table, no migration) and seeds it on the last replayed Librarian reply,
+which is where ADK 2.14.1 looks for it (`flows/llm_flows/context/_interactions.py`); ADK then sends
+only the current turn, not the replayed history. The report's "Chained Librarian turns" line is the
+evidence it took effect (0 for every run with the switch off). Configuration:
+`evals/configs/interactions.toml`. **Data retention:** chaining needs `store=true`. ADK 2.14.1 sends
+no `store` field (checked in the installed source), so the API default applies, which google-genai
+2.34.0 documents as `store=True`: Google keeps these conversations, for 55 days by default per
+Google's documentation as of the plan (not re-verified). The eval sends made-up readers and the two
+consenting readers, whose cases are in this configuration's case set like every other; to keep them
+out, run with `--cases` naming a tag or case file that holds none of their cases (it takes one tag or
+one file, no exclusion), and restrict the base runs the same way (the case-set hash enforces it).
+Whether chaining lowers billed input tokens is the paid smoke's question: ADK stops sending the
+history, but how the service counts the context it retains was not checked.
+
 Routine run:
 1. `cases check`.
 2. `run --config evals/configs/baseline.toml --smoke` first, then `run --config ...`

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets
+from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
@@ -115,10 +116,29 @@ def _log_explorer_search(callback_context, llm_response) -> None:
     return None
 
 
+def librarian_uses_interactions_api() -> bool:
+    """Whether the evaluation-only ``CHAT_INTERACTIONS_API`` switch is on (GH #193).
+
+    On, the Librarian's model calls go through Gemini's Interactions API; the specialists stay
+    on generate_content, since each AgentTool call runs them in a fresh nested session and there
+    is nothing to chain. Read when the mesh is built, and by the eval's opener, which keeps the
+    interaction ids between turns (``chat/interactions.py``).
+    """
+    return _switched_on(INTERACTIONS_API_SETTING)
+
+
 def _gemini(model_name: str) -> Gemini:
     """Wrap a model id in an ADK Gemini model carrying the shared transient-error retry config, so
     every mesh agent rides through 429/5xx demand spikes instead of crashing the run (REC-020)."""
     return Gemini(model=model_name, retry_options=RETRY_OPTIONS)
+
+
+def _interactions_gemini(model_name: str) -> Gemini:
+    """``_gemini`` on Gemini's Interactions API: the Librarian's model with CHAT_INTERACTIONS_API on.
+
+    A separate function so the switch-off path still calls ``_gemini`` exactly as before.
+    """
+    return Gemini(model=model_name, retry_options=RETRY_OPTIONS, use_interactions_api=True)
 
 
 # --- SPECIALIST AGENTS ---
@@ -259,7 +279,11 @@ class LibrarianAgent(LlmAgent):
 
     def __init__(self, analyst, explorer, critic):
         super().__init__(
-            model=_gemini(model_for("librarian")),
+            model=(
+                _interactions_gemini(model_for("librarian"))
+                if librarian_uses_interactions_api()
+                else _gemini(model_for("librarian"))
+            ),
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
             instruction=ADK_LIBRARIAN_INSTRUCTION,

@@ -130,7 +130,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
 def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) -> None:
     from agentic_librarian.evals.config import KNOWN_SETTINGS
 
-    assert path.name in {"baseline.toml", "critic-verdict.toml", "explorer-list.toml"}
+    assert path.name in {"baseline.toml", "critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
 
@@ -579,7 +579,7 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
 def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
     baseline = load_config(CONFIGS_DIR / "baseline.toml")
     candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
-    assert {p.name for p in candidates} >= {"critic-verdict.toml", "explorer-list.toml"}
+    assert {p.name for p in candidates} >= {"critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
     for path in candidates:
         candidate = load_config(path)
         assert candidate.name == path.stem != baseline.name, path.name
@@ -592,6 +592,8 @@ def test_the_candidates_change_what_their_names_say() -> None:
     assert _differences(load_config(CONFIGS_DIR / "explorer-list.toml"), baseline) == ["settings.CHAT_EXPLORER_LIST"]
     assert load_config(CONFIGS_DIR / "critic-verdict.toml").settings["CHAT_CRITIC_VERDICT"] == "on"
     assert load_config(CONFIGS_DIR / "explorer-list.toml").settings["CHAT_EXPLORER_LIST"] == "on"
+    assert _differences(load_config(CONFIGS_DIR / "interactions.toml"), baseline) == ["settings.CHAT_INTERACTIONS_API"]
+    assert load_config(CONFIGS_DIR / "interactions.toml").settings["CHAT_INTERACTIONS_API"] == "on"
 
 
 def test_the_one_change_check_catches_zero_and_two_differences() -> None:
