@@ -410,6 +410,12 @@ def cmd_judge(args: argparse.Namespace) -> int:
         if isinstance(stop, KeyboardInterrupt):
             raise
         return INTERRUPTED_EXIT
+    except judging.EvalInputError:
+        # A refusal raised mid-pass (the client's routing check); main prints the refusal itself.
+        # Planning refusals come before any call and need no count.
+        if progress.calls:
+            print(f"stopped: refused; {calls_made(progress.calls)}; {resume}", file=sys.stderr)
+        raise
     print(f"Judge pass with {summary.model}: {calls_made(summary.calls)}.")
     _print_judge_counts(summary, chosen)
     if any(counts.errors for counts in summary.rubrics.values()):

@@ -1,6 +1,6 @@
 """A real reader's judge profile read through the judge pass's own loader, on a local Postgres.
 
-The test builds its own ``eval_base_test_judging`` database (named like a template, so the
+The test builds its own ``eval_base_00000000_test_judging`` database (named like a template, so the
 loader's name check passes; migrated to head, every table then emptied as the real template
 is) with a made-up catalog and reader, points the loader at the test server through
 ``EVAL_ADMIN_URL`` as the command reads it, and drops the database afterwards; it touches no
@@ -31,7 +31,10 @@ from alembic import command
 
 pytestmark = pytest.mark.db_integration
 
-DB_NAME = "eval_base_test_judging"
+# The zero id still matches the template name pattern but sorts before every dated template:
+# list_templates orders by name and resolve_template takes the last, so a name sorting after
+# them would be picked as the default template while this test runs.
+DB_NAME = "eval_base_00000000_test_judging"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SEEDED_ON = date(2026, 12, 1)
 

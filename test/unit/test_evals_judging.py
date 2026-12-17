@@ -1133,3 +1133,20 @@ def test_the_template_session_refuses_a_database_that_is_not_a_template(monkeypa
         with pytest.raises(RefusedError), judging.template_session(name):
             pass
     assert events == []
+
+
+def test_a_refusal_mid_pass_says_how_many_calls(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    _fake_command_client(monkeypatch, _answers(judging.ApiKeySetError("ANTHROPIC_API_KEY is set")))
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    assert cli.main(["judge", run_id, "--rubrics-dir", str(_rubrics_dir(tmp_path))]) == 1
+
+    err = capsys.readouterr().err
+    assert "1 judge call made" in err and "ANTHROPIC_API_KEY is set" in err
+    assert _feedback(run_id)["c1"] == []
