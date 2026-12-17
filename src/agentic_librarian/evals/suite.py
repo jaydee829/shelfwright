@@ -46,10 +46,12 @@ from agentic_librarian.evals.config import (
     SpendLedger,
     apply_config,
     check_budget,
+    crlf_to_lf,
     estimate_usd,
     load_prices,
     run_cost,
     step_estimate_usd,
+    text_sha256,
 )
 from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTINGS
 from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
@@ -336,10 +338,10 @@ UNSET = "(unset)"
 
 
 def _files_sha256(paths: Sequence[Path]) -> str:
-    """One digest over files' names and bytes, in name order."""
+    """One digest over files' names and bytes (CRLF read as LF, ``config.crlf_to_lf``), in name order."""
     digest = hashlib.sha256()
     for path in sorted(paths, key=lambda p: p.name):
-        digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+        digest.update(path.name.encode("utf-8") + b"\0" + crlf_to_lf(path.read_bytes()) + b"\0")
     return digest.hexdigest()
 
 
@@ -678,7 +680,7 @@ def run_suite(
     ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``,
     ``seeded_on``, ``template``, ``alembic_head``, ``personas_sha256`` (the persona files),
     ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
-    (the prices file's bytes), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
+    (the prices file's bytes; both file digests read CRLF as LF, ``config.crlf_to_lf``), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
     each chat prompt (``analyst``, ``explorer``, ``critic``, ``critic_verdict``,
     ``librarian``) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
@@ -768,7 +770,7 @@ def run_suite(
         "template_readers_sha256": hashlib.sha256(
             json.dumps(_template_reader_counts(template_url, template_users), sort_keys=True).encode()
         ).hexdigest(),
-        "prices_sha256": hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        "prices_sha256": text_sha256(Path(prices_path)),
         **prompt_params(versions),
     }
     by_id = {case.id: case for case in cases}

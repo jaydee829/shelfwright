@@ -22,7 +22,7 @@ from agentic_librarian.evals import cli, labels
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.report import CaseResult
-from agentic_librarian.evals.rubrics import Rubric
+from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 from agentic_librarian.evals.verdicts import JudgeContext
 
 MODEL = "claude-test-model"
@@ -89,6 +89,7 @@ def _judge_metadata(rubric: Rubric, judged_at: datetime | None = None, **over: s
         "rubric_version": str(rubric.version),
         "rubric_sha256": rubric.sha256,
         "judge_model": MODEL,
+        "prompt_format": str(PROMPT_FORMAT_VERSION),
         "steps": "1",
         "judged_at": (judged_at or datetime.now(UTC)).isoformat(timespec="seconds"),
     }

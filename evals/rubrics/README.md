@@ -50,7 +50,9 @@ only for rubrics that list them under `needs`:
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
 against a variant of the reader without their held-out favourites, so judging it against the
 full profile would hold the Librarian to books it could not know the reader liked. The judge
-pass counts such a case as not applicable; the hold-out grader grades hold-out cases. The
+pass counts such a case as not applicable; the hold-out grader grades hold-out cases. A case
+whose reader's profile is empty (a real reader with no rated read) is not applicable too, and
+no call is made: the judge could only answer `cannot_tell`. The
 judge pass also refuses to judge persona cases with a profile rubric when the persona files
 changed since the run (`--allow-changed-personas` judges them anyway and marks each verdict
 `personas_changed`).
@@ -84,10 +86,13 @@ case to use, and what to ignore (length, tone, confidence, formatting).
 """
 ```
 
-Unknown fields are refused. The loader records the SHA-256 of the file's bytes with every
-rubric, so the exact text behind a verdict can be identified.
+Unknown fields are refused. The loader records the SHA-256 of the file's bytes (CRLF read as
+LF, so a Windows checkout is not another version) with every rubric, so the exact text behind
+a verdict can be identified. A verdict also records `prompt_format`, the version of the code
+that wraps the rubric into a prompt (`PROMPT_FORMAT_VERSION` in `rubrics.py`), and counts only
+at the current rubric version, file, judge model and prompt format.
 `judge.toml` in this directory holds the judge's settings (the pinned model, the spacing of
-calls, attempts, and `real_readers`); it is not a rubric.
+calls, attempts, the timeout of one call, and `real_readers`); it is not a rubric.
 
 ## Changing a rubric
 

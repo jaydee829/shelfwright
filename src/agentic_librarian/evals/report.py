@@ -24,7 +24,6 @@ Like ``suite.py`` this module imports MLflow only inside ``summarise``.
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -35,7 +34,7 @@ from typing import Any
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals import constants
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices
+from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
@@ -760,7 +759,7 @@ def summarise(
     return summarise_repeats(
         repeats,
         load_prices(prices_path),
-        prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        prices_sha256=text_sha256(Path(prices_path)),
         experiment_agreement=wide[0] if wide else None,
         skipped_traces=wide[1] if wide else 0,
     )

@@ -134,7 +134,8 @@ def test_rubric_files_load_and_carry_their_digest() -> None:
     for name, rubric in loaded.items():
         path = _RUBRICS / f"{name}.v{rubric.version}.toml"
         assert rubric.name == name
-        assert rubric.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+        # Of the bytes with CRLF read as LF: a Windows working copy must not be another version.
+        assert rubric.sha256 == hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         assert rubric.question.strip().endswith("?")
         # The design's anti-goal: every rubric tells the judge to set these aside.
         for word in ("length", "tone", "confiden"):
@@ -235,6 +236,16 @@ def test_judge_settings_file_refuses_unknown_keys(tmp_path: Path, monkeypatch: p
     path.write_text('model = "m"\nreal_reader = "none"\n', encoding="utf-8")
     with pytest.raises(EvalInputError, match="real_reader"):
         load_judge_settings(path)
+
+
+def test_a_judge_call_has_a_timeout_set_in_judge_toml(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JUDGE_REAL_READERS", raising=False)
+
+    assert JudgeSettings(model="m").call_timeout_seconds == 180.0
+    assert load_judge_settings(_RUBRICS / "judge.toml").call_timeout_seconds == 180.0
+    assert re.search(r"^call_timeout_seconds = 180\.0$", (_RUBRICS / "judge.toml").read_text(encoding="utf-8"), re.M)
+    with pytest.raises(ValueError, match="call_timeout_seconds"):
+        JudgeSettings(model="m", call_timeout_seconds=0)
 
 
 def test_missing_judge_settings_file_is_named(tmp_path: Path) -> None:
@@ -712,3 +723,92 @@ def test_judge_input_is_a_plain_frozen_value() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         data.reader = "x"  # type: ignore[misc]
     assert rubrics.DEFAULT_RUBRICS == _RUBRICS
+
+
+# --- final review fix wave ----------------------------------------------------------------------
+
+
+def test_a_rubric_file_has_one_digest_whatever_its_line_endings(tmp_path: Path) -> None:
+    lf_dir, crlf_dir = tmp_path / "lf", tmp_path / "crlf"
+    lf_dir.mkdir()
+    crlf_dir.mkdir()
+    body = _BODY.format(name="customized", version=1).encode("utf-8")
+    (lf_dir / "customized.v1.toml").write_bytes(body)
+    (crlf_dir / "customized.v1.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    lf, crlf = load_rubrics(lf_dir)["customized"], load_rubrics(crlf_dir)["customized"]
+
+    assert lf.sha256 == crlf.sha256 == hashlib.sha256(body).hexdigest()
+
+
+def test_unreadable_verdict_messages_are_fixed_and_keep_no_part_of_the_answer() -> None:
+    with pytest.raises(UnreadableVerdict) as unreadable:
+        parse_verdict('{"verdict": "yes", "reason": "ok", "' + _MARKER + '": 5}')
+
+    assert _MARKER not in str(unreadable.value) and _MARKER not in unreadable.value.problem
+    assert (
+        str(unreadable.value) == "unreadable judge verdict: the verdict object has keys other than verdict and reason"
+    )
+    assert not hasattr(unreadable.value, "excerpt")
+
+
+def test_an_empty_profile_is_told_from_any_profile_with_something_in_it() -> None:
+    persona = Persona(key="cosy", description="d", likes=[], dislikes=[], history=[])
+
+    assert rubrics.profile_is_empty(rubrics.reads_section([]))
+    assert not rubrics.profile_is_empty(rubrics.reads_section([("A Title", "An Author", 4)]))
+    assert not rubrics.profile_is_empty(persona_profile(persona))
+
+
+_GOLDEN = Path(__file__).parent / "golden"
+_PROMPT_KINDS = ("plain", "profile_and_picks", "note")
+
+
+def _golden_input(kind: str) -> tuple[Rubric, JudgeInput]:
+    """One fixed synthetic input per kind of rubric (what it needs), every field the prompt can show."""
+    needs = {"plain": [], "profile_and_picks": ["reader_profile", "picks"], "note": ["note"]}[kind]
+    applies_to = ["note"] if kind == "note" else ["recommend", "clarify"]
+    rubric = Rubric(
+        name=f"golden_{kind}",
+        version=1,
+        question="Is the golden question answered?",
+        instructions="Answer yes when it is.\nAnswer no when it is not.",
+        applies_to=applies_to,
+        needs=needs,
+        sha256="0" * 64,
+    )
+    case = _case("cosy", "clarify", "recommend", notes={2: "The note asks for\ntwo lines."})
+    record = CaseRecord(
+        "c1",
+        "cosy",
+        (
+            _step(1, text="Something to read?", reply="What did you enjoy last?"),
+            _step(2, text="Cosy, please.\nNothing gory.", reply="Here are two.", picks=(_pick(), _pick("Second"))),
+        ),
+    )
+    profile = persona_profile(
+        Persona(
+            key="cosy",
+            description="Likes cosy books.",
+            likes=["warm friendships"],
+            dislikes=["gore"],
+            history=[HistoryEntry(title="The Lantern House", author="Ada Fenwick", rating=5, days_ago=3)],
+        )
+    )
+    data = judge_input(record, case, rubric, {"cosy": profile}, "send")
+    assert data is not None
+    return rubric, dataclasses.replace(data, left_out=("step 3: errored",))
+
+
+@pytest.mark.parametrize("kind", _PROMPT_KINDS)
+def test_the_prompt_is_the_golden_text_for_each_kind_of_rubric(kind: str) -> None:
+    rubric, data = _golden_input(kind)
+    golden = _GOLDEN / f"evals_judge_prompt_{kind}.txt"
+
+    prompt = build_prompt(rubric, data)
+
+    expected = golden.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert prompt + "\n" == expected, (
+        f"the prompt changed: bump PROMPT_FORMAT_VERSION (now {rubrics.PROMPT_FORMAT_VERSION}) in rubrics.py, then"
+        f" rewrite {golden.name} from build_prompt's output"
+    )

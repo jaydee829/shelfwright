@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -24,6 +25,7 @@ from agentic_librarian.evals.personas import HistoryEntry, Persona
 from agentic_librarian.evals.records import CaseRecord, ReaderState, StepRecord
 from agentic_librarian.evals.rubrics import (
     PROFILE_READS,
+    PROMPT_FORMAT_VERSION,
     JudgeSettings,
     Rubric,
     persona_profile,
@@ -239,7 +241,15 @@ def test_each_applicable_case_gets_one_feedback_per_rubric(experiment: str) -> N
         assert feedback.source.source_type == AssessmentSourceType.LLM_JUDGE
         assert feedback.source.source_id == f"claude:{MODEL}"
         assert feedback.feedback.error is None
-        assert set(feedback.metadata) == {"rubric_version", "rubric_sha256", "judge_model", "steps", "judged_at"}
+        assert set(feedback.metadata) == {
+            "rubric_version",
+            "rubric_sha256",
+            "judge_model",
+            "prompt_format",
+            "steps",
+            "judged_at",
+        }
+        assert feedback.metadata["prompt_format"] == str(PROMPT_FORMAT_VERSION)
         assert feedback.metadata["rubric_version"] == str(rubric.version)
         assert feedback.metadata["rubric_sha256"] == rubric.sha256
         assert feedback.metadata["judge_model"] == MODEL
@@ -595,7 +605,7 @@ def _fake_command_client(monkeypatch: pytest.MonkeyPatch, answer: Callable[[str]
 
     monkeypatch.setattr(judging, "ClaudeSubscriptionJudge", Fake)
     monkeypatch.setattr(judging, "require_claude_extra", lambda: None)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _clear_routing(monkeypatch)
     monkeypatch.delenv("JUDGE_REAL_READERS", raising=False)
 
 
@@ -939,10 +949,27 @@ def test_a_long_reason_is_stored_cut(experiment: str) -> None:
 # --- routing variables ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", judging.ROUTING_ENV)
+def _clear_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name in judging.ROUTING_ENV or name.startswith(judging.ROUTING_PREFIXES):
+            monkeypatch.delenv(name, raising=False)
+
+
+# The bundled CLI reads at least these CLAUDE_CODE_USE_* switches; the refusal is by prefix, so
+# one it adds later is refused too.
+_PREFIXED = (
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_SOMETHING_NEW",
+)
+
+
+@pytest.mark.parametrize("name", sorted({*judging.ROUTING_ENV, "ANTHROPIC_BASE_URL", *_PREFIXED}))
 def test_each_routing_variable_refuses_the_judge(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    for other in judging.ROUTING_ENV:
-        monkeypatch.delenv(other, raising=False)
+    _clear_routing(monkeypatch)
     monkeypatch.setenv(name, "secret-value-31")
 
     with pytest.raises(judging.ApiKeySetError) as refused:
@@ -1021,8 +1048,7 @@ def _stand_in_sdk(monkeypatch: pytest.MonkeyPatch, messages: list[Any], then: Ba
         query=query,
     )
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)
-    for name in judging.ROUTING_ENV:
-        monkeypatch.delenv(name, raising=False)
+    _clear_routing(monkeypatch)
     return state
 
 
@@ -1053,7 +1079,28 @@ def test_the_client_returns_the_final_assistant_text_with_the_briefs_options(mon
         [],
         {},
     )
-    assert options["strict_mcp_config"] is True and callable(options["stderr"]) and "env" not in options
+    assert options["strict_mcp_config"] is True and callable(options["stderr"])
+    # No transcript under ~/.claude/projects (whether SDK mode honours the flag is the live test's question).
+    assert options["extra_args"] == {"no-session-persistence": None}
+    # The CLI's own retries stay low: the pass retries, and a timed-out attempt must not hide a long CLI retry.
+    assert options["env"] == {"CLAUDE_CODE_MAX_RETRIES": str(judging.CLI_MAX_RETRIES)}
+
+
+def test_the_installed_sdk_puts_the_no_persistence_flag_on_the_cli_command_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("claude_agent_sdk")
+    import dataclasses
+
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    _clear_routing(monkeypatch)
+    options = dataclasses.replace(judging.ClaudeSubscriptionJudge(MODEL).options(), cli_path="claude-stand-in")
+
+    command = SubprocessCLITransport(prompt="p", options=options)._build_command()
+
+    assert "--no-session-persistence" in command
+    assert "--no-session-persistence=" not in " ".join(command)  # a bare flag, as the CLI's help declares it
 
 
 @pytest.mark.parametrize(
@@ -1150,3 +1197,234 @@ def test_a_refusal_mid_pass_says_how_many_calls(
     err = capsys.readouterr().err
     assert "1 judge call made" in err and "ANTHROPIC_API_KEY is set" in err
     assert _feedback(run_id)["c1"] == []
+
+
+# --- final review fix wave ----------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _private_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The judge command's log file goes to the test's own directory, never the operator's."""
+    from agentic_librarian.evals import cli
+
+    logs = tmp_path / "private-logs"
+    monkeypatch.setattr(cli, "LOG_DIR", logs)
+    return logs
+
+
+def _log_old_verdict(trace_id: str, rubric: Rubric, **metadata: str) -> None:
+    import mlflow
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    mlflow.log_feedback(
+        trace_id=trace_id,
+        name=f"judge.{rubric.name}",
+        value=True,
+        source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=f"claude:{MODEL}"),
+        metadata={"rubric_version": str(rubric.version), "rubric_sha256": rubric.sha256, **metadata},
+    )
+
+
+def test_a_verdict_of_another_prompt_format_does_not_count_as_judged(experiment: str) -> None:
+    """The pass and the report read one trust rule (verdicts), prompt format included."""
+    cases = [_case(f"c{i}", PERSONA, "recommend") for i in range(3)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    rubric = _rubric("picks_fit", ["recommend"])
+    import mlflow
+
+    run = mlflow.get_run(run_id)
+    traces = {
+        t.search_assessments("case", type="expectation")[0].expectation.value["id"]: t.info.trace_id
+        for t in mlflow.search_traces(run_id=run_id, locations=[run.info.experiment_id], return_type="list")
+    }
+    _log_old_verdict(traces["c0"], rubric)  # written before the prompt format was stamped
+    _log_old_verdict(traces["c1"], rubric, prompt_format=str(PROMPT_FORMAT_VERSION - 1))
+    _log_old_verdict(traces["c2"], rubric, prompt_format=str(PROMPT_FORMAT_VERSION))
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+
+    summary = _judge([run_id], [rubric], client, clock)
+
+    assert len(client.prompts) == 2 and summary.rubrics["picks_fit"].skipped == 1
+    judged_again = {case_id for case_id, found in _feedback(run_id).items() if len(found) == 2}
+    assert judged_again == {"c0", "c1"}
+    assert not hasattr(judging, "_already_judged")  # one function, verdicts', decides
+
+
+class _HangingJudge:
+    """Hangs on the listed calls (cancelled by the pass's timeout), answers YES on the others."""
+
+    def __init__(self, hang_on: set[int]) -> None:
+        self.calls = 0
+        self.cancelled = 0
+        self.hang_on = hang_on
+
+    async def ask(self, prompt: str) -> str:
+        import asyncio
+
+        self.calls += 1
+        if self.calls in self.hang_on:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
+        return YES
+
+
+def test_a_call_past_its_timeout_is_cancelled_and_counts_as_a_failed_attempt(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    client = _HangingJudge(hang_on={1})
+
+    summary = _judge(
+        [run_id], [_rubric("picks_fit", ["recommend"])], client, clock, settings=_settings(call_timeout_seconds=0.05)
+    )
+
+    assert (client.calls, client.cancelled) == (2, 1)
+    assert summary.rubrics["picks_fit"].yes == 1 and summary.calls == 2
+    assert 30.0 in clock.sleeps  # the timed-out attempt was retried after the first wait
+
+
+def test_every_attempt_past_its_timeout_writes_an_error_feedback_saying_so(experiment: str) -> None:
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+    clock = FakeClock()
+    client = _HangingJudge(hang_on={1, 2})
+
+    summary = _judge(
+        [run_id],
+        [_rubric("picks_fit", ["recommend"])],
+        client,
+        clock,
+        settings=_settings(call_timeout_seconds=0.05, max_attempts=2),
+    )
+
+    (feedback,) = _feedback(run_id)["c1"]
+    error = feedback.feedback.error
+    assert error.error_code == "JudgeCallError" and "(status: timeout)" in error.error_message
+    assert summary.rubrics["picks_fit"].errors == 1 and client.cancelled == 2
+
+
+def test_a_cancelled_call_closes_the_sdk_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import types
+
+    state = {"closed": False}
+
+    async def query(*, prompt: str, options: Any) -> Any:
+        try:
+            await asyncio.sleep(3600)
+            yield None  # pragma: no cover - never reached
+        finally:
+            state["closed"] = True
+
+    module = types.ModuleType("claude_agent_sdk")
+    module.__dict__.update(
+        AssistantMessage=_AssistantMessage,
+        ClaudeAgentOptions=_Options,
+        RateLimitEvent=_RateLimitEvent,
+        ResultError=_ResultError,
+        ResultMessage=_ResultMessage,
+        TextBlock=_TextBlock,
+        query=query,
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)
+    _clear_routing(monkeypatch)
+
+    async def run() -> None:
+        await asyncio.wait_for(judging.ClaudeSubscriptionJudge(MODEL).ask("p"), timeout=0.05)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(run())
+    assert state["closed"]
+
+
+def test_the_plan_carries_an_estimated_duration(experiment: str) -> None:
+    cases = [_case(f"c{i}", PERSONA, "recommend") for i in range(3)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    clock = FakeClock()
+    plans: list[judging.JudgePlan] = []
+
+    _judge([run_id], [_rubric("picks_fit", ["recommend"])], FakeJudge(YES, clock), clock, announce=plans.append)
+
+    (plan,) = plans
+    assert plan.calls == 3
+    assert plan.estimated_seconds == 3 * max(judging.SECONDS_PER_CALL_ESTIMATE, 2.0)
+
+
+def test_the_command_prints_an_estimate_first_and_elapsed_time_with_progress(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import cli
+
+    cases = [_case(f"c{i:02}", PERSONA, "recommend") for i in range(11)]
+    run_id = _log_run(experiment, [(c, _record(c)) for c in cases])
+    _fake_command_client(monkeypatch, lambda prompt: YES)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    assert cli.main(["judge", run_id, "--rubrics-dir", str(_rubrics_dir(tmp_path))]) == 0
+
+    out = capsys.readouterr().out
+    assert "Estimated duration: about 5 minutes" in out  # 11 calls at 24 s, rounded up to the minute
+    assert "an estimate" in out
+    assert out.index("Estimated duration") < out.index("progress:")
+    assert re.search(r"progress: 10 of 11 pairs, \d+:\d\d elapsed", out)
+    assert re.search(r"progress: 11 of 11 pairs, \d+:\d\d elapsed", out)
+
+
+def test_third_party_log_lines_during_the_pass_reach_the_private_log_not_the_terminal(
+    experiment: str,
+    store: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    _private_logs: Path,
+) -> None:
+    from agentic_librarian.evals import cli
+
+    case = _case("c1", PERSONA, "recommend")
+    run_id = _log_run(experiment, [(case, _record(case))])
+
+    def noisy(prompt: str) -> str:
+        # What claude_agent_sdk logs at ERROR when a CLI line fails to parse: it quotes the line.
+        logging.getLogger("claude_agent_sdk._internal.query").error("Fatal error in message reader: %s", MARKER)
+        logging.getLogger("mlflow.tracing").warning("trace %s", MARKER)
+        return YES
+
+    _fake_command_client(monkeypatch, noisy)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    assert cli.main(["judge", run_id, "--rubrics-dir", str(_rubrics_dir(tmp_path))]) == 0
+
+    out, err = capsys.readouterr()
+    assert MARKER not in out + err
+    assert "picks_fit: judged 1" in out  # the suite's own lines still reach the terminal
+    (log_file,) = _private_logs.glob("*.log")
+    assert MARKER in log_file.read_text(encoding="utf-8")
+
+
+def test_a_profile_rubric_on_an_empty_profile_is_not_applicable_and_sends_nothing(experiment: str) -> None:
+    from agentic_librarian.evals import rubrics as rubrics_module
+
+    real = _case("real-1", REAL, "recommend")
+    run_id = _log_run(experiment, [(real, _record(real))])
+    clock = FakeClock()
+    client = FakeJudge(YES, clock)
+    profile_rubric = _rubric("customized", ["recommend"], ["reader_profile"])
+
+    summary = _judge(
+        [run_id],
+        [profile_rubric, _rubric("picks_fit", ["recommend"])],
+        client,
+        clock,
+        real_profile=lambda template, key: rubrics_module.reads_section([]),
+    )
+
+    counts = summary.rubrics["customized"]
+    assert len(client.prompts) == 1  # picks_fit only
+    assert (counts.not_applicable, counts.empty_profile, counts.judged) == (1, 1, 0)
+    line = counts.line("customized")
+    assert "not applicable 1 (1 of them: the reader's profile holds nothing to judge against)" in line
+    assert REAL not in line and "real-1" not in line

@@ -26,11 +26,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hashlib
 import logging
+import math
 import os
 import re
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -63,6 +64,7 @@ from agentic_librarian.evals.config import (
     estimate_usd,
     load_config,
     load_prices,
+    text_sha256,
 )
 from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
@@ -341,7 +343,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     summary = report.summarise_repeats(
         repeats,
         load_prices(args.prices),
-        prices_sha256=hashlib.sha256(Path(args.prices).read_bytes()).hexdigest(),
+        prices_sha256=text_sha256(Path(args.prices)),
         experiment_agreement=wide[0] if wide else None,
         skipped_traces=wide[1] if wide else 0,
     )
@@ -500,13 +502,16 @@ def cmd_judge(args: argparse.Namespace) -> int:
     """Judge the stored cases of runs with Claude on the owner's subscription; print counts only.
 
     Refuses before anything else when the ``claude`` extra is missing or a variable that routes
-    the call away from the subscription is set (``judging.ROUTING_ENV``). Prints the plan
-    (calls and judge model) before the first call, a progress line every
-    ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts at the end. No line names a case,
-    a rationale or a reply: verdicts and reasons live on the traces in MLflow. When the pass
-    stops early (a subscription limit, failures in a row, MLflow unwritable) it prints why and
-    how many calls were made and exits 1; on Ctrl-C the same line, exit 130. What was written
-    stays, and the same command resumes.
+    the call away from the subscription is set (``judging.refuse_api_key``). Prints the plan
+    (calls and judge model) and an estimated duration before the first call, a progress line
+    with the elapsed time every ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts at the
+    end. While the pass runs, everything printed or logged goes to a private log file under
+    ``LOG_DIR`` (``run_logging``): only this command's own lines and ``evals.terminal``'s reach
+    the terminal, so a library's log line (the SDK quotes a CLI output line it cannot parse)
+    does not. No line names a case, a rationale or a reply: verdicts and reasons live on the
+    traces in MLflow. When the pass stops early (a subscription limit, failures in a row, MLflow
+    unwritable) it prints why and how many calls were made and exits 1; on Ctrl-C the same
+    line, exit 130. What was written stays, and the same command resumes.
     """
     from agentic_librarian.evals import judging
     from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
@@ -525,18 +530,27 @@ def cmd_judge(args: argparse.Namespace) -> int:
     import mlflow
 
     mlflow.set_tracking_uri(tracking_uri)
+    started = time.monotonic()
+    terminal: list[TextIO] = [sys.stdout]
+
+    def say(line: str) -> None:
+        print(line, file=terminal[0], flush=True)
 
     def announce(plan: judging.JudgePlan) -> None:
-        print(
+        say(
             f"Plan: {plan.calls} judge call{'' if plan.calls == 1 else 's'} over {plan.cases} cases with"
             f" {plan.model} (up to {plan.max_attempts} attempts each); real readers: {settings.real_readers}."
-            " No dollars against the caps; the calls draw on the subscription's limits.",
-            flush=True,
+            " No dollars against the caps; the calls draw on the subscription's limits."
+        )
+        minutes = math.ceil(plan.estimated_seconds / 60)
+        say(
+            f"Estimated duration: about {minutes} minute{'' if minutes == 1 else 's'} with no retry (an estimate:"
+            f" {judging.SECONDS_PER_CALL_ESTIMATE:.0f} s a call, from one measured call that included the CLI's start)."
         )
 
     def on_progress(done: int, total: int) -> None:
         if done % JUDGE_PROGRESS_EVERY == 0 or done == total:
-            print(f"progress: {done} of {total}", flush=True)
+            say(f"progress: {done} of {total} pairs, {_elapsed(time.monotonic() - started)} elapsed")
 
     def calls_made(calls: int) -> str:
         return f"{calls} judge call{'' if calls == 1 else 's'} made"
@@ -544,19 +558,22 @@ def cmd_judge(args: argparse.Namespace) -> int:
     resume = "the verdicts written so far stay on their traces; run the same command again to resume"
     progress = judging.JudgeProgress()
     try:
-        summary = judging.judge_runs(
-            args.run_ids,
-            chosen,
-            settings,
-            client,
-            cases=args.cases,
-            rerun=args.rerun,
-            allow_changed_personas=args.allow_changed_personas,
-            personas_dir=args.personas_dir,
-            announce=announce,
-            on_progress=on_progress,
-            progress=progress,
-        )
+        with run_logging("judge") as log:
+            terminal[0] = log.terminal
+            say(f"Log file: {log.path}")
+            summary = judging.judge_runs(
+                args.run_ids,
+                chosen,
+                settings,
+                client,
+                cases=args.cases,
+                rerun=args.rerun,
+                allow_changed_personas=args.allow_changed_personas,
+                personas_dir=args.personas_dir,
+                announce=announce,
+                on_progress=on_progress,
+                progress=progress,
+            )
     except judging.JudgePassStopped as stopped:
         _print_judge_counts(stopped.summary, chosen)
         print(f"stopped: {stopped.reason}; {calls_made(stopped.calls)}; {resume}", file=sys.stderr)
@@ -579,13 +596,21 @@ def cmd_judge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _elapsed(seconds: float) -> str:
+    """``m:ss``, or ``h:mm:ss`` from an hour on."""
+    whole = int(seconds)
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{secs:02}" if hours else f"{minutes}:{secs:02}"
+
+
 def _print_judge_counts(summary: Any, chosen: Sequence[Any]) -> None:
     for name, counts in summary.rubrics.items():
         print(counts.line(name))
     if any("reader_profile" in rubric.needs for rubric in chosen):
         print(
-            "Rubrics that need the reader's profile count hold-out cases as not applicable: the hold-out grader"
-            " grades those."
+            "Rubrics that need the reader's profile count hold-out cases as not applicable (the hold-out grader"
+            " grades those), and cases whose reader's profile is empty (the judge could only answer cannot tell)."
         )
 
 

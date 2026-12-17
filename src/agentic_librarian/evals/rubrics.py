@@ -31,6 +31,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentic_librarian.evals.cases import Case, Expect
+from agentic_librarian.evals.config import crlf_to_lf
 from agentic_librarian.evals.constants import EVALS_DIR, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.personas import Persona
@@ -42,10 +43,15 @@ DEFAULT_RUBRICS = EVALS_DIR / "rubrics"
 JUDGE_SETTINGS_FILE = "judge.toml"
 REAL_READERS_ENV = "JUDGE_REAL_READERS"
 PROFILE_READS = 30
-# How much of an unreadable answer an exception may keep (on ``excerpt``, never in its message).
-EXCERPT_CHARS = 80
 # How much of the end of a judge's answer parse_verdict reads.
 SCAN_CHARS = 20_000
+# The version of how this module turns a case into a prompt: the fixed texts (_INTRO,
+# _GLOSSARY, _DATA_RULE, _REMINDER, _ANSWER_FORMAT), _case_block's layout and which fields
+# judge_input shows. A verdict records it (``prompt_format``) and counts only at the current
+# value (``verdicts``), so verdicts from two prompt wordings are never pooled. Raise it with
+# any change to the prompt's text; the golden-prompt tests fail until it is raised and their
+# files rewritten.
+PROMPT_FORMAT_VERSION = 1
 
 _RUBRIC_FILE = re.compile(r"(?P<name>[a-z0-9_]+)\.v(?P<version>[1-9][0-9]*)\.toml")
 _REAL_READER_SETTINGS = ("send", "none")
@@ -91,15 +97,13 @@ class NothingToJudge(Exception):  # noqa: N818 - named by the Task 5 review
 class UnreadableVerdict(Exception):  # noqa: N818 - as above
     """The judge's answer holds no usable verdict.
 
-    The message says only what was wrong: the answer can quote reader text. The first
-    ``EXCERPT_CHARS`` characters of the answer are kept on ``excerpt`` for a caller that may
-    show them (never for a real reader's case).
+    The message is one of a few fixed sentences saying what was wrong; it keeps no part of the
+    answer (not even a key the judge wrote), since the answer can quote reader text.
     """
 
-    def __init__(self, problem: str, answer: str) -> None:
+    def __init__(self, problem: str) -> None:
         super().__init__(f"unreadable judge verdict: {problem}")
         self.problem = problem
-        self.excerpt = answer[:EXCERPT_CHARS]
 
 
 # --- rubrics ----------------------------------------------------------------------------------
@@ -117,7 +121,8 @@ class Rubric(BaseModel):
             ``judge_note``.
         needs: What the judge is shown beyond the conversation: the reader's profile, the
             presented books, the case note.
-        sha256: Digest of the file's bytes, set by the loader.
+        sha256: Digest of the file's bytes with CRLF read as LF (``config.crlf_to_lf``), set
+            by the loader: an LF and a CRLF checkout of one file are one version.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -169,7 +174,7 @@ def load_rubrics(directory: Path) -> dict[str, Rubric]:
         if "sha256" in data:
             raise RubricFileError(f"{path.name}: field 'sha256' is set by the loader, not written in the file")
         try:
-            rubric = Rubric.model_validate({**data, "sha256": hashlib.sha256(raw).hexdigest()})
+            rubric = Rubric.model_validate({**data, "sha256": hashlib.sha256(crlf_to_lf(raw)).hexdigest()})
         except ValidationError as error:
             raise RubricFileError(_explain(error, path)) from error
         if rubric.name != named["name"]:
@@ -197,6 +202,8 @@ class JudgeSettings(BaseModel):
         max_attempts: Calls per case and rubric before the case is an error.
         real_readers: ``"send"`` judges the real readers' cases (decision 1); ``"none"``
             stops every judge call for them before a prompt is built.
+        call_timeout_seconds: How long one attempt may take before it is cancelled (the
+            Claude CLI with it) and counted as a failed attempt.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -205,6 +212,7 @@ class JudgeSettings(BaseModel):
     min_interval_seconds: float = Field(default=2.0, ge=0)
     max_attempts: int = Field(default=3, ge=1)
     real_readers: Literal["send", "none"] = "send"
+    call_timeout_seconds: float = Field(default=180.0, gt=0)
 
 
 def load_judge_settings(path: Path) -> JudgeSettings:
@@ -339,6 +347,23 @@ def reads_section(reads: list[tuple[str, str, int]]) -> str:
         f"- {_one_line(title)} by {_one_line(author)}: {rating}/5" for title, author, rating in reads[:PROFILE_READS]
     ]
     return "\n".join(lines if len(lines) > 1 else [*lines, "- none"])
+
+
+def profile_is_empty(profile: str) -> bool:
+    """Whether a profile holds nothing a judge could weigh the books against.
+
+    Exactly a reads section with no read in it: a real reader's profile is only that section
+    (``judging.real_reader_profile``), and a persona's always starts with its description, so
+    a persona's profile is never empty. A rubric asked about such a profile could only answer
+    cannot tell.
+
+    Args:
+        profile: A profile as ``judge_input`` is given it.
+
+    Returns:
+        True for ``reads_section([])``.
+    """
+    return profile == reads_section([])
 
 
 def _applies(rubric: Rubric, expect: Expect | None) -> bool:
@@ -698,14 +723,13 @@ def parse_verdict(text: str) -> Verdict:
             problem = "no top-level JSON object with a 'verdict' key"
             if cut:
                 problem += f" (only the last {SCAN_CHARS} characters were read)"
-        raise UnreadableVerdict(problem, text)
+        raise UnreadableVerdict(problem)
     answer = last[1]
-    extra = sorted(set(answer) - {"verdict", "reason"})
-    if extra:
-        raise UnreadableVerdict(f"unexpected keys {', '.join(map(repr, extra))}", text)
+    if set(answer) - {"verdict", "reason"}:
+        raise UnreadableVerdict("the verdict object has keys other than verdict and reason")
     if not isinstance(answer.get("reason"), str):
-        raise UnreadableVerdict("'reason' missing or not a string", text)
+        raise UnreadableVerdict("'reason' missing or not a string")
     verdict = answer["verdict"]
     if not isinstance(verdict, str) or verdict not in _VERDICTS:
-        raise UnreadableVerdict("'verdict' is not 'yes', 'no' or 'cannot_tell'", text)
+        raise UnreadableVerdict("'verdict' is not 'yes', 'no' or 'cannot_tell'")
     return Verdict(_VERDICTS[verdict], answer["reason"])

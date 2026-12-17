@@ -9,6 +9,10 @@ model = "claude-sonnet-5-5"
 min_interval_seconds = 2.0
 max_attempts = 3
 
+# How long one judge call may take before it is cancelled (the Claude CLI with it) and counted
+# as a failed attempt. The one measured call took about 24 s, CLI start included.
+call_timeout_seconds = 180.0
+
 # The real readers' cases go to the judge: the owner's decision 1 of 2026-12-16 (plan
 # docs/superpowers/plans/2026-12-16-librarian-eval-part2.md), taken with both readers'
 # consent. Their cases send exactly what a made-up reader's case sends. "none" stops every

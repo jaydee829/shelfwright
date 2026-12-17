@@ -21,7 +21,7 @@ from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import ModelPrice, Prices
 from agentic_librarian.evals.records import CaseRecord, ModelCall, Pick, ReaderState, StepRecord
 from agentic_librarian.evals.report import CaseResult, RepeatResult, summarise_repeats, to_markdown
-from agentic_librarian.evals.rubrics import Rubric
+from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 from agentic_librarian.evals.verdicts import JudgeContext
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
@@ -708,12 +708,15 @@ def _feedback(
     created: int | None = None,
     error: bool = False,
     rationale: str | None = None,
+    prompt_format: str | None = str(PROMPT_FORMAT_VERSION),
 ) -> Any:
     from mlflow.entities import AssessmentError, AssessmentSource, AssessmentSourceType, Feedback
 
     metadata = None
     if kind == "LLM_JUDGE":
         metadata = {"rubric_version": version, "rubric_sha256": sha, "judge_model": model}
+        if prompt_format is not None:
+            metadata["prompt_format"] = prompt_format
         if at is not None:
             metadata["judged_at"] = at
     return Feedback(
@@ -788,6 +791,17 @@ def test_a_verdict_from_another_model_file_or_version_does_not_count() -> None:
 
     assert result.scores == {} and result.errors == frozenset()
     assert result.uncounted_judges == {"judge.cur", "judge.customised"}
+
+
+def test_a_verdict_from_another_prompt_format_or_none_does_not_count() -> None:
+    """The prompt's wording is part of what a verdict measured (rubrics.PROMPT_FORMAT_VERSION)."""
+    older_format = _feedback("judge.cur", True, kind="LLM_JUDGE", prompt_format=str(PROMPT_FORMAT_VERSION - 1))
+    unstamped = _feedback("judge.cur", True, kind="LLM_JUDGE", prompt_format=None)
+
+    for feedback in (older_format, unstamped):
+        result = report._case_result(_Trace([_expectation(), feedback]), CONTEXT)
+
+        assert result.scores == {} and result.errors == frozenset() and result.uncounted_judges == {"judge.cur"}
 
 
 def test_an_error_from_another_version_is_not_a_scorer_error_either() -> None:
@@ -902,7 +916,12 @@ def test_a_human_label_does_not_overwrite_the_judge_score(mlflow_store: str, tmp
             trace_id = span.trace_id
         mlflow.flush_trace_async_logging()
         mlflow.log_expectation(trace_id=trace_id, name="case", value=case.model_dump(mode="json"))
-    metadata = {"rubric_version": "2", "rubric_sha256": SHA, "judge_model": JUDGE_MODEL}
+    metadata = {
+        "rubric_version": "2",
+        "rubric_sha256": SHA,
+        "judge_model": JUDGE_MODEL,
+        "prompt_format": str(PROMPT_FORMAT_VERSION),
+    }
     mlflow.log_feedback(trace_id=trace_id, name="pick_count", value=True)
     mlflow.log_feedback(
         trace_id=trace_id,

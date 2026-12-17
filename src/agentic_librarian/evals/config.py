@@ -12,6 +12,7 @@ loaded before ``tracing.configure_tracing`` runs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -128,6 +129,21 @@ class EvalConfig(_Strict):
                 f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
             )
         return self
+
+
+def crlf_to_lf(data: bytes) -> bytes:
+    """``data`` with every CRLF read as LF.
+
+    A file's digest must not depend on the checkout: ``core.autocrlf`` or an editor can give a
+    Windows working copy CRLF where the repository holds LF. LF bytes come back unchanged, so a
+    digest taken of an LF file before this normalisation existed is still the same digest.
+    """
+    return data.replace(b"\r\n", b"\n")
+
+
+def text_sha256(path: Path) -> str:
+    """The sha256 of a text file's bytes, CRLF read as LF (``crlf_to_lf``)."""
+    return hashlib.sha256(crlf_to_lf(Path(path).read_bytes())).hexdigest()
 
 
 def load_config(path: Path) -> EvalConfig:

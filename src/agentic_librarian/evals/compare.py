@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentic_librarian.evals import report, review
-from agentic_librarian.evals.config import Prices, load_prices
+from agentic_librarian.evals.config import Prices, load_prices, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import PREFERENCE_NAME, PREFERENCE_OPTIONS, Agreement, count_preferences
 from agentic_librarian.evals.report import RepeatResult, RunSummary, Tally
@@ -778,8 +778,6 @@ def compare_sides(
         EvalInputError: If a run cannot be read.
         SideMismatch: If the sides are not like for like.
     """
-    import hashlib
-
     from mlflow.exceptions import MlflowException
 
     base = [_read(run_id, judge) for run_id in base_run_ids]
@@ -801,7 +799,7 @@ def compare_sides(
         base,
         candidate,
         load_prices(prices_path),
-        prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        prices_sha256=text_sha256(Path(prices_path)),
         base_agreement=wide[0][0] if wide[0] else None,
         candidate_agreement=wide[1][0] if wide[1] else None,
         skipped_traces=skipped,

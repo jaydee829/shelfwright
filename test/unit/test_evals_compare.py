@@ -32,7 +32,7 @@ from agentic_librarian.evals.config import ModelPrice, Prices
 from agentic_librarian.evals.labels import count_preferences
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
 from agentic_librarian.evals.report import CaseResult, RepeatResult
-from agentic_librarian.evals.rubrics import Rubric
+from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import JudgeContext
 
@@ -359,7 +359,12 @@ def _judge_feedback(
         name=name,
         value=value,
         source=AssessmentSource(source_type=AssessmentSourceType.LLM_JUDGE, source_id=f"claude:{model}"),
-        metadata={"rubric_version": version, "rubric_sha256": sha, "judge_model": model},
+        metadata={
+            "rubric_version": version,
+            "rubric_sha256": sha,
+            "judge_model": model,
+            "prompt_format": str(PROMPT_FORMAT_VERSION),
+        },
         rationale=rationale,
     )
 

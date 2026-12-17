@@ -7,9 +7,12 @@ they agree on one rule:
 
 * A verdict COUNTS for a rubric when it is ``LLM_JUDGE`` feedback named ``judge.<rubric>``,
   without an error, from the judge model in the current settings (source id
-  ``claude:<model>``), carrying the rubric's current ``rubric_version`` and ``rubric_sha256``.
-  Of several that count, the latest by ``judged_at`` wins (the assessment's creation time
-  when ``judged_at`` is missing or unreadable); a tie is broken by creation time, then id.
+  ``claude:<model>``), carrying the rubric's current ``rubric_version`` and ``rubric_sha256``
+  and the current ``prompt_format`` (``rubrics.PROMPT_FORMAT_VERSION``: how the prompt around
+  the rubric was assembled). A verdict without ``prompt_format`` does not count. Of several
+  that count, the latest by ``judged_at`` wins (the assessment's creation time when
+  ``judged_at`` is missing or unreadable); a tie is broken by creation time, then id. The
+  judge pass asks the same rule (``counts_as_verdict``) whether a pair is already judged.
 * An error feedback is a scorer error only when it is the current judge's at the current
   rubric AND no verdict counts for that rubric on the trace.
 * Anything else from the judge (another version, file or model; a rubric no file defines)
@@ -31,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from agentic_librarian.evals.rubrics import Rubric
+from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 
 FEEDBACK_PREFIX = "judge."
 SOURCE_PREFIX = "claude:"
@@ -82,7 +85,42 @@ def _is_current(assessment: Any, rubric: Rubric, model: str) -> bool:
         assessment.source.source_id == SOURCE_PREFIX + model
         and metadata.get("rubric_version") == str(rubric.version)
         and metadata.get("rubric_sha256") == rubric.sha256
+        and metadata.get("prompt_format") == str(PROMPT_FORMAT_VERSION)
     )
+
+
+def counts_as_verdict(assessment: Any, rubric: Rubric, model: str) -> bool:
+    """Whether one feedback is a verdict that counts for ``rubric`` (the rule in the module docstring).
+
+    Args:
+        assessment: A feedback assessment of the trace (any name, any source).
+        rubric: The rubric as loaded now.
+        model: The pinned judge model.
+
+    Returns:
+        True for error-free ``LLM_JUDGE`` feedback named ``judge.<rubric>`` at the current
+        rubric version, rubric file, judge model and prompt format.
+    """
+    return (
+        _source_type(assessment) == "LLM_JUDGE"
+        and assessment.name == FEEDBACK_PREFIX + rubric.name
+        and assessment.feedback.error is None
+        and _is_current(assessment, rubric, model)
+    )
+
+
+def has_counting_verdict(assessments: Iterable[Any], rubric: Rubric, model: str) -> bool:
+    """Whether any of a trace's feedback is a verdict that counts for ``rubric``: the judge pass's "already judged".
+
+    Args:
+        assessments: The trace's feedback assessments.
+        rubric: The rubric as loaded now.
+        model: The pinned judge model.
+
+    Returns:
+        True when one of them passes ``counts_as_verdict``.
+    """
+    return any(counts_as_verdict(assessment, rubric, model) for assessment in assessments)
 
 
 def _when(assessment: Any) -> datetime:

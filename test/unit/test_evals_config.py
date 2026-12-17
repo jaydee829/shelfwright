@@ -95,6 +95,19 @@ def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -
     assert os.environ["PITCH_COOLDOWN_DAYS"] == "7"
 
 
+def test_a_text_files_digest_does_not_depend_on_its_line_endings(tmp_path: Path) -> None:
+    import hashlib
+
+    from agentic_librarian.evals.config import text_sha256
+
+    body = b'[models]\nname = "x"\n'
+    (tmp_path / "lf.toml").write_bytes(body)
+    (tmp_path / "crlf.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    # An LF file's digest is the plain sha256 of its bytes, so digests already recorded stay valid.
+    assert text_sha256(tmp_path / "lf.toml") == text_sha256(tmp_path / "crlf.toml") == hashlib.sha256(body).hexdigest()
+
+
 def test_config_needs_a_model_for_every_agent() -> None:
     with pytest.raises(EvalInputError, match="explorer"):
         _config(models={"librarian": "m", "analyst": "m", "critic": "m"})

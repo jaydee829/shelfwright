@@ -1602,3 +1602,20 @@ def test_the_template_vocabulary_refuses_one_with_no_approved_book_tag(monkeypat
     with pytest.raises(ValueError, match="no approved book style tag"):
         suite._template_vocabulary("postgresql://u:p@localhost/x")
     assert disposed == [True]
+
+
+def test_the_persona_digest_does_not_depend_on_line_endings(tmp_path: Path) -> None:
+    import hashlib
+
+    lf, crlf = tmp_path / "lf", tmp_path / "crlf"
+    lf.mkdir()
+    crlf.mkdir()
+    body = b'key = "cosy"\ndescription = "d"\n'
+    (lf / "cosy.toml").write_bytes(body)
+    (crlf / "cosy.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    digest = suite._files_sha256([lf / "cosy.toml"])
+
+    assert digest == suite._files_sha256([crlf / "cosy.toml"])
+    # LF bytes go in unchanged: a digest recorded before the normalisation still matches.
+    assert digest == hashlib.sha256(b"cosy.toml\0" + body + b"\0").hexdigest()
