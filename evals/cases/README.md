@@ -176,10 +176,10 @@ as presented.
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
-`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are the heavy
-persona's, three more made-up readers' with enough rated reads to hold ten favourites out
-(`commute_listener`, `history_rereader`, `thriller_no_romance`) and the first real reader's:
-enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
+`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are those of the
+readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
+persona files rate enough books to hold ten favourites out (`commute_listener`,
+`history_rereader`, `thriller_no_romance`), and the first real reader. Five give enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
 

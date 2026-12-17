@@ -627,9 +627,39 @@ def test_the_shipped_holdout_cases_are_five_made_up_or_first_real_readers_with_t
     assert plain.reader == "reader_b" and [s.say for s in plain.steps] == [_PICK_THREE]
 
 
+# Wordings that state something about a real reader's ratings (the repository is public). A guard
+# on phrasing, not a list of readers: say what the owner decided, never what anyone has read.
+_RATING_CLAIMS = (
+    re.compile(r"rates no book", re.IGNORECASE),
+    re.compile(r"real reader with no rated", re.IGNORECASE),
+    re.compile(r"enough rated (?:favourites|reads)[^.]*real reader", re.IGNORECASE | re.DOTALL),
+)
+
+
 def test_no_shipped_case_file_or_readme_says_what_a_real_reader_has_rated() -> None:
-    for path in [*(_REPO / "evals" / "cases").glob("*.toml"), _REPO / "evals" / "cases" / "README.md"]:
-        assert "rates no book" not in path.read_text(encoding="utf-8"), path.name
+    paths = [
+        *(_REPO / "evals" / "cases").glob("*.toml"),
+        _REPO / "evals" / "cases" / "README.md",
+        _REPO / "evals" / "rubrics" / "README.md",
+        _REPO / "src" / "agentic_librarian" / "evals" / "judging.py",
+        _REPO / "src" / "agentic_librarian" / "evals" / "rubrics.py",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        for claim in _RATING_CLAIMS:
+            assert not claim.search(text), (path.name, claim.pattern)
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        "this reader rates no books, so there are no rated favourites to hold out",
+        "a case whose reader's profile is empty (a real reader with no rated read)",
+        "for readers with enough rated favourites to hide (the heavy persona and the first real reader)",
+    ],
+)
+def test_the_rating_guard_catches_the_wordings_it_replaced(removed: str) -> None:
+    assert any(claim.search(removed) for claim in _RATING_CLAIMS)
 
 
 def test_expect_titles_in_a_real_readers_case_is_refused(tmp_path: Path) -> None:

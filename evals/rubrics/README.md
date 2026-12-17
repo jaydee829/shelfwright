@@ -51,7 +51,7 @@ A rubric that needs `reader_profile` is not applied to a hold-out case: the case
 against a variant of the reader without their held-out favourites, so judging it against the
 full profile would hold the Librarian to books it could not know the reader liked. The judge
 pass counts such a case as not applicable; the hold-out grader grades hold-out cases. A case
-whose reader's profile is empty (a real reader with no rated read) is not applicable too, and
+whose reader's profile is empty (a reader whose profile lists no rated read) is not applicable too, and
 no call is made: the judge could only answer `cannot_tell`. The
 judge pass also refuses to judge persona cases with a profile rubric when the persona files
 changed since the run (`--allow-changed-personas` judges them anyway and marks each verdict

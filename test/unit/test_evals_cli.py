@@ -363,7 +363,7 @@ def test_run_prints_each_runs_link_when_the_tracking_store_is_a_server(
 
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
     # Never contacted: the suite reports each run's experiment, so no server call is made.
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     monkeypatch.setattr(suite, "run_suite", run_suite)
     monkeypatch.setattr(mlflow, "get_run", lambda run_id: pytest.fail("asked the tracking server"))
 
@@ -371,7 +371,7 @@ def test_run_prints_each_runs_link_when_the_tracking_store_is_a_server(
 
     out = capsys.readouterr().out
     for run_id in ("run-a", "run-b"):
-        assert f"Run link: http://localhost:5000/#/experiments/7/runs/{run_id}" in out
+        assert f"Run link: http://127.0.0.1:9/#/experiments/7/runs/{run_id}" in out
     assert out.rstrip().splitlines()[-1] == "Next: librarian-eval report run-a run-b"
 
 
@@ -745,7 +745,7 @@ def test_run_sends_every_log_record_to_the_file_and_only_the_terminal_loggers_to
 ) -> None:
     marker = "MARKER-TITLE-LOG-4b2c"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     root = logging.getLogger()
     before = (list(root.handlers), root.level)
 
@@ -779,7 +779,7 @@ def test_run_restores_logging_when_the_suite_fails(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     root = logging.getLogger()
     before = (list(root.handlers), root.level)
 
@@ -808,7 +808,7 @@ def test_run_sends_anything_printed_during_the_suite_to_the_log_file(
 
     marker = "MARKER-TITLE-STREAM-c4d2"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     # A library logger built before the run, holding the terminal stream and not propagating.
     library = logging.getLogger("fake.library.with.own.handler")
     library.addHandler(logging.StreamHandler(sys.stderr))
@@ -848,7 +848,7 @@ def test_run_restores_the_streams_and_reports_the_error_on_the_terminal_when_the
 
     marker = "MARKER-TITLE-FAIL-77ab"
     monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     streams_before = (sys.stdout, sys.stderr)
 
     def run_suite(*a: Any, **k: Any) -> list[str]:

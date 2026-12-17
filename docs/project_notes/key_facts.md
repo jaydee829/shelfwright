@@ -673,7 +673,9 @@ Routine run:
    naming a case id, a step, an error's type, counts or dollars. It ends by printing the MLflow run ids (one per repeat).
    **The run log may contain real readers' book names.** It stays on this machine (the
    directory is private to your user where the OS supports it). Never paste it into an issue,
-   a PR or chat, and never share it.
+   a PR or chat, and never share it. The judge log (`~/.shelfwright-eval/logs/judge-*.log`, written
+   while `judge` runs) is private for the same reason: a third-party error line in it can quote a
+   fragment of a judge's answer, which can name a real reader's books.
    - **To stop a run, press Ctrl-C once, then wait** (up to 6 minutes: one turn timeout plus 60 s)
      while the cases under way finish their current step; the terminal says how many and for how
      long. Do not press it again.

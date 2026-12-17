@@ -765,7 +765,12 @@ _PROMPT_KINDS = ("plain", "profile_and_picks", "note")
 
 
 def _golden_input(kind: str) -> tuple[Rubric, JudgeInput]:
-    """One fixed synthetic input per kind of rubric (what it needs), every field the prompt can show."""
+    """One fixed synthetic input per kind of rubric (what it needs), every field the prompt can show.
+
+    A clarify step, a recommend step with a case note and two picks (one with everything stored,
+    one with nothing stored, so every "none stored" fallback shows), a press step, and a step
+    that errored (left out, in judge_input's own wording).
+    """
     needs = {"plain": [], "profile_and_picks": ["reader_profile", "picks"], "note": ["note"]}[kind]
     applies_to = ["note"] if kind == "note" else ["recommend", "clarify"]
     rubric = Rubric(
@@ -777,13 +782,40 @@ def _golden_input(kind: str) -> tuple[Rubric, JudgeInput]:
         needs=needs,
         sha256="0" * 64,
     )
-    case = _case("cosy", "clarify", "recommend", notes={2: "The note asks for\ntwo lines."})
+    say = {"say": "s", "expect": {"move": "recommend"}}
+    case = Case.model_validate(
+        {
+            "id": "c1",
+            "reader": "cosy",
+            "steps": [
+                {"say": "s1", "expect": {"move": "clarify"}},
+                {"say": "s2", "expect": {"move": "recommend", "judge_note": "The note asks for\ntwo lines."}},
+                {"press": "save", "pick": 1},
+                say,
+            ],
+        }
+    )
+    bare = Pick(
+        pitch_id="pitch-id-0002",
+        work_id="work-id-0002",
+        title="A Book With Nothing Stored",
+        position=1,
+        state="pitched",
+        justification=None,
+        because_tropes=(),
+        because_title=None,
+        tropes=None,
+        styles=None,
+        genres=(),
+    )
     record = CaseRecord(
         "c1",
         "cosy",
         (
             _step(1, text="Something to read?", reply="What did you enjoy last?"),
-            _step(2, text="Cosy, please.\nNothing gory.", reply="Here are two.", picks=(_pick(), _pick("Second"))),
+            _step(2, text="Cosy, please.\nNothing gory.", reply="Here are two.", picks=(_pick(), bare)),
+            _step(3, text="", reply=None, kind="press"),
+            _step(4, text="And one more?", reply=None, error="RuntimeError: boom", error_kind="failed_during_turn"),
         ),
     )
     profile = persona_profile(
@@ -797,18 +829,48 @@ def _golden_input(kind: str) -> tuple[Rubric, JudgeInput]:
     )
     data = judge_input(record, case, rubric, {"cosy": profile}, "send")
     assert data is not None
-    return rubric, dataclasses.replace(data, left_out=("step 3: errored",))
+    return rubric, data
+
+
+# The documented way to rewrite the golden files, after raising PROMPT_FORMAT_VERSION:
+#   UPDATE_GOLDEN_PROMPTS=1 .venv/Scripts/python -m pytest test/unit/test_evals_rubrics.py -k golden_text
+# Each test then writes its file from build_prompt's output and skips; run again without it.
+_UPDATE_GOLDEN = "UPDATE_GOLDEN_PROMPTS"
 
 
 @pytest.mark.parametrize("kind", _PROMPT_KINDS)
 def test_the_prompt_is_the_golden_text_for_each_kind_of_rubric(kind: str) -> None:
+    import os
+
     rubric, data = _golden_input(kind)
     golden = _GOLDEN / f"evals_judge_prompt_{kind}.txt"
+    # The input really holds what the prompt must show.
+    assert data.left_out == ("step 4: errored",)
+    assert any(step.kind == "press" for step in data.steps)
 
     prompt = build_prompt(rubric, data)
 
+    if os.environ.get(_UPDATE_GOLDEN) == "1":
+        golden.write_bytes((prompt + "\n").encode("utf-8"))
+        pytest.skip(f"{golden.name} rewritten from build_prompt's output")
     expected = golden.read_bytes().decode("utf-8").replace("\r\n", "\n")
     assert prompt + "\n" == expected, (
         f"the prompt changed: bump PROMPT_FORMAT_VERSION (now {rubrics.PROMPT_FORMAT_VERSION}) in rubrics.py, then"
-        f" rewrite {golden.name} from build_prompt's output"
+        f" rewrite {golden.name} with {_UPDATE_GOLDEN}=1 (see the comment above this test)"
     )
+
+
+def test_the_golden_input_shows_every_fallback() -> None:
+    rubric, data = _golden_input("profile_and_picks")
+    prompt = build_prompt(rubric, data)
+
+    for text in (
+        "(button press)",
+        '(The reader pressed "Save" on book 1 presented at step 2.)',
+        "Steps left out: step 4: errored",
+        "Genres stored: none stored",
+        "Tropes stored: none stored yet",
+        "Style stored: none stored",
+        "Reason sent: (none)",
+    ):
+        assert text in prompt, text

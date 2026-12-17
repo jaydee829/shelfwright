@@ -147,8 +147,8 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# Hold-out requests: for readers with enough rated favourites to hide (the heavy persona, three
-# more made-up readers and the first real reader). The hold-out grader later checks whether the
+# Hold-out requests: for the readers the owner chose for hold-out cases (four made-up readers and
+# the first real reader). The hold-out grader later checks whether the
 # hidden books, or books close to them, come back. Five hold-out cases give the comparison's
 # hold-out rows enough paired cases for an interval. Same text for every "pick three" case, so
 # they also pair for the overlap measure.

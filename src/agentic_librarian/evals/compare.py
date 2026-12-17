@@ -284,10 +284,10 @@ def paired_difference(
         The difference, or None with fewer than ``MIN_PAIRED_CASES`` paired cases.
 
     Raises:
-        ValueError: If ``resamples`` is below 2.
+        EvalInputError: If ``resamples`` is below 2.
     """
     if resamples < 2:
-        raise ValueError("resamples must be at least 2")
+        raise EvalInputError("resamples must be at least 2")
     paired = _paired_ids(base, candidate)
     if len(paired) < MIN_PAIRED_CASES:
         return None
@@ -555,7 +555,8 @@ def _judge_spread_warnings(
         warnings.append(
             f"{row.name}: the sides were judged on different sets of cases (base: verdicts on {row.base_coverage[0]}"
             f" of {row.base_coverage[1]} applicable case traces, candidate: {row.candidate_coverage[0]} of"
-            f" {row.candidate_coverage[1]}); judge the missing traces before reading the row"
+            f" {row.candidate_coverage[1]}). {report.MISSING_VERDICT_REASONS} Run judge on the side with fewer"
+            " verdicts before reading the row; if it plans 0 judge calls, the difference is in what can be judged"
         )
     return warnings
 

@@ -368,6 +368,16 @@ def _overlaps(repeat: Sequence[CaseResult]) -> list[float]:
     return overlaps
 
 
+# Why an applicable trace can lack a verdict: "applicable" is read from the stored case alone,
+# so some traces counted here can never be judged, and re-judging cannot fill them.
+MISSING_VERDICT_REASONS = (
+    "A trace can lack a verdict because the judge pass has not reached it (a pass stopped early, or run"
+    " with --cases or on other runs), or because it can never get one: every step the rubric applies to"
+    " errored, the reader's profile is empty for a rubric that needs it, or real readers are set to none."
+    " When `librarian-eval judge` on these runs plans 0 judge calls, nothing more can be judged."
+)
+
+
 def judge_coverage(results: Iterable[CaseResult]) -> dict[str, tuple[int, int]]:
     """Per judge, how many of the case traces it applies to carry a counting verdict.
 
@@ -853,8 +863,8 @@ def _agreement_lines(summary: RunSummary) -> list[str]:
     if covered:
         lines += [
             "",
-            "Judge coverage (a case trace a rubric applies to, judged at the current rubric, model and prompt"
-            " format or not; a pass stopped early or run on some cases leaves some without):",
+            "Judge coverage (case traces a rubric applies to, by their stored case, with or without a verdict at"
+            f" the current rubric, model and prompt format). {MISSING_VERDICT_REASONS}",
             "",
         ]
         for name in covered:

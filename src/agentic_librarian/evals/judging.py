@@ -38,8 +38,8 @@ again).
 
 Profiles: a rubric that needs ``reader_profile`` is not applied to a hold-out case (it ran
 against a variant without the held-out favourites, and the hold-out grader grades it), nor
-to a case whose reader's profile is empty (``rubrics.profile_is_empty``: a real reader with
-no rated read, about whom the judge could only answer cannot tell); both count as not
+to a case whose reader's profile is empty (``rubrics.profile_is_empty``: a reader whose
+profile lists no rated read, about whom the judge could only answer cannot tell); both count as not
 applicable, the second also as ``empty_profile``, and no reader is named. A
 persona's profile comes from today's persona files, so a run whose ``personas_sha256``
 parameter differs from them (or lacks it) is refused before any call unless the operator

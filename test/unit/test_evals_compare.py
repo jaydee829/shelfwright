@@ -62,7 +62,7 @@ PARAMS = {
     "alembic_head": "a1b2c3",
     "today": "2026-12-16",
 }
-SERVER = "http://localhost:5000"
+SERVER = "http://127.0.0.1:9"
 FAST = 200  # resamples in tests: the interval's shape, not its precision, is under test
 
 
@@ -931,7 +931,10 @@ def test_a_partly_judged_side_says_on_how_many_traces_and_different_sets_are_war
     line = _judge_line(markdown)
     assert "candidate: verdicts on 6 of 10 applicable case traces" in line
     assert "base: verdicts on" not in line  # a fully judged side says nothing
-    assert any("judge.fits" in w and "different sets of cases" in w for w in found.warnings)
+    warning = next(w for w in found.warnings if "judge.fits" in w and "different sets of cases" in w)
+    # Re-judging cannot fill a trace that can never be judged: the warning says so, and how to tell.
+    assert report.MISSING_VERDICT_REASONS in warning and "plans 0 judge calls" in warning
+    assert "judge the missing traces before reading the row" not in warning
     assert "different sets of cases" in markdown.split("## What each side ran", 1)[0]
 
 

@@ -1045,6 +1045,11 @@ def test_the_report_says_how_many_applicable_traces_have_no_counting_verdict() -
     # A cannot-tell verdict counts as a verdict; an error and an unjudged trace do not.
     assert summary.judge_coverage == {"judge.fits": (2, 4)}
     assert "- judge.fits: 2 of 4 applicable case traces have no counting verdict" in markdown
+    # Some of them can never be judged; the heading says so and how to tell.
+    assert report.MISSING_VERDICT_REASONS in markdown
+    for reason in ("has not reached it", "can never get one", "errored", "profile is empty", "set to none"):
+        assert reason in report.MISSING_VERDICT_REASONS
+    assert "plans 0 judge calls" in report.MISSING_VERDICT_REASONS
 
 
 def test_a_fully_judged_rubric_says_every_applicable_trace_has_a_verdict() -> None:
