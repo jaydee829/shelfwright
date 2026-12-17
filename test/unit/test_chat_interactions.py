@@ -90,3 +90,18 @@ def test_a_fresh_process_has_no_permission() -> None:
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_isolation_a_test_that_grants_the_permission() -> None:
+    from agentic_librarian.chat import interactions
+
+    interactions.allow_interactions_api()
+    assert interactions.interactions_api_allowed() is True
+
+
+def test_isolation_the_next_test_starts_without_it() -> None:
+    """Collected after the test above: without conftest's autouse withdrawal it would see the
+    permission that test left granted."""
+    from agentic_librarian.chat import interactions
+
+    assert interactions.interactions_api_allowed() is False

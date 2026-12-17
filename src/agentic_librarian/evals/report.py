@@ -183,7 +183,10 @@ class RunSummary:
         model_calls_without_usage: Per run, model calls that recorded zero input tokens
             (``model_calls_without_usage``): usage missing, priced at $0.
         token_totals: Over the calls whose response gave a total token count: how many, their
-            input plus output tokens, and the API's total.
+            input plus output tokens, and the total as recorded by ADK (reported by the API, or
+            on the Interactions path filled in by ADK as input plus output when the API omits it).
+        librarian_token_totals: The same over the Librarian's calls only: the Interactions path
+            is the Librarian's alone, and the specialists' calls would dilute a discrepancy.
     """
 
     run_ids: tuple[str, ...]
@@ -205,6 +208,7 @@ class RunSummary:
     chained_librarian_turns: tuple[int, ...] = ()
     model_calls_without_usage: tuple[int, ...] = ()
     token_totals: tuple[int, int, int] = (0, 0, 0)
+    librarian_token_totals: tuple[int, int, int] = (0, 0, 0)
 
     @property
     def too_many_errors(self) -> bool:
@@ -416,13 +420,19 @@ def model_calls_without_usage(record: CaseRecord) -> int:
     return sum(1 for step in record.steps for call in step.model_calls if call.input_tokens == 0)
 
 
-def _token_totals(records: Iterable[CaseRecord]) -> tuple[int, int, int]:
-    """Over the calls whose response gave a total: (calls, input + output, the API's total)."""
+def _token_totals(records: Iterable[CaseRecord], agent: str | None = None) -> tuple[int, int, int]:
+    """Over the calls (of ``agent``, or every agent) whose response gave a total:
+    (calls, input + output, the total as recorded).
+
+    The recorded total is the API's, except that on the Interactions path ADK 2.14.1 fills it in
+    as input plus output when the API omits it (``models/interactions_utils.py``
+    ``_build_usage_metadata``), so a match there can be ADK's own sum.
+    """
     calls = summed = total = 0
     for record in records:
         for step in record.steps:
             for call in step.model_calls:
-                if call.total_tokens is not None:
+                if call.total_tokens is not None and (agent is None or call.agent == agent):
                     calls += 1
                     summed += call.input_tokens + call.output_tokens
                     total += call.total_tokens
@@ -511,6 +521,7 @@ def summarise_repeats(
             sum(model_calls_without_usage(r.record) for r in repeat if r.record is not None) for repeat in cases
         ),
         token_totals=_token_totals(records),
+        librarian_token_totals=_token_totals(records, LIBRARIAN_AGENT),
     )
 
 
@@ -693,12 +704,16 @@ def to_markdown(summary: RunSummary) -> str:
         f"- Model calls without usage (zero input tokens, priced at $0): {sum(summary.model_calls_without_usage)}"
         f" (per run: {no_usage})",
     ]
-    calls, summed, total = summary.token_totals
-    if calls:
-        lines.append(
-            f"- Model calls whose response gave a total token count: {calls}; their input + output tokens: {summed};"
-            f" the API's total: {total}"
-        )
+    for who, (calls, summed, total) in (
+        ("Model calls", summary.token_totals),
+        ("Librarian model calls", summary.librarian_token_totals),
+    ):
+        if calls:
+            lines.append(
+                f"- {who} whose response gave a total token count: {calls}; their input + output tokens: {summed};"
+                f" the total as recorded by ADK (reported by the API, or filled in by ADK as input plus output"
+                f" when the API omits it): {total}"
+            )
     if summary.steps_calls_not_traced or summary.steps_failed_before_model_call:
         lines += [
             "",

@@ -614,14 +614,15 @@ transport alone.
 
 **Retention.** An Interactions run sends every selected case to Google to be retained there: ADK 2.14.1
 sends no `store` field and cannot set one (checked in the installed source), so the API default
-applies, which google-genai 2.34.0 documents as `store=True`; 55 days by default per Google's
-documentation as of the plan (not re-verified). The two real readers' cases are retained too if
-selected, and no flag leaves them out. The owner has not approved retention for the real readers, so
-until he does, Interactions runs use `--cases` naming a case file or tag with no real reader's case
-(it takes one tag or one file, no exclusion), and that comparison's base runs are restricted the same
-way (the case-set hash enforces it). Whether chaining lowers billed input tokens is the paid smoke's
-question; the report also shows model calls without usage (zero input tokens, priced at $0) and
-input + output against the API's total token count.
+applies, which google-genai 2.34.0 documents as `store=True`; the retention period is Google's default,
+per Google's documentation (55 days as of the plan; not re-verified). **The owner approved on
+2026-12-17 sending both consenting real readers' eval cases in Interactions runs**, retained at Google
+like every other case. The approval covers the eval only: turning the switch on for the web app (real
+readers' live chat) remains a separate decision, and the code blocks it through the permission above.
+Whether chaining lowers billed input tokens is the paid smoke's question; the report also shows model
+calls without usage (zero input tokens, priced at $0) and input + output against the total token
+count as recorded (the API's, or ADK's own input + output when the API omits it), for all agents and
+for the Librarian alone.
 
 Routine run:
 1. `cases check`.

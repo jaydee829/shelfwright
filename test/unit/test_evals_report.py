@@ -622,18 +622,29 @@ def test_model_calls_without_usage_are_counted_and_shown_for_every_run() -> None
     assert "- Model calls without usage (zero input tokens, priced at $0): 0 (per run: 0, 0)" in to_markdown(plain)
 
 
-def test_the_apis_total_is_set_against_input_plus_output() -> None:
+def test_the_recorded_total_is_set_against_input_plus_output_for_all_agents_and_the_librarian() -> None:
     case = _case("totals")
     calls = (
         ModelCall("Librarian", "m", None, 100, 10, None, total_tokens=130),
         ModelCall("Librarian", "m", None, 40, 4, None, total_tokens=44),
+        ModelCall("Critic", "m", None, 20, 2, None, total_tokens=22),
         # No total recorded: left out of both sides.
         ModelCall("Critic", "m", None, 7, 7, None),
     )
     summary = summarise_repeats([_repeat("run-1", [_result(case, {}, record=_record(case, calls=calls))])], PRICES)
+    recorded = (
+        "the total as recorded by ADK (reported by the API, or filled in by ADK as input plus output when the API"
+        " omits it)"
+    )
 
-    assert summary.token_totals == (2, 154, 174)
+    assert summary.token_totals == (3, 176, 196)
+    assert summary.librarian_token_totals == (2, 154, 174)
+    markdown = to_markdown(summary)
     assert (
-        "- Model calls whose response gave a total token count: 2; their input + output tokens: 154; the API's total: 174"
-        in to_markdown(summary)
+        f"- Model calls whose response gave a total token count: 3; their input + output tokens: 176; {recorded}: 196"
+        in markdown
+    )
+    assert (
+        f"- Librarian model calls whose response gave a total token count: 2; their input + output tokens: 154;"
+        f" {recorded}: 174" in markdown
     )

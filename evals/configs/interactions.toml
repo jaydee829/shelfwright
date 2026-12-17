@@ -17,12 +17,11 @@
 # Retention. An Interactions run sends every selected case to Google to be RETAINED there: ADK 2.14.1
 # sends no `store` field and cannot set one (models/interactions_utils.py, checked in the installed
 # source), so the API default applies, which google-genai 2.34.0 documents as store=True; chaining
-# needs it. Google keeps them for 55 days by default per Google's documentation as of the plan (not
-# re-verified). The two real readers' cases are retained too if selected, and there is no flag that
-# leaves them out. The owner has not approved retention for the real readers, so until he does, run
-# this configuration with --cases naming a case file or tag that holds no real reader's case (--cases
-# takes one tag or one file; it has no exclusion), and restrict the base runs of that comparison the
-# same way (the case-set hash enforces it).
+# needs it. The retention period is Google's default, per Google's documentation (55 days as of the
+# plan; not re-verified). The owner approved on 2026-12-17 sending both consenting real readers' eval
+# cases in Interactions runs, retained there like every other case. That approval covers the EVAL
+# only: turning the switch on for the web app, for real readers' live chat, remains a separate
+# decision, and the code blocks it (the variable is ignored without the eval's permission).
 # Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
 # Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
 name = "interactions"
