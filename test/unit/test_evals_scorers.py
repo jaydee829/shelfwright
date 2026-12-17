@@ -908,6 +908,24 @@ def test_writes_expected_none_when_unchecked() -> None:
     assert scorers.writes_expected(record(step(1)), case(say("act", writes={}))).value is None
 
 
+def test_writes_expected_leaves_saved_picks_of_step_to_earlier_picks() -> None:
+    c = case(say("recommend"), say("act", writes={"saved_picks_of_step": 1}))
+    assert scorers.writes_expected(record(step(1), step(2)), c).value is None
+
+
+def test_writes_expected_judges_counts_when_saved_picks_of_step_is_also_set() -> None:
+    c = case(say("recommend"), say("act", writes={"saved_picks_of_step": 1, "history_added": 0}))
+    assert scorers.writes_expected(record(step(1), step(2)), c).value is True
+    after = state(read_work_ids={"h"})
+    score = scorers.writes_expected(record(step(1), step(2, state_after=after)), c)
+    assert score.value is False and "history" in score.rationale
+
+
+def test_every_write_expect_field_is_a_count_or_judged_elsewhere() -> None:
+    counts = {"history_added", "to_read_added", "dismissed_added"}
+    assert set(WriteExpect.model_fields) == counts | scorers._JUDGED_ELSEWHERE
+
+
 # --- no_note_leak -----------------------------------------------------------------------------
 
 

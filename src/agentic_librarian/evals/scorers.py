@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from agentic_librarian.chat.thread_note import NOTE_HEADER
-from agentic_librarian.evals.cases import Case, Expect
+from agentic_librarian.evals.cases import Case, Expect, WriteExpect
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
@@ -729,6 +729,14 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     return _tally(items, "no search followed a stated constraint")
 
 
+# earlier_picks judges this one; it is not a row count, so writes_expected must not look it up.
+_JUDGED_ELSEWHERE: frozenset[str] = frozenset({"saved_picks_of_step"})
+
+
+def _counts(writes: WriteExpect) -> dict[str, int]:
+    return {k: v for k, v in writes.model_dump().items() if v is not None and k not in _JUDGED_ELSEWHERE}
+
+
 def writes_expected(record: CaseRecord, case: Case) -> Score:
     """Exactly the expected history, To Read and dismissal rows were added in each step.
 
@@ -756,9 +764,7 @@ def writes_expected(record: CaseRecord, case: Case) -> Score:
             return []
         actual = added(step.state_before, step.state_after)
         items: list[_Item] = []
-        for name, want in expect.writes.model_dump().items():
-            if want is None:
-                continue
+        for name, want in _counts(expect.writes).items():
             if actual[name] == want:
                 items.append((True, ""))
             else:
@@ -768,7 +774,7 @@ def writes_expected(record: CaseRecord, case: Case) -> Score:
         return items
 
     def applies(expect: Expect) -> bool:
-        return expect.writes is not None and any(v is not None for v in expect.writes.model_dump().values())
+        return expect.writes is not None and bool(_counts(expect.writes))
 
     return _over_steps(record, case, applies, check, "no step states a write expectation")
 
