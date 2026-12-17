@@ -678,7 +678,7 @@ def parse_verdict(text: str) -> Verdict:
         elif any(value is not None and "verdict" in value for _start, value, _repeated in braces):
             problem = _NOT_LAST
         else:
-            problem = "no JSON object with a 'verdict' key"
+            problem = "no top-level JSON object with a 'verdict' key"
             if cut:
                 problem += f" (only the last {SCAN_CHARS} characters were read)"
         raise UnreadableVerdict(problem, text)

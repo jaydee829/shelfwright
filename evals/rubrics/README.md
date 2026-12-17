@@ -24,8 +24,12 @@ only once it agrees with enough of the owner's labels.
 the book, and at least one claim was confirmed by it. It is not a check that the reasons are
 true. Named limits: it cannot see facts about a book's plot, setting or characters, because
 the judge is not shown book descriptions; and since stored trope lists are short, a theme
-missing from them is set aside rather than failed. Only genre claims, whose stored lists are
-nearly complete, fail by absence. A reason made only of set-aside claims gives `cannot_tell`.
+missing from them is set aside rather than failed. Only genre claims (the reason says what the
+book is, such as "a thriller") fail by absence, on the assumption that stored genre lists are
+broad and usually cover a book's main genres; nobody has measured that yet, and the owner's
+labels will test it. Comparisons to other books, audience, format, awards, series facts and
+links to the reader's history are set aside, and the judge infers no genre from a comparison.
+A reason made only of set-aside claims gives `cannot_tell`.
 
 ## What the judge is shown
 
