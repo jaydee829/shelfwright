@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
@@ -96,6 +96,23 @@ class EvalConfig(_Strict):
     max_usd: float = Field(gt=0)
     turn_timeout_seconds: float = Field(default=300.0, gt=0)
     settings: dict[str, str] = {}
+
+    @classmethod
+    def model_validate(cls, obj: object, **kwargs: object) -> EvalConfig:  # type: ignore[override]
+        """Validate, raising the plain ``EvalInputError`` for a refusal written for the operator.
+
+        Pydantic wraps an error raised inside a validator in a ``ValidationError``, whose
+        printed form (``cli_db.describe_error``) hides the message, since in general it quotes
+        input. Our own refusals carry no input values, so when every problem is one of them it
+        is raised as itself. Any other problem stays a ``ValidationError``.
+        """
+        try:
+            return super().model_validate(obj, **kwargs)  # type: ignore[arg-type]
+        except ValidationError as error:
+            causes = [problem.get("ctx", {}).get("error") for problem in error.errors(include_url=False)]
+            if causes and all(isinstance(cause, EvalInputError) for cause in causes):
+                raise EvalInputError("; ".join(str(cause) for cause in causes)) from error
+            raise
 
     @model_validator(mode="after")
     def _complete(self) -> EvalConfig:

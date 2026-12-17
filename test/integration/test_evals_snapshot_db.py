@@ -7,6 +7,7 @@ A small source database stands in for prod. Every database this test touches is 
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -349,9 +350,13 @@ def test_migrate_run_database_reaches_head(run_database) -> None:
     assert _scalar(url, "SELECT version_num FROM alembic_version") == EARLIER_REVISION
     assert _scalar(url, "SELECT to_regclass('public.trope_decisions')") is None
     before = os.environ.get("DATABASE_URL")
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
 
     revision = snapshot.migrate_run_database(url)
 
+    # alembic/env.py's fileConfig must not have taken over the process's logging.
+    assert root.handlers == handlers and root.level == level
     assert revision == head
     assert _scalar(url, "SELECT version_num FROM alembic_version") == head
     assert _scalar(url, "SELECT to_regclass('public.trope_decisions')") is not None

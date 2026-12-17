@@ -17,11 +17,41 @@ from agentic_librarian.evals.config import EvalConfig
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord
 
-# MLflow shows the trace list's response column from this many characters; past it a long
-# conversation would only slow the page down.
-PREVIEW_CHARS = 8000
+# Used only when MLflow's own limits cannot be read (see the two functions below).
+PREVIEW_CHARS = 1000
+CONVERSATION_CHARS = 8000
 _COMPARISON = re.compile(r"[a-z0-9_-]+")
 _NOTE_BLOCK = re.compile(re.escape(NOTE_HEADER) + r".*?" + re.escape(NOTE_FOOTER), re.DOTALL)
+
+
+def response_preview_limit() -> int:
+    """The longest ``response_preview`` the tracking store accepts.
+
+    MLflow 3.18.1 declares ``trace_info.response_preview`` as ``String(1000)`` and its OSS cap
+    as ``TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS = 1000``; ``update_current_trace`` does
+    not truncate, and Postgres rejects a longer value. The smaller of the two is used, and
+    ``PREVIEW_CHARS`` when MLflow cannot be read.
+    """
+    try:
+        from mlflow.store.tracking.dbmodels.models import SqlTraceInfo
+        from mlflow.tracing.constant import TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
+
+        return min(SqlTraceInfo.response_preview.type.length, TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS)
+    except (ImportError, AttributeError, TypeError):
+        return PREVIEW_CHARS
+
+
+def conversation_tag_limit() -> int:
+    """The longest trace tag value the tracking store accepts (``trace_tags.value``, ``String(8000)``).
+
+    ``CONVERSATION_CHARS`` when MLflow cannot be read.
+    """
+    try:
+        from mlflow.store.tracking.dbmodels.models import SqlTraceTag
+
+        return SqlTraceTag.value.type.length
+    except (ImportError, AttributeError, TypeError):
+        return CONVERSATION_CHARS
 
 
 def check_comparison(name: str) -> str:
@@ -95,16 +125,18 @@ def _without_note(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not any(marker in line for marker in _NOTE_LEAKS)).strip()
 
 
-def case_preview(record: CaseRecord, case: Case) -> str:
+def case_preview(record: CaseRecord, case: Case, limit: int | None = None) -> str:
     """The conversation as the owner reads it, for the trace's response column.
 
     Each step is ``Reader: ...``, ``Librarian: ...`` and then its picks as
     ``1. Title by Author: reason``, with a blank line between steps. The app note never
-    appears. Cut to ``PREVIEW_CHARS`` with a closing ``…``.
+    appears. Cut to ``limit`` with a closing ``…``.
 
     Args:
         record: What the case did.
         case: The case, for how many steps it had.
+        limit: The most characters, closing ``…`` included; the tracking store's
+            ``response_preview`` limit when None.
 
     Returns:
         The preview. Local only: it holds conversation text and titles.
@@ -127,7 +159,13 @@ def case_preview(record: CaseRecord, case: Case) -> str:
     if skipped > 0:
         blocks.append(f"({skipped} later step{'s' if skipped != 1 else ''} not run)")
     preview = "\n\n".join(blocks)
-    return preview if len(preview) <= PREVIEW_CHARS else preview[: PREVIEW_CHARS - 1] + "…"
+    limit = response_preview_limit() if limit is None else limit
+    return preview if len(preview) <= limit else preview[: limit - 1] + "…"
+
+
+def case_conversation(record: CaseRecord, case: Case) -> str:
+    """The same conversation, cut to what a trace tag can hold (``eval.conversation``)."""
+    return case_preview(record, case, conversation_tag_limit())
 
 
 def _server(tracking_uri: str) -> str | None:

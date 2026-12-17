@@ -519,6 +519,7 @@ def test_a_trace_carries_the_readable_conversation_and_nothing_else_does(
         (trace,) = mlflow.search_traces(run_id=run_id, return_type="list")
         assert "zzq-reader-words" in trace.info.response_preview
         assert "zzq-librarian-words" in trace.info.response_preview
+        assert "zzq-librarian-words" in trace.info.tags["eval.conversation"]
         data = mlflow.get_run(run_id).data
         assert trace.info.tags["reader"] == "reader_a"
         assert "zzq" not in repr((data.tags, data.params, data.metrics))

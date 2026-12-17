@@ -21,6 +21,8 @@ import json
 import logging
 import re
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -356,10 +358,37 @@ def _alembic_config(url: URL) -> Any:
     return cfg
 
 
+# The loggers alembic.ini configures; alembic/env.py applies it with logging.config.fileConfig.
+_ALEMBIC_INI_LOGGERS = ("", "sqlalchemy.engine", "alembic")
+
+
+@contextmanager
+def _logging_kept() -> Iterator[None]:
+    """Put the root and alembic.ini's loggers back as they were.
+
+    ``fileConfig`` replaces the root handlers (closing the old ones) and drops root to
+    WARNING, which would silence an eval run's terminal lines and log file. Closed handlers
+    are reinstated as they were: a file handler reopens on its next record.
+    """
+    kept = []
+    for name in _ALEMBIC_INI_LOGGERS:
+        log = logging.getLogger(name)
+        kept.append((log, log.level, log.handlers[:], log.propagate, log.disabled))
+    try:
+        yield
+    finally:
+        for log, level, handlers, propagate, disabled in kept:
+            log.handlers[:] = handlers
+            log.setLevel(level)
+            log.propagate = propagate
+            log.disabled = disabled
+
+
 def _alembic_upgrade(url: URL, revision: str) -> None:
     from alembic import command
 
-    command.upgrade(_alembic_config(url), revision)
+    with _logging_kept():
+        command.upgrade(_alembic_config(url), revision)
 
 
 def _current_revision(url: URL) -> str | None:
@@ -418,7 +447,12 @@ def migrate_run_database(url: str) -> str:
                 " that migration or rebuild the template; nothing was changed"
             ) from exc
     _alembic_upgrade(parsed, "head")
-    return _current_revision(parsed) or head
+    reached = _current_revision(parsed)
+    if reached is None:
+        raise EvalInputError(
+            f"the run database was not left at a known revision after the upgrade (the tree's head is {head})"
+        )
+    return reached
 
 
 def restore_template(snapshot_dir: Path, admin_url: str) -> str:

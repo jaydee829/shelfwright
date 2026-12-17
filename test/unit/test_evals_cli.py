@@ -373,6 +373,35 @@ def test_run_refuses_a_malformed_comparison_before_anything_runs(
     assert suite_probe == [] and "comparison" in out.err and "Plan:" not in out.out
 
 
+def test_run_names_a_misspelt_setting_to_the_operator_and_runs_nothing(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    files["config"].write_text(
+        CONFIG.format(max_usd=5.0) + '[settings]\nCHAT_INTERACTION_API = "on"\n', encoding="utf-8"
+    )
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out
+    assert "CHAT_INTERACTION_API" in out.err
+    assert all(known in out.err for known in config.KNOWN_SETTINGS)
+    assert "(root)" not in out.err
+
+
+def test_run_still_withholds_the_values_of_other_config_errors(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    files["config"].write_text(CONFIG.format(max_usd='"secret-value-xyz"'), encoding="utf-8")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    err = capsys.readouterr().err
+    assert "secret-value-xyz" not in err and "max_usd" in err
+
+
 def test_run_smoke_runs_the_smoke_cases_once(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

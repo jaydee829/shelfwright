@@ -39,6 +39,7 @@ from agentic_librarian.evals.config import (
     measured_usd,
     run_cost,
 )
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -95,13 +96,13 @@ def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_config_needs_a_model_for_every_agent() -> None:
-    with pytest.raises(ValidationError, match="explorer"):
+    with pytest.raises(EvalInputError, match="explorer"):
         _config(models={"librarian": "m", "analyst": "m", "critic": "m"})
 
 
 @pytest.mark.parametrize("key", ["DATABASE_URL", "LIBRARIAN_MODEL", "GROUNDING_MODEL"])
 def test_settings_may_not_name_the_database_or_a_model_setting(key: str) -> None:
-    with pytest.raises(ValidationError, match=key):
+    with pytest.raises(EvalInputError, match=key):
         _config(settings={key: "x"})
 
 
@@ -109,8 +110,7 @@ def test_unknown_setting_is_refused() -> None:
     from agentic_librarian.evals.config import KNOWN_SETTINGS
 
     # A one-letter slip would otherwise run a whole comparison on the wrong arm, silently.
-    # Pydantic wraps the EvalInputError the validator raises, as it does for the reserved keys.
-    with pytest.raises(ValidationError) as raised:
+    with pytest.raises(EvalInputError) as raised:
         _config(settings={"CHAT_INTERACTION_API": "on"})
     message = str(raised.value)
     assert "CHAT_INTERACTION_API" in message

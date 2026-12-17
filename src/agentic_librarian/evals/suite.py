@@ -532,7 +532,11 @@ def _set_preview(record: CaseRecord, case: Case) -> None:
     import mlflow
 
     try:
-        mlflow.update_current_trace(response_preview=review.case_preview(record, case))
+        mlflow.update_current_trace(
+            response_preview=review.case_preview(record, case),
+            # Trace-level only (never a run tag): it holds the conversation text.
+            tags={"eval.conversation": review.case_conversation(record, case)},
+        )
     except Exception:  # noqa: BLE001 - the case was paid for; the record still reaches the trace's outputs
         # No exc_info: the traceback could quote the conversation text.
         logger.warning("could not set the preview of case %s", case.id)

@@ -111,11 +111,27 @@ def test_the_app_note_never_appears_in_a_preview() -> None:
 
 
 def test_a_preview_is_cut_at_the_limit_with_a_closing_ellipsis() -> None:
-    record = CaseRecord("c", "cosy", (_step(1, "hi", "x" * (review.PREVIEW_CHARS * 2)),))
+    record = CaseRecord("c", "cosy", (_step(1, "hi", "x" * 20_000),))
+    limit = review.response_preview_limit()
 
     preview = review.case_preview(record, _case(1))
+    conversation = review.case_conversation(record, _case(1))
 
-    assert len(preview) == review.PREVIEW_CHARS and preview.endswith("…")
+    assert len(preview) == limit and preview.endswith("…")
+    assert len(conversation) == review.conversation_tag_limit() and conversation.endswith("…")
+    assert len(conversation) > len(preview)
+    short = CaseRecord("c", "cosy", (_step(1, "hi", "short"),))
+    assert review.case_preview(short, _case(1)) == "Reader: hi\nLibrarian: short"
+
+
+def test_the_limits_are_the_ones_the_installed_mlflow_enforces() -> None:
+    """Read from MLflow's own column definitions and constant, so an MLflow change fails here."""
+    from mlflow.store.tracking.dbmodels.models import SqlTraceInfo, SqlTraceTag
+    from mlflow.tracing.constant import TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
+
+    assert review.response_preview_limit() == SqlTraceInfo.response_preview.type.length
+    assert review.response_preview_limit() <= TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
+    assert review.conversation_tag_limit() == SqlTraceTag.value.type.length
 
 
 def test_steps_that_did_not_run_are_counted_not_invented() -> None:

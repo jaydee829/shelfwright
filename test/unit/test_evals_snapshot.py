@@ -699,3 +699,53 @@ def test_migrate_run_database_refuses_anything_but_a_local_run_database_before_c
     with pytest.raises(NotAnEvalDatabaseError) as raised:
         snapshot.migrate_run_database(url)
     assert "p@" not in str(raised.value)
+
+
+def test_migrating_leaves_the_processs_logging_as_it_was(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """alembic/env.py runs logging.config.fileConfig on alembic.ini, which replaces the root
+    handlers and level; the eval run's terminal and log-file handlers must survive it."""
+    import io
+    import logging
+    import logging.config
+
+    import alembic.command
+    from sqlalchemy.engine import make_url
+
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    log_file = logging.FileHandler(tmp_path / "run.log", encoding="utf-8")
+    terminal = logging.StreamHandler(io.StringIO())
+    root.handlers[:] = [log_file, terminal]
+    root.setLevel(logging.INFO)
+    named = {
+        n: (logging.getLogger(n).level, logging.getLogger(n).handlers[:]) for n in ("alembic", "sqlalchemy.engine")
+    }
+
+    def env_py_logging(cfg: Any, revision: str) -> None:
+        logging.config.fileConfig(cfg.config_file_name, disable_existing_loggers=False)
+
+    monkeypatch.setattr(alembic.command, "upgrade", env_py_logging)
+    try:
+        snapshot._alembic_upgrade(make_url("postgresql://u:p@localhost:5432/eval_run_x"), "head")
+
+        assert root.handlers == [log_file, terminal] and root.level == logging.INFO
+        for name, (level, handlers) in named.items():
+            assert logging.getLogger(name).level == level and logging.getLogger(name).handlers == handlers
+        root.info("after the migration")
+        log_file.flush()
+        assert "after the migration" in (tmp_path / "run.log").read_text(encoding="utf-8")
+        assert "after the migration" in terminal.stream.getvalue()
+    finally:
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+        log_file.close()
+
+
+def test_migrate_run_database_fails_when_it_cannot_read_the_revision_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals.errors import EvalInputError
+
+    monkeypatch.setattr(snapshot, "_current_revision", lambda url: None)
+    monkeypatch.setattr(snapshot, "_alembic_upgrade", lambda url, revision: None)
+
+    with pytest.raises(EvalInputError, match="not left at a known revision"):
+        snapshot.migrate_run_database("postgresql://u:p@localhost:5432/eval_run_x")
