@@ -113,10 +113,7 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
 
 
-def test_a_run_with_the_critic_verdict_or_explorer_list_on_is_told_apart_from_one_without() -> None:
-    """The chat prompts' digests are the same either way (the verdict text is recorded as its
-    own prompt, ``critic_verdict``, whether or not the Critic gets it), so what tells two runs
-    apart is the setting each run logs."""
+def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
     for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
@@ -647,6 +644,22 @@ def test_run_parameters_pin_what_changes_behaviour_and_never_the_key(
     assert params["gemini_key.source"] == "GEMINI_API_KEY"
     assert params["gemini_key.sha256_8"] == hashlib.sha256(b"secret-key-value").hexdigest()[:8]
     assert "secret-key-value" not in str(params)
+
+
+def test_a_run_with_a_chat_switch_on_records_other_params_than_a_run_without(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    """Through run_suite: the switch's env param is "on" in one run and "(unset)" in the other."""
+    import mlflow
+
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", "on")
+    on = mlflow.get_run(faked.run(TWO_CASES)[0]).data.params
+    monkeypatch.delenv("CHAT_EXPLORER_LIST")
+    off = mlflow.get_run(faked.run(TWO_CASES)[0]).data.params
+
+    assert on["env.CHAT_EXPLORER_LIST"] == "on" and off["env.CHAT_EXPLORER_LIST"] == suite.UNSET
+    differing = {key for key in set(on) | set(off) if on.get(key) != off.get(key)}
+    assert "env.CHAT_EXPLORER_LIST" in differing
 
 
 def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(

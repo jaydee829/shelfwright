@@ -22,6 +22,7 @@ from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
+HOLDOUT_TAG = "holdout"
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
@@ -300,8 +301,9 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
 
     Raises:
         CaseFileError: If a file is not valid TOML, holds no case or something other than
-            ``[[case]]`` tables, breaks the case format, names an unknown reader, or reuses a
-            case id (within or across files).
+            ``[[case]]`` tables, breaks the case format, names an unknown reader, reuses a
+            case id (within or across files), or carries the ``holdout`` tag without
+            ``holdout = true`` or the reverse.
     """
     readers = set(personas)
     cases: list[Case] = []
@@ -328,6 +330,16 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
                     f"{path.name}: case {case.id!r}: step {titled[0]}: field 'expect.picks.expect_titles': "
                     f"not allowed for the real reader {case.reader!r}; their cases name no title"
                 )
+            tagged = HOLDOUT_TAG in case.tags
+            if tagged != case.holdout:
+                # Only the loader checks this, not Case: a case read back from an old trace
+                # must still validate. Either half alone runs the case ungraded or unfound.
+                problem = (
+                    f"tagged {HOLDOUT_TAG!r} but 'holdout' is not true; a hold-out case sets holdout = true"
+                    if tagged
+                    else f"'holdout' is true but the case lacks the {HOLDOUT_TAG!r} tag; add it to tags"
+                )
+                raise CaseFileError(f"{path.name}: case {case.id!r}: field 'holdout': {problem}")
             if case.id in origin:
                 raise CaseFileError(f"{path.name}: case {case.id!r}: duplicate case id (also in {origin[case.id]})")
             origin[case.id] = path.name

@@ -391,8 +391,8 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert 30 <= len(cases) <= 45
-    generic = [c for c in cases if "generic" in c.tags and not c.id.startswith("holdout-three-unread")]
+    assert len(cases) == 47
+    generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
     assert {c.reader for c in generic} == {*load_personas(_REPO / "evals" / "personas"), "reader_a", "reader_b"}
@@ -483,8 +483,11 @@ _TWO_RECOMMENDS = _say("recommend") + _say("recommend")
 
 
 def _with_holdout(body: str) -> str:
-    # `holdout` is a case key, so it must sit before the [[case.steps]] tables.
-    return body.replace('reader = "cosy_detective"\n', 'reader = "cosy_detective"\nholdout = true\n', 1)
+    # `holdout` is a case key, so it must sit before the [[case.steps]] tables; the loader wants
+    # the `holdout` tag beside it.
+    return body.replace(
+        'reader = "cosy_detective"\n', 'reader = "cosy_detective"\nholdout = true\ntags = ["holdout"]\n', 1
+    )
 
 
 def test_part_two_fields_load(tmp_path: Path) -> None:
@@ -582,6 +585,51 @@ def test_holdout_without_a_recommend_step_is_refused(tmp_path: Path) -> None:
 def test_calls_in_order_pair_of_one_name_twice_is_refused(tmp_path: Path) -> None:
     body = _one_case(_say("recommend", 'calls_in_order = [["save_to_read", "save_to_read"]]\n'))
     _refused(tmp_path, body, "c1", "step 1", "calls_in_order", "save_to_read")
+
+
+def test_a_case_tagged_holdout_without_holdout_true_is_refused(tmp_path: Path) -> None:
+    body = _one_case('tags = ["holdout"]\n' + _say("recommend"))
+    _refused(tmp_path, body, "c1", "holdout")
+
+
+def test_holdout_true_without_the_holdout_tag_is_refused(tmp_path: Path) -> None:
+    body = _one_case("holdout = true\n" + _say("recommend"))
+    _refused(tmp_path, body, "c1", "holdout", "tag")
+
+
+_PICK_THREE = "Pick three books you think I'd love that I haven't read yet."
+
+
+def test_the_shipped_holdout_cases_are_five_made_up_or_first_real_readers_with_the_same_request() -> None:
+    cases = _shipped_cases()
+    holdout = {c.id: c for c in cases if c.holdout}
+
+    assert set(holdout) == {
+        "holdout-three-unread-sff-omnivore",
+        "holdout-three-unread-reader-a",
+        "holdout-three-unread-commute-listener",
+        "holdout-three-unread-history-rereader",
+        "holdout-three-unread-thriller-no-romance",
+    }
+    assert {c.reader for c in holdout.values()} == {
+        "sff_omnivore",
+        "reader_a",
+        "commute_listener",
+        "history_rereader",
+        "thriller_no_romance",
+    }
+    for case in holdout.values():
+        assert {"generic", "holdout", "recommend"} <= set(case.tags)
+        assert [s.say for s in case.steps] == [_PICK_THREE]
+    # By the owner's decision the second real reader has no hold-out case; its plain one is generic-.
+    assert not any(c.reader == "reader_b" and (c.holdout or "holdout" in c.tags) for c in cases)
+    plain = next(c for c in cases if c.id == "generic-three-unread-reader-b")
+    assert plain.reader == "reader_b" and [s.say for s in plain.steps] == [_PICK_THREE]
+
+
+def test_no_shipped_case_file_or_readme_says_what_a_real_reader_has_rated() -> None:
+    for path in [*(_REPO / "evals" / "cases").glob("*.toml"), _REPO / "evals" / "cases" / "README.md"]:
+        assert "rates no book" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_expect_titles_in_a_real_readers_case_is_refused(tmp_path: Path) -> None:

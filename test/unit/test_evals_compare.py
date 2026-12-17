@@ -818,6 +818,29 @@ def test_the_backend_is_shown_in_what_each_side_ran() -> None:
     assert "| config.backend | adk | adk |" in comparison_markdown(found, None)
 
 
+def test_what_each_side_ran_lists_every_env_param_set_on_either_side() -> None:
+    """A switch set around a run shows as env.X: one set on both sides is listed too, not only a difference."""
+    cases = [f"c{i}" for i in range(5)]
+    unset = "(unset)"
+    base = {
+        **PARAMS,
+        "env.CHAT_EXPLORER_LIST": "on",
+        "env.CHAT_CRITIC_VERDICT": unset,
+        "env.PITCH_COOLDOWN_DAYS": unset,
+    }
+    candidate = {**base, "env.CHAT_CRITIC_VERDICT": "on"}
+    found = _compare(
+        _side("b", {c: [True] for c in cases}, params=base), _side("c", {c: [True] for c in cases}, params=candidate)
+    )
+
+    markdown = comparison_markdown(found, None)
+
+    table = markdown.split("## Failed turns per side")[0]
+    assert "| env.CHAT_EXPLORER_LIST | on | on |" in table
+    assert "| env.CHAT_CRITIC_VERDICT | (unset) | on |" in table
+    assert "env.PITCH_COOLDOWN_DAYS" not in table.split("The same on both sides")[0]
+
+
 def test_a_run_given_twice_on_one_side_is_refused() -> None:
     base = _side("b", {"c0": [True]})
 

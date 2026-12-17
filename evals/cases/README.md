@@ -39,7 +39,7 @@ reader asked for: "nothing gory" is `"gor"`, not also `"violen"`.
 | `reader` | yes | Who is talking: a persona key (the file name in `evals/personas`), or `reader_a` / `reader_b` for the real readers when they are available. |
 | `tags` | no | Labels for picking out groups of cases, e.g. `["smoke"]`. |
 | `steps` | yes | One or more steps, in order. |
-| `holdout` | no | `true` runs the case against the reader's hold-out variant (books withheld from the reader's history) and scores it with the hold-out grader. The case needs a step that expects `move = "recommend"`. Whether the reader has a hold-out variant is checked before any case runs. Default `false`. |
+| `holdout` | no | `true` runs the case against the reader's hold-out variant (books withheld from the reader's history) and scores it with the hold-out grader. The case needs a step that expects `move = "recommend"` and the tag `holdout` (the loader refuses either without the other). Whether the reader has a hold-out variant is checked before any case runs. Default `false`. |
 
 ## Fields of a step
 
@@ -161,7 +161,7 @@ as presented.
 
 ## The shipped cases
 
-44 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
+47 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
@@ -172,13 +172,21 @@ as presented.
 | `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
-| `generic.toml` | 11 | The same message for every reader (8 cases, paired for the overlap measure) and three "pick three books I haven't read" cases, two of them hold-out cases. |
+| `generic.toml` | 14 | The same message for every reader (8 cases, paired for the overlap measure) and six "pick three books I haven't read" cases, five of them hold-out cases. |
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
-`judge_note`, and a case with a note is tagged `judge`. The two hold-out cases are the heavy
-persona's and the first real reader's; the second real reader rates no books, so its
-"pick three" case is an ordinary case.
+`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are the heavy
+persona's, three more made-up readers' with enough rated reads to hold ten favourites out
+(`commute_listener`, `history_rereader`, `thriller_no_romance`) and the first real reader's:
+enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
+decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
+an ordinary case (`generic-three-unread-reader-b`).
+
+Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
+`new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
+rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
+read from "Cases that changed", not from an interval.
 
 ## Changing cases
 

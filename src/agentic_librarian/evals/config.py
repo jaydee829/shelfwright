@@ -51,6 +51,8 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # Every other setting a configuration may carry. A name outside this set is refused: a typo
 # (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
 KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
+# The chat switches a comparison is about: a run refuses one set only in the environment.
+CHAT_SWITCHES: tuple[str, ...] = ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API")
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -129,6 +131,31 @@ class EvalConfig(_Strict):
                 f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
             )
         return self
+
+
+def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse a chat switch set in the environment that the configuration does not set.
+
+    ``apply_config`` only adds settings, and ``librarian-eval`` loads ``.env``: a switch set
+    around the run would make it run with that switch while its configuration says nothing of
+    it, and both sides of a comparison would record it as ``env.<NAME>``, so the comparison
+    would show only the configured difference.
+
+    Args:
+        config: The configuration about to run.
+        environ: The environment; ``os.environ`` when None. Values are never read.
+
+    Raises:
+        EvalInputError: Naming each such switch, never its value.
+    """
+    environ = os.environ if environ is None else environ
+    stray = [name for name in CHAT_SWITCHES if name in environ and name not in config.settings]
+    if stray:
+        raise EvalInputError(
+            f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"
+            f" {config.name!r}: the run would use it unrecorded by the configuration. Unset it (and remove it from"
+            " .env), or set it in the configuration's [settings]"
+        )
 
 
 def crlf_to_lf(data: bytes) -> bytes:

@@ -64,6 +64,7 @@ from agentic_librarian.evals.config import (
     estimate_usd,
     load_config,
     load_prices,
+    refuse_stray_switches,
     text_sha256,
 )
 from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
@@ -140,6 +141,9 @@ def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) ->
 def cmd_run(args: argparse.Namespace) -> int:
     """Print the plan and its cost, then run the cases with every code scorer.
 
+    Refuses first, before any estimate or charge, a chat switch set in the environment that the
+    configuration does not set (``config.refuse_stray_switches``).
+
     The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
     (12) calls, the heaviest turn seen in the spike. It is not the limit: a turn is bounded by
     the configuration's ``ADK_MAX_LLM_CALLS`` setting (counted per ADK invocation, so each
@@ -150,6 +154,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.comparison is not None:
         review.check_comparison(args.comparison)
     config = load_config(args.config)
+    refuse_stray_switches(config)
     role = args.role or ("base" if config.name == "baseline" else "candidate")
     repeats = 1 if args.smoke else args.repeats
     if repeats is not None:

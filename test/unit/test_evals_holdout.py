@@ -355,8 +355,9 @@ def test_the_default_readers_are_those_of_the_hold_out_cases(
     step = '[[case.steps]]\nsay = "x"\n[case.steps.expect]\nmove = "recommend"\n'
     (cases / "c.toml").write_text(
         f'[[case]]\nid = "a"\nreader = "cosy"\n{step}'
-        f'[[case]]\nid = "b"\nreader = "sff_omnivore"\nholdout = true\n{step}'
-        f'[[case]]\nid = "c"\nreader = "reader_b"\ntags = ["holdout"]\n{step}',
+        # The loader wants holdout = true and the holdout tag together (cases.load_cases).
+        f'[[case]]\nid = "b"\nreader = "sff_omnivore"\nholdout = true\ntags = ["holdout"]\n{step}'
+        f'[[case]]\nid = "c"\nreader = "reader_b"\nholdout = true\ntags = ["holdout"]\n{step}',
         encoding="utf-8",
     )
     made: list[str] = []

@@ -109,6 +109,9 @@ _CHANGE_GROUPS: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("backend", lambda key: key == "config.backend"),
 )
 _MISSING = "(missing)"
+# suite.ambient_params logs env.<NAME>, "(unset)" when the variable was not set.
+ENV_PARAM_PREFIX = "env."
+UNSET_PARAM = "(unset)"
 INTERVAL_LEAVES_OUT = (
     "What the interval leaves out: it does not include a case's own run-to-run variation beyond averaging its"
     " repeats. So a few single-repeat failures on a check that otherwise always passes can read as worse: read"
@@ -867,6 +870,9 @@ def _sides_table(c: Comparison, tracking_uri: str | None) -> list[str]:
         key=lambda key: (not key.startswith("config."), not key.startswith("models."), key),
     )
     keys += ["config.backend", "git_revision", "git_dirty", "alembic_head"]
+    # A setting the run inherited from its environment, set on either side (a switch on both
+    # sides is not a difference, but it is part of what both measured).
+    keys += sorted({key for p in (*b, *k) for key in p if key.startswith(ENV_PARAM_PREFIX) and p[key] != UNSET_PARAM})
     lines = ["| | Base | Candidate |", "|---|---|---|"]
     lines.append(
         f"| Runs (one per repeat) | {_run_cell(c.base, c, tracking_uri)} | {_run_cell(c.candidate, c, tracking_uri)} |"

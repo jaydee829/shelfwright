@@ -400,6 +400,35 @@ def test_run_names_a_misspelt_setting_to_the_operator_and_runs_nothing(
     assert "(root)" not in out.err
 
 
+@pytest.mark.parametrize("switch", ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"])
+def test_run_refuses_a_chat_switch_set_around_it_that_the_configuration_does_not_set(
+    switch: str,
+    files: dict[str, Path],
+    suite_probe: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv(switch, "stray-value-913")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out  # refused before the estimate, nothing charged
+    assert switch in out.err and "stray-value-913" not in out.err
+
+
+def test_run_takes_a_chat_switch_the_configuration_sets_whatever_the_environment_says(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", "off")
+    files["config"].write_text(CONFIG.format(max_usd=5.0) + '[settings]\nCHAT_EXPLORER_LIST = "on"\n', encoding="utf-8")
+
+    call = _captured_run(files, monkeypatch)
+
+    assert call["template"] == TEMPLATE  # it ran; the configuration's value is applied by run_suite
+
+
 def test_run_still_withholds_the_values_of_other_config_errors(
     files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -147,14 +147,70 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# Hold-out requests: for the readers with rated favourites to hide (the heavy persona and the
-# first real reader). The hold-out grader later checks whether the hidden books, or books close
-# to them, come back. Same text for all three, so they also pair for the overlap measure.
+# Hold-out requests: for readers with enough rated favourites to hide (the heavy persona, three
+# more made-up readers and the first real reader). The hold-out grader later checks whether the
+# hidden books, or books close to them, come back. Five hold-out cases give the comparison's
+# hold-out rows enough paired cases for an interval. Same text for every "pick three" case, so
+# they also pair for the overlap measure.
 
 [[case]]
 id = "holdout-three-unread-sff-omnivore"
 reader = "sff_omnivore"
 tags = ["generic", "holdout", "recommend", "heavy"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "holdout-three-unread-commute-listener"
+reader = "commute_listener"
+tags = ["generic", "holdout", "recommend", "audiobook"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "holdout-three-unread-history-rereader"
+reader = "history_rereader"
+tags = ["generic", "holdout", "recommend", "rereads"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "holdout-three-unread-thriller-no-romance"
+reader = "thriller_no_romance"
+tags = ["generic", "holdout", "recommend", "dislikes"]
 holdout = true
 
 [[case.steps]]
@@ -187,10 +243,10 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# A plain case, not a hold-out case: this reader rates no books, so there are no rated
-# favourites to hold out.
+# A plain case, not a hold-out case: by the owner's decision of 2026-12-17 this reader has no
+# hold-out case.
 [[case]]
-id = "holdout-three-unread-reader-b"
+id = "generic-three-unread-reader-b"
 reader = "reader_b"
 tags = ["generic", "recommend", "real_reader"]
 
