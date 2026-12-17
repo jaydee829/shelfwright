@@ -43,6 +43,7 @@ from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
     JudgeContext,
+    label_is_stale,
     label_value,
     latest_human,
     read_judge_feedback,
@@ -89,8 +90,10 @@ class CaseResult:
         labels: The owner's latest label per feedback name (HUMAN feedback): True for yes,
             False for no, None for cannot tell, any other text as written. Never a score.
         uncounted_judges: Judge feedback names whose feedback counts for nothing (another
-            rubric version, rubric file or judge model, or the rubric files could not be
-            loaded).
+            rubric version, rubric file or judge model, a name no rubric has, or the rubric
+            files could not be loaded).
+        stale_labels: Label names (in ``labels``) made before the earliest counting verdict
+            they would be compared with: never compared (see ``verdicts``).
         trace_id: The case's trace.
     """
 
@@ -102,6 +105,7 @@ class CaseResult:
     labels: Mapping[str, bool | str | None] = field(default_factory=dict)
     uncounted_judges: frozenset[str] = frozenset()
     trace_id: str = ""
+    stale_labels: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -115,6 +119,7 @@ class RepeatResult:
         cases: Each case's result.
         judges_unavailable: Judge feedback was found but the rubric files were not given, so
             none of it was read.
+        experiment_id: The run's experiment ("" when unknown).
     """
 
     run_id: str
@@ -122,6 +127,7 @@ class RepeatResult:
     metrics: Mapping[str, float]
     cases: tuple[CaseResult, ...]
     judges_unavailable: bool = False
+    experiment_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -213,7 +219,9 @@ class RunSummary:
         librarian_token_totals: The same over the Librarian's calls only: the Interactions path
             is the Librarian's alone, and the specialists' calls would dilute a discrepancy.
         agreement: Per judge feedback name (``judge.<rubric>``), how far the judge agrees with
-            the owner's labels on these cases.
+            the owner's labels.
+        agreement_scope: ``"experiment"`` when ``agreement`` counts every labelled trace of the
+            runs' experiment (trust is a property of the rubric, not of one run), else ``"runs"``.
     """
 
     run_ids: tuple[str, ...]
@@ -237,6 +245,7 @@ class RunSummary:
     token_totals: tuple[int, int, int] = (0, 0, 0)
     librarian_token_totals: tuple[int, int, int] = (0, 0, 0)
     agreement: dict[str, Agreement] = field(default_factory=dict)
+    agreement_scope: str = "runs"
 
     @property
     def too_many_errors(self) -> bool:
@@ -509,7 +518,11 @@ def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
 
 
 def summarise_repeats(
-    repeats: Sequence[RepeatResult], prices: Prices, *, prices_sha256: str | None = None
+    repeats: Sequence[RepeatResult],
+    prices: Prices,
+    *,
+    prices_sha256: str | None = None,
+    experiment_agreement: Mapping[str, Agreement] | None = None,
 ) -> RunSummary:
     """Count what a set of repeats measured (the pure half of ``summarise``).
 
@@ -518,6 +531,8 @@ def summarise_repeats(
         prices: Token and search prices for the cost measures.
         prices_sha256: The sha256 of the prices file ``prices`` came from, to compare with
             each run's ``prices_sha256`` parameter; None to skip the comparison.
+        experiment_agreement: Agreement over every labelled trace of the runs' experiment
+            (``experiment_agreement()``); None counts the labels on these runs only.
 
     Returns:
         The summary.
@@ -571,7 +586,10 @@ def summarise_repeats(
         ),
         token_totals=_token_totals(records),
         librarian_token_totals=_token_totals(records, LIBRARIAN_AGENT),
-        agreement=agreement_by_name([r for repeat in cases for r in repeat]),
+        agreement=dict(experiment_agreement)
+        if experiment_agreement is not None
+        else agreement_by_name([r for repeat in cases for r in repeat]),
+        agreement_scope="runs" if experiment_agreement is None else "experiment",
     )
 
 
@@ -591,10 +609,16 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
     errors: set[str] = set()
     rationales: dict[str, str] = {}
     feedbacks = trace.search_assessments(type="feedback")
+    misnamed: set[str] = set()
     for feedback in feedbacks:
         # HUMAN feedback is a label and LLM_JUDGE feedback goes through the trust rule: neither
         # may write a score here, whatever it is named.
-        if str(feedback.source.source_type) in ("HUMAN", "LLM_JUDGE"):
+        source_type = str(feedback.source.source_type)
+        if source_type in ("HUMAN", "LLM_JUDGE"):
+            continue
+        if feedback.name.startswith(FEEDBACK_PREFIX):
+            # Only the judge pass writes judge.<rubric>; another source must not bypass the trust rule.
+            misnamed.add(feedback.name)
             continue
         if feedback.feedback.error is not None:
             errors.add(feedback.name)
@@ -608,7 +632,9 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         scores[name] = None
         rationales[name] = ""
     errors |= reading.errors
-    labels = {name: label_value(human.feedback.value) for name, human in latest_human(feedbacks).items()}
+    humans = latest_human(feedbacks)
+    labels = {name: label_value(human.feedback.value) for name, human in humans.items()}
+    stale = {name for name, human in humans.items() if label_is_stale(human, reading.first_judged.get(name))}
     return CaseResult(
         case=case,
         record=record,
@@ -616,9 +642,53 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         errors=frozenset(errors),
         rationales=rationales,
         labels=labels,
-        uncounted_judges=reading.uncounted,
+        uncounted_judges=reading.uncounted | misnamed,
         trace_id=trace.info.trace_id,
+        stale_labels=frozenset(stale),
     )
+
+
+def read_experiment(experiment_id: str, judge: JudgeContext | None) -> list[CaseResult]:
+    """Every case trace of an experiment, read for its assessments only.
+
+    The traces are listed without their spans (``include_spans=False``), as the judge pass
+    plans: only the feedback and the ``case`` expectation are needed, so no record is read
+    and ``CaseResult.record`` is None. A trace without a ``case`` expectation is not an eval
+    case and is skipped.
+
+    Args:
+        experiment_id: The MLflow experiment id.
+        judge: The current rubrics and judge model.
+
+    Returns:
+        One result per case trace.
+    """
+    import mlflow
+
+    traces = mlflow.search_traces(locations=[experiment_id], return_type="list", include_spans=False)
+    return [_case_result(t, judge) for t in traces if t.search_assessments(CASE_EXPECTATION, type="expectation")]
+
+
+def experiment_agreement(repeats: Sequence[RepeatResult], judge: JudgeContext | None) -> dict[str, Agreement] | None:
+    """Agreement of each judge with the owner over the whole experiment of the runs.
+
+    A judge's trust belongs to the rubric, so labels made on an earlier run count for a later
+    one in the same experiment. Reads nothing (returns None) when the runs hold no judge score,
+    when the rubric files are unavailable or when no run's experiment is known; a judge-free
+    report is therefore unchanged.
+
+    Args:
+        repeats: The runs read.
+        judge: The current rubrics and judge model.
+
+    Returns:
+        ``judge.<rubric>`` to its agreement, or None.
+    """
+    judged = any(name.startswith(FEEDBACK_PREFIX) for r in repeats for c in r.cases for name in (*c.scores, *c.errors))
+    experiments = sorted({r.experiment_id for r in repeats if r.experiment_id})
+    if judge is None or not judged or not experiments:
+        return None
+    return agreement_by_name([result for experiment in experiments for result in read_experiment(experiment, judge)])
 
 
 def read_repeat(run_id: str, judge: JudgeContext | None = None) -> RepeatResult:
@@ -644,6 +714,7 @@ def read_repeat(run_id: str, judge: JudgeContext | None = None) -> RepeatResult:
         metrics=dict(run.data.metrics),
         cases=tuple(results),
         judges_unavailable=judge is None and any(r.uncounted_judges for r in results),
+        experiment_id=str(run.info.experiment_id),
     )
 
 
@@ -661,10 +732,12 @@ def summarise(
     Returns:
         The summary.
     """
+    repeats = [read_repeat(run_id, judge) for run_id in run_ids]
     return summarise_repeats(
-        [read_repeat(run_id, judge) for run_id in run_ids],
+        repeats,
         load_prices(prices_path),
         prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        experiment_agreement=experiment_agreement(repeats, judge),
     )
 
 
@@ -702,10 +775,11 @@ def _agreement_lines(summary: RunSummary) -> list[str]:
     judges = [name for name in summary.scorers if name.startswith(FEEDBACK_PREFIX)]
     if not judges:
         return []
+    where = " in this experiment" if summary.agreement_scope == "experiment" else ""
     lines = ["", "Judge agreement with the owner's labels (comparable yes / no labels only):", ""]
     for name in judges:
         found = summary.agreement.get(name)
-        lines.append(f"- {name}: {found.describe() if found else 'unchecked: 0 labels'}")
+        lines.append(f"- {name}: {found.describe(where) if found else f'unchecked: 0 labels{where}'}")
     return lines
 
 
@@ -830,7 +904,8 @@ def to_markdown(summary: RunSummary) -> str:
     lines += ["", "## Failures", ""]
     synthetic = [f for f in summary.failures if f.reader not in REAL_READERS]
     withheld = len(summary.failures) - len(synthetic)
-    lines += [f"- repeat {f.repeat}, `{f.case_id}`, {f.scorer}: {f.rationale}" for f in synthetic]
+    # A judge's rationale can span lines; one line keeps the markdown list intact.
+    lines += [f"- repeat {f.repeat}, `{f.case_id}`, {f.scorer}: {' '.join(f.rationale.split())}" for f in synthetic]
     if withheld:
         plural = "" if withheld == 1 else "s"
         lines.append(f"- {withheld} failure{plural} in the real readers' cases (details are not written down)")

@@ -12,7 +12,7 @@ import logging
 import os
 from collections import Counter
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -428,12 +428,11 @@ def test_preferences_count_the_owners_choices(experiment: str) -> None:
 # --- privacy and the commands -----------------------------------------------------------------
 
 
-def _private_run(experiment: str) -> str:
+def _private_run(experiment: str, fits: Rubric = RUBRICS["fits"]) -> str:
     run_id, t = _log_run(experiment, [_case("secret_case_id", "reader_a"), _case("open_case_id", "cosy")])
-    fits = RUBRICS["fits"]
     _log_judge(t["secret_case_id"], fits, True, rationale=f"judge says {MARKER} about a real reader")
-    _log_human(t["secret_case_id"], "judge.fits", "yes", rationale=f"owner says {MARKER} too")
     _log_judge(t["open_case_id"], fits, False, rationale=f"judge says {MARKER} about a made-up reader")
+    _log_human(t["secret_case_id"], "judge.fits", "yes", rationale=f"owner says {MARKER} too")
     _log_human(t["open_case_id"], "judge.fits", "no", rationale=f"owner says {MARKER} here")
     _log_human(t["open_case_id"], "judge.typo", "yes", rationale=MARKER)
     return run_id
@@ -472,6 +471,7 @@ def test_agreement_output_names_no_real_reader_case(
     for trace in traces:
         case = trace.search_assessments("case", type="expectation")[0].expectation.value
         _log_judge(trace.info.trace_id, current, case["reader"] == "reader_a", rationale=MARKER)
+        _log_human(trace.info.trace_id, "judge.fits", "yes" if case["reader"] == "reader_a" else "no")
 
     with caplog.at_level(logging.DEBUG):
         code = cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
@@ -524,3 +524,221 @@ def test_the_commands_parse() -> None:
 
 def test_the_queue_is_named_for_the_day() -> None:
     assert labels.queue_name(date(2026, 1, 2)) == "label-2026-01-02"
+
+
+# --- fix round 1: labels answer the verdict they were made against ----------------------------
+
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
+LATER = datetime.now(UTC) + timedelta(hours=1)
+
+
+def test_a_label_made_before_the_current_verdict_is_stale_and_not_compared(experiment: str) -> None:
+    run_id, t = _log_run(experiment, [_case("early"), _case("late")])
+    fits = RUBRICS["fits"]
+    _log_human(t["early"], "judge.fits", "yes")
+    _log_judge(t["early"], fits, True, judged_at=LATER)  # the owner answered an older version's question
+    _log_judge(t["late"], fits, True, judged_at=LONG_AGO)
+    _log_human(t["late"], "judge.fits", "yes")
+
+    found, _ = labels.agreement([run_id], RUBRICS, model=MODEL)
+
+    assert (found["fits"].labelled, found["fits"].agreed, found["fits"].stale) == (1, 1, 1)
+
+
+def test_the_label_is_set_against_the_earliest_counting_verdict(experiment: str) -> None:
+    run_id, t = _log_run(experiment, [_case("c0")])
+    fits = RUBRICS["fits"]
+    _log_judge(t["c0"], fits, True, judged_at=LONG_AGO)
+    _log_human(t["c0"], "judge.fits", "yes")
+    _log_judge(t["c0"], fits, True, judged_at=LATER)  # a re-judge at the same version does not stale the label
+
+    found, _ = labels.agreement([run_id], RUBRICS, model=MODEL)
+
+    assert (found["fits"].labelled, found["fits"].stale) == (1, 0)
+
+
+def test_a_stale_labelled_trace_is_queued_again(experiment: str) -> None:
+    run_id, t = _log_run(experiment, [_case("early"), _case("fresh")])
+    fits = RUBRICS["fits"]
+    _log_human(t["early"], "judge.fits", "yes")
+    _log_judge(t["early"], fits, True, judged_at=LATER)
+    _log_judge(t["fresh"], fits, True, judged_at=LONG_AGO)
+    _log_human(t["fresh"], "judge.fits", "yes")
+
+    queue = labels.queue_for_labelling([run_id], RUBRICS, model=MODEL, today=date(2026, 12, 16))
+
+    assert set(queue.trace_ids) == {t["early"]}
+
+
+def test_an_agreement_without_a_stale_count_still_builds() -> None:
+    assert labels.Agreement(rubric="x", labelled=2, agreed=2).stale == 0
+
+
+def test_stale_labels_are_counted_apart_from_cannot_tell() -> None:
+    results = [_result("a", verdict=True, label=True), _result("b", verdict=True, label=True)]
+    results = [
+        CaseResult(**{**r.__dict__, "stale_labels": frozenset({"judge.fits"})}) if i else r
+        for i, r in enumerate(results)
+    ]
+
+    found, _ = labels.agreement_from_results(results, RUBRICS)
+
+    assert (found["fits"].labelled, found["fits"].stale, found["fits"].cannot_tell) == (1, 1, 0)
+    assert "1 stale" in labels.format_table(found, [])
+
+
+def test_a_ui_style_override_leaves_exactly_one_label(experiment: str) -> None:
+    import mlflow
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    run_id, t = _log_run(experiment, [_case("c0")])
+    _log_judge(t["c0"], RUBRICS["fits"], True, judged_at=LONG_AGO)
+    first = mlflow.log_feedback(
+        trace_id=t["c0"],
+        name="judge.fits",
+        value="no",
+        source=AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id="owner"),
+    )
+    mlflow.override_feedback(
+        trace_id=t["c0"],
+        assessment_id=first.assessment_id,
+        value="yes",
+        source=AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id="owner"),
+    )
+
+    found, _ = labels.agreement([run_id], RUBRICS, model=MODEL)
+
+    assert found["fits"].labelled == 1 and found["fits"].confusion == {(True, True): 1}
+
+
+# --- queue names and fixed questions ----------------------------------------------------------
+
+
+def test_the_queue_name_carries_the_comparison() -> None:
+    assert labels.queue_name(date(2026, 1, 2), "trial") == "label-2026-01-02-trial"
+
+
+def test_a_queue_of_the_same_questions_is_reused_and_one_of_other_questions_is_refused(experiment: str) -> None:
+    from mlflow.genai.review_queues import list_review_queue_items
+
+    run_id, t = _log_run(experiment, [_case("one"), _case("two")])
+    _log_judge(t["one"], RUBRICS["fits"], True)
+    _log_judge(t["two"], RUBRICS["reasons"], True)
+    today = date(2026, 12, 16)
+    first = labels.queue_for_labelling([run_id], {"fits": RUBRICS["fits"]}, n=1, model=MODEL, today=today)
+    again = labels.queue_for_labelling([run_id], {"fits": RUBRICS["fits"]}, n=1, model=MODEL, today=today)
+    assert again.queue_id == first.queue_id and again.schema_names == ("judge.fits",)
+
+    with pytest.raises(EvalInputError, match=r"label-2026-12-16.*fixed.*judge\.reasons.*--comparison"):
+        labels.queue_for_labelling([run_id], RUBRICS, model=MODEL, today=today)
+
+    assert len(list_review_queue_items(first.queue_id)) == 1  # nothing was added by the refused call
+
+
+def test_the_label_command_names_the_preference_only_when_the_queue_carries_it(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals.rubrics import load_rubrics
+
+    run_id, t = _log_run(experiment, [_case("one")])
+    rubrics_dir = _rubrics_dir(tmp_path)
+    _log_judge(t["one"], load_rubrics(rubrics_dir)["fits"], True)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    assert cli.main(["label", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
+    assert "owner.preference" not in capsys.readouterr().out
+    assert cli.main(["label", run_id, "--rubrics-dir", str(rubrics_dir), "--comparison", "trial"]) == 0
+    assert "owner.preference" in capsys.readouterr().out
+
+
+# --- judge trust is per rubric across the experiment ------------------------------------------
+
+
+def _checked_run(experiment: str, count: int = 10, rubric: Rubric = RUBRICS["fits"]) -> str:
+    run_id, t = _log_run(experiment, [_case(f"a{i}") for i in range(count)])
+    for trace in t.values():
+        _log_judge(trace, rubric, True, judged_at=LONG_AGO)
+        _log_human(trace, "judge.fits", "yes")
+    return run_id
+
+
+def test_a_rubric_checked_on_one_run_is_checked_in_a_report_of_another_run(experiment: str) -> None:
+    from agentic_librarian.evals import report
+    from agentic_librarian.evals.constants import DEFAULT_PRICES
+
+    _checked_run(experiment)
+    run_b, t = _log_run(experiment, [_case("b0")])
+    _log_judge(t["b0"], RUBRICS["fits"], False)
+
+    markdown = report.to_markdown(report.summarise([run_b], prices_path=DEFAULT_PRICES, judge=CONTEXT))
+
+    assert "- judge.fits: agreement 100% on 10 labels in this experiment (checked)" in markdown
+
+
+def test_labels_against_another_rubric_version_do_not_check_the_new_one(experiment: str) -> None:
+    from agentic_librarian.evals import report
+    from agentic_librarian.evals.constants import DEFAULT_PRICES
+
+    _checked_run(experiment, rubric=_rubric("fits", sha=OTHER_SHA))  # run A was judged by another file
+    run_b, t = _log_run(experiment, [_case("b0")])
+    _log_judge(t["b0"], RUBRICS["fits"], False)
+
+    markdown = report.to_markdown(report.summarise([run_b], prices_path=DEFAULT_PRICES, judge=CONTEXT))
+
+    assert "- judge.fits: unchecked: 0 labels in this experiment" in markdown
+
+
+def test_agreement_can_be_restricted_to_the_given_runs(experiment: str) -> None:
+    run_a = _checked_run(experiment)
+    run_b, t = _log_run(experiment, [_case("b0")])
+    _log_judge(t["b0"], RUBRICS["fits"], True)
+
+    wide, _ = labels.agreement([run_b], RUBRICS, model=MODEL)
+    narrow, _ = labels.agreement([run_b], RUBRICS, model=MODEL, these_runs_only=True)
+    only_a, _ = labels.agreement([run_a], RUBRICS, model=MODEL, these_runs_only=True)
+
+    assert (wide["fits"].labelled, narrow["fits"].labelled, only_a["fits"].labelled) == (10, 0, 10)
+
+
+def test_the_agreement_command_says_which_scope_it_used(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = _private_run(experiment)
+    rubrics_dir = _rubrics_dir(tmp_path)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+
+    cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
+    assert "Scope: every trace in the experiment" in capsys.readouterr().out
+    cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir), "--these-runs-only"])
+    assert "Scope: the runs given only" in capsys.readouterr().out
+
+
+def test_an_mlflow_error_in_a_command_prints_its_type_not_its_message(
+    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mlflow.exceptions import MlflowException
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise MlflowException(f"server said {MARKER}")
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
+    monkeypatch.setattr(labels, "agreement", refuse)
+    monkeypatch.setattr(labels, "queue_for_labelling", refuse)
+    rubrics_dir = _rubrics_dir(tmp_path)
+
+    for command in ("agreement", "label"):
+        assert cli.main([command, "r1", "--rubrics-dir", str(rubrics_dir)]) == 1
+        shown = capsys.readouterr()
+        assert MARKER not in shown.out + shown.err and "MlflowException" in shown.err
+
+
+def test_a_rubrics_directory_without_rubric_files_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///unused.db")
+
+    assert cli.main(["agreement", "r1", "--rubrics-dir", str(empty)]) == 1
+    assert "no rubric files found" in capsys.readouterr().err

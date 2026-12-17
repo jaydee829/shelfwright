@@ -9,13 +9,17 @@ they agree on one rule:
   without an error, from the judge model in the current settings (source id
   ``claude:<model>``), carrying the rubric's current ``rubric_version`` and ``rubric_sha256``.
   Of several that count, the latest by ``judged_at`` wins (the assessment's creation time
-  when ``judged_at`` is missing or unreadable).
+  when ``judged_at`` is missing or unreadable); a tie is broken by creation time, then id.
 * An error feedback is a scorer error only when it is the current judge's at the current
   rubric AND no verdict counts for that rubric on the trace.
 * Anything else from the judge (another version, file or model; a rubric no file defines)
   is "uncounted": it stays on the trace and is never shown as a score.
 * The owner's feedback is ``HUMAN`` feedback; the latest per name is the label. It is never
-  a score.
+  a score. A label is STALE, and never compared with a verdict, when it was created before the
+  ``judged_at`` of the EARLIEST counting verdict of that rubric on that trace: the owner then
+  answered the question of an older rubric version or file (the schema name ``judge.<rubric>``
+  does not change with the version). Residual: a label made after a re-judge at the same
+  version, answering from memory of an older rationale, cannot be told apart.
 
 Imports MLflow only inside the functions that need it, like ``report.py``.
 """
@@ -23,7 +27,7 @@ Imports MLflow only inside the functions that need it, like ``report.py``.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -58,11 +62,13 @@ class JudgeReading:
         verdicts: The counting verdict per feedback name (``judge.<rubric>``).
         errors: Feedback names whose only current judge feedback is an error.
         uncounted: Feedback names with judge feedback that counts for nothing.
+        first_judged: Per name, when its earliest counting verdict was judged.
     """
 
     verdicts: Mapping[str, Any]
     errors: frozenset[str]
     uncounted: frozenset[str]
+    first_judged: Mapping[str, datetime] = field(default_factory=dict)
 
 
 def _source_type(assessment: Any) -> str:
@@ -91,6 +97,25 @@ def _when(assessment: Any) -> datetime:
     return datetime.fromtimestamp((assessment.create_time_ms or 0) / 1000, UTC)
 
 
+def _order(assessment: Any) -> tuple[datetime, int, str]:
+    return _when(assessment), assessment.create_time_ms or 0, assessment.assessment_id or ""
+
+
+def label_is_stale(label: Any, first_judged: datetime | None) -> bool:
+    """Whether an owner's label was made before the earliest counting verdict it would be compared with.
+
+    Args:
+        label: The owner's (HUMAN) assessment.
+        first_judged: ``JudgeReading.first_judged`` for its name; None when no verdict counts.
+
+    Returns:
+        True when the label's creation time precedes ``first_judged``.
+    """
+    if first_judged is None:
+        return False
+    return datetime.fromtimestamp((label.create_time_ms or 0) / 1000, UTC) < first_judged
+
+
 def read_judge_feedback(assessments: Iterable[Any], context: JudgeContext | None) -> JudgeReading:
     """Sort a trace's ``LLM_JUDGE`` feedback by the trust rule.
 
@@ -106,7 +131,10 @@ def read_judge_feedback(assessments: Iterable[Any], context: JudgeContext | None
     current_errors: set[str] = set()
     uncounted: set[str] = set()
     for assessment in assessments:
-        if _source_type(assessment) != "LLM_JUDGE" or not assessment.name.startswith(FEEDBACK_PREFIX):
+        if _source_type(assessment) != "LLM_JUDGE":
+            continue
+        if not assessment.name.startswith(FEEDBACK_PREFIX):
+            uncounted.add(assessment.name)  # judge feedback under a name no rubric can have
             continue
         rubric = None if context is None else context.rubrics.get(assessment.name[len(FEEDBACK_PREFIX) :])
         if rubric is None or context is None or not _is_current(assessment, rubric, context.model):
@@ -115,13 +143,15 @@ def read_judge_feedback(assessments: Iterable[Any], context: JudgeContext | None
             current_errors.add(assessment.name)
         else:
             current.setdefault(assessment.name, []).append(assessment)
-    verdicts = {name: max(found, key=_when) for name, found in current.items()}
+    verdicts = {name: max(found, key=_order) for name, found in current.items()}
+    first = {name: min(_when(a) for a in found) for name, found in current.items()}
     # A name with a counting verdict is shown by it; the older uncounted ones need no warning
     # beside a verdict that is there, but they stay uncounted when nothing counts.
     return JudgeReading(
         verdicts=verdicts,
         errors=frozenset(current_errors - set(verdicts)),
         uncounted=frozenset(uncounted - set(verdicts) - current_errors),
+        first_judged=first,
     )
 
 

@@ -13,7 +13,10 @@ which the review UI writes the owner's answer: a ``HUMAN`` feedback of that name
 the chosen option string, with the owner's optional comment as its rationale. A review queue
 holds trace ids; the UI shows every question of the queue on each trace.
 
-The feedback rules (which verdict counts, which label is the latest) live in ``verdicts``.
+The feedback rules (which verdict counts, which label is the latest, which label is stale)
+live in ``verdicts``. Answer in the queue, not by overriding the judge's feedback in the trace
+view: an override of a JUDGE assessment marks the judge's feedback invalid, so the judge pass
+would judge that trace again and the report would count the label as having no verdict.
 Privacy: nothing here prints or logs a rationale, a comment, a title or a case id. The owner's
 comments and the judge's reasons stay on the traces in MLflow; counts are all that leave.
 
@@ -209,6 +212,7 @@ class LabelQueue:
         queued: How many traces this call chose (fewer than requested when fewer were judged).
         by_rubric: Per rubric, how many of the chosen traces carry a counting verdict of it.
         link: The queue's page in the MLflow UI; None when the tracking store has no UI.
+        schema_names: The questions the queue asks (label schema names).
         trace_ids: The chosen traces. Local use only; commands print counts, not these.
     """
 
@@ -219,12 +223,18 @@ class LabelQueue:
     queued: int
     by_rubric: dict[str, int]
     link: str | None
+    schema_names: tuple[str, ...] = ()
     trace_ids: tuple[str, ...] = field(default=(), repr=False)
 
 
-def queue_name(today: date) -> str:
-    """The queue's name for a day: ``label-<date>``."""
-    return f"{QUEUE_PREFIX}{today.isoformat()}"
+def queue_name(today: date, comparison: str | None = None) -> str:
+    """The queue's name: ``label-<date>``, with ``-<comparison>`` when one is given.
+
+    MLflow fixes a queue's questions once it holds items, so a comparison's queue (which also
+    asks ``owner.preference``) must not be the day's plain queue.
+    """
+    base = f"{QUEUE_PREFIX}{today.isoformat()}"
+    return base if comparison is None else f"{base}-{comparison}"
 
 
 def _experiment_of(run_ids: Sequence[str]) -> str:
@@ -237,7 +247,9 @@ def _experiment_of(run_ids: Sequence[str]) -> str:
 
 
 def _already_labelled(result: CaseResult, rubric: str) -> bool:
-    return FEEDBACK_PREFIX + rubric in result.labels
+    name = FEEDBACK_PREFIX + rubric
+    # A stale label answered an older verdict's question, so its trace may be asked again.
+    return name in result.labels and name not in result.stale_labels
 
 
 def _candidates(run_ids: Sequence[str], rubrics: Mapping[str, Rubric], model: str) -> list[tuple[Candidate, str]]:
@@ -277,8 +289,12 @@ def queue_for_labelling(
     on that trace; a trace without one is never queued, a real reader's trace included. They
     are chosen by ``choose_sample`` (spread over rubrics, over yes / no / cannot tell and over
     readers). When fewer than ``n`` traces qualify all are queued and ``queued`` says how many.
-    The queue is ``label-<date>``: one queue per day, reused (and added to) when it exists. It
-    carries every judge schema, and ``owner.preference`` too when ``comparison`` is given. The
+    A label made before the earliest counting verdict of its rubric on the trace is stale
+    (``verdicts``) and does not exclude the trace. The queue is ``label-<date>`` (with
+    ``-<comparison>`` when one is given); it is reused, and added to, when it exists with
+    exactly the wanted questions. It carries every judge schema, and ``owner.preference`` too
+    when ``comparison`` is given. MLflow fixes a queue's questions once it has items, so an
+    existing queue with other questions is refused before anything is added. The
     UI asks every question of the queue on each trace; an answer on a rubric the judge did
     not judge there is simply not compared.
 
@@ -295,7 +311,8 @@ def queue_for_labelling(
         The queue and what went into it.
 
     Raises:
-        EvalInputError: If the runs are not all in one experiment.
+        EvalInputError: If the runs are not all in one experiment, or the day's queue exists
+            with other questions than the wanted ones.
     """
     import mlflow
     from mlflow.exceptions import MlflowException
@@ -304,16 +321,27 @@ def queue_for_labelling(
     experiment_id = _experiment_of(run_ids)
     pairs = _candidates(run_ids, rubrics, model)
     chosen = choose_sample([candidate for candidate, _ in pairs], n, seed)
-    schema_ids = list(ensure_label_schemas(rubrics, experiment_id).values())
+    wanted = ensure_label_schemas(rubrics, experiment_id)
     if comparison is not None:
-        schema_ids.append(ensure_preference_schema(experiment_id, comparison))
-    name = queue_name(today or datetime.now(UTC).date())
+        wanted[PREFERENCE_NAME] = ensure_preference_schema(experiment_id, comparison)
+    schema_ids = list(wanted.values())
+    name = queue_name(today or datetime.now(UTC).date(), comparison)
     try:
         queue = create_review_queue(name, queue_type="custom", schema_ids=schema_ids, experiment_id=experiment_id)
     except MlflowException as error:
         if error.error_code != _ALREADY_EXISTS:
             raise
         queue = get_review_queue(name=name, experiment_id=experiment_id)
+        have = set(queue.schema_ids)
+        if have != set(schema_ids):
+            missing = [question for question, schema_id in wanted.items() if schema_id not in have]
+            extra = len(have - set(schema_ids))
+            raise EvalInputError(
+                f"review queue {name} already exists and its questions are fixed once it holds items; it lacks"
+                f" {', '.join(missing) or 'none of the wanted ones'}"
+                + (f" and asks {extra} question(s) not wanted now" if extra else "")
+                + ". Use a different --comparison name, or label on another day."
+            ) from None
     if chosen:
         add_items_to_review_queue(queue.queue_id, item_ids=chosen)
     picked = set(chosen)
@@ -326,6 +354,7 @@ def queue_for_labelling(
         queued=len(chosen),
         by_rubric=dict(sorted(by_rubric.items())),
         link=review.queue_link(mlflow.get_tracking_uri(), experiment_id, queue.queue_id),
+        schema_names=tuple(wanted),
         trace_ids=tuple(chosen),
     )
 
@@ -347,6 +376,8 @@ class Agreement:
         no_verdict: Labels on traces with no counting verdict for the rubric; not compared.
         unreadable: Labels whose value is not yes, no or cannot tell; not compared.
         real_reader_labels: Of ``labelled``, those on a real reader's case: a count only.
+        stale: Labels made before the earliest counting verdict they would be compared with
+            (they answered an older question); never compared.
     """
 
     rubric: str
@@ -357,6 +388,7 @@ class Agreement:
     no_verdict: int = 0
     unreadable: int = 0
     real_reader_labels: int = 0
+    stale: int = 0
 
     @property
     def comparable(self) -> int:
@@ -377,10 +409,14 @@ class Agreement:
         """
         return self.rate is not None and self.comparable >= TRUST_MIN_LABELS and self.rate >= TRUST_MIN_AGREEMENT
 
-    def describe(self) -> str:
-        """One line for the run report: the rate and sample size, or why the judge is unchecked."""
+    def describe(self, where: str = "") -> str:
+        """One line for the run report: the rate and sample size, or why the judge is unchecked.
+
+        Args:
+            where: Text after the label count saying what was counted, e.g. " in this experiment".
+        """
         count = self.comparable
-        noun = "label" if count == 1 else "labels"
+        noun = ("label" if count == 1 else "labels") + where
         extra = f" ({self.cannot_tell} cannot tell)" if self.cannot_tell else ""
         if self.trusted:
             return f"agreement {self.rate:.0%} on {count} {noun} (checked){extra}"
@@ -391,10 +427,13 @@ class Agreement:
 
 def _tally(name: str, results: Iterable[CaseResult], rubric: str) -> Agreement:
     feedback_name = FEEDBACK_PREFIX + name
-    labelled = agreed = cannot_tell = no_verdict = unreadable = real = 0
+    labelled = agreed = cannot_tell = no_verdict = unreadable = real = stale = 0
     confusion: Counter[tuple[bool, bool]] = Counter()
     for result in results:
         if feedback_name not in result.labels:
+            continue
+        if feedback_name in result.stale_labels:
+            stale += 1
             continue
         label = result.labels[feedback_name]
         if label is not None and not isinstance(label, bool):
@@ -420,6 +459,7 @@ def _tally(name: str, results: Iterable[CaseResult], rubric: str) -> Agreement:
         no_verdict=no_verdict,
         unreadable=unreadable,
         real_reader_labels=real,
+        stale=stale,
     )
 
 
@@ -464,14 +504,18 @@ def agreement_by_name(results: Iterable[CaseResult]) -> dict[str, Agreement]:
 
 
 def agreement(
-    run_ids: Sequence[str], rubrics: Mapping[str, Rubric], *, model: str
+    run_ids: Sequence[str], rubrics: Mapping[str, Rubric], *, model: str, these_runs_only: bool = False
 ) -> tuple[dict[str, Agreement], list[str]]:
-    """Read runs back and measure how far each judge agrees with the owner.
+    """Measure how far each judge agrees with the owner.
+
+    Trust is a property of the rubric, so by default every trace of the runs' experiment counts
+    that carries a comparable label (not stale) and a counting verdict (``verdicts``).
 
     Args:
-        run_ids: The judged runs.
+        run_ids: The judged runs; their experiment(s) are read unless ``these_runs_only``.
         rubrics: The rubrics by name.
-        model: The pinned judge model; only verdicts that count (``verdicts``) are compared.
+        model: The pinned judge model; only verdicts that count are compared.
+        these_runs_only: Count only the traces of the given runs.
 
     Returns:
         Agreement by rubric name, and the HUMAN feedback names that match no rubric.
@@ -479,7 +523,13 @@ def agreement(
     from agentic_librarian.evals import report
 
     context = JudgeContext(rubrics=rubrics, model=model)
-    results = [result for run_id in run_ids for result in report.read_repeat(run_id, context).cases]
+    if these_runs_only:
+        results = [result for run_id in run_ids for result in report.read_repeat(run_id, context).cases]
+    else:
+        import mlflow
+
+        experiments = sorted({mlflow.get_run(run_id).info.experiment_id for run_id in run_ids})
+        results = [result for experiment in experiments for result in report.read_experiment(experiment, context)]
     return agreement_from_results(results, rubrics)
 
 
@@ -530,7 +580,7 @@ def format_table(found: Mapping[str, Agreement], unmatched: Sequence[str]) -> st
             f"{FEEDBACK_PREFIX}{name}: {row.describe()}",
             f"  {plural(row.comparable, 'label')} compared, {row.agreed} agreed (rate {rate});"
             f" {row.cannot_tell} cannot tell (in neither count); {row.no_verdict} without a counting judge verdict;"
-            f" {row.unreadable} unreadable",
+            f" {row.unreadable} unreadable; {row.stale} stale (made before the verdict they would be compared with)",
             f"  of the labelled cases, real readers' cases: {row.real_reader_labels}",
             f"  {confusion}",
         ]

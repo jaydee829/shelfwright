@@ -921,3 +921,55 @@ def test_a_human_label_does_not_overwrite_the_judge_score(mlflow_store: str, tmp
     assert result.labels == {"judge.cur": True, "pick_count": False}
     assert result.errors == frozenset() and result.trace_id == trace_id
     assert result.rationales["judge.cur"] == ""  # the owner's comment is not the judge's rationale
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+
+def test_equal_judged_at_is_broken_by_creation_time_in_either_read_order() -> None:
+    at = "2026-12-16T10:00:00+00:00"
+    first = _feedback("judge.cur", True, kind="LLM_JUDGE", at=at, created=1_000)
+    second = _feedback("judge.cur", False, kind="LLM_JUDGE", at=at, created=2_000)
+
+    for order in ([first, second], [second, first]):
+        assert report._case_result(_Trace([_expectation(), *order]), CONTEXT).scores == {"judge.cur": False}
+
+
+def test_a_code_feedback_named_like_a_judge_is_not_a_judge_score() -> None:
+    sneaky = _feedback("judge.cur", True)  # source CODE
+    unprefixed = _feedback("fits", True, kind="LLM_JUDGE")
+
+    result = report._case_result(_Trace([_expectation(), sneaky, unprefixed]), CONTEXT)
+
+    assert result.scores == {} and result.uncounted_judges == {"judge.cur", "fits"}
+
+
+def test_a_label_older_than_the_earliest_counting_verdict_is_marked_stale() -> None:
+    old_label = _feedback("judge.cur", "yes", kind="HUMAN", created=1_000)
+    verdict = _feedback("judge.cur", True, kind="LLM_JUDGE", at="2026-12-16T10:00:00+00:00")
+
+    result = report._case_result(_Trace([_expectation(), old_label, verdict]), CONTEXT)
+
+    assert result.labels == {"judge.cur": True} and result.stale_labels == {"judge.cur"}
+
+
+def test_a_judge_free_run_reads_nothing_across_the_experiment(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the experiment was read")
+
+    monkeypatch.setattr(report, "read_experiment", boom)
+    judge_free = [replace(r, experiment_id="7") for r in _two_repeats()]
+
+    assert report.experiment_agreement(judge_free, CONTEXT) is None
+    judged = [_repeat("run-1", [_judged(_case("c0"), "judge.cur", True)])]
+    judged = [replace(judged[0], experiment_id="7")]
+    with pytest.raises(AssertionError, match="experiment was read"):
+        report.experiment_agreement(judged, CONTEXT)
+
+
+def test_a_judge_rationale_is_one_line_in_the_failures_list() -> None:
+    results = [_judged(_case("open_case_id"), "judge.fits", False, rationale="first line\n\n  second   line")]
+
+    markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
+
+    assert "- repeat 1, `open_case_id`, judge.fits: first line second line\n" in markdown

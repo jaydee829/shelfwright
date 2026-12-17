@@ -333,8 +333,15 @@ def cmd_report(args: argparse.Namespace) -> int:
             raise RefusedError(
                 f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
             ) from None
+    try:
+        wide = report.experiment_agreement(repeats, judge)
+    except MlflowException:
+        raise RefusedError("MLflow could not read the experiment's traces: check MLFLOW_TRACKING_URI") from None
     summary = report.summarise_repeats(
-        repeats, load_prices(args.prices), prices_sha256=hashlib.sha256(Path(args.prices).read_bytes()).hexdigest()
+        repeats,
+        load_prices(args.prices),
+        prices_sha256=hashlib.sha256(Path(args.prices).read_bytes()).hexdigest(),
+        experiment_agreement=wide,
     )
     for warning in summary.warnings:
         print(f"Warning: {warning}", file=sys.stderr)
@@ -351,7 +358,10 @@ def _judge_context(rubrics_dir: Path) -> JudgeContext | None:
     from agentic_librarian.evals.verdicts import JudgeContext
 
     try:
-        return JudgeContext(load_rubrics(rubrics_dir), load_judge_settings(rubrics_dir / JUDGE_SETTINGS_FILE).model)
+        rubrics = load_rubrics(rubrics_dir)
+        if not rubrics:
+            raise EvalInputError(f"no rubric files found in {rubrics_dir}")
+        return JudgeContext(rubrics, load_judge_settings(rubrics_dir / JUDGE_SETTINGS_FILE).model)
     except (EvalInputError, OSError) as error:
         print(
             f"Warning: the rubric files could not be loaded ({describe_error(error)}); judge verdicts are not read",
@@ -364,7 +374,15 @@ def _labelling_inputs(args: argparse.Namespace) -> tuple[Any, str]:
     """The rubrics and judge model for ``label`` and ``agreement``; refuses when they cannot be loaded."""
     from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
 
-    return load_rubrics(args.rubrics_dir), load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).model
+    rubrics = load_rubrics(args.rubrics_dir)
+    if not rubrics:
+        raise RefusedError(f"no rubric files found in {args.rubrics_dir}")
+    return rubrics, load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).model
+
+
+def _mlflow_refused(error: Exception) -> RefusedError:
+    """A curated refusal for an MLflow error: its type and code, never its message (it can echo trace data)."""
+    return RefusedError(f"MLflow refused the request ({type(error).__name__}, {getattr(error, 'error_code', '')})")
 
 
 def cmd_label(args: argparse.Namespace) -> int:
@@ -381,11 +399,15 @@ def cmd_label(args: argparse.Namespace) -> int:
     comparison = None if args.comparison is None else check_comparison(args.comparison)
     rubrics, model = _labelling_inputs(args)
     import mlflow
+    from mlflow.exceptions import MlflowException
 
     mlflow.set_tracking_uri(tracking_uri)
-    queue = labels.queue_for_labelling(
-        args.run_ids, rubrics, n=args.n, seed=args.seed, model=model, comparison=comparison
-    )
+    try:
+        queue = labels.queue_for_labelling(
+            args.run_ids, rubrics, n=args.n, seed=args.seed, model=model, comparison=comparison
+        )
+    except MlflowException as error:
+        raise _mlflow_refused(error) from None
     print(f"Queue: {queue.name}")
     print(f"Link: {queue.link}" if queue.link else "Link: no link (the tracking store is not an HTTP server)")
     print(f"Queued {queue.queued} of {queue.requested} requested traces.")
@@ -399,7 +421,7 @@ def cmd_label(args: argparse.Namespace) -> int:
         "Open the queue in the MLflow UI and answer each question on a trace; the UI asks every question, and an"
         " answer where the judge gave no verdict is not compared."
     )
-    if comparison is not None:
+    if labels.PREFERENCE_NAME in queue.schema_names:
         print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
     return 0
 
@@ -415,9 +437,18 @@ def cmd_agreement(args: argparse.Namespace) -> int:
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     rubrics, model = _labelling_inputs(args)
     import mlflow
+    from mlflow.exceptions import MlflowException
 
     mlflow.set_tracking_uri(tracking_uri)
-    found, unmatched = labels.agreement(args.run_ids, rubrics, model=model)
+    try:
+        found, unmatched = labels.agreement(args.run_ids, rubrics, model=model, these_runs_only=args.these_runs_only)
+    except MlflowException as error:
+        raise _mlflow_refused(error) from None
+    print(
+        "Scope: the runs given only"
+        if args.these_runs_only
+        else "Scope: every trace in the experiment of the runs given (trust belongs to the rubric)"
+    )
     print(labels.format_table(found, unmatched))
     return 0
 
@@ -621,6 +652,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = add(commands, "agreement", cmd_agreement, "how far the judges agree with the owner's labels")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument(
+        "--these-runs-only", action="store_true", help="count only the given runs' traces, not the whole experiment"
+    )
     sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
     return parser
 
