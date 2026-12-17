@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.constants import AMBIENT_SETTINGS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, ModelCall, error_kind_of
 
@@ -46,6 +47,9 @@ MODEL_SETTINGS: dict[AgentName, str] = {
 # Settings a configuration may not set: the database is the runner's to choose, and a model
 # belongs in `models`, where the estimate and the run parameters see it.
 _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
+# Every other setting a configuration may carry. A name outside this set is refused: a typo
+# (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
+KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -101,6 +105,11 @@ class EvalConfig(_Strict):
         reserved = sorted(set(self.settings) & _RESERVED_SETTINGS)
         if reserved:
             raise EvalInputError(f"settings may not set {', '.join(reserved)}")
+        unknown = sorted(set(self.settings) - KNOWN_SETTINGS)
+        if unknown:
+            raise EvalInputError(
+                f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
+            )
         return self
 
 

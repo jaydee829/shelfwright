@@ -332,6 +332,47 @@ def test_run_prints_the_plan_then_runs_the_suite_with_every_scorer(
     assert "pw-local-123" not in out
 
 
+def _captured_run(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, *extra: str) -> dict[str, Any]:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///t.db")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(suite, "run_suite", lambda cfg, cases, **k: calls.append(k) or ["r"])
+    assert cli.main(_run_argv(files, *extra)) == 0
+    (call,) = calls
+    return call
+
+
+def test_run_passes_the_comparison_and_the_role(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    call = _captured_run(files, monkeypatch, "--comparison", "critic-trial", "--role", "base")
+    assert call["comparison"] == "critic-trial" and call["role"] == "base"
+
+
+def test_run_role_is_candidate_unless_the_configuration_is_the_baseline(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _captured_run(files, monkeypatch)["role"] == "candidate"
+    assert _captured_run(files, monkeypatch)["comparison"] is None
+    files["config"].write_text(CONFIG.format(max_usd=5.0).replace('"test"', '"baseline"'), encoding="utf-8")
+    assert _captured_run(files, monkeypatch)["role"] == "base"
+    assert _captured_run(files, monkeypatch, "--role", "candidate")["role"] == "candidate"
+
+
+@pytest.mark.parametrize("name", ["Has Space", "UPPER", "a/b", ""])
+def test_run_refuses_a_malformed_comparison_before_anything_runs(
+    name: str,
+    files: dict[str, Path],
+    suite_probe: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+
+    assert cli.main(_run_argv(files, "--comparison", name)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "comparison" in out.err and "Plan:" not in out.out
+
+
 def test_run_smoke_runs_the_smoke_cases_once(
     files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

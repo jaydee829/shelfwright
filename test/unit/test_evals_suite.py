@@ -189,6 +189,8 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date(2031, 3, 1)))
     monkeypatch.setattr(suite, "configure_tracing", lambda uri, experiment: "1")
     monkeypatch.setattr(suite, "create_run_database", lambda admin, template, run_id: DEV_URL)
+    # migrate_run_database refuses this URL itself (its own test); here the guard must too.
+    monkeypatch.setattr(suite, "migrate_run_database", lambda url: "head")
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: dropped.append(name))
     monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
@@ -317,6 +319,10 @@ class Suite:
         self.store = store
         self.tmp_path = tmp_path
         self.experiment = "runner-test"
+        self.head = "abcdef123456"
+        self.migrated: list[str] = []
+        self.migrate_error: Exception | None = None
+        self.conversation: tuple[str, str] | None = None
 
         def configure(uri: str, experiment: str) -> str:
             self.order.append("configure_tracing")
@@ -350,6 +356,8 @@ class Suite:
                 }
             )
             step = replace(runner._errored_step(case, "unused"), error=None, turn_id=str(uuid4()))
+            if self.conversation is not None:
+                step = replace(step, text=self.conversation[0], reply=self.conversation[1])
             if case.id == self.failed_early_case or case.id in self.failed_early_cases:
                 step = replace(step, error="RuntimeError: the opener failed", error_kind="failed_before_model_call")
             elif case.id in self.unreadable_cases:
@@ -358,7 +366,19 @@ class Suite:
                 step = replace(step, model_calls=(ModelCall("Librarian", "m", None, self.tokens_per_case, 0, None),))
             return CaseRecord(case_id=case.id, reader=case.reader, steps=(step,))
 
-        monkeypatch.setattr(suite, "assert_eval_database", lambda url, *, connect=True: None)
+        def guard(url: str, *, connect: bool = True) -> None:
+            if "/eval_run_" in url:
+                self.order.append("guard")
+
+        def migrate(url: str) -> str:
+            self.order.append("migrate_run_database")
+            self.migrated.append(url)
+            if self.migrate_error is not None:
+                raise self.migrate_error
+            return self.head
+
+        monkeypatch.setattr(suite, "assert_eval_database", guard)
+        monkeypatch.setattr(suite, "migrate_run_database", migrate)
         monkeypatch.setattr(
             suite, "_template_readers", lambda url, readers: ({"cosy": TEMPLATE_USER}, date.today().replace(day=1))
         )
@@ -374,7 +394,9 @@ class Suite:
             suite,
             "create_run_database",
             lambda admin, template, run_id: (
-                self.created.append(run_id) or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
+                self.order.append("create_run_database")
+                or self.created.append(run_id)
+                or f"postgresql://u:p@localhost:5432/eval_run_{run_id}"
             ),
         )
         monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: self.dropped.append(name))
@@ -385,7 +407,11 @@ class Suite:
         monkeypatch.setattr(suite._EvalDatabaseManager, "get_session", _no_session)
 
     def run(
-        self, cases: list[Case], ledger: SpendLedger | None = None, in_flight: suite.InFlight | None = None
+        self,
+        cases: list[Case],
+        ledger: SpendLedger | None = None,
+        in_flight: suite.InFlight | None = None,
+        **options: Any,
     ) -> list[str]:
         return suite.run_suite(
             _config(),
@@ -397,6 +423,7 @@ class Suite:
             prices_path=_prices_file(self.tmp_path),
             ledger=ledger or self.ledger,
             in_flight=in_flight,
+            **options,
         )
 
     def runs(self) -> list[Any]:
@@ -412,6 +439,92 @@ def faked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mlflow_store: str) ->
 
 
 TWO_CASES = [_case(_say("one"), case_id="a"), _case(_say("two"), case_id="b")]
+
+
+def test_run_database_is_migrated_before_cases(faked: Suite) -> None:
+    import mlflow
+
+    run_ids = faked.run(TWO_CASES)
+
+    after_create = faked.order[faked.order.index("create_run_database") :]
+    assert after_create[:3] == ["create_run_database", "migrate_run_database", "guard"]
+    assert after_create.index("run_case") > after_create.index("guard")
+    # Every repeat migrates its own database, and that database only.
+    assert faked.migrated == [f"postgresql://u:p@localhost:5432/eval_run_{r}" for r in faked.created]
+    assert [mlflow.get_run(r).data.params["alembic_head"] for r in run_ids] == [faked.head, faked.head]
+
+
+def test_a_template_ahead_of_the_tree_stops_the_run_before_any_case_and_before_any_spend(faked: Suite) -> None:
+    from agentic_librarian.evals.errors import EvalInputError
+
+    faked.migrate_error = EvalInputError("the run database is at revision zzz, ahead of this tree's head abc")
+
+    with pytest.raises(EvalInputError, match="ahead of this tree"):
+        faked.run(TWO_CASES)
+
+    assert faked.seen == []
+    assert len(faked.created) == 1 and faked.dropped == [f"eval_run_{faked.created[0]}"]
+    assert faked.ledger.pending(date.today()) == [] and faked.ledger.month_total(date.today()) == 0.0
+
+
+def test_suite_tags_each_run_and_trace(faked: Suite) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.cases import case_set_hash
+
+    run_ids = faked.run(TWO_CASES, comparison="critic-trial", role="candidate")
+
+    for repeat, run_id in enumerate(run_ids, start=1):
+        run = mlflow.get_run(run_id)
+        assert {k: v for k, v in run.data.tags.items() if k.startswith("eval.")} == {
+            "eval.config": "test",
+            "eval.comparison": "critic-trial",
+            "eval.role": "candidate",
+            "eval.case_set": case_set_hash(TWO_CASES)[:12],
+            "eval.git": "abc123",
+        }
+        assert run.data.tags["mlflow.note.content"].startswith(f"test, repeat {repeat} of 2: librarian m")
+        traces = mlflow.search_traces(run_id=run_id, return_type="list")
+        assert len(traces) == 2
+        for trace in traces:
+            tags = trace.info.tags
+            assert tags["reader"] == "cosy" and tags["config"] == "test"
+            assert tags["repeat"] == str(repeat) and tags["comparison"] == "critic-trial"
+
+
+def test_without_a_comparison_the_run_and_traces_carry_no_comparison_tag(faked: Suite) -> None:
+    import mlflow
+
+    (run_id, _) = faked.run(TWO_CASES)
+
+    assert "eval.comparison" not in mlflow.get_run(run_id).data.tags
+    assert mlflow.get_run(run_id).data.tags["eval.role"] == "candidate"
+    assert all("comparison" not in t.info.tags for t in mlflow.search_traces(run_id=run_id, return_type="list"))
+
+
+def test_a_trace_carries_the_readable_conversation_and_nothing_else_does(
+    faked: Suite, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A real reader's conversation text stays in the local trace store: not on the terminal,
+    not in a log record, not in a run tag, parameter or description."""
+    import mlflow
+
+    faked.conversation = ("zzq-reader-words", "zzq-librarian-words")
+    caplog.set_level("DEBUG")
+    cases = [_case(_say("x"), case_id="a", reader="reader_a")]
+
+    run_ids = faked.run(cases)
+
+    for run_id in run_ids:
+        (trace,) = mlflow.search_traces(run_id=run_id, return_type="list")
+        assert "zzq-reader-words" in trace.info.response_preview
+        assert "zzq-librarian-words" in trace.info.response_preview
+        data = mlflow.get_run(run_id).data
+        assert trace.info.tags["reader"] == "reader_a"
+        assert "zzq" not in repr((data.tags, data.params, data.metrics))
+    out = capsys.readouterr()
+    assert "zzq" not in out.out + out.err
+    assert "zzq" not in caplog.text and all("zzq" not in record.getMessage() for record in caplog.records)
 
 
 def test_a_run_records_the_analyst_prompt_with_the_run_databases_style_tags(faked: Suite) -> None:

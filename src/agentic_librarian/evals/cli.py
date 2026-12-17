@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
+from agentic_librarian.evals import review
 from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
 from agentic_librarian.evals.cli_db import (
     RefusedError,
@@ -134,7 +135,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     While the suite runs, everything it prints or logs goes to a file under ``LOG_DIR``, and
     only ``evals.terminal``'s lines reach the terminal (see ``run_logging``).
     """
+    if args.comparison is not None:
+        review.check_comparison(args.comparison)
     config = load_config(args.config)
+    role = args.role or ("base" if config.name == "baseline" else "candidate")
     repeats = 1 if args.smoke else args.repeats
     if repeats is not None:
         config = config.model_copy(update={"repeats": repeats})
@@ -194,6 +198,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             ledger=ledger,
             personas_dir=args.personas_dir,
             in_flight=in_flight,
+            comparison=args.comparison,
+            role=role,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
     print(f"Next: librarian-eval report {' '.join(run_ids)}")
@@ -391,6 +397,12 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--smoke", action="store_true", help="the cases tagged smoke, one repeat")
     sub.add_argument("--repeats", type=_positive, help="overrides the configuration's repeats")
     sub.add_argument("--keep-database", action="store_true")
+    sub.add_argument("--comparison", help="names the comparison the runs belong to ([a-z0-9_-]+)")
+    sub.add_argument(
+        "--role",
+        choices=("base", "candidate"),
+        help="default: base for the configuration named baseline, else candidate",
+    )
     sub.add_argument("--experiment", default=DEFAULT_EXPERIMENT)
     sub.add_argument("--prices", type=Path, default=PRICES_FILE)
     template_option(sub)

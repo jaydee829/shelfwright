@@ -676,3 +676,26 @@ def test_drop_eval_database_drops_a_clone(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(snapshot, "create_engine", lambda *args, **kwargs: server)
     snapshot.drop_eval_database(_ADMIN_URL, "eval_scratch_one")
     assert any('DROP DATABASE IF EXISTS "eval_scratch_one" WITH (FORCE)' in sql for sql in server.statements)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://u:p@localhost:5432/agentic_librarian",
+        "postgresql://u:p@localhost:5432/eval_base_20261215",
+        "postgresql://u:p@localhost:5432/eval_other",
+        "postgresql://u:p@db.example.com:5432/eval_run_x",
+    ],
+)
+def test_migrate_run_database_refuses_anything_but_a_local_run_database_before_connecting(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("must not connect or migrate")
+
+    monkeypatch.setattr(snapshot, "create_engine", forbidden)
+    monkeypatch.setattr(snapshot, "_alembic_upgrade", forbidden)
+
+    with pytest.raises(NotAnEvalDatabaseError) as raised:
+        snapshot.migrate_run_database(url)
+    assert "p@" not in str(raised.value)

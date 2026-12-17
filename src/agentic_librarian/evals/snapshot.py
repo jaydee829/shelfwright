@@ -343,10 +343,8 @@ def _check_identifier(name: str, pattern: re.Pattern[str], prefix: str) -> None:
         raise NotAnEvalDatabaseError(f"refusing database name {name!r}: expected {prefix}<{pattern.pattern}>")
 
 
-def _alembic_upgrade(url: URL, revision: str) -> None:
+def _alembic_config(url: URL) -> Any:
     from alembic.config import Config
-
-    from alembic import command
 
     ini = _REPO_ROOT / "alembic.ini"
     if not ini.exists():
@@ -355,7 +353,72 @@ def _alembic_upgrade(url: URL, revision: str) -> None:
     cfg.set_main_option("script_location", str(_REPO_ROOT / "alembic"))
     # Config values go through configparser interpolation, so a literal % must be doubled.
     cfg.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False).replace("%", "%%"))
-    command.upgrade(cfg, revision)
+    return cfg
+
+
+def _alembic_upgrade(url: URL, revision: str) -> None:
+    from alembic import command
+
+    command.upgrade(_alembic_config(url), revision)
+
+
+def _current_revision(url: URL) -> str | None:
+    """The revision a database's ``alembic_version`` holds; None when it has no such table or row."""
+    engine = create_engine(url, hide_parameters=True)
+    try:
+        with engine.connect() as conn:
+            exists = conn.execute(text("SELECT to_regclass('public.alembic_version')")).scalar()
+            if exists is None:
+                return None
+            return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    finally:
+        engine.dispose()
+
+
+def migrate_run_database(url: str) -> str:
+    """Upgrade a run database to this tree's Alembic head.
+
+    The template is built at the revision prod was at, so a run database cloned from it may
+    be behind the models the run's code uses. A database whose revision this tree does not
+    know (the template is ahead of the tree, for instance after a branch switch) is refused
+    before anything is changed. Only the given URL is touched; ``DATABASE_URL`` and the
+    process environment are not read or set.
+
+    Args:
+        url: The run database's URL (it carries credentials; never print it).
+
+    Returns:
+        The revision the database is at afterwards (the tree's head).
+
+    Raises:
+        NotAnEvalDatabaseError: If the name does not start ``eval_run_`` or the host is not
+            local; raised before any connection.
+        EvalInputError: If the database's revision is not one this tree's migrations know.
+    """
+    from alembic.script import ScriptDirectory
+    from alembic.util import CommandError
+
+    try:
+        parsed = make_url(url)
+    except Exception as exc:
+        raise NotAnEvalDatabaseError("refusing: database URL could not be parsed") from exc
+    _check_identifier(parsed.database or "", _RUN_ID, RUN_PREFIX)
+    assert_eval_database(url, connect=False)
+
+    scripts = ScriptDirectory.from_config(_alembic_config(parsed))
+    head = scripts.get_current_head()
+    current = _current_revision(parsed)
+    if current is not None:
+        try:
+            scripts.get_revision(current)
+        except CommandError as exc:
+            raise EvalInputError(
+                f"the run database is at Alembic revision {current}, which this tree does not know"
+                f" (its head is {head}); the template is ahead of this checkout. Switch to the branch that has"
+                " that migration or rebuild the template; nothing was changed"
+            ) from exc
+    _alembic_upgrade(parsed, "head")
+    return _current_revision(parsed) or head
 
 
 def restore_template(snapshot_dir: Path, admin_url: str) -> str:

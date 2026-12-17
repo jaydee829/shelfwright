@@ -33,7 +33,7 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.evals import terminal
+from agentic_librarian.evals import review, terminal
 from agentic_librarian.evals.cases import Case, case_set_hash
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
@@ -51,6 +51,7 @@ from agentic_librarian.evals.config import (
     run_cost,
     step_estimate_usd,
 )
+from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTINGS
 from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
 from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputError
 from agentic_librarian.evals.guard import assert_eval_database
@@ -58,7 +59,13 @@ from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
 from agentic_librarian.evals.records import MESSAGE_ERROR_KINDS, CaseRecord
 from agentic_librarian.evals.runner import not_run_steps, run_case
-from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
+from agentic_librarian.evals.snapshot import (
+    RUN_PREFIX,
+    create_run_database,
+    drop_run_database,
+    migrate_run_database,
+    read_manifest,
+)
 from agentic_librarian.evals.tracing import configure_tracing
 from agentic_librarian.evals.usage_check import compare_usage, read_usage
 
@@ -314,18 +321,9 @@ def _git_state() -> tuple[str, bool]:
     return head.stdout.strip(), bool(status.stdout.strip())
 
 
-# Settings the chat path reads at run time that no configuration field names; logged as
-# env.<NAME> (or "(unset)") so two runs that differ in one of them can be told apart.
-AMBIENT_SETTINGS = (
-    "WEB_FALLBACK_MODE",
-    "PITCH_COOLDOWN_DAYS",
-    "CHAT_HISTORY_SEED_LIMIT",
-    "STYLE_SCOUT_MODE",
-    "GROUNDED_TRANSPORT",
-    "ADK_MAX_LLM_CALLS",
-    "CHAT_CRITIC_VERDICT",
-    "CHAT_EXPLORER_LIST",
-)
+# Logged as env.<NAME> (or "(unset)") so two runs that differ in one of them can be told apart.
+# Defined in constants.py (config.py checks configuration settings against it).
+AMBIENT_SETTINGS = _AMBIENT_SETTINGS
 # Where ADK and the scouts find the Gemini key, in the order they look (google-genai reads
 # GOOGLE_API_KEY first; agents/runtime.py fills it from the others when both are unset).
 GEMINI_KEY_SOURCES = ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_SEARCH_API_KEY")
@@ -529,6 +527,17 @@ def _record_usd(record: CaseRecord, cases: Mapping[str, Case], config: EvalConfi
         return sum(step_estimate_usd(step, config, prices) for step in cases[record.case_id].steps)
 
 
+def _set_preview(record: CaseRecord, case: Case) -> None:
+    """Put the readable conversation on the active trace; a failure costs the preview only."""
+    import mlflow
+
+    try:
+        mlflow.update_current_trace(response_preview=review.case_preview(record, case))
+    except Exception:  # noqa: BLE001 - the case was paid for; the record still reaches the trace's outputs
+        # No exc_info: the traceback could quote the conversation text.
+        logger.warning("could not set the preview of case %s", case.id)
+
+
 def _predict_fn(
     cases: Mapping[str, Case],
     template_users: dict[str, UUID],
@@ -537,6 +546,8 @@ def _predict_fn(
     control: _RunControl,
     config: EvalConfig,
     prices: Prices,
+    repeat: int = 1,
+    comparison: str | None = None,
 ) -> tuple[Callable[[str], dict], list[CaseRecord]]:
     """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills.
 
@@ -551,11 +562,16 @@ def _predict_fn(
     @mlflow.trace(name="case", span_type="CHAIN")
     def predict_fn(case_id: str) -> dict:
         case = cases[case_id]
+        trace_tags = {"reader": case.reader, "config": config.name, "repeat": str(repeat)}
+        if comparison:
+            trace_tags["comparison"] = comparison
+        mlflow.update_current_trace(tags=trace_tags)
         refused = control.enter()
         if refused is not None:
             record = CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, refused)))
             with lock:
                 records.append(record)
+            _set_preview(record, case)
             return record.to_dict()
         usd = 0.0
         try:
@@ -572,6 +588,7 @@ def _predict_fn(
                 records.append(record)
         finally:
             control.leave(usd)
+        _set_preview(record, case)
         return record.to_dict()
 
     return predict_fn, records
@@ -591,6 +608,8 @@ def run_suite(
     ledger: SpendLedger | None = None,
     personas_dir: Path = DEFAULT_PERSONAS,
     in_flight: InFlight | None = None,
+    comparison: str | None = None,
+    role: str = "candidate",
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -621,11 +640,20 @@ def run_suite(
     ends with cases in flight the run raises ``CasesStillRunningError`` unless a later fault
     replaces it.
 
+    Each run database is migrated to this tree's Alembic head right after it is copied
+    (``snapshot.migrate_run_database``; the revision is the parameter ``alembic_head``); a
+    template at a revision this tree does not know stops the repeat before any case runs and
+    before anything is charged. Every run is tagged ``eval.config``, ``eval.comparison`` (when
+    given), ``eval.role``, ``eval.case_set`` and ``eval.git`` and described in one line
+    (``review.run_tags``, ``review.run_description``); every case trace is tagged ``reader``,
+    ``config``, ``repeat`` and ``comparison`` (when given) and carries the readable
+    conversation as its response preview (local store only: it holds the reader's text).
+
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
     ``config.turn_timeout_seconds``, ``models.<agent>``, ``settings.<key>``,
     ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``,
-    ``seeded_on``, ``template``, ``personas_sha256`` (the persona files),
+    ``seeded_on``, ``template``, ``alembic_head``, ``personas_sha256`` (the persona files),
     ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
     (the prices file's bytes), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
@@ -653,6 +681,9 @@ def run_suite(
         personas_dir: The persona files, whose digest is a run parameter.
         in_flight: Says whether a case is in flight; pass the one the caller's own
             restorations ask (``cli.run_logging``). A new one when None.
+        comparison: Names the comparison the runs belong to (``review.check_comparison``);
+            becomes the run tag ``eval.comparison`` and the trace tag ``comparison``.
+        role: ``base`` or ``candidate``: the run tag ``eval.role``.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -749,15 +780,25 @@ def run_suite(
             charged = False
             run_url = create_run_database(admin_url, template, run_key)
             try:
+                # Before the guard's connection and before any case: the cases run on the models' schema.
+                alembic_head = migrate_run_database(run_url)
                 assert_eval_database(run_url, connect=True)
                 # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
                 pending = ledger.add_pending(repeat_estimate, database, today)
-                predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
+                predict_fn, records = _predict_fn(
+                    by_id, template_users, shift_days, today, control, config, prices, repeat, comparison
+                )
                 with (
                     run_database(run_url, config.workers, hold) as manager,
                     mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
                 ):
-                    mlflow.log_params(params)
+                    mlflow.log_params({**params, "alembic_head": alembic_head})
+                    mlflow.set_tags(
+                        {
+                            **review.run_tags(config, comparison, role, params["case_set_hash"], revision),
+                            "mlflow.note.content": review.run_description(config, repeat),
+                        }
+                    )
                     try:
                         _attach_prompts(versions)
                     except Exception as error:

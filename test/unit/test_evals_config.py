@@ -77,11 +77,11 @@ def _case(*moves: str, tools_none: list[str] | None = None) -> Case:
 
 
 def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    for setting in (*MODEL_SETTINGS.values(), "SOME_FLAG"):
+    for setting in (*MODEL_SETTINGS.values(), "PITCH_COOLDOWN_DAYS"):
         monkeypatch.setenv(setting, "before")  # monkeypatch restores what was there
     config = _config(
         models={"librarian": "m-lib", "analyst": "m-ana", "critic": "m-cri", "explorer": "m-exp"},
-        settings={"SOME_FLAG": "on"},
+        settings={"PITCH_COOLDOWN_DAYS": "7"},
     )
 
     apply_config(config)
@@ -91,7 +91,7 @@ def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -
     assert os.environ["CRITIC_MODEL"] == "m-cri"
     # The Explorer's model is the grounding model (agents/services.py _grounding_model).
     assert os.environ["GROUNDING_MODEL"] == "m-exp"
-    assert os.environ["SOME_FLAG"] == "on"
+    assert os.environ["PITCH_COOLDOWN_DAYS"] == "7"
 
 
 def test_config_needs_a_model_for_every_agent() -> None:
@@ -103,6 +103,35 @@ def test_config_needs_a_model_for_every_agent() -> None:
 def test_settings_may_not_name_the_database_or_a_model_setting(key: str) -> None:
     with pytest.raises(ValidationError, match=key):
         _config(settings={key: "x"})
+
+
+def test_unknown_setting_is_refused() -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    # A one-letter slip would otherwise run a whole comparison on the wrong arm, silently.
+    # Pydantic wraps the EvalInputError the validator raises, as it does for the reserved keys.
+    with pytest.raises(ValidationError) as raised:
+        _config(settings={"CHAT_INTERACTION_API": "on"})
+    message = str(raised.value)
+    assert "CHAT_INTERACTION_API" in message
+    assert all(known in message for known in KNOWN_SETTINGS)
+
+
+def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
+    from agentic_librarian.evals import suite
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    assert set(suite.AMBIENT_SETTINGS) <= KNOWN_SETTINGS
+    assert {"CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"} <= set(suite.AMBIENT_SETTINGS)
+    assert frozenset(suite.AMBIENT_SETTINGS) == KNOWN_SETTINGS
+
+
+@pytest.mark.parametrize("path", sorted((REPO_ROOT / "evals" / "configs").glob("*.toml")), ids=lambda p: p.name)
+def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    assert path.name in {"baseline.toml", "critic-verdict.toml", "explorer-list.toml"}
+    assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
 
 def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> None:

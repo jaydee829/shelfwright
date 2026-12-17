@@ -399,6 +399,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(
         suite, "create_run_database", lambda admin, template, key: f"postgresql://u:p@localhost/eval_run_{key}"
     )
+    monkeypatch.setattr(suite, "migrate_run_database", lambda url: "abcdef123456")
     monkeypatch.setattr(suite, "drop_run_database", lambda admin, name: None)
     monkeypatch.setattr(suite, "run_case", fake_run_case)
     monkeypatch.setattr(suite, "_git_state", lambda: ("abc123", False))

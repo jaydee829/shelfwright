@@ -1,0 +1,150 @@
+"""Run tags, the readable case preview and the MLflow links: pure functions, no server."""
+
+from __future__ import annotations
+
+import pytest
+
+from agentic_librarian.chat.thread_note import NOTE_FOOTER, NOTE_HEADER
+from agentic_librarian.evals import review
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import EvalConfig
+from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord
+
+_EMPTY = ReaderState(*(frozenset(),) * 6)
+
+
+def _config() -> EvalConfig:
+    return EvalConfig(
+        name="critic-verdict",
+        models={"librarian": "lib-m", "analyst": "ana-m", "critic": "cri-m", "explorer": "exp-m"},
+        repeats=3,
+        max_usd=5.0,
+        settings={"WEB_FALLBACK_MODE": "off", "CHAT_CRITIC_VERDICT": "on"},
+    )
+
+
+def _pick(position: int, title: str, authors: tuple[str, ...], reason: str | None) -> Pick:
+    return Pick("p", "w", title, position, "pitched", reason, (), None, None, None, (), authors=authors)
+
+
+def _step(index: int, text: str, reply: str | None, picks: tuple[Pick, ...] = ()) -> StepRecord:
+    return StepRecord(
+        index=index,
+        kind="message",
+        turn_id="t",
+        text=text,
+        reply=reply,
+        tool_calls=(),
+        model_calls=(),
+        picks=picks,
+        refusals=(),
+        state_before=_EMPTY,
+        state_after=_EMPTY,
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+
+
+def _case(steps: int = 2) -> Case:
+    return Case.model_validate(
+        {
+            "id": "c",
+            "reader": "cosy",
+            "steps": [{"say": f"s{i}", "expect": {"move": "recommend"}} for i in range(steps)],
+        }
+    )
+
+
+def test_run_tags_and_description() -> None:
+    tags = review.run_tags(_config(), "critic-trial", "candidate", "a" * 64, "0123456789abcdef")
+
+    assert tags == {
+        "eval.config": "critic-verdict",
+        "eval.comparison": "critic-trial",
+        "eval.role": "candidate",
+        "eval.case_set": "a" * 12,
+        "eval.git": "0123456789",
+    }
+    assert "eval.comparison" not in review.run_tags(_config(), None, "base", "b" * 64, "unknown")
+    description = review.run_description(_config(), 2)
+    assert "\n" not in description
+    assert description == (
+        "critic-verdict, repeat 2 of 3: librarian lib-m, analyst ana-m, critic cri-m, explorer exp-m;"
+        " settings CHAT_CRITIC_VERDICT=on, WEB_FALLBACK_MODE=off"
+    )
+
+
+def test_case_preview_reads_as_a_conversation() -> None:
+    picks = (
+        _pick(0, "Dune", ("Frank Herbert",), "Desert politics, like the book you loved."),
+        _pick(1, "Anonymous Work", (), None),
+    )
+    leaky = f"{NOTE_HEADER}\nsecret note body\n{NOTE_FOOTER}\n\nHere you go."
+    record = CaseRecord(
+        "c",
+        "cosy",
+        (_step(1, "Something epic please", leaky, picks), _step(2, "Thanks", "You are welcome. APP NOTE echo")),
+    )
+
+    preview = review.case_preview(record, _case())
+
+    assert preview == (
+        "Reader: Something epic please\n"
+        "Librarian: Here you go.\n"
+        "1. Dune by Frank Herbert: Desert politics, like the book you loved.\n"
+        "2. Anonymous Work\n"
+        "\n"
+        "Reader: Thanks\n"
+        "Librarian:"
+    )
+
+
+def test_the_app_note_never_appears_in_a_preview() -> None:
+    reply = f"before\n{NOTE_HEADER}\nsecret\n{NOTE_FOOTER}\nafter, then APP NOTE slips out\nlast"
+    record = CaseRecord("c", "cosy", (_step(1, "hi", reply),))
+
+    preview = review.case_preview(record, _case(1))
+
+    assert "secret" not in preview and "APP NOTE" not in preview and NOTE_HEADER not in preview
+    assert "before" in preview and "last" in preview
+
+
+def test_a_preview_is_cut_at_the_limit_with_a_closing_ellipsis() -> None:
+    record = CaseRecord("c", "cosy", (_step(1, "hi", "x" * (review.PREVIEW_CHARS * 2)),))
+
+    preview = review.case_preview(record, _case(1))
+
+    assert len(preview) == review.PREVIEW_CHARS and preview.endswith("…")
+
+
+def test_steps_that_did_not_run_are_counted_not_invented() -> None:
+    record = CaseRecord("c", "cosy", (_step(1, "hi", None),))
+
+    preview = review.case_preview(record, _case(3))
+
+    assert preview.endswith("(2 later steps not run)")
+
+
+def test_links_only_for_http_servers() -> None:
+    run = review.run_link("http://localhost:5000", "7", "abc")
+    assert run is not None and run.startswith("http://localhost:5000/#/experiments/7/runs/abc")
+    assert review.run_link("http://localhost:5000/", "7", "abc") == run
+    trace = review.trace_link("https://mlflow.example", "7", "tr-1")
+    assert trace is not None and trace.startswith("https://mlflow.example/#/experiments/7/") and "tr-1" in trace
+    assert review.run_link("sqlite:///x.db", "7", "abc") is None
+    assert review.trace_link("sqlite:///x.db", "7", "tr-1") is None
+    assert review.run_link("file:///tmp/mlruns", "7", "abc") is None
+
+
+@pytest.mark.parametrize("comparison", ["ok-name_1", "a"])
+def test_comparison_names_that_are_plain_are_accepted(comparison: str) -> None:
+    assert review.check_comparison(comparison) == comparison
+
+
+@pytest.mark.parametrize("comparison", ["", "Has Space", "UPPER", "a/b", "é"])
+def test_comparison_names_that_are_not_plain_are_refused(comparison: str) -> None:
+    from agentic_librarian.evals.errors import EvalInputError
+
+    with pytest.raises(EvalInputError, match="comparison"):
+        review.check_comparison(comparison)
