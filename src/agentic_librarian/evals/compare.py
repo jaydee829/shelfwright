@@ -1,0 +1,1038 @@
+"""Compare two sets of eval runs, base and candidate, case by case.
+
+Each side is several repeats of one configuration (``report.read_repeat`` reads them; one
+MLflow run per repeat). The sides are compared only like for like (``check_like_for_like``):
+the same cases, snapshot, template readers, prices and personas, while what differs (models,
+settings, prompts, revision) is listed, never hidden. Every difference carries a paired
+bootstrap interval over cases (``paired_difference``) and a reading: "better", "worse" or
+"within noise", following each measure's direction (``DIRECTIONS``).
+
+What the interval is, and is not: it shows how far the difference moves when the cases are
+resampled, given the repeats that were run. It does not model run-to-run noise within a case
+beyond averaging that case's repeats, so with three repeats per side it is coarse; and many
+checks are compared at once, so a few "better" or "worse" readings are expected by chance.
+
+Counting is ``report``'s: each side is summarised with ``report.summarise_repeats`` (pass
+rates, spreads, errored steps by kind, cost and speed), and judge verdicts count only as
+``verdicts`` decides. The real readers' cases count in every number, but nothing of theirs is
+written: no case id, trace link, rationale, reply or title, only counts. No rationale is
+written for anyone (the single-run report has the made-up readers').
+
+Like ``report.py`` this module imports MLflow only inside the functions that read it.
+"""
+
+from __future__ import annotations
+
+import random
+import statistics
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agentic_librarian.evals import report, review
+from agentic_librarian.evals.config import Prices, load_prices
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.labels import PREFERENCE_NAME, PREFERENCE_OPTIONS, Agreement, count_preferences
+from agentic_librarian.evals.report import RepeatResult, RunSummary, Tally
+from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
+from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, JudgeContext
+
+MIN_PAIRED_CASES = 5
+DEFAULT_RESAMPLES = 10_000
+COMPARISON_TAG = "eval.comparison"
+ROLE_TAG = "eval.role"
+BASE, CANDIDATE = "base", "candidate"
+HOLDOUT_PREFIX = "holdout_"
+
+HIGHER = "higher"
+LOWER = "lower"
+# Which way is better, for every code scorer and every cost_and_speed measure. Judges are
+# higher-is-better by their prefix (direction_of). None: no direction, so a change is shown as
+# higher or lower and never called better or worse. Model calls, tool calls, tokens and
+# searches have none: more of them can be the price of a better answer, and what they cost
+# shows in cost_usd_per_step and seconds_per_step. The run-quality counts (message steps,
+# unpriced, rerouted, uncounted searches) describe the run, not the configuration's merit.
+DIRECTIONS: dict[str, str | None] = {
+    "no_already_read": HIGHER,
+    "no_held_back": HIGHER,
+    "includes_new": HIGHER,
+    "pick_count": HIGHER,
+    "presented": HIGHER,
+    "tools_expected": HIGHER,
+    "constraints_to_search": HIGHER,
+    "constraints_in_picks": HIGHER,
+    "why_grounded": HIGHER,
+    "reasons_given": HIGHER,
+    "writes_expected": HIGHER,
+    "no_note_leak": HIGHER,
+    "refusal_rate": LOWER,
+    "calls_in_order": HIGHER,
+    "picks_have_format": HIGHER,
+    "new_authors_only": HIGHER,
+    "expected_titles": HIGHER,
+    "earlier_picks": HIGHER,
+    "holdout_in_candidates": HIGHER,
+    "holdout_presented": HIGHER,
+    "holdout_closeness": HIGHER,
+    "message_steps": None,
+    "explorer_calls_without_search_count": None,
+    "unpriced_model_calls": None,
+    "rerouted_model_calls": None,
+    "model_calls_per_step": None,
+    "tool_calls_per_step": None,
+    "input_tokens_per_step": None,
+    "output_tokens_per_step": None,
+    "search_queries_per_step": None,
+    "cost_usd_per_step": LOWER,
+    "seconds_per_step": LOWER,
+}
+
+# What the readers and cases were: a difference here means the sides measured different things.
+LIKE_FOR_LIKE_KEYS = (
+    "case_set_hash",
+    "snapshot_id",
+    "template",
+    "template_readers_sha256",
+    "prices_sha256",
+    "personas_sha256",
+)
+# May differ between repeats of one side: none changes what ran (the date shifts nothing the
+# cases see, since reader dates are shifted to it; repeats and the dollar cap are bookkeeping).
+FREE_WITHIN_SIDE = frozenset({"today", "config.repeats", "config.max_usd"})
+# The things a comparison is normally about: more than one of these differing is said plainly.
+_CHANGE_GROUPS: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("models", lambda key: key.startswith("models.")),
+    ("settings", lambda key: key.startswith("settings.")),
+    ("prompts", lambda key: key.startswith(report.PROMPT_PARAM_PREFIX)),
+    ("revision", lambda key: key == "git_revision"),
+)
+_MISSING = "(missing)"
+RULE_OF_THUMB = (
+    "a change must not make any code scorer worse beyond noise; among changes that pass, judge scores, hold-out"
+    " and the owner's reading are weighed against cost and speed"
+)
+
+
+class SideMismatch(EvalInputError):  # noqa: N818 - name fixed by the plan
+    """The two sides (or the repeats within one side) did not measure the same thing."""
+
+
+def direction_of(name: str) -> str | None:
+    """Which way is better for a scorer or measure: ``HIGHER``, ``LOWER`` or None (unknown, never guessed)."""
+    if name in DIRECTIONS:
+        return DIRECTIONS[name]
+    return HIGHER if name.startswith(FEEDBACK_PREFIX) else None
+
+
+# --- like for like ----------------------------------------------------------------------------
+
+
+def _shown(params: Mapping[str, str], key: str) -> str:
+    value = params.get(key)
+    if value is None:
+        return _MISSING
+    # A prompt digest is told apart by its first characters, as the run report prints it.
+    return str(value)[: report.PROMPT_DIGEST_WIDTH] if key.endswith(".sha256") else str(value)
+
+
+def _within_side(label: str, side: Sequence[RepeatResult]) -> list[str]:
+    first = side[0]
+    problems = []
+    for other in side[1:]:
+        keys = sorted((set(first.params) | set(other.params)) - FREE_WITHIN_SIDE)
+        for key in keys:
+            if first.params.get(key) != other.params.get(key):
+                problems.append(
+                    f"the {label} side's repeats differ in {key}: run {first.run_id}"
+                    f" {first.params.get(key, _MISSING)!r}, run {other.run_id} {other.params.get(key, _MISSING)!r}"
+                )
+    return problems
+
+
+def check_like_for_like(base: Sequence[RepeatResult], candidate: Sequence[RepeatResult]) -> list[str]:
+    """Refuse two sides that did not measure the same thing; list what they compare.
+
+    Refused (``SideMismatch``, naming each parameter and both values): the sides differ in, or
+    either side lacks, one of ``LIKE_FOR_LIKE_KEYS`` (an older run without the parameter is a
+    mismatch, not a pass); the repeats within one side differ among themselves in any parameter
+    but ``FREE_WITHIN_SIDE``; a side has no run; a run is on both sides.
+
+    Args:
+        base: The base side's repeats.
+        candidate: The candidate side's repeats.
+
+    Returns:
+        One warning per other parameter that differs between the sides (what is being compared:
+        revision, models, settings, prompts, Alembic head, environment), led by a plain
+        statement when more than one of models, settings, prompts and revision differ.
+
+    Raises:
+        SideMismatch: As above.
+    """
+    problems = [f"the {label} side has no run" for label, side in ((BASE, base), (CANDIDATE, candidate)) if not side]
+    if problems:
+        raise SideMismatch("; ".join(problems))
+    shared = sorted({r.run_id for r in base} & {r.run_id for r in candidate})
+    problems += [f"run {run_id} is on both sides" for run_id in shared]
+    problems += _within_side(BASE, base) + _within_side(CANDIDATE, candidate)
+    b, c = base[0].params, candidate[0].params
+    for key in LIKE_FOR_LIKE_KEYS:
+        missing = [label for label, params in ((BASE, b), (CANDIDATE, c)) if params.get(key) is None]
+        if missing:
+            problems.append(f"{key}: missing on the {' and '.join(missing)} side{'s' if len(missing) > 1 else ''}")
+        elif b[key] != c[key]:
+            problems.append(f"{key}: base {b[key]!r}, candidate {c[key]!r}")
+    if problems:
+        raise SideMismatch("the sides are not like for like: " + "; ".join(problems))
+    differing = sorted(key for key in set(b) | set(c) if key not in LIKE_FOR_LIKE_KEYS and b.get(key) != c.get(key))
+    warnings = [f"the sides differ in {key}: base {_shown(b, key)}, candidate {_shown(c, key)}" for key in differing]
+    groups = [name for name, matches in _CHANGE_GROUPS if any(matches(key) for key in differing)]
+    if len(groups) > 1:
+        warnings.insert(
+            0,
+            f"this is not a one-change comparison: the sides differ in {', '.join(groups)};"
+            " a difference below cannot be put down to any one of them",
+        )
+    return warnings
+
+
+# --- the paired bootstrap ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Difference:
+    """Candidate minus base over the cases both sides could check.
+
+    Attributes:
+        cases: The paired cases.
+        base_mean: The base side's mean over those cases (each case's mean over its repeats).
+        candidate_mean: The candidate side's, likewise.
+        diff: ``candidate_mean - base_mean``.
+        low: The 2.5th percentile of the resampled mean difference.
+        high: The 97.5th percentile.
+        within_noise: ``low <= 0 <= high``.
+    """
+
+    cases: int
+    base_mean: float
+    candidate_mean: float
+    diff: float
+    low: float
+    high: float
+    within_noise: bool
+
+
+def _paired_ids(base: Mapping[str, Sequence[float]], candidate: Mapping[str, Sequence[float]]) -> list[str]:
+    return sorted({k for k, v in base.items() if v} & {k for k, v in candidate.items() if v})
+
+
+def paired_difference(
+    base: Mapping[str, list[float]],
+    candidate: Mapping[str, list[float]],
+    *,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = 0,
+) -> Difference | None:
+    """A paired bootstrap over cases of the candidate-minus-base difference.
+
+    A case counts when both sides have at least one value for it; its value on each side is
+    the mean over that side's repeats, and its difference is candidate minus base. The cases
+    (in sorted id order, so a seed always draws the same cases) are resampled with replacement
+    ``resamples`` times with ``random.Random(seed)``, and the mean difference recomputed each
+    time. ``low`` and ``high`` are the 2.5th and 97.5th percentiles of those means by
+    ``statistics.quantiles(..., n=40, method="inclusive")``: linear interpolation between order
+    statistics (numpy's default "linear" percentile). Deterministic for given inputs and seed.
+
+    Args:
+        base: Per case id, one value per base repeat: 1.0 / 0.0 for pass / fail, the value of
+            a rate scorer or measure; not checkable and scorer errors left out.
+        candidate: The same for the candidate side.
+        resamples: How many bootstrap resamples (at least 2).
+        seed: The seed.
+
+    Returns:
+        The difference, or None with fewer than ``MIN_PAIRED_CASES`` paired cases.
+
+    Raises:
+        ValueError: If ``resamples`` is below 2.
+    """
+    if resamples < 2:
+        raise ValueError("resamples must be at least 2")
+    paired = _paired_ids(base, candidate)
+    if len(paired) < MIN_PAIRED_CASES:
+        return None
+    base_means = [statistics.fmean(base[case]) for case in paired]
+    candidate_means = [statistics.fmean(candidate[case]) for case in paired]
+    diffs = [after - before for before, after in zip(base_means, candidate_means, strict=True)]
+    rng = random.Random(seed)
+    n = len(diffs)
+    means = sorted(statistics.fmean(rng.choices(diffs, k=n)) for _ in range(resamples))
+    cuts = statistics.quantiles(means, n=40, method="inclusive")
+    low, high = cuts[0], cuts[-1]
+    base_mean, candidate_mean = statistics.fmean(base_means), statistics.fmean(candidate_means)
+    return Difference(
+        cases=n,
+        base_mean=base_mean,
+        candidate_mean=candidate_mean,
+        diff=candidate_mean - base_mean,
+        low=low,
+        high=high,
+        within_noise=low <= 0 <= high,
+    )
+
+
+def _reading(difference: Difference | None, direction: str | None) -> str:
+    if difference is None:
+        return f"too few paired cases (under {MIN_PAIRED_CASES})"
+    if difference.within_noise:
+        return "within noise"
+    rose = difference.low > 0
+    if direction is None:
+        return f"{'higher' if rose else 'lower'}, beyond noise"
+    return "better" if rose == (direction == HIGHER) else "worse"
+
+
+# --- the comparison ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ScorerRow:
+    """One scorer (code, judge or hold-out) compared.
+
+    Attributes:
+        name: The feedback name.
+        is_rate: A rate scorer (values in [0, 1]) rather than pass / fail.
+        direction: ``direction_of(name)``.
+        paired_cases: Cases both sides could check.
+        difference: The paired difference; None under ``MIN_PAIRED_CASES``.
+        base: The base side's tally (``report``), for its pass rate and spread.
+        candidate: The candidate side's tally.
+        base_agreement: For a judge, its agreement with the owner as the base side read it.
+        candidate_agreement: The same for the candidate side.
+    """
+
+    name: str
+    is_rate: bool
+    direction: str | None
+    paired_cases: int
+    difference: Difference | None
+    base: Tally
+    candidate: Tally
+    base_agreement: Agreement | None = None
+    candidate_agreement: Agreement | None = None
+
+    @property
+    def is_judge(self) -> bool:
+        """Whether the row is a judge's."""
+        return self.name.startswith(FEEDBACK_PREFIX)
+
+    @property
+    def reading(self) -> str:
+        """ "better", "worse", "within noise", "higher/lower, beyond noise" (no direction) or too few cases."""
+        return _reading(self.difference, self.direction)
+
+
+@dataclass(frozen=True)
+class MeasureRow:
+    """One cost or speed measure compared.
+
+    Attributes:
+        name: The ``cost_and_speed`` key.
+        base: The base side's value (``report``: per message step, weighted by steps; or a total).
+        candidate: The candidate side's.
+        direction: ``direction_of(name)``.
+        is_total: A total over the side, not a per-step measure; it gets no interval.
+        paired_cases: Cases with the measure on both sides.
+        difference: The paired difference of the cases' own per-step values; None for a total
+            or under ``MIN_PAIRED_CASES``.
+    """
+
+    name: str
+    base: float | None
+    candidate: float | None
+    direction: str | None
+    is_total: bool
+    paired_cases: int = 0
+    difference: Difference | None = None
+
+    @property
+    def reading(self) -> str:
+        """As ``ScorerRow.reading``; empty for a total."""
+        return "" if self.is_total else _reading(self.difference, self.direction)
+
+
+@dataclass(frozen=True)
+class Flip:
+    """A made-up reader's case whose result changed between the sides on one scorer.
+
+    Attributes:
+        scorer: The scorer.
+        case_id: The case.
+        became: ``failing`` (passed in every base repeat, failed in some candidate repeat) or
+            ``passing`` (the reverse).
+        base_trace: (experiment id, trace id) of a base trace showing the base result.
+        candidate_trace: The same for the candidate.
+    """
+
+    scorer: str
+    case_id: str
+    became: str
+    base_trace: tuple[str, str]
+    candidate_trace: tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Two sides compared.
+
+    Attributes:
+        base: The base side's summary (``report.summarise_repeats``).
+        candidate: The candidate side's.
+        experiments: Each run's experiment id, for links.
+        warnings: What makes the comparison need care: the differences being compared, judges
+            left out, each side's own report warnings.
+        scorers: The scorer rows: code, judges, hold-out, then scorers of unknown direction.
+        measures: The cost and speed rows.
+        flips: Made-up readers' cases that changed, per scorer.
+        real_flips: Per scorer, the real readers' cases that became failing and passing (counts).
+        preferences: The owner's ``owner.preference`` answers on the candidate's traces.
+        resamples: The bootstrap resamples behind every interval.
+    """
+
+    base: RunSummary
+    candidate: RunSummary
+    experiments: Mapping[str, str]
+    warnings: tuple[str, ...]
+    scorers: tuple[ScorerRow, ...]
+    measures: tuple[MeasureRow, ...]
+    flips: tuple[Flip, ...]
+    real_flips: Mapping[str, tuple[int, int]]
+    preferences: Mapping[str, int] = field(default_factory=dict)
+    resamples: int = DEFAULT_RESAMPLES
+
+    @property
+    def unreliable_sides(self) -> tuple[str, ...]:
+        """The sides with a repeat past ``report.ERROR_FAIL_SHARE`` errored message steps."""
+        return tuple(
+            label for label, summary in ((BASE, self.base), (CANDIDATE, self.candidate)) if summary.too_many_errors
+        )
+
+    @property
+    def too_many_errors(self) -> bool:
+        """Whether either side's numbers are unreliable (the command exits 1)."""
+        return bool(self.unreliable_sides)
+
+
+def _values(repeats: Sequence[RepeatResult], name: str) -> dict[str, list[float]]:
+    """Per case, the scorer's checkable values over the repeats (pass 1.0, fail 0.0, a rate as is)."""
+    found: dict[str, list[float]] = defaultdict(list)
+    for repeat in repeats:
+        for result in repeat.cases:
+            value = result.scores.get(name)
+            if value is None or name in result.errors:
+                continue
+            found[result.case.id].append(float(value) if not isinstance(value, bool) else 1.0 if value else 0.0)
+    return dict(found)
+
+
+def _has_verdicts(repeats: Sequence[RepeatResult], name: str) -> bool:
+    return any(name in r.scores and name not in r.errors for repeat in repeats for r in repeat.cases)
+
+
+def _judge_drop_warning(name: str, sides: Mapping[str, Sequence[RepeatResult]]) -> str | None:
+    """Why a judge's row is left out, or None when both sides hold counting verdicts.
+
+    Verdicts that count are, by ``verdicts``' rule, at the current rubric version and file and
+    the pinned judge model on both sides alike; so a side judged under another version or model
+    has none, and the row would set one judge against nothing.
+    """
+    lacking = [label for label, repeats in sides.items() if not _has_verdicts(repeats, name)]
+    if not lacking:
+        return None
+    reasons = []
+    for label in lacking:
+        repeats = sides[label]
+        other = sum(name in r.uncounted_judges for repeat in repeats for r in repeat.cases)
+        if any(repeat.judges_unavailable for repeat in repeats):
+            reasons.append(f"the {label} side's judge verdicts were not read (the rubric files could not be loaded)")
+        elif any(name in r.errors for repeat in repeats for r in repeat.cases):
+            reasons.append(f"every current {name} verdict on the {label} side is a judge error")
+        elif other:
+            reasons.append(
+                f"the {label} side has no verdict that counts; {other} of its traces carry {name} feedback under"
+                " another rubric version, rubric file or judge model"
+            )
+        else:
+            reasons.append(f"the {label} side was not judged on it")
+    return f"{name} left out: " + "; ".join(reasons)
+
+
+def _scorer_order(names: Iterable[str]) -> list[str]:
+    held = set(names)
+    code = [n for n in SCORER_FUNCTIONS if n in held and not n.startswith(HOLDOUT_PREFIX)]
+    judges = sorted(n for n in held if n.startswith(FEEDBACK_PREFIX))
+    holdout = [n for n in SCORER_FUNCTIONS if n in held and n.startswith(HOLDOUT_PREFIX)]
+    rest = sorted(held - set(code) - set(judges) - set(holdout))
+    return code + judges + holdout + rest
+
+
+def _case_measures(repeats: Sequence[RepeatResult], prices: Prices) -> dict[str, dict[str, list[float]]]:
+    """Per measure, per case, the case's own per-step value in each repeat."""
+    found: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for repeat in repeats:
+        for result in repeat.cases:
+            if result.record is None:
+                continue
+            for name, value in cost_and_speed(result.record, prices).items():
+                found[name][result.case.id].append(value)
+    return {name: dict(cases) for name, cases in found.items()}
+
+
+def _flips(
+    rows: Sequence[ScorerRow], base: Sequence[RepeatResult], candidate: Sequence[RepeatResult]
+) -> tuple[list[Flip], dict[str, tuple[int, int]]]:
+    def results(repeats: Sequence[RepeatResult], name: str) -> dict[str, list[tuple[bool, str, str]]]:
+        found: dict[str, list[tuple[bool, str, str]]] = defaultdict(list)
+        for repeat in repeats:
+            for r in repeat.cases:
+                value = r.scores.get(name)
+                if isinstance(value, bool) and name not in r.errors:
+                    found[r.case.id].append((value, repeat.experiment_id, r.trace_id))
+        return found
+
+    readers = {r.case.id: r.case.reader for repeat in (*base, *candidate) for r in repeat.cases}
+    flips: list[Flip] = []
+    real: dict[str, tuple[int, int]] = {}
+    for row in rows:
+        if row.is_rate:
+            continue
+        before, after = results(base, row.name), results(candidate, row.name)
+        worse = better = 0
+        for case_id in sorted(set(before) & set(after)):
+            b, c = before[case_id], after[case_id]
+            if all(v for v, _, _ in b) and not all(v for v, _, _ in c):
+                became, shown_b, shown_c = "failing", b[0], next(x for x in c if not x[0])
+            elif all(v for v, _, _ in c) and not all(v for v, _, _ in b):
+                became, shown_b, shown_c = "passing", next(x for x in b if not x[0]), c[0]
+            else:
+                continue
+            if readers[case_id] in report.REAL_READERS:
+                worse += became == "failing"
+                better += became == "passing"
+            else:
+                flips.append(Flip(row.name, case_id, became, shown_b[1:], shown_c[1:]))
+        if worse or better:
+            real[row.name] = (worse, better)
+    return flips, real
+
+
+def compare_repeats(
+    base: Sequence[RepeatResult],
+    candidate: Sequence[RepeatResult],
+    prices: Prices,
+    *,
+    prices_sha256: str | None = None,
+    base_agreement: Mapping[str, Agreement] | None = None,
+    candidate_agreement: Mapping[str, Agreement] | None = None,
+    skipped_traces: tuple[int, int] = (0, 0),
+    preferences: Mapping[str, int] | None = None,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = 0,
+) -> Comparison:
+    """Compare two sides already read back (the pure half of ``compare_sides``).
+
+    Args:
+        base: The base side's repeats.
+        candidate: The candidate side's repeats.
+        prices: Prices for the cost measures.
+        prices_sha256: The prices file's digest, checked against each run's (``report``).
+        base_agreement: Experiment-wide judge agreement as read for the base side
+            (``report.experiment_agreement``); None counts the side's own labels.
+        candidate_agreement: The same for the candidate side.
+        skipped_traces: Traces the agreement read skipped, per side.
+        preferences: The owner's preference counts.
+        resamples: Bootstrap resamples per interval.
+        seed: The bootstrap seed.
+
+    Returns:
+        The comparison.
+
+    Raises:
+        SideMismatch: If the sides are not like for like (``check_like_for_like``).
+        EmptyRunError: If a run has no case.
+    """
+    warnings = check_like_for_like(base, candidate)
+    sides = {BASE: base, CANDIDATE: candidate}
+    summaries = {
+        label: report.summarise_repeats(
+            repeats,
+            prices,
+            prices_sha256=prices_sha256,
+            experiment_agreement=agreement,
+            skipped_traces=skipped,
+        )
+        for (label, repeats), agreement, skipped in zip(
+            sides.items(), (base_agreement, candidate_agreement), skipped_traces, strict=True
+        )
+    }
+    for label, summary in summaries.items():
+        warnings += [f"{label} side: {warning}" for warning in summary.warnings]
+
+    seen_judges = {
+        name
+        for repeats in sides.values()
+        for repeat in repeats
+        for r in repeat.cases
+        for name in (*r.scores, *r.errors, *r.uncounted_judges)
+        if name.startswith(FEEDBACK_PREFIX)
+    }
+    dropped = {}
+    for name in sorted(seen_judges):
+        reason = _judge_drop_warning(name, sides)
+        if reason is not None:
+            dropped[name] = reason
+    warnings += list(dropped.values())
+
+    empty = Tally()
+    rows = []
+    names = set(summaries[BASE].scorers) | set(summaries[CANDIDATE].scorers)
+    for name in _scorer_order(names - set(dropped)):
+        before, after = _values(base, name), _values(candidate, name)
+        b_tally = summaries[BASE].scorers.get(name, empty)
+        c_tally = summaries[CANDIDATE].scorers.get(name, empty)
+        rows.append(
+            ScorerRow(
+                name=name,
+                is_rate=bool(b_tally.values or c_tally.values),
+                direction=direction_of(name),
+                paired_cases=len(_paired_ids(before, after)),
+                difference=paired_difference(before, after, resamples=resamples, seed=seed),
+                base=b_tally,
+                candidate=c_tally,
+                base_agreement=summaries[BASE].agreement.get(name) if name.startswith(FEEDBACK_PREFIX) else None,
+                candidate_agreement=summaries[CANDIDATE].agreement.get(name)
+                if name.startswith(FEEDBACK_PREFIX)
+                else None,
+            )
+        )
+
+    per_case = {label: _case_measures(repeats, prices) for label, repeats in sides.items()}
+    measure_names = list(dict.fromkeys([*summaries[BASE].measures, *summaries[CANDIDATE].measures]))
+    measures = []
+    for name in measure_names:
+        is_total = name in report._TOTAL_MEASURES
+        before, after = per_case[BASE].get(name, {}), per_case[CANDIDATE].get(name, {})
+        measures.append(
+            MeasureRow(
+                name=name,
+                base=summaries[BASE].measures.get(name),
+                candidate=summaries[CANDIDATE].measures.get(name),
+                direction=direction_of(name),
+                is_total=is_total,
+                paired_cases=0 if is_total else len(_paired_ids(before, after)),
+                difference=None if is_total else paired_difference(before, after, resamples=resamples, seed=seed),
+            )
+        )
+
+    flips, real = _flips(rows, base, candidate)
+    return Comparison(
+        base=summaries[BASE],
+        candidate=summaries[CANDIDATE],
+        experiments={r.run_id: r.experiment_id for repeats in sides.values() for r in repeats},
+        warnings=tuple(warnings),
+        scorers=tuple(rows),
+        measures=tuple(measures),
+        flips=tuple(flips),
+        real_flips=real,
+        preferences=dict(preferences or {}),
+        resamples=resamples,
+    )
+
+
+# --- reading MLflow ---------------------------------------------------------------------------
+
+
+def find_comparison_runs(name: str) -> tuple[list[str], list[str]]:
+    """The base and candidate run ids of a comparison, found by the ``eval.comparison`` tag.
+
+    Args:
+        name: The comparison's name (``review.check_comparison``).
+
+    Returns:
+        The base run ids and the candidate run ids, each in start order.
+
+    Raises:
+        EvalInputError: If the name is malformed, no run carries it, a run carrying it has no
+            ``eval.role`` of base or candidate, its runs are in more than one experiment, or a
+            side has no run.
+    """
+    review.check_comparison(name)
+    import mlflow
+
+    runs = mlflow.search_runs(
+        search_all_experiments=True,
+        filter_string=f"tags.`{COMPARISON_TAG}` = '{name}'",
+        output_format="list",
+        order_by=["attributes.start_time ASC"],
+    )
+    if not runs:
+        raise EvalInputError(f"no run carries the tag {COMPARISON_TAG} = {name!r}")
+    roleless = [run.info.run_id for run in runs if run.data.tags.get(ROLE_TAG) not in (BASE, CANDIDATE)]
+    if roleless:
+        raise EvalInputError(
+            f"run(s) {', '.join(roleless)} carry {COMPARISON_TAG} = {name!r} but no {ROLE_TAG} of base or candidate"
+        )
+    experiments = sorted({run.info.experiment_id for run in runs})
+    if len(experiments) > 1:
+        raise EvalInputError(f"the runs of comparison {name!r} are in different experiments ({', '.join(experiments)})")
+    found = {
+        label: [run.info.run_id for run in runs if run.data.tags[ROLE_TAG] == label] for label in (BASE, CANDIDATE)
+    }
+    missing = [label for label, ids in found.items() if not ids]
+    if missing:
+        raise EvalInputError(f"comparison {name!r} has no {' and no '.join(missing)} run")
+    return found[BASE], found[CANDIDATE]
+
+
+def _read(run_id: str, judge: JudgeContext | None) -> RepeatResult:
+    from mlflow.exceptions import MlflowException
+
+    try:
+        return report.read_repeat(run_id, judge)
+    except MlflowException:
+        # MLflow's own message can quote trace data; the run id and where to look are enough.
+        raise EvalInputError(
+            f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
+        ) from None
+
+
+def compare_sides(
+    base_run_ids: list[str],
+    candidate_run_ids: list[str],
+    *,
+    judge: JudgeContext | None = None,
+    prices_path: Path = report.DEFAULT_PRICES,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = 0,
+) -> Comparison:
+    """Read two sets of runs from the current MLflow tracking store and compare them.
+
+    Args:
+        base_run_ids: The base side's runs (one per repeat).
+        candidate_run_ids: The candidate side's runs.
+        judge: The current rubrics and judge model (``report.read_repeat``); None leaves the
+            judges out, with a warning.
+        prices_path: The prices file for the cost measures.
+        resamples: Bootstrap resamples per interval.
+        seed: The bootstrap seed.
+
+    Returns:
+        The comparison.
+
+    Raises:
+        EvalInputError: If a run cannot be read.
+        SideMismatch: If the sides are not like for like.
+    """
+    import hashlib
+
+    from mlflow.exceptions import MlflowException
+
+    base = [_read(run_id, judge) for run_id in base_run_ids]
+    candidate = [_read(run_id, judge) for run_id in candidate_run_ids]
+    check_like_for_like(base, candidate)  # before the experiment-wide read, which can be long
+    try:
+        wide = [report.experiment_agreement(side, judge) for side in (base, candidate)]
+    except MlflowException:
+        raise EvalInputError("MLflow could not read the experiment's traces: check MLFLOW_TRACKING_URI") from None
+    return compare_repeats(
+        base,
+        candidate,
+        load_prices(prices_path),
+        prices_sha256=hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        base_agreement=wide[0][0] if wide[0] else None,
+        candidate_agreement=wide[1][0] if wide[1] else None,
+        skipped_traces=(wide[0][1] if wide[0] else 0, wide[1][1] if wide[1] else 0),
+        preferences=count_preferences(r for repeat in candidate for r in repeat.cases),
+        resamples=resamples,
+        seed=seed,
+    )
+
+
+# --- markdown ---------------------------------------------------------------------------------
+
+
+def _value(value: float | None, is_rate: bool) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.3f}" if is_rate else f"{value:.1%}"
+
+
+def _delta(value: float, is_rate: bool) -> str:
+    return f"{value:+.3f}" if is_rate else f"{value * 100:+.1f} pts"
+
+
+def _interval(difference: Difference, is_rate: bool) -> str:
+    if is_rate:
+        return f"[{difference.low:+.3f}, {difference.high:+.3f}]"
+    return f"[{difference.low * 100:+.1f}, {difference.high * 100:+.1f}] pts"
+
+
+def _number(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.4g}"
+
+
+def _pooled(tally: Tally) -> str:
+    if tally.values:
+        return f"mean {tally.mean:.3f}"
+    return f"{report._percent(tally.pass_rate)} ({report._spread(tally)})"
+
+
+def _agreement(row: ScorerRow, c: Comparison) -> str:
+    texts = []
+    for found, summary in ((row.base_agreement, c.base), (row.candidate_agreement, c.candidate)):
+        where = " in the experiment" if summary.agreement_scope == "experiment" else ""
+        texts.append(found.describe(where) if found else f"unchecked: 0 labels{where}")
+    return texts[0] if texts[0] == texts[1] else f"base: {texts[0]}; candidate: {texts[1]}"
+
+
+def _run_cell(summary: RunSummary, c: Comparison, tracking_uri: str | None) -> str:
+    cells = []
+    for run_id in summary.run_ids:
+        link = review.run_link(tracking_uri, c.experiments.get(run_id, ""), run_id) if tracking_uri else None
+        cells.append(f"[{run_id}]({link})" if link else run_id)
+    return ", ".join(cells)
+
+
+def _trace_ref(trace: tuple[str, str], tracking_uri: str | None, label: str) -> str:
+    experiment, trace_id = trace
+    link = review.trace_link(tracking_uri, experiment, trace_id) if tracking_uri else None
+    return f"[{label}]({link})" if link else f"{label} {trace_id}"
+
+
+def _sides_table(c: Comparison, tracking_uri: str | None) -> list[str]:
+    b, k = c.base.params, c.candidate.params
+    keys = sorted(
+        {key for p in (*b, *k) for key in p if key.startswith(("config.name", "models.", "settings."))},
+        key=lambda key: (not key.startswith("config."), not key.startswith("models."), key),
+    )
+    keys += ["git_revision", "git_dirty", "alembic_head"]
+    lines = ["| | Base | Candidate |", "|---|---|---|"]
+    lines.append(
+        f"| Runs (one per repeat) | {_run_cell(c.base, c, tracking_uri)} | {_run_cell(c.candidate, c, tracking_uri)} |"
+    )
+    lines.append(
+        f"| Cases read per run | {', '.join(map(str, c.base.cases_read))} |"
+        f" {', '.join(map(str, c.candidate.cases_read))} |"
+    )
+    lines += [f"| {key} | {report._joined(b, key)} | {report._joined(k, key)} |" for key in keys]
+    prompts = sorted(
+        {
+            key.split(".")[1]
+            for p in (*b, *k)
+            for key in p
+            if key.startswith(report.PROMPT_PARAM_PREFIX) and key.count(".") == 2
+        }
+    )
+    for name in prompts:
+        cells = [
+            f"v{report._joined(params, f'prompt.{name}.version')}"
+            f" ({report._joined(params, f'prompt.{name}.sha256', report.PROMPT_DIGEST_WIDTH)})"
+            for params in (b, k)
+        ]
+        lines.append(f"| prompt {name} (version, sha256 first 12) | {cells[0]} | {cells[1]} |")
+    return lines
+
+
+def _failed_turns(c: Comparison) -> list[str]:
+    kinds = sorted({kind for summary in (c.base, c.candidate) for e in summary.errors for kind in e.by_kind})
+    lines = [
+        "| " + " | ".join(["Side", "Run", "Message steps", "Errored", "Errored cases", *kinds]) + " |",
+        "|---|---|---|---|---|" + "---|" * len(kinds),
+    ]
+
+    def row(side: str, run: str, steps: int, by_kind: Mapping[str, int], cases: int) -> str:
+        errored = sum(by_kind.values())
+        share = errored / steps if steps else 0.0
+        counts = [str(by_kind.get(kind, 0)) for kind in kinds]
+        return "| " + " | ".join([side, run, str(steps), f"{errored} ({share:.1%})", str(cases), *counts]) + " |"
+
+    for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
+        total: Counter[str] = Counter()
+        for e in summary.errors:
+            lines.append(row(label, e.run_id, e.message_steps, e.by_kind, e.errored_cases))
+            total.update(e.by_kind)
+        lines.append(
+            row(
+                label,
+                "total",
+                sum(e.message_steps for e in summary.errors),
+                total,
+                sum(e.errored_cases for e in summary.errors),
+            )
+        )
+    return lines
+
+
+def _repeats_phrase(c: Comparison) -> str:
+    b, k = len(c.base.run_ids), len(c.candidate.run_ids)
+    return f"{b} repeats per side" if b == k else f"{b} base and {k} candidate repeats"
+
+
+def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
+    """Write a comparison as markdown, in the order the owner reads it.
+
+    Sections: what each side ran (with the warnings), failed turns per side, per scorer, cost
+    and speed, cases that changed, the owner's preferences (only when any exist), and how to
+    read it (the rule of thumb, stated, not applied: no winner is picked). The real readers'
+    cases appear only as counts; no rationale appears for anyone.
+
+    Args:
+        c: The comparison.
+        tracking_uri: ``MLFLOW_TRACKING_URI``, for run and trace links (none unless it is an
+            HTTP server).
+
+    Returns:
+        The markdown, ending in a newline.
+    """
+    lines = [
+        "# Librarian eval comparison",
+        "",
+        f"Base and candidate compared case by case, {_repeats_phrase(c)}. Each 95% interval is a paired bootstrap"
+        f" over cases ({c.resamples} resamples of the cases both sides could check): it reflects how much the"
+        f" difference varies across cases, given these repeats, and with {_repeats_phrase(c)} it is coarse. Many"
+        ' checks are compared at once, so a few "better" or "worse" readings are expected by chance.',
+        "",
+    ]
+    for side in c.unreliable_sides:
+        lines.append(
+            f"Warning: the {side} side's numbers are not reliable: a repeat had more than"
+            f" {report.ERROR_FAIL_SHARE:.0%} of its message steps errored (see Failed turns per side)."
+        )
+    top = [w for w in c.warnings if w.startswith("this is not a one-change comparison")]
+    lines += [f"Warning: {w}" for w in top]
+    if c.unreliable_sides or top:
+        lines.append("")
+
+    lines += ["## What each side ran", ""]
+    lines += _sides_table(c, tracking_uri)
+    same = ", ".join(
+        f"{key} {report._joined(c.base.params, key, 12 if key.endswith(('sha256', 'hash')) else None)}"
+        for key in LIKE_FOR_LIKE_KEYS
+    )
+    lines += ["", f"The same on both sides (checked): {same}.", ""]
+    rest = [w for w in c.warnings if w not in top]
+    lines += [f"- Warning: {w}" for w in rest] if rest else ["No other warnings."]
+
+    lines += [
+        "",
+        "## Failed turns per side",
+        "",
+        "Errored message steps by kind, per repeat and in total (a step that errored, or never ran, is not checkable):",
+        "",
+    ]
+    lines += _failed_turns(c)
+
+    lines += [
+        "",
+        "## Per scorer",
+        "",
+        "Base and Candidate are means over the paired cases (each case's mean over its repeats): a pass rate for a"
+        " pass/fail check, the mean value for a rate. Difference is candidate minus base (pts: percentage points)."
+        " The pass rate (spread) columns are each side's pooled rate over all its cases, with the lowest and highest"
+        " single repeat, as the run report gives them. A judge counts only its verdicts at the current rubric and"
+        ' judge model; "unchecked" means the owner\'s labels have not yet confirmed it.',
+        "",
+    ]
+    judges = any(row.is_judge for row in c.scorers)
+    header = (
+        "| Scorer | Base | Candidate | Difference | 95% interval | Paired cases | Better when | Reading"
+        " | Base pass rate (spread) | Candidate pass rate (spread) |"
+    )
+    lines += [
+        header + (" Judge agreement |" if judges else ""),
+        "|---|---|---|---|---|---|---|---|---|---|" + ("---|" if judges else ""),
+    ]
+    for row in c.scorers:
+        d = row.difference
+        cells = [
+            row.name,
+            _value(d.base_mean if d else None, row.is_rate),
+            _value(d.candidate_mean if d else None, row.is_rate),
+            _delta(d.diff, row.is_rate) if d else "n/a",
+            _interval(d, row.is_rate) if d else "n/a",
+            str(row.paired_cases),
+            row.direction or "no direction",
+            row.reading,
+            _pooled(row.base),
+            _pooled(row.candidate),
+        ]
+        if judges:
+            cells.append(_agreement(row, c) if row.is_judge else "")
+        lines.append("| " + " | ".join(cells) + " |")
+    if not c.scorers:
+        lines.append("No scorer was read on either side.")
+
+    lines += [
+        "",
+        "## Cost and speed (per message step)",
+        "",
+        "Base and Candidate are per message step over every record of the side, weighted by message steps, as the"
+        " run report gives them; totals are marked. The interval is a paired bootstrap of each case's own per-step"
+        " value, so it can sit a little off the difference of the weighted values.",
+        "",
+        "| Measure | Base | Candidate | Difference | 95% interval (per case) | Paired cases | Better when | Reading |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for m in c.measures:
+        diff = None if m.base is None or m.candidate is None else m.candidate - m.base
+        interval = f"[{m.difference.low:+.4g}, {m.difference.high:+.4g}]" if m.difference else "n/a"
+        lines.append(
+            f"| {m.name}{' (total)' if m.is_total else ''} | {_number(m.base)} | {_number(m.candidate)} |"
+            f" {'n/a' if diff is None else f'{diff:+.4g}'} | {interval} | {m.paired_cases if not m.is_total else ''} |"
+            f" {m.direction or 'no direction'} | {m.reading} |"
+        )
+    if not c.measures:
+        lines.append("| (no message step was recorded) | | | | | | | |")
+    lines += [
+        "",
+        f"Measured cost of the runs: base ${c.base.measured_usd:.2f}, candidate ${c.candidate.measured_usd:.2f}",
+    ]
+
+    lines += [
+        "",
+        "## Cases that changed",
+        "",
+        "Per check: cases that passed in every base repeat and failed in some candidate repeat (became failing),"
+        " and the reverse (became passing). Rates are not listed. The real readers' cases are counted, not named.",
+        "",
+    ]
+    if tracking_uri is None or review.trace_link(tracking_uri, "0", "0") is None:
+        lines += ["No trace links: the tracking store is not an HTTP server; trace ids are given instead.", ""]
+    for flip in c.flips:
+        if flip.became == "failing":
+            refs = (_trace_ref(flip.base_trace, tracking_uri, "base pass"), "candidate fail")
+        else:
+            refs = (_trace_ref(flip.base_trace, tracking_uri, "base fail"), "candidate pass")
+        lines.append(
+            f"- `{flip.case_id}`, {flip.scorer}: became {flip.became}; {refs[0]},"
+            f" {_trace_ref(flip.candidate_trace, tracking_uri, refs[1])}"
+        )
+    for scorer, (worse, better) in c.real_flips.items():
+        lines.append(f"- {scorer}: {worse} of the real readers' cases became failing, {better} became passing")
+    if not c.flips and not c.real_flips:
+        lines.append("None.")
+
+    counted = {option: c.preferences.get(option, 0) for option in PREFERENCE_OPTIONS}
+    if any(counted.values()):
+        lines += ["", "## The owner's preferences", "", f"Answers to {PREFERENCE_NAME} on the candidate's traces:", ""]
+        lines += [f"- {option}: {count}" for option, count in counted.items()]
+
+    lines += [
+        "",
+        "## How to read this",
+        "",
+        f'The owner\'s rule of thumb (design, section 6): "{RULE_OF_THUMB}". It is stated here, not applied:'
+        " the report picks no winner.",
+    ]
+    return "\n".join(lines) + "\n"

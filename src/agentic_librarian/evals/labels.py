@@ -567,12 +567,23 @@ def preferences(run_ids: Sequence[str]) -> Counter[str]:
     """
     from agentic_librarian.evals import report
 
+    return count_preferences(result for run_id in run_ids for result in report.read_repeat(run_id).cases)
+
+
+def count_preferences(results: Iterable[CaseResult]) -> Counter[str]:
+    """``preferences`` over case results already read back.
+
+    Args:
+        results: The case results (their ``labels``).
+
+    Returns:
+        Counts per option; an answer that is not one of ``PREFERENCE_OPTIONS`` is not counted.
+    """
     counts: Counter[str] = Counter()
-    for run_id in run_ids:
-        for result in report.read_repeat(run_id).cases:
-            choice = result.labels.get(PREFERENCE_NAME)
-            if isinstance(choice, str) and choice in PREFERENCE_OPTIONS:
-                counts[choice] += 1
+    for result in results:
+        choice = result.labels.get(PREFERENCE_NAME)
+        if isinstance(choice, str) and choice in PREFERENCE_OPTIONS:
+            counts[choice] += 1
     return counts
 
 
@@ -625,6 +636,7 @@ __all__ = [
     "agreement_by_name",
     "agreement_from_results",
     "choose_sample",
+    "count_preferences",
     "ensure_label_schemas",
     "ensure_preference_schema",
     "format_table",

@@ -3,8 +3,9 @@
 Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
 ``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
 consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
-(the hold-out variants, local only), ``cases check``, ``run``, ``report`` and ``judge`` (the
-judge pass over stored runs, ``evals/judging.py``). ``db clone``
+(the hold-out variants, local only), ``cases check``, ``run``, ``report``, ``judge`` (the
+judge pass over stored runs, ``evals/judging.py``) and ``compare`` (two sets of runs side by
+side, ``evals/compare.py``). ``db clone``
 and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
 settings, the engines and ``describe_error`` live in ``cli_db.py``.
 
@@ -353,6 +354,43 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    """Print the comparison of a base and a candidate set of runs as markdown.
+
+    The runs are given as ``--base ... --candidate ...`` or found by ``--comparison`` (the
+    ``eval.comparison`` tag, sides by ``eval.role``). Refuses sides that are not like for like
+    (``compare.SideMismatch``, naming each parameter). Exits 1, after printing, when either side
+    had a repeat with more than ``report.ERROR_FAIL_SHARE`` of its message steps errored.
+    """
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import compare, report
+
+    mlflow.set_tracking_uri(tracking_uri)
+    if args.comparison is not None:
+        try:
+            base, candidate = compare.find_comparison_runs(review.check_comparison(args.comparison))
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+    else:
+        base, candidate = args.base, args.candidate
+    comparison = compare.compare_sides(base, candidate, judge=_judge_context(args.rubrics_dir), prices_path=args.prices)
+    for warning in comparison.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(compare.comparison_markdown(comparison, tracking_uri))
+    if comparison.too_many_errors:
+        sides = " and ".join(comparison.unreliable_sides)
+        print(
+            f"error: the {sides} side had a run with more than {report.ERROR_FAIL_SHARE:.0%} of its message steps"
+            " errored",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _judge_context(rubrics_dir: Path) -> JudgeContext | None:
     """The current rubrics and judge model, or None (said on stderr, no detail of any case) when unreadable."""
     from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
@@ -635,6 +673,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
     )
 
+    sub = add(commands, "compare", cmd_compare, "compare a base and a candidate set of runs, case by case")
+    sides = sub.add_mutually_exclusive_group(required=True)
+    sides.add_argument("--comparison", help="the runs tagged eval.comparison=<name>, split by eval.role")
+    sides.add_argument("--base", nargs="+", metavar="run_id", help="the base runs (one per repeat)")
+    sub.add_argument("--candidate", nargs="+", metavar="run_id", help="the candidate runs (with --base)")
+    sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
+    sub.add_argument(
+        "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
+    )
+
     sub = add(commands, "judge", cmd_judge, "judge stored runs with Claude on the subscription (verdicts to MLflow)")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
     sub.add_argument("--rubric", action="append", help="a rubric to judge (repeatable; default: every rubric)")
@@ -681,6 +729,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if getattr(args, "smoke", False) and args.repeats is not None:
         build_parser().error("--smoke runs one repeat; it takes no --repeats")
+    if args.command == "compare" and (args.base is None) != (args.candidate is None):
+        build_parser().error("compare takes --base with --candidate, or --comparison alone")
     try:
         return args.handler(args)
     except KeyboardInterrupt:

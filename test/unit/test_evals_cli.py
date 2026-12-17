@@ -143,6 +143,11 @@ def _dirs(files: dict[str, Path]) -> list[str]:
         ),
         (["run", "--config", "c.toml", "--smoke"], {"smoke": True, "cases": None, "experiment": "librarian-eval"}),
         (["report", "r1", "r2"], {"run_ids": ["r1", "r2"]}),
+        (
+            ["compare", "--base", "b1", "b2", "--candidate", "c1"],
+            {"base": ["b1", "b2"], "candidate": ["c1"], "comparison": None},
+        ),
+        (["compare", "--comparison", "flash-lite"], {"comparison": "flash-lite", "base": None, "candidate": None}),
     ],
 )
 def test_every_command_parses(argv: list[str], expected: dict[str, Any]) -> None:
@@ -162,6 +167,11 @@ def test_every_command_parses(argv: list[str], expected: dict[str, Any]) -> None
         ["run", "--config", "c.toml", "--repeats", "0"],
         ["db", "clone"],
         ["report"],
+        ["compare"],
+        ["compare", "--base", "b1"],
+        ["compare", "--candidate", "c1"],
+        ["compare", "--comparison", "x", "--base", "b1", "--candidate", "c1"],
+        ["compare", "--comparison", "x", "--candidate", "c1"],
     ],
 )
 def test_bad_arguments_are_refused_by_the_parser(argv: list[str]) -> None:
@@ -544,6 +554,69 @@ def test_report_warns_when_repeats_read_different_numbers_of_cases(
     out = capsys.readouterr()
     assert "Warning:" in out.err and "r1: 3" in out.err and "r2: 2" in out.err
     assert "Warning:" in out.out
+
+
+COMPARE_PARAMS = {
+    "config.name": "test",
+    "case_set_hash": "h",
+    "snapshot_id": "20261215",
+    "template": "eval_base_20261215",
+    "template_readers_sha256": "r",
+    "prices_sha256": "p",
+    "personas_sha256": "s",
+}
+
+
+def _compare_repeat(run_id: str, n_cases: int, errored: int = 0, **params: str) -> Any:
+    from dataclasses import replace
+
+    return replace(_repeat(run_id, n_cases, errored=errored), params={**COMPARE_PARAMS, **params})
+
+
+def test_compare_prints_the_comparison_and_exits_non_zero_after_printing_when_a_side_mostly_errored(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update(
+        {
+            "b1": _compare_repeat("b1", 5),
+            "b2": _compare_repeat("b2", 5),
+            "c1": _compare_repeat("c1", 5, errored=2, **{"models.librarian": "m2"}),
+        }
+    )
+
+    assert cli.main(["compare", "--base", "b1", "b2", "--candidate", "c1"]) == 1
+
+    out = capsys.readouterr()
+    assert "# Librarian eval comparison" in out.out and "## Per scorer" in out.out
+    assert "candidate side's numbers are not reliable" in out.out
+    assert "models.librarian" in out.err and "more than 20%" in out.err and "candidate" in out.err
+
+
+def test_compare_refuses_sides_that_are_not_like_for_like(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"b1": _compare_repeat("b1", 5), "c1": _compare_repeat("c1", 5, case_set_hash="other")})
+
+    assert cli.main(["compare", "--base", "b1", "--candidate", "c1"]) == 1
+
+    out = capsys.readouterr()
+    assert "SideMismatch" in out.err and "case_set_hash" in out.err and "'other'" in out.err
+    assert "# Librarian eval comparison" not in out.out
+
+
+def test_compare_by_name_reads_the_sides_the_tags_name(
+    report_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_librarian.evals import compare
+
+    report_runs["runs"].update({"b1": _compare_repeat("b1", 5), "c1": _compare_repeat("c1", 5)})
+    asked: list[str] = []
+    monkeypatch.setattr(compare, "find_comparison_runs", lambda name: asked.append(name) or (["b1"], ["c1"]))
+
+    assert cli.main(["compare", "--comparison", "flash-lite"]) == 0
+
+    assert asked == ["flash-lite"]
+    assert "| Runs (one per repeat) | b1 | c1 |" in capsys.readouterr().out
 
 
 # --- run logging -------------------------------------------------------------------------------
