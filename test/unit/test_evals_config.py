@@ -157,7 +157,7 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
         "critic": "gemini-3.1-flash-lite",
         "explorer": "gemini-3.5-flash-lite",
     }
-    assert config.max_usd == 6.0
+    assert config.max_usd == 8.0
     for model in set(config.models.values()):
         price = prices.price_of(model)
         assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
