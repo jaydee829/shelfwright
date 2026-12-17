@@ -75,7 +75,9 @@ class Pick:
     """A book presented in a turn, as its pitch row and the catalog hold it now.
 
     ``position`` counts from 0 in the order the reader sees the rows. ``tropes`` and
-    ``styles`` are None when nothing is known yet about the book.
+    ``styles`` are None when nothing is known yet about the book. ``reread_marked`` is
+    whether the row marked the book as a re-read (GH #282); None in records stored before
+    the field existed, which are judged by the reply's tags instead.
     """
 
     pitch_id: str
@@ -89,6 +91,7 @@ class Pick:
     tropes: tuple[str, ...] | None
     styles: dict[str, tuple[str, ...]] | None
     genres: tuple[str, ...]
+    reread_marked: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -502,6 +505,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 if work_styles is None
                 else {field: tuple(tag.name for tag in tags) for field, tags in work_styles.items()},
                 genres=tuple(genres.get(work_id) or ()),
+                reread_marked=row["finished_on"] is not None,
             )
         )
     return tuple(picks)

@@ -27,6 +27,12 @@ const STATE_LABEL = {
   finished: 'Finished',
 } as const
 
+/** The year in an ISO date ("2021-05-03" → "2021"); null for anything else. */
+function finishedYear(isoDate: ChatRec['finished_on']): string | null {
+  const match = typeof isoDate === 'string' ? /^(\d{4})-\d{2}-\d{2}/.exec(isoDate) : null
+  return match ? match[1] : null
+}
+
 function BookRow({ item }: { item: ChatRec }) {
   // The row owns its state after the first render. Its parent rebuilds message objects while a
   // reply streams, and a row must not forget a tap because of that; rows are keyed by pitch id.
@@ -96,6 +102,7 @@ function BookRow({ item }: { item: ChatRec }) {
 
   const busy = pending !== null
   const authors = item.authors.join(', ')
+  const rereadYear = finishedYear(item.finished_on)
   let actions
   if (view.state === 'none') {
     actions = (
@@ -151,6 +158,11 @@ function BookRow({ item }: { item: ChatRec }) {
         <span className="book-row__title book-row__clip" title={item.title}>{item.title}</span>
         {authors && <span className="book-row__author book-row__clip" title={authors}>{authors}</span>}
       </div>
+      {/* Before the actions in the DOM, so it is read with the book; CSS draws it on its own
+          line below them. Stated from the reader's history, not from the reply (#282). */}
+      {rereadYear && (
+        <span className="book-row__reread"><LineIcon name="retry" size={14} />Re-read · finished {rereadYear}</span>
+      )}
       {actions}
       {error && <p className="book-row__error" role="alert">{error}</p>}
     </div>

@@ -182,6 +182,8 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             because_title="Old Favourite",
         )
         pitch("Other Turn", "Suggested", _at(TODAY, 10), turn_id=other_turn, turn_position=0)
+        # Finished four years ago and offered again: its row marks it as a re-read (GH #282).
+        reread = pitch("Old Favourite", "Suggested", _at(TODAY, 10), turn_id=turn_id, turn_position=2)
         now = _at(TODAY, 11)
         session.add_all(
             [
@@ -217,7 +219,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         session.commit()
         user_id = user.id
         ids = {t: str(w.id) for t, w in works.items()}
-        bare_id, tagged_id = str(bare.id), str(tagged_pitch.id)
+        bare_id, tagged_id, reread_id = str(bare.id), str(tagged_pitch.id), str(reread.id)
 
     with Session(database) as session:
         # The cooldown is judged on the clock given here, as the app judges it on its own.
@@ -235,7 +237,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         reread_eligible_work_ids=by_title("Old Favourite", "Just Eligible"),
         to_read_work_ids=by_title("On The List", "Tagged Pick"),
         dismissed_work_ids=by_title("Not For Me"),
-        cooling_work_ids=by_title("Cooling Down", "Bare Pick", "Tagged Pick", "Other Turn"),
+        cooling_work_ids=by_title("Cooling Down", "Bare Pick", "Tagged Pick", "Other Turn", "Old Favourite"),
         history_titles=frozenset({"Old Favourite", "Recent Read", "Just Eligible", "Not Yet Eligible"}),
         to_read_titles=frozenset({"On The List", "Tagged Pick"}),
     )
@@ -252,6 +254,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             tropes=("Cosy Village", "Slow Burn"),
             styles={"pacing": ("Slow-Burn",), "prose_density": ("Lean",)},
             genres=("Mystery", "Historical"),
+            reread_marked=False,
         ),
         Pick(
             pitch_id=bare_id,
@@ -265,5 +268,21 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             tropes=None,
             styles=None,
             genres=(),
+            # another reader's history is not this reader's
+            reread_marked=False,
+        ),
+        Pick(
+            pitch_id=reread_id,
+            work_id=ids["Old Favourite"],
+            title="Old Favourite",
+            position=2,
+            state="none",
+            justification=None,
+            because_tropes=(),
+            because_title=None,
+            tropes=None,
+            styles=None,
+            genres=(),
+            reread_marked=True,
         ),
     )

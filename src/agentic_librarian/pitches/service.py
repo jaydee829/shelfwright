@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
 
-from sqlalchemy import Select, and_, case, exists, select, tuple_
+from sqlalchemy import ScalarSelect, Select, and_, case, exists, func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -55,6 +55,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.toread import service as toread
 
 DEFAULT_PITCH_COOLDOWN_DAYS = 60
@@ -94,6 +95,10 @@ class RecItem(TypedDict):
     authors: list[str]
     state: str
     entry_id: str | None
+    # ISO date the reader last finished this book (or a duplicate work of it) on or before the
+    # day it was pitched, judged when the row is read; the row then shows it as a re-read
+    # (GH #282). None when they had not: a book finished after the pitch was new when offered.
+    finished_on: str | None
 
 
 def _now() -> datetime:
@@ -192,6 +197,106 @@ def block_reason(
             continue
         return "cooldown"
     return None
+
+
+# --- what the reader has finished (#193, GH #282) ---------------------------------------------
+#
+# One matcher for "has this reader finished this book?", used by present_recommendations to
+# refuse a recent read and by the chat rows to mark a re-read.
+
+
+def reread_eligibility(date_completed: date, today: date | None = None) -> tuple[bool, float]:
+    """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
+    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion).
+    `today` defaults to the real date; the eval suite passes its own."""
+    years_since = ((today or date.today()) - date_completed).days / 365.25
+    return years_since > 2.0, years_since
+
+
+def _author_names(work: type[Work]) -> ScalarSelect:
+    """A correlated subquery for one work's author names.
+
+    Args:
+        work: The (aliased) `Work` entity whose contributors are collected.
+
+    Returns:
+        A scalar subquery yielding the names as one array (NULL when the work has no
+        author rows), so the names ride in the same statement as the history lookup.
+    """
+    return (
+        select(func.array_agg(Author.name))
+        .select_from(WorkContributor)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id == work.id)
+        .scalar_subquery()
+    )
+
+
+def completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
+    """For each given work, every work of the same normalized title that this reader has
+    finished (the work itself included) with all its completion dates and both works'
+    author names. History rows are per edition, so a work counts as read when any of its
+    editions was finished. Whether a same-title work is the same book is decided by
+    `completion_dates`, which compares the authors."""
+    pick = aliased(Work)
+    read = aliased(Work)
+    return (
+        select(
+            pick.id,
+            read.id,
+            func.array_agg(ReadingHistory.date_completed),
+            _author_names(pick),
+            _author_names(read),
+        )
+        .select_from(pick)
+        .join(read, _normalized_col(read.title) == _normalized_col(pick.title))
+        .join(Edition, Edition.work_id == read.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, pick.id.in_(work_ids))
+        .group_by(pick.id, read.id)
+    )
+
+
+def completion_dates(session: Session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, list[date]]:
+    """{work_id: every date this reader finished it, ascending} for the works they have
+    finished; one query.
+
+    A work counts as finished when the reader finished it or another work with the same
+    normalized title that shares an author with it: the catalog can hold one book twice
+    (the author spelled "James S.A. Corey" and "James S. A. Corey"), and the model may
+    present the copy the reader has no history on. Same title with no author in common is
+    a different book. Authors are compared as the scouts compare them (`author_listed`)."""
+    if not work_ids:
+        return {}
+    found: dict[UUID, set[date]] = {}
+    for pick_id, read_id, finished, pick_authors, read_authors in session.execute(
+        completions_select(user_id, work_ids)
+    ).all():
+        same_book = pick_id == read_id or any(author_listed(name, read_authors or []) for name in (pick_authors or []))
+        if same_book:
+            found.setdefault(pick_id, set()).update(finished or [])
+    return {work_id: sorted(days) for work_id, days in found.items() if days}
+
+
+def latest_completions(session: Session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
+    """{work_id: latest date_completed} for the works this reader has finished, by
+    `completion_dates`; one query."""
+    return {work_id: days[-1] for work_id, days in completion_dates(session, user_id, work_ids).items()}
+
+
+def latest_on_or_before(days: Iterable[date], day: date) -> date | None:
+    """The latest of `days` that is on or before `day`; None when there is none."""
+    return max((d for d in days if d <= day), default=None)
+
+
+def _finished_by_pitch(history: dict[UUID, list[date]], pitch: Suggestions) -> str | None:
+    """The reader's latest finish of the pitched book on or before the day it was pitched
+    (GH #282): a book finished after the pitch was new when it was offered."""
+    days = history.get(pitch.work_id)
+    if not days:
+        return None
+    finished = latest_on_or_before(days, pitch.suggested_at.astimezone(UTC).date())
+    return finished.isoformat() if finished is not None else None
 
 
 # --- "why this rec" (GH #68) ----------------------------------------------------------------
@@ -620,9 +725,19 @@ def _state_and_entry_id(pitch: Suggestions, entry: ToRead | None) -> tuple[str, 
     return state, (str(entry.id) if active else None)
 
 
-def rec_item(session: Session, pitch: Suggestions) -> RecItem:
-    """One pitch as a chat row, with its live state."""
+def rec_item(session: Session, pitch: Suggestions, *, history: dict[UUID, list[date]] | None = None) -> RecItem:
+    """One pitch as a chat row, with its live state.
+
+    Args:
+        session: An open session.
+        pitch: The pitch row.
+        history: `completion_dates` for this reader when the caller already has it
+            (present_recommendations does), or {} when the caller does not need
+            `finished_on` (the verdict routes); looked up when None.
+    """
     work_ids = {pitch.work_id}
+    if history is None:
+        history = completion_dates(session, pitch.user_id, [pitch.work_id])
     entry = _entries_by_work(session, pitch.user_id, work_ids).get(pitch.work_id)
     state, entry_id = _state_and_entry_id(pitch, entry)
     title = session.execute(select(Work.title).where(Work.id == pitch.work_id)).scalar_one()
@@ -633,12 +748,15 @@ def rec_item(session: Session, pitch: Suggestions) -> RecItem:
         "authors": _authors_by_work(session, work_ids)[pitch.work_id],
         "state": state,
         "entry_id": entry_id,
+        "finished_on": _finished_by_pitch(history, pitch),
     }
 
 
 def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list[UUID]) -> dict[UUID, list[RecItem]]:
     """The book rows of each given turn, in the order the Librarian presented them, each
-    with its live state. Turns with no pitch are absent from the result."""
+    with its live state and whether the reader had finished the book by the day it was
+    pitched (`finished_on`, from one history lookup for every row). Turns with no pitch are
+    absent from the result."""
     wanted = [t for t in turn_ids if t is not None]
     if not wanted:
         return {}
@@ -652,6 +770,7 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
     work_ids = {pitch.work_id for pitch, _title in rows}
     authors = _authors_by_work(session, work_ids)
     entries = _entries_by_work(session, user_id, work_ids)
+    history = completion_dates(session, user_id, list(work_ids))
     by_turn: dict[UUID, list[RecItem]] = {}
     for pitch, title in rows:
         state, entry_id = _state_and_entry_id(pitch, entries.get(pitch.work_id))
@@ -663,6 +782,7 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
                 "authors": authors[pitch.work_id],
                 "state": state,
                 "entry_id": entry_id,
+                "finished_on": _finished_by_pitch(history, pitch),
             }
         )
     return by_turn

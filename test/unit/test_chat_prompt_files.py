@@ -104,7 +104,20 @@ def test_librarian_version_3_differs_from_version_2_only_in_the_already_read_and
         " in a series never asks for a volume the reader has already read. Never set it to get around a refusal.",
     )
     assert new != old
-    assert prompts.chat_prompt_versions()["librarian"].version == 3
+
+
+def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_title_rule():
+    """GH #282: for a book the reader finished recently, present_recommendations lifts
+    already_read only when the reader wrote its title, so "described" no longer counts there."""
+    old = _words(prompts.render_librarian("adk", version=3))
+    new = _words(prompts.render_librarian("adk", version=4))
+    assert new == old.replace(
+        'mentioned"). Naming a series,',
+        'mentioned"). For a book the reader finished recently, only its title, written by the reader, counts.'
+        " Naming a series,",
+    )
+    assert new != old
+    assert prompts.chat_prompt_versions()["librarian"].version == 4
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------

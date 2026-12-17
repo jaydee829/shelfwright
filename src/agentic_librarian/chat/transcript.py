@@ -86,6 +86,12 @@ def _seed_limit() -> int:
     return value if value > 0 else _DEFAULT_SEED_LIMIT
 
 
+def seed_limit() -> int:
+    """How many recent messages a turn is seeded with: the window the model sees. Tools that
+    judge the reader's words read the same window (mcp.server._reader_messages_select)."""
+    return _seed_limit()
+
+
 _DEFAULT_DORMANT_AFTER_HOURS = 12
 _DEFAULT_RESUMABLE_DAYS = 7
 

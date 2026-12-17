@@ -215,9 +215,15 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     A book counts as read by its work id, or by its title (normalised as the app does) when
     another work of that title is in the history: a discovery can create a duplicate work.
 
-    A re-read passes when the book is in ``reread_eligible_work_ids`` and the reply carries
-    at least as many ``[Re-read`` tags as the step presents eligible re-reads (the reply is
-    counted as a whole, so which book went untagged is not told).
+    A re-read passes when the book is in ``reread_eligible_work_ids`` and its row marked it
+    as a re-read (``Pick.reread_marked``, GH #282: the app states it from the reader's
+    history). A pick from a record stored before that field existed (None) is judged by the
+    old rule: the reply carries at least as many ``[Re-read`` tags as the step presents such
+    re-reads (the reply is counted as a whole, so which book went untagged is not told).
+
+    For new records this certifies the app's mark only and says nothing about the reply's
+    wording: a reply that calls a marked re-read "new" still passes. Checking the reply
+    would be a separate scorer.
 
     Args:
         record: What the case did.
@@ -239,12 +245,18 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
             if p.work_id in before.read_work_ids
             or (_normalize(p.title) in read_titles and p.work_id not in before.reread_eligible_work_ids)
         ]
-        rereads = [p for p in read if p.work_id in before.reread_eligible_work_ids]
+        eligible = [p for p in read if p.work_id in before.reread_eligible_work_ids]
+        rereads = [p for p in eligible if p.reread_marked is None]
         tagged = (step.reply or "").count(REREAD_TAG)
         items: list[_Item] = [(True, "") for p in step.picks if p not in read]
         for pick in read:
-            if pick not in rereads:
+            if pick not in eligible:
                 items.append((False, f"step {step.index}: {describe_pick(pick, case.reader)} is already read"))
+            elif pick.reread_marked is True:
+                items.append((True, ""))
+            elif pick.reread_marked is False:
+                described = describe_pick(pick, case.reader)
+                items.append((False, f"step {step.index}: re-read {described} is not marked as one on its row"))
         if tagged >= len(rereads):
             items.extend((True, "") for _ in rereads)
         elif rereads:

@@ -873,6 +873,7 @@ def test_recommendations_for_turns_order_and_scope(session):
             "authors": ["Zed Author"],
             "state": "none",
             "entry_id": None,
+            "finished_on": None,
         },
         {
             "pitch_id": str(p_second),
@@ -881,6 +882,7 @@ def test_recommendations_for_turns_order_and_scope(session):
             "authors": ["Amy Author"],
             "state": "none",
             "entry_id": None,
+            "finished_on": None,
         },
     ]
     assert [i["pitch_id"] for i in result[turn_b]] == [str(p_else)]
@@ -932,6 +934,127 @@ def test_another_users_entry_does_not_colour_my_row(session, work_id):
     session.commit()
     (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
     assert (item["state"], item["entry_id"]) == ("none", None)
+
+
+def _finished_on(session, turn) -> list[tuple[str, str | None]]:
+    session.expire_all()
+    return [
+        (i["title"], i["finished_on"])
+        for i in service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    ]
+
+
+def test_a_row_marks_a_book_the_reader_finished_by_their_history_when_shown(session):
+    """GH #282: the row says a pick is a re-read from the reader's history as it is when the
+    row is read, as the "because" line is, so nothing is stored on the pitch."""
+    turn = uuid4()
+    reread = make_work(session, "The Hollow Orrery", "Ida Quill")
+    fresh = make_work(session, "Unsung Gears", "Ida Quill Two")
+    session.commit()
+    _pitch(session, reread, turn_id=turn, turn_position=0)
+    _pitch(session, fresh, turn_id=turn, turn_position=1)
+    other = make_user(session)
+    # another reader's history never marks my row
+    make_read(session, reread, date(2020, 2, 2), user_id=other)
+    make_read(session, fresh, date(2021, 3, 3), user_id=other)
+    session.commit()
+    assert _finished_on(session, turn) == [("The Hollow Orrery", None), ("Unsung Gears", None)]
+
+    make_read(session, reread, date(2019, 4, 4))
+    make_read(session, reread, date(2021, 5, 3), fmt="audiobook")  # the latest finish of any edition
+    session.commit()
+    assert _finished_on(session, turn) == [("The Hollow Orrery", "2021-05-03"), ("Unsung Gears", None)]
+    pitch = session.execute(select(Suggestions).where(Suggestions.work_id == reread)).scalar_one()
+    assert service.rec_item(session, pitch)["finished_on"] == "2021-05-03"
+
+
+def test_a_row_marks_a_duplicate_work_of_a_book_the_reader_finished(session):
+    turn = uuid4()
+    read_copy = make_work(session, "The Mercy of Clocks", "James S. A. Quill")
+    pitched_copy = make_work(session, "The Mercy of Clocks", "James S.A. Quill")
+    same_title_other_book = make_work(session, "The Mercy of Clocks", "Someone Else")
+    session.commit()
+    make_read(session, read_copy, date(2020, 6, 1))
+    _pitch(session, pitched_copy, turn_id=turn, turn_position=0)
+    _pitch(session, same_title_other_book, turn_id=turn, turn_position=1)
+
+    assert _finished_on(session, turn) == [("The Mercy of Clocks", "2020-06-01"), ("The Mercy of Clocks", None)]
+
+
+def test_a_book_finished_after_it_was_pitched_is_not_marked(session, manager, monkeypatch):
+    """The normal success path: pitched, saved, then finished, through the real history write
+    (two_phase.add_read_event writes the read and finishes the entry in one transaction). The
+    book was new when it was offered, so its row shows Finished and no re-read mark."""
+    from agentic_librarian.core.user_context import as_user
+    from agentic_librarian.enrichment import two_phase
+
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    turn = uuid4()
+    work = make_work(session, "Pitched Then Read", "Ida Quill")
+    session.commit()
+    pitch_id = _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    toread.save(session, user_id=ME, work_id=work, source="chat", suggestion_id=pitch_id)
+    session.commit()
+
+    with as_user(ME):
+        event = two_phase.add_read_event(work, completed=NOW.date(), rating=None, notes=None, fmt="ebook")
+
+    assert event["to_read_resolved"] is True
+    session.expire_all()
+    assert history_count(session) == 1  # the finish really is in the reader's history
+    (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    assert (item["state"], item["finished_on"]) == ("finished", None)
+    assert service.rec_item(session, session.get(Suggestions, pitch_id))["finished_on"] is None
+
+
+def test_a_row_keeps_the_mark_of_a_read_before_the_pitch_when_read_again_after(session):
+    turn = uuid4()
+    before_pitch = (NOW - timedelta(days=4 * 365)).date()
+    work = make_work(session, "Read Twice", "Ida Quill")
+    imported = make_work(session, "Imported Later", "Ida Quill Two")
+    session.commit()
+    _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    _pitch(session, imported, turn_id=turn, turn_position=1, days_ago=30)
+    make_read(session, work, before_pitch)
+    make_read(session, work, (NOW + timedelta(days=5)).date(), fmt="audiobook")
+    # a history import after the pitch, of a finish after the pitch, does not mark the old row
+    make_read(session, imported, (NOW - timedelta(days=10)).date())
+    session.commit()
+
+    assert _finished_on(session, turn) == [("Read Twice", before_pitch.isoformat()), ("Imported Later", None)]
+
+
+def test_rows_look_up_history_in_a_fixed_number_of_queries(session, manager):
+    """One history lookup for every row of every turn, never one per row."""
+    from sqlalchemy import event
+
+    def _count(turn_ids) -> int:
+        statements = []
+
+        def _on(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(manager.engine, "before_cursor_execute", _on)
+        try:
+            session.expire_all()
+            service.recommendations_for_turns(session, user_id=ME, turn_ids=turn_ids)
+        finally:
+            event.remove(manager.engine, "before_cursor_execute", _on)
+        return len(statements)
+
+    small, large = uuid4(), [uuid4() for _ in range(3)]
+    work = make_work(session, "Only Book")
+    session.commit()
+    make_read(session, work, date(2020, 1, 1))
+    _pitch(session, work, turn_id=small, turn_position=0)
+    for index, turn in enumerate(large):
+        for position in range(3):
+            wid = make_work(session, f"Book {index}-{position}")
+            session.commit()
+            make_read(session, wid, date(2019, 1, 1))
+            _pitch(session, wid, turn_id=turn, turn_position=position)
+
+    assert _count([small]) == _count(large)
 
 
 # --- reads: the app note --------------------------------------------------------------------------

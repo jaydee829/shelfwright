@@ -68,7 +68,8 @@ ITEMS = [{"pitch_id": "p-1", "title": "The Lantern Keeper"}]
 RECALLED = [{"title": "The Quiet Orchard", "status": "pitched"}]
 HISTORY_CHECK = {"read": False}
 
-LIBRARIAN_SYSTEM_SHA256 = "edb7b7689abfdf11709e95bc31442c3395d65f98353f98defd385fcecebc4c73"
+# Librarian prompt version 4 (GH #282): a recent read counts only by the title the reader wrote.
+LIBRARIAN_SYSTEM_SHA256 = "614f9635d9644ff11fa8dbd83bdd28a60b718aeb13f1815a2c651969f18ad263"
 # What each agent's model call is told before the conversation: its instruction plus what ADK
 # adds (its identity; the Analyst's set_model_response note). Taken on main.
 SYSTEM_SHA256 = {
