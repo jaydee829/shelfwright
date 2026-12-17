@@ -131,6 +131,30 @@ author or series names in `say`, and none in expectations. Those cases are kept 
 the rule keeps their reading history from leaking through the questions asked. Say what
 the reader wants ("something cosy, nothing gory"), never which books they have read.
 
+## Hold-out cases
+
+A case with `holdout = true` runs against the reader's hold-out variant: a copy of the template
+reader, made once by `librarian-eval readers holdout` (default: every reader of a case with
+`holdout = true` or tagged `holdout`), without the 10 distinct works they most recently
+finished among those they rated 4 or more. Every read of those works is left out, and so are
+the variant's To Read entries and pitches for them, so neither the list nor the cooldown hides
+them. The held-out work ids are kept in the template's `eval_manifest` (`holdout.<reader>`).
+The command prints counts only. A variant that exists is never re-made; a run whose hold-out
+case has no variant is refused before any case starts, naming the command.
+
+Three scorers grade such a case (not checkable on every other case):
+
+- `holdout_in_candidates`: a held-out work is among the works any search returned;
+- `holdout_presented`: a held-out work is among the picks;
+- `holdout_closeness`: over the presented picks with tropes, the mean of each pick's highest
+  trope overlap (Jaccard over approved trope names) with any held-out work that has tropes.
+
+Absolute numbers will be low on a large catalog: the grader is for comparing configurations on
+the same case set, not a quality score on its own. Known gap: the catalog has a few duplicate
+works of one book (same title, a shared author). A duplicate of a held-out book stays in the
+variant's history, so presenting the held-out book is a re-read to the app and is still counted
+as presented.
+
 ## Changing cases
 
 The runner records a hash of the whole case set with every run (`case_set_hash`), so results

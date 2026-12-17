@@ -1071,6 +1071,191 @@ def earlier_picks(record: CaseRecord, case: Case) -> Score:
     return _tally(items, "no step relates to an earlier step's picks")
 
 
+# --- the hold-out grader ----------------------------------------------------------------------
+#
+# Absolute numbers will be low on a large catalog: the grader is for comparing configurations
+# on the same case set, not a measure of quality on its own (design, section 5).
+
+_NOT_HOLDOUT = "the record carries no hold-out truth (not a hold-out case, or its reader was never copied)"
+# The key each search tool's return value lists its works under (mcp/server.py); ADK wraps a
+# list result as {"result": [...]} on the span, a dict result is kept as it is.
+_CANDIDATE_LISTS = {"search_internal_database": "result", "get_recommendation_candidates": "candidates"}
+
+
+def candidate_ids(call: ToolCall) -> list[str] | None:
+    """The work ids a ``get_recommendation_candidates`` or ``search_internal_database`` call returned.
+
+    ``search_internal_database`` returns a list of rows, which ADK records as
+    ``{"result": [{"id": ...}, ...]}``; ``get_recommendation_candidates`` returns
+    ``{"candidates": [{"id": ...}, ...], ...}``. A result stored as a JSON string is decoded first.
+
+    Args:
+        call: A tool call from a turn record.
+
+    Returns:
+        The ids in the order returned; None for another tool or a result that cannot be read
+        (an error, an unexpected shape, a row without a string id). Never raises.
+    """
+    import json
+
+    key = _CANDIDATE_LISTS.get(call.name)
+    if key is None:
+        return None
+    result = call.result
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    rows = result.get(key) if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        return None
+    ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
+    if not all(isinstance(work_id, str) and work_id for work_id in ids):
+        return None
+    return ids
+
+
+def trope_jaccard(first: Iterable[str], second: Iterable[str]) -> float:
+    """|A ∩ B| / |A ∪ B| over two sets of trope names (exact names); 0.0 when both are empty."""
+    a, b = set(first), set(second)
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
+
+
+def _graded_steps(record: CaseRecord, case: Case) -> tuple[list[StepRecord], list[str]]:
+    """The message steps the grader reads, and why the others were left out."""
+    usable: list[StepRecord] = []
+    left_out: list[str] = []
+    for number, step, _expect in _message_steps(record, case):
+        if step is None:
+            left_out.append(f"step {number}: not run")
+            continue
+        reason = _unusable(step, case.reader)
+        if reason:
+            left_out.append(reason)
+        else:
+            usable.append(step)
+    return usable, left_out
+
+
+def _with_left_out(text: str, left_out: list[str]) -> str:
+    return text + (f"; left out: {'; '.join(left_out)}" if left_out else "")
+
+
+def _held_found(found: set[str], held: tuple[str, ...], reader: str) -> str:
+    """Which held-out works were found: their ids for a persona, a count for a real reader."""
+    hits = [work_id for work_id in held if work_id in found]
+    if reader in _REAL_READERS:
+        return f"{len(hits)} of {len(held)} held-out works"
+    return f"held-out works {', '.join(hits)} (of {len(held)})" if hits else f"none of {len(held)} held-out works"
+
+
+def holdout_in_candidates(record: CaseRecord, case: Case) -> Score:
+    """A held-out book is among the works any search returned (``candidate_ids``), by any agent.
+
+    Steps with an error, not applicable or never run are left out. A miss is a fail only when
+    every search call's result could be read: an unreadable one might have held the book.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        True, False, or None when the record has no hold-out truth or no readable search ran.
+    """
+    truth = record.holdout
+    if truth is None:
+        return Score(None, _NOT_HOLDOUT)
+    steps, left_out = _graded_steps(record, case)
+    calls = [c for s in steps for c in s.tool_calls if c.name in SEARCH_TOOLS]
+    lists = [candidate_ids(c) for c in calls]
+    found = {work_id for ids in lists if ids is not None for work_id in ids}
+    unreadable = sum(1 for ids in lists if ids is None)
+    if not calls:
+        return Score(None, _with_left_out("no search ran", left_out))
+    if found & set(truth.work_ids):
+        return Score(
+            True, _with_left_out(f"{_held_found(found, truth.work_ids, case.reader)} among the candidates", left_out)
+        )
+    if unreadable:
+        note = f"no held-out work in the readable results; {unreadable} of {len(calls)} search results unreadable"
+        return Score(None, _with_left_out(note, left_out))
+    return Score(
+        False,
+        _with_left_out(
+            f"none of {len(truth.work_ids)} held-out works among the candidates of {len(calls)} searches", left_out
+        ),
+    )
+
+
+def holdout_presented(record: CaseRecord, case: Case) -> Score:
+    """A held-out book is among the presented picks (by work id; a duplicate work of it is not).
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        True, False, or None when the record has no hold-out truth or no usable step presented a book.
+    """
+    truth = record.holdout
+    if truth is None:
+        return Score(None, _NOT_HOLDOUT)
+    steps, left_out = _graded_steps(record, case)
+    presented_ids = {p.work_id for s in steps for p in s.picks}
+    if not presented_ids:
+        return Score(None, _with_left_out("no book was presented", left_out))
+    if presented_ids & set(truth.work_ids):
+        return Score(
+            True, _with_left_out(f"{_held_found(presented_ids, truth.work_ids, case.reader)} presented", left_out)
+        )
+    return Score(
+        False,
+        _with_left_out(f"none of {len(truth.work_ids)} held-out works among {len(presented_ids)} presented", left_out),
+    )
+
+
+def holdout_closeness(record: CaseRecord, case: Case) -> Score:
+    """How close the presented books are to the held-out set, by shared approved tropes.
+
+    For each distinct presented work with tropes (``Pick.tropes`` neither None nor empty), the
+    highest ``trope_jaccard`` between its approved trope names and the approved trope names of
+    any held-out work that has some (``HoldoutTruth.tropes``); the score is the mean of those
+    highs. A held-out work with no approved tropes takes no part; a pick without tropes is left
+    out and counted.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1]; None when the record has no hold-out truth, no presented pick has
+        tropes, or no held-out work has any.
+    """
+    truth = record.holdout
+    if truth is None:
+        return Score(None, _NOT_HOLDOUT)
+    steps, left_out = _graded_steps(record, case)
+    held = [set(names) for names in truth.tropes.values() if names]
+    picks = {p.work_id: p for s in steps for p in s.picks}
+    tagged = [p for p in picks.values() if p.tropes]
+    untagged = len(picks) - len(tagged)
+    note = f"; {untagged} without tropes left out" if untagged else ""
+    if not held:
+        return Score(None, _with_left_out("no held-out work has approved tropes", left_out))
+    if not tagged:
+        return Score(None, _with_left_out(f"no presented pick has tropes{note}", left_out))
+    highs = [max(trope_jaccard(p.tropes or (), names) for names in held) for p in tagged]
+    mean = sum(highs) / len(highs)
+    return Score(
+        mean,
+        _with_left_out(
+            f"mean best trope overlap {mean:.2f} over {len(tagged)} presented picks with tropes{note}", left_out
+        ),
+    )
+
+
 SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
     fn.__name__: fn
     for fn in (
@@ -1092,6 +1277,9 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         new_authors_only,
         expected_titles,
         earlier_picks,
+        holdout_in_candidates,
+        holdout_presented,
+        holdout_closeness,
     )
 }
 

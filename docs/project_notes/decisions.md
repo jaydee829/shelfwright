@@ -5034,3 +5034,46 @@ Numbering: ADR-098 is the highest on main when written; renumber if another PR l
   direction); the tests would show it.
 - Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
   given one later.
+
+### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
+
+Numbering: ADR-100 and ADR-101 exist on main but not yet on this branch; 102 avoids the clash.
+
+**Context:**
+- The eval design (section 5) asks whether the Librarian brings back books a reader is known
+  to love: hide a reader's recent favourites, ask for recommendations, and see whether they,
+  or books like them, come back. The template readers (personas and the two consenting real
+  readers) live in the local `eval_base_*` template; each case runs as a copy of one.
+
+**Decision:**
+- `librarian-eval readers holdout` (`evals/holdout.py::make_holdout_reader`) copies a template
+  reader `template_email(key)` to `template_email(key + "__holdout")` inside the template,
+  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` distinct works with a read
+  rated `>= HOLDOUT_MIN_RATING = 4`, ordered by the work's latest finish date (newest first),
+  ties broken by work id. Every read of those works is left out of the variant (older and
+  unrated reads too), and so are its To Read and pitch rows for them, so the list and the
+  cooldown cannot hide them. Fewer than 10 qualifying works: what there is is held out and
+  counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
+  `{"work_ids": [...], "min_rating": 4}`. Output, log lines and errors carry keys and counts.
+- The original is only read. Which tables to copy is decided from the ORM's foreign keys
+  (`user_owned_tables`): every user-owned table is either copied (`suggestions`, `to_read`,
+  `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,
+  `user_credentials`, `user_libraries`, `import_jobs`, `import_rows`); an undecided table
+  refuses the copy and fails a unit test. A reader with rows in a skipped table is refused.
+- A case with `holdout = true` runs as a copy of the variant; the held works and their
+  approved tropes are read from the run database when the case starts (`HoldoutTruth` on
+  `CaseRecord.holdout`). A hold-out case whose reader has no variant is refused before any
+  case runs or anything is charged.
+- Three code scorers: `holdout_in_candidates`, `holdout_presented` and `holdout_closeness`
+  (the mean over presented picks with tropes of each pick's best trope Jaccard with a held-out
+  work). Not checkable on records without hold-out truth, so the stored baseline is unaffected.
+
+**Consequences / residuals (named limits):**
+- Absolute numbers will be low on a large catalog; the grader is for comparing configurations
+  on the same case set and template, not a quality score on its own.
+- Duplicate works of one book (same title, a shared author; issue #285) are not handled: a
+  duplicate of a held-out book left in the variant's history makes presenting the held-out
+  book a re-read to the app, and the grader still counts it as presented.
+- A variant is never re-rolled: changing the selection rule means rebuilding the template.
+- `holdout_in_candidates` is not checkable, rather than failed, when a search result could not
+  be read; `holdout_presented` matches by work id only.

@@ -19,6 +19,7 @@ from mlflow.entities import Trace
 
 from agentic_librarian.evals.records import (
     CaseRecord,
+    HoldoutTruth,
     ModelCall,
     Pick,
     ReaderState,
@@ -290,6 +291,32 @@ def test_new_fields_round_trip_through_json() -> None:
     assert loaded == record
     assert isinstance(loaded.steps[0].picks[0].authors, tuple)
     assert isinstance(loaded.steps[0].state_before.history_authors, frozenset)
+
+
+def test_hold_out_truth_round_trips_with_its_declared_types() -> None:
+    state = _state()
+    step = StepRecord(0, "message", None, "hi", "yo", (), (), (), (), state, state, 1.0, None, True)
+    truth = HoldoutTruth(work_ids=("w2", "w1"), tropes={"w2": ("Found Family", "Heist"), "w1": ()})
+    record = CaseRecord(case_id="c", reader="cosy", steps=(step,), holdout=truth)
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(record.to_dict())))
+
+    assert loaded == record
+    assert isinstance(loaded.holdout, HoldoutTruth)
+    assert isinstance(loaded.holdout.work_ids, tuple) and loaded.holdout.work_ids == ("w2", "w1")
+    assert all(isinstance(names, tuple) for names in loaded.holdout.tropes.values())
+
+
+def test_a_record_stored_before_hold_out_existed_still_loads() -> None:
+    state = _state()
+    step = StepRecord(0, "message", None, "hi", "yo", (), (), (), (), state, state, 1.0, None, True)
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    del stored["holdout"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded.holdout is None
+    assert loaded == CaseRecord(case_id="c", reader="cosy", steps=(step,))
 
 
 def _stamp_analyst(trace_json: dict[str, Any], **attributes: Any) -> Trace:

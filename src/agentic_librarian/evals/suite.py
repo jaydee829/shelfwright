@@ -55,6 +55,7 @@ from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTI
 from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
 from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputError
 from agentic_librarian.evals.guard import assert_eval_database
+from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX, template_key
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
 from agentic_librarian.evals.records import MESSAGE_ERROR_KINDS, CaseRecord
@@ -96,6 +97,10 @@ _ENQUEUE_MODULES = ("agentic_librarian.mcp.server", "agentic_librarian.api.to_re
 
 class MissingTemplateReaderError(LookupError):
     """A case names a reader the eval template has no template user for."""
+
+
+class MissingHoldoutVariantError(MissingTemplateReaderError):
+    """A hold-out case's reader has no hold-out variant in the template (``librarian-eval readers holdout``)."""
 
 
 class UnmeasuredCallsError(RuntimeError):
@@ -402,17 +407,31 @@ def _template_reader_counts(url: str, users: Mapping[str, UUID]) -> dict[str, tu
 
 
 def _template_readers(url: str, readers: Sequence[str]) -> tuple[dict[str, UUID], date]:
-    """The template user id of every reader, and the template's seed date.
+    """The template user id of every template key, and the template's seed date.
+
+    ``readers`` are template keys (``holdout.template_key``): a reader's own key, or its
+    hold-out variant's for a hold-out case.
 
     Raises:
-        MissingTemplateReaderError: Naming every reader with no template user, or when the
-            template was never seeded.
+        MissingHoldoutVariantError: Naming every reader whose hold-out variant is missing,
+            and the command that makes it, when nothing else is missing.
+        MissingTemplateReaderError: Naming every reader with no template user (and any
+            missing variant), or when the template was never seeded.
     """
     emails = {key: template_email(key) for key in readers}
     found = _template_reader_ids(url, list(emails.values()))
     missing = sorted(key for key, email in emails.items() if email not in found)
-    if missing:
-        raise MissingTemplateReaderError(f"the template has no template user for: {', '.join(missing)}")
+    plain = [key for key in missing if not key.endswith(HOLDOUT_SUFFIX)]
+    variants = [key.removesuffix(HOLDOUT_SUFFIX) for key in missing if key.endswith(HOLDOUT_SUFFIX)]
+    problems = [f"the template has no template user for: {', '.join(plain)}"] if plain else []
+    if variants:
+        problems.append(
+            f"the template has no hold-out variant for: {', '.join(variants)}; make it with"
+            f" `{HOLDOUT_COMMAND} --readers {','.join(variants)}`"
+        )
+    if problems:
+        error = MissingTemplateReaderError if plain else MissingHoldoutVariantError
+        raise error("; ".join(problems))
     seeded_on = _seeded_on(url)
     if seeded_on is None:
         raise MissingTemplateReaderError("the template has no seeded_on date: seed its readers first")
@@ -694,7 +713,9 @@ def run_suite(
 
     Raises:
         NotAnEvalDatabaseError: If the template or a run database is not a local eval one.
-        MissingTemplateReaderError: If a case's reader has no template user.
+        MissingTemplateReaderError: If a case's reader has no template user
+            (``MissingHoldoutVariantError`` when a hold-out case's reader has no hold-out
+            variant), before any case runs or anything is charged.
         OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
             estimate) passes a cap, or a repeat's measured spend did.
         UnmeasuredCallsError: If a turn ran with no model call in its trace.
@@ -708,7 +729,8 @@ def run_suite(
         raise EvalInputError("no cases to run")
     template_url = make_url(admin_url).set(database=template).render_as_string(hide_password=False)
     assert_eval_database(template_url, connect=True)
-    template_users, seeded_on = _template_readers(template_url, sorted({c.reader for c in cases}))
+    # Before the budget check and before tracing: a missing variant spends nothing.
+    template_users, seeded_on = _template_readers(template_url, sorted({template_key(c) for c in cases}))
     snapshot_id = read_manifest(template_url).snapshot_id
 
     today = date.today()

@@ -225,12 +225,34 @@ def error_kind_of(step: StepRecord) -> str | None:
 
 
 @dataclass(frozen=True)
+class HoldoutTruth:
+    """The books a hold-out case's reader variant was made without (``evals.holdout``).
+
+    Read from the run database when the case starts. Work ids may be a real reader's: the
+    record stays in the local MLflow store, and scorer rationales give their counts only.
+
+    Attributes:
+        work_ids: The held-out works, as the template's manifest lists them (most recently
+            finished first).
+        tropes: Approved trope names per held-out work id; an empty tuple for a work with none.
+    """
+
+    work_ids: tuple[str, ...]
+    tropes: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class CaseRecord:
-    """Every step of one case for one reader."""
+    """Every step of one case for one reader.
+
+    ``holdout`` is set only for a hold-out case that started; defaulted because records
+    stored before 2026-12-16 do not carry it.
+    """
 
     case_id: str
     reader: str
     steps: tuple[StepRecord, ...]
+    holdout: HoldoutTruth | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe form: tuples and sets become lists (sets sorted)."""
@@ -239,7 +261,12 @@ class CaseRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CaseRecord:
         """The record ``to_dict`` produced, rebuilt."""
-        return cls(case_id=data["case_id"], reader=data["reader"], steps=tuple(_step(s) for s in data["steps"]))
+        return cls(
+            case_id=data["case_id"],
+            reader=data["reader"],
+            steps=tuple(_step(s) for s in data["steps"]),
+            holdout=_holdout(data.get("holdout")),
+        )
 
 
 def _jsonable(value: Any) -> Any:
@@ -277,6 +304,15 @@ def _pick(data: Mapping[str, Any]) -> Pick:
             "styles": None if styles is None else {k: tuple(v) for k, v in styles.items()},
             "genres": tuple(data["genres"]),
         }
+    )
+
+
+def _holdout(data: Mapping[str, Any] | None) -> HoldoutTruth | None:
+    if data is None:
+        return None
+    return HoldoutTruth(
+        work_ids=tuple(data["work_ids"]),
+        tropes={str(work_id): tuple(names) for work_id, names in data["tropes"].items()},
     )
 
 
@@ -523,6 +559,33 @@ def _ids(work_ids: Iterable[UUID]) -> frozenset[str]:
     return frozenset(str(w) for w in work_ids)
 
 
+def approved_tropes(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, list[str]]:
+    """The approved trope names of each work, by name; a work with none is absent.
+
+    The one query the scorers' trope data comes from: a pick's ``tropes`` and a hold-out
+    case's ``HoldoutTruth.tropes``.
+
+    Args:
+        session: An open session on the eval database.
+        work_ids: The works.
+
+    Returns:
+        Names per work id, sorted.
+    """
+    ids = list(work_ids)
+    tropes: dict[UUID, list[str]] = {}
+    if not ids:
+        return tropes
+    for work_id, name in session.execute(
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(ids), Trope.status == TROPE_APPROVED)
+        .order_by(WorkTrope.work_id, Trope.name)
+    ):
+        tropes.setdefault(work_id, []).append(name)
+    return tropes
+
+
 def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick, ...]:
     """The books presented in one turn, in the order the reader sees them, with live state.
 
@@ -550,14 +613,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
         p.id: p for p in session.execute(select(Suggestions).where(Suggestions.id.in_(pitch_ids))).scalars().all()
     }
     genres = dict(session.execute(select(Work.id, Work.genres).where(Work.id.in_(work_ids))).all())
-    tropes: dict[UUID, list[str]] = {}
-    for work_id, name in session.execute(
-        select(WorkTrope.work_id, Trope.name)
-        .join(Trope, Trope.id == WorkTrope.trope_id)
-        .where(WorkTrope.work_id.in_(work_ids), Trope.status == TROPE_APPROVED)
-        .order_by(WorkTrope.work_id, Trope.name)
-    ):
-        tropes.setdefault(work_id, []).append(name)
+    tropes = approved_tropes(session, work_ids)
     styles = style_reads.work_style_tags(session, work_ids)
     authors: dict[UUID, list[str]] = {}
     for work_id, name in session.execute(

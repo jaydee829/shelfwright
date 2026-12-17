@@ -2,8 +2,8 @@
 
 Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
 ``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
-consenting real readers), ``readers seed`` (the synthetic personas), ``cases check``,
-``run`` and ``report``. ``db clone`` and ``db drop`` make and remove scratch copies. The
+consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
+(the hold-out variants, local only), ``cases check``, ``run`` and ``report``. ``db clone`` and ``db drop`` make and remove scratch copies. The
 ``db`` and ``readers`` commands, the settings, the engines and ``describe_error`` live in
 ``cli_db.py``.
 
@@ -47,6 +47,7 @@ from agentic_librarian.evals.cli_db import (
     cmd_db_restore,
     cmd_db_snapshot,
     cmd_readers_copy,
+    cmd_readers_holdout,
     cmd_readers_seed,
     describe_error,
     require_env,
@@ -386,6 +387,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(readers, "copy", cmd_readers_copy, "copy the two consenting real readers from prod (reads prod)")
     sub.add_argument("--yes", action="store_true", help="the owner approved reading prod for this copy")
     template_option(sub)
+    sub = add(readers, "holdout", cmd_readers_holdout, "make readers' hold-out variants in the template (local only)")
+    sub.add_argument("--readers", help="comma-separated reader keys (default: every reader of a hold-out case)")
+    template_option(sub)
+    data_options(sub)
 
     cases = commands.add_parser("cases", help="case files").add_subparsers(dest="action", required=True)
     data_options(add(cases, "check", cmd_cases_check, "validate personas and cases; count them"))

@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.evals import terminal
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.holdout import read_holdout_truth, template_key
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
     CALL_CEILING,
@@ -34,6 +35,7 @@ from agentic_librarian.evals.records import (
     TRACE_UNREADABLE,
     TURN_SPAN,
     CaseRecord,
+    HoldoutTruth,
     Pick,
     ReaderState,
     StepRecord,
@@ -312,9 +314,14 @@ def run_case(
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
     step); called outside a trace they are empty.
 
+    A hold-out case (``case.holdout``) copies the reader's hold-out variant
+    (``holdout.template_key``) and records the held-out works and their approved tropes, read
+    from the run database right after the copy, as ``CaseRecord.holdout``; a failure to read
+    them is a failed copy. The record's ``reader`` stays the case's reader.
+
     Args:
         case: The case.
-        template_users: Template user id per reader key.
+        template_users: Template user id per template key (a reader's key, or its variant's).
         shift_days: Days to move the copied reader's dates forward.
         today: The day reader state is judged on.
         open_conversation: Opens the mesh conversation (``chat.turn.run_turn``'s seam);
@@ -331,12 +338,16 @@ def run_case(
     reason = stop() if stop is not None else None
     if reason is not None:
         return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, reason)))
+    key = template_key(case)
+    truth: HoldoutTruth | None = None
     try:
         with _session() as session:
-            user_id = clone_reader(session, template_users[case.reader], shift_days=shift_days, label=case.id[:100])
+            user_id = clone_reader(session, template_users[key], shift_days=shift_days, label=case.id[:100])
+            if case.holdout:
+                truth = read_holdout_truth(session, case.reader)
     except Exception as error:  # noqa: BLE001 - recorded on the case, the suite goes on
         if isinstance(error, KeyError):
-            error = LookupError(f"no template user for reader {case.reader!r}")
+            error = LookupError(f"no template user for reader {key!r}")
         # The message can quote reader data: full text to the module log (the run's log file
         # during `run`), the case id and the error's type to the terminal.
         logger.warning("case %s: could not copy the reader: %s", case.id, error, exc_info=True)
@@ -386,7 +397,7 @@ def run_case(
             break
 
     steps = _with_calls(case.id, steps, message_steps)
-    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)))
+    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)), holdout=truth)
 
 
 def _with_kinds(steps: list[StepRecord]) -> list[StepRecord]:

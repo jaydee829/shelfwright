@@ -101,8 +101,13 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 
 # The two rates count steps instead of naming them; they have their own tests.
 _RATES = ("refusal_rate", "reasons_given")
+# The hold-out grader judges only records carrying hold-out truth; its errored-step and
+# real-reader tests are in test_evals_holdout.py.
+_HOLDOUT = ("holdout_in_candidates", "holdout_presented", "holdout_closeness")
 # earlier_picks reads two steps, so it has its own errored-step tests (further down).
-_STEP_SCORERS = [fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in (*_RATES, "earlier_picks")]
+_STEP_SCORERS = [
+    fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in (*_RATES, *_HOLDOUT, "earlier_picks")
+]
 
 
 def _everything_expected() -> Case:
