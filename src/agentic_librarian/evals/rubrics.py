@@ -317,11 +317,28 @@ def persona_profile(persona: Persona) -> str:
         f"Description: {_one_line(persona.description)}",
         f"Likes: {_joined(persona.likes) or 'none listed'}",
         f"Dislikes: {_joined(persona.dislikes) or 'none listed'}",
-        f"Recent rated reads, most recent first (up to {PROFILE_READS}):",
     ]
-    reads = rated[:PROFILE_READS]
-    lines += [f"- {_one_line(e.title)} by {_one_line(e.author)}: {e.rating}/5" for e in reads] or ["- none"]
-    return "\n".join(lines)
+    return (
+        "\n".join(lines) + "\n" + reads_section([(e.title, e.author, e.rating) for e in rated if e.rating is not None])
+    )
+
+
+def reads_section(reads: list[tuple[str, str, int]]) -> str:
+    """The rated-reads part of a profile, shared by personas and the real readers.
+
+    Args:
+        reads: ``(title, author, rating)`` of rated reads, most recent first; only the first
+            ``PROFILE_READS`` are shown.
+
+    Returns:
+        A heading line, then one ``- Title by Author: N/5`` line per read (``- none`` when
+        there are none).
+    """
+    lines = [f"Recent rated reads, most recent first (up to {PROFILE_READS}):"]
+    lines += [
+        f"- {_one_line(title)} by {_one_line(author)}: {rating}/5" for title, author, rating in reads[:PROFILE_READS]
+    ]
+    return "\n".join(lines if len(lines) > 1 else [*lines, "- none"])
 
 
 def _applies(rubric: Rubric, expect: Expect | None) -> bool:

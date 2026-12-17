@@ -3,7 +3,8 @@
 Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
 ``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
 consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
-(the hold-out variants, local only), ``cases check``, ``run`` and ``report``. ``db clone``
+(the hold-out variants, local only), ``cases check``, ``run``, ``report`` and ``judge`` (the
+judge pass over stored runs, ``evals/judging.py``). ``db clone``
 and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
 settings, the engines and ``describe_error`` live in ``cli_db.py``.
 
@@ -22,6 +23,7 @@ Import order matters (see ``suite.py``): this module imports neither ``google.ad
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import hashlib
 import logging
@@ -61,7 +63,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
 )
-from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, REAL_READERS
+from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
 from agentic_librarian.evals.personas import load_personas
 from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
 from agentic_librarian.evals.terminal import TERMINAL_LOGGER
@@ -79,6 +81,8 @@ INTERRUPTED_EXIT = 130  # the shell convention: 128 + SIGINT
 PERSONAS_DIR = DEFAULT_PERSONAS
 CASES_DIR = DEFAULT_CASES
 PRICES_FILE = DEFAULT_PRICES
+RUBRICS_DIR = EVALS_DIR / "rubrics"
+JUDGE_PROGRESS_EVERY = 10
 
 
 # --- cases, run, report -----------------------------------------------------------------------
@@ -336,6 +340,76 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_judge(args: argparse.Namespace) -> int:
+    """Judge the stored cases of runs with Claude on the owner's subscription; print counts only.
+
+    Refuses before anything else when the ``claude`` extra is missing or ``ANTHROPIC_API_KEY``
+    is set (the call would bill the key). Prints the plan (calls and judge model) before the
+    first call, a progress line every ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts
+    at the end. No line names a case, a rationale or a reply: verdicts and reasons live on the
+    traces in MLflow. On Ctrl-C it says how many calls were made; what was written stays.
+    """
+    from agentic_librarian.evals import judging
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+
+    judging.require_claude_extra()
+    judging.refuse_api_key()
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    rubrics = load_rubrics(args.rubrics_dir)
+    unknown = sorted(set(args.rubric or ()) - set(rubrics))
+    if unknown:
+        raise RefusedError(f"no rubric named {', '.join(unknown)}; the rubrics are {', '.join(rubrics)}")
+    chosen = [rubrics[name] for name in dict.fromkeys(args.rubric)] if args.rubric else list(rubrics.values())
+    settings = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE)
+    client = judging.ClaudeSubscriptionJudge(settings.model)
+
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+
+    def announce(plan: judging.JudgePlan) -> None:
+        print(
+            f"Plan: {plan.calls} judge call{'' if plan.calls == 1 else 's'} over {plan.cases} cases with"
+            f" {plan.model} (up to {plan.max_attempts} attempts each); real readers: {settings.real_readers}."
+            " No dollars against the caps; the calls draw on the subscription's limits.",
+            flush=True,
+        )
+
+    def on_progress(done: int, total: int) -> None:
+        if done % JUDGE_PROGRESS_EVERY == 0 or done == total:
+            print(f"progress: {done} of {total}", flush=True)
+
+    progress = judging.JudgeProgress()
+    try:
+        summary = judging.judge_runs(
+            args.run_ids,
+            chosen,
+            settings,
+            client,
+            cases=args.cases,
+            rerun=args.rerun,
+            personas_dir=args.personas_dir,
+            announce=announce,
+            on_progress=on_progress,
+            progress=progress,
+        )
+    except (KeyboardInterrupt, asyncio.CancelledError) as stop:
+        print(
+            f"stopped after {progress.calls} judge call{'' if progress.calls == 1 else 's'}; the verdicts written"
+            " so far stay on their traces, and the same command judges only what is missing",
+            file=sys.stderr,
+        )
+        if isinstance(stop, KeyboardInterrupt):
+            raise
+        return INTERRUPTED_EXIT
+    print(f"Judge pass with {summary.model}: {summary.calls} judge call{'' if summary.calls == 1 else 's'} made.")
+    for name, counts in summary.rubrics.items():
+        print(counts.line(name))
+    if any(counts.errors for counts in summary.rubrics.values()):
+        print("Errors are written as error feedback; run the same command again to judge them again.")
+    return 0
+
+
 # --- parsing ----------------------------------------------------------------------------------
 
 
@@ -416,6 +490,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(commands, "report", cmd_report, "summarise MLflow runs as markdown")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
     sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
+
+    sub = add(commands, "judge", cmd_judge, "judge stored runs with Claude on the subscription (verdicts to MLflow)")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--rubric", action="append", help="a rubric to judge (repeatable; default: every rubric)")
+    sub.add_argument("--cases", help="only stored cases carrying this tag")
+    sub.add_argument("--rerun", action="store_true", help="judge again cases already judged with this rubric")
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
     return parser
 
 
