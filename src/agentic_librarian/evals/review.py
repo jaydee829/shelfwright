@@ -191,8 +191,9 @@ def run_link(tracking_uri: str, experiment_id: str, run_id: str) -> str | None:
 def trace_link(tracking_uri: str, experiment_id: str, trace_id: str) -> str | None:
     """The MLflow UI page of a trace, or None when the tracking URI is not an HTTP server.
 
-    The route (``/#/experiments/<id>/traces?selectedEvaluationId=<trace>``) is NOT verified for
-    MLflow 3.18.1; it is checked in a browser by the operator and corrected here if it is wrong.
+    The route (``/#/experiments/<id>/traces?selectedEvaluationId=<trace>``) was checked in a
+    browser on MLflow 3.18.1 on 2026-12-16 (it opens the trace, as ``run_link``'s route opens the
+    run); a different server version may route differently.
 
     Args:
         tracking_uri: ``MLFLOW_TRACKING_URI``.

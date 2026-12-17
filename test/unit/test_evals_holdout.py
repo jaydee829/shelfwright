@@ -733,3 +733,52 @@ def test_missing_variant_is_refused_before_any_case(monkeypatch: pytest.MonkeyPa
     message = str(caught.value)
     assert "reader_a" in message and "librarian-eval readers holdout --readers reader_a" in message
     assert isinstance(caught.value, suite.MissingTemplateReaderError)
+
+
+# --- the manifest carries its rule --------------------------------------------------------------
+
+
+def test_the_manifest_value_records_the_rule_it_was_made_under() -> None:
+    value = holdout.manifest_value(list(HELD))
+
+    assert value == {
+        "work_ids": [str(w) for w in HELD],
+        "min_rating": holdout.HOLDOUT_MIN_RATING,
+        "rule": holdout.HOLDOUT_RULE,
+    }
+    assert holdout.HOLDOUT_RULE == 1
+
+
+class _ManifestSession:
+    """Answers read_holdout_truth's one manifest read with the given value."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        assert "FROM eval_manifest" in str(statement)
+        return MagicMock(scalar=MagicMock(return_value=self.value))
+
+
+@pytest.mark.parametrize("rule", [{"rule": 1}, {}], ids=["rule-1", "no-rule-key-reads-as-1"])
+def test_a_manifest_of_the_current_rule_or_of_none_recorded_is_read(
+    rule: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(holdout, "approved_tropes", lambda session, ids: {})
+    session = _ManifestSession({"work_ids": [str(w) for w in HELD], "min_rating": 4, **rule})
+
+    truth = holdout.read_holdout_truth(session, "sff_omnivore")  # type: ignore[arg-type]
+
+    assert truth.work_ids == tuple(str(w) for w in HELD)
+
+
+def test_a_manifest_made_under_another_rule_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(holdout, "approved_tropes", lambda session, ids: pytest.fail("read past the refusal"))
+    session = _ManifestSession({"work_ids": [str(w) for w in HELD], "min_rating": 4, "rule": 2})
+
+    with pytest.raises(holdout.HoldoutRefusedError) as refused:
+        holdout.read_holdout_truth(session, "sff_omnivore")  # type: ignore[arg-type]
+
+    message = str(refused.value)
+    assert "rule 2" in message and "rule 1" in message and "sff_omnivore" in message
+    assert str(HELD[0]) not in message

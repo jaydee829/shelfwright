@@ -1372,6 +1372,7 @@ def test_the_command_prints_an_estimate_first_and_elapsed_time_with_progress(
     assert out.index("Estimated duration") < out.index("progress:")
     assert re.search(r"progress: 10 of 11 pairs, \d+:\d\d elapsed", out)
     assert re.search(r"progress: 11 of 11 pairs, \d+:\d\d elapsed", out)
+    assert out.rstrip().splitlines()[-1] == f"Next: librarian-eval label {run_id}"
 
 
 def test_third_party_log_lines_during_the_pass_reach_the_private_log_not_the_terminal(

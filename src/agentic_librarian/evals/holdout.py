@@ -14,13 +14,14 @@ loved X"), and ``get_to_read_list`` and ``recall_pitches`` show that text to the
 held-out title would reach the model through it, by an amount that depends on the
 configuration measured. The columns are blanked structurally, for every copied row, never by
 matching titles in the text. The held-out work ids go to
-``eval_manifest`` under ``holdout.<key>``. A hold-out case then runs as a copy of the
+``eval_manifest`` under ``holdout.<key>``, with the selection rule's version (``HOLDOUT_RULE``). A hold-out case then runs as a copy of the
 variant (``runner.run_case``), and the grader (``scorers.holdout_*``) asks whether the
 hidden books, or books like them, come back.
 
 The original reader is only read: nothing here updates or deletes a row. Every table that
-holds a row owned by a user is found from the ORM's foreign keys (``user_owned_tables``) and
-is either copied (``COPIED_TABLES``) or skipped by name with the reason (``SKIPPED_TABLES``);
+holds a row owned by a user is found from the ORM's schema (``user_owned_tables``: a
+``user_id`` column, with or without a foreign key, or a foreign key to ``users`` directly or
+through a parent) and is either copied (``COPIED_TABLES``) or skipped by name with the reason (``SKIPPED_TABLES``);
 an undecided table refuses the copy, so a table added later cannot be silently missed.
 
 Selection is structural and deterministic (CLAUDE.md, rule 7): ratings and finish dates
@@ -67,6 +68,10 @@ HOLDOUT_MIN_RATING = 4
 HOLDOUT_SUFFIX = "__holdout"
 MANIFEST_PREFIX = "holdout."
 HOLDOUT_COMMAND = "librarian-eval readers holdout"
+# The version of the selection rule (selection_statement and the constants above). A manifest
+# records it, and the grader refuses truth chosen under another rule: a variant made under an
+# old rule would grade a case against works the current rule would not hold out.
+HOLDOUT_RULE = 1
 
 # Copied to the variant, parents first: to_read.suggestion_id must point at a pitch the
 # variant already has. These are the tables the per-case copy (readers.clone_reader) reads.
@@ -332,6 +337,11 @@ def _manifest_key(key: str) -> str:
     return MANIFEST_PREFIX + key
 
 
+def manifest_value(held: Sequence[UUID]) -> dict[str, Any]:
+    """The ``holdout.<key>`` manifest value: the held work ids in selection order, the rating floor and the rule."""
+    return {"work_ids": [str(work_id) for work_id in held], "min_rating": HOLDOUT_MIN_RATING, "rule": HOLDOUT_RULE}
+
+
 def _count(session: Session, model: Any, user_id: UUID) -> int:
     return int(session.execute(select(func.count()).select_from(model).where(model.user_id == user_id)).scalar_one())
 
@@ -404,12 +414,7 @@ def make_holdout_reader(session: Session, key: str) -> HoldoutReport:
         session.execute(user_copy_statement(original, variant, variant_email))
         for _name, statement in copy_statements(original, variant, held):
             session.execute(statement)
-        session.execute(
-            insert(_MANIFEST).values(
-                key=_manifest_key(key),
-                value={"work_ids": [str(work_id) for work_id in held], "min_rating": HOLDOUT_MIN_RATING},
-            )
-        )
+        session.execute(insert(_MANIFEST).values(key=_manifest_key(key), value=manifest_value(held)))
         before = {model: _count(session, model, original) for model in (ReadingHistory, ToRead, Suggestions)}
         after = {model: _count(session, model, variant) for model in (ReadingHistory, ToRead, Suggestions)}
 
@@ -444,12 +449,17 @@ def read_holdout_truth(session: Session, key: str) -> HoldoutTruth:
         session: A session on a run database (a copy of the template).
         key: The template reader's key (not the variant's).
 
+    A manifest with no ``rule`` key is read as rule 1: every variant ever made without one was
+    made under the current selection rule (the rule last changed in commit bd6a87e, and the
+    ``rule`` key came later, under the same rule).
+
     Returns:
         The work ids in the manifest's order and each one's approved trope names
         (``records.approved_tropes``; an empty tuple for a work with none).
 
     Raises:
-        HoldoutRefusedError: If the manifest has no row for the reader, or the row is malformed.
+        HoldoutRefusedError: If the manifest has no row for the reader, the row is malformed,
+            or it was made under another rule than ``HOLDOUT_RULE``.
     """
     value = session.execute(select(_MANIFEST.c.value).where(_MANIFEST.c.key == _manifest_key(key))).scalar()
     work_ids = value.get("work_ids") if isinstance(value, Mapping) else None
@@ -457,6 +467,13 @@ def read_holdout_truth(session: Session, key: str) -> HoldoutTruth:
         raise HoldoutRefusedError(
             f"the database has no usable hold-out manifest row for {key!r}; make the variant with"
             f" `{HOLDOUT_COMMAND} --readers {key}`"
+        )
+    assert isinstance(value, Mapping)
+    rule = value.get("rule", 1)
+    if rule != HOLDOUT_RULE:
+        raise HoldoutRefusedError(
+            f"the hold-out variant of {key!r} was made under rule {rule}, and the grader uses rule {HOLDOUT_RULE};"
+            f" rebuild the template and make the variant again with `{HOLDOUT_COMMAND} --readers {key}`"
         )
     ids = [UUID(str(work_id)) for work_id in work_ids]
     names = approved_tropes(session, ids)

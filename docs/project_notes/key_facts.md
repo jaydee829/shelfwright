@@ -568,7 +568,8 @@ password, an address or a real reader's data:
 - `EVAL_READER_A_EMAIL` / `EVAL_READER_B_EMAIL`: the two consenting readers' prod emails (`readers copy`).
 - `EVAL_ADMIN_URL`: the local Postgres maintenance database. When unset it is built from
   `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
-- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`).
+- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`, `judge`, `label`, `agreement`,
+  `compare`).
 
 First-time setup, in order:
 1. `db snapshot --dry-run`: prints prod's revision and catalog row counts; copies nothing.
@@ -578,15 +579,42 @@ First-time setup, in order:
 4. `readers copy --yes`: copies the real readers not yet in the template; prints four counts each.
 5. `readers seed`: seeds every persona in `evals/personas/` not yet in the template, on the
    template's recorded seed date; prints each persona's resolved and unresolved books.
-6. `cases check`: validates personas and cases (no database); prints counts per tag and reader
+6. `readers holdout`: makes the hold-out variant of every reader of a hold-out case (local only,
+   counts printed; ADR-102). A variant is never re-made; a run whose hold-out case has no variant is
+   refused before anything is charged.
+7. `cases check`: validates personas and cases (no database); prints counts per tag and reader
    and the case-set hash.
+
+The full sequence for a comparison, each command ending with a `Next:` line naming the next one with
+the run ids filled in:
+`run` (once for the baseline with `--comparison NAME`, once per candidate configuration under the same
+name) → `report <run ids>` → `judge <run ids>` (Claude on the owner's subscription; prints an estimated
+duration first: hours for a full set) → `label <run ids>` (a review queue in the MLflow UI; the owner
+labels there) → `agreement <run ids>` → `compare --comparison NAME --candidate-config <configuration>`.
+What a run leaves in MLflow: run tags `eval.config`, `eval.comparison` (when given), `eval.role`,
+`eval.case_set`, `eval.git`, and a one-line description; per case trace the tags `reader`, `config`,
+`repeat`, `comparison` (when given) and `eval.conversation` (the readable conversation, cut to the tag
+limit), and the same conversation as the trace's response preview (local store only: it holds the
+reader's text). With an `http(s)` tracking URI, `run` prints each run's link.
+
+**Agreement is counted across the whole experiment**: an owner's label on any trace of the
+experiment counts toward its rubric's trust, so trust carries across case sets and configurations at
+one rubric version, rubric file, judge model and prompt format (`agreement --these-runs-only` narrows
+it).
+
+`judge` asks the Claude CLI not to save a session transcript (`--no-session-persistence`); the CLI's
+help says the flag works only with `--print`, so whether it holds in the SDK's mode is proven only by
+the operator-run live test (`test_evals_judging_live.py`, which compares transcript file names before
+and after one call). Until it passes, assume each judge call leaves a transcript under
+`~/.claude/projects/`.
 
 Two evaluation-only switches, read when the mesh is built and OFF unless set to `on` (production
 sets neither): `CHAT_CRITIC_VERDICT` gives the chat Critic `output_schema=CriticVerdict`, so the
 Librarian receives verdict JSON (a prose answer becomes ADR-099's error result); `CHAT_EXPLORER_LIST`
-gives the Explorer a `generate_content_config` asking for `Discoveries` JSON, search kept. Whether the
-Gemini API accepts the Explorer's schema together with search through ADK is unverified until the
-smoke run. Candidate configurations: `evals/configs/critic-verdict.toml`, `explorer-list.toml`; each
+gives the Explorer a `generate_content_config` asking for `Discoveries` JSON, search kept. The paid
+smoke (run 5493a2b6586f45ba836df2cae6c770c4, 2026-12-16) showed ADK 2.14.1 and the Gemini API both
+accept the Explorer's schema together with search: both Explorer answers were `Discoveries` JSON and
+neither ADK nor the API refused. Candidate configurations: `evals/configs/critic-verdict.toml`, `explorer-list.toml`; each
 is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
 Explorer on `gemini-3.5-flash-lite`).
 
@@ -619,10 +647,15 @@ per Google's documentation (55 days as of the plan; not re-verified). **The owne
 2026-12-17 sending both consenting real readers' eval cases in Interactions runs**, retained at Google
 like every other case. The approval covers the eval only: turning the switch on for the web app (real
 readers' live chat) remains a separate decision, and the code blocks it through the permission above.
-Whether chaining lowers billed input tokens is the paid smoke's question; the report also shows model
-calls without usage (zero input tokens, priced at $0) and input + output against the total token
-count as recorded (the API's, or ADK's own input + output when the API omits it), for all agents and
-for the Librarian alone.
+The report also shows model calls without usage (zero input tokens, priced at $0) and input + output
+against the total token count as recorded (the API's, or ADK's own input + output when the API omits
+it), for all agents and for the Librarian alone.
+
+**Smoke result: no saving.** The paid smoke (run f05dadae73c74edb9515773aba4636e0, 2026-12-17,
+`interactions.toml`, the 8 multi-turn cases, one repeat) chained all 12 later turns but billed no less
+input: Librarian input per later-turn step 48,169 tokens against 46,283 with replayed history, and per
+call 14,098 against 10,414; tool use was worse on that small sample. `interactions.toml` is therefore
+left out of the first comparison (its header says so).
 
 Routine run:
 1. `cases check`.
@@ -645,7 +678,9 @@ Routine run:
      while the cases under way finish their current step; the terminal says how many and for how
      long. Do not press it again.
    - **Run one `librarian-eval` process at a time**: the spend ledger's reads are not locked
-     against another process's writes.
+     against another process's writes, and a `judge` pass reading a real reader's profile holds a
+     session on the template, which makes a concurrent `run`'s `CREATE DATABASE ... TEMPLATE` fail
+     (loudly, before any case runs).
 3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
    pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
    Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has

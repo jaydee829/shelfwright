@@ -510,6 +510,9 @@ def test_label_command_prints_the_queue_name_and_link_not_its_members(
     assert "1 of 5" in text
     for secret in (MARKER, "secret_case_id", trace["secret_case_id"], "reader_a"):
         assert secret not in text
+    assert (
+        shown.out.rstrip().splitlines()[-1] == f"Next (after labelling in the queue): librarian-eval agreement {run_id}"
+    )
 
 
 def test_the_commands_parse() -> None:
@@ -776,8 +779,11 @@ def test_unreadable_old_traces_are_skipped_and_counted_not_fatal(
     code = cli.main(["agreement", run_id, "--rubrics-dir", str(rubrics_dir)])
 
     assert wide is not None and wide[1] == 2
-    assert "2 traces in this experiment could not be read and were left out of the agreement" in markdown
-    assert "agreement 100%" in markdown or "unchecked: 2 labels in this experiment" in markdown
+    skipped = "2 traces in this experiment could not be read as eval cases (any owner labels on them are not counted)"
+    assert skipped in markdown
+    # Two labels are under the trust rule's ten, so the judge reads as unchecked whatever they agree on.
+    assert "- judge.fits: unchecked: 2 labels in this experiment" in markdown
     shown = capsys.readouterr().out
-    assert code == 0 and "2 traces in this experiment could not be read" in shown and "judge.fits" in shown
+    assert code == 0 and skipped in shown and "judge.fits" in shown
+    assert f"Next: librarian-eval compare --base {run_id} --candidate <candidate run ids>" in shown
     assert "reader_a" not in markdown.replace("real readers", "") and "reader_a_old" not in shown + markdown

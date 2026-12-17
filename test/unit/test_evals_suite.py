@@ -646,6 +646,17 @@ def test_run_parameters_pin_what_changes_behaviour_and_never_the_key(
     assert "secret-key-value" not in str(params)
 
 
+def test_run_suite_reports_each_runs_experiment_for_links(faked: Suite) -> None:
+    import mlflow
+
+    experiments: dict[str, str] = {}
+
+    run_ids = faked.run(TWO_CASES, experiment_ids=experiments)
+
+    assert set(experiments) == set(run_ids)
+    assert all(experiments[r] == mlflow.get_run(r).info.experiment_id for r in run_ids)
+
+
 def test_a_run_with_a_chat_switch_on_records_other_params_than_a_run_without(
     monkeypatch: pytest.MonkeyPatch, faked: Suite
 ) -> None:

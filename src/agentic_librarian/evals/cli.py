@@ -200,6 +200,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from agentic_librarian.evals.scorers import mlflow_scorers
 
     in_flight = suite.InFlight()
+    experiments: dict[str, str] = {}
     with run_logging(args.experiment, held=in_flight) as log:
         print(f"Log file: {log.path}", file=log.terminal, flush=True)
         run_ids = suite.run_suite(
@@ -217,8 +218,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             in_flight=in_flight,
             comparison=args.comparison,
             role=role,
+            experiment_ids=experiments,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
+    for run_id in run_ids:
+        link = review.run_link(tracking_uri, experiments[run_id], run_id) if run_id in experiments else None
+        if link is not None:
+            print(f"Run link: {link}")
     print(f"Next: librarian-eval report {' '.join(run_ids)}")
     return 0
 
@@ -355,6 +361,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     for warning in summary.warnings:
         print(f"Warning: {warning}", file=sys.stderr)
     print(report.to_markdown(summary))
+    print(f"Next: librarian-eval judge {' '.join(args.run_ids)}")
     if summary.too_many_errors:
         print(f"error: a run had more than {report.ERROR_FAIL_SHARE:.0%} of its message steps errored", file=sys.stderr)
         return 1
@@ -472,6 +479,7 @@ def cmd_label(args: argparse.Namespace) -> int:
     )
     if labels.PREFERENCE_NAME in queue.schema_names:
         print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
+    print(f"Next (after labelling in the queue): librarian-eval agreement {' '.join(args.run_ids)}")
     return 0
 
 
@@ -501,8 +509,14 @@ def cmd_agreement(args: argparse.Namespace) -> int:
         else "Scope: every trace in the experiment of the runs given (trust belongs to the rubric)"
     )
     if skipped:
-        print(f"{skipped} traces in this experiment could not be read and were left out of the agreement")
+        from agentic_librarian.evals.report import skipped_traces_line
+
+        print(skipped_traces_line(skipped))
     print(labels.format_table(found, unmatched))
+    print(
+        f"Next: librarian-eval compare --base {' '.join(args.run_ids)} --candidate <candidate run ids>"
+        " (or --comparison <name>, with --candidate-config <configuration> when it holds several)"
+    )
     return 0
 
 
@@ -601,6 +615,7 @@ def cmd_judge(args: argparse.Namespace) -> int:
     _print_judge_counts(summary, chosen)
     if any(counts.errors for counts in summary.rubrics.values()):
         print("Errors are written as error feedback; run the same command again to judge them again.")
+    print(f"Next: librarian-eval label {' '.join(args.run_ids)}")
     return 0
 
 

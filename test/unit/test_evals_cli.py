@@ -352,6 +352,55 @@ def _captured_run(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, *extr
     return call
 
 
+def test_run_prints_each_runs_link_when_the_tracking_store_is_a_server(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import mlflow
+
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        kwargs["experiment_ids"].update({"run-a": "7", "run-b": "7"})
+        return ["run-a", "run-b"]
+
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    # Never contacted: the suite reports each run's experiment, so no server call is made.
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+    monkeypatch.setattr(mlflow, "get_run", lambda run_id: pytest.fail("asked the tracking server"))
+
+    assert cli.main(_run_argv(files)) == 0
+
+    out = capsys.readouterr().out
+    for run_id in ("run-a", "run-b"):
+        assert f"Run link: http://localhost:5000/#/experiments/7/runs/{run_id}" in out
+    assert out.rstrip().splitlines()[-1] == "Next: librarian-eval report run-a run-b"
+
+
+def test_run_prints_no_run_link_for_a_local_store(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        kwargs["experiment_ids"].update({"run-a": "7"})
+        return ["run-a"]
+
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///t.db")
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files)) == 0
+
+    assert "Run link" not in capsys.readouterr().out
+
+
+def test_report_ends_naming_the_judge_command_with_the_run_ids(
+    report_runs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    report_runs["runs"].update({"r1": _repeat("r1", 2), "r2": _repeat("r2", 2)})
+
+    assert cli.main(["report", "r1", "r2"]) == 0
+
+    assert capsys.readouterr().out.rstrip().splitlines()[-1] == "Next: librarian-eval judge r1 r2"
+
+
 def test_run_passes_the_comparison_and_the_role(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     call = _captured_run(files, monkeypatch, "--comparison", "critic-trial", "--role", "base")
     assert call["comparison"] == "critic-trial" and call["role"] == "base"

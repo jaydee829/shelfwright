@@ -344,10 +344,11 @@ def test_holdout_reader_removes_history_list_and_pitches(template: Engine) -> No
         assert all(owned_variant[name] == 0 for name in holdout.SKIPPED_TABLES)
         assert owned_variant["reading_history"] == 3
 
-        # The manifest lists the held works, newest first.
+        # The manifest lists the held works, newest first, and the rule they were chosen under.
         assert _manifest(session)[f"holdout.{KEY}"] == {
             "work_ids": [str(w) for w in EXPECTED_HELD],
             "min_rating": 4,
+            "rule": 1,
         }
 
         # The original is unchanged: every user-owned table's count, every copied row, its user row.

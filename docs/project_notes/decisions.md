@@ -5233,8 +5233,6 @@ first; renumber if the order changes.
 
 ### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
 
-Numbering: ADR-100 and ADR-101 exist on main but not yet on this branch; 102 avoids the clash.
-
 **Context:**
 - The eval design (section 5) asks whether the Librarian brings back books a reader is known
   to love: hide a reader's recent favourites, ask for recommendations, and see whether they,
@@ -5261,7 +5259,10 @@ Numbering: ADR-100 and ADR-101 exist on main but not yet on this branch; 102 avo
   The scrub is structural (every copied row), never text matching. So the variant also differs
   from the reader in this: its pitch reasons and notes are blank. Fewer than 10 qualifying works: what there is is held out and
   counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
-  `{"work_ids": [...], "min_rating": 4}`. Output, log lines and errors carry keys and counts.
+  `{"work_ids": [...], "min_rating": 4, "rule": 1}` (`rule` is `HOLDOUT_RULE`, the selection rule's
+  version; the grader refuses a manifest of another rule and reads one without the key as rule 1,
+  since every variant made before the key existed was made under the current rule). Output, log
+  lines and errors carry keys and counts.
 - The original is only read. Which tables to copy is decided from the ORM (`user_owned_tables`:
   a `user_id` column or a foreign key to `users`, directly or through a parent): every user-owned table is either copied (`suggestions`, `to_read`,
   `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,

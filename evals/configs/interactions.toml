@@ -1,3 +1,8 @@
+# LEFT OUT OF THE FIRST COMPARISON. The paid smoke (run f05dadae73c74edb9515773aba4636e0, 2026-12-17,
+# the 8 multi-turn cases, one repeat) chained all 12 later turns but saved no input: Librarian input per
+# later-turn step 48,169 tokens against 46,283 with replayed history (per call 14,098 against 10,414),
+# with worse tool use on that small sample. See docs/project_notes/key_facts.md.
+#
 # One change from baseline.toml: the chat Librarian's model calls go through Gemini's Interactions
 # API, each turn continuing from the conversation's previous Librarian interaction (CHAT_INTERACTIONS_API).
 # The interaction ids are kept in the eval process only (chat/interactions.py); the specialists stay on

@@ -550,6 +550,13 @@ def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
     return warnings
 
 
+def skipped_traces_line(count: int) -> str:
+    """What the report and ``agreement`` say about experiment traces ``read_experiment`` skipped."""
+    return (
+        f"{count} traces in this experiment could not be read as eval cases (any owner labels on them are not counted)"
+    )
+
+
 def summarise_repeats(
     repeats: Sequence[RepeatResult],
     prices: Prices,
@@ -609,11 +616,7 @@ def summarise_repeats(
             *_case_count_warnings(repeats),
             *_measured_warnings(errors, rerouted, repeats, prices_sha256),
             *_judge_warnings(repeats),
-            *(
-                [f"{skipped_traces} traces in this experiment could not be read and were left out of the agreement"]
-                if skipped_traces
-                else []
-            ),
+            *([skipped_traces_line(skipped_traces)] if skipped_traces else []),
         ),
         errors=errors,
         answering_models=answering,

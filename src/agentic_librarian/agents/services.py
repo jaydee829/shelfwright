@@ -185,9 +185,9 @@ class ExplorerAgent(LlmAgent):
         if _switched_on("CHAT_EXPLORER_LIST"):
             # Evaluation only. The schema goes in the request config, not output_schema, which ADK
             # enforces through function calling and so cannot share a request with the built-in
-            # search. ADK refuses response_schema here but not response_json_schema. Whether the
-            # Gemini API accepts this together with search through ADK's request is unverified;
-            # the paid smoke run settles it.
+            # search. ADK refuses response_schema here but not response_json_schema. The eval's paid
+            # smoke (run 5493a2b6586f45ba836df2cae6c770c4, 2026-12-16) showed ADK 2.14.1 and the
+            # Gemini API both accept it with search kept: both Explorer answers were Discoveries JSON.
             extra["generate_content_config"] = genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_json_schema=Discoveries.model_json_schema(),

@@ -635,6 +635,7 @@ def run_suite(
     in_flight: InFlight | None = None,
     comparison: str | None = None,
     role: str = "candidate",
+    experiment_ids: dict[str, str] | None = None,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -709,6 +710,8 @@ def run_suite(
         comparison: Names the comparison the runs belong to (``review.check_comparison``);
             becomes the run tag ``eval.comparison`` and the trace tag ``comparison``.
         role: ``base`` or ``candidate``: the run tag ``eval.role``.
+        experiment_ids: Filled with each finished run's experiment id, by run id, so the caller
+            can link to the runs without asking the tracking server again.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -860,6 +863,8 @@ def run_suite(
                         )
                         _check_usage(manager, records)
                 run_ids.append(run.info.run_id)
+                if experiment_ids is not None:
+                    experiment_ids[run.info.run_id] = run.info.experiment_id
             except BaseException:
                 if pending is not None and not charged and control.admitted == 0:
                     # Nothing ran (the tracking server refused the run, say): nothing was spent.
