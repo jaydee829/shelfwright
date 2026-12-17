@@ -47,7 +47,7 @@ from agentic_librarian.evals.records import (
     reader_state,
     refusals_from_calls,
 )
-from agentic_librarian.evals.tracing import record_model_facts
+from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
 
 if TYPE_CHECKING:
     from google.adk.runners import Runner
@@ -62,11 +62,12 @@ EMPTY_STATE = ReaderState(_EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY, _EMPTY)
 
 
 def attach_model_facts(root: Any) -> list[Any]:
-    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh.
+    """Register ``tracing.record_model_facts`` FIRST on every agent of a mesh, and
+    ``tracing.record_request_facts`` first among its before-model callbacks.
 
-    ADK runs an agent's after-model callbacks in order and stops at the first that returns a
-    response. ``record_model_facts`` never returns one, so placed first it always runs and
-    never keeps the agent's own callbacks (the Explorer's search logger) from running.
+    ADK runs an agent's model callbacks in order and stops at the first that returns a
+    response. Neither of these ever returns one, so placed first they always run and never
+    keep the agent's own callbacks (the Explorer's search logger) from running.
     Agents are found from the root through its ``AgentTool`` tools.
 
     Args:
@@ -87,6 +88,9 @@ def attach_model_facts(root: Any) -> list[Any]:
         callbacks = list(agent.canonical_after_model_callbacks)
         if record_model_facts not in callbacks:
             agent.after_model_callback = [record_model_facts, *callbacks]
+        before = list(agent.canonical_before_model_callbacks)
+        if record_request_facts not in before:
+            agent.before_model_callback = [record_request_facts, *before]
         pending.extend(tool.agent for tool in getattr(agent, "tools", []) if isinstance(tool, AgentTool))
     return reached
 
@@ -127,12 +131,14 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     from agentic_librarian.agents import style_tags
     from agentic_librarian.agents.gemini_chat import GeminiChatBackend
     from agentic_librarian.agents.services import librarian_uses_interactions_api
+    from agentic_librarian.chat import interactions
 
+    # The eval is the one process allowed to honour CHAT_INTERACTIONS_API (it makes Google
+    # retain what is sent); elsewhere the mesh ignores the variable.
+    interactions.allow_interactions_api()
     await asyncio.to_thread(style_tags.load_strict)
     if not librarian_uses_interactions_api():
         return await GeminiChatBackend(build_runner=_eval_runner).open(request)
-
-    from agentic_librarian.chat import interactions
 
     store = interactions.interaction_store()
     built: list[Runner] = []
@@ -199,7 +205,9 @@ def newest_librarian_interaction(events: list[Any], agent_name: str) -> str | No
 
     The same rule as ADK's ``_find_previous_interaction_state``
     (flows/llm_flows/context/_interactions.py) for the root agent: the newest event outside
-    any branch, authored by exactly ``agent_name``, that carries an interaction id.
+    any branch, authored by exactly ``agent_name``, that carries an interaction id. Stricter
+    in one way: an event carrying an ``error_code`` is skipped, because a failed interaction
+    comes back with an id too and must never be chained from.
 
     Args:
         events: The session's events, oldest first.
@@ -209,7 +217,7 @@ def newest_librarian_interaction(events: list[Any], agent_name: str) -> str | No
         The id, or None when no such event exists.
     """
     for event in reversed(events):
-        if not event.branch and event.author == agent_name and event.interaction_id:
+        if not event.branch and event.author == agent_name and event.interaction_id and not event.error_code:
             return event.interaction_id
     return None
 

@@ -912,7 +912,9 @@ def chaining(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(interactions, "interaction_store", lambda: store)
     runners: list[_ChainingRunner] = []
     monkeypatch.setattr(runtime, "build_runner", lambda: runners.pop(0))
-    return store, runners
+    interactions.forbid_interactions_api()
+    yield store, runners
+    interactions.forbid_interactions_api()
 
 
 def _chained_turn(conversation_id: str, history: list[dict], message: str = "more") -> str:
@@ -1002,3 +1004,44 @@ def test_with_interactions_off_the_opener_never_touches_the_store(monkeypatch: p
 
     assert asyncio.run(runner.open_eval_conversation(request)) is returned
     assert "previous_interaction_id" not in calls[0]
+
+
+def test_the_eval_opener_is_what_allows_the_interactions_api(chaining: Any) -> None:
+    from agentic_librarian.chat import interactions
+
+    _store, runners = chaining
+    runners.append(_ChainingRunner(["a1", "a2"]))
+    assert interactions.interactions_api_allowed() is False
+
+    _chained_turn("conv-a", [])
+
+    assert interactions.interactions_api_allowed() is True
+
+
+def test_a_failed_interaction_is_never_chained_from() -> None:
+    """A failed interaction comes back in a 200 response with an error code and an id."""
+    from google.adk.events import Event
+
+    events = [
+        Event(author="Librarian", interaction_id="good"),
+        Event(author="Librarian", interaction_id="failed", error_code="UNKNOWN_ERROR", error_message="boom"),
+    ]
+
+    assert runner.newest_librarian_interaction(events, "Librarian") == "good"
+    assert runner.newest_librarian_interaction(events[1:], "Librarian") is None
+
+
+def test_the_eval_mesh_records_each_requests_previous_interaction_id_first() -> None:
+    from google.adk.agents import LlmAgent
+
+    from agentic_librarian.evals.tracing import record_request_facts
+
+    def own(callback_context: Any, llm_request: Any) -> None:
+        return None
+
+    agent = LlmAgent.model_construct(name="Librarian", tools=[], before_model_callback=own, after_model_callback=None)
+
+    runner.attach_model_facts(agent)
+    runner.attach_model_facts(agent)
+
+    assert agent.canonical_before_model_callbacks == [record_request_facts, own]

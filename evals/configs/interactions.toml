@@ -1,15 +1,28 @@
 # One change from baseline.toml: the chat Librarian's model calls go through Gemini's Interactions
 # API, each turn continuing from the conversation's previous Librarian interaction (CHAT_INTERACTIONS_API).
 # The interaction ids are kept in the eval process only (chat/interactions.py); the specialists stay on
-# generate_content.
-# Data retention: ADK 2.14.1 sends no `store` field (models/interactions_utils.py, checked in the
-# installed source), so the API's default applies, which google-genai 2.34.0 documents as store=True;
-# chaining needs it. Google therefore keeps these conversations, for 55 days by default per Google's
-# documentation as of the plan (not re-verified). The eval sends made-up readers and the two consenting
-# readers; their cases are in this configuration's case set like every other. To keep them out, run
-# with --cases naming a tag or case file that holds none of their cases (--cases takes one tag or one
-# file; it has no exclusion); the comparison then needs the base runs restricted the same way, which
-# the case-set hash enforces.
+# generate_content. The variable is honoured only in a process that allowed it in code (the eval's
+# opener calls chat.interactions.allow_interactions_api); set anywhere else, the web chat included,
+# it is ignored with a warning.
+#
+# A different context, not only a different transport. From the second turn the Librarian's context
+# is Google's stored interaction chain, not the app's history: it holds every earlier turn's tool
+# calls and results (the specialists' replies, candidate lists, intermediate steps) and every earlier
+# turn's app thread note (the note is prefixed to what the agent receives and never stored, so the
+# chained Librarian sees all the stale notes as well as the current one); no seed limit or 30-message
+# window applies; and it never sees the app's seeded history. So quality and cost differences against
+# the baseline mix a transport effect with a context effect and cannot be put down to the transport
+# alone.
+#
+# Retention. An Interactions run sends every selected case to Google to be RETAINED there: ADK 2.14.1
+# sends no `store` field and cannot set one (models/interactions_utils.py, checked in the installed
+# source), so the API default applies, which google-genai 2.34.0 documents as store=True; chaining
+# needs it. Google keeps them for 55 days by default per Google's documentation as of the plan (not
+# re-verified). The two real readers' cases are retained too if selected, and there is no flag that
+# leaves them out. The owner has not approved retention for the real readers, so until he does, run
+# this configuration with --cases naming a case file or tag that holds no real reader's case (--cases
+# takes one tag or one file; it has no exclusion), and restrict the base runs of that comparison the
+# same way (the case-set hash enforces it).
 # Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
 # Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
 name = "interactions"

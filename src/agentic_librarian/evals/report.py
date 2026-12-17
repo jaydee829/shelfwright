@@ -177,8 +177,13 @@ class RunSummary:
         answering_models: Per agent, the distinct model versions that answered (the
             requested model where the response named none).
         rerouted_calls: Model calls answered by another model than the one requested.
-        chained_librarian_turns: Per run, the Librarian turns that continued an Interactions
-            API interaction (``chained_librarian_turns``); all zero when the switch is off.
+        chained_librarian_turns: Per run, the turns whose first Librarian request continued
+            the previous turn's interaction (``chained_librarian_turns``); all zero when the
+            switch is off.
+        model_calls_without_usage: Per run, model calls that recorded zero input tokens
+            (``model_calls_without_usage``): usage missing, priced at $0.
+        token_totals: Over the calls whose response gave a total token count: how many, their
+            input plus output tokens, and the API's total.
     """
 
     run_ids: tuple[str, ...]
@@ -198,6 +203,8 @@ class RunSummary:
     answering_models: dict[str, tuple[str, ...]] = field(default_factory=dict)
     rerouted_calls: int = 0
     chained_librarian_turns: tuple[int, ...] = ()
+    model_calls_without_usage: tuple[int, ...] = ()
+    token_totals: tuple[int, int, int] = (0, 0, 0)
 
     @property
     def too_many_errors(self) -> bool:
@@ -363,13 +370,15 @@ def _answering_models(records: Iterable[CaseRecord]) -> tuple[dict[str, tuple[st
 
 
 def chained_librarian_turns(record: CaseRecord) -> int:
-    """The case's Librarian turns, after its first, that continued an Interactions API interaction.
+    """The case's Librarian turns whose first request continued the previous turn's interaction.
 
-    Counted from the stored model calls only, so it also reads old records (0 there): a message
-    step counts when its first Librarian model call carries an interaction id and the message
-    step before it produced one. It is evidence that the switch took effect on both turns
-    (ids were returned); that the request named the previous id is what the eval's opener
-    does with them, which the records do not show.
+    Counted from the stored model calls only, so it also reads old records (0 there). A message
+    step after the case's first counts when its FIRST Librarian model call carried a previous
+    interaction id (``ModelCall.previous_interaction_id``, what the request was sent with)
+    equal to the newest interaction id the Librarian's calls returned in the message step
+    before it. Ids coming back alone prove nothing: with the switch on every response carries
+    one, so a broken store or seeding would still return ids on every turn. A stale id (from an
+    earlier turn) does not count either.
 
     Args:
         record: The case record.
@@ -378,15 +387,46 @@ def chained_librarian_turns(record: CaseRecord) -> int:
         The number of chained turns.
     """
     chained = 0
-    previous_produced: bool | None = None
+    previous_newest: str | None = None
     for step in record.steps:
         if step.kind != "message":
             continue
-        ids = [call.interaction_id for call in step.model_calls if call.agent == LIBRARIAN_AGENT]
-        if previous_produced and ids and ids[0]:
+        librarian = [call for call in step.model_calls if call.agent == LIBRARIAN_AGENT]
+        if previous_newest is not None and librarian and librarian[0].previous_interaction_id == previous_newest:
             chained += 1
-        previous_produced = any(ids)
+        returned = [call.interaction_id for call in librarian if call.interaction_id]
+        previous_newest = returned[-1] if returned else None
     return chained
+
+
+def model_calls_without_usage(record: CaseRecord) -> int:
+    """The case's model calls that recorded zero input tokens.
+
+    Every model call sends a prompt, so zero input tokens means the usage was missing from
+    the response or the span, not a free call. Such a call is priced at $0 like any other
+    (pricing is unchanged); this count is what tells a configuration that looks cheap from
+    one whose usage was not recorded.
+
+    Args:
+        record: The case record.
+
+    Returns:
+        The number of such calls.
+    """
+    return sum(1 for step in record.steps for call in step.model_calls if call.input_tokens == 0)
+
+
+def _token_totals(records: Iterable[CaseRecord]) -> tuple[int, int, int]:
+    """Over the calls whose response gave a total: (calls, input + output, the API's total)."""
+    calls = summed = total = 0
+    for record in records:
+        for step in record.steps:
+            for call in step.model_calls:
+                if call.total_tokens is not None:
+                    calls += 1
+                    summed += call.input_tokens + call.output_tokens
+                    total += call.total_tokens
+    return calls, summed, total
 
 
 def _measured_warnings(
@@ -467,6 +507,10 @@ def summarise_repeats(
         chained_librarian_turns=tuple(
             sum(chained_librarian_turns(r.record) for r in repeat if r.record is not None) for repeat in cases
         ),
+        model_calls_without_usage=tuple(
+            sum(model_calls_without_usage(r.record) for r in repeat if r.record is not None) for repeat in cases
+        ),
+        token_totals=_token_totals(records),
     )
 
 
@@ -620,7 +664,8 @@ def to_markdown(summary: RunSummary) -> str:
     lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
     per_run = ", ".join(str(n) for n in summary.chained_librarian_turns)
     lines += [
-        f"Chained Librarian turns (Interactions API): {sum(summary.chained_librarian_turns)} (per run: {per_run})",
+        "Chained Librarian turns (Interactions API; turns whose first Librarian request continued the"
+        f" previous turn's interaction): {sum(summary.chained_librarian_turns)} (per run: {per_run})",
         "",
     ]
     lines += [
@@ -642,6 +687,18 @@ def to_markdown(summary: RunSummary) -> str:
         lines += [f"| {key} | {value:.4g} |" for key, value in summary.measures.items()]
     else:
         lines.append("No message step was recorded.")
+    no_usage = ", ".join(str(n) for n in summary.model_calls_without_usage)
+    lines += [
+        "",
+        f"- Model calls without usage (zero input tokens, priced at $0): {sum(summary.model_calls_without_usage)}"
+        f" (per run: {no_usage})",
+    ]
+    calls, summed, total = summary.token_totals
+    if calls:
+        lines.append(
+            f"- Model calls whose response gave a total token count: {calls}; their input + output tokens: {summed};"
+            f" the API's total: {total}"
+        )
     if summary.steps_calls_not_traced or summary.steps_failed_before_model_call:
         lines += [
             "",

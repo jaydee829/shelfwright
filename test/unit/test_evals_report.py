@@ -533,52 +533,107 @@ def _turns(*turn_calls: tuple[ModelCall, ...]) -> CaseRecord:
     return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(steps))
 
 
-def _librarian(interaction_id: str | None) -> ModelCall:
-    return ModelCall("Librarian", "m", None, 100, 10, None, interaction_id=interaction_id)
+def _librarian(interaction_id: str | None, previous: str | None = None) -> ModelCall:
+    return ModelCall(
+        "Librarian", "m", None, 100, 10, None, interaction_id=interaction_id, previous_interaction_id=previous
+    )
 
 
-def _critic(interaction_id: str | None) -> ModelCall:
-    return ModelCall("Critic", "m", None, 100, 10, None, interaction_id=interaction_id)
+def _critic(interaction_id: str | None, previous: str | None = None) -> ModelCall:
+    return ModelCall(
+        "Critic", "m", None, 100, 10, None, interaction_id=interaction_id, previous_interaction_id=previous
+    )
 
 
 def test_chained_turns_are_counted_from_model_calls() -> None:
-    on = _turns(
-        (_librarian("i-1"), _critic(None), _librarian("i-2")),
-        (_librarian("i-3"), _librarian("i-4")),
-        (_librarian("i-5"),),
+    # Each turn's first Librarian request continues the newest id the previous turn returned;
+    # later calls in a turn chain within it, which is not what is counted.
+    chained = _turns(
+        (_librarian("i-1"), _critic(None), _librarian("i-2", previous="i-1")),
+        (_librarian("i-3", previous="i-2"), _librarian("i-4", previous="i-3")),
+        (_librarian("i-5", previous="i-4"),),
     )
     off = _turns((_librarian(None),), (_librarian(None), _librarian(None)), (_librarian(None),))
 
-    # Turns 2 and 3: each one's first Librarian call carries an id and the turn before produced one.
-    assert report.chained_librarian_turns(on) == 2
+    assert report.chained_librarian_turns(chained) == 2
     assert report.chained_librarian_turns(off) == 0
 
 
-def test_a_turn_after_one_without_an_id_is_not_chained() -> None:
-    record = _turns((_librarian("i-1"),), (_librarian(None),), (_librarian("i-3"),), (_critic("x"), _librarian("i-4")))
+def test_ids_returned_on_every_turn_without_a_request_carrying_one_count_zero() -> None:
+    # The broken-store case: the switch is on (every response has an id), nothing was chained.
+    broken = _turns((_librarian("i-1"),), (_librarian("i-2"),), (_librarian("i-3"),))
 
-    # Turn 2 has none; turn 3's previous produced none; turn 4's first LIBRARIAN call carries one.
-    assert report.chained_librarian_turns(record) == 1
+    assert report.chained_librarian_turns(broken) == 0
+
+
+def test_a_request_carrying_a_stale_id_is_not_counted() -> None:
+    record = _turns(
+        (_librarian("i-1"),),
+        (_librarian("i-2", previous="i-1"),),
+        # Continues turn 1's interaction, not turn 2's newest.
+        (_librarian("i-3", previous="i-1"),),
+        # The first LIBRARIAN call decides, whatever a specialist did first.
+        (_critic("x", previous="i-3"), _librarian("i-4", previous="i-3")),
+    )
+
+    assert report.chained_librarian_turns(record) == 2
 
 
 def test_an_old_record_without_interaction_ids_counts_zero() -> None:
     stored = _record(_case("old"), calls=(ModelCall("Librarian", "m", None, 1, 1, None),)).to_dict()
     for step in stored["steps"]:
         for call in step["model_calls"]:
-            call.pop("interaction_id", None)
+            for key in ("interaction_id", "previous_interaction_id", "total_tokens"):
+                call.pop(key, None)
 
-    assert report.chained_librarian_turns(CaseRecord.from_dict(stored)) == 0
+    loaded = CaseRecord.from_dict(stored)
+    assert loaded.steps[0].model_calls[0].previous_interaction_id is None
+    assert loaded.steps[0].model_calls[0].total_tokens is None
+    assert report.chained_librarian_turns(loaded) == 0
 
 
 def test_chained_turns_are_summed_and_shown_for_every_run() -> None:
-    chained = _turns((_librarian("i-1"),), (_librarian("i-2"),))
+    chained = _turns((_librarian("i-1"),), (_librarian("i-2", previous="i-1"),))
     case = _case("chain")
     with_chain = [_repeat("run-1", [_result(case, {}, record=chained)]), _repeat("run-2", [_result(case, {})])]
+    label = "Chained Librarian turns (Interactions API; turns whose first Librarian request continued the previous turn's interaction)"
 
     summary = summarise_repeats(with_chain, PRICES)
     assert summary.chained_librarian_turns == (1, 0)
-    assert "Chained Librarian turns (Interactions API): 1 (per run: 1, 0)" in to_markdown(summary)
+    assert f"{label}: 1 (per run: 1, 0)" in to_markdown(summary)
 
     plain = summarise_repeats(_two_repeats(), PRICES)
     assert plain.chained_librarian_turns == (0, 0)
-    assert "Chained Librarian turns (Interactions API): 0 (per run: 0, 0)" in to_markdown(plain)
+    assert f"{label}: 0 (per run: 0, 0)" in to_markdown(plain)
+
+
+def test_model_calls_without_usage_are_counted_and_shown_for_every_run() -> None:
+    case = _case("usage")
+    missing = _record(
+        case, calls=(ModelCall("Librarian", "m", None, 0, 0, None), ModelCall("Critic", "m", None, 50, 5, None))
+    )
+    repeats = [_repeat("run-1", [_result(case, {}, record=missing)]), _repeat("run-2", [_result(case, {})])]
+
+    assert report.model_calls_without_usage(missing) == 1
+    summary = summarise_repeats(repeats, PRICES)
+    assert summary.model_calls_without_usage == (1, 0)
+    assert "- Model calls without usage (zero input tokens, priced at $0): 1 (per run: 1, 0)" in to_markdown(summary)
+    plain = summarise_repeats(_two_repeats(), PRICES)
+    assert "- Model calls without usage (zero input tokens, priced at $0): 0 (per run: 0, 0)" in to_markdown(plain)
+
+
+def test_the_apis_total_is_set_against_input_plus_output() -> None:
+    case = _case("totals")
+    calls = (
+        ModelCall("Librarian", "m", None, 100, 10, None, total_tokens=130),
+        ModelCall("Librarian", "m", None, 40, 4, None, total_tokens=44),
+        # No total recorded: left out of both sides.
+        ModelCall("Critic", "m", None, 7, 7, None),
+    )
+    summary = summarise_repeats([_repeat("run-1", [_result(case, {}, record=_record(case, calls=calls))])], PRICES)
+
+    assert summary.token_totals == (2, 154, 174)
+    assert (
+        "- Model calls whose response gave a total token count: 2; their input + output tokens: 154; the API's total: 174"
+        in to_markdown(summary)
+    )

@@ -5,7 +5,8 @@ Interactions API, which can continue a conversation from an interaction Google s
 turn opens a fresh ADK session, so the id of the previous turn's last Librarian interaction
 has to be kept between turns: here, in this process's memory only. Nothing is written to
 the database and the web chat never uses this; turning the switch on for real readers is a
-separate decision.
+separate decision, which is why the variable is ignored unless the process also called
+``allow_interactions_api`` (the eval's opener does).
 
 Only the standard library is imported, like ``chat/backend.py``, so the evaluation harness
 can use the store without loading ADK or the agents.
@@ -17,6 +18,26 @@ import threading
 from typing import Protocol, runtime_checkable
 
 INTERACTIONS_API_SETTING = "CHAT_INTERACTIONS_API"
+
+# The setting alone must not be enough: on the Interactions API Google keeps what is sent
+# (ADK sends no `store` field and cannot set one), and the agent mesh is shared with the web
+# chat. So the variable is honoured only in a process that allowed it in code (the eval).
+_allowed = threading.Event()
+
+
+def allow_interactions_api() -> None:
+    """Lets this process honour ``CHAT_INTERACTIONS_API``. Called by the eval only."""
+    _allowed.set()
+
+
+def interactions_api_allowed() -> bool:
+    """Whether this process may honour ``CHAT_INTERACTIONS_API``; False unless allowed in code."""
+    return _allowed.is_set()
+
+
+def forbid_interactions_api() -> None:
+    """Withdraws the permission; for tests, which share one process."""
+    _allowed.clear()
 
 
 @runtime_checkable

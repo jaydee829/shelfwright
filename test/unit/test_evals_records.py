@@ -731,3 +731,58 @@ def test_a_record_missing_a_field_that_always_existed_does_not_load_as_empty() -
 
     with pytest.raises(KeyError):
         CaseRecord.from_dict(stored)
+
+
+def test_previous_interaction_id_and_total_tokens_are_paired_per_model_call(
+    trace_json: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.tracing import PREVIOUS_INTERACTION_ID_ATTRIBUTE, TOTAL_TOKENS_ATTRIBUTE
+
+    caplog.set_level(logging.WARNING, logger="agentic_librarian.evals.records")
+    base = {
+        MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
+        SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
+        INTERACTION_ID_ATTRIBUTE: ["a", "b"],
+    }
+    paired = _stamp_analyst(
+        trace_json, **base, **{PREVIOUS_INTERACTION_ID_ATTRIBUTE: ["", "a"], TOTAL_TOKENS_ATTRIBUTE: [120, -1]}
+    )
+
+    ((_tools, models),) = calls_from_trace(paired)
+
+    analyst = [m for m in models if m.agent == "Analyst"]
+    assert [(m.interaction_id, m.previous_interaction_id, m.total_tokens) for m in analyst] == [
+        ("a", None, 120),
+        ("b", "a", None),
+    ]
+    assert not caplog.records
+
+    # A span without the newer lists (every trace stored before them): none, the rest kept.
+    old = _stamp_analyst(trace_json, **base)
+    ((_tools, models),) = calls_from_trace(old)
+    assert [(m.interaction_id, m.previous_interaction_id, m.total_tokens) for m in models if m.agent == "Analyst"] == [
+        ("a", None, None),
+        ("b", None, None),
+    ]
+
+    # One previous id for two calls: no fact of that span can be trusted.
+    short = _stamp_analyst(trace_json, **base, **{PREVIOUS_INTERACTION_ID_ATTRIBUTE: ["a"]})
+    ((_tools, models),) = calls_from_trace(short)
+    assert {(m.model_version, m.interaction_id, m.previous_interaction_id) for m in models if m.agent == "Analyst"} == {
+        (None, None, None)
+    }
+    (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
+    assert "1 previous interaction ids" in warning.getMessage()
+
+
+def test_a_stored_record_from_before_previous_ids_and_totals_loads() -> None:
+    model = ModelCall("A", "m", None, 1, 2, None, interaction_id="ix-1", previous_interaction_id="ix-0", total_tokens=3)
+    raw = {
+        f: getattr(model, f)
+        for f in ("agent", "model", "model_version", "input_tokens", "output_tokens", "search_queries")
+    }
+
+    loaded = ModelCall(**raw)
+
+    assert (loaded.previous_interaction_id, loaded.total_tokens) == (None, None)
+    assert ModelCall(**{**raw, "previous_interaction_id": "ix-0", "total_tokens": 3}).total_tokens == 3

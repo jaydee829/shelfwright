@@ -611,3 +611,4 @@ def test_the_one_change_check_catches_zero_and_two_differences() -> None:
 def test_the_baseline_leaves_both_chat_switches_unset() -> None:
     settings = load_config(CONFIGS_DIR / "baseline.toml").settings
     assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
+    assert "CHAT_INTERACTIONS_API" not in settings

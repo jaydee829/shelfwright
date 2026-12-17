@@ -590,23 +590,38 @@ smoke run. Candidate configurations: `evals/configs/critic-verdict.toml`, `explo
 is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
 Explorer on `gemini-3.5-flash-lite`).
 
-A third evaluation-only switch, `CHAT_INTERACTIONS_API` (same rule: off unless `on`; production and
-the web chat never set it), puts the Librarian's model on Gemini's Interactions API
-(`Gemini(use_interactions_api=True)`; the specialists are unchanged). The eval's opener keeps each
-conversation's newest Librarian interaction id in the eval process's memory only
-(`chat/interactions.py`, no table, no migration) and seeds it on the last replayed Librarian reply,
-which is where ADK 2.14.1 looks for it (`flows/llm_flows/context/_interactions.py`); ADK then sends
-only the current turn, not the replayed history. The report's "Chained Librarian turns" line is the
-evidence it took effect (0 for every run with the switch off). Configuration:
-`evals/configs/interactions.toml`. **Data retention:** chaining needs `store=true`. ADK 2.14.1 sends
-no `store` field (checked in the installed source), so the API default applies, which google-genai
-2.34.0 documents as `store=True`: Google keeps these conversations, for 55 days by default per
-Google's documentation as of the plan (not re-verified). The eval sends made-up readers and the two
-consenting readers, whose cases are in this configuration's case set like every other; to keep them
-out, run with `--cases` naming a tag or case file that holds none of their cases (it takes one tag or
-one file, no exclusion), and restrict the base runs the same way (the case-set hash enforces it).
-Whether chaining lowers billed input tokens is the paid smoke's question: ADK stops sending the
-history, but how the service counts the context it retains was not checked.
+A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
+Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
+only in a process that allowed it in code**: `librarian_uses_interactions_api()` needs the variable set
+to `on` AND `chat.interactions.allow_interactions_api()` called, which only the eval's opener does. Set
+anywhere else (the web service included) it is ignored with one warning, because the mesh is shared
+and this switch makes Google retain what is sent. The eval's opener keeps each conversation's newest
+Librarian interaction id in the eval process's memory only (`chat/interactions.py`, no table, no
+migration) and seeds it on the last replayed Librarian reply, which is where ADK 2.14.1 looks for it
+(`flows/llm_flows/context/_interactions.py`); ADK then sends only the current turn. The eval records
+each model call's request-side `previous_interaction_id` (a before-model callback, eval path only), and
+the report's "Chained Librarian turns" line counts turns whose first Librarian request continued the
+previous turn's interaction (0 for every run with the switch off). Configuration:
+`evals/configs/interactions.toml`.
+
+**A different context, not only a transport.** From turn 2 the chained Librarian's context is Google's
+stored chain, not the app's history: earlier turns' tool calls and results (specialists' replies,
+candidate lists, intermediate steps) and every earlier turn's app thread note (prefixed to what the
+agent receives, never stored, so all the stale notes are there as well as the current one); no seed
+limit or 30-message window; and never the app's seeded history. Quality and cost differences against
+the baseline therefore mix a transport effect with a context effect and cannot be put down to the
+transport alone.
+
+**Retention.** An Interactions run sends every selected case to Google to be retained there: ADK 2.14.1
+sends no `store` field and cannot set one (checked in the installed source), so the API default
+applies, which google-genai 2.34.0 documents as `store=True`; 55 days by default per Google's
+documentation as of the plan (not re-verified). The two real readers' cases are retained too if
+selected, and no flag leaves them out. The owner has not approved retention for the real readers, so
+until he does, Interactions runs use `--cases` naming a case file or tag with no real reader's case
+(it takes one tag or one file, no exclusion), and that comparison's base runs are restricted the same
+way (the case-set hash enforces it). Whether chaining lowers billed input tokens is the paid smoke's
+question; the report also shows model calls without usage (zero input tokens, priced at $0) and
+input + output against the API's total token count.
 
 Routine run:
 1. `cases check`.

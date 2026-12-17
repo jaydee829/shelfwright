@@ -53,6 +53,8 @@ AUTHOR_ROLE = "Author"
 _MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
 _SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
 _INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
+_PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
+_TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,11 @@ class ModelCall:
     # The Interactions API interaction of this call (None when it has none, or on records
     # stored before the field existed).
     interaction_id: str | None = None
+    # The interaction the request continued, as sent (None when it continued none, or on
+    # records stored before the field existed).
+    previous_interaction_id: str | None = None
+    # The response's own total token count (None when it gave none, or on older records).
+    total_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -349,11 +356,11 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
     call is ``gen_ai.agent.name`` on the span or its nearest ancestor carrying it.
     ``set_model_response`` (ADK's output-schema mechanism) and ADK's ``(merged tools)``
     span over parallel calls are not tool calls. A model
-    call's version, search count and interaction id are the matching entries that
-    ``tracing.record_model_facts`` appended to its parent span; when the entries do not
-    number one per model call of that parent, none of them is used. (A parent with no
-    interaction ids at all, as in traces stored before they were recorded, still pairs the
-    other two.)
+    call's version, search count, interaction id, previous interaction id and total tokens
+    are the matching entries that ``tracing.record_model_facts`` appended to its parent span;
+    when the entries do not number one per model call of that parent, none of them is used.
+    (A parent without the newer lists, as in traces stored before they were recorded, still
+    pairs the version and search count; each missing list reads as none.)
 
     Args:
         trace: An ``mlflow.entities.Trace`` (anything with ``data.spans`` of spans having
@@ -408,7 +415,9 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                     )
                 )
             elif operation == MODEL_OPERATION:
-                version, queries, interaction_id = facts.get(span.span_id, (None, None, None))
+                version, queries, interaction_id, previous_id, total = facts.get(
+                    span.span_id, (None, None, None, None, None)
+                )
                 models.append(
                     ModelCall(
                         agent=agent_of(span),
@@ -419,6 +428,8 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         search_queries=queries,
                         cached_input_tokens=int(_attr(span, CACHED_INPUT_ATTRIBUTE) or 0),
                         interaction_id=interaction_id,
+                        previous_interaction_id=previous_id,
+                        total_tokens=total,
                     )
                 )
         turns.append((tools, models))
@@ -433,44 +444,66 @@ def _args(value: Any) -> dict:
     return value if isinstance(value, dict) else {"_raw": value}
 
 
-def _model_facts_by_span(
-    spans: Sequence[Any], children: Mapping[str | None, list[Any]]
-) -> dict[str, tuple[str | None, int | None, str | None]]:
-    """Model span id to (model version, search queries, interaction id), from its parent's appended entries."""
-    facts: dict[str, tuple[str | None, int | None, str | None]] = {}
+_Facts = tuple[str | None, int | None, str | None, str | None, int | None]
+
+
+def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, list[Any]]) -> dict[str, _Facts]:
+    """Model span id to (model version, search queries, interaction id, previous interaction id,
+    total tokens), from its parent's appended entries."""
+    facts: dict[str, _Facts] = {}
     for parent in spans:
         versions = _attr(parent, _MODEL_VERSION_ATTRIBUTE)
         queries = _attr(parent, _SEARCH_QUERIES_ATTRIBUTE)
-        interaction_ids = _attr(parent, _INTERACTION_ID_ATTRIBUTE)
         # Lists once MLflow has stored the trace; still tuples on a trace read while it is open.
         if not isinstance(versions, (list, tuple)) or not isinstance(queries, (list, tuple)):
             continue
-        # Absent on spans written before interaction ids were recorded: none known, the rest kept.
-        has_interaction_ids = interaction_ids is not None
-        if has_interaction_ids and not isinstance(interaction_ids, (list, tuple)):
+        # Each absent on spans written before it was recorded: none known, the rest kept.
+        optional = {
+            key: _attr(parent, key)
+            for key in (_INTERACTION_ID_ATTRIBUTE, _PREVIOUS_INTERACTION_ID_ATTRIBUTE, _TOTAL_TOKENS_ATTRIBUTE)
+        }
+        if any(v is not None and not isinstance(v, (list, tuple)) for v in optional.values()):
             continue
         calls = [c for c in children.get(parent.span_id, []) if _attr(c, "gen_ai.operation.name") == MODEL_OPERATION]
-        counts = [len(calls), len(versions), len(queries)] + ([len(interaction_ids)] if has_interaction_ids else [])
+        present = {key: value for key, value in optional.items() if value is not None}
+        counts = [len(calls), len(versions), len(queries)] + [len(v) for v in present.values()]
         if len(set(counts)) != 1:
             # A call failed before the callback ran, or the callback was not on every call:
             # no safe pairing, and silently unknown facts would look like "not reported".
+            interaction_ids = optional[_INTERACTION_ID_ATTRIBUTE]
+            newer = [
+                f", {len(present[key])} {label}"
+                for key, label in (
+                    (_PREVIOUS_INTERACTION_ID_ATTRIBUTE, "previous interaction ids"),
+                    (_TOTAL_TOKENS_ATTRIBUTE, "total token counts"),
+                )
+                if key in present
+            ]
             logger.warning(
                 "model facts dropped for agent %s (span %s): %d versions, %d search counts and %d interaction ids"
-                " for %d model calls",
+                "%s for %d model calls",
                 _attr(parent, "gen_ai.agent.name") or "?",
                 parent.span_id,
                 len(versions),
                 len(queries),
-                len(interaction_ids) if has_interaction_ids else 0,
+                len(interaction_ids) if interaction_ids is not None else 0,
+                "".join(newer),
                 len(calls),
             )
             continue
-        ids = interaction_ids if has_interaction_ids else [None] * len(calls)
-        for call, version, count, interaction_id in zip(calls, versions, queries, ids, strict=True):
+        none = [None] * len(calls)
+        ids = optional[_INTERACTION_ID_ATTRIBUTE] or none
+        previous = optional[_PREVIOUS_INTERACTION_ID_ATTRIBUTE] or none
+        totals = optional[_TOTAL_TOKENS_ATTRIBUTE] or none
+        for call, version, count, interaction_id, previous_id, total in zip(
+            calls, versions, queries, ids, previous, totals, strict=True
+        ):
             facts[call.span_id] = (
                 version or None,
                 count if isinstance(count, int) and count >= 0 else None,
                 interaction_id or None,
+                previous_id or None,
+                total if isinstance(total, int) and total >= 0 else None,
             )
     return facts
 

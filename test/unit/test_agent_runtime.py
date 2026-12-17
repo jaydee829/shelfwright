@@ -317,14 +317,70 @@ def test_setting_off_changes_nothing(monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["", "off", "true", "1", "yes"])
-def test_only_on_switches_the_librarian_to_the_interactions_api(monkeypatch, value):
+def test_only_on_switches_the_librarian_to_the_interactions_api(monkeypatch, value, interactions_permission):
+    interactions_permission.allow_interactions_api()
     monkeypatch.setenv("CHAT_INTERACTIONS_API", value)
     assert create_agent_mesh()["librarian"].model.use_interactions_api is False
 
 
-def test_setting_on_puts_only_the_librarian_on_the_interactions_api(monkeypatch):
+@pytest.fixture
+def interactions_permission(monkeypatch):
+    """The process-level permission, withdrawn before and after: tests share one process."""
+    from agentic_librarian.agents import services
+    from agentic_librarian.chat import interactions
+
+    interactions.forbid_interactions_api()
+    monkeypatch.setattr(services, "_warned_interactions_ignored", False)
+    yield interactions
+    interactions.forbid_interactions_api()
+
+
+def _built_by(monkeypatch):
+    """Which builder made each agent's model: the ordinary `_gemini` or the Interactions one."""
+    from agentic_librarian.agents import services
+
+    built = []
+    real_gemini, real_interactions = services._gemini, services._interactions_gemini
+    monkeypatch.setattr(services, "_gemini", lambda name: built.append(("ordinary", name)) or real_gemini(name))
+    monkeypatch.setattr(
+        services, "_interactions_gemini", lambda name: built.append(("interactions", name)) or real_interactions(name)
+    )
+    return built
+
+
+def test_the_variable_without_the_permission_is_ignored_with_one_warning(monkeypatch, caplog, interactions_permission):
+    """A stray CHAT_INTERACTIONS_API=on in the web service must not put real readers on a
+    path where Google retains their turns, nor take the chat down."""
+    monkeypatch.setenv("CHAT_INTERACTIONS_API", "on")
+    built = _built_by(monkeypatch)
+
+    mesh = create_agent_mesh()
+    create_agent_mesh()
+
+    assert [kind for kind, _ in built] == ["ordinary"] * 8
+    for role, agent in mesh.items():
+        assert agent.model.use_interactions_api is False, role
+        assert "use_interactions_api" not in agent.model.model_fields_set, role
+    warnings = [r for r in caplog.records if "CHAT_INTERACTIONS_API" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelname == "WARNING"
+    assert "ignored" in warnings[0].getMessage()
+
+
+def test_the_permission_without_the_variable_changes_nothing(monkeypatch, interactions_permission):
+    monkeypatch.delenv("CHAT_INTERACTIONS_API", raising=False)
+    interactions_permission.allow_interactions_api()
+    built = _built_by(monkeypatch)
+
+    mesh = create_agent_mesh()
+
+    assert [kind for kind, _ in built] == ["ordinary"] * 4
+    assert mesh["librarian"].model.use_interactions_api is False
+
+
+def test_setting_on_puts_only_the_librarian_on_the_interactions_api(monkeypatch, interactions_permission):
     from agentic_librarian.llm_retry import RETRY_OPTIONS
 
+    interactions_permission.allow_interactions_api()
     monkeypatch.setenv("CHAT_INTERACTIONS_API", "on")
     monkeypatch.delenv("LIBRARIAN_MODEL", raising=False)
     monkeypatch.setenv("GEMINI_MODEL", "gemini-test")

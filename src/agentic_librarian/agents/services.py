@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import prompts, style_tags
 from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets
-from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING
+from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
@@ -116,6 +116,9 @@ def _log_explorer_search(callback_context, llm_response) -> None:
     return None
 
 
+_warned_interactions_ignored = False
+
+
 def librarian_uses_interactions_api() -> bool:
     """Whether the evaluation-only ``CHAT_INTERACTIONS_API`` switch is on (GH #193).
 
@@ -123,8 +126,23 @@ def librarian_uses_interactions_api() -> bool:
     on generate_content, since each AgentTool call runs them in a fresh nested session and there
     is nothing to chain. Read when the mesh is built, and by the eval's opener, which keeps the
     interaction ids between turns (``chat/interactions.py``).
+
+    The variable counts only in a process that called ``allow_interactions_api`` (the eval):
+    Google retains Interactions API conversations, and this mesh also serves the web chat. Set
+    anywhere else it is ignored with one warning, never an error, so a stray variable cannot
+    take the chat down.
     """
-    return _switched_on(INTERACTIONS_API_SETTING)
+    global _warned_interactions_ignored
+    if not _switched_on(INTERACTIONS_API_SETTING):
+        return False
+    if interactions_api_allowed():
+        return True
+    if not _warned_interactions_ignored:
+        _warned_interactions_ignored = True
+        logger.warning(
+            "%s=on is ignored: the Interactions API is allowed only in the eval process", INTERACTIONS_API_SETTING
+        )
+    return False
 
 
 def _gemini(model_name: str) -> Gemini:
