@@ -260,3 +260,181 @@ def test_the_pitch_day_is_the_utc_date_whatever_offset_the_datetime_carries(monk
     # and the other way: 00:30 on Jan 16 at UTC+5 is still Jan 15 in UTC
     pitch.suggested_at = datetime(2026, 1, 16, 0, 30, tzinfo=timezone(timedelta(hours=5)))
     assert service.rec_item(session, pitch, history={work: [date(2026, 1, 16)]})["finished_on"] is None
+
+
+# --- a re-pitched row stays under its reply until the new reply is stored (GH #293) -------------
+#
+# The tool commits a pitch in its own transaction and the reply is stored later, in another.
+# A row moved by the tool belongs to no reply if the turn dies in between, and the card the
+# reader already had is gone. So `record_pitch` leaves an existing row where it is shown, and
+# `move_to_reply` moves it in the transaction that stores the reply. Executed for real in
+# test/integration/test_pitch_service_db.py and test_chat_api.py.
+
+_NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+
+
+def _shown_row(**columns):
+    """A 'Suggested' row that sits under an earlier reply, with reasons from that pitch."""
+    from types import SimpleNamespace
+
+    values = {
+        "id": uuid4(),
+        "turn_id": uuid4(),
+        "turn_position": 4,
+        "conversation_id": uuid4(),
+        "suggested_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "justification": "An older reason.",
+        "because_tropes": ["Heist"],
+        "because_title": "An Old Favourite",
+    }
+    return SimpleNamespace(**{**values, **columns})
+
+
+def _repitch(monkeypatch, row, **overrides):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(service, "_suggested_row", lambda session, user_id, work_id: row)
+    session = MagicMock()
+    arguments = {
+        "user_id": uuid4(),
+        "work_id": uuid4(),
+        "justification": "A new reason.",
+        "conversation_id": uuid4(),
+        "turn_id": uuid4(),
+        "turn_position": 0,
+        "now": _NOW,
+    }
+    return service.record_pitch(session, **{**arguments, **overrides}), session
+
+
+@pytest.mark.parametrize("turn_id", [uuid4(), None], ids=["a later turn", "no turn (CLI, Claude backend)"])
+def test_a_repitch_refreshes_the_pitch_and_leaves_the_row_under_its_reply(monkeypatch, turn_id):
+    row = _shown_row()
+    shown_under = (row.turn_id, row.turn_position, row.conversation_id)
+
+    (returned, created), session = _repitch(monkeypatch, row, turn_id=turn_id)
+
+    assert created is False and returned is row
+    assert (row.turn_id, row.turn_position, row.conversation_id) == shown_under
+    # the cooldown restarts and the latest pitch's words replace the old ones, as before
+    assert (row.suggested_at, row.justification) == (_NOW, "A new reason.")
+    assert (row.because_tropes, row.because_title) == (None, None)
+    session.flush.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("known_to_the_turn", "kept"), [(True, True), (False, False)])
+def test_a_bare_retry_keeps_the_reasons_only_in_the_turn_that_repitched_the_row(monkeypatch, known_to_the_turn, kept):
+    """The same-turn rule for a row that has not moved yet: the turn knows it re-pitched the
+    row (`repitched`), the row's own turn id still names the earlier reply."""
+    row = _shown_row()
+    repitched = {row.id} if known_to_the_turn else set()
+
+    _repitch(monkeypatch, row, justification="Shorter.", because_supplied=False, repitched=repitched)
+
+    assert (row.because_tropes, row.because_title) == ((["Heist"], "An Old Favourite") if kept else (None, None))
+    assert row.justification == "Shorter."
+
+
+def test_with_no_turn_there_is_no_same_turn_even_for_a_listed_row(monkeypatch):
+    row = _shown_row()
+    _repitch(monkeypatch, row, turn_id=None, because_supplied=False, repitched={row.id})
+    assert (row.because_tropes, row.because_title) == (None, None)
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class _ScriptedSession:
+    """Answers each execute() with the next scripted result."""
+
+    def __init__(self, *results):
+        self._results = list(results)
+
+    def execute(self, _statement):
+        return _Rows(self._results.pop(0))
+
+
+@pytest.mark.parametrize(
+    ("in_a_turn", "repitched_in_it", "expected"),
+    [(True, True, None), (True, False, "cooldown"), (False, True, "cooldown")],
+)
+def test_a_row_this_turn_repitched_is_not_inside_its_own_cooldown(monkeypatch, in_a_turn, repitched_in_it, expected):
+    """A second present call in the turn (the retry) must not be refused by the cooldown the
+    first call restarted, although the row still carries the earlier reply's turn id."""
+    monkeypatch.setattr(service.toread, "active_entry", lambda session, user_id, work_id: None)
+    work_id, pitch_id = uuid4(), uuid4()
+    session = _ScriptedSession([], [(work_id, uuid4(), pitch_id)])  # not dismissed; one cooling row
+
+    reason = service.block_reason(
+        session,
+        user_id=uuid4(),
+        work_id=work_id,
+        turn_id=uuid4() if in_a_turn else None,
+        repitched={pitch_id} if repitched_in_it else (),
+        now=_NOW,
+    )
+
+    assert reason == expected
+
+
+def test_the_cooling_query_also_yields_the_pitch_id():
+    sql = _sql(service._cooling_select(uuid4(), _NOW))
+    assert sql.startswith("SELECT suggestions.work_id, suggestions.turn_id, suggestions.id FROM suggestions")
+
+
+def test_the_move_is_one_readers_one_pitch():
+    user_id, pitch_id, conversation_id, turn_id = uuid4(), uuid4(), uuid4(), uuid4()
+    stmt = service._move_stmt(user_id, pitch_id, conversation_id=conversation_id, turn_id=turn_id, position=2)
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert sql.startswith("UPDATE suggestions SET ")
+    assert "WHERE suggestions.id = %(id_1)s::UUID AND suggestions.user_id = %(user_id_1)s::UUID" in sql
+    assert compiled.params == {
+        "conversation_id": conversation_id,
+        "turn_id": turn_id,
+        "turn_position": 2,
+        "id_1": pitch_id,
+        "user_id_1": user_id,
+    }
+
+
+def test_move_to_reply_takes_the_presenting_lock_then_moves_each_pitch():
+    """The lock a presenting call holds: without it this transaction and another tab's
+    presenting call could take the same pitch rows in opposite orders."""
+    from unittest.mock import MagicMock
+
+    from agentic_librarian.db.get_or_create import ADVISORY_XACT_LOCK
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    user_id, conversation_id, turn_id = uuid4(), uuid4(), uuid4()
+    first, second = uuid4(), uuid4()
+
+    service.move_to_reply(
+        session, user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, positions={first: 0, second: 3}
+    )
+
+    lock, *moves = session.execute.call_args_list
+    assert lock.args == (ADVISORY_XACT_LOCK, {"namespace": service.PRESENT_LOCK_NAMESPACE, "key": str(user_id)})
+    assert service.PRESENT_LOCK_NAMESPACE == 163
+    moved = [call.args[0].compile(dialect=postgresql.dialect()).params for call in moves]
+    assert [(p["id_1"], p["turn_position"], p["turn_id"], p["conversation_id"], p["user_id_1"]) for p in moved] == [
+        (first, 0, turn_id, conversation_id, user_id),
+        (second, 3, turn_id, conversation_id, user_id),
+    ]
+
+
+def test_move_to_reply_with_nothing_to_move_runs_no_statement():
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    service.move_to_reply(session, user_id=uuid4(), conversation_id=uuid4(), turn_id=uuid4(), positions={})
+    session.execute.assert_not_called()

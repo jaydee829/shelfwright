@@ -163,6 +163,95 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
         assert transcript.messages_with_recommendations(ctx) == [{"role": "assistant", "content": "reply"}]
 
 
+# --- GH #293: storing a reply moves the rows its turn re-pitched ---------------------------------
+
+
+def _shown_pitch(store_db, conversation_id, turn_id, title="Asked Again"):
+    """A catalog work pitched under `turn_id`; returns (work id, pitch id)."""
+    from agentic_librarian.core.user_context import DEFAULT_USER_ID
+    from agentic_librarian.db.models import Suggestions, Work
+
+    with store_db.get_session() as session:
+        work = Work(title=title)
+        session.add(work)
+        session.flush()
+        pitch = Suggestions(
+            user_id=DEFAULT_USER_ID,
+            work_id=work.id,
+            status="Suggested",
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            turn_position=0,
+        )
+        session.add(pitch)
+        session.flush()
+        return work.id, pitch.id
+
+
+def _shown_under(store_db, pitch_id) -> tuple:
+    from agentic_librarian.db.models import Suggestions
+
+    with store_db.get_session() as session:
+        row = session.get(Suggestions, pitch_id)
+        return row.turn_id, row.conversation_id, row.turn_position
+
+
+def test_storing_the_reply_moves_the_rows_its_turn_repitched(store_db):
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+
+    with as_turn(conversation_id, turn):
+        turn_context.pending_moves()[pitch_id] = 3
+        transcript.append_message(conversation_id, "user", "that one again please")
+        # the reader's message is not the reply: the card has not moved
+        assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+        transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (turn, conversation_id, 3)
+    assert transcript.turn_recommendations(old_turn) == []
+    assert [i["work_id"] for i in transcript.turn_recommendations(turn)] == [str(work_id)]
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "that one again please", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[], [], [str(work_id)]]
+
+
+def test_a_reply_that_is_not_stored_moves_nothing(store_db):
+    """The reply and the moves are one transaction: a refused write leaves the card where it is."""
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+    from agentic_librarian.db.models import Conversation, Message
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    _work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    with store_db.get_session() as session:
+        session.add(User(id=OTHER_USER, email="other@example.test"))
+        session.flush()
+        theirs = Conversation(user_id=OTHER_USER)
+        session.add(theirs)
+        session.flush()
+        their_conversation = theirs.id
+
+    with as_turn(their_conversation, turn):
+        turn_context.pending_moves()[pitch_id] = 0
+        with pytest.raises(PermissionError):
+            transcript.append_message(their_conversation, "assistant", "not mine to write", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    with store_db.get_session() as session:
+        assert session.query(Message).filter(Message.conversation_id == their_conversation).count() == 0
+
+
 # --- GH #264: dormant and expired conversations --------------------------------------------
 #
 # The clock is injected (`now=`). Seeded rows sit before _NOW; rows the store creates itself

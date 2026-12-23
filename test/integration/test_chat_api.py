@@ -453,6 +453,155 @@ def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):
     assert ["recommendations" in m for m in messages] == [False, False, False, False, False, True]
 
 
+# --- GH #293: a re-pitch moves the card only when its reply is stored -------------------------
+#
+# The tool commits the pitch in its own transaction; the reply is stored afterwards, in
+# another. A row moved by the tool belonged to no reply when the turn died in between, and the
+# card the reader already had under the earlier reply was gone on reload.
+
+
+def _asked_again(manager, work_id) -> dict:
+    return {**_pick(manager, work_id), "reader_asked": True}
+
+
+def _pitch_rows(manager) -> dict:
+    """{work_id: (pitch id, turn id, position, conversation id, suggested_at)} for every pitch."""
+    with manager.get_session() as s:
+        return {
+            p.work_id: (p.id, p.turn_id, p.turn_position, p.conversation_id, p.suggested_at)
+            for p in s.query(Suggestions).all()
+        }
+
+
+def _list_entries(manager) -> list[tuple]:
+    with manager.get_session() as s:
+        return [(e.id, e.work_id, e.state, e.source, e.suggestion_id) for e in s.query(ToRead).all()]
+
+
+def test_an_interrupted_repitch_leaves_the_card_under_the_earlier_reply(pitching):
+    """The reader asks about a book again; the Librarian presents it (accepted) and the turn
+    dies before its reply is stored. The reload must still show that exact book under the
+    first reply, beside the other card and with the saved entry untouched. The accepted
+    re-pitch still restarts the cooldown, and the next turn's note still lists the book."""
+    client, manager = pitching["client"], pitching["manager"]
+    again, bystander, newcomer = _works(manager, "Asked For Again", "Bystander", "Newcomer")
+    pitching["script"] = [
+        [again, bystander],
+        [newcomer, _asked_again(manager, again), RuntimeError("the stream was cut")],
+        [],
+    ]
+
+    shown = _send(client)[1][1]["items"]
+    assert [i["work_id"] for i in shown] == [str(again), str(bystander)]
+    with manager.get_session() as s:
+        entry, _created = toread.save(
+            s, user_id=DEFAULT_USER_ID, work_id=bystander, source="chat", suggestion_id=UUID(shown[1]["pitch_id"])
+        )
+        entry_id = str(entry.id)
+    entries_before = _list_entries(manager)
+    before = _pitch_rows(manager)
+    first_turn = _messages(manager)[1]["turn_id"]
+    assert {before[again][1], before[bystander][1]} == {first_turn}
+
+    failed = _send(client, "tell me about Asked For Again again")
+
+    assert [name for name, _ in failed] == ["error"]
+    accepted = pitching["tool_results"][-1]
+    assert accepted["refused"] == []  # the re-pitch was accepted, not refused
+    assert [p["work_id"] for p in accepted["presented"]] == [str(newcomer), str(again)]
+    assert [m["role"] for m in _messages(manager)] == ["user", "assistant"]  # the failed turn stored nothing
+
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert reloaded == [
+        {"role": "user", "content": "recommend something"},
+        {
+            "role": "assistant",
+            "content": "Here are some books.",
+            "recommendations": [shown[0], {**shown[1], "state": "saved", "entry_id": entry_id}],
+        },
+    ]
+    after = _pitch_rows(manager)
+    assert set(after) == {again, bystander, newcomer}
+    assert after[again][:4] == before[again][:4]  # same row, same reply, same place
+    assert after[again][4] > before[again][4]  # unchanged: an accepted pitch restarts the cooldown
+    assert after[bystander] == before[bystander]
+    # the failed turn's new book is the orphan it always was: under a turn no reply carries
+    assert after[newcomer][1] not in (None, first_turn) and after[newcomer][2] == 0
+    assert _list_entries(manager) == entries_before
+    assert mcp_server.get_excluded_work_ids() == {str(again), str(bystander), str(newcomer)}
+
+    events = _send(client, "anything else?")
+
+    assert [name for name, _ in events] == ["text", "done"]
+    note = pitching["received"][-1]
+    assert f'"Asked For Again" by Asked For Again Author | work_id={again} |' in note
+    assert f'"Bystander" by Bystander Author | work_id={bystander} | saved to To Read' in note
+    assert "Newcomer" not in note
+
+
+def test_a_repitch_whose_reply_is_stored_moves_the_card_to_that_reply(pitching):
+    """The control for GH #293: a re-pitch in a turn that succeeds still moves the card to
+    the newer reply, live and on reload, in the place it was presented in."""
+    client, manager = pitching["client"], pitching["manager"]
+    again, bystander, newcomer = _works(manager, "Asked For Again", "Bystander", "Newcomer")
+    pitching["script"] = [[again, bystander], [newcomer, _asked_again(manager, again)]]
+
+    shown = _send(client)[1][1]["items"]
+    before = _pitch_rows(manager)
+
+    second = _send(client, "tell me about Asked For Again again")
+
+    assert [name for name, _ in second] == ["text", "recommendations", "done"]
+    live = second[1][1]["items"]
+    assert [i["work_id"] for i in live] == [str(newcomer), str(again)]
+    assert live[1] == shown[0]  # the same pitch row, now under the newer reply
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert [m.get("recommendations") for m in reloaded] == [None, [shown[1]], None, live]
+    stored = _messages(manager)
+    first_turn, second_turn = stored[1]["turn_id"], stored[3]["turn_id"]
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    after = _pitch_rows(manager)
+    assert after[again][:4] == (before[again][0], second_turn, 1, conversation_id)
+    assert after[again][4] > before[again][4]
+    assert after[newcomer][1:4] == (second_turn, 0, conversation_id)
+    assert after[bystander] == before[bystander] and before[bystander][1] == first_turn
+    assert _list_entries(manager) == []
+
+
+def test_two_turns_repitching_one_book_never_leave_it_without_a_reply(pitching):
+    """Two turns in flight (two tabs) both re-pitch the book. Its card stays under the reply
+    that shows it until one of them stores a reply, and ends under the reply stored last."""
+    from agentic_librarian.core.turn_context import as_turn
+
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Asked Twice")
+    pitching["script"] = [[work_id]]
+    (item,) = _send(client)[1][1]["items"]
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    first_turn = _messages(manager)[1]["turn_id"]
+    pick = _asked_again(manager, work_id)
+    tab_one, tab_two = uuid4(), uuid4()
+
+    def _shown_under() -> tuple:
+        ((_pitch_id, turn_id, position, conversation, _at),) = _pitch_rows(manager).values()
+        return turn_id, position, conversation
+
+    with as_turn(conversation_id, tab_one):
+        assert mcp_server.present_recommendations([pick])["refused"] == []
+        assert _shown_under() == (first_turn, 0, conversation_id)  # tab one has stored no reply yet
+        with as_turn(conversation_id, tab_two):
+            assert mcp_server.present_recommendations([pick])["refused"] == []
+            assert _shown_under() == (first_turn, 0, conversation_id)  # nor has tab two
+            transcript.append_message(conversation_id, "assistant", "tab two's reply", turn_id=tab_two)
+            assert _shown_under() == (tab_two, 0, conversation_id)
+        transcript.append_message(conversation_id, "assistant", "tab one's reply", turn_id=tab_one)
+    assert _shown_under() == (tab_one, 0, conversation_id)
+
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert [m["content"] for m in reloaded][1:] == ["Here are some books.", "tab two's reply", "tab one's reply"]
+    assert [m.get("recommendations") for m in reloaded] == [None, None, None, [item]]
+
+
 def test_two_turns_in_flight_keep_their_own_rows(pitching):
     """Two tabs sending at once share the conversation but not the turn: each reply gets
     exactly the books presented in its own turn."""

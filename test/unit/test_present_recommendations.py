@@ -15,6 +15,7 @@ from google.adk.tools import FunctionTool
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.agents.services import make_async_tool
+from agentic_librarian.core import turn_context
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
@@ -327,7 +328,14 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
     `reader_texts` is what the reader wrote in the conversation (`_reader_texts`)."""
 
     def _record(_session, **kw):
-        return SimpleNamespace(turn_position=kw["turn_position"], because_tropes=[], because_title=None), True
+        row = SimpleNamespace(
+            id=uuid4(),
+            turn_id=kw["turn_id"],
+            turn_position=kw["turn_position"],
+            because_tropes=[],
+            because_title=None,
+        )
+        return row, True
 
     with (
         as_user(_ME),
@@ -734,3 +742,131 @@ def test_sibling_titles_query_is_other_works_sharing_an_author_with_the_pick():
 def test_reader_asked_field_says_a_recent_read_needs_its_title_written():
     description = " ".join(server.RecommendationPick.model_fields["reader_asked"].description.split())
     assert "wrote the book's title" in description
+
+
+# --- a re-pitched row stays under its reply until this turn's reply is stored (GH #293) ---------
+#
+# The tool no longer moves a row that already exists. It notes the move the turn owes
+# (`turn_context.pending_moves`) and chat/transcript.py makes it when the reply is stored.
+
+
+def _shown(position=4) -> SimpleNamespace:
+    """A pitch row that sits under an earlier reply."""
+    return SimpleNamespace(id=uuid4(), turn_id=uuid4(), turn_position=position, because_tropes=[], because_title=None)
+
+
+def _present_again(picks, shown, *, already=None, next_position=0, commit_fails=False, in_turn=True):
+    """present_recommendations in a later turn, where `shown` {work_id: row} are rows that
+    sit under earlier replies. `already` is what the turn re-pitched in an earlier call.
+    Returns (result, the turn's pending moves afterwards, mocks)."""
+
+    def _record(_session, **kw):
+        row = shown.get(kw["work_id"])
+        if row is not None:
+            return row, False
+        return _shown_fresh(kw), True
+
+    def _shown_fresh(kw):
+        return SimpleNamespace(
+            id=uuid4(),
+            turn_id=kw["turn_id"],
+            turn_position=kw["turn_position"],
+            because_tropes=[],
+            because_title=None,
+        )
+
+    with (
+        as_user(_ME),
+        as_turn(uuid4(), uuid4() if in_turn else None),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=next_position if in_turn else None) as next_pos,
+        patch.object(server, "_latest_completions", return_value={}),
+        patch.object(server.pitches, "block_reason", return_value=None) as block_reason,
+        patch.object(server.pitches, "clear_dismissal"),
+        patch.object(server.pitches, "validate_because", return_value=([], None)),
+        patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        if commit_fails:
+            db.get_session.return_value.__exit__.side_effect = RuntimeError("commit failed")
+        turn_context.pending_moves().update(already or {})
+        out = server.present_recommendations(picks)
+        moves = dict(turn_context.pending_moves())
+    return out, moves, SimpleNamespace(block_reason=block_reason, record_pitch=record_pitch, next_position=next_pos)
+
+
+def test_a_repitched_row_is_noted_for_the_reply_with_its_place_among_the_turns_books():
+    before, again, after = uuid4(), uuid4(), uuid4()
+    row = _shown()
+    shown_under = (row.turn_id, row.turn_position)
+
+    out, moves, mocks = _present_again([_book(before), _book(again, reader_asked=True), _book(after)], {again: row})
+
+    assert [p["work_id"] for p in out["presented"]] == [str(before), str(again), str(after)]
+    assert out["refused"] == []
+    assert moves == {row.id: 1}
+    # the re-pitched book takes a place, so the next book is one further on
+    assert _recorded(mocks.record_pitch) == [(before, 0), (again, 1), (after, 2)]
+    assert (row.turn_id, row.turn_position) == shown_under  # the tool does not move it
+
+
+def test_a_second_call_in_the_turn_keeps_the_repitched_books_place():
+    again, new = uuid4(), uuid4()
+    row = _shown()
+
+    out, moves, mocks = _present_again([_book(again), _book(new)], {again: row}, already={row.id: 0}, next_position=1)
+
+    assert out["refused"] == []
+    assert moves == {row.id: 0}  # not moved to the position this call offered it
+    assert _recorded(mocks.record_pitch) == [(again, 1), (new, 1)]  # so `new` takes that position
+    # both rules that ask "this turn?" are told which rows the turn re-pitched
+    for call in (*mocks.block_reason.call_args_list, *mocks.record_pitch.call_args_list):
+        assert row.id in call.kwargs["repitched"]
+
+
+def test_the_next_position_counts_the_moves_the_turn_owes():
+    out, _moves, mocks = _present_again([_book(uuid4())], {}, already={uuid4(): 0})
+    assert out["refused"] == []
+    (call,) = mocks.next_position.call_args_list
+    assert list(call.args[3].values()) == [0]
+
+
+def test_a_call_whose_transaction_fails_owes_no_move():
+    """The tool reported that nothing was presented; a reply stored afterwards must not
+    move a row for a pitch that was rolled back. Moves noted by an earlier call stay."""
+    again, earlier = uuid4(), uuid4()
+    row = _shown()
+
+    out, moves, _mocks = _present_again(
+        [_book(again, reader_asked=True)], {again: row}, already={earlier: 0}, next_position=1, commit_fails=True
+    )
+
+    assert out["presented"] == [] and "Nothing was presented" in out["error"]
+    assert moves == {earlier: 0}
+
+
+def test_without_a_turn_a_repitch_owes_no_move_and_is_still_presented():
+    again = uuid4()
+    row = _shown()
+
+    out, moves, _mocks = _present_again([_book(again, reader_asked=True)], {again: row}, in_turn=False)
+
+    assert [p["work_id"] for p in out["presented"]] == [str(again)]
+    assert moves == {}
+
+
+@pytest.mark.parametrize(
+    ("stored_max", "owed", "expected"),
+    [(None, {}, 0), (1, {}, 2), (None, {"a": 0}, 1), (1, {"a": 3}, 4), (5, {"a": 0, "b": None}, 6)],
+)
+def test_next_turn_position_is_past_stored_rows_and_owed_moves(stored_max, owed, expected):
+    session = MagicMock()
+    session.execute.return_value.scalar.return_value = stored_max
+    assert server._next_turn_position(session, _ME, uuid4(), owed) == expected
+
+
+def test_next_turn_position_without_a_turn_is_none():
+    assert server._next_turn_position(MagicMock(), _ME, None, {}) is None

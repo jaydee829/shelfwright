@@ -246,19 +246,59 @@ def test_record_pitch_refreshes_instead_of_inserting(session, work_id):
     assert row.id == pitch_id
     assert count(session, Suggestions) == 1
     after = _row(session, pitch_id)
-    assert _changed(before, after) == {
-        "suggested_at",
-        "turn_id",
-        "conversation_id",
-        "turn_position",
-        "justification",
-    }
+    # GH #293: the row stays under the reply that shows it (`move_to_reply` moves it when the
+    # new reply is stored), so a re-pitch changes the pitch and nothing about where it is shown
+    assert _changed(before, after) == {"suggested_at", "justification"}
     assert after["suggested_at"] == NOW
-    assert after["turn_id"] == turn
-    assert after["conversation_id"] == conv
-    assert after["turn_position"] == 3
+    assert (after["turn_id"], after["conversation_id"], after["turn_position"]) == (old_turn, old_conv, 0)
     assert after["justification"] == "A new reason."
     assert after["status"] == "Suggested" and after["context"] == "chat" and after["id"] == pitch_id
+
+
+def test_move_to_reply_moves_only_the_named_pitches_of_this_reader(session, work_id):
+    """GH #293: every column the move promises, and nothing else: not another pitch of the
+    reader's, not another reader's pitch even when its id is named."""
+    other_work = make_work(session, "Another Book", "Bea Author")
+    stranger = make_user(session)
+    session.commit()
+    old_turn, old_conv = uuid4(), uuid4()
+    moved_id = _pitch(session, work_id, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=4)
+    left_id = _pitch(session, other_work, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=5)
+    theirs_id = _pitch(session, work_id, user_id=stranger, turn_id=old_turn, conversation_id=old_conv, turn_position=0)
+    before = {pid: _row(session, pid) for pid in (moved_id, left_id, theirs_id)}
+    conv, turn = uuid4(), uuid4()
+
+    service.move_to_reply(
+        session, user_id=ME, conversation_id=conv, turn_id=turn, positions={moved_id: 1, theirs_id: 0}
+    )
+    session.commit()
+
+    after = {pid: _row(session, pid) for pid in before}
+    assert _changed(before[moved_id], after[moved_id]) == {"turn_id", "conversation_id", "turn_position"}
+    assert (after[moved_id]["turn_id"], after[moved_id]["conversation_id"], after[moved_id]["turn_position"]) == (
+        turn,
+        conv,
+        1,
+    )
+    assert after[left_id] == before[left_id]
+    assert after[theirs_id] == before[theirs_id]
+    assert count(session, Suggestions) == 3
+    assert count(session, ToRead) == 0 and history_count(session) == 0
+
+
+def test_block_reason_a_row_this_turn_repitched_is_not_cooling(session, work_id):
+    """GH #293: the row still carries the earlier reply's turn id, so the turn says which
+    rows it re-pitched. Another turn, or no turn, is still refused."""
+    pitch_id = _pitch(session, work_id, days_ago=0, turn_id=uuid4())
+    turn = uuid4()
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, now=NOW) == "cooldown"
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, repitched={pitch_id}, now=NOW) is None
+    )
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=None, repitched={pitch_id}, now=NOW)
+        == "cooldown"
+    )
 
 
 def test_record_pitch_keeps_the_justification_when_none_is_given(session, work_id):
