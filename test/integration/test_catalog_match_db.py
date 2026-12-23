@@ -149,8 +149,13 @@ def test_another_author_of_the_same_title_is_a_new_work(db, engine, catalog):
         ("Emberwing", "emberwing (The Cindermarch, #1)"),
         ("The Knave and the Tide  (The Stonewater Kingdom, #2)", "The Knave and the Tide"),
         ("Mr. Finch's 24-Hour Bookshop", "Mr Finch’s 24 Hour Bookshop"),
-        # No ASCII letter or digit: the narrowing falls back to the title as written.
         ("火花", "  火花 "),
+        # PR #295 review: pairs the rule accepts that the first version's SQL narrowing (the
+        # title's ASCII letters and digits) kept out of the candidates. The first is the shape
+        # of a real prod pair.
+        ("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", "Butcher and Blackbird"),
+        ("The Road of Bones (Tundra, #1)", "Road of Bones"),
+        ("Les Misérables", "Les Miserables"),
     ],
 )
 def test_a_series_label_or_punctuation_in_the_title_finds_the_existing_work(db, engine, catalog, stored, asked):
@@ -214,3 +219,50 @@ def test_a_second_request_for_a_new_book_in_another_spelling_finds_the_first(db,
     assert catalog.asked == [(TITLE, "Jamie S.A. Carrow")]
     assert _state(engine) == after_first
     assert [name for _id, name in after_first["authors"]] == ["Jamie S.A. Carrow"]
+
+
+def test_an_accent_or_spacing_in_the_stored_author_name_finds_the_existing_work(db, engine, catalog):
+    """PR #295 review: every author name is folded in Python, so the stored spelling may
+    differ by what SQL could not fold."""
+    existing_id = _seed(db, author="Zoë Okafor-Reyes")
+    _seed(db, title="Another Book", author="Rowan Pell")
+    before = _state(engine)
+
+    assert two_phase.enrich_fast(TITLE, "Zoe Okafor Reyes", "ebook") == (existing_id, False)
+    assert two_phase.enrich_fast(TITLE, "ZOE OKAFORREYES", "ebook") == (existing_id, False)
+
+    assert catalog.asked == []
+    assert _state(engine) == before
+
+
+def test_two_spellings_of_a_new_book_end_as_one_work(db, engine, catalog):
+    """PR #295 review: the re-check under the creation lock runs the same lookup, so the
+    spellings the first version's SQL kept apart ("&" and "and", a leading article, an accent)
+    must find the work the first request made."""
+    first_id, created = two_phase.enrich_fast("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", AUTHOR, "ebook")
+    after_first = _state(engine)
+
+    for title in ("Butcher and Blackbird", "The Butcher and Blackbird", "butcher & blackbird"):
+        assert two_phase.enrich_fast(title, "Jamie S.A. Carrow", "ebook") == (first_id, False)
+
+    assert created is True
+    assert len(catalog.asked) == 1
+    assert _state(engine) == after_first
+
+
+def test_the_lookup_matches_a_role_only_when_asked_to(db):
+    """The eval seeding asks for a contributor credited as Author; the app takes any credit."""
+    with db.get_session() as session:
+        writer = Author(name="Rowan Pell")
+        work = Work(title="Translated Tides")
+        session.add_all([writer, work])
+        session.flush()
+        session.add(WorkContributor(work_id=work.id, author_id=writer.id, role="Translator"))
+        session.flush()
+        work_id = work.id
+
+    with db.get_session() as session:
+        assert two_phase.find_existing_works(session, "translated tides", "Rowan Pell") == [work_id]
+        assert two_phase.find_existing_works(session, "translated tides", "Rowan Pell", role="Author") == []
+        assert two_phase.find_existing_works(session, "translated tides", "Nobody") == []
+        assert two_phase.find_existing_works(session, "translated tides", "  ") == []

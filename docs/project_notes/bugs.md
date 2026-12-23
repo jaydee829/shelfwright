@@ -371,8 +371,13 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   chat asks with the bare title. The #95 creation lock was keyed on the same raw spelling.
 - **Solution**: `two_phase.find_existing_work`: titles compared by `title_match.fold_title`,
   one side allowed to drop a trailing "(Series, #N)" label (`without_series_label`); author
-  names compared without case, spacing, punctuation or accents (`narrators.name_words`). SQL
-  only narrows candidates; the lock uses the same keys. Stored titles are not changed.
+  names compared without case, spacing, punctuation or decomposable accents
+  (`narrators.name_words`). Two column-explicit queries (every author's id and name, then the
+  matching authors' works); both folds run in Python. The creation lock is taken on the same
+  folded keys. `update_reading_status` and the eval seeding (`evals/readers.resolve_book`)
+  resolve through it too: with two rules, a book stored in the Goodreads form was "not found"
+  by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
+  are not changed.
 - **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
   History", and so ": A Novel" too). UK/US titles, the existing duplicates (works-merge tool),
   the reader rules themselves and new author rows for a variant spelling (persist matches

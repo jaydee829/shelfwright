@@ -135,22 +135,86 @@ def test_update_reading_status_mock(mock_db_manager):
     mock_add_read_event.assert_called_once()
 
 
-def _mock_work_lookup(session, work_id="work-uuid", editions=None):
-    """update_reading_status's rewritten body needs the work lookup to resolve an id, plus
-    an edition-format lookup (same session, same mocked query chain) — the read-event write
-    itself goes through two_phase.add_read_event (mocked separately per test), not this
-    session. `editions` stubs the edition-format query's .all() result; by default the work
-    has one ebook edition, so a "read" with no format has one to reuse."""
+def _mock_work_lookup(session, work_id="work-uuid", editions=None, title="Test Book", author="Author"):
+    """update_reading_status resolves the work through two_phase.find_existing_work (the
+    catalog's authors, then those authors' works; PR #295 review) and loads it by id, then
+    reads its edition formats through the mocked query chain. The read-event write itself
+    goes through two_phase.add_read_event (mocked separately per test), not this session.
+    `editions` stubs the edition-format query's .all() result; by default the work has one
+    ebook edition, so a "read" with no format has one to reuse."""
     if editions is None:
         editions = [MagicMock(format="ebook")]
-    mock_work = Work(id=work_id, title="Test Book")
+    mock_work = Work(id=work_id, title=title)
+
+    def execute(statement, *args, **kwargs):
+        works_query = "work_contributors" in str(statement)
+        rows = [(work_id, title, author)] if works_query else [("author-uuid", author)]
+        return MagicMock(all=MagicMock(return_value=rows))
+
+    session.execute.side_effect = execute
+    session.get.return_value = mock_work
     mock_query = session.query.return_value
-    mock_query.join.return_value = mock_query
     mock_query.filter.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    mock_query.first.return_value = mock_work
     mock_query.all.return_value = list(editions)
     return mock_work
+
+
+LABELLED = "Emberwing (The Cindermarch, #1)"
+STORED_AUTHOR = "Jamie S. A. Carrow"
+
+
+def test_update_reading_status_reading_finds_a_work_stored_with_its_series_label(mock_db_manager):
+    """PR #295 review: with only the Goodreads form stored, "I've started Emberwing" said
+    'not found', the model's recovery (enrich_and_persist_work) returned the labelled work's
+    id, and the retry said 'not found' again, forever. The tool now resolves the work as
+    enrich_and_persist_work does, marks THAT work and names its stored title."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session, work_id="labelled-id", title=LABELLED, author=STORED_AUTHOR)
+    to_read = mock_db_manager.to_read
+    to_read.save.return_value = (MagicMock(id="entry-id"), True)
+
+    resp = update_reading_status("Emberwing", "Jamie S.A. Carrow", "reading", format="ebook")
+
+    assert resp == f"Marked '{LABELLED}' as reading (ebook). It is under Reading now on the To Read list."
+    session.get.assert_called_once_with(Work, "labelled-id")
+    assert to_read.save.call_args.kwargs["work_id"] == "labelled-id"
+    started = to_read.start.call_args.kwargs
+    assert (started["entry_id"], started["fmt"]) == ("entry-id", "ebook")
+    session.add.assert_not_called()  # no work, author or history row from this tool
+
+
+def test_update_reading_status_read_logs_against_the_labelled_work_and_names_it(mock_db_manager):
+    """PR #295 review: the same dead end for a finished book. The read lands on the labelled
+    work's id and the reply names the stored title, so the model sees which book it marked."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session, work_id="labelled-id", title=LABELLED, author=STORED_AUTHOR)
+
+    finished_on = date.today() - timedelta(days=20)
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        mock_add_read_event.return_value = {"read_number": 1, "already_logged": False}
+        first = update_reading_status("emberwing", "Jamie SA Carrow", "read", date_completed=finished_on.isoformat())
+        mock_add_read_event.return_value = {"read_number": 1, "already_logged": True}
+        again = update_reading_status("emberwing", "Jamie SA Carrow", "read", date_completed=finished_on.isoformat())
+
+    assert first == f"Successfully updated status for '{LABELLED}' to read."
+    assert again == f"'{LABELLED}' is already logged as completed {finished_on.isoformat()}. No new entry written."
+    assert [call.args[0] for call in mock_add_read_event.call_args_list] == ["labelled-id", "labelled-id"]
+    assert mock_add_read_event.call_args.kwargs["completed"] == finished_on
+    session.add.assert_not_called()
+
+
+def test_update_reading_status_still_refuses_another_book_by_the_author(mock_db_manager):
+    """ADR-073 holds: a subtitle or another volume is another book, and nothing is written."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session, work_id="labelled-id", title="Mistborn: Secret History", author=STORED_AUTHOR)
+
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        resp = update_reading_status("Mistborn", STORED_AUTHOR, "read", format="ebook")
+
+    assert resp == f"Work 'Mistborn' by {STORED_AUTHOR} not found in database."
+    session.get.assert_not_called()
+    mock_add_read_event.assert_not_called()
+    mock_db_manager.to_read.start.assert_not_called()
 
 
 def test_update_reading_status_honors_year(mock_db_manager):

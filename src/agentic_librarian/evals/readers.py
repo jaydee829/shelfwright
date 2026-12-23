@@ -55,19 +55,17 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import Insert, Select
 
 from agentic_librarian.db.models import (
-    Author,
     Edition,
     ReadingHistory,
     Suggestions,
     ToRead,
     User,
     Work,
-    WorkContributor,
     WorkTrope,
 )
 
-# The app's own title/author normalisation for "is this book already in the catalog".
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+# The app's own rule for "is this book already in the catalog".
+from agentic_librarian.enrichment import two_phase
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.guard import EVAL_DB_PREFIX, NotAnEvalDatabaseError, assert_not_cloud_sql
@@ -156,16 +154,11 @@ def _check_eval_session(session: Session) -> None:
     assert_not_cloud_sql(session.connection())
 
 
-def work_match_statement(title: str, author: str) -> Select[Any]:
-    """The works a (title, author) names, best first.
-
-    A work matches when its title equals ``title`` and one of its contributors credited as
-    ``Author`` is named ``author``, both compared case-insensitively with whitespace
-    collapsed (the app's own dedup rule). More trope links wins; the id breaks a tie.
+def work_rank_statement(work_ids: list[UUID]) -> Select[Any]:
+    """The given works, best first: more trope links wins; the id breaks a tie.
 
     Args:
-        title: The title as written in the persona.
-        author: The author as written in the persona.
+        work_ids: The works a (title, author) names (`two_phase.find_existing_works`).
 
     Returns:
         A select of ``(work_id, trope_count)``.
@@ -173,14 +166,8 @@ def work_match_statement(title: str, author: str) -> Select[Any]:
     trope_count = func.count(WorkTrope.trope_id.distinct())
     return (
         select(Work.id, trope_count)
-        .join(WorkContributor, WorkContributor.work_id == Work.id)
-        .join(Author, Author.id == WorkContributor.author_id)
         .outerjoin(WorkTrope, WorkTrope.work_id == Work.id)
-        .where(
-            WorkContributor.role == AUTHOR_ROLE,
-            _normalized_col(Work.title) == _normalize(title),
-            _normalized_col(Author.name) == _normalize(author),
-        )
+        .where(Work.id.in_(work_ids))
         .group_by(Work.id)
         .order_by(trope_count.desc(), Work.id)
     )
@@ -216,9 +203,13 @@ def resolve_book(session: Session, title: str, author: str, fmt: str | None = No
     Returns:
         The resolution, or None when no work matches.
     """
-    rows = session.execute(work_match_statement(title, author)).all()
-    if not rows:
+    # The works the app itself takes for this book (GH #285), where the name is credited as
+    # Author. Before, case and whitespace only: a persona's "Fourth Wing" did not find a
+    # catalog work stored as "Fourth Wing (The Empyrean, #1)".
+    work_ids = two_phase.find_existing_works(session, title, author, role=AUTHOR_ROLE)
+    if not work_ids:
         return None
+    rows = session.execute(work_rank_statement(work_ids)).all()
     work_id = rows[0][0]
     edition_id = session.execute(edition_statement(work_id, fmt)).scalar() if fmt is not None else None
     return ResolvedBook(work_id=work_id, edition_id=edition_id, candidates=len(rows))

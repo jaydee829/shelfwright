@@ -20,7 +20,9 @@ from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
 from agentic_librarian.db.models import (
     Author,
     Conversation,
+    Edition,
     Message,
+    ReadingHistory,
     Suggestions,
     ToRead,
     Trope,
@@ -1940,6 +1942,56 @@ def test_update_reading_status_reading_never_attaches_to_another_volume(manager)
     assert _pitches(manager) == [cress_pitch]
     with manager.get_session() as s:
         assert history_count(s) == 0
+
+
+def test_update_reading_status_finds_a_work_stored_with_its_series_label(manager, monkeypatch):
+    """PR #295 review: the dead end. With only the Goodreads form stored, "I've started
+    Emberwing" said 'not found'; the model's recovery, enrich_and_persist_work, returned the
+    labelled work's id without creating a bare one; and the retry said 'not found' again, for
+    ever. Both tools now resolve the work by one rule: the status lands on the labelled work,
+    the reply names its stored title, and no work or author row is made."""
+    labelled_title, stored_author = "Emberwing (The Cindermarch, #1)", "Jamie S. A. Carrow"
+    labelled = _work(manager, labelled_title, stored_author)
+    other = _work(manager, "Emberwing: Ashfall", stored_author)  # another book by the author
+    scouted = []
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: scouted.append("scouts"))
+
+    def catalog_rows() -> tuple[int, int]:
+        with manager.get_session() as s:
+            return count(s, Work), count(s, Author)
+
+    before = catalog_rows()
+
+    started = mcp_server.update_reading_status("Emberwing", "Jamie S.A. Carrow", "reading", format="ebook")
+
+    assert started == f"Marked '{labelled_title}' as reading (ebook). It is under Reading now on the To Read list."
+    (entry,) = _entries(manager)
+    assert (str(entry["work_id"]), entry["state"], entry["format"]) == (labelled, "reading", "ebook")
+    with manager.get_session() as s:
+        assert history_count(s) == 0
+
+    # The recovery the model used to be sent round: the same work, nothing scouted or created.
+    assert mcp_server.enrich_and_persist_work("Emberwing", "Jamie S.A. Carrow") == labelled
+    assert scouted == []
+
+    finished_on = date.today() - timedelta(days=20)
+    finished = mcp_server.update_reading_status(
+        "emberwing", "Jamie SA Carrow", "read", date_completed=finished_on.isoformat()
+    )
+
+    assert finished == f"Successfully updated status for '{labelled_title}' to read."
+    with manager.get_session() as s:
+        ((read_work, read_format, read_on),) = s.execute(
+            select(Edition.work_id, Edition.format, ReadingHistory.date_completed).join(
+                ReadingHistory, ReadingHistory.edition_id == Edition.id
+            )
+        ).all()
+    assert (str(read_work), read_format, read_on) == (labelled, "ebook", finished_on)
+    (entry,) = _entries(manager)
+    assert (str(entry["work_id"]), entry["state"]) == (labelled, "finished")
+    assert catalog_rows() == before
+    assert _pitches(manager) == []
+    assert other != labelled
 
 
 def test_update_reading_status_reading_for_an_unknown_book_writes_nothing(manager):

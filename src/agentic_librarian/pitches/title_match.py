@@ -108,9 +108,11 @@ def _without_brackets(form: str) -> list[str]:
 _SERIES_LABEL = re.compile(
     r"\s*\((?P<entries>[^()]*?[^\W\d_][^()]*?#\s*\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)\s*\)[\s.,;!]*$"
 )
-_SERIES_ENTRY = re.compile(r"^(?P<series>.*?)[,\s]*#\s*(?P<position>\d+(?:\.\d+)?)")
+_SERIES_ENTRY = re.compile(r"^(?P<series>.*?)[,\s]*#\s*(?P<position>\d+(?:\.\d+)?)(?P<range>\s*[-–]\s*\d+(?:\.\d+)?)?")
 # A "series name" made only of these numbers the title: "Saga (Book #2)" is volume two of Saga.
-_VOLUME_WORDS = frozenset({"book", "books", "vol", "volume", "part", "no", "number", "issue"})
+_VOLUME_WORDS = frozenset(
+    {"book", "books", "bk", "vol", "volume", "part", "no", "number", "issue", "episode", "chapter", "season"}
+)
 
 
 def without_series_label(title: object) -> str | None:
@@ -122,8 +124,9 @@ def without_series_label(title: object) -> str | None:
         None when the title carries no such label, is nothing but the label, is over-long or
         is no string. Also None when the label says the title is not the whole of it: an entry
         that names no series ("Saga (Book #2)"), or one whose series is the title's own name
-        at a position other than 1 ("Saga (Saga, #2)" is the second volume, not "Saga"; so is
-        "Saga (Saga, #2; Other Cycle, #1)").
+        at anything but position 1: "Saga (Saga, #2)" is the second volume, not "Saga" (so is
+        "Saga (Saga, #2; Other Cycle, #1)"), and "Mistborn (Mistborn, #1-3)" is the whole
+        trilogy, not its first book.
     """
     if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
         return None
@@ -142,7 +145,8 @@ def without_series_label(title: object) -> str | None:
         series = _fold(entry["series"], strip_article=False)
         if all(word in _VOLUME_WORDS for word in series.split()):
             return None
-        if fold_title(entry["series"]) == folded and float(entry["position"]) != 1:
+        first_volume = float(entry["position"]) == 1 and entry["range"] is None
+        if fold_title(entry["series"]) == folded and not first_volume:
             return None
     return base
 

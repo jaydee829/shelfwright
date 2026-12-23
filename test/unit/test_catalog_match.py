@@ -87,11 +87,17 @@ def test_a_differently_punctuated_title_finds_the_existing_work(catalog_title, a
         ("Emberwing (The Cindermarch, #1.5)", "EMBERWING"),
         # The series is named after its first book.
         ("Throne of Salt (Throne of Salt, #1)", "Throne of Salt"),
-        ("Throne of Salt (Throne of Salt, #1-3)", "Throne of Salt"),
+        ("Throne of Salt: Omnibus (Throne of Salt, #1-3)", "throne of salt omnibus"),
         # As one prod title is written: two spaces before the label.
         ("The Knave and the Tide  (The Stonewater Kingdom, #2)", "The Knave and the Tide"),
         ("Guards of Ash (Ringworld, #8; City Guard, #1)", "Guards of Ash"),
         ("Mr. Finch's Bookshop (Finch & Daughters, #3)", "Mr Finch’s Bookshop"),
+        # PR #295 review: pairs the title fold accepts but the first version's SQL narrowing
+        # (ASCII letters and digits of the title) kept out of the candidates. The first is the
+        # shape of a real prod pair.
+        ("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", "Butcher and Blackbird"),
+        ("The Road of Bones (Tundra, #1)", "Road of Bones"),
+        ("Les Misérables", "Les Miserables"),
     ],
 )
 def test_a_goodreads_series_label_is_not_part_of_the_title(catalog_title, asked_title):
@@ -115,6 +121,9 @@ def test_a_goodreads_series_label_is_not_part_of_the_title(catalog_title, asked_
         ("Emberwing (The Cindermarch, #1)", "Emberwing (Cindermarch Cycle, #1)"),
         # A volume titled as its series is the first one; this is the second.
         ("Saga (Saga, #2)", "Saga"),
+        # PR #295 review: nor is a self-named omnibus the first volume.
+        ("Mistborn (Mistborn, #1-3)", "Mistborn"),
+        ("Saga (Episode #2)", "Saga"),
         # Not a series label: it numbers the title itself, or is part of it.
         ("Saga (Volume 2)", "Saga"),
         ("Saga (#2)", "Saga"),
@@ -199,85 +208,73 @@ def test_no_candidates_is_no_work():
     assert two_phase.matching_work_id([], TITLE, AUTHOR) is None
 
 
-# --- the SQL that narrows the candidates (CLAUDE.md rule 4: compiled here, executed in CI) ------
+# --- the two queries (CLAUDE.md rule 4: compiled here, executed in CI) ---------------------------
+#
+# PR #295 review: the first version narrowed in SQL by the title's ASCII letters and digits,
+# which kept out rows the rule accepts ("Butcher and Blackbird" against "Butcher & Blackbird
+# (...)", "Les Miserables" against "Les Misérables"). The narrowing is now by author, folded
+# in Python, so the title never reaches SQL and the whole title rule applies.
+
+A1 = UUID("00000000-0000-0000-0000-0000000000a1")
+A2 = UUID("00000000-0000-0000-0000-0000000000a2")
+A3 = UUID("00000000-0000-0000-0000-0000000000a3")
 
 
-def _compiled(title: str):
-    return two_phase.existing_work_select(title).compile(dialect=postgresql.dialect())
+def _sql(statement) -> str:
+    return " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
 
 
-def test_candidates_are_the_works_whose_title_has_the_same_letters_and_digits():
-    compiled = _compiled("  Mr. Finch's 24-Hour  Bookshop ")
-    sql = " ".join(str(compiled).split())
+def test_the_author_query_reads_two_columns_of_every_author():
+    # Column-explicit: no entity load of a model a migration may alter (rule 11).
+    assert _sql(two_phase.author_names_select()) == "SELECT authors.id, authors.name FROM authors"
 
-    # Column-explicit: the lookup never entity-loads Work (rule 11).
-    assert sql.startswith("SELECT works.id, works.title, authors.name FROM works ")
-    assert "JOIN work_contributors ON work_contributors.work_id = works.id" in sql
-    assert "JOIN authors ON authors.id = work_contributors.author_id" in sql
-    # Either the title as before #285 (case and whitespace), or a title whose ASCII letters
-    # and digits begin with those asked for, whatever the punctuation between them: the title
-    # itself, or the title with a series label after it.
-    where = sql.split(" WHERE ", 1)[1]
-    assert where == (
-        "trim(regexp_replace(lower(works.title), %(regexp_replace_1)s, %(regexp_replace_2)s, %(regexp_replace_3)s))"
-        " = %(trim_1)s"
-        " OR lower(regexp_replace(works.title, %(regexp_replace_4)s, %(regexp_replace_5)s, %(regexp_replace_6)s))"
-        " LIKE %(lower_1)s"
+
+def test_the_works_query_is_column_explicit_and_keyed_by_author_id_only():
+    statement = two_phase.works_by_authors_select([A1, A3])
+    compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
+
+    assert " ".join(str(compiled).split()) == (
+        "SELECT works.id, works.title, authors.name FROM work_contributors"
+        " JOIN works ON works.id = work_contributors.work_id"
+        " JOIN authors ON authors.id = work_contributors.author_id"
+        " WHERE work_contributors.author_id IN (%(author_id_1_1)s::UUID, %(author_id_1_2)s::UUID)"
     )
-    assert compiled.params == {
-        "regexp_replace_1": r"\s+",
-        "regexp_replace_2": " ",
-        "regexp_replace_3": "g",
-        "trim_1": "mr. finch's 24-hour bookshop",
-        "regexp_replace_4": "[^a-zA-Z0-9]+",
-        "regexp_replace_5": "",
-        "regexp_replace_6": "g",
-        "lower_1": "mrfinchs24hourbookshop%",
-    }
+    assert compiled.params == {"author_id_1_1": A1, "author_id_1_2": A3}
 
 
-def test_a_title_asked_for_with_its_series_label_is_narrowed_without_it():
-    """Asked for in the Goodreads form, the catalog's bare title must be among the candidates,
-    and so must the labelled one."""
-    compiled = _compiled("Emberwing  (The Cindermarch, #1)")
+def test_the_works_query_can_be_held_to_one_role():
+    """The eval seeding keeps its rule that the name must be credited as Author."""
+    statement = two_phase.works_by_authors_select([A1], role="Author")
+    compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
 
-    assert compiled.params["lower_1"] == "emberwing%"
-    assert compiled.params["trim_1"] == "emberwing (the cindermarch, #1)"
-
-
-def test_letters_and_digits_is_the_same_in_python_as_in_the_sql():
-    """The Python side of the narrowing: ASCII only on both sides, so the two cannot differ by
-    the database's locale or by how either lowercases a non-ASCII letter."""
-    assert two_phase._letters_and_digits("  Mr. Finch’s 24-Hour  Bookshop ") == "mrfinchs24hourbookshop"
-    assert two_phase._letters_and_digits("Café İstanbul — №5") == "cafstanbul5"
-    assert two_phase._letters_and_digits("火花") == ""
+    assert str(compiled).rstrip().endswith("AND work_contributors.role = %(role_1)s")
+    assert compiled.params == {"author_id_1_1": A1, "role_1": "Author"}
 
 
-@pytest.mark.parametrize("title", ["火花", "???", ""])
-def test_a_title_with_no_ascii_letter_or_digit_is_narrowed_as_before(title):
-    """With nothing to compare, the letters-and-digits test would match every such title in
-    the catalog; only the pre-#285 comparison is used."""
-    compiled = _compiled(title)
+class _Result:
+    def __init__(self, rows):
+        self._rows = rows
 
-    assert " OR " not in str(compiled)
-    assert compiled.params["trim_1"] == two_phase._normalize(title)
-    assert "lower_1" not in compiled.params
-
-
-# --- enrich_fast ------------------------------------------------------------------------------
+    def all(self):
+        return list(self._rows)
 
 
 class _Session:
-    """A session that answers the candidate lookup and records everything else asked of it."""
+    """A session that answers the two lookup queries and records everything else asked of it."""
 
-    def __init__(self, rows):
-        self._rows = rows
+    def __init__(self, authors=(), works=()):
+        self._authors, self._works = authors, works
         self.statements = []
+        self.lock_keys = []
         self.writes = []
 
-    def execute(self, statement, *args, **kwargs):
+    def execute(self, statement, params=None):
         self.statements.append(statement)
-        return type("Result", (), {"all": lambda _self: list(self._rows)})()
+        sql = " ".join(str(statement).split())
+        if "pg_advisory_xact_lock" in sql:
+            self.lock_keys.append(params["k"])
+            return None
+        return _Result(self._works if "work_contributors" in sql else self._authors)
 
     def add(self, obj):
         self.writes.append(("add", obj))
@@ -288,21 +285,81 @@ class _Session:
     def get_bind(self):
         return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
 
+    @property
+    def lookups(self) -> list[str]:
+        """Which lookup queries ran, in order."""
+        kinds = []
+        for statement in self.statements:
+            sql = " ".join(str(statement).split())
+            if "pg_advisory_xact_lock" not in sql:
+                kinds.append("works" if "work_contributors" in sql else "authors")
+        return kinds
+
+
+AUTHORS = [(A1, AUTHOR), (A2, "Rowan Pell"), (A3, "JAMIE SA CARROW")]
+
+
+def _author_ids_asked_for(session: _Session) -> list[UUID]:
+    (works_query,) = [s for s in session.statements if "work_contributors" in str(s)]
+    compiled = works_query.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
+    return list(compiled.params.values())
+
+
+def test_the_lookup_folds_every_author_name_in_python_and_asks_for_their_works_only():
+    """PR #295 review: every spelling of the author is found, and the title is not part of
+    either query, so no title the rule accepts can be narrowed out."""
+    session = _Session(AUTHORS, [(FIRST, "Butcher & Blackbird (The Ruinous Love Trilogy, #1)", AUTHOR)])
+
+    assert two_phase.find_existing_work(session, "Butcher and Blackbird", "Jamie S.A. Carrow") == FIRST
+
+    assert session.lookups == ["authors", "works"]
+    assert _author_ids_asked_for(session) == [A1, A3]
+    for statement in session.statements:
+        params = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True}).params
+        assert not any(isinstance(value, str) for value in params.values())  # no title, no name
+
+
+def test_an_author_the_catalog_does_not_hold_costs_one_query():
+    session = _Session(AUTHORS, [(FIRST, TITLE, AUTHOR)])
+
+    assert two_phase.find_existing_work(session, TITLE, "Nobody At All") is None
+    assert two_phase.find_existing_works(session, TITLE, "Nobody At All") == []
+
+    assert session.lookups == ["authors", "authors"]
+
+
+@pytest.mark.parametrize("author", ["", "   "])
+def test_no_author_finds_nothing_and_asks_nothing(author):
+    """The import worker passes an empty author for a row without one; as before, that row
+    matches no work."""
+    session = _Session(AUTHORS, [(FIRST, TITLE, AUTHOR)])
+
+    assert two_phase.find_existing_work(session, TITLE, author) is None
+
+    assert session.statements == []
+
+
+def test_find_existing_works_lists_every_match_best_first():
+    labelled, bare = (FIRST, "Emberwing (The Cindermarch, #1)", AUTHOR), (SECOND, "Emberwing", AUTHOR)
+    session = _Session(AUTHORS, [labelled, bare, (A2, "Another Book", AUTHOR)])
+
+    assert two_phase.find_existing_works(session, "emberwing", "Jamie S.A. Carrow") == [SECOND, FIRST]
+    assert two_phase.find_existing_work(session, "emberwing", "Jamie S.A. Carrow") == SECOND
+
+
+# --- enrich_fast ------------------------------------------------------------------------------
+
 
 class _Manager:
-    def __init__(self, rows_per_session):
-        self._rows_per_session = list(rows_per_session)
+    def __init__(self, works_per_session):
+        self._works_per_session = list(works_per_session)
         self.sessions: list[_Session] = []
 
     @contextlib.contextmanager
     def get_session(self):
-        session = _Session(self._rows_per_session[len(self.sessions)])
+        session = _Session(AUTHORS, self._works_per_session[len(self.sessions)])
         self.sessions.append(session)
         yield session
-
-
-def _is_candidate_lookup(statement) -> bool:
-    return "FROM works JOIN work_contributors" in " ".join(str(statement).split())
 
 
 def test_enrich_fast_returns_the_existing_work_for_a_differently_punctuated_author(monkeypatch):
@@ -321,41 +378,86 @@ def test_enrich_fast_returns_the_existing_work_for_a_differently_punctuated_auth
     assert called == []
     assert len(manager.sessions) == 1
     (session,) = manager.sessions
-    assert len(session.statements) == 1 and _is_candidate_lookup(session.statements[0])
-    assert session.writes == []
+    assert session.lookups == ["authors", "works"]
+    assert session.lock_keys == [] and session.writes == []
+
+
+def _enrich_past_the_scouts(monkeypatch, manager, title: str, author: str):
+    """`enrich_fast` for a book the first lookup misses, with scouts that answer at once."""
+    called = []
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: None)
+    monkeypatch.setattr(two_phase, "_run_scouts", lambda *a, **k: {"Title": title, "write_fallback_tropes": False})
+    monkeypatch.setattr(two_phase, "_warm_embeddings", lambda row: None)
+    monkeypatch.setattr(two_phase, "_persist_row", lambda *a, **k: called.append("persist"))
+    monkeypatch.setattr(two_phase.web_fallback, "mark", lambda *a, **k: called.append("mark"))
+    return two_phase.enrich_fast(title, author, "ebook"), called
 
 
 def test_enrich_fast_rechecks_with_the_same_rule_after_the_scouts(monkeypatch):
     """A concurrent add of the same book under another punctuation lands while the scouts run
     (#94/#95): the write session's re-check must find it and persist nothing."""
     manager = _Manager([[], [(FIRST, TITLE, AUTHOR)]])
-    called = []
-    monkeypatch.setattr(two_phase, "db_manager", manager)
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: None)
-    monkeypatch.setattr(two_phase, "_run_scouts", lambda *a, **k: {"Title": TITLE, "write_fallback_tropes": False})
-    monkeypatch.setattr(two_phase, "_warm_embeddings", lambda row: None)
-    monkeypatch.setattr(two_phase, "_persist_row", lambda *a, **k: called.append("persist"))
-    monkeypatch.setattr(two_phase.web_fallback, "mark", lambda *a, **k: called.append("mark"))
 
-    assert two_phase.enrich_fast(TITLE, "Jamie S A Carrow", "ebook") == (FIRST, False)
+    result, called = _enrich_past_the_scouts(monkeypatch, manager, TITLE, "Jamie S A Carrow")
 
+    assert result == (FIRST, False)
     assert called == ["mark"]  # the (absent) web search is marked; no persist
     write_session = manager.sessions[1]
     assert write_session.writes == []
-    lock, lookup = write_session.statements
-    assert "pg_advisory_xact_lock" in str(lock)
-    assert _is_candidate_lookup(lookup)
+    # The lock is taken before the re-check reads.
+    assert "pg_advisory_xact_lock" in str(write_session.statements[0])
+    assert write_session.lookups == ["authors", "works"]
 
 
-@pytest.mark.parametrize("asked_author", ["Jamie S.A. Carrow", "Jamie S. A. Carrow", "jamie s a carrow"])
-def test_two_spellings_of_one_book_take_the_same_creation_lock(monkeypatch, asked_author):
-    """GH #95's lock serializes concurrent creators of one book. Keyed on the raw spelling,
-    two requests that differ by punctuation would both pass the re-check and both insert."""
-    assert two_phase._creation_lock_key("the mercy of tides!", asked_author) == two_phase._creation_lock_key(
-        TITLE, AUTHOR
-    )
-    assert two_phase._creation_lock_key("The Mercy of Tides (Saltmarsh, #1)", "JamieS.A.Carrow") == (
-        two_phase._creation_lock_key(TITLE, AUTHOR)
-    )
-    assert two_phase._creation_lock_key(TITLE, "Rowan Pell") != two_phase._creation_lock_key(TITLE, AUTHOR)
-    assert two_phase._creation_lock_key("The Mercy of Tides 2", AUTHOR) != two_phase._creation_lock_key(TITLE, AUTHOR)
+def _lock_keys_taken(monkeypatch, title: str, author: str) -> list[str]:
+    manager = _Manager([[], [(FIRST, title, author)]])
+    _enrich_past_the_scouts(monkeypatch, manager, title, author)
+    return manager.sessions[1].lock_keys
+
+
+def test_the_creation_lock_is_taken_on_the_folded_keys_not_on_the_spelling(monkeypatch):
+    """PR #295 review: the earlier test saw that a lock statement ran and never looked at its
+    key, so a lock keyed on the raw spelling passed. GH #95's lock serializes concurrent
+    creators of one book; two spellings of it must ask for the same key."""
+    one = _lock_keys_taken(monkeypatch, TITLE, AUTHOR)
+    other = _lock_keys_taken(monkeypatch, "the  MERCY of tides!", "Jamie S.A. Carrow")
+    different_book = _lock_keys_taken(monkeypatch, "The Mercy of Tides 2", AUTHOR)
+    different_author = _lock_keys_taken(monkeypatch, TITLE, "Rowan Pell")
+
+    assert one == other == ["mercy of tides|jamiesacarrow"]
+    assert one == two_phase._creation_lock_keys(TITLE, AUTHOR)
+    assert not set(one) & set(different_book)
+    assert not set(one) & set(different_author)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Emberwing", "Emberwing (The Cindermarch, #1)"),
+        ("Emberwing (The Cindermarch, #1)", "emberwing (the cindermarch #1)"),
+        # PR #295 review: the label written out as words. The lookup matches these two in
+        # full; a single key per title (the unlabelled one when there is a label) did not.
+        ("Emberwing The Cindermarch 1", "Emberwing (The Cindermarch, #1)"),
+        ("Butcher and Blackbird", "Butcher & Blackbird (The Ruinous Love Trilogy, #1)"),
+        ("Les Miserables", "Les Misérables"),
+    ],
+)
+def test_every_pair_the_lookup_treats_as_one_book_shares_a_creation_lock(one, other):
+    """Whenever the lookup would return one title's work for the other, their creators wait
+    for each other. Keys come sorted, so two creators taking two keys each cannot deadlock."""
+    assert two_phase.matching_work_id([(FIRST, one, AUTHOR)], other, "Jamie S.A. Carrow") == FIRST
+
+    keys_one = two_phase._creation_lock_keys(one, AUTHOR)
+    keys_other = two_phase._creation_lock_keys(other, "Jamie S.A. Carrow")
+
+    assert set(keys_one) & set(keys_other)
+    assert keys_one == sorted(keys_one) and keys_other == sorted(keys_other)
+
+
+def test_two_volumes_that_only_share_their_base_title_do_not_match_but_do_share_a_lock():
+    """Stated, not hidden: they wait for each other for a moment and are still two books."""
+    first, second = "Emberwing (The Cindermarch, #1)", "Emberwing (The Cindermarch, #2)"
+
+    assert two_phase.matching_work_id([(FIRST, first, AUTHOR)], second, AUTHOR) is None
+    assert set(two_phase._creation_lock_keys(first, AUTHOR)) & set(two_phase._creation_lock_keys(second, AUTHOR))

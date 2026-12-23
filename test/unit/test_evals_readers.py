@@ -24,7 +24,6 @@ from agentic_librarian.evals.readers import (
     clone_statements,
     edition_statement,
     seed_template_reader,
-    work_match_statement,
 )
 
 SEEDED_ON = date(2026, 12, 15)
@@ -259,23 +258,58 @@ def test_two_entries_landing_on_the_same_edition_and_day_fail_seeding(catalog: d
     assert session.added == []
 
 
-def test_resolve_matches_title_and_an_author_credited_as_author() -> None:
-    works = work_match_statement("  The Hobbit ", "J.R.R.  Tolkien")
-    editions = edition_statement(uuid4(), "audiobook")
+def test_resolve_book_finds_works_by_the_apps_rule_and_takes_the_one_with_most_tropes(monkeypatch) -> None:
+    """PR #295 review: seeding resolved a persona's book by case and whitespace only, so
+    "Emberwing" never found a catalog work stored as "Emberwing (The Cindermarch, #1)" although
+    the Librarian's own tools now do. The match is the app's (`two_phase.find_existing_works`,
+    held to a contributor credited as Author); among several, most tropes still wins."""
+    bare, labelled, edition = uuid4(), uuid4(), uuid4()
+    asked: dict[str, Any] = {}
 
-    sql = str(works.compile(dialect=postgresql.dialect()))
-    # The same normalisation the app's own dedup uses (enrichment/two_phase.py).
-    assert "trim(regexp_replace(lower(works.title)" in sql
-    assert "trim(regexp_replace(lower(authors.name)" in sql
-    assert "work_contributors.role = %(role_1)s" in sql
-    assert "count(DISTINCT work_tropes.trope_id)" in sql
-    assert "LEFT OUTER JOIN work_tropes" in sql
-    assert "ORDER BY count(DISTINCT work_tropes.trope_id) DESC, works.id" in sql
-    params = works.compile(dialect=postgresql.dialect()).params
-    assert "the hobbit" in params.values()
-    assert "j.r.r. tolkien" in params.values()
-    assert "Author" in params.values()
-    assert works.is_select
+    def find(session: Any, title: str, author: str, *, role: str | None = None) -> list[UUID]:
+        asked.update(title=title, author=author, role=role)
+        return [bare, labelled]
+
+    class _Reads:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        def execute(self, statement: Any) -> Any:
+            sql = " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
+            self.statements.append(sql)
+            if sql.startswith("SELECT editions.id"):
+                return type("R", (), {"scalar": lambda self: edition})()
+            return type("R", (), {"all": lambda self: [(labelled, 7), (bare, 0)]})()
+
+    monkeypatch.setattr(readers.two_phase, "find_existing_works", find)
+    session = _Reads()
+
+    book = readers.resolve_book(session, "Emberwing", "Jamie S.A. Carrow", "ebook")  # type: ignore[arg-type]
+
+    assert book == ResolvedBook(work_id=labelled, edition_id=edition, candidates=2)
+    assert asked == {"title": "Emberwing", "author": "Jamie S.A. Carrow", "role": "Author"}
+    ranking, edition_lookup = session.statements
+    assert ranking == (
+        "SELECT works.id, count(DISTINCT work_tropes.trope_id) AS count_1 FROM works"
+        " LEFT OUTER JOIN work_tropes ON work_tropes.work_id = works.id"
+        " WHERE works.id IN (__[POSTCOMPILE_id_1])"
+        " GROUP BY works.id ORDER BY count(DISTINCT work_tropes.trope_id) DESC, works.id"
+    )
+    assert edition_lookup.startswith("SELECT editions.id")
+
+
+def test_resolve_book_reads_nothing_more_for_a_book_the_catalog_lacks(monkeypatch) -> None:
+    monkeypatch.setattr(readers.two_phase, "find_existing_works", lambda session, title, author, *, role=None: [])
+
+    class _NoReads:
+        def execute(self, statement: Any) -> Any:
+            raise AssertionError("no query is needed for a book that matched nothing")
+
+    assert readers.resolve_book(_NoReads(), "No Such Book", "Nobody", "ebook") is None  # type: ignore[arg-type]
+
+
+def test_the_edition_of_a_read_is_that_formats_else_any() -> None:
+    editions = edition_statement(uuid4(), "audiobook")
 
     edition_sql = str(editions.compile(dialect=postgresql.dialect()))
     assert edition_sql.startswith("SELECT editions.id")
