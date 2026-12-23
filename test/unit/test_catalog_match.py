@@ -204,6 +204,38 @@ def test_a_whole_title_match_wins_over_a_match_without_the_series_label():
         assert two_phase.matching_work_id(rows, "Emberwing (The Cindermarch, #1)", AUTHOR) == FIRST
 
 
+def test_the_author_spelled_as_asked_wins_over_another_author_whose_name_folds_alike():
+    """PR #295 re-review: "Ali Smith" and "A. Li Smith" fold to one key. With a book of the
+    same title by each, asking for Ali Smith's returned the lowest id, which could be the
+    other author's. The credit spelled as asked (case and whitespace aside) now comes first,
+    whatever the ids and the row order."""
+    for hers, the_others in ((FIRST, SECOND), (SECOND, FIRST)):
+        rows = [(the_others, "Autumn", "A. Li Smith"), (hers, "Autumn", "Ali Smith")]
+        for ordered in (rows, rows[::-1]):
+            assert two_phase.matching_work_id(ordered, "autumn!", "Ali Smith") == hers
+            assert two_phase.matching_work_id(ordered, "autumn!", "  ali   SMITH ") == hers
+            assert two_phase.matching_work_id(ordered, "Autumn", "a. li smith") == the_others
+            assert two_phase.matching_work_ids(ordered, "autumn!", "Ali Smith") == [hers, the_others]
+    # Neither spelled as asked: the lowest id, as before.
+    rows = [(SECOND, "Autumn", "A. Li Smith"), (FIRST, "Autumn", "Ali Smith")]
+    assert two_phase.matching_work_id(rows, "Autumn", "ALI-SMITH") == FIRST
+
+
+def test_matches_say_which_works_are_spelled_as_asked():
+    """The eval seeding keeps the work the old rule found (PR #295 re-review): each match
+    says whether its title and one credit equal what was asked, case and whitespace aside."""
+    rows = [
+        (FIRST, "Emberwing (The Cindermarch, #1)", AUTHOR),
+        (SECOND, "Emberwing", "Jamie S.A. Carrow"),
+        (SECOND, "Emberwing", "Rowan Pell"),
+    ]
+
+    matches = two_phase.matching_works(rows, "  emberwing ", "jamie s.a. carrow")
+
+    assert [(m.work_id, m.spelled_as_asked) for m in matches] == [(SECOND, True), (FIRST, False)]
+    assert [m.spelled_as_asked for m in two_phase.matching_works(rows, "Emberwing", AUTHOR)] == [False, False]
+
+
 def test_no_candidates_is_no_work():
     assert two_phase.matching_work_id([], TITLE, AUTHOR) is None
 
@@ -429,6 +461,24 @@ def test_the_creation_lock_is_taken_on_the_folded_keys_not_on_the_spelling(monke
     assert one == two_phase._creation_lock_keys(TITLE, AUTHOR)
     assert not set(one) & set(different_book)
     assert not set(one) & set(different_author)
+
+
+def test_every_creation_lock_key_is_taken_before_the_recheck_reads(monkeypatch):
+    """PR #295 re-review: a labelled title has two keys, and nothing pinned that enrich_fast
+    takes both. Taking only the first leaves "Emberwing" and "Emberwing (The Cindermarch,
+    #1)" on different locks again. Both, in sorted order, and before the lookup."""
+    title = "Emberwing (The Cindermarch, #1)"
+    manager = _Manager([[], [(FIRST, title, AUTHOR)]])
+
+    _enrich_past_the_scouts(monkeypatch, manager, title, AUTHOR)
+
+    write_session = manager.sessions[1]
+    expected = ["emberwing the cindermarch 1|jamiesacarrow", "emberwing|jamiesacarrow"]
+    assert write_session.lock_keys == expected == two_phase._creation_lock_keys(title, AUTHOR)
+    kinds = ["lock" if "pg_advisory_xact_lock" in str(s) else "lookup" for s in write_session.statements]
+    assert kinds == ["lock", "lock", "lookup", "lookup"]
+    # A bare request for the same book asks for one of those two keys.
+    assert set(two_phase._creation_lock_keys("Emberwing", "Jamie S.A. Carrow")) < set(expected)
 
 
 @pytest.mark.parametrize(

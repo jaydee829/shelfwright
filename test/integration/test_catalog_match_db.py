@@ -266,3 +266,18 @@ def test_the_lookup_matches_a_role_only_when_asked_to(db):
         assert two_phase.find_existing_works(session, "translated tides", "Rowan Pell", role="Author") == []
         assert two_phase.find_existing_works(session, "translated tides", "Nobody") == []
         assert two_phase.find_existing_works(session, "translated tides", "  ") == []
+
+
+def test_the_author_spelled_as_asked_is_the_one_whose_book_is_returned(db, engine, catalog):
+    """PR #295 re-review: two authors whose names fold alike, each with a book of this title.
+    The ids are random, so this passes by luck half the time on the old ranking; the unit test
+    drives both id orders."""
+    the_others = _seed(db, title="Autumn", author="A. Li Smith")
+    hers = _seed(db, title="Autumn", author="Ali Smith")
+    before = _state(engine)
+
+    assert two_phase.enrich_fast("autumn!", "  ali   SMITH ", "ebook") == (hers, False)
+    assert two_phase.enrich_fast("Autumn", "a. li smith", "ebook") == (the_others, False)
+
+    assert catalog.asked == []
+    assert _state(engine) == before

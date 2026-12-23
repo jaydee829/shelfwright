@@ -122,7 +122,8 @@ class ResolvedBook:
         work_id: The chosen work.
         edition_id: The edition a read is logged against, or None if the work has none
             (or none was asked for).
-        candidates: How many works matched; above one, the one with the most tropes won.
+        candidates: How many works matched. Above one: the one with the most tropes among
+            those spelled as asked won, or among all of them when none is (`resolve_book`).
     """
 
     work_id: UUID
@@ -138,7 +139,7 @@ class SeedReport:
         user_id: The template user's id.
         resolved: History entries written.
         unresolved: History ``(title, author)`` pairs not found, and so not written.
-        ambiguous: Books that matched several works (the one with the most tropes was used).
+        ambiguous: Books that matched several works (see `ResolvedBook.candidates` for which was used).
     """
 
     user_id: UUID
@@ -158,7 +159,7 @@ def work_rank_statement(work_ids: list[UUID]) -> Select[Any]:
     """The given works, best first: more trope links wins; the id breaks a tie.
 
     Args:
-        work_ids: The works a (title, author) names (`two_phase.find_existing_works`).
+        work_ids: The works a (title, author) names (`two_phase.find_work_matches`).
 
     Returns:
         A select of ``(work_id, trope_count)``.
@@ -206,13 +207,18 @@ def resolve_book(session: Session, title: str, author: str, fmt: str | None = No
     # The works the app itself takes for this book (GH #285), where the name is credited as
     # Author. Before, case and whitespace only: a persona's "Fourth Wing" did not find a
     # catalog work stored as "Fourth Wing (The Empyrean, #1)".
-    work_ids = two_phase.find_existing_works(session, title, author, role=AUTHOR_ROLE)
-    if not work_ids:
+    matches = two_phase.find_work_matches(session, title, author, role=AUTHOR_ROLE)
+    if not matches:
         return None
-    rows = session.execute(work_rank_statement(work_ids)).all()
+    # A re-seed must not move a reader's history: a book the old rule already found resolves
+    # to the same work as before. Works spelled as asked are exactly the old rule's matches,
+    # so they are ranked among themselves, as they were; a work found only by the wider rule
+    # (a labelled duplicate, perhaps with more tropes) is used only when there is none.
+    as_asked = [match.work_id for match in matches if match.spelled_as_asked]
+    rows = session.execute(work_rank_statement(as_asked or [match.work_id for match in matches])).all()
     work_id = rows[0][0]
     edition_id = session.execute(edition_statement(work_id, fmt)).scalar() if fmt is not None else None
-    return ResolvedBook(work_id=work_id, edition_id=edition_id, candidates=len(rows))
+    return ResolvedBook(work_id=work_id, edition_id=edition_id, candidates=len(matches))
 
 
 def read_seeded_on(session: Session) -> date | None:

@@ -258,31 +258,46 @@ def test_two_entries_landing_on_the_same_edition_and_day_fail_seeding(catalog: d
     assert session.added == []
 
 
-def test_resolve_book_finds_works_by_the_apps_rule_and_takes_the_one_with_most_tropes(monkeypatch) -> None:
-    """PR #295 review: seeding resolved a persona's book by case and whitespace only, so
-    "Emberwing" never found a catalog work stored as "Emberwing (The Cindermarch, #1)" although
-    the Librarian's own tools now do. The match is the app's (`two_phase.find_existing_works`,
-    held to a contributor credited as Author); among several, most tropes still wins."""
-    bare, labelled, edition = uuid4(), uuid4(), uuid4()
+class _Reads:
+    """A session that answers the ranking with the trope counts given and the edition lookup."""
+
+    def __init__(self, tropes: dict[UUID, int], edition: UUID) -> None:
+        self._tropes, self._edition = tropes, edition
+        self.statements: list[str] = []
+        self.ranked: list[list[UUID]] = []
+
+    def execute(self, statement: Any) -> Any:
+        compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
+        sql = " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
+        self.statements.append(sql)
+        if sql.startswith("SELECT editions.id"):
+            edition = self._edition
+            return type("R", (), {"scalar": lambda self: edition})()
+        asked = [value for value in compiled.params.values() if isinstance(value, UUID)]
+        self.ranked.append(asked)
+        rows = sorted(((w, self._tropes[w]) for w in asked), key=lambda row: (-row[1], str(row[0])))
+        return type("R", (), {"all": lambda self: rows})()
+
+
+def _matches(monkeypatch, *found: tuple[UUID, bool]) -> dict[str, Any]:
     asked: dict[str, Any] = {}
 
-    def find(session: Any, title: str, author: str, *, role: str | None = None) -> list[UUID]:
+    def find(session: Any, title: str, author: str, *, role: str | None = None) -> list[Any]:
         asked.update(title=title, author=author, role=role)
-        return [bare, labelled]
+        return [readers.two_phase.WorkMatch(work_id, as_asked) for work_id, as_asked in found]
 
-    class _Reads:
-        def __init__(self) -> None:
-            self.statements: list[str] = []
+    monkeypatch.setattr(readers.two_phase, "find_work_matches", find)
+    return asked
 
-        def execute(self, statement: Any) -> Any:
-            sql = " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
-            self.statements.append(sql)
-            if sql.startswith("SELECT editions.id"):
-                return type("R", (), {"scalar": lambda self: edition})()
-            return type("R", (), {"all": lambda self: [(labelled, 7), (bare, 0)]})()
 
-    monkeypatch.setattr(readers.two_phase, "find_existing_works", find)
-    session = _Reads()
+def test_resolve_book_finds_a_work_stored_with_its_series_label(monkeypatch) -> None:
+    """PR #295 review: seeding resolved a persona's book by case and whitespace only, so
+    "Emberwing" never found a catalog work stored as "Emberwing (The Cindermarch, #1)" although
+    the Librarian's own tools now do. The match is the app's (`two_phase.find_work_matches`,
+    held to a contributor credited as Author); among several, most tropes wins."""
+    labelled, other_label, edition = uuid4(), uuid4(), uuid4()
+    asked = _matches(monkeypatch, (other_label, False), (labelled, False))
+    session = _Reads({labelled: 7, other_label: 2}, edition)
 
     book = readers.resolve_book(session, "Emberwing", "Jamie S.A. Carrow", "ebook")  # type: ignore[arg-type]
 
@@ -298,8 +313,24 @@ def test_resolve_book_finds_works_by_the_apps_rule_and_takes_the_one_with_most_t
     assert edition_lookup.startswith("SELECT editions.id")
 
 
+def test_resolve_book_keeps_the_work_the_old_rule_found_over_a_duplicate_with_more_tropes(monkeypatch) -> None:
+    """PR #295 re-review: the wider match must not move a persona's book. "Emberwing" resolved
+    to the bare work before; a labelled duplicate with more tropes is now a candidate too, and
+    ranking all of them by tropes would re-seed the reader's history onto another work. Works
+    spelled as asked are ranked among themselves only, exactly as before."""
+    bare, bare_twin, labelled, edition = uuid4(), uuid4(), uuid4(), uuid4()
+    _matches(monkeypatch, (bare, True), (labelled, False), (bare_twin, True))
+    session = _Reads({bare: 1, bare_twin: 3, labelled: 9}, edition)
+
+    book = readers.resolve_book(session, "Emberwing", "Jamie S.A. Carrow", "ebook")  # type: ignore[arg-type]
+
+    # Most tropes among the two the old rule matched; the labelled work is not ranked at all.
+    assert book == ResolvedBook(work_id=bare_twin, edition_id=edition, candidates=3)
+    assert [sorted(ids, key=str) for ids in session.ranked] == [sorted([bare, bare_twin], key=str)]
+
+
 def test_resolve_book_reads_nothing_more_for_a_book_the_catalog_lacks(monkeypatch) -> None:
-    monkeypatch.setattr(readers.two_phase, "find_existing_works", lambda session, title, author, *, role=None: [])
+    _matches(monkeypatch)
 
     class _NoReads:
         def execute(self, statement: Any) -> Any:

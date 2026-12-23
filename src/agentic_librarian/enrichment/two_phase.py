@@ -104,7 +104,9 @@ def _normalized_col(col):
 #
 # RESIDUALS:
 # - Every lookup reads (id, name) of the whole `authors` table (709 rows in prod, 2026-12-23).
-#   Narrowing by name in SQL would need the fold in SQL, and the database has no accent fold.
+#   Narrowing by name in SQL would need the name fold written a second time, in SQL
+#   (Postgres has `normalize()` and the `unaccent` extension), and the two kept in step: a
+#   difference between them is a row the rule accepts and the query never returns.
 # - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History", and so
 #   "First Lie Wins" is not "First Lie Wins: A Novel" either. `record_guard.strip_labels` holds
 #   a closed list of such kind-of-book labels, but it also drops ": A Graphic Novel" and is
@@ -178,7 +180,7 @@ def author_names_select() -> Select:
 
 def works_by_authors_select(author_ids: Collection[UUID], role: str | None = None) -> Select:
     """(work id, work title, contributor name) for every work one of `author_ids` is credited
-    on, one row per credit; `matching_work_ids` applies the title rule.
+    on, one row per credit; `matching_works` applies the title rule.
 
     Args:
         author_ids: The authors whose name matched.
@@ -194,7 +196,20 @@ def works_by_authors_select(author_ids: Collection[UUID], role: str | None = Non
     return statement if role is None else statement.where(WorkContributor.role == role)
 
 
-def matching_work_ids(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[UUID]:
+class WorkMatch(NamedTuple):
+    """A catalog work that is the book asked for.
+
+    Attributes:
+        work_id: The work.
+        spelled_as_asked: Its title and one of its credits equal the title and author asked
+            for, ignoring case and whitespace only: the match the lookup made before #285.
+    """
+
+    work_id: UUID
+    spelled_as_asked: bool
+
+
+def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[WorkMatch]:
     """The works among `rows` that are the book asked for (the rule above), best first.
 
     Args:
@@ -203,30 +218,41 @@ def matching_work_ids(rows: Iterable[tuple[UUID, str, str]], title: str, author:
         author: The author asked for.
 
     Returns:
-        First the work spelled as asked ignoring case and whitespace (the work the lookup
-        returned before #285), then one whose whole title matches before one that matches
-        without a series label, then the lowest id. The same order for every caller, whatever
-        order the rows arrive in.
+        In this order, each ignoring case and whitespace where it says "as asked":
+        1. a work whose title and credit are both spelled as asked (the work the lookup
+           returned before #285);
+        2. a work whose credit is spelled as asked: two different authors can fold to one
+           name ("Ali Smith" / "A. Li Smith"), and the one named comes first;
+        3. a work whose whole title matches, before one that matches without a series label;
+        4. the lowest id.
+        The same order for every caller, whatever order the rows arrive in.
     """
     wanted_title, wanted_author = _title_keys(title), _author_key(author)
-    as_asked = (_normalize(title), _normalize(author))
-    ranks: dict[UUID, tuple[bool, bool]] = {}
+    asked_title, asked_author = _normalize(title), _normalize(author)
+    ranks: dict[UUID, tuple[bool, bool, bool]] = {}
     for work_id, work_title, name in rows:
         keys = _title_keys(work_title)
         if _author_key(name) != wanted_author or not _same_title(keys, wanted_title):
             continue
-        rank = ((_normalize(work_title), _normalize(name)) != as_asked, keys.full != wanted_title.full)
+        other_author = _normalize(name) != asked_author
+        rank = (other_author or _normalize(work_title) != asked_title, other_author, keys.full != wanted_title.full)
         ranks[work_id] = min(rank, ranks.get(work_id, rank))
-    return sorted(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
+    ordered = sorted(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
+    return [WorkMatch(work_id, spelled_as_asked=not ranks[work_id][0]) for work_id in ordered]
+
+
+def matching_work_ids(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[UUID]:
+    """The ids of `matching_works`, in its order."""
+    return [match.work_id for match in matching_works(rows, title, author)]
 
 
 def matching_work_id(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> UUID | None:
-    """The best of `matching_work_ids`, or None."""
+    """The best of `matching_works`, or None."""
     return next(iter(matching_work_ids(rows, title, author)), None)
 
 
-def find_existing_works(session: Session, title: str, author: str, *, role: str | None = None) -> list[UUID]:
-    """The ids of the catalog works that are `title` by `author`, best first; usually one.
+def find_work_matches(session: Session, title: str, author: str, *, role: str | None = None) -> list[WorkMatch]:
+    """The catalog works that are `title` by `author`, best first; usually one.
 
     Two queries (see above); one when no author's name matches, none for a blank author.
 
@@ -244,7 +270,12 @@ def find_existing_works(session: Session, title: str, author: str, *, role: str 
     ]
     if not author_ids:
         return []
-    return matching_work_ids(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
+    return matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
+
+
+def find_existing_works(session: Session, title: str, author: str, *, role: str | None = None) -> list[UUID]:
+    """The ids of `find_work_matches`, in its order."""
+    return [match.work_id for match in find_work_matches(session, title, author, role=role)]
 
 
 def find_existing_work(session: Session, title: str, author: str) -> UUID | None:

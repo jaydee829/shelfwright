@@ -12,6 +12,30 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
+- **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
+  catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and
+  in prod 22 pairs such as "Fourth Wing" beside "Fourth Wing (The Empyrean, #1)". Reader rules
+  are keyed by work id, so already read, Not for me and the cooldown did not apply to the copy.
+- **Root Cause**: `two_phase.enrich_fast` looked the book up by `_normalize` (case and
+  whitespace only) on both title and author name. A Goodreads import stores the title cell as
+  written, series label included (`imports/parsing.parse_rows` → `Work(title=row["Title"])`);
+  chat asks with the bare title. The #95 creation lock was keyed on the same raw spelling.
+- **Solution**: `two_phase.find_existing_work`: titles compared by `title_match.fold_title`,
+  one side allowed to drop a trailing "(Series, #N)" label (`without_series_label`); author
+  names compared without case, spacing, punctuation or decomposable accents
+  (`narrators.name_words`). Two column-explicit queries (every author's id and name, then the
+  matching authors' works); both folds run in Python. The creation lock is taken on the same
+  folded keys. `update_reading_status` and the eval seeding (`evals/readers.resolve_book`)
+  resolve through it too: with two rules, a book stored in the Goodreads form was "not found"
+  by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
+  are not changed.
+- **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
+  History", and so ": A Novel" too). UK/US titles, the existing duplicates (works-merge tool),
+  the reader rules themselves and new author rows for a variant spelling (persist matches
+  author rows by case only, ADR-082) are not covered: see the residuals above
+  `find_existing_work`.
+
 ### 2026-12-23 - The author style radar could draw a spoke that rested on one book (GH #267)
 - **Issue**: The author overlay on the Analysis radar (GH #71) needs three of the reader's books by the author to carry a scale tag. A tagged book can lack a tag on some scale, so an author could have three tagged books and only one with a Warmth tag: the overlay then drew that one book's tag as the author's Warmth, beside spokes that rested on three books. Changing that book's tag moved the spoke from rim to centre. Found by reading the aggregation, not from a reader's report.
 - **Root Cause**: `author_radars` counted distinct books with ANY scale tag, then only checked that each drawn axis had a score at all. Evidence was never counted per axis.
@@ -365,27 +389,3 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the app uses, not just a model listing. The real fix is #193 (move off 2.5 Flash). Cloud
   Run resolves a `:latest` secret when an instance starts, so a bad latest version can reach
   new instances and jobs before any redeploy.
-
-### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
-- **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
-  catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and
-  in prod 22 pairs such as "Fourth Wing" beside "Fourth Wing (The Empyrean, #1)". Reader rules
-  are keyed by work id, so already read, Not for me and the cooldown did not apply to the copy.
-- **Root Cause**: `two_phase.enrich_fast` looked the book up by `_normalize` (case and
-  whitespace only) on both title and author name. A Goodreads import stores the title cell as
-  written, series label included (`imports/parsing.parse_rows` → `Work(title=row["Title"])`);
-  chat asks with the bare title. The #95 creation lock was keyed on the same raw spelling.
-- **Solution**: `two_phase.find_existing_work`: titles compared by `title_match.fold_title`,
-  one side allowed to drop a trailing "(Series, #N)" label (`without_series_label`); author
-  names compared without case, spacing, punctuation or decomposable accents
-  (`narrators.name_words`). Two column-explicit queries (every author's id and name, then the
-  matching authors' works); both folds run in Python. The creation lock is taken on the same
-  folded keys. `update_reading_status` and the eval seeding (`evals/readers.resolve_book`)
-  resolve through it too: with two rules, a book stored in the Goodreads form was "not found"
-  by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
-  are not changed.
-- **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
-  History", and so ": A Novel" too). UK/US titles, the existing duplicates (works-merge tool),
-  the reader rules themselves and new author rows for a variant spelling (persist matches
-  author rows by case only, ADR-082) are not covered: see the residuals above
-  `find_existing_work`.
