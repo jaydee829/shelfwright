@@ -163,6 +163,190 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
         assert transcript.messages_with_recommendations(ctx) == [{"role": "assistant", "content": "reply"}]
 
 
+# --- GH #293: storing a reply moves the rows its turn re-pitched ---------------------------------
+
+
+def _shown_pitch(store_db, conversation_id, turn_id, title="Asked Again"):
+    """A catalog work pitched under `turn_id`; returns (work id, pitch id)."""
+    from agentic_librarian.core.user_context import DEFAULT_USER_ID
+    from agentic_librarian.db.models import Suggestions, Work
+
+    with store_db.get_session() as session:
+        work = Work(title=title)
+        session.add(work)
+        session.flush()
+        pitch = Suggestions(
+            user_id=DEFAULT_USER_ID,
+            work_id=work.id,
+            status="Suggested",
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            turn_position=0,
+        )
+        session.add(pitch)
+        session.flush()
+        return work.id, pitch.id
+
+
+def _shown_under(store_db, pitch_id) -> tuple:
+    from agentic_librarian.db.models import Suggestions
+
+    with store_db.get_session() as session:
+        row = session.get(Suggestions, pitch_id)
+        return row.turn_id, row.conversation_id, row.turn_position
+
+
+def test_storing_the_reply_moves_the_rows_its_turn_repitched(store_db):
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+
+    with as_turn(conversation_id, turn):
+        turn_context.pending_moves()[pitch_id] = 3
+        transcript.append_message(conversation_id, "user", "that one again please")
+        # the reader's message is not the reply: the card has not moved
+        assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+        transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (turn, conversation_id, 3)
+    assert transcript.turn_recommendations(old_turn) == []
+    assert [i["work_id"] for i in transcript.turn_recommendations(turn)] == [str(work_id)]
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "that one again please", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[], [], [str(work_id)]]
+
+
+def test_a_reply_that_is_not_stored_moves_nothing(store_db):
+    """The reply and the moves are one transaction: a refused write leaves the card where it is."""
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+    from agentic_librarian.db.models import Conversation, Message
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    _work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    with store_db.get_session() as session:
+        session.add(User(id=OTHER_USER, email="other@example.test"))
+        session.flush()
+        theirs = Conversation(user_id=OTHER_USER)
+        session.add(theirs)
+        session.flush()
+        their_conversation = theirs.id
+
+    with as_turn(their_conversation, turn):
+        turn_context.pending_moves()[pitch_id] = 0
+        with pytest.raises(PermissionError):
+            transcript.append_message(their_conversation, "assistant", "not mine to write", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    with store_db.get_session() as session:
+        assert session.query(Message).filter(Message.conversation_id == their_conversation).count() == 0
+
+
+def test_a_move_that_fails_is_taken_back_alone_and_the_reply_is_stored(store_db, monkeypatch):
+    """The move runs in a savepoint: a failure after its UPDATE ran rolls back the UPDATE and
+    nothing else. The reader keeps the reply; the card stays under the reply that showed it."""
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    real_move = transcript.pitches.move_to_reply
+
+    def _move_then_fail(session, **kwargs):
+        real_move(session, **kwargs)
+        raise RuntimeError("failed after the row was updated")
+
+    monkeypatch.setattr(transcript.pitches, "move_to_reply", _move_then_fail)
+
+    with as_turn(conversation_id, turn):
+        turn_context.pending_moves()[pitch_id] = 3
+        transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[str(work_id)], []]
+
+
+def test_a_presenting_lock_held_elsewhere_does_not_hold_back_the_reply(store_db, monkeypatch, caplog):
+    """PR #297 review. Storing a reply took no lock before GH #293; the move now takes the
+    reader's presenting lock, and a lock WAIT is not an error. With that lock held by another
+    transaction that never lets go (a stuck presenting call in another tab), the reply must
+    still be stored after a bounded wait: the move is given up, the card stays under the
+    reply that showed it, and a warning says so.
+
+    This is also what pins that `lock_timeout` cancels a wait for an ADVISORY lock, which
+    the manual does not state. If it did not, the write would still be waiting when this
+    test stops waiting for it."""
+    import threading
+    import time
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+    from agentic_librarian.core.user_context import DEFAULT_USER_ID
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+    from agentic_librarian.pitches import service as pitches
+
+    monkeypatch.setattr(pitches, "MOVE_LOCK_TIMEOUT_MS", 300)
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    outcome: dict = {}
+
+    def _store_the_reply():
+        # a new thread starts with an empty context: the reader and the turn are set here
+        with as_user(DEFAULT_USER_ID), as_turn(conversation_id, turn):
+            turn_context.pending_moves()[pitch_id] = 3
+            started = time.monotonic()
+            try:
+                transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+            except Exception as error:  # noqa: BLE001 - reported by the assertions below
+                outcome["error"] = error
+            outcome["seconds"] = time.monotonic() - started
+
+    holder = Session(store_db.engine)
+    thread = threading.Thread(target=_store_the_reply)
+    try:
+        assert advisory_xact_lock(holder, pitches.PRESENT_LOCK_NAMESPACE, str(DEFAULT_USER_ID)) is True
+        with caplog.at_level("WARNING", logger=transcript.logger.name):
+            thread.start()
+            thread.join(timeout=10)
+            stored_while_the_lock_was_held = not thread.is_alive()
+    finally:
+        holder.rollback()
+        holder.close()
+        thread.join(timeout=15)
+
+    assert stored_while_the_lock_was_held, "storing the reply waited for the presenting lock without limit"
+    assert "error" not in outcome
+    assert 0.25 <= outcome["seconds"] < 10  # it did wait, for about the limit
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[str(work_id)], []]
+    (record,) = [r for r in caplog.records if r.name == transcript.logger.name]
+    assert record.getMessage() == "could not move the turn's re-pitched rows; they stay under the earlier reply"
+    assert getattr(record.exc_info[1].orig, "pgcode", None) == "55P03"  # lock_not_available
+
+
 # --- GH #264: dormant and expired conversations --------------------------------------------
 #
 # The clock is injected (`now=`). Seeded rows sit before _NOW; rows the store creates itself

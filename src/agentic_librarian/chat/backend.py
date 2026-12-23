@@ -13,9 +13,14 @@ to know which provider is behind a turn:
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
 4. Turn context: ``run_turn`` sets the reader, conversation and turn ContextVars before it
    opens the backend (the request carries no turn id), and the backend runs every tool,
-   sub-agents' tools and parallel calls included, in a context that inherits them. A
-   backend holds no state shared between turns, so two readers' turns can run at once on
-   one instance.
+   sub-agents' tools and parallel calls included, in a context that inherits them. One of
+   them is mutable: the turn's note of the cards it will move when its reply is stored
+   (``core.turn_context.pending_moves``, GH #293) is a dict the tools write to and
+   ``run_turn`` reads, so the tools must be handed that very object (a context copied from
+   the turn's, as ``asyncio.to_thread`` makes, shares it); a backend whose tools run in
+   another process, or in a context built from scratch, must carry those writes back
+   before the reply is stored. A backend holds no state shared between turns, so two
+   readers' turns can run at once on one instance.
 5. Errors: a provider failure surfaces as a :class:`ChatBackendError` with a kind from
    :data:`ERROR_KINDS` and a message that is safe to log.
 

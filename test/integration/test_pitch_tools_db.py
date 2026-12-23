@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from agentic_librarian.core import turn_context
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
 from agentic_librarian.db.models import (
@@ -232,6 +233,7 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
 
     with as_turn(conversation, turn):
         out = mcp_server.present_recommendations([_pick(work_id, "You asked for it.", reader_asked=True)])
+        owed = dict(turn_context.pending_moves())
 
     assert out == {
         "presented": [
@@ -251,10 +253,96 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
     (row,) = _pitches(manager)  # the same row, refreshed: never a second one
     assert row["id"] == before["id"]
     assert row["status"] == "Suggested"
-    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (turn, conversation, 0)
+    # GH #293: the row stays where it is shown; the turn owes its move to the reply it has
+    # not stored yet (test_chat_api.py drives the whole turn)
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (old_turn, None, 4)
+    assert owed == {before["id"]: 0}
     assert row["justification"] == "You asked for it."
     assert row["suggested_at"] > before["suggested_at"]
     assert (row["verdict_at"] is not None) is (status == "Dismissed")
+    _no_side_effects(manager)
+
+
+def test_a_retry_in_the_turn_that_repitched_a_book_is_not_refused_and_keeps_its_place(manager):
+    """GH #293. The re-pitched row still carries the earlier reply's turn id, so the rules
+    that ask "pitched in this turn?" go by what the turn re-pitched: the retry that shortens
+    a refused justification is not refused by the cooldown the first call restarted, keeps
+    the reasons it does not resend, and takes no second position; a later book in the turn
+    takes the next one."""
+    asked, fresh, later = _troped_work(manager, "Asked Again"), _work(manager, "Fresh"), _work(manager, "Later")
+    _history(manager, "The Martian", rating=5)
+    old_turn, old_conversation = uuid4(), uuid4()
+    before = _seed_pitch(
+        manager, asked, days_ago=3, turn_id=old_turn, conversation_id=old_conversation, turn_position=4
+    )
+    turn = uuid4()
+
+    with as_turn(uuid4(), turn):
+        first = mcp_server.present_recommendations(
+            [
+                _pick(asked, "x" * 501, reader_asked=True, because_tropes=["Heist"], because_title="The Martian"),
+                _pick(fresh),
+            ]
+        )
+        retry = mcp_server.present_recommendations([_pick(asked, "A short one.")])  # no reader_asked, no reasons
+        third = mcp_server.present_recommendations([_pick(later)])
+        owed = dict(turn_context.pending_moves())
+
+    assert first["refused"] == [] and "note" in first["presented"][0]
+    assert retry["refused"] == []
+    (item,) = retry["presented"]
+    assert "note" not in item
+    assert (item["because_tropes"], item["because_title"]) == (["Heist"], "The Martian")
+    assert third["refused"] == []
+    rows = {str(r["work_id"]): r for r in _pitches(manager)}
+    assert set(rows) == {asked, fresh, later}
+    row = rows[asked]
+    assert row["id"] == before["id"]
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (old_turn, old_conversation, 4)
+    assert (row["justification"], row["because_tropes"], row["because_title"]) == (
+        "A short one.",
+        ["Heist"],
+        "The Martian",
+    )
+    assert row["suggested_at"] > before["suggested_at"]
+    assert owed == {before["id"]: 0}  # its place under the reply to come: first, where it was presented
+    assert [(rows[w]["turn_id"], rows[w]["turn_position"]) for w in (fresh, later)] == [(turn, 1), (turn, 2)]
+    assert _entries(manager) == []
+
+
+def test_a_repitch_in_a_later_turn_without_reader_asked_is_still_refused(manager):
+    """The same-turn exemption is for the turn that re-pitched the row, no other."""
+    work_id = _work(manager)
+    _seed_pitch(manager, work_id, days_ago=3, turn_id=uuid4(), turn_position=0)
+
+    with as_turn(uuid4(), uuid4()):
+        accepted = mcp_server.present_recommendations([_pick(work_id, reader_asked=True)])
+    with as_turn(uuid4(), uuid4()):
+        refused = mcp_server.present_recommendations([_pick(work_id)])
+        owed = dict(turn_context.pending_moves())
+
+    assert accepted["refused"] == []
+    assert [(r["work_id"], r["reason"]) for r in refused["refused"]] == [(work_id, "cooldown")]
+    assert owed == {}
+
+
+def test_a_repitch_with_no_turn_leaves_the_row_under_its_reply(manager):
+    """GH #293: with no turn (the CLI, the Claude backend) there is no reply to move the row
+    to, so it stays under the reply that shows it instead of losing its turn."""
+    work_id = _work(manager)
+    old_turn, old_conversation = uuid4(), uuid4()
+    before = _seed_pitch(
+        manager, work_id, days_ago=3, turn_id=old_turn, conversation_id=old_conversation, turn_position=2
+    )
+
+    out = mcp_server.present_recommendations([_pick(work_id, "You asked for it.", reader_asked=True)])
+
+    assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [work_id]
+    (row,) = _pitches(manager)
+    assert row["id"] == before["id"]
+    assert (row["turn_id"], row["conversation_id"], row["turn_position"]) == (old_turn, old_conversation, 2)
+    assert (row["justification"], row["status"]) == ("You asked for it.", "Suggested")
+    assert row["suggested_at"] > before["suggested_at"]
     _no_side_effects(manager)
 
 

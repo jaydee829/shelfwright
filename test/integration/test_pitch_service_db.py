@@ -246,19 +246,126 @@ def test_record_pitch_refreshes_instead_of_inserting(session, work_id):
     assert row.id == pitch_id
     assert count(session, Suggestions) == 1
     after = _row(session, pitch_id)
-    assert _changed(before, after) == {
-        "suggested_at",
-        "turn_id",
-        "conversation_id",
-        "turn_position",
-        "justification",
-    }
+    # GH #293: the row stays under the reply that shows it (`move_to_reply` moves it when the
+    # new reply is stored), so a re-pitch changes the pitch and nothing about where it is shown
+    assert _changed(before, after) == {"suggested_at", "justification"}
     assert after["suggested_at"] == NOW
-    assert after["turn_id"] == turn
-    assert after["conversation_id"] == conv
-    assert after["turn_position"] == 3
+    assert (after["turn_id"], after["conversation_id"], after["turn_position"]) == (old_turn, old_conv, 0)
     assert after["justification"] == "A new reason."
     assert after["status"] == "Suggested" and after["context"] == "chat" and after["id"] == pitch_id
+
+
+def test_move_to_reply_moves_only_the_named_pitches_of_this_reader(session, work_id, caplog):
+    """GH #293: every column the move promises, and nothing else: not another pitch of the
+    reader's, not another reader's pitch even when its id is named. A named row that did not
+    move is reported (PR #297 review)."""
+    other_work = make_work(session, "Another Book", "Bea Author")
+    stranger = make_user(session)
+    session.commit()
+    old_turn, old_conv = uuid4(), uuid4()
+    moved_id = _pitch(session, work_id, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=4)
+    left_id = _pitch(session, other_work, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=5)
+    theirs_id = _pitch(session, work_id, user_id=stranger, turn_id=old_turn, conversation_id=old_conv, turn_position=0)
+    before = {pid: _row(session, pid) for pid in (moved_id, left_id, theirs_id)}
+    conv, turn = uuid4(), uuid4()
+
+    with caplog.at_level("WARNING", logger=service.logger.name):
+        service.move_to_reply(
+            session, user_id=ME, conversation_id=conv, turn_id=turn, positions={moved_id: 1, theirs_id: 0}
+        )
+    session.commit()
+
+    assert [r.getMessage() for r in caplog.records if r.name == service.logger.name] == [
+        f"moved 1 of the 2 re-pitched rows noted for the reply of turn {turn}"
+    ]
+    after = {pid: _row(session, pid) for pid in before}
+    assert _changed(before[moved_id], after[moved_id]) == {"turn_id", "conversation_id", "turn_position"}
+    assert (after[moved_id]["turn_id"], after[moved_id]["conversation_id"], after[moved_id]["turn_position"]) == (
+        turn,
+        conv,
+        1,
+    )
+    assert after[left_id] == before[left_id]
+    assert after[theirs_id] == before[theirs_id]
+    assert count(session, Suggestions) == 3
+    assert count(session, ToRead) == 0 and history_count(session) == 0
+
+
+def test_move_to_reply_puts_the_transactions_lock_timeout_back(session, work_id, monkeypatch, caplog):
+    """PR #297 review: the move's short lock_timeout is SET LOCAL, which lasts to the end of
+    the transaction. It must not be what the rest of the transaction waits with."""
+    monkeypatch.setattr(service, "MOVE_LOCK_TIMEOUT_MS", 300)
+    pitch_id = _pitch(session, work_id, days_ago=3, turn_id=uuid4(), turn_position=0)
+    session_default = session.execute(text("SHOW lock_timeout")).scalar()
+    session.commit()
+    turn = uuid4()
+
+    session.execute(text("SET LOCAL lock_timeout = '7s'"))
+    with caplog.at_level("WARNING", logger=service.logger.name), session.begin_nested():
+        service.move_to_reply(session, user_id=ME, conversation_id=uuid4(), turn_id=turn, positions={pitch_id: 0})
+    # the savepoint was released, not rolled back: only the explicit restore can explain 7s
+    assert session.execute(text("SHOW lock_timeout")).scalar() == "7s"
+    session.commit()
+
+    assert session.execute(text("SHOW lock_timeout")).scalar() == session_default
+    assert _row(session, pitch_id)["turn_id"] == turn
+    assert [r for r in caplog.records if r.name == service.logger.name] == []  # every noted row moved
+
+
+def test_move_to_reply_gives_up_on_a_held_presenting_lock_and_the_savepoint_undoes_its_timeout(
+    manager, session, work_id, monkeypatch
+):
+    """PR #297 review. The reader's presenting lock is held by another transaction that
+    never lets go. The move raises lock_not_available after its own short limit, and rolling
+    back to the caller's savepoint leaves the transaction usable, with the lock_timeout it
+    had before and the row where it was."""
+    from sqlalchemy.exc import OperationalError
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+
+    monkeypatch.setattr(service, "MOVE_LOCK_TIMEOUT_MS", 300)
+    old_turn = uuid4()
+    pitch_id = _pitch(session, work_id, days_ago=3, turn_id=old_turn, turn_position=4)
+    before = _row(session, pitch_id)
+    session.commit()
+    holder = Session(manager.engine)
+    try:
+        assert advisory_xact_lock(holder, service.PRESENT_LOCK_NAMESPACE, str(ME)) is True
+        session.execute(text("SET LOCAL lock_timeout = '7s'"))
+        # If lock_timeout did not cancel a wait for an advisory lock, this would end the
+        # wait instead (57014, not 55P03) and the test would fail rather than hang.
+        session.execute(text("SET LOCAL statement_timeout = '20s'"))
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as raised, session.begin_nested():
+            service.move_to_reply(
+                session, user_id=ME, conversation_id=uuid4(), turn_id=uuid4(), positions={pitch_id: 0}
+            )
+        waited = time.monotonic() - started
+
+        assert raised.value.orig.pgcode == "55P03"  # lock_not_available, from lock_timeout
+        assert 0.25 <= waited < 7  # its own 300 ms, not the transaction's 7 s
+        assert session.execute(text("SHOW lock_timeout")).scalar() == "7s"
+        session.rollback()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert _row(session, pitch_id) == before
+
+
+def test_block_reason_a_row_this_turn_repitched_is_not_cooling(session, work_id):
+    """GH #293: the row still carries the earlier reply's turn id, so the turn says which
+    rows it re-pitched. Another turn, or no turn, is still refused."""
+    pitch_id = _pitch(session, work_id, days_ago=0, turn_id=uuid4())
+    turn = uuid4()
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, now=NOW) == "cooldown"
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, repitched={pitch_id}, now=NOW) is None
+    )
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=None, repitched={pitch_id}, now=NOW)
+        == "cooldown"
+    )
 
 
 def test_record_pitch_keeps_the_justification_when_none_is_given(session, work_id):
