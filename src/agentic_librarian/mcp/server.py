@@ -562,6 +562,11 @@ def check_reading_history(title: str, author: str) -> dict:
     # work the title and author name is read, not the one best match: until duplicate works
     # are merged a reader's history can sit on either copy, and the tool always read across
     # all works with the pair asked for.
+    if not _valid_name(title) or not _valid_name(author):
+        return {
+            "status": "Error",
+            "error": "title and author must be non-empty strings of at most 500 characters. Nothing was looked up.",
+        }
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         work_ids = two_phase.find_existing_works(session, title, author)
@@ -586,6 +591,10 @@ def check_reading_history(title: str, author: str) -> dict:
         "is_re_read_candidate": is_candidate,
         "rating": rating,
         # Distinct dates: one read recorded on both copies of a duplicate pair is one read.
+        # It is a count of DATES, not of reads: a read stored as a year only (1 January, see
+        # update_reading_status) on one copy and with its exact date on the other counts as
+        # two, and the number can differ from `add_read_event`'s `read_number`, which counts
+        # the rows of one work.
         "times_read": len({read[0] for read in reads}),
     }
 
@@ -913,9 +922,14 @@ def add_book_to_history(
         logged = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=notes, fmt=format)
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
+    # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
+    # work may be stored under a series label or under the book's other title, and the model
+    # should see which book the read is on.
+    stored = logged.get("title")
+    shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged["already_logged"]:
-        return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
-    msg = f"Added '{title}' to your reading history (work {work_id}, read #{logged['read_number']})."
+        return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
+    msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."
     if created and enqueued:
         msg += (
             " I'm still analyzing this book in the background (~1-2 minutes) — its tropes and"

@@ -138,25 +138,39 @@ def test_a_subtitle_or_another_volume_is_not_the_existing_work(catalog_title, as
     assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
 
 
+KIND_LABELS = [
+    "A Novel",
+    "Novel",
+    "A Memoir",
+    "A Novella",
+    "A Thriller",
+    "A Mystery",
+    "A Romance",
+    "Stories",
+    "Poems",
+    "Essays",
+]
+
+
+@pytest.mark.parametrize("label", KIND_LABELS)
+def test_a_kind_of_book_label_is_not_part_of_the_title(label):
+    """Prod held "First Lie Wins" beside "First Lie Wins: A Novel". The label says what kind
+    of book it is, not which. The lookup has its own short, exact list (PR #306 review): the
+    whole of what follows the colon or dash is one of ten labels."""
+    for labelled in (f"First Lie Told: {label}", f"first lie told : {label.upper()}", f"First Lie Told - {label}"):
+        assert two_phase.matching_work_id([(FIRST, labelled, AUTHOR)], "First Lie Told", AUTHOR) == FIRST
+        assert two_phase.matching_work_id([(FIRST, "First Lie Told", AUTHOR)], labelled, AUTHOR) == FIRST
+
+
 @pytest.mark.parametrize(
     ("catalog_title", "asked_title"),
     [
-        ("First Lie Told: A Novel", "First Lie Told"),
-        ("First Lie Told", "First Lie Told: A Novel"),
-        ("First Lie Told: a novel", "First Lie Told : A Novel"),
-        ("First Lie Told: A Memoir", "First Lie Told"),
-        ("First Lie Told: An Epic Fantasy Adventure", "First Lie Told"),
-        ("First Lie Told: Stories", "First Lie Told"),
-        ("First Lie Told Collector's Edition", "First Lie Told"),
-        # The kind label under a series label, and against one.
-        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),
-        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
+        ("First Lie Told — A Novel", "First Lie Told"),
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),  # under a series label
+        ("The First Lie Told: Stories", "first lie told"),
     ],
 )
-def test_a_kind_of_book_label_is_not_part_of_the_title(catalog_title, asked_title):
-    """Prod held "First Lie Wins" beside "First Lie Wins: A Novel". The label says what kind of
-    book it is, not which: the closed list the scouts already use (`record_guard.strip_labels`)
-    is dropped from both titles."""
+def test_a_kind_label_is_dropped_against_the_bare_title_only(catalog_title, asked_title):
     rows = [(FIRST, catalog_title, AUTHOR)]
 
     assert two_phase.matching_work_id(rows, asked_title, AUTHOR) == FIRST
@@ -165,30 +179,69 @@ def test_a_kind_of_book_label_is_not_part_of_the_title(catalog_title, asked_titl
 @pytest.mark.parametrize(
     ("catalog_title", "asked_title"),
     [
-        # The same list also drops ": A Graphic Novel", which is another book: the scouts'
-        # derivative check stands in front of it here as it does there.
+        # PR #306 review: every one of these matched through the scouts' pattern
+        # (`record_guard.strip_labels`: free words between the article and the kind, edition
+        # labels, no word boundary), and each can be another book.
+        ("First Lie Told: A Prequel Novella", "First Lie Told"),
+        ("First Lie Told: A Sequel Novel", "First Lie Told"),
+        ("First Lie Told: A Star Wars Story", "First Lie Told"),
+        ("First Lie Told: An Inspector Gamache Mystery", "First Lie Told"),
+        ("First Lie Told: Special Edition", "First Lie Told"),
+        ("First Lie Told: A Junior Novel", "First Lie Told"),
+        ("First Lie Told: An Abridged Novel", "First Lie Told"),
+        ("First Lie Told Unlimited Edition", "First Lie Told"),
+        ("First Lie Told Collector's Edition", "First Lie Told"),
+        ("First Lie Told: An Epic Fantasy Adventure", "First Lie Told"),
         ("First Lie Told: A Graphic Novel", "First Lie Told"),
         ("First Lie Told", "First Lie Told: A Graphic Novel"),
-        ("First Lie Told: A Graphic Novel", "First Lie Told: A Novel"),
         ("First Lie Told: A Manga Adventure", "First Lie Told"),
-        ("First Lie Told: An Unofficial Companion Story", "First Lie Told"),
+        ("First Lie Told: A Story", "First Lie Told"),
+        # Label against label: never.
+        ("First Lie Told: A Christmas Story", "First Lie Told: A Summer Story"),
+        ("First Lie Told: A Novel", "First Lie Told: A Memoir"),
+        ("First Lie Told: Stories", "First Lie Told: Poems"),
+        ("First Lie Told: A Graphic Novel", "First Lie Told: A Novel"),
+        # The bare side counts in full: a series label on it is not bare.
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel (The Cindermarch, #2)"),
         # No general subtitle stripping.
         ("Mistborn: Secret History", "Mistborn"),
         ("Mistborn", "Mistborn: Secret History"),
         ("First Lie Told: The Novel of the Year", "First Lie Told"),
         ("First Lie Told: A Novel Approach to Lying", "First Lie Told"),
         ("First Lie Told: A Novel", "Second Lie Told: A Novel"),
-        # Two volumes stay two books whatever label follows them.
-        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel (The Cindermarch, #2)"),
+        ("First Lie Told-Stories", "First Lie Told"),  # a hyphen inside a word is no separator
+        ("Stories", "A Novel"),
     ],
 )
-def test_a_label_that_names_another_book_or_a_real_subtitle_is_still_part_of_the_title(catalog_title, asked_title):
+def test_a_label_off_the_list_or_against_another_label_is_still_part_of_the_title(catalog_title, asked_title):
     rows = [(FIRST, catalog_title, AUTHOR)]
 
     assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
+    assert two_phase.matching_work_id([(FIRST, asked_title, AUTHOR)], catalog_title, AUTHOR) is None
 
 
-def test_two_copies_of_the_same_graphic_novel_are_one_work():
+def test_the_derivative_check_stands_in_front_of_a_kind_label_match(monkeypatch):
+    """Kept from the first version (PR #306 review: "keep the derivative guard"). With the
+    exact list both titles hold the same words in front of the label, so no real pair was
+    found on which the check changes the answer; this pins that it is asked, and obeyed."""
+    rows = [(FIRST, "First Lie Told: A Novel", AUTHOR)]
+    assert two_phase.matching_work_id(rows, "First Lie Told", AUTHOR) == FIRST
+
+    asked_of = []
+    monkeypatch.setattr(two_phase, "is_derivative", lambda record, asked: asked_of.append((record, asked)) or True)
+
+    assert two_phase.matching_work_id(rows, "First Lie Told", AUTHOR) is None
+    assert asked_of
+    # A match in full, or by a series label, never asks it.
+    asked_of.clear()
+    assert two_phase.matching_work_id(
+        [(FIRST, "First Lie Told (The Cindermarch, #1)", AUTHOR)], "first lie told", AUTHOR
+    )
+    assert asked_of == []
+
+
+def test_two_copies_of_the_same_labelled_title_are_one_work():
     rows = [(FIRST, "First Lie Told: A Graphic Novel", AUTHOR)]
 
     assert two_phase.matching_work_id(rows, "first lie told: a graphic novel", AUTHOR) == FIRST
@@ -198,6 +251,47 @@ def test_a_whole_title_match_wins_over_a_match_without_the_kind_label():
     rows = [(FIRST, "First Lie Told: A Novel", AUTHOR), (SECOND, "First Lie Told", AUTHOR)]
 
     assert two_phase.matching_work_ids(rows, "first lie told", AUTHOR) == [SECOND, FIRST]
+
+
+# --- titles are bounded before any label is looked for (PR #306 review) --------------------------
+
+
+def test_whitespace_is_collapsed_before_a_label_is_looked_for(monkeypatch):
+    """PR #306 review: `_title_keys` ran a label pattern on the title as written, inside
+    sessions and under the creation locks; 400 spaces inside a title took seconds. Every label
+    function is handed the title with its whitespace collapsed."""
+    seen = []
+    real = two_phase._without_kind_label
+    monkeypatch.setattr(two_phase, "_without_kind_label", lambda title: seen.append(title) or real(title))
+    spaced = "First" + " " * 400 + "Lie\tTold :   A" + " " * 400 + "Novel"
+
+    keys = two_phase._title_keys(spaced)
+
+    assert seen and all("  " not in title and "\t" not in title for title in seen)
+    assert keys == two_phase._title_keys("First Lie Told : A Novel")._replace(title=keys.title)
+    assert keys.title == "First Lie Told : A Novel"
+    assert keys.plain == "first lie told"
+
+
+def test_a_title_longer_than_any_real_title_gets_no_label_handling(monkeypatch):
+    """Assert on the path taken, not on the clock: above `MAX_TITLE_CHARS` neither label
+    function is called, and the title matches only in full."""
+    from agentic_librarian.pitches import title_match
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("a label was looked for in an over-long title")
+
+    monkeypatch.setattr(two_phase, "_without_kind_label", never)
+    monkeypatch.setattr(title_match, "without_series_label", never)
+    long_title = "Lie " * 200 + ": A Novel (The Cindermarch, #1)"
+    assert len(long_title) > title_match.MAX_TITLE_CHARS
+
+    keys = two_phase._title_keys(long_title)
+
+    assert (keys.unlabelled, keys.plain, keys.plain_unlabelled) == (None, None, None)
+    assert keys.forms() == {keys.full}
+    assert two_phase._same_title(keys, two_phase._title_keys(long_title.upper()))
+    assert not two_phase._same_title(keys, two_phase._title_keys("Lie " * 200))
 
 
 def test_any_contributor_of_the_work_can_be_the_author_asked_for():
@@ -548,8 +642,7 @@ def test_every_creation_lock_key_is_taken_before_the_recheck_reads(monkeypatch):
         ("Les Miserables", "Les Misérables"),
         ("First Lie Told", "First Lie Told: A Novel"),
         ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),
-        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
-        ("First Lie Told Collector's Edition", "First Lie Told: A Memoir"),
+        ("First Lie Told - Stories", "First Lie Told"),
     ],
 )
 def test_every_pair_the_lookup_treats_as_one_book_shares_a_creation_lock(one, other):
@@ -586,7 +679,9 @@ def _lookup(works, title: str, also) -> list[two_phase.WorkMatch]:
 
 
 def test_a_book_is_found_under_its_other_title():
-    assert _lookup([(FIRST, US, AUTHOR)], UK, [US]) == [two_phase.WorkMatch(FIRST, spelled_as_asked=False)]
+    assert _lookup([(FIRST, US, AUTHOR)], UK, [US]) == [
+        two_phase.WorkMatch(FIRST, spelled_as_asked=False, found_under=US)
+    ]
     assert _lookup([(FIRST, US, AUTHOR)], UK, []) == []
 
 
@@ -619,8 +714,8 @@ def test_works_found_under_the_title_asked_for_come_first_then_the_other_titles_
 
     assert matches == [
         two_phase.WorkMatch(FIRST, spelled_as_asked=True),
-        two_phase.WorkMatch(SECOND, spelled_as_asked=False),
-        two_phase.WorkMatch(THIRD, spelled_as_asked=False),
+        two_phase.WorkMatch(SECOND, spelled_as_asked=False, found_under=US),
+        two_phase.WorkMatch(THIRD, spelled_as_asked=False, found_under="The Night Boat"),
     ]
 
 
@@ -750,3 +845,203 @@ def test_enrich_fast_with_no_other_title_takes_the_locks_and_looks_up_as_before(
     _enrich_past_the_scouts(monkeypatch, manager, TITLE, AUTHOR)
 
     assert manager.sessions[1].lock_keys == two_phase._creation_lock_keys(TITLE, AUTHOR)
+
+
+# --- an other title must never attach a request to ANOTHER book (PR #306 review) ----------------
+#
+# Each case runs the whole chain as `enrich_fast` does: the record guard accepts the record
+# for the title asked for, `other_titles` says what else the book is called, and the re-check
+# looks the stored work up under those. On main every one of these created a new work.
+
+
+def _record(title, *, subtitle=None, alternative_titles=None, series_names=None, series_position=None, **extra) -> dict:
+    record = {
+        "title": title,
+        "subtitle": subtitle,
+        "contributors": [{"name": AUTHOR, "role": "Author"}],
+        "series_position": series_position,
+        "direct_candidate": False,
+        **extra,
+    }
+    if alternative_titles is not None:
+        record["alternative_titles"] = alternative_titles
+    if series_names is not None:
+        record["series_names"] = series_names
+    return record
+
+
+def _attached_to(record: dict, asked: str, stored: str):
+    """The stored work a request for `asked` ends on through the record's other titles."""
+    from agentic_librarian.scouts import record_guard
+
+    assert record_guard.judge_record(record, title=asked, author=AUTHOR) is None, "the guard must accept the record"
+    also = record_guard.other_titles(record, asked)
+    return two_phase.find_existing_work(_Session(AUTHORS, [(FIRST, stored, AUTHOR)]), asked, AUTHOR, also=also)
+
+
+@pytest.mark.parametrize(
+    ("asked", "title", "subtitle"),
+    [
+        ("Mistborn: Secret History", "Mistborn", "Secret History"),
+        ("Artemis Fowl: The Arctic Incident", "Artemis Fowl", "The Arctic Incident"),
+        ("Saga: Volume 2", "Saga", "Volume 2"),
+    ],
+)
+def test_a_record_that_gives_its_subtitle_apart_does_not_lend_the_bare_title(asked, title, subtitle):
+    """PR #306 review (a), HIGH: Google Books and Open Library split "Mistborn: Secret
+    History" into title "Mistborn" and subtitle "Secret History". The bare field was offered
+    as another title of the book, and the request was attached to the stored "Mistborn"."""
+    assert _attached_to(_record(title, subtitle=subtitle), asked, stored=title) is None
+
+
+def test_a_record_accepted_on_a_subtitle_match_lends_no_title():
+    """PR #306 review (b): asked "Mistborn", the only record is "Mistborn: Secret History",
+    accepted at the guard's weaker tier. Its title is not another title of the book asked for."""
+    record = _record("Mistborn: Secret History", series_names=[])
+
+    assert _attached_to(record, "Mistborn", stored="Mistborn: Secret History") is None
+
+
+@pytest.mark.parametrize(
+    ("asked", "record", "stored"),
+    [
+        pytest.param(
+            "The Lunar Chronicles",
+            _record(
+                "Cinder",
+                alternative_titles=["Cinder", "Wie Monde so silbern", "The Lunar Chronicles", "Cinder: Chapters 1-5"],
+                series_names=["The Lunar Chronicles"],
+                series_position=1.0,
+            ),
+            "Cinder",
+            id="the_series_asked_for_is_not_its_first_book",
+        ),
+        pytest.param(
+            "Harry Potter",
+            _record(
+                "Harry Potter and the Philosopher's Stone",
+                alternative_titles=["Harry Potter", "Harry Potter and the Sorcerer's Stone"],
+                series_names=["Harry Potter"],
+                series_position=1.0,
+            ),
+            "Harry Potter and the Sorcerer's Stone",
+            id="nor_that_books_other_title",
+        ),
+        pytest.param(
+            "Cinder: Chapters 1-5",
+            _record(
+                "Cinder",
+                alternative_titles=["Cinder", "Wie Monde so silbern", "Cinder: Chapters 1-5"],
+                series_names=["The Lunar Chronicles"],
+                series_position=1.0,
+            ),
+            "Cinder",
+            id="an_excerpt_asked_for_is_not_the_book",
+        ),
+        pytest.param(
+            "Cinder: Chapters 1-5",
+            _record(
+                "Cinder",
+                alternative_titles=["Cinder", "Wie Monde so silbern", "Cinder: Chapters 1-5"],
+                series_names=["The Lunar Chronicles"],
+                series_position=1.0,
+            ),
+            "Wie Monde so silbern",
+            id="nor_the_book_under_its_other_title",
+        ),
+    ],
+)
+def test_a_title_asked_for_that_is_the_records_series_or_a_part_of_it_lends_no_title(asked, record, stored):
+    """PR #306 review (c): Hardcover lists a series and an excerpt among a first volume's
+    alternative titles, so the guard accepts the volume's record for them."""
+    assert _attached_to(record, asked, stored) is None
+
+
+def test_a_tie_in_does_not_lend_its_parent_books_title():
+    """PR #306 review (d): the movie storybook's record lists "The Hobbit" as an alias."""
+    tie_in = "The Hobbit: An Unexpected Journey - The Movie Storybook"
+    record = _record(tie_in, alternative_titles=["The Hobbit", tie_in])
+
+    assert _attached_to(record, tie_in, stored="The Hobbit") is None
+
+
+@pytest.mark.parametrize(
+    ("alias", "stored"),
+    [
+        # Looking for a fifth way in (PR #306 review): what else Hardcover's lists hold.
+        (
+            "The Lantern Tide ; Moonless Harbour ; The Ninth Wave",
+            "The Lantern Tide ; Moonless Harbour ; The Ninth Wave",
+        ),
+        ("A maré da lanterna (Low Tide, Livro 2)", "A maré da lanterna (Low Tide, Livro 2)"),  # another volume's
+        ("Low Tide Saga", "Low Tide Saga"),  # the series, under a name the source does not list as one
+        ("The Lantern", "The Lantern: A Low Tide Story"),
+    ],
+)
+def test_an_alias_that_is_a_set_another_volume_or_a_series_is_not_another_title(alias, stored):
+    record = _record(UK, alternative_titles=[alias, US], series_names=["Low Tide"], series_position=1.0)
+
+    assert _attached_to(record, UK, stored) is None
+    # The real other title on the same record still finds the book.
+    assert _attached_to(record, UK, stored=US) == FIRST
+
+
+@pytest.mark.parametrize(("asked", "stored"), [(UK, US), (US, UK)])
+def test_a_book_published_under_two_titles_is_still_found_under_the_other(asked, stored):
+    record = _record(
+        UK, alternative_titles=["Die Laternenflut", US, UK], series_names=["Low Tide"], series_position=1.0
+    )
+
+    assert _attached_to(record, asked, stored) == FIRST
+
+
+def test_a_series_label_asked_for_still_finds_the_volume_it_points_at():
+    record = _record("The Gate of the Feral Tides", series_names=["Lantern Crawler"], series_position=4.0)
+
+    assert _attached_to(record, "Lantern Crawler Book 4", stored="The Gate of the Feral Tides") == FIRST
+
+
+def test_a_match_through_another_title_is_logged_with_the_titles_and_the_work(caplog):
+    """PR #306 review: a request attached to a work under another title than the one asked for
+    leaves a line saying so: the title asked for, the title it matched under, the work. Catalog
+    data only (no reader, no author asked for)."""
+    session = _Session(AUTHORS, [(FIRST, US, AUTHOR)])
+
+    with caplog.at_level("INFO", logger=two_phase.logger.name):
+        assert two_phase.find_existing_work(session, UK, AUTHOR, also=["Die Laternenflut", US]) == FIRST
+
+    (record,) = caplog.records
+    assert record.levelname == "INFO"
+    assert record.getMessage() == (
+        f"existing work {FIRST} found under another title of the book: asked for {UK!r}, matched as {US!r}"
+    )
+
+
+def test_a_match_under_the_title_asked_for_logs_nothing(caplog):
+    session = _Session(AUTHORS, [(FIRST, UK, AUTHOR), (SECOND, US, AUTHOR)])
+
+    with caplog.at_level("INFO", logger=two_phase.logger.name):
+        assert two_phase.find_existing_work(session, UK, AUTHOR, also=[US]) == FIRST
+        assert two_phase.find_existing_work(session, "Another Book", AUTHOR, also=["And Another"]) is None
+
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "The Low Tide Chronicles",  # the series, where the source gives no series data to say so
+        "Low Tide, Vol. 2",  # another volume, listed under this record
+        "The Lantern Tide ; Moonless Harbour ; The Ninth Wave",  # a set
+        "The Lantern Tide, Part One",
+    ],
+)
+def test_a_title_asked_for_must_itself_pass_as_another_title_of_the_record(asked):
+    """The fifth way in (PR #306 review asked for the guards to be re-read as a whole): the
+    guard accepts a record for ANY title the source lists among its alternative titles. What
+    is refused of an alternative title is refused of the title asked for too, or the series,
+    a set or another volume asked for would be attached to this book under its own title."""
+    record = _record(UK, alternative_titles=[asked, US])
+
+    assert _attached_to(record, asked, stored=UK) is None
+    assert _attached_to(record, asked, stored=US) is None

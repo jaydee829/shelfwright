@@ -233,7 +233,8 @@ def is_alias(alternative_titles: object, asked: str) -> bool:
     return any(isinstance(alias, str) and title_tier(alias, asked)[0] == DIRECT for alias in alternative_titles)
 
 
-# How many other titles of one book are carried (Hardcover lists a dozen translations).
+# How many other titles of one book are carried. Hardcover lists dozens of translations and the
+# cap is filled in the source's order, so a real other title past it is lost: a miss.
 MAX_OTHER_TITLES = 20
 # An alternative title made only of these words and of numbers names no book: "Book 1",
 # "Volume Two", "A Novel", "Unabridged". A number alone is none either; a number word alone
@@ -264,55 +265,123 @@ def other_titles(record: dict, asked: str) -> list[str]:
     "Rivers of London" in one country and "Midnight Riot" in another is in the catalog under
     one of them and asked for under the other.
 
-    For a record `judge_record` accepted. Its own title is a title of the book (without and
-    with a subtitle given apart), and so is each of its alternative titles, except one that:
+    The re-check for an existing work attaches a request to whatever work is stored under one
+    of these (`two_phase.find_existing_work(also=)`), with no review. So a title is offered
+    only when both hold: the record IS the book asked for, and the title names that one book.
+    Everything else is left out; a title left out is a miss (a second work, as before), a
+    title wrongly offered is a request attached to another book (PR #306 review).
 
-    - is a derivative of the title asked for (`is_derivative`): Hardcover lists boxed sets,
-      excerpts and graphic novels among a book's alternative titles;
-    - is one of the record's series names: Hardcover lists the series there too, and a stored
-      book titled like the series is its first volume, not this one. The record's own title
-      is exempt (a series named after its first book);
+    NOTHING is offered when:
+
+    - the guard accepted the record only on a subtitle match (`title_tier` SUBTITLE and no
+      alternative title or series position names it): asked "Mistborn", record "Mistborn:
+      Secret History";
+    - the title asked for is neither the record's own title nor a pointer at its series
+      position, and would itself be left out as an alternative title (below): the guard
+      accepts a record for anything the source lists among its alternative titles, and
+      Hardcover lists the series there, so "The Lunar Chronicles" is accepted for "Cinder";
+    - the title asked for is itself a derivative (an excerpt, a guide, a set: "Cinder:
+      Chapters 1-5", also listed there);
+    - the record's own title is a derivative of the title asked for or of a title it would
+      offer: a tie-in never lends its parent's title.
+
+    The record's OWN title is its full title only (`record_title`: with the subtitle where the
+    source gives it apart). Never the bare `title` field: Google Books and Open Library split
+    "Mistborn: Secret History" into "Mistborn" and "Secret History", and the bare field is
+    another book.
+
+    An ALTERNATIVE title is left out when it:
+
+    - is a derivative of the title asked for (boxed sets, excerpts, graphic novels);
+    - is one of the record's series names, or holds a series, volume, kind or edition word
+      ("Saga", "Chronicles", "Part", "Book", "Edition", "Unabridged", ...) that the record's
+      own title does not: the series under a name the source does not list as one, half of
+      the book ("The Hobbit, Part One", seen live), an edition;
+    - stands in a subtitle relation to the record's own title (one is the other's part before
+      a colon): the series or the parent book in front of the colon;
+    - holds other numbers than the record's own title: another volume ("... (Series, Livro
+      2)", seen live on volume three), a numbered edition;
+    - is a list of titles ("A ; B ; C": a set);
     - is made only of volume and kind words and numbers ("Book 1", "A Novel"), has no letter
       or digit, or is longer than any real title.
 
-    A title that is the title asked for, or one already listed, once folded and without a
-    Goodreads series label or the labels `strip_labels` drops ("Cinder" and "Cinder: Book One
-    of the Lunar Chronicles" for "Cinder (The Lunar Chronicles, #1)"), adds nothing and is left
-    out. What is left is trusted as the source gives it (see RESIDUALS above): a wrong
-    alternative title on a record becomes a wrong name for the book.
+    Any title, own or alternative, that stands in a subtitle relation to the title ASKED FOR
+    is left out too, and so is one that is the title asked for, or one already listed, once
+    folded and without a Goodreads series label or the labels `strip_labels` drops.
+
+    RESIDUAL: what is left is trusted as the source gives it. A wrong alternative title that
+    passes every rule above (another book's plain title filed under this record) becomes a
+    wrong name for the book.
 
     Args:
-        record: One catalog scout's result.
+        record: One catalog scout's result, accepted by `judge_record` for `asked`.
         asked: The title the scouts were asked for.
 
     Returns:
-        At most MAX_OTHER_TITLES titles as written, the record's own first.
+        At most MAX_OTHER_TITLES titles as written (whitespace collapsed), the record's own
+        first, then the alternatives in the source's order: a later one past the cap is lost.
     """
-    from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, fold_title, without_series_label
+    from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, SERIES_WORDS, fold_title, without_series_label
+
+    def written(title: object) -> str | None:
+        """A title as one line, or None when it is no usable title."""
+        if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+            return None
+        return " ".join(title.split()) or None
 
     def forms(title: str) -> set[str]:
         """The title folded, in full and without its series label, each without a kind,
         edition or ": Book N of ..." label."""
-        written = [title, without_series_label(title)]
-        return {fold_title(strip_labels(form, series_label=True)) for form in written if form} - {""}
+        return {
+            fold_title(strip_labels(form, series_label=True)) for form in (title, without_series_label(title)) if form
+        } - {""}
 
-    own = record_title(record.get("title"), record.get("subtitle"))
-    alternatives = record.get("alternative_titles")
-    candidates = [(record.get("title"), True), (own, True)]
-    candidates += [(alias, False) for alias in (alternatives if isinstance(alternatives, list) else [])]
+    asked_title = written(asked)
+    own = written(record_title(record.get("title"), record.get("subtitle")))
+    if asked_title is None or own is None or _DERIVATIVE.search(asked_title):
+        return []
     series = _folded_series(record) or set()
-    seen = forms(asked) if isinstance(asked, str) else set()
+    own_words = set(fold_title(own).split())
+
+    def names_this_book(title: str, folded: str) -> bool:
+        """What every alternative title must pass, whether it is offered or was asked for."""
+        if folded in series or ";" in title or _numbers(title) != _numbers(own):
+            return False
+        return not (set(folded.split()) & (SERIES_WORDS | _GENERIC_TITLE_WORDS)) - own_words
+
+    alternatives = record.get("alternative_titles")
+    by_title_or_position = title_tier(own, asked_title)[0] == DIRECT or names_series_position(
+        asked_title, record.get("series_names"), record.get("series_position")
+    )
+    # Not the record's own title and not a pointer at its series position: the guard can only
+    # have accepted it as one of the record's alternative titles. Then it has to pass as one
+    # itself, or the series, a set or another volume that the source lists there would be
+    # attached to this book.
+    as_an_alternative = is_alias(alternatives, asked_title) and names_this_book(asked_title, fold_title(asked_title))
+    if not by_title_or_position and not as_an_alternative:
+        return []
+    if is_derivative(own, asked_title):
+        return []
+
+    candidates = [(own, True)]
+    candidates += [(written(alias), False) for alias in (alternatives if isinstance(alternatives, list) else [])]
+    seen = forms(asked_title)
     out: list[str] = []
     for title, is_own in candidates:
-        if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        if title is None:
             continue
         folded = fold_title(title)
-        if not folded or forms(title) & seen:
+        if not folded or _names_no_book(folded) or forms(title) & seen:
             continue
-        if _names_no_book(folded):
+        if title_tier(title, asked_title)[0] == SUBTITLE:
             continue
-        if not is_own and (folded in series or is_derivative(title, asked)):
-            continue
+        if not is_own:
+            if not names_this_book(title, folded) or is_derivative(title, asked_title):
+                continue
+            if title_tier(title, own)[0] == SUBTITLE:
+                continue
+            if is_derivative(own, title):
+                return []
         seen |= forms(title)
         out.append(title)
     return out[:MAX_OTHER_TITLES]

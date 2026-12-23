@@ -3213,17 +3213,27 @@ next quota day.
   (`etl/persist.find_person`) reused an author row only for the same name ignoring case, so a
   new book by "CG Drews" made a second row beside "C.G. Drews" (prod held four such pairs),
   each then style-scouted as its own author. Persist now credits a new book to the ONE
-  existing row whose name is the same under the catalog lookup's author fold
-  (`two_phase._author_key`: case, spacing, punctuation and decomposable accents removed; the
-  letters and their order must be equal). With no such row, or with several, it creates a row
-  as before: it never chooses between two rows, which stays this repair's reviewed decision.
+  existing row whose name is the same spelling in another spacing or punctuation
+  (`persist.same_author_spelling`). With no such row, or with several, it creates a row as
+  before: it never chooses between two rows, which stays this repair's reviewed decision.
+  The rule (narrowed in the review of PR #306; it first used the catalog lookup's fold, which
+  also equated "Jo Walton" with "J. O. Walton", "Ali Smith" with "A. Li Smith", accent-only
+  spellings, and names in scripts where the fold drops a vowel sign or voicing mark): the
+  letters, in order, are equal once case, spacing and punctuation are set aside, with no
+  accent or mark removed; and where one name writes as one word what the other writes as
+  several, one of them a single letter, the one word must be all capitals in its own spelling
+  ("CG Drews" / "C.G. Drews", "TL Greylock" / "T. L. Greylock"; not "Jo Walton" / "J. O.
+  Walton"). Words of several letters may be joined ("LeGuin" / "Le Guin"). The four pairs
+  prod held all match. It applies to every contributor of every row persist writes, whatever
+  the role and the path (chat, import, deep pass, ETL), and the row it picks is the one whose
+  works feed that author's blended style profile.
   Why this does not contradict the decision above: that decision is about MERGING existing
   rows, which moves every work of the merged row and is destructive, and the alternative it
   rejects is fuzzy matching, where the names are different spellings ("Jon Smith" / "John
-  Smith"). The fold never equates two different spellings, another initial or another word
-  order, and attaching one new credit moves nothing. It is the author counterpart of what
-  ADR-091 did for narrators at persist (words in order), wider only in ignoring where the
-  spaces fall ("C.G." / "CG", "Le Guin" / "LeGuin").
+  Smith"). This rule equates only the same letters in the same order, and attaching one new
+  credit moves nothing. It is the author counterpart of what ADR-091 did for narrators at
+  persist (words in order), wider in ignoring where the spaces fall between capitals and
+  between whole words, narrower in removing no accent.
 
 **Alternatives considered:**
 - Split on any separator: rejected; "Royston and District Local History Society", "Ware,
@@ -3262,10 +3272,11 @@ next quota day.
   record that changes before the apply makes the apply refuse (tokens and fingerprints).
   Blends are not fingerprinted: a blend recomputed between the two runs (a work of a retired
   author scouted) is deleted as it then is, and the archive holds the dry run's version.
-- *(2026-12-23 amendment)* Two different people whose names differ only by spacing or
-  punctuation ("Ali Smith" / "A. Li Smith") share one author row from the second one's first
+- *(2026-12-23 amendment)* Two different people whose names are the same letters ("LJ
+  Andrews" and another "L. J. Andrews") share one author row from the second one's first
   book on, with no review; `--exclude-authors` does not help there (nothing is merged), the
-  fix is a new row and a relink by hand. Two concurrent first inserts of two spellings of one
+  fix is a new row and a relink by hand. A variant the rule does not take ("Jo Walton" beside
+  "J. O. Walton", an accent) still makes a second row. Two concurrent first inserts of two spellings of one
   new author still make two rows (the unique index is on `lower(name)`). Rows that already
   exist in two spellings are not touched by persist.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the

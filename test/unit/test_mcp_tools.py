@@ -723,3 +723,52 @@ def test_get_work_details_reports_a_tagged_works_own_tags_and_no_author_overlay(
     assert styles["lexicon"] == []  # the author's value is not filled in
     assert len(styles) == 14 and all(isinstance(value, list) for value in styles.values())
     assert sum(len(value) for value in styles.values()) == 3
+
+
+@pytest.mark.parametrize(
+    ("title", "author"),
+    [
+        ("x" * 501, STORED_AUTHOR),
+        ("Emberwing", "y" * 501),
+        ("", STORED_AUTHOR),
+        ("Emberwing", "   "),
+        (None, STORED_AUTHOR),
+    ],
+)
+def test_check_reading_history_refuses_an_unbounded_or_empty_name_before_any_lookup(mock_db_manager, title, author):
+    """PR #306 review: every other tool bounds an agent-supplied title and author
+    (`_valid_name`); this one handed them to the lookup as they came."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+
+    reply = check_reading_history(title, author)
+
+    assert reply == {
+        "status": "Error",
+        "error": "title and author must be non-empty strings of at most 500 characters. Nothing was looked up.",
+    }
+    mock_db_manager.get_session.assert_not_called()
+    session.execute.assert_not_called()
+
+
+def test_add_book_to_history_names_the_stored_title_in_its_reply():
+    """PR #306 review: asked for as "Emberwing", the read lands on the work stored as
+    "Emberwing (The Cindermarch, #1)" (or under the book's other title). The reply named the
+    title asked for, so the model could not see which book it had logged; `update_reading_status`
+    already names the stored title."""
+    from agentic_librarian.mcp import server
+
+    work_id = uuid4()
+    logged = {"read_number": 2, "already_logged": False, "title": LABELLED}
+    with (
+        patch.object(server.two_phase, "enrich_fast", return_value=(work_id, False)),
+        patch.object(server.two_phase, "add_read_event", return_value=logged),
+    ):
+        added = server.add_book_to_history("Emberwing", "Jamie S.A. Carrow", date_completed="2020-01-02")
+    with (
+        patch.object(server.two_phase, "enrich_fast", return_value=(work_id, False)),
+        patch.object(server.two_phase, "add_read_event", return_value={**logged, "already_logged": True}),
+    ):
+        again = server.add_book_to_history("Emberwing", "Jamie S.A. Carrow", date_completed="2020-01-02")
+
+    assert added == f"Added '{LABELLED}' to your reading history (work {work_id}, read #2)."
+    assert again == f"'{LABELLED}' is already logged as completed 2020-01-02. No new entry written."
