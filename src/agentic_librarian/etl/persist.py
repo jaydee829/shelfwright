@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
+from agentic_librarian.core.publication_dates import plausible_edition_date, plausible_publication_year
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
@@ -69,6 +70,8 @@ def merge_edition_and_narrators(
     narrator_names=None,
     narrator_source=None,
     apply_metadata=True,
+    metadata_sources=None,
+    work_title=None,
 ):
     """Resolve narrators and get-or-create/merge the (work_id, fmt)
     Edition. Extracted from persist_enriched_work (history-format-edit spec) so the
@@ -87,6 +90,10 @@ def merge_edition_and_narrators(
     a later deep pass never puts a model's guess beside a catalog's credit; any other source
     (a catalog, a reader's import) adds to them. Placeholder names ("Various", "Full Cast")
     are never stored.
+
+    GH #241: a new edition's publication_date is stored only when it is a plausible edition
+    date (core/publication_dates.py); otherwise the edition is created with no date and a
+    warning names work_title, metadata_sources (the row's `source_priority`) and the value.
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
@@ -148,7 +155,8 @@ def merge_edition_and_narrators(
                 format=fmt,
                 page_count=page_count,
                 audio_minutes=audio_minutes,
-                publication_date=publication_date,
+                # Judged only here: an existing edition never takes a new date (below).
+                publication_date=plausible_edition_date(publication_date, source=metadata_sources, title=work_title),
                 narrators=narrator_objs,
             ),
             lambda: session.query(Edition).filter_by(work_id=work_id, format=fmt).first(),
@@ -339,7 +347,12 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
     # Scalars -> None (SQL NULL); list-typed fields -> [] so downstream iteration/set() can't crash
     # on a float NaN. This single pass is the guard against both 'float object is not iterable' and
     # DatatypeMismatch (NaN into an Integer/Date column) across the whole persist path.
-    original_publication_year = _nan_to_none(row.get("original_publication_year"))
+    # GH #241: a year past the pre-order horizon is not stored; an ancient one is.
+    original_publication_year = plausible_publication_year(
+        _nan_to_none(row.get("original_publication_year")),
+        source=row.get("source_priority"),
+        title=row.get("Title"),
+    )
     description = _nan_to_none(row.get("description"))
     genres = clean_genres(_nan_to_list(row.get("genres")))
     moods = clean_moods(_nan_to_list(row.get("moods")))
@@ -389,6 +402,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         narrator_names=row.get("narrator_names"),
         narrator_source=row.get("narrator_source"),
         apply_metadata=not row.get("skip_enrichment"),
+        metadata_sources=row.get("source_priority"),
+        work_title=row.get("Title"),
     )
 
     # 4. Reading History (The actual read event). pd.NaT/NaN are truthy, so guard with pd.isna
