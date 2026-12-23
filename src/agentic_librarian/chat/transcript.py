@@ -7,10 +7,16 @@ pitches made in that turn carry the same id, which is how the book rows under a 
 found — by one query (pitches.service.recommendations_for_turns) for both the live SSE
 event and a reload, so the two are built the same way (state is live, so a reload shows
 what the reader has done since). Messages stored before #163 have no `turn_id` and so no
-rows."""
+rows.
+
+GH #293: a book pitched again has one row, and that row moves under the newer reply here,
+in the transaction that stores the reply (`append_message`), never in the tool that pitched
+it. A turn that fails before its reply is stored therefore leaves the card under the reply
+that already showed it."""
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -21,10 +27,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.chat.thread_note import build_note
+from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.models import Conversation, Message
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.pitches import service as pitches
+
+logger = logging.getLogger(__name__)
 
 db_manager = DatabaseManager()
 
@@ -266,7 +275,34 @@ def start_new_conversation() -> TurnContext:
         return _new(session, user_id)
 
 
+def _moves_owed(role: str, turn_id: UUID | None) -> dict[UUID, int | None]:
+    """The moves to make with this message: the running turn's (`turn_context.pending_moves`)
+    when the message is that turn's own reply, otherwise none."""
+    _conversation, running_turn = turn_context.get_turn()
+    if role != "assistant" or turn_id is None or turn_id != running_turn:
+        return {}
+    # A copy: a tool thread that outlived a cancelled send could still be writing.
+    return dict(turn_context.pending_moves() or {})
+
+
 def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None) -> None:
+    """Store one message of the current user's conversation.
+
+    Storing the running turn's reply (`role` "assistant" under that turn's id) also moves
+    the rows the turn pitched again under it (GH #293), in the same transaction: a row
+    never moves unless the reply it moves to is stored. A move that fails is logged and
+    costs only the move (the rows stay under the reply that already shows them); the reply
+    is still stored.
+
+    Args:
+        conversation_id: The conversation; it must be the current user's.
+        role: "user" or "assistant".
+        content: The message text.
+        turn_id: The turn that produced an assistant message (GH #163).
+
+    Raises:
+        PermissionError: The conversation is not the current user's. Nothing is written.
+    """
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         # Scoping: only write into a conversation the caller owns.
@@ -279,6 +315,18 @@ def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID
             raise PermissionError(f"conversation {conversation_id} not found for this user")
         session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id))
         session.flush()
+        moves = _moves_owed(role, turn_id)
+        if moves:
+            try:
+                # A savepoint, so a failed move leaves the message insert standing.
+                with session.begin_nested():
+                    pitches.move_to_reply(
+                        session, user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, positions=moves
+                    )
+            except Exception:  # noqa: BLE001 - the reply matters more than which reply shows a card
+                logger.warning(
+                    "could not move the turn's re-pitched rows; they stay under the earlier reply", exc_info=True
+                )
 
 
 def turn_recommendations(turn_id: UUID) -> list[pitches.RecItem]:

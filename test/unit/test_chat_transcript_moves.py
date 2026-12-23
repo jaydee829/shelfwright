@@ -43,9 +43,10 @@ def test_storing_the_reply_moves_the_turns_repitched_rows_in_the_same_transactio
     store.move.assert_called_once_with(
         store.session, user_id=_USER, conversation_id=conversation, turn_id=turn, positions={first: 0, second: 2}
     )
-    # one session, so one commit: the reply and the moves are stored together or not at all
+    # one session, so one commit: no move is ever stored without the reply it moves to
     store.db.get_session.assert_called_once_with()
     assert store.order == ["message", "move"]
+    store.session.begin_nested.assert_called_once_with()
     (message,) = (call.args[0] for call in store.session.add.call_args_list)
     assert (message.conversation_id, message.role, message.content, message.turn_id) == (
         conversation,
@@ -97,3 +98,21 @@ def test_a_conversation_that_is_not_the_readers_stores_and_moves_nothing(store):
 
     store.move.assert_not_called()
     assert store.order == []
+
+
+def test_a_move_that_fails_costs_the_move_and_not_the_reply(store, caplog):
+    """The move runs in a savepoint: the reader keeps the reply, the card stays where it was."""
+    store.move.side_effect = RuntimeError("deadlock detected")
+    conversation, turn = uuid4(), uuid4()
+
+    with as_user(_USER), as_turn(conversation, turn), caplog.at_level("WARNING", logger=transcript.logger.name):
+        turn_context.pending_moves()[uuid4()] = 0
+        transcript.append_message(conversation, "assistant", "Here it is again.", turn_id=turn)
+
+    store.session.begin_nested.assert_called_once_with()
+    store.session.begin_nested.return_value.__exit__.assert_called_once()
+    assert store.session.begin_nested.return_value.__exit__.call_args.args[0] is RuntimeError  # rolled back
+    assert [call.args[0].content for call in store.session.add.call_args_list] == ["Here it is again."]
+    assert [r.getMessage() for r in caplog.records] == [
+        "could not move the turn's re-pitched rows; they stay under the earlier reply"
+    ]

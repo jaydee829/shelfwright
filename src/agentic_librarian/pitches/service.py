@@ -20,6 +20,14 @@ second sees the other's write (Save clears the dismissal; Not for me finds the b
 the list and refuses). Callers that also hold a To Read row lock take it BEFORE calling
 in here (toread.save inserts its entry first), never after.
 
+WHERE A ROW IS SHOWN (GH #293): `turn_id`, `turn_position` and `conversation_id` say which
+reply shows the pitch. `record_pitch` writes them only when it inserts. A row that exists
+keeps them, because the reply of the turn pitching it again is not stored yet and may never
+be; `move_to_reply` writes them, called by chat/transcript.py in the transaction that
+stores that reply. So a row is never left under a turn that has no reply while an earlier
+reply showed it. A turn's own rules ("pitched in this turn?") are told which rows it pitched
+again (`repitched`), since those rows still carry the earlier turn's id.
+
 RESIDUAL: "latest verdict" is ordered by (suggested_at, id), as the design states. A
 reader who dismisses an OLDER row while a newer `Suggested` row for the same work exists
 is shown "Not for me" on that row, but the work is held back only by the newer row's
@@ -29,16 +37,16 @@ cooldown. New code creates such pairs only through the one-shot CLI path.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
 
-from sqlalchemy import ScalarSelect, Select, and_, case, exists, func, select, tuple_
+from sqlalchemy import ScalarSelect, Select, Update, and_, case, exists, func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from agentic_librarian.db.get_or_create import insert_or_requery
+from agentic_librarian.db.get_or_create import advisory_xact_lock, insert_or_requery
 from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
     TROPE_APPROVED,
@@ -59,6 +67,11 @@ from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.toread import service as toread
 
 DEFAULT_PITCH_COOLDOWN_DAYS = 60
+
+# Advisory-lock class of "one presenting call per reader at a time" (ADR-071); 137 is
+# reserved (retired legacy styles, db/get_or_create.py). Held by the presenting tools and by
+# `move_to_reply`, the writers that touch several of a reader's pitch rows at once.
+PRESENT_LOCK_NAMESPACE = 163
 
 MAX_BECAUSE_TROPES = 3
 # Longer than any real title: a longer string is the model's prose, not a title to look up.
@@ -140,8 +153,8 @@ def _latest_dismissed_select(user_id: UUID, work_id: UUID | None = None) -> Sele
 
 
 def _cooling_select(user_id: UUID, cutoff: datetime, work_id: UUID | None = None) -> Select:
-    """(work_id, turn_id) of the user's 'Suggested' rows pitched at or after `cutoff`."""
-    stmt = select(Suggestions.work_id, Suggestions.turn_id).where(
+    """(work_id, turn_id, id) of the user's 'Suggested' rows pitched at or after `cutoff`."""
+    stmt = select(Suggestions.work_id, Suggestions.turn_id, Suggestions.id).where(
         Suggestions.user_id == user_id,
         Suggestions.status == "Suggested",
         Suggestions.suggested_at >= cutoff,
@@ -162,7 +175,7 @@ def dismissed_work_ids(session: Session, *, user_id: UUID) -> set[UUID]:
 
 def cooling_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
     """Works pitched to the user within the cooldown and still without a verdict."""
-    return {wid for wid, _turn in session.execute(_cooling_select(user_id, _cutoff(now)))}
+    return {wid for wid, _turn, _id in session.execute(_cooling_select(user_id, _cutoff(now)))}
 
 
 def excluded_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
@@ -180,6 +193,7 @@ def block_reason(
     user_id: UUID,
     work_id: UUID,
     turn_id: UUID | None = None,
+    repitched: Collection[UUID] = (),
     now: datetime | None = None,
 ) -> Literal["dismissed", "cooldown"] | None:
     """Why the Librarian may not present this work right now, or None when it may.
@@ -187,13 +201,23 @@ def block_reason(
     A book on the reader's list may always be presented (the row shows its list state).
     A pitch made earlier in THIS turn is not inside its own cooldown: a second
     present_recommendations call in one turn (a retry) must not be refused.
+
+    Args:
+        session: An open session.
+        user_id: The reader.
+        work_id: The work the Librarian wants to present.
+        turn_id: The running turn, if any.
+        repitched: Ids of the pitch rows this turn pitched again. They still carry the
+            earlier reply's turn id (`move_to_reply`), so `turn_id` alone would not show
+            that they were pitched in this turn. Ignored without a turn.
+        now: The time to judge the cooldown against; the current time when omitted.
     """
     if toread.active_entry(session, user_id=user_id, work_id=work_id) is not None:
         return None
     if session.execute(_latest_dismissed_select(user_id, work_id)).first() is not None:
         return "dismissed"
-    for _wid, row_turn in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
-        if turn_id is not None and row_turn == turn_id:
+    for _wid, row_turn, pitch_id in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
+        if turn_id is not None and (row_turn == turn_id or pitch_id in repitched):
             continue
         return "cooldown"
     return None
@@ -484,12 +508,18 @@ def record_pitch(
     because_tropes: list[str] | None = None,
     because_title: str | None = None,
     because_supplied: bool = True,
+    repitched: Collection[UUID] = (),
 ) -> tuple[Suggestions, bool]:
     """Record that the Librarian pitched a work. One 'Suggested' row per (user, work): a
-    re-pitch refreshes it (`suggested_at`, `turn_id`, `conversation_id`, `turn_position`,
-    and `justification` when one is given) instead of inserting. A refresh within the
-    same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows
-    (and `thread_state` orders by reply and position, never by `suggested_at`).
+    re-pitch refreshes it (`suggested_at`, and `justification` when one is given) instead
+    of inserting.
+
+    A re-pitch does NOT move the row (GH #293): `turn_id`, `turn_position` and
+    `conversation_id` are written on insert only. The row stays under the reply that shows
+    it until the reply of the turn pitching it again is stored; the caller notes the move
+    (`turn_context.pending_moves`) and `move_to_reply` makes it. `repitched` is that
+    note's pitch ids: a row in it was pitched again earlier in THIS turn, which its own
+    `turn_id` cannot say.
 
     `because_tropes` / `because_title` (already through `validate_because`) follow the
     latest pitch: a re-pitch through this function REPLACES both, with NULL when it has
@@ -531,19 +561,63 @@ def record_pitch(
             _requery,
         )
     if not created:
-        same_turn = turn_id is not None and row.turn_id == turn_id
+        same_turn = turn_id is not None and (row.turn_id == turn_id or row.id in repitched)
         if because_supplied or not same_turn:
             row.because_tropes = because_tropes or None
             row.because_title = because_title
         row.suggested_at = when
-        row.conversation_id = conversation_id
-        if not same_turn:
-            row.turn_id = turn_id
-            row.turn_position = turn_position
         if justification is not None:
             row.justification = justification
         session.flush()
     return row, created
+
+
+def _move_stmt(user_id: UUID, pitch_id: UUID, *, conversation_id: UUID, turn_id: UUID, position: int | None) -> Update:
+    """Put one of the user's pitch rows under a reply. Another reader's id matches nothing."""
+    return (
+        update(Suggestions)
+        .where(Suggestions.id == pitch_id, Suggestions.user_id == user_id)
+        .values(conversation_id=conversation_id, turn_id=turn_id, turn_position=position)
+        # No pitch row is loaded in the session that stores a reply, so there is nothing to
+        # keep in step.
+        .execution_options(synchronize_session=False)
+    )
+
+
+def move_to_reply(
+    session: Session,
+    *,
+    user_id: UUID,
+    conversation_id: UUID,
+    turn_id: UUID,
+    positions: Mapping[UUID, int | None],
+) -> None:
+    """Put the pitch rows a turn pitched again under that turn's reply (GH #293).
+
+    Call it in the transaction that stores the reply, and only there: a row then never
+    moves unless the reply it moves to is stored, so a turn that never stores a reply never
+    takes a card away from the reply that showed it. A row moves whatever its status is by
+    now: a book the reader dismissed while the turn ran moves as a dismissed row, as it
+    would have before.
+
+    Takes the reader's presenting lock first. This and a presenting call in another tab
+    both write several pitch rows, and could otherwise take them in opposite orders.
+
+    Args:
+        session: The session that stores the reply; not committed here.
+        user_id: The reader. Only their own pitch rows move.
+        conversation_id: The conversation the reply is stored in.
+        turn_id: The turn whose reply is being stored.
+        positions: `{pitch id: position under the reply}`, as the presenting tools noted
+            them (`turn_context.pending_moves`). Empty: nothing is executed.
+    """
+    if not positions:
+        return
+    advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
+    for pitch_id, position in positions.items():
+        session.execute(
+            _move_stmt(user_id, pitch_id, conversation_id=conversation_id, turn_id=turn_id, position=position)
+        )
 
 
 def _take_back(session: Session, row: Suggestions, when: datetime) -> None:

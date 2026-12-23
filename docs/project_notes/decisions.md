@@ -1859,7 +1859,9 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Same-turn exemption:** a pitch whose row carries the current `turn_id` is not inside its
   own cooldown, so a second `present_recommendations` call in one turn (the retry after a
   refused pick or a too-long justification) is not refused, adds no row and keeps the book's
-  position.
+  position. Amended 2026-12-23 (GH #293): a row this turn pitched again still carries the
+  earlier reply's `turn_id` (see "A re-pitched book's row moves"), so the exemption also
+  covers the pitch ids in the turn's `turn_context.pending_moves()`.
 - **`turn_id` threading:** `api/main.chat` makes one `uuid4()` per turn. `chat/stream.py`
   enters `as_turn(conversation_id, turn_id)` in the same `with` as `as_user`, inside
   `drive()`: the only frame whose context the ADK run inherits (`make_async_tool`'s
@@ -1911,9 +1913,29 @@ This file documents key architectural decisions, their context, and trade-offs.
   so the rollout runbook has a pre-merge smoke turn.
 - **Orphan pitches still cool down.** Pitches written in a turn that then fails, or whose
   client disconnects, carry a `turn_id` no message has. They show no rows and are not in the
-  note, but the books are held back for the cooldown. A book re-presented (`reader_asked`)
-  in such a turn also loses its row under the older reply.
+  note, but the books are held back for the cooldown. ~~A book re-presented (`reader_asked`)
+  in such a turn also loses its row under the older reply.~~ Fixed 2026-12-23 (GH #293): it
+  keeps its row under the older reply; see the next item.
 - **A re-pitched book's row moves** to the newer reply on reload (one row per user and work).
+  Amended 2026-12-23 (GH #293): it moves when the newer reply is STORED, not when the tool
+  records the pitch. `record_pitch` writes `turn_id`, `turn_position` and `conversation_id`
+  on insert only. For a row that exists, the presenting tool notes the move the turn owes in
+  `turn_context.pending_moves()` (`{pitch id: position}`, one dict per turn, alive only as
+  long as the turn), and `transcript.append_message` makes it with
+  `pitches.move_to_reply` in the transaction that stores the assistant message, under the
+  reader's presenting lock. A row never moves unless the reply it moves to is stored, so a
+  turn that fails, is cancelled or dies with the process leaves the card under the reply
+  that showed it. The move runs in a savepoint: if it fails, it is logged and the reply is
+  still stored (the card then stays under the older reply). No migration. This is not the "context-held list" rejected below: the
+  dict holds where a row will go, never what is shown, and the live event and the reload
+  still read the one query. Residuals: (1) an accepted re-pitch in a turn that then fails
+  still restarts the cooldown and replaces the pitch's justification and reasons, as
+  before; the next turn's note marks that book "changed since your last reply" once. (2)
+  With no turn (CLI, Claude backend) a re-pitch leaves the row where it is; before, it
+  cleared the row's turn and took the card away. (3) Two turns in flight that both pitch
+  the book again: the reply stored last carries the card. (4) The move goes by pitch id
+  whatever the row's status is by then (a book dismissed while the turn ran moves as a
+  dismissed row).
 - **Latest verdict is by `suggested_at`.** Dismissing an older row while a newer `Suggested`
   row for the same work exists shows "Not for me" on that row but holds the book back only
   for the newer row's cooldown. New code creates such pairs only through the one-shot path.

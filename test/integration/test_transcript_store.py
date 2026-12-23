@@ -252,6 +252,36 @@ def test_a_reply_that_is_not_stored_moves_nothing(store_db):
         assert session.query(Message).filter(Message.conversation_id == their_conversation).count() == 0
 
 
+def test_a_move_that_fails_is_taken_back_alone_and_the_reply_is_stored(store_db, monkeypatch):
+    """The move runs in a savepoint: a failure after its UPDATE ran rolls back the UPDATE and
+    nothing else. The reader keeps the reply; the card stays under the reply that showed it."""
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    real_move = transcript.pitches.move_to_reply
+
+    def _move_then_fail(session, **kwargs):
+        real_move(session, **kwargs)
+        raise RuntimeError("failed after the row was updated")
+
+    monkeypatch.setattr(transcript.pitches, "move_to_reply", _move_then_fail)
+
+    with as_turn(conversation_id, turn):
+        turn_context.pending_moves()[pitch_id] = 3
+        transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[str(work_id)], []]
+
+
 # --- GH #264: dormant and expired conversations --------------------------------------------
 #
 # The clock is injected (`now=`). Seeded rows sit before _NOW; rows the store creates itself
