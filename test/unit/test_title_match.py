@@ -331,6 +331,8 @@ def test_names_title_sibling_heads_only_block_a_series_head(texts, catalog, sibl
         ("Cinder (Lunar Chronicles #1).", "Cinder"),
         ("Cinder （The Lunar Chronicles, ＃1）", "Cinder"),
         ("We Are Legion (We Are Bob) (Bobiverse, #1)", "We Are Legion (We Are Bob)"),
+        ("Saga (Saga, #1; Other Cycle, #4)", "Saga"),
+        ("The Book of Tides (The Book, #2)", "The Book of Tides"),
     ],
 )
 def test_without_series_label_removes_a_trailing_goodreads_label(title, base):
@@ -356,6 +358,13 @@ def test_without_series_label_removes_a_trailing_goodreads_label(title, base):
         # A volume titled as its series is the first one: these are later volumes.
         "Saga (Saga, #2)",
         "Saga (Saga, #1.5)",
+        # Whichever entry of the label says so.
+        "Saga (Saga, #2; Other Cycle, #1)",
+        "Saga (Other Cycle, #1; Saga, #2)",
+        # A "series" that is only a volume word numbers the title.
+        "Saga (Book #2)",
+        "Saga (Vol. #2)",
+        "Saga (Other Cycle, #1; Book #2)",
         "x" * (MAX_TITLE_CHARS + 1) + " (Series, #1)",
         "",
         None,
