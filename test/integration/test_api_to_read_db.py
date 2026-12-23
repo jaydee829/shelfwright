@@ -303,6 +303,52 @@ def test_because_line_never_uses_another_readers_history(client, manager):
     assert (card["because_title"], card["because_kind"]) == (None, None)
 
 
+@pytest.mark.parametrize(
+    ("in_history", "stored_reason"),
+    [("Fourth Wing (The Empyrean, #1)", "Fourth Wing"), ("Fourth Wing", "Fourth Wing (The Empyrean, #1)")],
+)
+def test_because_line_shows_when_the_history_title_differs_by_its_series_label(
+    client, manager, in_history, stored_reason
+):
+    """GH #285: the reason is stored as a title and matched by title. A works-merge that gave
+    the surviving work the labelled title (or an import that stored it) blanked the line. The
+    card names the book as the catalog holds it now; the stored reason is not rewritten."""
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, in_history, rating=5)
+    sid = _pitched(manager, work_id, because_title=stored_reason)
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (in_history, "loved")
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.because_title).where(Suggestions.id == sid)).scalar_one() == stored_reason
+
+
+def test_because_line_stays_blank_for_a_book_whose_title_only_begins_alike(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, "Mistborn: Secret History", rating=5)
+    sid = _pitched(manager, work_id, because_title="Mistborn")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (None, None)
+
+
+def test_because_line_never_uses_another_readers_labelled_copy(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _read_book(manager, "Fourth Wing (The Empyrean, #1)", rating=5, user_id=other)
+    sid = _pitched(manager, work_id, because_title="Fourth Wing")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (None, None)
+
+
 @pytest.mark.parametrize("source", ["reader", "import", "chat"])
 def test_entry_because_fields_null_without_pitch(client, manager, source):
     """Review Focus 3: reader-added, imported, and pitched-before-this-release entries

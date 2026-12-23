@@ -473,7 +473,11 @@ def _validated_title(session, work_id, title, user_id=ME):
         ("the  MARTIAN ", "The Martian"),
         # an article or subtitle difference is a different title: dropped, not guessed
         ("Martian", None),
-        ("The Martian: A Novel", None),
+        ("The Martian: Stranded on Mars", None),
+        # GH #285: the title rule is the catalog lookup's, so a series label and one of its ten
+        # kind-of-book labels are not a difference (this case was None before)
+        ("The Martian: A Novel", "The Martian"),
+        ("The Martian (Ares, #1)", "The Martian"),
         ("Never Read", None),  # in the catalog, not in anyone's history
         ("Theirs Alone", None),  # only in another reader's history
         ("Not In The Catalog", None),
@@ -533,6 +537,65 @@ def test_validate_because_title_ignores_another_readers_rating_of_my_book(sessio
     session.commit()
     assert _validated_title(session, work_id, "Shared Book") == "Shared Book"
     assert _validated_title(session, work_id, "Shared Book", user_id=other) is None
+
+
+@pytest.mark.parametrize(
+    ("in_history", "reason"),
+    [
+        ("Fourth Wing (The Empyrean, #1)", "Fourth Wing"),
+        ("Fourth Wing", "Fourth Wing (The Empyrean, #1)"),
+        ("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", "butcher and blackbird"),
+    ],
+)
+def test_a_reason_names_the_readers_book_by_the_lookups_title_rule(session, work_id, in_history, reason):
+    """GH #285: an import stores the Goodreads title and the Librarian says the bare one. The
+    reason was dropped; it is kept, as the catalog spells the book the reader read."""
+    wid = _read(session, in_history, rating=5)
+
+    assert _validated_title(session, work_id, reason) == in_history
+    hits = service.history_titles(session, user_id=ME, titles=[reason])
+    assert hits == {" ".join(reason.lower().split()): service.HistoryTitle(wid, in_history, 5)}
+    assert service.because_line(hits, reason) == (in_history, "loved")
+    # Never the pitched book itself, whichever spelling the reason gives.
+    assert _validated_title(session, wid, reason) is None
+
+
+@pytest.mark.parametrize(
+    ("in_history", "reason"),
+    [
+        ("Mistborn: Secret History", "Mistborn"),
+        ("Mistborn", "Mistborn: Secret History"),
+        ("Fourth Wing (The Empyrean, #2)", "Fourth Wing (The Empyrean, #1)"),
+    ],
+)
+def test_a_reason_does_not_name_another_book_whose_title_begins_alike(session, work_id, in_history, reason):
+    _read(session, in_history, rating=5)
+    _save(session, in_history, author="Someone Else")
+
+    assert _validated_title(session, work_id, reason) is None
+    assert service.history_titles(session, user_id=ME, titles=[reason]) == {}
+
+
+def test_another_readers_labelled_copy_never_satisfies_my_reason(session, work_id):
+    """The rule is applied to rows read for ONE reader: their history and their list."""
+    other = make_user(session)
+    theirs = _read(session, "Fourth Wing (The Empyrean, #1)", rating=5, user_id=other)
+    _save(session, "Fourth Wing", user_id=other, author="Their Copy")
+
+    assert _validated_title(session, work_id, "Fourth Wing") is None
+    assert service.history_titles(session, user_id=ME, titles=["Fourth Wing"]) == {}
+    assert service.history_titles(session, user_id=other, titles=["Fourth Wing"]) == {
+        "fourth wing": service.HistoryTitle(theirs, "Fourth Wing (The Empyrean, #1)", 5)
+    }
+
+
+def test_a_saved_book_is_found_under_its_labelled_title_when_it_is_not_in_history(session, work_id):
+    wid = _save(session, "Fourth Wing (The Empyrean, #1)")
+
+    assert service.history_titles(session, user_id=ME, titles=["Fourth Wing"]) == {
+        "fourth wing": service.HistoryTitle(wid, "Fourth Wing (The Empyrean, #1)", None, saved=True)
+    }
+    assert _validated_title(session, work_id, "fourth wing") == "Fourth Wing (The Empyrean, #1)"
 
 
 def test_validate_because_title_is_never_the_pitched_book_itself(session):

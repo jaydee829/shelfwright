@@ -37,24 +37,33 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
   are not changed.
 - **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
-  History"). The existing duplicates (works-merge tool) and the reader rules in
-  `pitches/service.py` are not covered: see the residuals above `find_existing_work`.
+  History"). The existing duplicates (works-merge tool) and the other reader rules in
+  `pitches/service.py` (cooldown, "already read") are not covered: see the residuals above
+  `find_existing_work`.
 - **Follow-ups (same day, same issue)**: one of ten exact kind-of-book labels (": A Novel",
   ": Stories", ...; the lookup's own list, `two_phase._KIND_LABELS`) is dropped against the bare
-  title; the re-check after the scouts also looks under the titles the accepted records give
-  the book (UK and US titles; `record_guard.other_titles`, carried by the merge as
-  `other_titles`), and the creation lock covers them; persist credits a new book to the ONE
-  existing author row that is the same spelling in another spacing or punctuation (ADR-082
-  amended); `check_reading_history` compared title and author exactly, so a read imported as
-  "Title (Series, #1)" was "Unread" for "Title": it now reads the reader's history across
-  every work the lookup matches and names the stored title.
-- **Caught in review of the follow-ups (PR #306), before merge**: the first version offered a
-  record's bare `title` field as another title of the book, so "Mistborn: Secret History"
-  (split by the source into title and subtitle) was attached to the stored "Mistborn"; it
-  reused the scouts' label pattern, which equated "X" with "X: A Prequel Novella" and "X:
-  Special Edition"; and it shared author rows by the lookup's accent-dropping fold. A rule that
-  ATTACHES with no review needs its own, narrower list: a rule written to refuse a wrong record
-  (the scouts' guard) is not safe to reuse for accepting one.
+  title; persist credits a new book to the ONE existing author row that is the same spelling
+  in another spacing or punctuation (ADR-082 amended); `check_reading_history` compared title
+  and author exactly, so a read imported as "Title (Series, #1)" was "Unread" for "Title": it
+  now reads the reader's history across every work the lookup matches and names the stored
+  title; and a pitch's reason (`suggestions.because_title`) is matched to the reader's
+  history and list by the lookup's title rule (`pitches.history_titles`), so "because you
+  loved Fourth Wing" still shows when the read is stored as "Fourth Wing (The Empyrean, #1)".
+- **Built and removed in review (PR #306), never merged**: finding a book the catalog holds
+  under its OTHER title (UK and US) through the sources' alternative-title lists. Three review
+  rounds each found a new way for it to attach a request to another book: a record's bare
+  `title` field offered as another title ("Mistborn: Secret History", split by the source
+  into title and subtitle, attached to the stored "Mistborn"); a series, a boxed set or
+  another volume listed as an alias; an asked title that numbers itself in a bracket
+  ("Cinder (Book 2)") attached to volume one. No book is known to be stored under two titles
+  in prod, so the feature was taken out; identity by the source's own book id is GH #300.
+  Also caught there: the kind labels first reused the scouts' label pattern, which equated
+  "X" with "X: A Prequel Novella" and "X: Special Edition"; author rows were first shared by
+  the lookup's accent-dropping fold; and a name written all in capitals passed for initials
+  ("JO WALTON" credited to "J. O. Walton").
+- **Lesson**: a rule that ATTACHES with no review needs its own, narrower list. A rule written
+  to REFUSE a wrong record (the scouts' guard) is not safe to reuse for accepting one, and a
+  list a source fills in freely (alternative titles) is not evidence of identity.
 
 ### 2026-12-23 - A re-pitch in a turn that failed took the book's card away from the earlier reply (GH #293)
 - **Issue**: A reply showed a card for a book. In a later turn the reader asked about that book again, the Librarian presented it (accepted), and the turn ended before its reply was stored (model error, client disconnect, process restart). On reload the earlier reply had lost the card and no reply carried it, so Save / Not for me for that book were out of reach. The To Read list was not touched. Named as a residual in ADR-071; traced from source for #293 and then reproduced by the new db test, which failed on main's code in CI before the fix.
