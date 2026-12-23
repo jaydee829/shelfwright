@@ -8,6 +8,10 @@ guard/drift-gate CLI wiring is covered by test/unit/test_clean_catalog_merge_wor
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
 
 spec = importlib.util.spec_from_file_location(
     "clean_catalog", Path(__file__).resolve().parents[2] / "scripts" / "clean_catalog.py"
@@ -16,19 +20,43 @@ clean_catalog = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(clean_catalog)
 
 
+class _Result:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar(self):
+        return self._value
+
+
 class _Sess:
+    """A session that records what is executed on it. `read_only` is what the database
+    answers to SHOW transaction_read_only."""
+
+    def __init__(self, *, dialect="postgresql", read_only="on"):
+        self.dialect, self.read_only = dialect, read_only
+        self.executed: list[str] = []
+
     def __enter__(self):
         return self
 
     def __exit__(self, *a):
         return False
 
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect))
 
-def _patch_db(monkeypatch, *, url="postgresql://u:p@localhost/db"):
+    def execute(self, statement):
+        self.executed.append(str(statement))
+        return _Result(self.read_only)
+
+
+def _patch_db(monkeypatch, *, url="postgresql://u:p@localhost/db", session=None):
+    session = session or _Sess()
     monkeypatch.setattr(clean_catalog, "resolve_database_url", lambda: url)
     monkeypatch.setattr(
-        clean_catalog, "DatabaseManager", lambda db_url: type("M", (), {"get_session": lambda s: _Sess()})()
+        clean_catalog, "DatabaseManager", lambda db_url: type("M", (), {"get_session": lambda s: session})()
     )
+    return session
 
 
 def test_merge_works_dry_run_never_applies(monkeypatch, capsys, tmp_path):
@@ -57,3 +85,121 @@ def test_merge_works_dry_run_never_applies(monkeypatch, capsys, tmp_path):
     assert "NEVER APPLIED" in report_text
     assert "== PLAN TOKENS ==" in report_text
     assert "== END PLAN TOKENS ==" in report_text
+
+
+READ_ONLY_STATEMENTS = ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", "SHOW transaction_read_only"]
+
+
+def test_merge_works_plans_inside_a_read_only_transaction(monkeypatch, tmp_path):
+    """The dry run is what the owner approves as read-only against prod: the transaction is
+    made READ ONLY, and checked, before the plan reads anything, so Postgres itself refuses a
+    write."""
+    session = _patch_db(monkeypatch)
+    executed_before_plan = []
+
+    def _plan(planning_session):
+        executed_before_plan.extend(planning_session.executed)
+        return clean_catalog.dedup_backfill.WorksMergeClusters()
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "plan_works_merge", _plan)
+    monkeypatch.chdir(tmp_path)
+
+    assert clean_catalog.main(["--merge-works"]) == 0
+    assert executed_before_plan == READ_ONLY_STATEMENTS
+    assert session.executed == READ_ONLY_STATEMENTS
+
+
+def test_merge_works_refuses_to_plan_when_the_transaction_is_not_read_only(monkeypatch, capsys, tmp_path):
+    _patch_db(monkeypatch, session=_Sess(read_only="off"))
+    monkeypatch.setattr(
+        clean_catalog.dedup_backfill,
+        "plan_works_merge",
+        lambda session: pytest.fail("planned in a transaction that is not READ ONLY"),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert clean_catalog.main(["--merge-works"]) == 1
+    assert "REFUSING --merge-works: the dry-run transaction is not READ ONLY" in capsys.readouterr().out
+    assert not (tmp_path / "data").exists()
+
+
+def test_merge_works_sends_no_postgres_statement_to_another_dialect(monkeypatch, tmp_path):
+    session = _patch_db(monkeypatch, session=_Sess(dialect="sqlite"))
+    monkeypatch.setattr(
+        clean_catalog.dedup_backfill,
+        "plan_works_merge",
+        lambda session: clean_catalog.dedup_backfill.WorksMergeClusters(),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert clean_catalog.main(["--merge-works"]) == 0
+    assert session.executed == []
+
+
+def test_merge_works_prints_each_new_class_and_why_every_pair_was_detected(monkeypatch, capsys, tmp_path):
+    """The reviewer can tell a label pair from the other classes in the plan itself, not only
+    in the report file: the class, the rule and the two titles are printed per pair, and so is
+    the note that the merge would delete the only title carrying the series label."""
+    db = clean_catalog.dedup_backfill
+    bare, labelled, hub, first, second = sorted((uuid4() for _ in range(5)), key=str)
+    titles = {
+        bare: "Glass Orchard",
+        labelled: "Glass Orchard (The Tidewrights, #1)",
+        hub: "Hollow Tide",
+        first: "Hollow Tide (Marrow Coast, #1)",
+        second: "Hollow Tide (Marrow Coast, #2)",
+    }
+    stats = {
+        wid: db.WorkStats(
+            work_id=wid,
+            title=title,
+            justified_trope_links=4 if wid == bare else 0,
+            deep_enriched_at=None,
+            edition_count=0,
+        )
+        for wid, title in titles.items()
+    }
+    found = db.lookup_rule_pairs((wid, title, "Mara Ellison") for wid, title in titles.items())
+    clusters = db.plan_works_merge_clusters(
+        same_isbn_pairs=[],
+        same_identity_pairs=[],
+        detected_duplicate_pairs=[],
+        fuzzy_pairs=[],
+        lookup_rule_pairs=found.applyable,
+        lookup_rule_conflict_pairs=found.conflicts,
+        pair_details=found.details,
+        stats_by_work=stats,
+    )
+    _patch_db(monkeypatch)
+    monkeypatch.setattr(db, "plan_works_merge", lambda session: clusters)
+    monkeypatch.setattr(
+        db,
+        "compose_cluster_merge",
+        lambda session, cluster: db.WorkMergeComposition(
+            cluster=cluster,
+            survivor_id=cluster.survivor_id,
+            loser_ids=[wid for wid in cluster.work_ids if wid != cluster.survivor_id],
+            delete_work_ids=[wid for wid in cluster.work_ids if wid != cluster.survivor_id],
+        ),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert clean_catalog.main(["--merge-works"]) == 0
+    out = capsys.readouterr().out
+    lines = [line.strip() for line in out.splitlines()]
+
+    assert "works_lookup_rule                1" in lines
+    assert "works_lookup_rule_conflict       1" in lines
+    assert "--- works_lookup_rule ---" in lines
+    assert "--- works_lookup_rule_conflict  (NEVER APPLIED — operator triage only) ---" in lines
+    assert (
+        f"why: {bare} + {labelled}: works_lookup_rule (title_without_label: 'Glass Orchard' is "
+        "'Glass Orchard (The Tidewrights, #1)' without its trailing label; author 'Mara Ellison')"
+    ) in lines
+    assert sum(line.startswith("why: ") and "works_lookup_rule_conflict" in line for line in lines) == 2
+    (note,) = [line for line in lines if line.startswith("NOTE")]
+    assert "'Glass Orchard (The Tidewrights, #1)'" in note
+    # Only the applyable pair is composed and tokenised; the conflict is listed and left alone.
+    (report,) = (tmp_path / "data" / "reports").glob("works-merge-*.txt")
+    tokens = db.parse_works_merge_report(report.read_text(encoding="utf-8"))
+    assert tokens == {f"merge_cluster:{bare}:{[str(labelled)]}", f"delete_work:{labelled}"}

@@ -58,7 +58,9 @@ report's sections:
   (`created: true` when the plan creates it), the works it is on, and the style data deleted
   with it.
 - `near_duplicates`: each survivor and the rows merged into it, with the `basis`
-  (`initials`, `punctuation`, `word_order`, `spelling`) and **every work of every row**.
+  (`initials`, `punctuation`, `word_order`, `spelling`, or `spacing`: the two names are one
+  name once spacing and punctuation are removed, "C.G. Drews" / "CG Drews", "LeGuin" / "Le
+  Guin", GH #285) and **every work of every row**.
   A merge moves all of the merged row's works: check that none of them is by a different
   person who happens to share the name. `survivor.chosen_by` is `links` (the row with more
   links) or `operator` (`--survivor`); `survivor.name_after` is the name the row keeps. An

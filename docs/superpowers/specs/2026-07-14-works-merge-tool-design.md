@@ -78,6 +78,28 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
 4. `works_fuzzy_report_only`: high-similarity title pairs (trigram or token-set ratio)
    — REPORT ONLY, never auto-applied; operator promotes pairs by hand if real.
 
+*Added 2026-12-23 (GH #285), ranked between `works_same_identity` and
+`works_detected_duplicates`:*
+
+- `works_lookup_rule` (applyable): two works the catalog lookup
+  (`two_phase.find_existing_work`) treats as one book: an Author credit on each with the same
+  name under the lookup's author fold, and titles equal under `fold_title`, or one, in full,
+  equal to the other without its trailing series label ("Fourth Wing" / "Fourth Wing (The
+  Empyrean, #1)"). The class calls the lookup's functions; it holds no copy of the rule. Prod
+  held 21 such pairs that no class above found (the fold keeps the label's words, and the token
+  overlap is under the fuzzy threshold), so the only way in was `--promote-pair`, a write.
+- `works_lookup_rule_conflict` (REPORT ONLY): the lookup's rule is not transitive ("X" is one
+  book with "X (S, #1)" and with "X (S, #2)"; the two volumes are not one book) and the tool
+  joins pairs transitively. A group of works connected by lookup pairs in which some two works
+  are not a pair has none of its pairs applied.
+- Every pair states why it was joined (`why:` lines in the plan and the report: the class and,
+  for a lookup pair, the part of the rule, the two titles and the author spellings). The reasons
+  are not part of the apply gate's tokens: the gate checks operations, as before.
+- The survivor rule is unchanged, so the surviving title is whichever copy is better enriched.
+  When that is the bare one, the report says the merge deletes the title carrying the series
+  label: until series are stored (GH #300) that label is the only record of the series.
+- `--merge-works` now plans inside a `REPEATABLE READ, READ ONLY` transaction on Postgres.
+
 **Survivor selection (deterministic, stated in the report):** most justified trope links,
 then `deep_enriched_at` newest, then most editions, then lowest UUID (tie determinism).
 

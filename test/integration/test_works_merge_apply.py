@@ -16,11 +16,13 @@ inside a single test body."""
 
 from __future__ import annotations
 
+import importlib.util
 from datetime import UTC, date, datetime
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
 
 from agentic_librarian.core.user_context import DEFAULT_USER_ID
 from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
@@ -31,6 +33,7 @@ from agentic_librarian.db.models import (
     Narrator,
     ReadingHistory,
     Suggestions,
+    ToRead,
     Trope,
     User,
     Work,
@@ -43,6 +46,14 @@ from agentic_librarian.etl import dedup_backfill as db_
 from test.integration.legacy_style_tables import live_legacy_style_tables
 
 pytestmark = pytest.mark.db_integration
+
+# scripts/clean_catalog.py is an operator script, not a package module: loaded by path, as
+# test_dedup_backfill.py does, so the round trip below runs the real CLI.
+_spec = importlib.util.spec_from_file_location(
+    "clean_catalog", Path(__file__).resolve().parents[2] / "scripts" / "clean_catalog.py"
+)
+clean_catalog = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(clean_catalog)
 
 
 def _work(title: str, *, deep_enriched_at=None) -> Work:
@@ -639,6 +650,8 @@ def test_beware_shaped_full_e2e_through_apply(db_url):
             "works_same_isbn": 0,
             "works_same_isbn_title_mismatch": 0,
             "works_same_identity": 0,
+            "works_lookup_rule": 0,
+            "works_lookup_rule_conflict": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
@@ -730,6 +743,8 @@ def test_fuzzy_only_cluster_never_consumes_tokens_through_apply(db_url):
             "works_same_isbn": 0,
             "works_same_isbn_title_mismatch": 0,
             "works_same_identity": 0,
+            "works_lookup_rule": 0,
+            "works_lookup_rule_conflict": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 1,
             "ignored_self_detections": 0,
@@ -1084,3 +1099,415 @@ def test_apply_merges_when_only_the_survivor_has_a_legacy_style_row(db_url, lega
         assert session.query(DetectedDuplicate).count() == 0
     # The tool never writes the legacy tables: the survivor's row is exactly as it was.
     assert legacy.rows() == legacy_before
+
+
+# --------------------------------------------------------------------------------------------
+# 8. works_lookup_rule (GH #285) through the REAL CLI, as the operator runs it: `--merge-works`
+# (the dry run and its report file), then `--merge-works-apply --yes --report <that file>` — two
+# separate invocations of clean_catalog.main against Postgres. Made-up books and readers.
+#
+# No migration is involved: the class adds one column-explicit read of works, authors and
+# work_contributors, tables the tool already reads, so there is no earlier schema to rehearse
+# (CLAUDE.md rule 11); test_works_merge_to_read.py still runs the whole tool on its pre-state.
+# --------------------------------------------------------------------------------------------
+
+_SEEDED_AT = datetime(2026, 3, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+def reports(db_url, monkeypatch, tmp_path):
+    """clean_catalog.main pointed at the test database, writing its reports under tmp_path. The
+    test database is on localhost, which the apply refuses as not prod: that one check is
+    replaced; every other guard and the whole gate run as they are."""
+    monkeypatch.setattr(clean_catalog, "resolve_database_url", lambda: db_url)
+    monkeypatch.setattr(clean_catalog, "is_prod_url", lambda url: True)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path / "data" / "reports"
+
+
+def _credit(session, work: Work, *authors: Author) -> None:
+    session.add_all([WorkContributor(work_id=work.id, author_id=author.id, role="Author") for author in authors])
+
+
+def _seed_lookup_catalog(db_url) -> dict[str, UUID]:
+    """Two pairs the lookup treats as one book, and two pairs it does not.
+
+    - "Glass Orchard" / "Glass Orchard (The Tidewrights, #1)", one author. The labelled copy
+      is the enriched one; the bare copy holds the reader's rows: a read on an ebook edition
+      (the survivor has an ebook too), a pitch, a To Read entry and a trope link of its own.
+    - "The Salt Clock" / "The Salt Clock (Lanternfall, #1)": two author rows that differ by
+      punctuation, both credited on both copies. The BARE copy is the enriched one, so the
+      merge deletes the labelled title.
+    - "Emberfall" / "Emberfall: Secret History": a subtitle, two different books.
+    - "Hollow Tide (Marrow Coast, #1)" / "... #2": two volumes.
+    """
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        reader = _second_user(session)
+        mara, dotted, plain = Author(name="Mara Ellison"), Author(name="R.T. Vance"), Author(name="RT Vance")
+        orchard, orchard_labelled = _work("Glass Orchard"), _work("Glass Orchard (The Tidewrights, #1)")
+        clock, clock_labelled = _work("The Salt Clock"), _work("The Salt Clock (Lanternfall, #1)")
+        ember, ember_history = _work("Emberfall"), _work("Emberfall: Secret History")
+        tide_one, tide_two = _work("Hollow Tide (Marrow Coast, #1)"), _work("Hollow Tide (Marrow Coast, #2)")
+        found_family, heist, slow_burn, locked_room = (
+            Trope(name=name) for name in ("Found Family", "Heist", "Slow Burn", "Locked Room")
+        )
+        works = [orchard, orchard_labelled, clock, clock_labelled, ember, ember_history, tide_one, tide_two]
+        session.add_all([mara, dotted, plain, *works, found_family, heist, slow_burn, locked_room])
+        session.flush()
+
+        _credit(session, orchard, mara)
+        _credit(session, orchard_labelled, mara)
+        _credit(session, clock, dotted, plain)
+        _credit(session, clock_labelled, dotted, plain)
+        for work in (ember, ember_history, tide_one, tide_two):
+            _credit(session, work, mara)
+
+        session.add_all(
+            [
+                WorkTrope(work_id=orchard_labelled.id, trope_id=found_family.id, justification="scouted"),
+                WorkTrope(work_id=orchard_labelled.id, trope_id=heist.id, justification="scouted"),
+                # Unjustified: it does not count toward survivor selection, and it must be carried over.
+                WorkTrope(work_id=orchard.id, trope_id=slow_burn.id, relevance_score=0.5, justification=None),
+                WorkTrope(work_id=clock.id, trope_id=locked_room.id, justification="scouted"),
+            ]
+        )
+        kept_edition = Edition(work_id=orchard_labelled.id, format="ebook")
+        merged_edition = Edition(work_id=orchard.id, format="ebook")
+        moved_edition = Edition(work_id=clock_labelled.id, format="audiobook")
+        session.add_all([kept_edition, merged_edition, moved_edition])
+        session.flush()
+
+        read = ReadingHistory(edition_id=merged_edition.id, user_id=DEFAULT_USER_ID, date_completed=date(2025, 4, 4))
+        pitch = Suggestions(work_id=orchard.id, user_id=DEFAULT_USER_ID, status="Suggested", justification="why")
+        saved = ToRead(
+            user_id=reader.id,
+            work_id=orchard.id,
+            source="reader",
+            state="saved",
+            created_at=_SEEDED_AT,
+            updated_at=_SEEDED_AT,
+        )
+        session.add_all([read, pitch, saved])
+        session.flush()
+
+        ids = {
+            "reader": reader.id,
+            "mara": mara.id,
+            "dotted": dotted.id,
+            "plain": plain.id,
+            "orchard": orchard.id,
+            "orchard_labelled": orchard_labelled.id,
+            "clock": clock.id,
+            "clock_labelled": clock_labelled.id,
+            "ember": ember.id,
+            "ember_history": ember_history.id,
+            "tide_one": tide_one.id,
+            "tide_two": tide_two.id,
+            "found_family": found_family.id,
+            "heist": heist.id,
+            "slow_burn": slow_burn.id,
+            "locked_room": locked_room.id,
+            "kept_edition": kept_edition.id,
+            "merged_edition": merged_edition.id,
+            "moved_edition": moved_edition.id,
+            "read": read.id,
+            "pitch": pitch.id,
+            "saved": saved.id,
+        }
+    manager.engine.dispose()
+    return ids
+
+
+_CATALOG_TABLES = {
+    "works": "SELECT id, title FROM works",
+    "authors": "SELECT id, name FROM authors",
+    "work_contributors": "SELECT work_id, author_id, role FROM work_contributors",
+    "editions": "SELECT id, work_id, format FROM editions",
+    "reading_history": "SELECT id, edition_id, user_id, date_completed FROM reading_history",
+    "suggestions": "SELECT id, work_id, user_id, status FROM suggestions",
+    "to_read": "SELECT id, user_id, work_id, state, suggestion_id, updated_at FROM to_read",
+    "work_tropes": "SELECT work_id, trope_id, relevance_score, justification FROM work_tropes",
+    "detected_duplicates": "SELECT work_id_a, work_id_b FROM detected_duplicates",
+}
+
+
+def _catalog_snapshot(db_url) -> dict[str, set]:
+    """Every row of every table the merge may touch for these seeds, read on its own connection
+    (what is committed, not what a test session holds)."""
+    engine = create_engine(db_url)
+    try:
+        with engine.connect() as connection:
+            return {
+                table: {tuple(row) for row in connection.execute(text(sql))} for table, sql in _CATALOG_TABLES.items()
+            }
+    finally:
+        engine.dispose()
+
+
+def _counts(printed: str, header: str) -> dict[str, int]:
+    """The "<name> <count>" lines that follow `header` in a report or in the CLI's output."""
+    lines = printed.splitlines()
+    out: dict[str, int] = {}
+    for line in lines[lines.index(header) + 1 :]:
+        parts = line.split()
+        if len(parts) != 2 or not parts[1].isdigit():
+            break
+        out[parts[0]] = int(parts[1])
+    return out
+
+
+def _why(ids: dict[str, UUID], a: str, b: str, detail: str) -> str:
+    first, second = sorted((ids[a], ids[b]), key=str)
+    return f"    why: {first} + {second}: works_lookup_rule ({detail})"
+
+
+def _dry_run(reports: Path, capsys) -> tuple[Path, str, str]:
+    """Run `--merge-works`; returns the report it wrote, the path as the CLI printed it for the
+    apply command (what the operator copies), and the report's text."""
+    before = set(reports.glob("works-merge-*.txt")) if reports.exists() else set()
+    assert clean_catalog.main(["--merge-works"]) == 0
+    out = capsys.readouterr().out
+    (report,) = set(reports.glob("works-merge-*.txt")) - before
+    (apply_line,) = [line for line in out.splitlines() if line.startswith("apply with: ")]
+    printed_path = apply_line.removeprefix("apply with: --merge-works-apply --yes --report ")
+    assert Path(printed_path).resolve() == report.resolve()
+    return report, printed_path, report.read_text(encoding="utf-8")
+
+
+_NO_CLUSTERS = {
+    "works_same_isbn": 0,
+    "works_same_isbn_title_mismatch": 0,
+    "works_same_identity": 0,
+    "works_lookup_rule": 0,
+    "works_lookup_rule_conflict": 0,
+    "works_detected_duplicates": 0,
+    "works_fuzzy_report_only": 0,
+    "ignored_self_detections": 0,
+}
+
+_NOTHING_APPLIED = {
+    "repoint_edition": 0,
+    "merge_edition": 0,
+    "repoint_read": 0,
+    "drop_duplicate_read": 0,
+    "repoint_narrator": 0,
+    "drop_narrator": 0,
+    "repoint_suggestion": 0,
+    "drop_duplicate_suggestion": 0,
+    "repoint_to_read": 0,
+    "drop_duplicate_to_read": 0,
+    "relink_to_read": 0,
+    "copy_link": 0,
+    "drop_link": 0,
+    "copy_contributor": 0,
+    "drop_contributor": 0,
+    "delete_detection": 0,
+    "move_style_tags": 0,
+    "drop_style_tags": 0,
+    "recompute_author_profile": 0,
+    "delete_work": 0,
+    "skipped_stale": 0,
+    "orphaned_authors_pointer": 0,
+}
+
+
+def test_cli_dry_run_lists_exactly_the_label_pairs_with_their_reasons_and_apply_merges_them(db_url, reports, capsys):
+    ids = _seed_lookup_catalog(db_url)
+    seeded = _catalog_snapshot(db_url)
+
+    report, printed_path, plan = _dry_run(reports, capsys)
+
+    # The dry run changed nothing.
+    assert _catalog_snapshot(db_url) == seeded
+
+    # The plan: the two label pairs and nothing else. The subtitle pair and the two volumes
+    # are in no class, applyable or report-only, and no token names them.
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule": 2}
+    assert sorted(line for line in plan.splitlines() if line.startswith("    why: ")) == sorted(
+        [
+            _why(
+                ids,
+                "orchard",
+                "orchard_labelled",
+                "title_without_label: 'Glass Orchard' is 'Glass Orchard (The Tidewrights, #1)' "
+                "without its trailing label; author 'Mara Ellison'",
+            ),
+            _why(
+                ids,
+                "clock",
+                "clock_labelled",
+                "title_without_label: 'The Salt Clock' is 'The Salt Clock (Lanternfall, #1)' "
+                "without its trailing label; author 'R.T. Vance' / 'RT Vance'",
+            ),
+        ]
+    )
+    for title in ("Emberfall", "Hollow Tide"):
+        assert title not in plan
+    tokens = db_.parse_works_merge_report(plan)
+    for name in ("ember", "ember_history", "tide_one", "tide_two"):
+        assert not any(str(ids[name]) in token for token in tokens)
+    assert {token for token in tokens if token.startswith(("merge_cluster:", "delete_work:"))} == {
+        f"merge_cluster:{ids['orchard_labelled']}:{[str(ids['orchard'])]}",
+        f"delete_work:{ids['orchard']}",
+        f"merge_cluster:{ids['clock']}:{[str(ids['clock_labelled'])]}",
+        f"delete_work:{ids['clock_labelled']}",
+    }
+    # The enriched Salt Clock is the bare one: the report says the labelled title is deleted.
+    (note,) = [line for line in plan.splitlines() if line.startswith("    NOTE")]
+    assert "'The Salt Clock (Lanternfall, #1)'" in note
+    assert "Glass Orchard" not in note
+
+    # Apply, a second invocation, given the path the dry run printed.
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == {
+        **_NOTHING_APPLIED,
+        "merge_edition": 1,  # the bare Glass Orchard's ebook into the survivor's ebook
+        "repoint_read": 1,
+        "repoint_edition": 1,  # the labelled Salt Clock's audiobook
+        "repoint_suggestion": 1,
+        "repoint_to_read": 1,
+        "copy_link": 1,
+        "drop_contributor": 3,  # one author on Glass Orchard, both spellings on The Salt Clock
+        "delete_work": 2,
+    }
+
+    # Everything the merge promises, and nothing else: each survivor keeps its own title, the
+    # reader's rows are on the survivor, no author row is created, renamed or deleted, both
+    # spellings stay credited once each, and the four other works are as seeded.
+    gone = {ids["orchard"], ids["clock_labelled"]}
+    assert _catalog_snapshot(db_url) == {
+        "works": {row for row in seeded["works"] if row[0] not in gone},
+        "authors": seeded["authors"],
+        "work_contributors": {row for row in seeded["work_contributors"] if row[0] not in gone},
+        "editions": {
+            (ids["kept_edition"], ids["orchard_labelled"], "ebook"),
+            (ids["moved_edition"], ids["clock"], "audiobook"),
+        },
+        "reading_history": {(ids["read"], ids["kept_edition"], DEFAULT_USER_ID, date(2025, 4, 4))},
+        "suggestions": {(ids["pitch"], ids["orchard_labelled"], DEFAULT_USER_ID, "Suggested")},
+        # updated_at is the reader's last change, not the merge's.
+        "to_read": {(ids["saved"], ids["reader"], ids["orchard_labelled"], "saved", None, _SEEDED_AT)},
+        "work_tropes": {
+            (ids["orchard_labelled"], ids["found_family"], 1.0, "scouted"),
+            (ids["orchard_labelled"], ids["heist"], 1.0, "scouted"),
+            (ids["orchard_labelled"], ids["slow_burn"], 0.5, None),
+            (ids["clock"], ids["locked_room"], 1.0, "scouted"),
+        },
+        "detected_duplicates": set(),
+    }
+    assert (ids["orchard_labelled"], "Glass Orchard (The Tidewrights, #1)") in seeded["works"]
+    assert (ids["clock"], "The Salt Clock") in seeded["works"]
+
+    # A new dry run finds nothing left to merge.
+    _report, _path, converged = _dry_run(reports, capsys)
+    assert _counts(converged, "summary:") == _NO_CLUSTERS
+    assert db_.parse_works_merge_report(converged) == set()
+
+
+def _a_new_label_pair(session, ids: dict[str, UUID]) -> set[str]:
+    harbour, harbour_labelled = _work("Ninth Harbour"), _work("Ninth Harbour (Low Tide, #3)")
+    session.add_all([harbour, harbour_labelled])
+    session.flush()
+    _credit(session, harbour, session.get(Author, ids["mara"]))
+    _credit(session, harbour_labelled, session.get(Author, ids["mara"]))
+    survivor, loser = sorted((harbour.id, harbour_labelled.id), key=str)
+    return {f"merge_cluster:{survivor}:{[str(loser)]}", f"delete_work:{loser}"}
+
+
+def _the_reader_saves_the_surviving_copy_too(session, ids: dict[str, UUID]) -> set[str]:
+    """The reviewed plan repoints the reader's entry on the bare copy; with an active entry of
+    theirs on the survivor it would be dropped instead: another operation on the same row."""
+    session.add(
+        ToRead(
+            user_id=ids["reader"],
+            work_id=ids["orchard_labelled"],
+            source="reader",
+            state="saved",
+            created_at=_SEEDED_AT,
+            updated_at=_SEEDED_AT,
+        )
+    )
+    return {f"drop_duplicate_to_read:{ids['saved']}"}
+
+
+def _the_bare_copy_becomes_the_survivor(session, ids: dict[str, UUID]) -> set[str]:
+    """Three justified tropes on the bare Glass Orchard outweigh the labelled copy's two."""
+    tropes = [Trope(name=name) for name in ("Sea Voyage", "Old Rivals", "Buried Letter")]
+    session.add_all(tropes)
+    session.flush()
+    session.add_all([WorkTrope(work_id=ids["orchard"], trope_id=trope.id, justification="scouted") for trope in tropes])
+    return {
+        f"merge_cluster:{ids['orchard']}:{[str(ids['orchard_labelled'])]}",
+        f"delete_work:{ids['orchard_labelled']}",
+    }
+
+
+@pytest.mark.parametrize(
+    "drift, works_left",
+    [
+        (_a_new_label_pair, 7),
+        (_the_reader_saves_the_surviving_copy_too, 6),
+        (_the_bare_copy_becomes_the_survivor, 6),
+    ],
+)
+def test_cli_apply_refuses_and_changes_nothing_when_the_catalog_moved_after_the_review(
+    db_url, reports, capsys, drift, works_left
+):
+    ids = _seed_lookup_catalog(db_url)
+    reviewed, printed_path, _plan = _dry_run(reports, capsys)
+
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        unreviewed = drift(session, ids)
+    manager.engine.dispose()
+    drifted = _catalog_snapshot(db_url)
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 1
+    out = capsys.readouterr().out
+    assert "REFUSING --merge-works-apply" in out
+    assert "applied:" not in out
+    printed = {line.strip() for line in out.splitlines()}
+    assert unreviewed <= printed  # the operations nobody reviewed are named
+    assert _catalog_snapshot(db_url) == drifted
+
+    # The refusal wrote a report of the plan as it now is; reviewing and applying THAT one works.
+    (fresh,) = set(reports.glob("works-merge-*.txt")) - {reviewed}
+    assert fresh.name in out
+    assert unreviewed <= db_.parse_works_merge_report(fresh.read_text(encoding="utf-8"))
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(fresh)]) == 0
+    assert "applied:" in capsys.readouterr().out
+    assert len(_catalog_snapshot(db_url)["works"]) == works_left
+
+
+def test_cli_lists_a_bare_title_beside_two_volumes_and_never_merges_them(db_url, reports, capsys):
+    """A bare "Hollow Tide" is one book with each volume by the lookup's rule, and the volumes
+    are two books: the three are listed for the operator and no token names them."""
+    ids = _seed_lookup_catalog(db_url)
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        bare = _work("Hollow Tide")
+        session.add(bare)
+        session.flush()
+        _credit(session, bare, session.get(Author, ids["mara"]))
+        bare_id = bare.id
+    manager.engine.dispose()
+    trio = {bare_id, ids["tide_one"], ids["tide_two"]}
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule": 2, "works_lookup_rule_conflict": 1}
+    assert "=== works_lookup_rule_conflict (1)  (NEVER APPLIED — operator triage only) ===" in plan.splitlines()
+    conflict_reasons = [line for line in plan.splitlines() if "works_lookup_rule_conflict (" in line and "why:" in line]
+    assert len(conflict_reasons) == 2
+    assert all(str(bare_id) in line for line in conflict_reasons)
+    tokens = db_.parse_works_merge_report(plan)
+    assert not any(str(work_id) in token for work_id in trio for token in tokens)
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:")["delete_work"] == 2
+    after = _catalog_snapshot(db_url)
+    assert {row[0] for row in after["works"]} >= trio
+    assert {row for row in after["work_contributors"] if row[0] in trio} == {
+        (work_id, ids["mara"], "Author") for work_id in trio
+    }

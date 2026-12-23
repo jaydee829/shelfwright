@@ -22,7 +22,8 @@ Run against LIVE prod via the app container + Cloud SQL proxy. Refuses --apply o
 the reviewed --report (default: newest data/reports/dedup-*.txt) — refuses if the plan drifted.
 --repair-fallbacks-apply likewise re-plans fresh and refuses on any drift from --report (required,
 no default — GH #70). --merge-works (Spec 2026-07-14 PR-2 part 1) is detection/planning ONLY —
-always a dry-run. --merge-works-apply (PR-2 part 2, H2) executes the merge composition (editions/
+always a dry-run, in a READ ONLY transaction on Postgres. --merge-works-apply (PR-2 part 2, H2)
+executes the merge composition (editions/
 suggestions/trope links/contributors/detected_duplicates/Work-row deletion) behind the same
 drift-refusing gate — requires --yes and --report (no default, same as --repair-fallbacks-apply).
 --promote-pair (H4) is the operator's front door for hand-promoting a duplicate pair the detection
@@ -44,6 +45,7 @@ from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import Trope, Work
 from agentic_librarian.db.session import DatabaseManager, resolve_database_url
 from agentic_librarian.etl import contributor_dedup, dedup_backfill, enrichment_sweep, fallback_repair, trope_backfill
+from agentic_librarian.etl.merge_repair import READ_ONLY_SNAPSHOT, TRANSACTION_READ_ONLY
 from agentic_librarian.etl.tag_backfill import is_prod_url
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 
@@ -283,9 +285,19 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
     data/reports/works-merge-<UTC>.txt — the SAME report --merge-works-apply's drift gate
     cross-checks a fresh re-plan against (dedup_backfill.render_works_merge_apply_report /
     write_works_merge_apply_report), so a --merge-works dry-run report is always a valid
-    --report argument for --merge-works-apply."""
+    --report argument for --merge-works-apply.
+
+    On Postgres the whole plan reads one REPEATABLE READ, READ ONLY snapshot (the statements the
+    other repairs' dry runs use): the database itself refuses a write from this mode, which is
+    what makes it a read-only run against prod, and every detection query sees the same rows.
+    The apply re-plans in its own transaction, as before."""
     print(f"DB target: …@{safe}")
     with manager.get_session() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(READ_ONLY_SNAPSHOT)
+            if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
+                print("\nREFUSING --merge-works: the dry-run transaction is not READ ONLY; nothing was read.")
+                return 1
         clusters = dedup_backfill.plan_works_merge(session)
         summary = clusters.summary()
         print("\n=== works-merge plan (detection — PR-2 part 1) ===")
@@ -297,10 +309,17 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             print(f"\n--- {title}{suffix} ---")
             for cluster in class_clusters[:20]:
                 print(f"  cluster {cluster.work_ids}  survivor={cluster.survivor_id}  titles={cluster.titles}")
+                for reason in cluster.reasons:
+                    print(f"    why: {reason}")
+                dropped = [] if never_applied else dedup_backfill.dropped_series_labels(cluster)
+                if dropped:
+                    print(f"    NOTE: the survivor's title has no series label; the merge deletes {dropped}")
 
         _print_clusters("works_same_isbn", clusters.same_isbn, never_applied=False)
         _print_clusters("works_same_isbn_title_mismatch", clusters.same_isbn_title_mismatch, never_applied=True)
         _print_clusters("works_same_identity", clusters.same_identity, never_applied=False)
+        _print_clusters("works_lookup_rule", clusters.lookup_rule, never_applied=False)
+        _print_clusters("works_lookup_rule_conflict", clusters.lookup_rule_conflict, never_applied=True)
         _print_clusters("works_detected_duplicates", clusters.detected_duplicates, never_applied=False)
         _print_clusters("works_fuzzy_report_only", clusters.fuzzy_report_only, never_applied=True)
 
@@ -561,11 +580,18 @@ def main(argv: list[str] | None = None) -> int:
             "shared ISBN alone is not applyable evidence, this catalog has ISBN pollution), "
             "works_same_isbn_title_mismatch (an ISBN-sharing pair whose titles DISAGREE — report "
             "only, e.g. a sequel carrying its predecessor's ISBN), works_same_identity, "
+            "works_lookup_rule (GH #285: one book under the catalog lookup's own rule — the same "
+            "author once case, spacing, punctuation and accents are folded, and the same title, or "
+            "one title that is the other without its trailing series label, 'X' beside 'X (Series, "
+            "#1)'; each pair states which), works_lookup_rule_conflict (report only: lookup pairs "
+            "whose group holds two works that are NOT a pair, e.g. a bare title beside two volumes), "
             "works_detected_duplicates (the #141/#143 feed), and works_fuzzy_report_only "
             "(NEVER applied by design — operator promotes pairs by hand). Report-only classes "
             "each cluster independently and can never grow an applyable cluster. Each cluster shows "
             "its deterministic survivor pick (most justified trope links -> newest "
-            "deep_enriched_at -> most editions -> lowest UUID), plus the per-cluster merge "
+            "deep_enriched_at -> most editions -> lowest UUID; the survivor keeps its own title, "
+            "and the report notes a merge that deletes the only title carrying a series label), "
+            "plus the per-cluster merge "
             "composition (editions/suggestions/trope links/contributors/detected_"
             "duplicates/Work-row deletion) that --merge-works-apply would execute. Writes "
             "data/reports/works-merge-<UTC timestamp>.txt for review — the same report "
@@ -583,7 +609,8 @@ def main(argv: list[str] | None = None) -> int:
             "same ids counts) — see etl/dedup_backfill.py's apply_works_merge. Requires --yes "
             "and --report (no default, same as --repair-fallbacks-apply — a distinct "
             "destructive operation that deletes Work rows carrying live user reading history; "
-            "must name its reviewed report explicitly). works_same_isbn_title_mismatch and "
+            "must name its reviewed report explicitly). works_same_isbn_title_mismatch, "
+            "works_lookup_rule_conflict and "
             "works_fuzzy_report_only clusters are structurally unreachable by this gate — they "
             "are never part of the applyable composition, by construction, not by a runtime check."
         ),
