@@ -3174,7 +3174,11 @@ next quota day.
   matched initials written together ("C.G. Drews" / "CG Drews": "C.G." is two words once
   the periods go) or a surname written as one word or two ("LeGuin" / "Le Guin"), the shapes
   of the four author-row pairs counted in prod. The shared-work condition is unchanged: such a
-  pair on two different books is still not merged (residual, below).
+  pair on two different books is still not merged (residual, below). With equal link counts a
+  `spacing` pair is left for the operator like a `spelling` pair (`--survivor`): the survivor
+  rank prefers more words and the longer name, which would keep "Cormac Mc Carthy" over
+  "Cormac McCarthy" (PR #303 review). The basis, like the others, is asked of any two rows
+  credited on one work whatever their roles.
 - **Survivor names (owner review of the prod dry run, 2026-12-13).** The row with more links
   survives, but never with an ALL-CAPS or oddly spaced name when a well-formed variant is in
   the group: it takes that variant's name (`rename_author`, run after the deletes, which free

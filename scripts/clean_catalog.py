@@ -26,6 +26,11 @@ always a dry-run, in a READ ONLY transaction on Postgres. --merge-works-apply (P
 executes the merge composition (editions/
 suggestions/trope links/contributors/detected_duplicates/Work-row deletion) behind the same
 drift-refusing gate — requires --yes and --report (no default, same as --repair-fallbacks-apply).
+Of the works themselves the survivor's row is kept as it is and the losers' dropped, with ONE
+exception: a survivor whose title has no series label takes the one series-labelled form of
+that title among its losers ("Fourth Wing" takes "Fourth Wing (The Empyrean, #1)"), as a listed,
+tokenised operation. Run the dry run and the apply from the same version of this code.
+Runbook: docs/runbooks/works-merge.md.
 --promote-pair (H4) is the operator's front door for hand-promoting a duplicate pair the detection
 classes missed (e.g. a works_fuzzy_report_only pair, or one an operator just spots by eye): it
 inserts a source='operator' row into the detected_duplicates feed --merge-works's
@@ -277,10 +282,15 @@ def _run_repair_fallbacks(manager: DatabaseManager, safe: str) -> int:
         return 0
 
 
+# How many clusters of a report-only class the terminal plan prints; the report has them all.
+_REPORT_ONLY_SHOWN = 20
+
+
 def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
     """--merge-works: DETECTION + COMPOSITION PLANNING (PR-2 parts 1+2) — always a dry-run,
-    never applies. Prints the DB target before opening the work session, prints per-class
-    cluster summaries + survivor picks, writes the full report (H1's human-readable cluster
+    never applies. Prints the DB target before opening the work session, prints every cluster
+    that would be merged with its composition (a report-only class past 20 clusters says how
+    many more are in the report), writes the full report (H1's human-readable cluster
     sections + H2's per-composition op summary + the machine-readable token block) to
     data/reports/works-merge-<UTC>.txt — the SAME report --merge-works-apply's drift gate
     cross-checks a fresh re-plan against (dedup_backfill.render_works_merge_apply_report /
@@ -299,36 +309,37 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
                 print("\nREFUSING --merge-works: the dry-run transaction is not READ ONLY; nothing was read.")
                 return 1
         clusters = dedup_backfill.plan_works_merge(session)
-        summary = clusters.summary()
-        print("\n=== works-merge plan (detection — PR-2 part 1) ===")
-        for key, count in summary.items():
-            print(f"  {key:32} {count}")
-
-        def _print_clusters(title: str, class_clusters, *, never_applied: bool) -> None:
-            suffix = "  (NEVER APPLIED — operator triage only)" if never_applied else ""
-            print(f"\n--- {title}{suffix} ---")
-            for cluster in class_clusters[:20]:
-                print(f"  cluster {cluster.work_ids}  survivor={cluster.survivor_id}  titles={cluster.titles}")
-                for reason in cluster.reasons:
-                    print(f"    why: {reason}")
-                dropped = [] if never_applied else dedup_backfill.dropped_series_labels(cluster)
-                if dropped:
-                    print(f"    NOTE: the survivor's title has no series label; the merge deletes {dropped}")
-
-        _print_clusters("works_same_isbn", clusters.same_isbn, never_applied=False)
-        _print_clusters("works_same_isbn_title_mismatch", clusters.same_isbn_title_mismatch, never_applied=True)
-        _print_clusters("works_same_identity", clusters.same_identity, never_applied=False)
-        _print_clusters("works_lookup_rule", clusters.lookup_rule, never_applied=False)
-        _print_clusters("works_lookup_rule_conflict", clusters.lookup_rule_conflict, never_applied=True)
-        _print_clusters("works_detected_duplicates", clusters.detected_duplicates, never_applied=False)
-        _print_clusters("works_fuzzy_report_only", clusters.fuzzy_report_only, never_applied=True)
-
         compositions = [
             dedup_backfill.compose_cluster_merge(session, cluster)
             for cluster in dedup_backfill.applyable_works_merge_clusters(clusters)
         ]
+        # Written before anything is printed, so the terminal can name it as the place to read
+        # what it does not print in full.
+        report_path = dedup_backfill.write_works_merge_apply_report(clusters, compositions, db_target=safe)
+
+        print("\n=== works-merge plan (detection — PR-2 part 1) ===")
+        for key, count in clusters.summary().items():
+            print(f"  {key:32} {count}")
+        print(f"\n{dedup_backfill.KEPT_FROM_THE_SURVIVOR}")
+
+        # PR #303 review: both lists were cut at 20 with no word about the rest, and an approval
+        # read from the terminal missed merges. Every cluster that would be MERGED is printed,
+        # with its composition; a report-only class past 20 says how many more and where.
+        for title, attribute, never_applied in dedup_backfill.WORKS_MERGE_SECTIONS:
+            class_clusters = getattr(clusters, attribute)
+            print(f"\n--- {title}{dedup_backfill.NEVER_APPLIED_SUFFIX if never_applied else ''} ---")
+            shown = class_clusters[:_REPORT_ONLY_SHOWN] if never_applied else class_clusters
+            for cluster in shown:
+                for line in dedup_backfill.cluster_lines(cluster):
+                    print(line)
+            if len(shown) < len(class_clusters):
+                print(
+                    f"  ... {len(class_clusters) - len(shown)} more {title} clusters (never applied): "
+                    f"read them in {report_path}"
+                )
+
         print(f"\n=== apply composition (PR-2 part 2) — {len(compositions)} applyable clusters ===")
-        for comp in compositions[:20]:
+        for comp in compositions:
             print(
                 f"  survivor={comp.survivor_id}  losers={comp.loser_ids}  "
                 f"repoint_editions={len(comp.repoint_edition_ids)}  merge_editions={len(comp.merge_editions)}  "
@@ -343,6 +354,8 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
                 f"delete_detections={len(comp.delete_detection_pairs)}  "
                 f"delete_works={len(comp.delete_work_ids)}"
             )
+            if comp.retitle is not None:
+                print(f"    survivor takes title {comp.retitle!r} (was {comp.survivor_title!r})")
             if comp.malformed_author_candidates:
                 print(f"    malformed_author_candidates={comp.malformed_author_candidates} (report-only)")
             for op in [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]:
@@ -350,7 +363,6 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             if comp.recompute_author_ids:
                 print(f"    recompute_author_profiles={len(comp.recompute_author_ids)}")
 
-        report_path = dedup_backfill.write_works_merge_apply_report(clusters, compositions, db_target=safe)
         print(f"\nfull plan (every cluster + composition token) written to {report_path} — review before applying.")
         print(f"\napply with: --merge-works-apply --yes --report {report_path}")
         return 0
@@ -584,14 +596,18 @@ def main(argv: list[str] | None = None) -> int:
             "author once case, spacing, punctuation and accents are folded, and the same title, or "
             "one title that is the other without its trailing series label, 'X' beside 'X (Series, "
             "#1)'; each pair states which), works_lookup_rule_conflict (report only: lookup pairs "
-            "whose group holds two works that are NOT a pair, e.g. a bare title beside two volumes), "
+            "whose group holds two works that are NOT a pair, e.g. a bare title beside two volumes; "
+            "always listed whole), works_lookup_rule_other_label (report only: pairs matched by a part "
+            "of the lookup's rule this tool does not merge on; none today), works_conflict_blocked "
+            "(report only: a cluster of the applyable classes that holds two different books of such "
+            "a conflict, or whose survivor could take two different series labels), "
             "works_detected_duplicates (the #141/#143 feed), and works_fuzzy_report_only "
             "(NEVER applied by design — operator promotes pairs by hand). Report-only classes "
             "each cluster independently and can never grow an applyable cluster. Each cluster shows "
             "its deterministic survivor pick (most justified trope links -> newest "
-            "deep_enriched_at -> most editions -> lowest UUID; the survivor keeps its own title, "
-            "and the report notes a merge that deletes the only title carrying a series label), "
-            "plus the per-cluster merge "
+            "deep_enriched_at -> most editions -> lowest UUID; the survivor keeps its own row, "
+            "except that a survivor with no series label takes the one labelled title among its "
+            "losers, listed as 'survivor takes title'), plus the per-cluster merge "
             "composition (editions/suggestions/trope links/contributors/detected_"
             "duplicates/Work-row deletion) that --merge-works-apply would execute. Writes "
             "data/reports/works-merge-<UTC timestamp>.txt for review — the same report "
@@ -609,9 +625,10 @@ def main(argv: list[str] | None = None) -> int:
             "same ids counts) — see etl/dedup_backfill.py's apply_works_merge. Requires --yes "
             "and --report (no default, same as --repair-fallbacks-apply — a distinct "
             "destructive operation that deletes Work rows carrying live user reading history; "
-            "must name its reviewed report explicitly). works_same_isbn_title_mismatch, "
-            "works_lookup_rule_conflict and "
-            "works_fuzzy_report_only clusters are structurally unreachable by this gate — they "
+            "must name its reviewed report explicitly). The report-only classes "
+            "(works_same_isbn_title_mismatch, works_lookup_rule_conflict, "
+            "works_lookup_rule_other_label, works_conflict_blocked, works_fuzzy_report_only) "
+            "are structurally unreachable by this gate — they "
             "are never part of the applyable composition, by construction, not by a runtime check."
         ),
     )

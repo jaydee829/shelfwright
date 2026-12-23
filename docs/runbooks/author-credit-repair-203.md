@@ -30,6 +30,12 @@ a plain WSL shell at `~/agentic_librarian` with the Cloud SQL proxy running and
 local paths or `gs://bucket/object` (the re-scout's reports bucket works; the job SA does not
 need this tool).
 
+**After a works merge** (`clean_catalog.py --merge-works-apply`, `docs/runbooks/works-merge.md`):
+when the two copies of a book were credited to two spellings of one author, the merge puts
+both author rows on the surviving work. The "same work" condition this tool needs is then
+true because of that merge, so run this audit after it, and judge those pairs as the works
+merge's doing, not as independent evidence that the two rows are one person.
+
 ## 0. Before you start
 
 - **Check no style re-scout execution is running** (`gcloud run jobs executions list
@@ -60,7 +66,9 @@ report's sections:
 - `near_duplicates`: each survivor and the rows merged into it, with the `basis`
   (`initials`, `punctuation`, `word_order`, `spelling`, or `spacing`: the two names are one
   name once spacing and punctuation are removed, "C.G. Drews" / "CG Drews", "LeGuin" / "Le
-  Guin", GH #285) and **every work of every row**.
+  Guin", GH #285) and **every work of every row**. A basis is asked of any two rows
+  credited on one work, whatever their roles: an author and an illustrator whose names fold
+  alike are merged, so read the roles in the listed works.
   A merge moves all of the merged row's works: check that none of them is by a different
   person who happens to share the name. `survivor.chosen_by` is `links` (the row with more
   links) or `operator` (`--survivor`); `survivor.name_after` is the name the row keeps. An
@@ -81,7 +89,8 @@ report's sections:
     `remove_line`.
   - `combined_credit_partial`: a combined row where some part has no author row yet. Planned
     only with `--create-missing-authors` (step 2).
-  - `near_duplicate_needs_decision`: equal link counts and a spelling difference, so the
+  - `near_duplicate_needs_decision`: equal link counts and a spelling or spacing difference
+    ("Cormac Mc Carthy" / "Cormac McCarthy"), so the
     tool cannot tell which spelling is right (resolve with `--survivor`), or a group with two
     names that are not near-duplicates of each other (two different initials; exclude one
     with `--exclude-authors`).

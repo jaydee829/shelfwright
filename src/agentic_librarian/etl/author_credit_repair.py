@@ -32,7 +32,7 @@ comma alone:
   `author_credit_names.near_duplicate` says one person, or (GH #285, basis ``spacing``) the
   two names are one name under the catalog lookup's author fold: "C.G. Drews" / "CG Drews",
   "LeGuin" / "Le Guin" (`same_person`). The survivor is the row with more
-  links. Left for the operator: a spelling difference with equal links, and a group where
+  links. Left for the operator: a spelling or spacing difference with equal links, and a group where
   any two names are not near-duplicates of each other (two different initials). The
   survivor row never keeps an ALL-CAPS or oddly spaced name when a well-formed variant is in
   the group (`rename_author`); accents are not judged. `--survivor` lets the operator pick
@@ -115,6 +115,7 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.etl import merge_repair, report_store, style_tag_merge
 from agentic_librarian.etl.author_credit_names import (
     COMBINED,
+    SPELLING,
     credit_shape,
     full_name_shaped,
     name_key,
@@ -331,6 +332,9 @@ def same_person(a: str, b: str) -> str | None:
     decomposable accents removed), which already attaches a book asked for under either
     spelling to the same work (GH #285). That fold is called here, not copied.
 
+    Like every basis here it is asked of any two rows credited on one work, whatever their
+    roles: an author and an illustrator whose names fold alike are one person to it.
+
     Returns:
         The name rules' basis when they give one, SPACING when only the lookup's fold makes
         the names equal, else None.
@@ -453,6 +457,9 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         chosen=inputs.survivors,
         kind="author",
         exclude_flag="--exclude-authors",
+        # PR #303 review: `rank` prefers more words and the longer name, which picks "Cormac
+        # Mc Carthy" over "Cormac McCarthy". Which spacing is right is not in the names.
+        tie_left_to_operator={SPELLING: "spelling differs", SPACING: "spacing or punctuation differs"},
     )
     report_only["near_duplicate_needs_decision"] = grouped.needs_decision
     plan.renames = [(RENAME_AUTHOR, *rename) for rename in grouped.renames]

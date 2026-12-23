@@ -78,27 +78,61 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
 4. `works_fuzzy_report_only`: high-similarity title pairs (trigram or token-set ratio)
    — REPORT ONLY, never auto-applied; operator promotes pairs by hand if real.
 
-*Added 2026-12-23 (GH #285), ranked between `works_same_identity` and
-`works_detected_duplicates`:*
+*Added 2026-12-23 (GH #285; revised the same day after the review of PR #303), ranked between
+`works_same_identity` and `works_detected_duplicates`:*
 
-- `works_lookup_rule` (applyable): two works the catalog lookup
-  (`two_phase.find_existing_work`) treats as one book: an Author credit on each with the same
-  name under the lookup's author fold, and titles equal under `fold_title`, or one, in full,
-  equal to the other without its trailing series label ("Fourth Wing" / "Fourth Wing (The
-  Empyrean, #1)"). The class calls the lookup's functions; it holds no copy of the rule. Prod
-  held 21 such pairs that no class above found (the fold keeps the label's words, and the token
-  overlap is under the fuzzy threshold), so the only way in was `--promote-pair`, a write.
+- `works_lookup_rule` (applyable): two works that are one book under the RULE of the catalog
+  lookup (`two_phase.find_existing_work`): an Author credit on each with the same name under
+  the lookup's author fold, and titles equal under `fold_title`, or one, in full, equal to the
+  other without its trailing series label ("Fourth Wing" / "Fourth Wing (The Empyrean, #1)").
+  The class calls the lookup's functions; it holds no copy of the rule. It is the rule, not the
+  lookup's answers: the lookup takes a credit in any role and returns one best match; the class
+  takes Author credits and every pair. Prod held 21 such pairs that no class above found (the
+  fold keeps the label's words, and the token overlap is under the fuzzy threshold), so the
+  only way in was `--promote-pair`, a write.
+- Only the two parts of the rule named above are merged on (`APPLYABLE_LOOKUP_KINDS`;
+  `two_phase.title_match` says which part matched). A pair matched by a part the lookup's rule
+  gains later is listed under `works_lookup_rule_other_label` (REPORT ONLY) with the part and
+  the dropped text, until this tool names that part.
 - `works_lookup_rule_conflict` (REPORT ONLY): the lookup's rule is not transitive ("X" is one
   book with "X (S, #1)" and with "X (S, #2)"; the two volumes are not one book) and the tool
   joins pairs transitively. A group of works connected by lookup pairs in which some two works
-  are not a pair has none of its pairs applied.
-- Every pair states why it was joined (`why:` lines in the plan and the report: the class and,
-  for a lookup pair, the part of the rule, the two titles and the author spellings). The reasons
-  are not part of the apply gate's tokens: the gate checks operations, as before.
-- The survivor rule is unchanged, so the surviving title is whichever copy is better enriched.
-  When that is the bare one, the report says the merge deletes the title carrying the series
-  label: until series are stored (GH #300) that label is the only record of the series.
-- `--merge-works` now plans inside a `REPEATABLE READ, READ ONLY` transaction on Postgres.
+  are not a pair is listed whole: every work, every pair, and which two works are different
+  books. It is never shortened because a feed row already joins some of its works, and its
+  lookup pairs are not applyable edges.
+- `works_conflict_blocked` (REPORT ONLY): a cluster the applyable classes built that holds two
+  works a conflict says are different books (two feed rows joining a bare title to both
+  volumes), or whose survivor has no series label while its losers carry two different ones.
+  Not applied; listed with how it was joined and why.
+- A feed row (or `--promote-pair`) joining a bare title to ONE volume of a conflict stays
+  applyable: it is how the operator resolves a conflict. The cluster carries a note that its
+  works stand in a conflict group.
+- Every pair states why it was joined (`why:` lines: one per pair and class that found it; a
+  lookup pair with the part of the rule, the two titles and the author spellings; a feed pair
+  with its source and titles). A cluster joined by more than one class is marked `MIXED
+  EVIDENCE`. The reasons are not part of the apply gate's tokens: the gate checks operations.
+- **The survivor's title (the one exception to "the survivor's row is kept as it is").** The
+  survivor rule is unchanged, so the survivor is whichever copy is better enriched. When its
+  title has no recognised series label and exactly one labelled form of that title is among
+  the losers, the survivor TAKES that title: an operation of its own (`survivor takes title`,
+  token `retitle_survivor:(survivor id, title now, new title)`), applied in the merge's
+  transaction and refused on drift like every other. Otherwise the title the survivor keeps is
+  a token too (`keep_title:`), so a title changed between dry run and apply is never applied
+  unreviewed. Why: until series are stored (GH #300) the label is the only record of the
+  series, and without it the next dry run offers the bare survivor and ANOTHER volume as a
+  clean pair. Nothing else of a loser's work row is carried over: the survivor's
+  first-publication year, description, genres and moods win, and the report's header says so.
+- Per work the report shows the first-publication year and each edition's format and ISBN, and
+  notes a cluster whose works disagree on the year or whose series position is not one whole
+  number (#0.5, #1-3). Display only.
+- The terminal plan prints every applyable cluster and composition; a report-only class past 20
+  clusters says how many more and names the report.
+- `--merge-works` plans inside a `REPEATABLE READ, READ ONLY` transaction on Postgres.
+- Residuals, for the reader of the report: two authors whose names fold alike and two titles
+  that fold alike ("The Stand" / "Stand", "C++ Primer" / "C Primer") are pairs; two works alone,
+  "X" and "X (S, #2)", are an applyable pair nothing here can judge; classes still chain through
+  one union-find (blocked only on a conflict's two different books); and the dry run and the
+  apply must be run from the same version of the code (see the runbook).
 
 **Survivor selection (deterministic, stated in the report):** most justified trope links,
 then `deep_enriched_at` newest, then most editions, then lowest UUID (tie determinism).

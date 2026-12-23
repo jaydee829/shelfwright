@@ -166,8 +166,8 @@ def test_merge_works_prints_each_new_class_and_why_every_pair_was_detected(monke
         detected_duplicate_pairs=[],
         fuzzy_pairs=[],
         lookup_rule_pairs=found.applyable,
-        lookup_rule_conflict_pairs=found.conflicts,
-        pair_details=found.details,
+        lookup_conflicts=found.conflict_groups,
+        pair_details={"works_lookup_rule": found.details, "works_lookup_rule_conflict": found.details},
         stats_by_work=stats,
     )
     _patch_db(monkeypatch)
@@ -197,9 +197,95 @@ def test_merge_works_prints_each_new_class_and_why_every_pair_was_detected(monke
         "'Glass Orchard (The Tidewrights, #1)' without its trailing label; author 'Mara Ellison')"
     ) in lines
     assert sum(line.startswith("why: ") and "works_lookup_rule_conflict" in line for line in lines) == 2
-    (note,) = [line for line in lines if line.startswith("NOTE")]
-    assert "'Glass Orchard (The Tidewrights, #1)'" in note
+    assert (
+        f"CONFLICT: {first} and {second} are two different books by the lookup's rule: "
+        "'Hollow Tide (Marrow Coast, #1)' / 'Hollow Tide (Marrow Coast, #2)'"
+    ) in lines
+    assert "--- works_conflict_blocked  (NEVER APPLIED — operator triage only) ---" in lines
+    assert "--- works_lookup_rule_other_label  (NEVER APPLIED — operator triage only) ---" in lines
     # Only the applyable pair is composed and tokenised; the conflict is listed and left alone.
     (report,) = (tmp_path / "data" / "reports").glob("works-merge-*.txt")
     tokens = db.parse_works_merge_report(report.read_text(encoding="utf-8"))
     assert tokens == {f"merge_cluster:{bare}:{[str(labelled)]}", f"delete_work:{labelled}"}
+
+
+def _many_clusters(count: int, *, report_only: int = 0):
+    """`count` applyable lookup pairs and `report_only` fuzzy pairs, each of two made-up works."""
+    db = clean_catalog.dedup_backfill
+    ids = sorted((uuid4() for _ in range(2 * (count + report_only))), key=str)
+    pairs = [(ids[2 * n], ids[2 * n + 1]) for n in range(count + report_only)]
+    stats = {
+        wid: db.WorkStats(
+            work_id=wid,
+            title=f"Invented Book {n // 2}",
+            justified_trope_links=0,
+            deep_enriched_at=None,
+            edition_count=0,
+        )
+        for n, wid in enumerate(ids)
+    }
+    return pairs, db.plan_works_merge_clusters(
+        same_isbn_pairs=[],
+        same_identity_pairs=[],
+        detected_duplicate_pairs=[],
+        lookup_rule_pairs=pairs[:count],
+        fuzzy_pairs=pairs[count:],
+        stats_by_work=stats,
+    )
+
+
+def _run_dry_run(monkeypatch, capsys, tmp_path, clusters) -> tuple[list[str], str]:
+    db = clean_catalog.dedup_backfill
+    _patch_db(monkeypatch)
+    monkeypatch.setattr(db, "plan_works_merge", lambda session: clusters)
+    monkeypatch.setattr(
+        db,
+        "compose_cluster_merge",
+        lambda session, cluster: db.WorkMergeComposition(
+            cluster=cluster,
+            survivor_id=cluster.survivor_id,
+            loser_ids=[wid for wid in cluster.work_ids if wid != cluster.survivor_id],
+            delete_work_ids=[wid for wid in cluster.work_ids if wid != cluster.survivor_id],
+            survivor_title="Invented Book",
+            retitle="Invented Book (Made Up, #1)",
+        ),
+    )
+    monkeypatch.chdir(tmp_path)
+    assert clean_catalog.main(["--merge-works"]) == 0
+    (report,) = (tmp_path / "data" / "reports").glob("works-merge-*.txt")
+    return [line.strip() for line in capsys.readouterr().out.splitlines()], str(report.relative_to(tmp_path))
+
+
+def test_every_applyable_cluster_is_printed_however_many_there_are(monkeypatch, capsys, tmp_path):
+    """PR #303 review: the terminal plan stopped at 20 clusters per class with no word about
+    the rest, and prod holds 21 lookup pairs: an approval read from the terminal missed a
+    merge. Every cluster that would be merged is printed, with its composition."""
+    pairs, clusters = _many_clusters(25)
+
+    lines, _report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)
+
+    for first, second in pairs:
+        assert f"cluster: {[first, second]}" in lines
+    assert sum(line.startswith("survivor=") for line in lines) == 25
+    assert (
+        sum(line == "survivor takes title 'Invented Book (Made Up, #1)' (was 'Invented Book')" for line in lines) == 25
+    )
+    assert not any("more" in line and "cluster" in line for line in lines)
+
+
+def test_report_only_clusters_past_twenty_are_counted_and_pointed_at_the_report(monkeypatch, capsys, tmp_path):
+    pairs, clusters = _many_clusters(1, report_only=25)
+
+    lines, report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)
+
+    printed = [pair for pair in pairs[1:] if f"cluster: {list(pair)}" in lines]
+    assert len(printed) == 20
+    assert f"... 5 more works_fuzzy_report_only clusters (never applied): read them in {report}" in lines
+
+
+def test_twenty_report_only_clusters_need_no_remainder_line(monkeypatch, capsys, tmp_path):
+    _pairs, clusters = _many_clusters(1, report_only=20)
+
+    lines, _report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)
+
+    assert not any(line.startswith("... ") for line in lines)

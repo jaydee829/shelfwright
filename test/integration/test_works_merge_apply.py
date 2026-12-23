@@ -610,6 +610,7 @@ def test_beware_shaped_full_e2e_through_apply(db_url):
             "drop_style_tags": 0,
             "recompute_author_profile": 0,
             "delete_work": 1,
+            "retitle_survivor": 0,
             "skipped_stale": 0,
             "orphaned_authors_pointer": 0,
         }
@@ -652,6 +653,8 @@ def test_beware_shaped_full_e2e_through_apply(db_url):
             "works_same_identity": 0,
             "works_lookup_rule": 0,
             "works_lookup_rule_conflict": 0,
+            "works_lookup_rule_other_label": 0,
+            "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
@@ -745,6 +748,8 @@ def test_fuzzy_only_cluster_never_consumes_tokens_through_apply(db_url):
             "works_same_identity": 0,
             "works_lookup_rule": 0,
             "works_lookup_rule_conflict": 0,
+            "works_lookup_rule_other_label": 0,
+            "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 1,
             "ignored_self_detections": 0,
@@ -1281,6 +1286,8 @@ _NO_CLUSTERS = {
     "works_same_identity": 0,
     "works_lookup_rule": 0,
     "works_lookup_rule_conflict": 0,
+    "works_lookup_rule_other_label": 0,
+    "works_conflict_blocked": 0,
     "works_detected_duplicates": 0,
     "works_fuzzy_report_only": 0,
     "ignored_self_detections": 0,
@@ -1307,6 +1314,7 @@ _NOTHING_APPLIED = {
     "drop_style_tags": 0,
     "recompute_author_profile": 0,
     "delete_work": 0,
+    "retitle_survivor": 0,
     "skipped_stale": 0,
     "orphaned_authors_pointer": 0,
 }
@@ -1353,10 +1361,17 @@ def test_cli_dry_run_lists_exactly_the_label_pairs_with_their_reasons_and_apply_
         f"merge_cluster:{ids['clock']}:{[str(ids['clock_labelled'])]}",
         f"delete_work:{ids['clock_labelled']}",
     }
-    # The enriched Salt Clock is the bare one: the report says the labelled title is deleted.
-    (note,) = [line for line in plan.splitlines() if line.startswith("    NOTE")]
-    assert "'The Salt Clock (Lanternfall, #1)'" in note
-    assert "Glass Orchard" not in note
+    # PR #303 review: the enriched Salt Clock is the bare one. It used to keep its bare title
+    # and the labelled one was deleted with the loser; it takes the labelled title, as an
+    # operation of its own in the plan and the tokens. The labelled Glass Orchard keeps its own.
+    assert "    survivor takes title 'The Salt Clock (Lanternfall, #1)' (was 'The Salt Clock')" in plan.splitlines()
+    assert "    survivor keeps title 'Glass Orchard (The Tidewrights, #1)'" in plan.splitlines()
+    assert {token for token in tokens if token.startswith(("retitle_survivor:", "keep_title:"))} == {
+        f"retitle_survivor:{(ids['clock'], 'The Salt Clock', 'The Salt Clock (Lanternfall, #1)')}",
+        f"keep_title:{(ids['orchard_labelled'], 'Glass Orchard (The Tidewrights, #1)')}",
+    }
+    assert not any(line.startswith(("    NOTE", "    CONFLICT", "    MIXED")) for line in plan.splitlines())
+    clock_before = _work_row(db_url, ids["clock"])
 
     # Apply, a second invocation, given the path the dry run printed.
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
@@ -1370,14 +1385,18 @@ def test_cli_dry_run_lists_exactly_the_label_pairs_with_their_reasons_and_apply_
         "copy_link": 1,
         "drop_contributor": 3,  # one author on Glass Orchard, both spellings on The Salt Clock
         "delete_work": 2,
+        "retitle_survivor": 1,
     }
 
-    # Everything the merge promises, and nothing else: each survivor keeps its own title, the
-    # reader's rows are on the survivor, no author row is created, renamed or deleted, both
-    # spellings stay credited once each, and the four other works are as seeded.
+    # Everything the merge promises, and nothing else: the labelled Glass Orchard keeps its
+    # title, the bare Salt Clock takes the labelled one, the reader's rows are on the survivor,
+    # no author row is created, renamed or deleted, both spellings stay credited once each, and
+    # the four other works are as seeded.
     gone = {ids["orchard"], ids["clock_labelled"]}
+    retitled = {(ids["clock"], "The Salt Clock"): (ids["clock"], "The Salt Clock (Lanternfall, #1)")}
+    assert _work_row(db_url, ids["clock"]) == {**clock_before, "title": "The Salt Clock (Lanternfall, #1)"}
     assert _catalog_snapshot(db_url) == {
-        "works": {row for row in seeded["works"] if row[0] not in gone},
+        "works": {retitled.get(row, row) for row in seeded["works"] if row[0] not in gone},
         "authors": seeded["authors"],
         "work_contributors": {row for row in seeded["work_contributors"] if row[0] not in gone},
         "editions": {
@@ -1443,12 +1462,34 @@ def _the_bare_copy_becomes_the_survivor(session, ids: dict[str, UUID]) -> set[st
     }
 
 
+def _the_losers_label_changes(session, ids: dict[str, UUID]) -> set[str]:
+    """PR #303 review: the reviewed plan gives the bare Salt Clock the loser's title. Another
+    title on the loser is another title on the survivor."""
+    session.get(Work, ids["clock_labelled"]).title = "The Salt Clock (Lanternfall, #2)"
+    return {f"retitle_survivor:{(ids['clock'], 'The Salt Clock', 'The Salt Clock (Lanternfall, #2)')}"}
+
+
+def _the_survivors_title_changes(session, ids: dict[str, UUID]) -> set[str]:
+    """Still the same pair by the lookup's rule; not the title the reviewer saw replaced."""
+    session.get(Work, ids["clock"]).title = "Salt Clock"
+    return {f"retitle_survivor:{(ids['clock'], 'Salt Clock', 'The Salt Clock (Lanternfall, #1)')}"}
+
+
+def _the_survivor_gets_a_label_of_its_own(session, ids: dict[str, UUID]) -> set[str]:
+    """The reviewed retitle no longer happens: the title the survivor keeps is a new token."""
+    session.get(Work, ids["clock"]).title = "The Salt Clock (Lanternfall, #1)"
+    return {f"keep_title:{(ids['clock'], 'The Salt Clock (Lanternfall, #1)')}"}
+
+
 @pytest.mark.parametrize(
     "drift, works_left",
     [
         (_a_new_label_pair, 7),
         (_the_reader_saves_the_surviving_copy_too, 6),
         (_the_bare_copy_becomes_the_survivor, 6),
+        (_the_losers_label_changes, 6),
+        (_the_survivors_title_changes, 6),
+        (_the_survivor_gets_a_label_of_its_own, 6),
     ],
 )
 def test_cli_apply_refuses_and_changes_nothing_when_the_catalog_moved_after_the_review(
@@ -1501,6 +1542,7 @@ def test_cli_lists_a_bare_title_beside_two_volumes_and_never_merges_them(db_url,
     conflict_reasons = [line for line in plan.splitlines() if "works_lookup_rule_conflict (" in line and "why:" in line]
     assert len(conflict_reasons) == 2
     assert all(str(bare_id) in line for line in conflict_reasons)
+    assert sum(line.startswith("    CONFLICT: ") and "two different books" in line for line in plan.splitlines()) == 1
     tokens = db_.parse_works_merge_report(plan)
     assert not any(str(work_id) in token for work_id in trio for token in tokens)
 
@@ -1511,3 +1553,167 @@ def test_cli_lists_a_bare_title_beside_two_volumes_and_never_merges_them(db_url,
     assert {row for row in after["work_contributors"] if row[0] in trio} == {
         (work_id, ids["mara"], "Author") for work_id in trio
     }
+
+
+# --------------------------------------------------------------------------------------------
+# 9. PR #303 review, through the same CLI round trip: a conflict is never hidden or merged
+# through another class, and a surviving bare title takes the one series label among its losers.
+# --------------------------------------------------------------------------------------------
+
+BARE, VOLUME_ONE, VOLUME_TWO = "Hollow Tide", "Hollow Tide (Marrow Coast, #1)", "Hollow Tide (Marrow Coast, #2)"
+
+
+def _seed_hollow_tide(db_url, *, feed: list[tuple[str, str]], enriched: str | None = None) -> dict[str, UUID]:
+    """A bare title beside two volumes of it, one author, and detected_duplicates rows between
+    the named works. `enriched` names the work with a justified trope (it survives)."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        mara = Author(name="Mara Ellison")
+        works = {"bare": _work(BARE), "one": _work(VOLUME_ONE), "two": _work(VOLUME_TWO)}
+        trope = Trope(name="Sea Voyage")
+        session.add_all([mara, trope, *works.values()])
+        session.flush()
+        for work in works.values():
+            _credit(session, work, mara)
+        if enriched is not None:
+            session.add(WorkTrope(work_id=works[enriched].id, trope_id=trope.id, justification="scouted"))
+        for a, b in feed:
+            session.add(DetectedDuplicate(work_id_a=works[a].id, work_id_b=works[b].id, source="deep_pass_redirect"))
+        session.flush()
+        ids = {name: work.id for name, work in works.items()}
+    manager.engine.dispose()
+    return ids
+
+
+def _section(plan: str, title: str) -> list[str]:
+    """The lines of one class's section of the report."""
+    lines = plan.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(f"=== {title} ("))
+    return lines[start : lines.index("", start)]
+
+
+def _work_row(db_url, work_id: UUID) -> dict:
+    """Every column of one works row."""
+    engine = create_engine(db_url)
+    try:
+        with engine.connect() as connection:
+            return dict(
+                connection.execute(text("SELECT * FROM works WHERE id = :id"), {"id": work_id}).mappings().one()
+            )
+    finally:
+        engine.dispose()
+
+
+def test_cli_a_feed_row_inside_a_conflict_does_not_hide_its_third_work(db_url, reports, capsys):
+    """First probed case. A redirect row joins volume two to the bare copy. The conflict used
+    to be listed as {bare, volume one} with one `why:` line, a clean pair to the reader. It is
+    listed whole; the feed pair is still the operator's or the deep pass's own evidence and
+    stays applyable, marked as standing inside a conflict."""
+    ids = _seed_hollow_tide(db_url, feed=[("two", "bare")])
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {
+        **_NO_CLUSTERS,
+        "works_lookup_rule_conflict": 1,
+        "works_detected_duplicates": 1,
+    }
+    conflict = _section(plan, "works_lookup_rule_conflict")
+    assert f"  cluster: {sorted(ids.values(), key=str)}" in conflict
+    assert sum(line.startswith("    why: ") for line in conflict) == 2
+    first, second = sorted((ids["one"], ids["two"]), key=str)
+    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
+    assert (
+        f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: "
+        f"{titles[first]!r} / {titles[second]!r}"
+    ) in conflict
+    feed = _section(plan, "works_detected_duplicates")
+    assert f"  cluster: {sorted((ids['bare'], ids['two']), key=str)}" in feed
+    assert sum("is also in a works_lookup_rule_conflict group" in line for line in feed) == 2
+    assert any("works_detected_duplicates (source=deep_pass_redirect; " in line for line in feed)
+
+    # The feed pair merges, and whichever copy survives ends titled as volume two.
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:")["delete_work"] == 1
+    works = _catalog_snapshot(db_url)["works"]
+    assert (ids["one"], VOLUME_ONE) in works
+    assert {title for _id, title in works} == {VOLUME_ONE, VOLUME_TWO}
+    # Two volumes are left: no pair, no conflict.
+    _again, _path, after = _dry_run(reports, capsys)
+    assert _counts(after, "summary:") == _NO_CLUSTERS
+
+
+def test_cli_two_feed_rows_joining_a_bare_title_to_both_volumes_merge_nothing(db_url, reports, capsys):
+    """Second probed case: all three merged into one work and the conflict section was empty."""
+    ids = _seed_hollow_tide(db_url, feed=[("bare", "one"), ("two", "bare")], enriched="bare")
+    seeded = _catalog_snapshot(db_url)
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_conflict": 1, "works_conflict_blocked": 1}
+    trio = f"  cluster: {sorted(ids.values(), key=str)}"
+    first, second = sorted((ids["one"], ids["two"]), key=str)
+    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
+    different_books = (
+        f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: "
+        f"{titles[first]!r} / {titles[second]!r}"
+    )
+    for title in ("works_lookup_rule_conflict", "works_conflict_blocked"):
+        section = _section(plan, title)
+        assert section[0].endswith("(NEVER APPLIED — operator triage only) ===")
+        assert trio in section and different_books in section
+    blocked = _section(plan, "works_conflict_blocked")
+    assert sum("works_detected_duplicates (source=deep_pass_redirect; " in line for line in blocked) == 2
+    assert (
+        f"    CONFLICT: the survivor's title {BARE!r} has no series label and the other copies carry "
+        f"different ones: {[VOLUME_ONE, VOLUME_TWO]}"
+    ) in blocked
+    assert db_.parse_works_merge_report(plan) == set()
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == _NOTHING_APPLIED
+    assert _catalog_snapshot(db_url) == seeded
+
+
+def test_cli_after_a_promoted_pair_is_merged_the_other_volume_is_not_offered_as_its_pair(db_url, reports, capsys):
+    """The review's sequence. The three works are a conflict; the operator promotes (bare,
+    volume one) with --promote-pair; the bare copy is the enriched one and survives. It used to
+    keep its bare title, and the next dry run offered it and volume TWO as a clean applyable
+    pair. The survivor takes volume one's title, a reviewed operation of its own."""
+    ids = _seed_hollow_tide(db_url, feed=[], enriched="bare")
+    _report, _path, before_promotion = _dry_run(reports, capsys)
+    assert _counts(before_promotion, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_conflict": 1}
+    assert db_.parse_works_merge_report(before_promotion) == set()
+
+    assert clean_catalog.main(["--promote-pair", str(ids["bare"]), str(ids["one"]), "--yes"]) == 0
+    capsys.readouterr()
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {
+        **_NO_CLUSTERS,
+        "works_lookup_rule_conflict": 1,
+        "works_detected_duplicates": 1,
+    }
+    retitle = f"retitle_survivor:{(ids['bare'], BARE, VOLUME_ONE)}"
+    tokens = db_.parse_works_merge_report(plan)
+    assert retitle in tokens
+    assert not any(token.startswith("keep_title:") for token in tokens)
+    assert not any(str(ids["two"]) in token for token in tokens)
+    assert f"    survivor takes title {VOLUME_ONE!r} (was {BARE!r})" in plan.splitlines()
+    survivor_before = _work_row(db_url, ids["bare"])
+    volume_two_before = _work_row(db_url, ids["two"])
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    applied = _counts(capsys.readouterr().out, "applied:")
+    assert (applied["retitle_survivor"], applied["delete_work"], applied["delete_detection"]) == (1, 1, 1)
+    assert applied["skipped_stale"] == 0
+
+    # Of the survivor's row only the title changed.
+    assert _work_row(db_url, ids["bare"]) == {**survivor_before, "title": VOLUME_ONE}
+    assert _work_row(db_url, ids["two"]) == volume_two_before
+    assert {row[0] for row in _catalog_snapshot(db_url)["works"]} == {ids["bare"], ids["two"]}
+
+    # Round two: volume one (the survivor) and volume two are two books, and nothing pairs them.
+    _report, _path, round_two = _dry_run(reports, capsys)
+    assert _counts(round_two, "summary:") == _NO_CLUSTERS
+    assert db_.parse_works_merge_report(round_two) == set()
