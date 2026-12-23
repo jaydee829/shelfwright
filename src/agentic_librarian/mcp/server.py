@@ -37,7 +37,6 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
@@ -801,23 +800,18 @@ def update_reading_status(
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
-            # (ADR-073). Ordered, so two catalog rows with the same title and author always
-            # resolve to the same one.
-            work = (
-                session.query(Work)
-                .join(WorkContributor)
-                .join(Author)
-                .filter(_normalized_col(Work.title) == _normalize(title))
-                .filter(_normalized_col(Author.name) == _normalize(author))
-                .order_by(Work.id)
-                .first()
-            )
+            # (ADR-073), found by the rule enrich_and_persist_work uses (GH #285). With two
+            # rules, a book stored as "Title (Series, #1)" was "not found" here by its bare
+            # title while enrich_and_persist_work answered with that same work's id: no call
+            # could ever mark it. Several matching rows always resolve to the same one.
+            work_id = two_phase.find_existing_work(session, title, author)
+            work = session.get(Work, work_id) if work_id is not None else None
             if not work:
                 return f"Work '{title}' by {author} not found in database."
-            work_id = work.id
+            # The replies carry the catalog title, so the model sees which book it marked.
+            stored_title = work.title
             if canonical == "reading":
-                # The reply carries the catalog title, so the model sees which book it marked.
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
+                return _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
             # Format for the history row: what the reader said, else what they chose at Start
             # reading, else the work's own edition format when it is unambiguous (exactly one
             # edition). With none of those the reader is asked: nothing is guessed and nothing
@@ -831,14 +825,14 @@ def update_reading_status(
                 or (canonical_format(editions[0].format) if len(editions) == 1 else None)
             )
             if edition_fmt is None:
-                return f"Error: nothing was logged for '{work.title}'. {ASK_FORMAT_REPLY}"
+                return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
-            return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
+            return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
-        return f"Successfully updated status for '{title}' to {status}.{note}"
+        return f"Successfully updated status for '{stored_title}' to {status}.{note}"
     except Exception as e:
         return f"Error updating status: {str(e)}"
 
