@@ -251,6 +251,44 @@ def test_the_author_row_rule_is_stricter_than_the_lookups_fold():
         assert not persist.same_author_spelling(one, other)
 
 
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("JO WALTON", "J. O. Walton"),
+        ("ALI SMITH", "A. Li Smith"),
+        ("HOMER", "H. Omer"),
+        ("AL EWING", "A.L. Ewing"),
+        # Initials in a name written all in capitals cannot be told from a word: a miss, a
+        # second author row, as on main.
+        ("CG DREWS", "C.G. Drews"),
+        ("CG DREWS", "C. G. DREWS"),
+    ],
+)
+def test_a_name_written_all_in_capitals_is_no_evidence_of_initials(one, other):
+    """PR #306 second review: "the one word is written in capitals" was read off the word
+    alone, so a name shouted in capitals (an import, a catalog record) passed for initials and
+    "JO WALTON" was credited to the row of "J. O. Walton". Capitals say "initials" only in a
+    name that also holds a lower-case letter."""
+    assert not persist.same_author_spelling(one, other)
+    assert not persist.same_author_spelling(other, one)
+    assert persist.find_person(_FakeSession(rows=[(A, other)]), Author, one) is None
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("LEIGH BARDUGO", "Leigh Bardugo"),  # case alone: the old rule, which runs first
+        ("LEIGH BARDUGO", "Leigh  Bardugo."),
+        ("CG Drews", "C.G. Drews"),
+        ("CG Drews", "C. G. DREWS"),
+        ("URSULA K. LEGUIN", "Ursula K. Le Guin"),  # words of several letters, together or apart
+    ],
+)
+def test_capitals_do_not_stop_the_spellings_the_rule_already_took(one, other):
+    assert persist.same_author_spelling(one, other)
+    assert persist.same_author_spelling(other, one)
+
+
 def test_narrators_keep_their_own_rule_words_in_order():
     """Unchanged (ADR-091): a narrator's initials written together are another narrator to
     persist; the narrator repair reviews those."""

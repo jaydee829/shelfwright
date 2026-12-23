@@ -3221,12 +3221,14 @@ next quota day.
   spellings, and names in scripts where the fold drops a vowel sign or voicing mark): the
   letters, in order, are equal once case, spacing and punctuation are set aside, with no
   accent or mark removed; and where one name writes as one word what the other writes as
-  several, one of them a single letter, the one word must be all capitals in its own spelling
-  ("CG Drews" / "C.G. Drews", "TL Greylock" / "T. L. Greylock"; not "Jo Walton" / "J. O.
-  Walton"). Words of several letters may be joined ("LeGuin" / "Le Guin"). The four pairs
-  prod held all match. It applies to every contributor of every row persist writes, whatever
-  the role and the path (chat, import, deep pass, ETL), and the row it picks is the one whose
-  works feed that author's blended style profile.
+  several, one of them a single letter, the one word must be all capitals in a name that
+  also holds a lower-case letter ("CG Drews" / "C.G. Drews", "TL Greylock" / "T. L. Greylock";
+  not "Jo Walton" / "J. O. Walton"). A name written all in capitals shows no initials, so
+  "JO WALTON" is not "J. O. Walton" and "HOMER" is not "H. Omer" (second review of PR #306:
+  the capitals were first read off the word alone). Words of several letters may be joined
+  ("LeGuin" / "Le Guin"). The four pairs prod held all match. It applies to every contributor
+  of every row persist writes, whatever the role and the path (chat, import, deep pass, ETL),
+  and the row it picks is the one whose works feed that author's blended style profile.
   Why this does not contradict the decision above: that decision is about MERGING existing
   rows, which moves every work of the merged row and is destructive, and the alternative it
   rejects is fuzzy matching, where the names are different spellings ("Jon Smith" / "John
@@ -3276,7 +3278,8 @@ next quota day.
   Andrews" and another "L. J. Andrews") share one author row from the second one's first
   book on, with no review; `--exclude-authors` does not help there (nothing is merged), the
   fix is a new row and a relink by hand. A variant the rule does not take ("Jo Walton" beside
-  "J. O. Walton", an accent) still makes a second row. Two concurrent first inserts of two spellings of one
+  "J. O. Walton", an accent, initials in a name written all in capitals: "CG DREWS" beside
+  "C.G. Drews") still makes a second row. Two concurrent first inserts of two spellings of one
   new author still make two rows (the unique index is on `lower(name)`). Rows that already
   exist in two spellings are not touched by persist.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the

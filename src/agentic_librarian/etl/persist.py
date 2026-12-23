@@ -66,15 +66,19 @@ def same_author_spelling(a: str, b: str) -> bool:
       accent or mark is removed: "Renée" is not "Renee" here, and names in scripts where a
       mark is part of the word never collapse.
     - Where one name writes as one word what the other writes as several, and one of those
-      several is a single letter, the one word must be written entirely in capitals in its
-      own spelling: "CG Drews" is "C.G. Drews" and "TL Greylock" is "T. L. Greylock", but "Jo
-      Walton" is not "J. O. Walton", nor "Ali Smith" "A. Li Smith", nor "Al Ewing" "A.L.
-      Ewing". Words of several letters may be written together or apart ("LeGuin" / "Le
-      Guin", "McCarthy" / "Mc Carthy").
+      several is a single letter, the one word must be written entirely in capitals in a
+      name that also holds a lower-case letter: "CG Drews" is "C.G. Drews" and "TL Greylock"
+      is "T. L. Greylock", but "Jo Walton" is not "J. O. Walton", nor "Ali Smith" "A. Li
+      Smith", nor "Al Ewing" "A.L. Ewing". A name written all in capitals shows no initials:
+      "JO WALTON" is not "J. O. Walton", and "HOMER" is not "H. Omer". Words of several
+      letters may be written together or apart ("LeGuin" / "Le Guin", "McCarthy" / "Mc
+      Carthy").
     - Letters regrouped across a word boundary are another name ("Ab Cole" / "A Bcole").
 
-    What it cannot tell apart: two different people whose names are the same letters ("LJ
-    Andrews" and another "L. J. Andrews"). No rule on names can.
+    Residuals: initials in a name written all in capitals are not recognised ("CG DREWS"
+    beside "C.G. Drews" is a second row, as before this rule existed); the reviewed author
+    repair merges those. And it cannot tell apart two different people whose names are the
+    same letters ("LJ Andrews" and another "L. J. Andrews"). No rule on names can.
     """
     parts_a, parts_b = _name_parts(a), _name_parts(b)
     if not parts_a or not parts_b:
@@ -89,10 +93,10 @@ def same_author_spelling(a: str, b: str) -> bool:
             continue
         # One side writes as one word what the other writes as several.
         if len(folded_a[i]) > len(folded_b[j]):
-            one, several_from, folded_several = parts_a[i], parts_b, folded_b
+            one, written_in, several_from, folded_several = parts_a[i], a, parts_b, folded_b
             start, target = j, folded_a[i]
         else:
-            one, several_from, folded_several = parts_b[j], parts_a, folded_a
+            one, written_in, several_from, folded_several = parts_b[j], b, parts_a, folded_a
             start, target = i, folded_b[j]
         end, joined = start, ""
         while end < len(folded_several) and len(joined) < len(target):
@@ -100,7 +104,10 @@ def same_author_spelling(a: str, b: str) -> bool:
             end += 1
         if joined != target:
             return False
-        if any(len(piece) == 1 for piece in several_from[start:end]) and not one.isupper():
+        # Capitals mark initials only where the name also uses lower case: in "JO WALTON"
+        # they mark nothing, and "JO" is as likely the word "Jo".
+        shows_initials = one.isupper() and any(letter.islower() for letter in written_in)
+        if any(len(piece) == 1 for piece in several_from[start:end]) and not shows_initials:
             return False
         if several_from is parts_b:
             i, j = i + 1, end
@@ -145,7 +152,8 @@ def find_person(session: Session, model: type[Author] | type[Narrator], name: st
 
     Residuals of the author rule: two different people whose names are the same letters
     share a row from the second one's first book on, with no review; a variant the rule does
-    not take ("Jo Walton" beside "J. O. Walton", an accent) still makes a second row; and
+    not take ("Jo Walton" beside "J. O. Walton", an accent, initials in a name written all in
+    capitals) still makes a second row; and
     two concurrent first inserts of two spellings of one new author still make two rows (the
     unique index is on `lower(name)`).
     """
