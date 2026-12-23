@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -1047,6 +1048,27 @@ def _next_turn_position(
     return max((position for position in taken if position is not None), default=-1) + 1
 
 
+@contextmanager
+def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[UUID]) -> Iterator[None]:
+    """Take a presenting call's own pending-move notes back if its body fails, BEFORE the
+    session around it ends (enter this after the session, so it exits first).
+
+    The session's rollback releases the reader's presenting lock. A parallel call of the
+    same turn that was waiting for the lock must not find a note this call is about to
+    drop: it would not note the book itself, and the move would be lost (PR #297 review).
+    `noted` is emptied, so the caller's own handler cannot drop a note that the parallel
+    call has made since.
+    """
+    try:
+        yield
+    except Exception:
+        if pending is not None:
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
+        noted.clear()
+        raise
+
+
 _REFUSALS = {
     "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
     "unknown_work": "No catalog book has this id. Use 'enrich_and_persist_work' for a discovery first.",
@@ -1322,6 +1344,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     # GH #293: a book pitched again keeps its row under the reply that shows it until this
     # turn's reply is stored. The turn is told the move it owes; nothing is moved here.
     pending = turn_context.pending_moves() if turn_id is not None else None
+    if turn_id is not None and pending is None:
+        # A chat backend must run tools in a context that shares the turn's note (rule 4 in
+        # chat/backend.py). Without it nothing can move a card, and nothing else would say so.
+        logger.warning(
+            "present_recommendations: turn %s has no pending-move note in this context;"
+            " a book pitched again will stay under the earlier reply",
+            turn_id,
+        )
     noted: list[UUID] = []
     if isinstance(picks, (dict, BaseModel)):
         picks = [picks]  # one book sent bare instead of in a list
@@ -1340,7 +1370,7 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
-        with db_manager.get_session() as session:
+        with db_manager.get_session() as session, _notes_dropped_on_error(pending, noted):
             # One presenting call per reader at a time. The model may issue several calls in
             # one turn in parallel (each would read the same "next position"), and two tabs
             # presenting overlapping books in opposite orders could otherwise deadlock on
@@ -1459,7 +1489,10 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         logger.exception("present_recommendations failed")
         if pending is not None:
-            # The pitches were rolled back, so the turn owes no move for them.
+            # Only a failed COMMIT gets here with notes left (a failed body dropped them
+            # under the lock, above). The pitches were rolled back, so the turn owes no move
+            # for them. RESIDUAL: the lock is already released, so a parallel call of this
+            # turn that pitched the same book in between relied on a note dropped here.
             for pitch_id in noted:
                 pending.pop(pitch_id, None)
         return {"presented": [], "refused": refused, "error": f"Nothing was presented: {e}"}

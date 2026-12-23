@@ -1926,16 +1926,48 @@ This file documents key architectural decisions, their context, and trade-offs.
   reader's presenting lock. A row never moves unless the reply it moves to is stored, so a
   turn that fails, is cancelled or dies with the process leaves the card under the reply
   that showed it. The move runs in a savepoint: if it fails, it is logged and the reply is
-  still stored (the card then stays under the older reply). No migration. This is not the "context-held list" rejected below: the
-  dict holds where a row will go, never what is shown, and the live event and the reload
-  still read the one query. Residuals: (1) an accepted re-pitch in a turn that then fails
-  still restarts the cooldown and replaces the pitch's justification and reasons, as
-  before; the next turn's note marks that book "changed since your last reply" once. (2)
-  With no turn (CLI, Claude backend) a re-pitch leaves the row where it is; before, it
-  cleared the row's turn and took the card away. (3) Two turns in flight that both pitch
-  the book again: the reply stored last carries the card. (4) The move goes by pitch id
-  whatever the row's status is by then (a book dismissed while the turn ran moves as a
-  dismissed row).
+  still stored (the card then stays under the older reply). No migration. This is not the
+  "context-held list" rejected below: the dict holds where a row will go, never what is
+  shown, and the live event and the reload still read the one query.
+  - **The move never holds a reply back for long (PR #297 review).** Storing a reply took
+    no lock before; the move takes the presenting lock and row locks, and a lock WAIT is not
+    an error. On Postgres `move_to_reply` waits at most `MOVE_LOCK_TIMEOUT_MS` (2 s) per
+    lock (`set_config('lock_timeout', ..., true)`); past it the statement fails with 55P03,
+    the savepoint rolls the move and the setting back, and the reply is stored without the
+    move. On success the transaction's earlier `lock_timeout` is put back, because SET LOCAL
+    outlives a released savepoint. The manual lists "a table, index, row, or other database
+    object" for `lock_timeout` and does not name advisory locks; that it cancels an advisory
+    wait is pinned by `test_transcript_store.py` on Postgres 16, which prod also runs.
+  - **The note is process-local and context-local.** The tool and the reply's write must
+    share the turn's dict by reference (a context copied from the turn's frame does; ADK's
+    tools run through `asyncio.to_thread`). `chat/backend.py` rule 4 states it for any
+    backend, and `present_recommendations` logs a warning when it has a turn id and no
+    note. A backend that hands the tool a COPY of the dict cannot be detected.
+  - Residuals: (1) an accepted re-pitch in a turn that then fails still restarts the
+    cooldown and replaces the pitch's justification and reasons, as before; the next turn's
+    note marks that book "changed since your last reply" once. (2) The same failed turn,
+    with `reader_asked` on a book the reader had dismissed, has already cleared the
+    dismissal in the tool's own transaction: the earlier card then shows the book as
+    undecided again, held back only by the cooldown. And the re-read mark is judged against
+    the refreshed `suggested_at`, so the earlier card can gain a re-read mark. Both predate
+    GH #293 and are visible now only because the card stays; they belong with the orphan
+    residuals of #186. (3) With no turn (CLI, Claude backend) a re-pitch leaves the row
+    where it is; before, it cleared the row's turn and took the card away. (4) Two turns in
+    flight that both pitch the book again: the reply stored last carries the card. (5) The
+    move goes by pitch id whatever the row's status is by then (a book dismissed while the
+    turn ran moves as a dismissed row); a noted row that no longer matches is logged. (6) A
+    presenting call whose body fails drops its own notes while it still holds the lock. One
+    whose COMMIT fails drops them after the lock is gone: a parallel call of the same turn
+    that pitched the same book in between relied on that note, and its card then stays
+    under the older reply. (7) When the move is given up (timeout or any error), the reply
+    names the book and the live event and the reload show its card under the older reply.
+    (8) Cards lost before this fix are not repaired: a row under a turn with no stored
+    reply cannot be told apart, structurally, from a #186 orphan that never had a card.
+    (9) No single test runs the real ADK runner, the real `present_recommendations` and
+    real Postgres together. `test_gemini_turn_golden.py` runs the real runner with a stand-in
+    tool and a stand-in store (the hop from tool thread to reply write);
+    `test_chat_api.py` runs the real endpoint, tool and store on Postgres with a scripted
+    conversation in ADK's place. That the two halves compose is by inspection.
 - **Latest verdict is by `suggested_at`.** Dismissing an older row while a newer `Suggested`
   row for the same work exists shows "Not for me" on that row but holds the book back only
   for the newer row's cooldown. New code creates such pairs only through the one-shot path.

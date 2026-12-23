@@ -36,13 +36,14 @@ cooldown. New code creates such pairs only through the one-shot CLI path.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
 
-from sqlalchemy import ScalarSelect, Select, Update, and_, case, exists, func, select, tuple_, update
+from sqlalchemy import ScalarSelect, Select, Update, and_, case, exists, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -66,12 +67,26 @@ from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.toread import service as toread
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PITCH_COOLDOWN_DAYS = 60
 
 # Advisory-lock class of "one presenting call per reader at a time" (ADR-071); 137 is
 # reserved (retired legacy styles, db/get_or_create.py). Held by the presenting tools and by
 # `move_to_reply`, the writers that touch several of a reader's pitch rows at once.
 PRESENT_LOCK_NAMESPACE = 163
+
+# How long `move_to_reply` may wait for any one lock (the reader's presenting lock, then each
+# pitch row). Storing a reply took no lock before GH #293, and a lock WAIT is not an error:
+# without a limit, a presenting transaction that is slow or stuck in another tab, or in a
+# tool thread a cancelled turn left running, would hold a finished reply back for as long as
+# it lives. A presenting call holds its lock for a few short queries, so two seconds is far
+# longer than a healthy wait and still short beside a model call. Past it the move is given
+# up and the reply is stored without it (chat/transcript.py).
+MOVE_LOCK_TIMEOUT_MS = 2000
+LOCK_TIMEOUT_NOW = text("SELECT current_setting('lock_timeout')")
+# is_local = true: SET LOCAL, so the setting cannot outlive the transaction.
+SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :value, true)")
 
 MAX_BECAUSE_TROPES = 3
 # Longer than any real title: a longer string is the model's prose, not a title to look up.
@@ -603,6 +618,19 @@ def move_to_reply(
     Takes the reader's presenting lock first. This and a presenting call in another tab
     both write several pitch rows, and could otherwise take them in opposite orders.
 
+    On Postgres no lock is waited for longer than `MOVE_LOCK_TIMEOUT_MS`; past it the
+    statement raises (SQLSTATE 55P03). CALL IT INSIDE A SAVEPOINT when the transaction must
+    survive that: rolling back to the savepoint also takes the timeout setting back. On
+    success the setting the transaction had before is put back here, because SET LOCAL lasts
+    to the end of the transaction, not of the savepoint, and whatever the caller does next
+    must not inherit a two-second limit. The manual names "a table, index, row, or other
+    database object" for `lock_timeout` and does not name advisory locks; that it cancels
+    the wait for one is pinned by a db_integration test on Postgres 16, the version prod
+    runs (test_transcript_store.py).
+
+    A noted row that no longer matches (deleted by a works merge, or not this reader's)
+    moves nothing; that is logged, since the reply then names a book whose card stayed.
+
     Args:
         session: The session that stores the reply; not committed here.
         user_id: The reader. Only their own pitch rows move.
@@ -613,10 +641,24 @@ def move_to_reply(
     """
     if not positions:
         return
+    bounded = session.get_bind().dialect.name == "postgresql"
+    if bounded:
+        before = session.execute(LOCK_TIMEOUT_NOW).scalar()
+        session.execute(SET_LOCK_TIMEOUT, {"value": f"{MOVE_LOCK_TIMEOUT_MS}ms"})
     advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
+    moved = 0
     for pitch_id, position in positions.items():
-        session.execute(
+        result = session.execute(
             _move_stmt(user_id, pitch_id, conversation_id=conversation_id, turn_id=turn_id, position=position)
+        )
+        moved += result.rowcount
+    if bounded:
+        # Not in a `finally`: after an error nothing can run in this transaction, and the
+        # rollback (to the caller's savepoint, or of everything) restores the setting.
+        session.execute(SET_LOCK_TIMEOUT, {"value": before})
+    if moved < len(positions):
+        logger.warning(
+            "moved %d of the %d re-pitched rows noted for the reply of turn %s", moved, len(positions), turn_id
         )
 
 
