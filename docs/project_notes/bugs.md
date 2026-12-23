@@ -12,6 +12,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-23 - The To Read rollout check could not see an imported pick resolved in the deploy window (GH #207)
+- **Issue**: `docs/runbooks/to-read-rollout.md` §5 lists the picks the previous release resolved between the migration and the deploy, so that a book a reader dismissed, removed or finished in that window is not left on their list unnoticed. For an imported pick it could list nothing: both lists came back empty while the row stayed saved, or under Reading now. Found by review, not from a row seen in prod; the corrected check had not been run on prod when this was written.
+- **Root Cause**: Migration `e5f6a7b8c9d0` copies an imported pick with `suggestion_id = NULL` (the spec's rule, ADR-070), and the "resolved" query joined `suggestions` on `to_read.suggestion_id`. The other query reads only picks that are still 'Suggested'. The PR ran the runbook's SQL by hand on a scratch database; no test executed it, so nothing asked what it returns for each kind of row the copy makes.
+- **Solution**: A third read-only query in §5 finds the pick a row was copied from by reader, work, import shelf and the pick's `suggested_at` (which the copy stored as `created_at`). It keeps the untouched-row guard (`updated_at = created_at`), and a row with more than one possible pick is listed as `review` instead of one being chosen. No code or schema change; a repair of a found row is a separate, approved step.
+- **Prevention**: SQL in a runbook is code. `test_to_read_rollout_check_db.py` reads the queries out of the runbook and runs them after the real sequence (pre-migration schema, the migration, the old release's writes, the new release's writes), on the schema the migration leaves and on head. When a migration treats one class of rows differently (here: no link for imports), every check written for it needs a case of that class.
+
 ### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
 - **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
   catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and
