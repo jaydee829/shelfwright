@@ -7,6 +7,7 @@ Made-up books and authors throughout."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -444,18 +445,46 @@ def test_the_summary_names_every_class_when_empty():
 # --- a conflict is never hidden, and never merged through another class (PR #303 review) --------
 
 BARE, VOLUME_ONE, VOLUME_TWO = "Hollow Tide", "Hollow Tide (Marrow Coast, #1)", "Hollow Tide (Marrow Coast, #2)"
+OPERATOR, REDIRECT = "operator", "deep_pass_redirect"
 
 
-def _hollow_tide(**extra):
+def _plan(rows, *, tropes=None, feed=None, identity=(), isbn=(), fuzzy=()):
+    """Clusters as `plan_works_merge` assembles them, from (work id, title, author) rows.
+    `feed` maps a pair of work ids to the sources of its detected_duplicates rows."""
+    found = lookup_rule_pairs(rows)
+    titles = {work_id: title for work_id, title, _author in rows}
+    feed_sources = {frozenset(pair): list(sources) for pair, sources in (feed or {}).items()}
+    return plan_works_merge_clusters(
+        same_isbn_pairs=list(isbn),
+        same_identity_pairs=list(identity),
+        detected_duplicate_pairs=[tuple(pair) for pair in feed_sources],
+        fuzzy_pairs=list(fuzzy),
+        lookup_rule_pairs=found.applyable,
+        lookup_conflicts=found.conflict_groups,
+        lookup_other_label_pairs=found.other_label,
+        lookup_matches=found.matches,
+        feed_sources=feed_sources,
+        pair_details={LOOKUP: found.details, CONFLICT: found.details},
+        stats_by_work={
+            work_id: _stats(work_id, title, trope_links=(tropes or {}).get(work_id, 0))
+            for work_id, title in titles.items()
+        },
+    )
+
+
+def _hollow_tide(author: str = "Mara Ellison"):
     """A bare title beside two volumes of it, one author: the lookup's conflict group."""
     bare, first, second = _ids(3)
-    titles = {bare: BARE, first: VOLUME_ONE, second: VOLUME_TWO}
-    found = lookup_rule_pairs((wid, title, "Mara Ellison") for wid, title in titles.items())
-    return (bare, first, second), titles, found
+    return (bare, first, second), [(bare, BARE, author), (first, VOLUME_ONE, author), (second, VOLUME_TWO, author)]
+
+
+def _different_books(first, second) -> str:
+    return f"{first} and {second} are two different books by the lookup's rule: {VOLUME_ONE!r} / {VOLUME_TWO!r}"
 
 
 def test_the_lookup_gives_a_conflict_group_its_members_its_pairs_and_the_two_different_books():
-    (bare, first, second), _titles, found = _hollow_tide()
+    (bare, first, second), rows = _hollow_tide()
+    found = lookup_rule_pairs(rows)
 
     (group,) = found.conflict_groups
     assert group.work_ids == [bare, first, second]
@@ -463,46 +492,65 @@ def test_the_lookup_gives_a_conflict_group_its_members_its_pairs_and_the_two_dif
     assert group.different_books == [(first, second)]
     assert found.applyable == []
     assert _pairs(found.conflicts) == _pairs(group.pairs)
+    assert {pair: match.kind for pair, match in found.matches.items()} == {
+        frozenset((bare, first)): two_phase.WITHOUT_SERIES_LABEL,
+        frozenset((bare, second)): two_phase.WITHOUT_SERIES_LABEL,
+    }
 
 
-def test_a_conflict_lists_every_member_when_a_feed_row_already_joins_two_of_them():
-    """PR #303 review, first probed case: with a feed row (volume two -> the bare copy) the
-    pair (bare, volume two) sat inside the feed's applyable cluster and was dropped from the
-    conflict section, which then showed {bare, volume one} with one `why:` line: a clean pair
-    to the reader. The conflict is the lookup's whole group, whatever else joins its works."""
-    (bare, first, second), titles, found = _hollow_tide()
-    clusters = _clusters(
-        titles,
-        detected_duplicate_pairs=[(second, bare)],
-        lookup_conflicts=found.conflict_groups,
-        pair_details={CONFLICT: found.details, FEED: {frozenset((bare, second)): "source=deep_pass_redirect"}},
-    )
+@pytest.mark.parametrize("enriched", ["bare", "second"])
+def test_a_redirect_row_inside_a_conflict_resolves_nothing(enriched):
+    """PR #303 review. First probed case: with a redirect row (volume two -> the bare copy) the
+    conflict was listed as {bare, volume one} with one `why:` line, a clean pair to the reader,
+    and the feed pair merged. A redirect row is written when persist's exact title-and-author
+    match lands on another row: it carries no judgement about which volume the bare copy is,
+    and inside a conflict it can only be stale. The conflict is listed whole and the pair is
+    not applied, whichever copy would survive."""
+    (bare, first, second), rows = _hollow_tide()
+    clusters = _plan(rows, feed={(second, bare): [REDIRECT]}, tropes={{"bare": bare, "second": second}[enriched]: 3})
 
+    assert applyable_works_merge_clusters(clusters) == []
     (conflict,) = clusters.lookup_rule_conflict
     assert conflict.work_ids == [bare, first, second]
     assert len(conflict.reasons) == 2 and all("works_lookup_rule_conflict (" in r for r in conflict.reasons)
-    assert conflict.conflicts == [
-        f"{first} and {second} are two different books by the lookup's rule: {VOLUME_ONE!r} / {VOLUME_TWO!r}"
+    assert conflict.conflicts == [_different_books(first, second)]
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.work_ids == sorted((bare, second), key=str)
+    assert blocked.conflicts == [
+        f"{bare} + {second} are joined inside a works_lookup_rule_conflict group by a feed row from "
+        f"['deep_pass_redirect'] only: an operator-promoted pair (--promote-pair) is what resolves a conflict"
     ]
-    # The feed pair itself holds no two different books: it stays applyable, and says where it stands.
-    (feed,) = clusters.detected_duplicates
-    assert feed.work_ids == sorted((bare, second), key=str)
-    assert feed.conflicts == []
-    assert any("works_lookup_rule_conflict" in note for note in feed.notes)
-    assert applyable_works_merge_clusters(clusters) == [feed]
 
 
-@pytest.mark.parametrize("joined_by", ["detected_duplicate_pairs", "same_identity_pairs", "same_isbn_pairs"])
-def test_a_cluster_that_holds_two_different_volumes_is_not_applyable_whatever_joined_it(joined_by):
+@pytest.mark.parametrize("sources", [[OPERATOR], [REDIRECT, OPERATOR]])
+def test_an_operator_promoted_pair_resolves_a_conflict(sources):
+    """--promote-pair is the operator saying which volume the bare copy is. The pair is
+    applyable, says where it stands, and the conflict is still listed whole."""
+    (bare, first, second), rows = _hollow_tide()
+    clusters = _plan(rows, feed={(bare, first): sources}, tropes={bare: 3})
+
+    (promoted,) = applyable_works_merge_clusters(clusters)
+    assert promoted.class_name == FEED and promoted.work_ids == sorted((bare, first), key=str)
+    assert promoted.conflicts == []
+    assert sum("works_lookup_rule_conflict" in note for note in promoted.notes) == 2
+    (conflict,) = clusters.lookup_rule_conflict
+    assert conflict.work_ids == [bare, first, second]
+
+
+@pytest.mark.parametrize("joined_by", ["feed", "identity", "isbn"])
+@pytest.mark.parametrize("enriched", ["bare", "first"])
+def test_a_cluster_that_holds_two_different_volumes_is_not_applyable_whatever_joined_it(joined_by, enriched):
     """PR #303 review, second probed case: feed rows (bare, volume one) and (bare, volume
-    two) merged all three works, and the conflict section was empty."""
-    (bare, first, second), titles, found = _hollow_tide()
-    clusters = _clusters(
-        titles,
-        **{joined_by: [(bare, first), (second, bare)]},
-        lookup_conflicts=found.conflict_groups,
-        pair_details={CONFLICT: found.details},
-    )
+    two) merged all three works, and the conflict section was empty. Operator rows too: two
+    promotions cannot both be right."""
+    (bare, first, second), rows = _hollow_tide()
+    pairs = [(bare, first), (second, bare)]
+    joined = {
+        "feed": {"feed": {pair: [OPERATOR] for pair in pairs}},
+        "identity": {"identity": pairs},
+        "isbn": {"isbn": pairs},
+    }
+    clusters = _plan(rows, tropes={{"bare": bare, "first": first}[enriched]: 3}, **joined[joined_by])
 
     assert applyable_works_merge_clusters(clusters) == []
     assert clusters.detected_duplicates == clusters.same_identity == clusters.same_isbn == []
@@ -510,12 +558,7 @@ def test_a_cluster_that_holds_two_different_volumes_is_not_applyable_whatever_jo
     assert blocked.class_name == "works_conflict_blocked"
     assert blocked.work_ids == [bare, first, second]
     assert len(blocked.reasons) == 2  # how it was joined is still stated
-    assert blocked.conflicts == [
-        f"{first} and {second} are two different books by the lookup's rule: {VOLUME_ONE!r} / {VOLUME_TWO!r}",
-        # The bare copy would survive here, and could take either label.
-        f"the survivor's title {BARE!r} has no series label and the other copies carry different ones: "
-        f"{[VOLUME_ONE, VOLUME_TWO]}",
-    ]
+    assert blocked.conflicts == [_different_books(first, second)]
     assert not any("<- survivor" in line for line in db_.cluster_lines(blocked))
     (conflict,) = clusters.lookup_rule_conflict
     assert conflict.work_ids == [bare, first, second]
@@ -525,26 +568,17 @@ def test_a_cluster_that_holds_two_different_volumes_is_not_applyable_whatever_jo
 def test_a_blocked_cluster_does_not_hide_another_report_only_pair_of_its_works():
     """Report-only pairs are dropped only when their works are MERGING together; a blocked
     cluster merges nothing."""
-    (bare, first, second), titles, found = _hollow_tide()
-    clusters = _clusters(
-        titles,
-        detected_duplicate_pairs=[(bare, first), (bare, second)],
-        fuzzy_pairs=[(first, second)],
-        lookup_conflicts=found.conflict_groups,
-    )
+    (bare, first, second), rows = _hollow_tide()
+    clusters = _plan(rows, feed={(bare, first): [OPERATOR], (bare, second): [OPERATOR]}, fuzzy=[(first, second)])
 
     assert [c.work_ids for c in clusters.fuzzy_report_only] == [sorted((first, second), key=str)]
 
 
 def test_a_conflict_cannot_grow_an_applyable_cluster():
+    (bare, first, second), rows = _hollow_tide()
     a, b = _ids(2)
-    (bare, first, second), titles, found = _hollow_tide()
-    clusters = _clusters(
-        titles,
-        lookup_rule_pairs=[(a, b), (a, bare)],
-        lookup_conflicts=found.conflict_groups,
-        pair_details={CONFLICT: found.details},
-    )
+    rows += [(a, "Glass Orchard", "Mara Ellison"), (b, "Glass Orchard (The Tidewrights, #1)", "Mara Ellison")]
+    clusters = _plan(rows, identity=[(a, bare)])
 
     assert {wid for c in applyable_works_merge_clusters(clusters) for wid in c.work_ids} == {a, b, bare}
     (conflict,) = clusters.lookup_rule_conflict
@@ -553,71 +587,169 @@ def test_a_conflict_cannot_grow_an_applyable_cluster():
     assert clusters.summary()["works_lookup_rule_conflict"] == 1
 
 
-# --- the survivor takes the one series label among the losers (PR #303 review) -------------------
+# --- two labels of one title in one cluster (PR #303 review, final round) ------------------------
+
+
+@pytest.mark.parametrize("enriched", ["bare", "first", "second"])
+def test_two_volumes_joined_through_a_bare_copy_are_blocked_whichever_copy_survives(enriched):
+    """The bare copy is credited "Jamie Carrow", the volumes "Jamie S. A. Carrow": no lookup
+    pair, so no lookup conflict, and two feed rows join all three. The block used to be decided
+    from the survivor's title: with the bare copy best enriched it held, with volume one best
+    enriched all three merged and volume two's reads moved onto volume one, with no CONFLICT
+    and no NOTE. It is decided on the cluster's titles."""
+    bare, first, second = _ids(3)
+    rows = [
+        (bare, BARE, "Jamie Carrow"),
+        (first, VOLUME_ONE, "Jamie S. A. Carrow"),
+        (second, VOLUME_TWO, "Jamie S. A. Carrow"),
+    ]
+    assert lookup_rule_pairs(rows).conflict_groups == []
+    clusters = _plan(
+        rows,
+        feed={(bare, first): [OPERATOR], (bare, second): [OPERATOR]},
+        tropes={{"bare": bare, "first": first, "second": second}[enriched]: 5},
+    )
+
+    assert applyable_works_merge_clusters(clusters) == []
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.work_ids == [bare, first, second]
+    assert blocked.conflicts == [
+        f"{first} and {second} carry different series labels of one title: {VOLUME_ONE!r} / {VOLUME_TWO!r}"
+    ]
 
 
 @pytest.mark.parametrize(
-    ("survivor", "losers", "expected"),
+    ("sources", "applyable"), [([OPERATOR], True), ([REDIRECT, OPERATOR], True), ([REDIRECT], False)]
+)
+def test_one_book_stored_under_two_label_spellings_merges_only_as_an_operator_promoted_pair(sources, applyable):
+    """ "X (Marrow Coast, #1)" and "X (The Marrow Coast Saga, #1)": two label spellings of one
+    book, or two books. Only the operator can say; a two-work cluster that is itself an
+    operator-promoted pair is the one exemption."""
+    one, other = _ids(2)
+    spelled = "Hollow Tide (The Marrow Coast Saga, #1)"
+    rows = [(one, VOLUME_ONE, "Mara Ellison"), (other, spelled, "Mara Ellison")]
+    clusters = _plan(rows, feed={(one, other): sources})
+
+    assert [c.work_ids for c in applyable_works_merge_clusters(clusters)] == ([[one, other]] if applyable else [])
+    assert [c.conflicts for c in clusters.conflict_blocked] == (
+        []
+        if applyable
+        else [[f"{one} and {other} carry different series labels of one title: {VOLUME_ONE!r} / {spelled!r}"]]
+    )
+
+
+def test_an_operator_pair_does_not_exempt_a_cluster_of_three():
+    one, other, third = _ids(3)
+    spelled = "Hollow Tide (The Marrow Coast Saga, #1)"
+    rows = [(one, VOLUME_ONE, "Mara Ellison"), (other, spelled, "Mara Ellison"), (third, VOLUME_ONE, "Mara Ellison")]
+    clusters = _plan(rows, feed={(one, other): [OPERATOR]})  # `one` and `third` are a same-title lookup pair
+
+    assert applyable_works_merge_clusters(clusters) == []
+    assert len(clusters.conflict_blocked) == 1
+
+
+# --- the survivor takes the series label of its own pair (PR #303 review) -----------------------
+
+
+def _survivor_plan(rows, **given):
+    """The one applyable cluster of `rows` and its title plan."""
+    (cluster,) = applyable_works_merge_clusters(_plan(rows, **given))
+    return cluster, db_.survivor_title_plan(cluster)
+
+
+@pytest.mark.parametrize(
+    ("survivor_title", "loser_title", "new_title"),
     [
-        (BARE, [VOLUME_ONE], [VOLUME_ONE]),
-        ("the hollow tide", [VOLUME_ONE], [VOLUME_ONE]),  # compared as the lookup folds titles
-        (BARE, [VOLUME_ONE, "hollow tide (marrow coast #1)", BARE], [VOLUME_ONE]),  # one label, spelled twice
-        (BARE, [VOLUME_ONE, VOLUME_TWO], [VOLUME_ONE, VOLUME_TWO]),
-        (VOLUME_ONE, [BARE, VOLUME_TWO], []),  # the survivor has a label: nothing to take
-        (BARE, [BARE, "Hollow Tide: A Novel"], []),
-        (BARE, ["Glass Orchard (The Tidewrights, #1)"], []),  # another title's label is not this title's
-        (BARE, ["Hollow Tide (Volume 2)", "Hollow Tide (Hollow Tide, #2)"], []),  # not recognised series labels
+        (BARE, VOLUME_ONE, VOLUME_ONE),
+        # PR #303 review, final round: the loser's whole string was taken, so the survivor
+        # lost its own article, accent or symbol to the loser's spelling. The survivor keeps
+        # its own title and gains the label.
+        ("The Stand", "Stand (Castle Rock, #1)", "The Stand (Castle Rock, #1)"),
+        ("Les Misérables", "Les Miserables (Classics, #3)", "Les Misérables (Classics, #3)"),
+        ("C++ Primer", "C Primer (Lippman, #1)", "C++ Primer (Lippman, #1)"),
+        ("hollow  tide", "Hollow Tide  (Marrow Coast, #2).", "hollow  tide (Marrow Coast, #2)"),
     ],
 )
-def test_the_labelled_forms_of_the_survivors_title_among_the_losers(survivor, losers, expected):
-    assert db_.survivor_label_titles(survivor, losers) == expected
-
-
-def _two_works(survivor_title: str, loser_title: str, **given):
-    survivor, loser = _ids(2)
-    clusters = _clusters(
-        {survivor: survivor_title, loser: loser_title},
-        tropes={survivor: 3},
-        lookup_rule_pairs=[(survivor, loser)],
-        **given,
-    )
-    (cluster,) = applyable_works_merge_clusters(clusters)
-    return cluster, survivor, loser
-
-
-def test_a_survivor_with_no_series_label_takes_the_one_labelled_title_among_the_losers():
+def test_a_survivor_with_no_series_label_takes_the_label_of_its_own_pair(survivor_title, loser_title, new_title):
     """PR #303 review: the merge kept the survivor's bare title and deleted the labelled one,
     the only record of the series until GH #300. With the label gone, the next dry run offered
     the bare survivor and the OTHER volume as a clean pair."""
-    cluster, survivor, _loser = _two_works(BARE, VOLUME_ONE)
+    survivor, loser = _ids(2)
+    rows = [(survivor, survivor_title, "Mara Ellison"), (loser, loser_title, "Mara Ellison")]
 
-    assert db_.survivor_title_plan(cluster) == (BARE, VOLUME_ONE)
+    cluster, plan = _survivor_plan(rows, tropes={survivor: 3})
+
+    assert cluster.survivor_id == survivor
+    assert plan == (survivor_title, new_title)
     comp = WorkMergeComposition(
-        cluster=cluster, survivor_id=survivor, loser_ids=[], survivor_title=BARE, retitle=VOLUME_ONE
+        cluster=cluster, survivor_id=survivor, loser_ids=[loser], survivor_title=survivor_title, retitle=new_title
     )
-    assert works_merge_tokens([comp]) >= {f"retitle_survivor:{(survivor, BARE, VOLUME_ONE)}"}
+    assert works_merge_tokens([comp]) >= {f"retitle_survivor:{(survivor, survivor_title, new_title)}"}
     assert not any(token.startswith("keep_title:") for token in works_merge_tokens([comp]))
     report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
-    assert f"    survivor takes title {VOLUME_ONE!r} (was {BARE!r})" in report.splitlines()
+    assert f"    survivor takes title {new_title!r} (was {survivor_title!r})" in report.splitlines()
 
 
 @pytest.mark.parametrize(
-    ("survivor_title", "loser_title"), [(VOLUME_ONE, BARE), (BARE, "hollow tide"), (BARE, "Hollow Tide: A Novel")]
+    ("survivor_title", "loser_title"),
+    [(VOLUME_ONE, BARE), (BARE, "hollow tide"), (BARE, "The Hollow Tide")],
 )
 def test_a_survivor_keeps_its_title_when_it_has_a_label_or_no_loser_has_one(survivor_title, loser_title):
-    cluster, survivor, _loser = _two_works(survivor_title, loser_title)
+    survivor, loser = _ids(2)
+    rows = [(survivor, survivor_title, "Mara Ellison"), (loser, loser_title, "Mara Ellison")]
 
-    assert db_.survivor_title_plan(cluster) == (survivor_title, None)
+    cluster, plan = _survivor_plan(rows, tropes={survivor: 3})
+
+    assert plan == (survivor_title, None)
+    assert cluster.notes == []
     comp = WorkMergeComposition(cluster=cluster, survivor_id=survivor, loser_ids=[], survivor_title=survivor_title)
     assert works_merge_tokens([comp]) >= {f"keep_title:{(survivor, survivor_title)}"}
     report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
     assert f"    survivor keeps title {survivor_title!r}" in report.splitlines()
 
 
+def test_a_survivor_does_not_take_the_series_title_of_another_authors_book():
+    """PR #303 review, final round: "Hollow Tide" by Ali Smith (the survivor) is joined by
+    works_same_identity to "Hollow Tide" by Zadie Smith (the word "Smith" in common), which the
+    lookup's rule pairs with her "Hollow Tide (Marrow Coast, #1)". Ali Smith's row was planned
+    to take Zadie Smith's series title: the retitle looked at titles only."""
+    hers, theirs, labelled = _ids(3)
+    rows = [(hers, BARE, "Ali Smith"), (theirs, BARE, "Zadie Smith"), (labelled, VOLUME_ONE, "Zadie Smith")]
+
+    cluster, plan = _survivor_plan(rows, identity=[(hers, theirs)], tropes={hers: 5})
+
+    assert cluster.survivor_id == hers and cluster.work_ids == [hers, theirs, labelled]
+    assert plan == (BARE, None)
+    assert cluster.notes == [
+        f"the survivor keeps its title {BARE!r}: {VOLUME_ONE!r} carries a series label, but that work and the "
+        "survivor are not a pair by the lookup's rule (another author or another title), so the label is not taken"
+    ]
+
+
+def test_a_feed_pair_across_authors_is_not_retitled():
+    survivor, loser = _ids(2)
+    rows = [(survivor, BARE, "Ali Smith"), (loser, VOLUME_ONE, "Zadie Smith")]
+
+    cluster, plan = _survivor_plan(rows, feed={(survivor, loser): [OPERATOR]}, tropes={survivor: 5})
+
+    assert plan == (BARE, None)
+    assert len(cluster.notes) == 1 and "the label is not taken" in cluster.notes[0]
+
+
+def test_a_hand_built_cluster_with_no_lookup_evidence_keeps_its_title():
+    """`compose_cluster_merge` on a cluster nobody planned (the composition tests build them)."""
+    survivor, loser = _ids(2)
+    cluster = WorksMergeCluster(
+        class_name=FEED, work_ids=[survivor, loser], titles=[BARE, VOLUME_ONE], survivor_id=survivor
+    )
+
+    assert db_.survivor_title_plan(cluster) == (BARE, None)
+
+
 @pytest.mark.parametrize(
     ("reviewed", "fresh"),
     [
-        ((BARE, VOLUME_ONE), (BARE, VOLUME_TWO)),  # the loser's title changed
+        ((BARE, VOLUME_ONE), (BARE, VOLUME_TWO)),  # the loser's label changed
         ((BARE, VOLUME_ONE), ("Hollow Tides", VOLUME_ONE)),  # the survivor's title changed
         ((BARE, VOLUME_ONE), (BARE, None)),  # the label is gone: the survivor would keep the bare title
         ((BARE, None), (BARE, VOLUME_ONE)),  # a label appeared
@@ -643,41 +775,16 @@ def test_any_change_to_the_title_the_survivor_ends_with_is_drift(reviewed, fresh
     assert db_.works_merge_delta(reviewed_tokens, [comp(*reviewed)]) == set()
 
 
-def test_losers_with_two_different_labels_make_the_cluster_report_only():
-    """Which label would the survivor take? Not decidable, so nothing is retitled and nothing
-    is merged. Three authors here, so the lookup itself sees no conflict: the feed joined them."""
-    bare, first, second = _ids(3)
-    titles = {bare: BARE, first: VOLUME_ONE, second: VOLUME_TWO}
-    clusters = _clusters(titles, tropes={bare: 5}, detected_duplicate_pairs=[(bare, first), (bare, second)])
-
-    assert applyable_works_merge_clusters(clusters) == []
-    (blocked,) = clusters.conflict_blocked
-    assert blocked.survivor_id == bare
-    assert blocked.conflicts == [
-        f"the survivor's title {BARE!r} has no series label and the other copies carry different ones: "
-        f"{[VOLUME_ONE, VOLUME_TWO]}"
-    ]
-
-
 def test_after_the_first_merge_the_other_volume_is_still_not_a_pair_of_the_survivor():
     """The two rounds of the review's sequence, on the pure functions. Round one: the operator
     promotes (bare, volume one) out of the conflict and the bare copy survives. Round two is
     planned from what round one leaves."""
-    (bare, first, second), titles, found = _hollow_tide()
-    round_one = _clusters(
-        titles,
-        tropes={bare: 5},
-        detected_duplicate_pairs=[(bare, first)],
-        lookup_conflicts=found.conflict_groups,
-        pair_details={CONFLICT: found.details},
-    )
-    (promoted,) = applyable_works_merge_clusters(round_one)
+    (bare, first, second), rows = _hollow_tide()
+    promoted, (kept_title, new_title) = _survivor_plan(rows, feed={(bare, first): [OPERATOR]}, tropes={bare: 5})
     assert promoted.survivor_id == bare
-    kept_title, new_title = db_.survivor_title_plan(promoted)
     assert (kept_title, new_title) == (BARE, VOLUME_ONE)
 
-    after = [(bare, new_title, "Mara Ellison"), (second, VOLUME_TWO, "Mara Ellison")]
-    round_two = lookup_rule_pairs(after)
+    round_two = lookup_rule_pairs([(bare, new_title, "Mara Ellison"), (second, VOLUME_TWO, "Mara Ellison")])
     assert round_two.applyable == [] and round_two.conflict_groups == []
 
     # What happened before the retitle: the bare title survived, and the other volume paired with it.
@@ -758,7 +865,7 @@ def test_each_work_shows_its_year_and_its_editions():
         f"    {b}  'Glass Orchard (The Tidewrights, #1)'  year=None justified_tropes=0 deep_enriched_at=None editions=0 []"
         in lines
     )
-    assert not any(line.startswith("    NOTE") for line in lines)  # one year known: no disagreement
+    assert not any("disagree on the first-publication year" in line for line in lines)  # one year known
 
 
 def test_works_that_disagree_on_the_year_get_a_note():
@@ -791,17 +898,129 @@ def test_works_that_disagree_on_the_year_get_a_note():
     ],
 )
 def test_a_label_whose_position_is_not_one_whole_number_gets_a_note(labelled, noted):
-    cluster, _survivor, _loser = _two_works("Glass Orchard", labelled)
+    survivor, loser = _ids(2)
+    (cluster,) = applyable_works_merge_clusters(
+        _plan([(survivor, "Glass Orchard", "Mara Ellison"), (loser, labelled, "Mara Ellison")], tropes={survivor: 3})
+    )
 
     expected = [f"the series position in {labelled!r} is not a single whole number: check these are the same volume"]
     assert cluster.notes == (expected if noted else [])
 
 
 def test_a_report_only_cluster_is_never_tokenised():
-    (bare, first, second), titles, found = _hollow_tide()
-    clusters = _clusters(titles, lookup_conflicts=found.conflict_groups, pair_details={CONFLICT: found.details})
+    (_bare, first, second), rows = _hollow_tide()
+    clusters = _plan(rows)
     text = render_works_merge_apply_report(clusters, [], db_target=None)
 
     assert "=== works_lookup_rule_conflict (1)  (NEVER APPLIED — operator triage only) ===" in text
     assert f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: " in text
     assert "[works_merge] 0" in text
+
+
+# --- the apply writes the title it planned, or nothing (PR #303 review, final round) -----------
+
+
+class _TitleSession:
+    """What `apply_works_merge` asks of a session for a composition with no losers: the
+    survivors' titles before the first write, then the survivor's row."""
+
+    def __init__(self, survivor):
+        self.survivor = survivor
+        self.loaded = []
+        self.flushes = 0
+
+    def execute(self, _statement):
+        return SimpleNamespace(all=lambda: [(self.survivor.id, self.survivor.title)])
+
+    def get(self, model, _key):
+        self.loaded.append(model)
+        return self.survivor
+
+    def flush(self):
+        self.flushes += 1
+
+
+def _apply_a_retitle(monkeypatch, tmp_path, *, title_at_apply: str):
+    survivor = SimpleNamespace(id=uuid4(), title=title_at_apply)
+    cluster = WorksMergeCluster(class_name=LOOKUP, work_ids=[survivor.id], titles=[BARE], survivor_id=survivor.id)
+    comp = WorkMergeComposition(
+        cluster=cluster, survivor_id=survivor.id, loser_ids=[], survivor_title=BARE, retitle=VOLUME_ONE
+    )
+    reviewed = db_.write_works_merge_apply_report(WorksMergeClusters(), [comp], reports_dir=tmp_path)
+    monkeypatch.setattr(db_, "plan_works_merge", lambda session: WorksMergeClusters(lookup_rule=[cluster]))
+    monkeypatch.setattr(db_, "compose_cluster_merge", lambda session, _cluster: comp)
+    monkeypatch.setattr(db_.legacy_styles, "refuse_if_referenced", lambda session, **ids: None)
+    monkeypatch.setattr(db_.style_tag_merge, "recompute_author_profiles", lambda session, ids: 0)
+    session = _TitleSession(survivor)
+    return session, survivor, reviewed
+
+
+def test_the_apply_writes_the_planned_title_onto_the_survivor(monkeypatch, tmp_path):
+    session, survivor, reviewed = _apply_a_retitle(monkeypatch, tmp_path, title_at_apply=BARE)
+
+    applied = db_.apply_works_merge(session, reviewed)
+
+    assert survivor.title == VOLUME_ONE
+    assert (applied["retitle_survivor"], applied["skipped_stale"]) == (1, 0)
+
+
+def test_the_apply_refuses_before_any_write_when_the_survivors_title_is_not_the_planned_one(monkeypatch, tmp_path):
+    """The stale-title branch. The tokens come from the plan's own reads; the title is read
+    again in front of the first write, and a survivor that no longer has the title the plan
+    saw refuses the whole apply. It used to count the retitle as skipped AFTER the loser had
+    been deleted: the merge done, the label gone."""
+    session, survivor, reviewed = _apply_a_retitle(monkeypatch, tmp_path, title_at_apply="Hollow Tides")
+
+    with pytest.raises(db_.WorksMergeStaleTitleError, match="'Hollow Tide'.*'Hollow Tides'") as refused:
+        db_.apply_works_merge(session, reviewed)
+
+    assert isinstance(refused.value, ValueError)
+    assert "Nothing was changed" in str(refused.value)
+    assert survivor.title == "Hollow Tides"
+    assert session.loaded == [] and session.flushes == 0
+
+
+# --- what the merge costs in pitch reasons (PR #303 review, final round) -----------------------
+
+
+def test_the_titles_a_merge_deletes_or_changes():
+    survivor, loser, other = _ids(3)
+    cluster = WorksMergeCluster(
+        class_name=LOOKUP,
+        work_ids=[survivor, loser, other],
+        titles=[BARE, VOLUME_ONE, "hollow tide"],
+        survivor_id=survivor,
+    )
+
+    # The survivor takes the label: the bare title goes (its other spelling is the same title
+    # to a pitch reason, counted once); the labelled one stays.
+    assert db_.titles_leaving(cluster, VOLUME_ONE) == [BARE]
+    # The survivor keeps its title: the labelled title goes; a copy spelled like the survivor does not count.
+    assert db_.titles_leaving(cluster, BARE) == [VOLUME_ONE]
+
+
+def test_pitch_reasons_are_counted_by_normalised_title_in_one_column_explicit_statement():
+    statement = db_.stale_pitch_reasons_select([BARE, "  Hollow   TIDE (Marrow Coast, #1) "])
+    compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+
+    assert " ".join(str(compiled).split()) == (
+        "SELECT count(*) AS count_1 FROM suggestions "
+        r"WHERE trim(regexp_replace(lower(suggestions.because_title), '\\s+', ' ', 'g')) "
+        "IN ('hollow tide', 'hollow tide (marrow coast, #1)')"
+    )
+
+
+def test_the_report_and_the_plan_say_how_many_pitch_reasons_a_merge_makes_stale():
+    survivor, loser = _ids(2)
+    cluster = WorksMergeCluster(
+        class_name=LOOKUP, work_ids=[survivor, loser], titles=[BARE, VOLUME_ONE], survivor_id=survivor
+    )
+    comp = WorkMergeComposition(cluster=cluster, survivor_id=survivor, loser_ids=[loser], stale_pitch_reasons=4)
+
+    report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
+
+    assert "    pitch reasons (because_title) naming a title this merge deletes or changes: 4" in report.splitlines()
+    assert works_merge_tokens([comp]) == works_merge_tokens(
+        [WorkMergeComposition(cluster=cluster, survivor_id=survivor, loser_ids=[loser])]
+    )  # display only: never a token
+    assert "because_title" in db_.KEPT_FROM_THE_SURVIVOR

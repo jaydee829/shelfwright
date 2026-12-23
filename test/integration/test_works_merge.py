@@ -372,6 +372,30 @@ def test_promote_pair_rerun_is_idempotent_row_count_unchanged(db_url):
         assert session.query(DetectedDuplicate).count() == 1
 
 
+def test_promoting_a_pair_the_deep_pass_recorded_makes_that_row_the_operators(db_url):
+    """PR #303 review: ON CONFLICT DO NOTHING left the redirect row as it was and reported
+    "already existed". The promotion statement runs for real here: one row, now the
+    operator's, and the result says which source it took over."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        w1, w2 = _work("Calling Bullshit"), _work("The Tao of Pooh")
+        session.add_all([w1, w2])
+        session.flush()
+        session.add(DetectedDuplicate(work_id_a=w1.id, work_id_b=w2.id, source="deep_pass_redirect"))
+        session.flush()
+        ids = (w1.id, w2.id)
+
+    with manager.get_session() as session:
+        result = db_.promote_detected_duplicate_pair(session, *ids)
+        assert (result.already_existed, result.previous_source) == (True, "deep_pass_redirect")
+    with manager.get_session() as session:
+        rows = session.query(DetectedDuplicate.work_id_a, DetectedDuplicate.work_id_b, DetectedDuplicate.source).all()
+        assert [tuple(row) for row in rows] == [(*ids, "operator")]
+        again = db_.promote_detected_duplicate_pair(session, *ids)
+        assert (again.already_existed, again.previous_source) == (True, None)
+        assert session.query(DetectedDuplicate).count() == 1
+
+
 def test_promote_pair_then_flows_through_apply_works_merge_e2e(db_url):
     """Promoted pair -> plan -> compose -> report -> apply_works_merge: the merge succeeds (one
     work survives) and the promoted detection row is consumed (deleted) by the apply, same as any

@@ -75,7 +75,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, load_only
@@ -739,11 +739,13 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #                                kind-of-book label, ": A Novel") lands here until this tool
 #                                names it (PR #306 review).
 #   2e. works_conflict_blocked — REPORT ONLY. A cluster the four applyable classes built that
-#                                must not be merged: it holds two works of a lookup conflict
-#                                that are different books (two feed rows joining a bare title
-#                                to both volumes), or its survivor has no series label and its
-#                                losers carry two different ones. Listed with how it was joined
-#                                and why it is not applied (PR #303 review).
+#                                must not be merged (`_why_not_applyable`, decided on the
+#                                cluster's works, never on which survives): it holds two works
+#                                of a lookup conflict that are different books (two feed rows
+#                                joining a bare title to both volumes); or two of its works
+#                                carry different series labels of one title; or a feed row no
+#                                operator promoted joins two works of one conflict. Listed with
+#                                how it was joined and why it is not applied (PR #303 review).
 #   3. works_detected_duplicates — APPLYABLE. Rows from the #141/#143 detected_duplicates feed,
 #                                deduped as unordered pairs (the table's composite PK is
 #                                (work_id_a, work_id_b), NOT order-normalized — both rows of one
@@ -775,9 +777,11 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #   that fold alike ("The Stand" / "Stand", "C++ Primer" / "C Primer") are lookup pairs.
 # - Two works alone, "X" and "X (S, #2)", are an applyable pair: nothing knows whether the bare
 #   copy is volume two or volume one. (With volume one also stored it is a conflict.)
-# - The dry run and the apply must be run from the same version of this code: the tokens a
-#   report holds are this version's, and another version's plan either refuses on tokens the
-#   report does not have or, where it emits fewer, applies without them.
+# - The dry run and the apply must be run from the same version of this code. The token
+#   block's marker is versioned for that (`PLAN_TOKENS_START`): either mismatch refuses.
+# - A deep pass in flight on a survivor that takes a title persists by exact title afterwards
+#   and creates the bare work again. Nothing here prevents it: the runbook applies with the
+#   enrichment queue idle and runs the dry run again afterwards.
 #
 # CONTRACT REVERSAL (2026-07-15, the same prod dry-run): the report-only classes
 # works_same_isbn_title_mismatch and works_fuzzy_report_only are NEVER part of that
@@ -941,6 +945,8 @@ class WorksMergeCluster:
     conflicts: list[str] = field(default_factory=list)
     # What the reader should check. Display only.
     notes: list[str] = field(default_factory=list)
+    # How each lookup pair among this cluster's works matched (`two_phase.title_match`).
+    title_matches: dict[frozenset, two_phase.TitleMatch] = field(default_factory=dict)
 
 
 @dataclass
@@ -1070,68 +1076,106 @@ def _different_books_line(a: UUID, b: UUID, stats_by_work: Mapping[UUID, WorkSta
     )
 
 
-def survivor_label_titles(survivor_title: str, loser_titles: Iterable[str]) -> list[str]:
-    """The series-labelled forms of the survivor's own title among the losers' titles, one per
-    distinct label; empty when the survivor's title carries a recognised series label itself.
-
-    "Fourth Wing (The Empyrean, #1)" is a labelled form of "Fourth Wing": the title without its
-    label (`title_match.without_series_label`) folds to the survivor's whole title, compared as
-    the lookup compares titles. A loser with another title, or with a parenthetical that is not
-    a series label, is none.
-
-    Returns:
-        The titles as written, the first spelling met of each label, ordered by their fold.
-    """
-    survivor = two_phase._title_keys(survivor_title)
-    if survivor.unlabelled is not None:
-        return []
-    labelled: dict[str, str] = {}
-    for title in loser_titles:
-        keys = two_phase._title_keys(title)
-        if keys.unlabelled is not None and keys.unlabelled == survivor.full:
-            labelled.setdefault(keys.full, title)
-    return [labelled[fold] for fold in sorted(labelled)]
+def _loser_ids(cluster: WorksMergeCluster) -> list[UUID]:
+    return [work_id for work_id in cluster.work_ids if work_id != cluster.survivor_id]
 
 
-def _loser_titles(cluster: WorksMergeCluster) -> list[str]:
-    return [
-        title for work_id, title in zip(cluster.work_ids, cluster.titles, strict=True) if work_id != cluster.survivor_id
-    ]
+def _label_taken_from(cluster: WorksMergeCluster, loser_id: UUID) -> str | None:
+    """The series label the survivor takes from `loser_id`, or None.
+
+    Only when the two are themselves a pair by the lookup's rule, of the kind "one is the other
+    without its series label", with the survivor the bare side (PR #303 review, final round: a
+    title-only test gave Ali Smith's "Hollow Tide" the series title of Zadie Smith's, reached
+    through a works_same_identity edge). The label is the text the match dropped, up to its
+    closing bracket."""
+    match = cluster.title_matches.get(frozenset((cluster.survivor_id, loser_id)))
+    titles = dict(zip(cluster.work_ids, cluster.titles, strict=True))
+    if match is None or match.kind != two_phase.WITHOUT_SERIES_LABEL or match.whole != titles[cluster.survivor_id]:
+        return None
+    dropped = match.dropped or ""
+    return dropped[: dropped.rindex(")") + 1] if ")" in dropped else None
 
 
 def survivor_title_plan(cluster: WorksMergeCluster) -> tuple[str, str | None]:
     """The survivor's title as it is, and the title it takes in the merge (None: it keeps its own).
 
     The survivor is picked by enrichment, never by title. When its title has no series label
-    and exactly one labelled form of that title is among the losers, it takes that title: the
+    and a loser is its labelled copy (`_label_taken_from`), the survivor takes that label: the
     label is the only record of the series until series are stored (GH #300), and without it
     the next plan pairs the bare survivor with ANOTHER volume of the series (PR #303 review).
-    A cluster whose losers carry two different labels is never applied
-    (`plan_works_merge_clusters` files it under works_conflict_blocked).
+
+    The new title is the survivor's OWN title with the label appended, not the loser's string:
+    "The Stand" beside "Stand (Castle Rock, #1)" becomes "The Stand (Castle Rock, #1)", and an
+    accent or a symbol the loser's spelling lacks is kept.
+
+    Two losers with different labels never get here: such a cluster is not applyable
+    (`_why_not_applyable`).
     """
     titles = dict(zip(cluster.work_ids, cluster.titles, strict=True))
     current = titles[cluster.survivor_id]
-    labelled = survivor_label_titles(current, _loser_titles(cluster))
-    return current, labelled[0] if len(labelled) == 1 else None
+    if two_phase._title_keys(current).unlabelled is not None:
+        return current, None
+    taken: dict[str, str] = {}
+    for loser_id in _loser_ids(cluster):
+        label = _label_taken_from(cluster, loser_id)
+        if label is not None:
+            new_title = f"{current.rstrip()} {label}"
+            taken.setdefault(two_phase._title_keys(new_title).full, new_title)
+    return current, next(iter(taken.values())) if len(taken) == 1 else None
 
 
 def _why_not_applyable(
-    cluster: WorksMergeCluster, different_books: set[frozenset], stats_by_work: Mapping[UUID, WorkStats]
+    cluster: WorksMergeCluster,
+    *,
+    different_books: set[frozenset],
+    conflict_groups: list[set[UUID]],
+    feed_pairs: Iterable[frozenset],
+    feed_sources: Mapping[frozenset, Iterable[str]],
+    stats_by_work: Mapping[UUID, WorkStats],
 ) -> list[str]:
     """Why a cluster the applyable classes built is not applied, one line per reason; empty
-    when it is applyable."""
-    lines = [
-        _different_books_line(a, b, stats_by_work)
-        for index, a in enumerate(cluster.work_ids)
-        for b in cluster.work_ids[index + 1 :]
-        if frozenset((a, b)) in different_books
-    ]
-    current = stats_by_work[cluster.survivor_id].title
-    labelled = survivor_label_titles(current, _loser_titles(cluster))
-    if len(labelled) > 1:
+    when it is applyable. Decided on the cluster's works, never on which of them survives
+    (PR #303 review, final round: decided from the survivor's title, the same three works
+    were blocked or merged depending on which copy was best enriched).
+
+    1. Two of its works are different books of a lookup conflict.
+    2. Two of its works carry different series labels of one title (their titles without the
+       label fold alike, their whole titles do not): two volumes, or one book under two label
+       spellings. Only the operator can say which, so the one exemption is a cluster of
+       exactly two works that is itself an operator-promoted pair.
+    3. Two of its works stand in one lookup conflict and are joined by a feed row that no
+       operator promoted. A redirect row is written when persist's exact title-and-author
+       match lands on another row: it says nothing about which volume a bare copy is, and
+       inside a conflict it can only be stale. `"operator" in sources` is an allow-list: a
+       source added to the feed later does not resolve conflicts either.
+    """
+    lines = []
+    members = cluster.work_ids
+    pairs = [frozenset((a, b)) for index, a in enumerate(members) for b in members[index + 1 :]]
+    operator_pairs = {pair for pair, sources in feed_sources.items() if "operator" in sources}
+    keys = {work_id: two_phase._title_keys(stats_by_work[work_id].title) for work_id in members}
+    for pair in pairs:
+        a, b = sorted(pair, key=str)
+        if pair in different_books:
+            lines.append(_different_books_line(a, b, stats_by_work))
+        elif (
+            keys[a].unlabelled is not None
+            and keys[a].unlabelled == keys[b].unlabelled
+            and keys[a].full != keys[b].full
+            and not (len(members) == 2 and pair in operator_pairs)
+        ):
+            lines.append(
+                f"{a} and {b} carry different series labels of one title: "
+                f"{stats_by_work[a].title!r} / {stats_by_work[b].title!r}"
+            )
+    for pair in sorted(feed_pairs, key=lambda p: sorted(str(work_id) for work_id in p)):
+        if pair in operator_pairs or not any(pair <= group for group in conflict_groups):
+            continue
+        a, b = sorted(pair, key=str)
         lines.append(
-            f"the survivor's title {current!r} has no series label and the other copies carry "
-            f"different ones: {labelled}"
+            f"{a} + {b} are joined inside a works_lookup_rule_conflict group by a feed row from "
+            f"{sorted(feed_sources.get(pair, ()))} only: an operator-promoted pair (--promote-pair) is what "
+            "resolves a conflict"
         )
     return lines
 
@@ -1147,12 +1191,23 @@ def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list
             f"the works disagree on the first-publication year ({', '.join(str(year) for year in years)}): "
             "check they are the same book (the survivor's year is the one kept)"
         )
+    titles = dict(zip(cluster.work_ids, cluster.titles, strict=True))
     for title in cluster.titles:
         positions = series_label_positions(title)
         if any(not position.isdigit() for position in positions):
             notes.append(
                 f"the series position in {title!r} is not a single whole number: check these are the same volume"
             )
+    current = titles[cluster.survivor_id]
+    if two_phase._title_keys(current).unlabelled is None:
+        for loser_id in _loser_ids(cluster):
+            labelled = two_phase._title_keys(titles[loser_id]).unlabelled is not None
+            if labelled and _label_taken_from(cluster, loser_id) is None:
+                notes.append(
+                    f"the survivor keeps its title {current!r}: {titles[loser_id]!r} carries a series label, but "
+                    "that work and the survivor are not a pair by the lookup's rule (another author or another "
+                    "title), so the label is not taken"
+                )
     for work_id in cluster.work_ids:
         if work_id in in_a_conflict:
             notes.append(
@@ -1173,6 +1228,8 @@ def plan_works_merge_clusters(
     lookup_rule_pairs: list[tuple[UUID, UUID]] = (),
     lookup_conflicts: Iterable[LookupConflict] = (),
     lookup_other_label_pairs: list[tuple[UUID, UUID]] = (),
+    lookup_matches: Mapping[frozenset, two_phase.TitleMatch] | None = None,
+    feed_sources: Mapping[frozenset, Iterable[str]] | None = None,
     pair_details: Mapping[str, Mapping[frozenset, str]] | None = None,
 ) -> WorksMergeClusters:
     """Pure composition core (no DB access): given each class's already-detected pairs (as
@@ -1189,10 +1246,10 @@ def plan_works_merge_clusters(
        cluster can never add its other endpoint to that applyable cluster.
     2. A cluster built that way is NOT applyable, and is filed under works_conflict_blocked,
        when it holds two works the lookup's rule says are different books (`lookup_conflicts`:
-       a bare title beside two volumes of it), whatever class joined them, or when its
-       survivor has no series label and its losers carry two different ones
-       (`_why_not_applyable`). PR #303 review: two feed rows merged a bare title with both
-       volumes.
+       a bare title beside two volumes of it), whatever class joined them; when two of its
+       works carry different series labels of one title; or when a feed row no operator
+       promoted joins two works of one conflict (`_why_not_applyable`). PR #303 review: two
+       feed rows merged a bare title with both volumes.
     3. Every lookup conflict is listed whole under works_lookup_rule_conflict: all its works,
        all its pairs, and which two works are different books. It is never dropped or
        shortened because another class already joins some of its works (PR #303 review: it
@@ -1205,8 +1262,14 @@ def plan_works_merge_clusters(
        two classes whose both endpoints already sit together in one applyable cluster is
        dropped (nothing left to triage — it's merging anyway); any other is kept for display.
 
-    `pair_details` maps a class name to the detail of each of its pairs (`_pair_reason`)."""
+    `pair_details` maps a class name to the detail of each of its pairs (`_pair_reason`).
+    `lookup_matches` is how each lookup pair matched (`LookupRulePairs.matches`): a cluster
+    keeps the matches among its own works, which decide whether its survivor takes a label.
+    `feed_sources` is where each feed pair's rows came from; a pair with none given is taken
+    as not promoted by an operator."""
     details = pair_details or {}
+    matches = lookup_matches or {}
+    sources_of = feed_sources or {}
     lookup_conflicts = list(lookup_conflicts)
     applyable_pairs_by_class: dict[str, list[frozenset]] = {
         "works_same_isbn": [frozenset(p) for p in same_isbn_pairs],
@@ -1238,6 +1301,7 @@ def plan_works_merge_clusters(
         cluster_reasons[root].extend(_pair_reason(pair, class_name, details) for class_name in classes)
 
     different_books = {frozenset(pair) for conflict in lookup_conflicts for pair in conflict.different_books}
+    conflict_groups = [set(conflict.work_ids) for conflict in lookup_conflicts]
     in_a_conflict = {work_id for conflict in lookup_conflicts for work_id in conflict.work_ids}
 
     out = WorksMergeClusters()
@@ -1258,7 +1322,19 @@ def plan_works_merge_clusters(
         evidence = [class_name for class_name in _APPLYABLE_CLASS_ORDER if class_name in cluster_classes[root]]
         cluster = _build_cluster(evidence[0], members, stats_by_work, cluster_reasons[root])
         cluster.evidence_classes = evidence
-        cluster.conflicts = _why_not_applyable(cluster, different_books, stats_by_work)
+        cluster.title_matches = {pair: match for pair, match in matches.items() if pair <= members}
+        cluster.conflicts = _why_not_applyable(
+            cluster,
+            different_books=different_books,
+            conflict_groups=conflict_groups,
+            feed_pairs=[
+                pair
+                for pair, classes in classes_for_pair.items()
+                if pair <= members and "works_detected_duplicates" in classes
+            ],
+            feed_sources=sources_of,
+            stats_by_work=stats_by_work,
+        )
         cluster.notes = _cluster_notes(cluster, in_a_conflict)
         if cluster.conflicts:
             cluster.class_name = "works_conflict_blocked"
@@ -1456,12 +1532,14 @@ class LookupRulePairs:
         details: For every pair of the three, the part of the rule that matched, the two
             titles (for an `other_label` pair also the text that was dropped) and the author
             spellings it matched on, as one line for the report.
+        matches: For every pair of the three, how its titles matched.
     """
 
     applyable: list[tuple[UUID, UUID]] = field(default_factory=list)
     conflict_groups: list[LookupConflict] = field(default_factory=list)
     other_label: list[tuple[UUID, UUID]] = field(default_factory=list)
     details: dict[frozenset, str] = field(default_factory=dict)
+    matches: dict[frozenset, two_phase.TitleMatch] = field(default_factory=dict)
 
     @property
     def conflicts(self) -> list[tuple[UUID, UUID]]:
@@ -1548,7 +1626,7 @@ def lookup_rule_pairs(rows: Iterable[tuple[UUID, str, str]]) -> LookupRulePairs:
     groups = _UnionFind()
     members: dict[UUID, set[UUID]] = defaultdict(set)
     pairs_of: dict[UUID, list[tuple[UUID, UUID]]] = defaultdict(list)
-    out = LookupRulePairs()
+    out = LookupRulePairs(matches=matches)
     merged_on = {pair for pair, match in matches.items() if match.kind in APPLYABLE_LOOKUP_KINDS}
     for pair in merged_on:
         groups.union(*pair)
@@ -1723,10 +1801,11 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
     ]
     lookup = _detect_lookup_rule_pairs(session, stats_by_work)
     detected_duplicate_pairs, ignored_self_detections = _detect_detected_duplicate_pairs(session)
+    feed_sources = _detected_duplicate_sources(session)
     feed_details = {
         pair: f"source={'+'.join(sources)}; "
         + " + ".join(repr(title_by_work.get(work_id)) for work_id in sorted(pair, key=str))
-        for pair, sources in _detected_duplicate_sources(session).items()
+        for pair, sources in feed_sources.items()
     }
 
     # already_paired also includes same_isbn_mismatch_pairs (Fix 2's note): a differing-title
@@ -1751,6 +1830,8 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
         lookup_rule_pairs=lookup.applyable,
         lookup_conflicts=lookup.conflict_groups,
         lookup_other_label_pairs=lookup.other_label,
+        lookup_matches=lookup.matches,
+        feed_sources=feed_sources,
         pair_details={
             "works_lookup_rule": lookup.details,
             "works_lookup_rule_conflict": lookup.details,
@@ -1770,7 +1851,9 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
 KEPT_FROM_THE_SURVIVOR = (
     "kept from the survivor: its title, first-publication year, description, genres and moods, as they are; "
     "the losers' are dropped with their rows. The one exception is listed per cluster as 'survivor takes "
-    "title': a survivor whose title has no series label takes the one labelled title among the losers."
+    "title': a survivor whose title has no series label takes the label of its labelled copy. What goes stale: "
+    "a pitch's reason (suggestions.because_title) stores a catalog title and is matched by title, so one that "
+    "names a title this merge deletes or changes stops showing (no wrong book is named); each cluster says how many."
 )
 
 
@@ -2192,8 +2275,14 @@ def legacy_style_tokens(reviewed: dict[str, set[str]]) -> set[str]:
 # (availability/overdrive.py's `availability_cache` table) and `user_libraries` are keyed by
 # TITLE/AUTHOR STRINGS, not work ids — they have no FK to Work at all. A works-merge is
 # deliberately silent about both: there is nothing to repoint, nothing to union, no row that
-# could dangle. The survivor's title/author strings are what a "where to get it" lookup already
-# keyed on before the merge, so availability continues to resolve correctly with zero action here.
+# could dangle. A survivor that keeps its title is looked up under the strings it had before.
+# A survivor that TAKES a title (`survivor_title_plan`) is looked up under the new string from
+# then on: the cache rows under its old title are simply not found again and expire (hours).
+#
+# The other thing keyed by a catalog title string: `suggestions.because_title`, a pitch's
+# "because you loved X". It is matched to the reader's history by title, so a reason naming a
+# title the merge deletes or changes stops showing (no wrong book is named). Not rewritten
+# here; each composition counts them (`stale_pitch_reasons`) so the reviewer sees the cost.
 #
 # DISJOINTNESS PROOF (deliverable 2 — the deferred-intersections discipline, reasoned through
 # rather than found empirically): after plan_works_merge_clusters' union-find, every cluster is a
@@ -2304,6 +2393,35 @@ class WorkMergeComposition:
     survivor_title: str | None = None
     retitle: str | None = None
 
+    # Display only, never a token: how many pitches give as their reason ("because you loved
+    # X", `suggestions.because_title`) a title this merge deletes or changes. Such a reason is
+    # matched to the reader's history by title, so it silently stops showing.
+    stale_pitch_reasons: int = 0
+
+
+def titles_leaving(cluster: WorksMergeCluster, final_title: str) -> list[str]:
+    """The titles of the cluster's works that no work of it carries after the merge: every
+    title but the one the survivor ends with, compared as pitch reasons are (`_normalize`),
+    each once, in the order of the works."""
+    final = _normalize(final_title)
+    leaving: dict[str, str] = {}
+    for title in cluster.titles:
+        if _normalize(title) != final:
+            leaving.setdefault(_normalize(title), title)
+    return list(leaving.values())
+
+
+def stale_pitch_reasons_select(titles: Iterable[str]) -> Select:
+    """How many pitches name one of `titles` as their reason (`suggestions.because_title`,
+    compared as the readers of that column compare it: case and whitespace aside). A count
+    only: no reader, no pitch id."""
+    wanted = sorted({_normalize(title) for title in titles})
+    return (
+        select(func.count())
+        .select_from(Suggestions)
+        .where(two_phase._normalized_col(Suggestions.because_title).in_(wanted))
+    )
+
 
 def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkMergeComposition:
     """READ ONLY. Composes one cluster's merge — every op needed to fold cluster.work_ids onto
@@ -2322,6 +2440,10 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
     loser_ids = sorted((wid for wid in cluster.work_ids if wid != survivor_id), key=str)
     comp = WorkMergeComposition(cluster=cluster, survivor_id=survivor_id, loser_ids=loser_ids)
     comp.survivor_title, comp.retitle = survivor_title_plan(cluster)
+    leaving = titles_leaving(cluster, comp.retitle or comp.survivor_title)
+    # `because_title` came with the same revision as `to_read` (e5f6a7b8c9d0): not read before it.
+    if leaving and _has_to_read(session):
+        comp.stale_pitch_reasons = session.execute(stale_pitch_reasons_select(leaving)).scalar() or 0
 
     # --- 1. Editions -------------------------------------------------------------------------
     survivor_editions_by_fmt: dict[str, Edition] = {
@@ -2666,11 +2788,22 @@ def works_merge_delta(reviewed: set[str], fresh_compositions: list[WorkMergeComp
 # --------------------------------------------------------------------------------------------
 
 
+# The token block's markers carry the version of the plan's shape. A report and the code that
+# applies it must be the same version (PR #303 review): a plan from other code holds other
+# tokens, and an apply from before `retitle_survivor` existed, given a report that holds it,
+# would merge without it, because only tokens MISSING from the report refuse. That older apply
+# looks for the unversioned marker and refuses a report that does not have it; this code
+# refuses a report that has it. Bump the number whenever the set of operations changes.
+PLAN_TOKENS_START = "== PLAN TOKENS v2 =="
+PLAN_TOKENS_END = "== END PLAN TOKENS v2 =="
+_OLDER_PLAN_TOKENS_START = re.compile(r"== PLAN TOKENS(?: v1)? ==")
+
+
 def render_works_merge_apply_report(
     clusters: WorksMergeClusters, compositions: list[WorkMergeComposition], *, db_target: str | None = None
 ) -> str:
     """Human-readable cluster sections (H1's render_works_merge_report) PLUS a per-composition
-    op summary PLUS the '== PLAN TOKENS ==' machine-readable block apply_works_merge's drift
+    op summary PLUS the machine-readable token block (`PLAN_TOKENS_START`) apply_works_merge's drift
     gate cross-checks a fresh re-plan against. fuzzy_report_only is rendered same as before
     (never-applied marker) — it is NEVER part of `compositions` (see
     applyable_works_merge_clusters), so it never appears in the token block."""
@@ -2683,6 +2816,11 @@ def render_works_merge_apply_report(
             lines.append(f"    survivor takes title {comp.retitle!r} (was {comp.survivor_title!r})")
         elif comp.survivor_title is not None:
             lines.append(f"    survivor keeps title {comp.survivor_title!r}")
+        if comp.stale_pitch_reasons:
+            lines.append(
+                "    pitch reasons (because_title) naming a title this merge deletes or changes: "
+                f"{comp.stale_pitch_reasons}"
+            )
         lines.append(
             f"    repoint_editions={comp.repoint_edition_ids}  "
             f"merge_editions={len(comp.merge_editions)}  dropped_duplicate_reads={comp.dropped_duplicate_reads}"
@@ -2719,11 +2857,11 @@ def render_works_merge_apply_report(
         lines.append(f"    delete_work_ids={comp.delete_work_ids}")
     lines.append("")
 
-    lines.append("== PLAN TOKENS ==")
+    lines.append(PLAN_TOKENS_START)
     tokens = sorted(works_merge_tokens(compositions))
     lines.append(f"[works_merge] {len(tokens)}")
     lines.extend(tokens)
-    lines.append("== END PLAN TOKENS ==")
+    lines.append(PLAN_TOKENS_END)
     lines.append("")
 
     return "\n".join(lines)
@@ -2754,23 +2892,26 @@ _LEGACY_WORK_STYLE_TOKEN_PREFIXES = ("copy_link:style:", "drop_link:style:")
 
 
 def parse_works_merge_report(report_text: str) -> set[str]:
-    """Parse the '== PLAN TOKENS ==' block back into the flat token set works_merge_tokens
+    """Parse the token block (`PLAN_TOKENS_START`) back into the flat token set works_merge_tokens
     produces. Fail-closed (mirrors fallback_repair.parse_report EXACTLY): raises ValueError if
     the start marker is missing, if the END marker is missing (truncated report), if a
     class-header-shaped line (`[...]`) doesn't actually parse as one, or if the report carries
     legacy style-link tokens (written before the legacy style tables were retired)."""
     lines = report_text.splitlines()
     try:
-        start = lines.index("== PLAN TOKENS ==")
+        start = lines.index(PLAN_TOKENS_START)
     except ValueError as exc:
-        raise ValueError(
-            "report has no '== PLAN TOKENS ==' section — not a works-merge apply report, or an old-format one"
-        ) from exc
+        if any(_OLDER_PLAN_TOKENS_START.fullmatch(line) for line in lines):
+            raise ValueError(
+                "report was written by an older version of this tool: its plan does not hold the operations "
+                "this version applies. Run a new --merge-works dry run with this code and review that report."
+            ) from exc
+        raise ValueError(f"report has no '{PLAN_TOKENS_START}' section — not a works-merge apply report") from exc
 
     try:
-        end = lines.index("== END PLAN TOKENS ==", start + 1)
+        end = lines.index(PLAN_TOKENS_END, start + 1)
     except ValueError as exc:
-        raise ValueError("report has no '== END PLAN TOKENS ==' terminator — truncated or corrupt report") from exc
+        raise ValueError(f"report has no '{PLAN_TOKENS_END}' terminator — truncated or corrupt report") from exc
 
     out: set[str] = set()
     for line in lines[start + 1 : end]:
@@ -2812,6 +2953,27 @@ class WorksMergeDriftError(ValueError):
         )
 
 
+class WorksMergeStaleTitleError(ValueError):
+    """A survivor that is to take a title no longer has the title the plan saw. Raised before
+    the first write of the apply; were it found later, the merge would be done and the label
+    gone."""
+
+
+def _refuse_stale_titles(session: Session, compositions: list[WorkMergeComposition]) -> None:
+    """Read every retitled survivor's title again, in front of the first write."""
+    planned = {comp.survivor_id: comp.survivor_title for comp in compositions if comp.retitle is not None}
+    if not planned:
+        return
+    now = dict(session.execute(select(Work.id, Work.title).where(Work.id.in_(list(planned)))).all())
+    for survivor_id, title in planned.items():
+        if survivor_id in now and now[survivor_id] != title:
+            raise WorksMergeStaleTitleError(
+                f"REFUSING apply_works_merge: work {survivor_id} was planned to take a series label onto "
+                f"{title!r} and is now titled {now[survivor_id]!r}. Nothing was changed. Run a new "
+                "--merge-works dry run and review that report."
+            )
+
+
 def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str, int]:
     """--merge-works-apply is a SEPARATE invocation from the reviewed --merge-works dry-run.
     Re-plans FRESH (plan_works_merge_apply — same function the dry-run report was built from)
@@ -2822,8 +2984,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
 
     Executes ALL applyable clusters' compositions in ONE transaction, in per-cluster order
     (editions -> to_read -> suggestions -> links -> contributors -> detected_duplicates -> Work
-    deletes),
-    matching the design spec's ordered steps. Every row lookup re-verifies against the session
+    deletes -> the survivor's title),
+    matching the design spec's ordered steps. A survivor that is to take a title is checked in
+    front of the first write to still have the title the plan saw (`_refuse_stale_titles`). Every row lookup re-verifies against the session
     at apply time (session.get) and anything vanished since the fresh plan was composed a moment
     ago is counted under skipped_stale rather than raising — the ordinary "apply what was shown,
     tolerate the sub-second race" discipline every other gated tool in this module follows.
@@ -2844,6 +3007,7 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         raise WorksMergeDriftError(delta, fresh_report_path)
 
     shrinkage = len(reviewed_tokens - fresh_tokens)
+    _refuse_stale_titles(session, fresh_compositions)
 
     # Before the first write: a live legacy style row on a loser work refuses the whole apply
     # (see the module docstring).
@@ -3125,11 +3289,15 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         # 7. The survivor takes the one labelled title among its losers (PR #303 review), in
         # this same transaction. Only while it still has the title the plan saw.
         if comp.retitle is not None:
-            if survivor.title == comp.survivor_title:
-                survivor.title = comp.retitle
-                result["retitle_survivor"] += 1
-            else:
-                result["skipped_stale"] += 1
+            if survivor.title != comp.survivor_title:
+                # Checked before the first write as well; here the losers are already deleted,
+                # so the caller must roll the transaction back (the CLI does).
+                raise WorksMergeStaleTitleError(
+                    f"REFUSING apply_works_merge: work {comp.survivor_id} is titled {survivor.title!r}, not "
+                    f"{comp.survivor_title!r} as planned. The transaction must be rolled back."
+                )
+            survivor.title = comp.retitle
+            result["retitle_survivor"] += 1
             session.flush()
 
         # GH #72: with the losers gone and the survivor holding the merged tags and authors,
@@ -3177,6 +3345,23 @@ class PromoteDuplicatePairResult:
     title_a: str
     title_b: str
     already_existed: bool  # True when the (work_id_a, work_id_b) row was already present
+    # The source that row had, when it was not the operator's: the promotion took it over.
+    previous_source: str | None = None
+
+
+def promote_pair_statement(work_id_a: UUID, work_id_b: UUID):
+    """The promotion: insert the pair with source 'operator', or, when the ordered pair already
+    has a row, make that row the operator's.
+
+    PR #303 review: with ON CONFLICT DO NOTHING a pair that already had a deep-pass redirect
+    row stayed a redirect row, the tool said "already promoted", and the operator's judgement
+    was recorded nowhere. Only an operator's row resolves a title conflict
+    (`_why_not_applyable`), so the promotion has to leave one."""
+    return (
+        pg_insert(DetectedDuplicate)
+        .values(work_id_a=work_id_a, work_id_b=work_id_b, source="operator")
+        .on_conflict_do_update(index_elements=["work_id_a", "work_id_b"], set_={"source": "operator"})
+    )
 
 
 def promote_detected_duplicate_pair(session: Session, work_id_a: UUID, work_id_b: UUID) -> PromoteDuplicatePairResult:
@@ -3185,11 +3370,11 @@ def promote_detected_duplicate_pair(session: Session, work_id_a: UUID, work_id_b
     open). Owns every DB-touching guard: rejects a self-pair (a work is never its own duplicate —
     the SAME structural rule _dedupe_detected_duplicate_rows already enforces on the read side),
     verifies BOTH work ids exist (raises UnknownWorkIdsError naming exactly which one(s) don't —
-    never a bare 'not found'), then inserts a source='operator' detected_duplicates row with the
-    same ON CONFLICT DO NOTHING shape two_phase.enrich_deep's redirect insert uses (conflict
-    target = the composite PK), so re-running the exact same ordered pair is idempotent — no
-    second row, no error. already_existed is determined by a pre-insert session.get check (not by
-    trusting driver-specific rowcount semantics), so it's stable across DB-API drivers."""
+    never a bare 'not found'), then writes the pair as the operator's (`promote_pair_statement`;
+    conflict target = the composite PK), so re-running the exact same ordered pair is
+    idempotent — no second row, no error — and a row the deep pass wrote for that ordered pair
+    becomes the operator's. already_existed and previous_source are read before the write (not
+    from driver-specific rowcount semantics), so they are stable across DB-API drivers."""
     if work_id_a == work_id_b:
         raise ValueError(f"cannot promote {work_id_a} as a duplicate of itself")
 
@@ -3198,12 +3383,9 @@ def promote_detected_duplicate_pair(session: Session, work_id_a: UUID, work_id_b
     if missing:
         raise UnknownWorkIdsError(missing)
 
-    already_existed = session.get(DetectedDuplicate, {"work_id_a": work_id_a, "work_id_b": work_id_b}) is not None
-    session.execute(
-        pg_insert(DetectedDuplicate)
-        .values(work_id_a=work_id_a, work_id_b=work_id_b, source="operator")
-        .on_conflict_do_nothing(index_elements=["work_id_a", "work_id_b"])
-    )
+    existing = session.get(DetectedDuplicate, {"work_id_a": work_id_a, "work_id_b": work_id_b})
+    source = getattr(existing, "source", None)
+    session.execute(promote_pair_statement(work_id_a, work_id_b))
     session.flush()
 
     return PromoteDuplicatePairResult(
@@ -3211,5 +3393,6 @@ def promote_detected_duplicate_pair(session: Session, work_id_a: UUID, work_id_b
         work_id_b=work_id_b,
         title_a=found[work_id_a],
         title_b=found[work_id_b],
-        already_existed=already_existed,
+        already_existed=existing is not None,
+        previous_source=source if isinstance(source, str) and source != "operator" else None,
     )

@@ -28,8 +28,9 @@ suggestions/trope links/contributors/detected_duplicates/Work-row deletion) behi
 drift-refusing gate — requires --yes and --report (no default, same as --repair-fallbacks-apply).
 Of the works themselves the survivor's row is kept as it is and the losers' dropped, with ONE
 exception: a survivor whose title has no series label takes the one series-labelled form of
-that title among its losers ("Fourth Wing" takes "Fourth Wing (The Empyrean, #1)"), as a listed,
-tokenised operation. Run the dry run and the apply from the same version of this code.
+that title among its losers ("Fourth Wing" takes "(The Empyrean, #1)"), as a listed, tokenised
+operation, and only from a copy that is its pair by the catalog lookup's rule. A report from
+another version of this code is refused (the token block is versioned).
 Runbook: docs/runbooks/works-merge.md.
 --promote-pair (H4) is the operator's front door for hand-promoting a duplicate pair the detection
 classes missed (e.g. a works_fuzzy_report_only pair, or one an operator just spots by eye): it
@@ -356,6 +357,11 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             )
             if comp.retitle is not None:
                 print(f"    survivor takes title {comp.retitle!r} (was {comp.survivor_title!r})")
+            if comp.stale_pitch_reasons:
+                print(
+                    "    pitch reasons (because_title) naming a title this merge deletes or changes: "
+                    f"{comp.stale_pitch_reasons}"
+                )
             if comp.malformed_author_candidates:
                 print(f"    malformed_author_candidates={comp.malformed_author_candidates} (report-only)")
             for op in [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]:
@@ -401,10 +407,9 @@ def _run_merge_works_apply(manager: DatabaseManager, args, url: str, safe: str) 
                 f"--merge-works-apply --yes --report {exc.fresh_report_path}"
             )
             return 1
-        except (OSError, ValueError) as exc:
-            print(f"\nREFUSING --merge-works-apply: {exc}")
-            return 1
-        except LegacyStyleRowsError as exc:
+        except (OSError, ValueError, LegacyStyleRowsError) as exc:
+            # Rolled back whatever raised it: leaving this block commits, and a refusal can
+            # come from inside the apply (a survivor's title no longer the planned one).
             session.rollback()
             print(f"\nREFUSING --merge-works-apply: {exc}")
             return 1
@@ -459,7 +464,10 @@ def _run_promote_pair(manager: DatabaseManager, args, url: str, safe: str) -> in
         with manager.get_session() as session:
             for work_id_a, work_id_b in parsed_pairs:
                 result = dedup_backfill.promote_detected_duplicate_pair(session, work_id_a, work_id_b)
-                status = "already promoted" if result.already_existed else "promoted"
+                if result.previous_source is not None:
+                    status = f"promoted (the pair had a {result.previous_source} row; its source is now operator)"
+                else:
+                    status = "already promoted" if result.already_existed else "promoted"
                 print(f"{status}: {result.title_a} {result.work_id_a} + {result.title_b} {result.work_id_b}")
     except ValueError as exc:
         # dedup_backfill.promote_detected_duplicate_pair's self-pair ValueError and
@@ -654,7 +662,9 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "H4: operator promotion of a hand-picked duplicate work pair into the works-merge "
             "detection feed (writes a source='operator' row into detected_duplicates — the same "
-            "feed --merge-works's works_detected_duplicates class reads). Repeatable: pass "
+            "feed --merge-works's works_detected_duplicates class reads; a row the deep pass "
+            "already wrote for that ordered pair becomes the operator's, which is what lets it "
+            "resolve a title conflict). Repeatable: pass "
             "--promote-pair twice for two pairs in one invocation. Each pair is validated (both "
             "ids must be well-formed UUIDs, distinct, and name existing works) before anything is "
             "written; a bad pair anywhere refuses the WHOLE invocation. Idempotent — re-running "

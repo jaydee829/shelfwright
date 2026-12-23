@@ -83,8 +83,8 @@ def test_merge_works_dry_run_never_applies(monkeypatch, capsys, tmp_path):
     assert len(written) == 1
     report_text = written[0].read_text(encoding="utf-8")
     assert "NEVER APPLIED" in report_text
-    assert "== PLAN TOKENS ==" in report_text
-    assert "== END PLAN TOKENS ==" in report_text
+    assert clean_catalog.dedup_backfill.PLAN_TOKENS_START in report_text
+    assert clean_catalog.dedup_backfill.PLAN_TOKENS_END in report_text
 
 
 READ_ONLY_STATEMENTS = ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", "SHOW transaction_read_only"]
@@ -167,6 +167,7 @@ def test_merge_works_prints_each_new_class_and_why_every_pair_was_detected(monke
         fuzzy_pairs=[],
         lookup_rule_pairs=found.applyable,
         lookup_conflicts=found.conflict_groups,
+        lookup_matches=found.matches,
         pair_details={"works_lookup_rule": found.details, "works_lookup_rule_conflict": found.details},
         stats_by_work=stats,
     )

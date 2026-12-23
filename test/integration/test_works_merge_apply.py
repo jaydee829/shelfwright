@@ -1471,9 +1471,10 @@ def _the_losers_label_changes(session, ids: dict[str, UUID]) -> set[str]:
 
 
 def _the_survivors_title_changes(session, ids: dict[str, UUID]) -> set[str]:
-    """Still the same pair by the lookup's rule; not the title the reviewer saw replaced."""
+    """Still the same pair by the lookup's rule; not the title the reviewer saw replaced. The
+    new title is the survivor's own title with the label, so it differs as well."""
     session.get(Work, ids["clock"]).title = "Salt Clock"
-    return {f"retitle_survivor:{(ids['clock'], 'Salt Clock', 'The Salt Clock (Lanternfall, #1)')}"}
+    return {f"retitle_survivor:{(ids['clock'], 'Salt Clock', 'Salt Clock (Lanternfall, #1)')}"}
 
 
 def _the_survivor_gets_a_label_of_its_own(session, ids: dict[str, UUID]) -> set[str]:
@@ -1562,26 +1563,57 @@ def test_cli_lists_a_bare_title_beside_two_volumes_and_never_merges_them(db_url,
 # --------------------------------------------------------------------------------------------
 
 BARE, VOLUME_ONE, VOLUME_TWO = "Hollow Tide", "Hollow Tide (Marrow Coast, #1)", "Hollow Tide (Marrow Coast, #2)"
+OPERATOR, REDIRECT = "operator", "deep_pass_redirect"
+_READ_ON = {"bare": date(2024, 1, 5), "one": date(2024, 2, 6), "two": date(2024, 3, 7)}
 
 
-def _seed_hollow_tide(db_url, *, feed: list[tuple[str, str]], enriched: str | None = None) -> dict[str, UUID]:
-    """A bare title beside two volumes of it, one author, and detected_duplicates rows between
-    the named works. `enriched` names the work with a justified trope (it survives)."""
+def _seed_hollow_tide(
+    db_url,
+    *,
+    feed: list[tuple[str, str, str]],
+    enriched: str,
+    authors: dict[str, str] | None = None,
+) -> dict[str, UUID]:
+    """A bare title beside two volumes of it, and detected_duplicates rows (work, work, source)
+    between the named works. `enriched` names the work with a justified trope: it is the
+    survivor of any cluster it is in, so every run takes the same branch.
+
+    Every work carries what a merge has to move: an ebook edition, a read on it (the default
+    reader, a date of its own) and a pitch (a reader of its own). The pitch on volume one gives
+    the bare title as its reason ("because you loved Hollow Tide")."""
+    authors = authors or dict.fromkeys(("bare", "one", "two"), "Mara Ellison")
     manager = DatabaseManager(db_url)
     with manager.get_session() as session:
-        mara = Author(name="Mara Ellison")
+        rows = {name: Author(name=name) for name in sorted(set(authors.values()))}
         works = {"bare": _work(BARE), "one": _work(VOLUME_ONE), "two": _work(VOLUME_TWO)}
         trope = Trope(name="Sea Voyage")
-        session.add_all([mara, trope, *works.values()])
+        readers = {"bare": None, "one": _second_user(session), "two": _second_user(session)}
+        session.add_all([*rows.values(), trope, *works.values()])
         session.flush()
-        for work in works.values():
-            _credit(session, work, mara)
-        if enriched is not None:
-            session.add(WorkTrope(work_id=works[enriched].id, trope_id=trope.id, justification="scouted"))
-        for a, b in feed:
-            session.add(DetectedDuplicate(work_id_a=works[a].id, work_id_b=works[b].id, source="deep_pass_redirect"))
+        ids: dict[str, UUID] = {}
+        for name, work in works.items():
+            _credit(session, work, rows[authors[name]])
+            edition = Edition(work_id=work.id, format="ebook")
+            session.add(edition)
+            session.flush()
+            read = ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=_READ_ON[name])
+            pitch = Suggestions(
+                work_id=work.id,
+                user_id=readers[name].id if readers[name] is not None else DEFAULT_USER_ID,
+                status="Suggested",
+                justification="why",
+                because_title=BARE if name == "one" else None,
+            )
+            session.add_all([read, pitch])
+            session.flush()
+            ids.update(
+                {name: work.id, f"{name}_edition": edition.id, f"{name}_read": read.id, f"{name}_pitch": pitch.id}
+            )
+            ids[f"{name}_reader"] = pitch.user_id
+        session.add(WorkTrope(work_id=works[enriched].id, trope_id=trope.id, justification="scouted"))
+        for a, b, source in feed:
+            session.add(DetectedDuplicate(work_id_a=works[a].id, work_id_b=works[b].id, source=source))
         session.flush()
-        ids = {name: work.id for name, work in works.items()}
     manager.engine.dispose()
     return ids
 
@@ -1605,12 +1637,65 @@ def _work_row(db_url, work_id: UUID) -> dict:
         engine.dispose()
 
 
-def test_cli_a_feed_row_inside_a_conflict_does_not_hide_its_third_work(db_url, reports, capsys):
-    """First probed case. A redirect row joins volume two to the bare copy. The conflict used
-    to be listed as {bare, volume one} with one `why:` line, a clean pair to the reader. It is
-    listed whole; the feed pair is still the operator's or the deep pass's own evidence and
-    stays applyable, marked as standing inside a conflict."""
-    ids = _seed_hollow_tide(db_url, feed=[("two", "bare")])
+def _feed_rows(db_url) -> set[tuple]:
+    engine = create_engine(db_url)
+    try:
+        with engine.connect() as connection:
+            return {
+                tuple(row)
+                for row in connection.execute(text("SELECT work_id_a, work_id_b, source FROM detected_duplicates"))
+            }
+    finally:
+        engine.dispose()
+
+
+def _different_books(ids: dict[str, UUID]) -> str:
+    first, second = sorted((ids["one"], ids["two"]), key=str)
+    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
+    return (
+        f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: "
+        f"{titles[first]!r} / {titles[second]!r}"
+    )
+
+
+def test_cli_a_redirect_row_inside_a_conflict_merges_nothing_until_the_operator_promotes_the_pair(
+    db_url, reports, capsys
+):
+    """PR #303 review. First probed case: a redirect row joins volume two to the bare copy. The
+    conflict used to be listed as {bare, volume one} with one `why:` line, and the pair merged.
+
+    A redirect row says nothing about which volume the bare copy is: the conflict is listed
+    whole and the pair is blocked. Promoting that same ordered pair makes the row the
+    operator's (it used to stay a redirect row, "already promoted"), and then it merges: every
+    row the merge touches is asserted. The bare copy is the enriched one in both halves."""
+    ids = _seed_hollow_tide(db_url, feed=[("two", "bare", REDIRECT)], enriched="bare")
+    seeded = _catalog_snapshot(db_url)
+    pair = f"  cluster: {sorted((ids['bare'], ids['two']), key=str)}"
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_conflict": 1, "works_conflict_blocked": 1}
+    conflict = _section(plan, "works_lookup_rule_conflict")
+    assert f"  cluster: {sorted((ids['bare'], ids['one'], ids['two']), key=str)}" in conflict
+    assert sum(line.startswith("    why: ") for line in conflict) == 2
+    assert _different_books(ids) in conflict
+    blocked = _section(plan, "works_conflict_blocked")
+    assert pair in blocked
+    first, second = sorted((ids["bare"], ids["two"]), key=str)
+    assert (
+        f"    CONFLICT: {first} + {second} are joined inside a works_lookup_rule_conflict group by a feed row from "
+        "['deep_pass_redirect'] only: an operator-promoted pair (--promote-pair) is what resolves a conflict"
+    ) in blocked
+    assert db_.parse_works_merge_report(plan) == set()
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == _NOTHING_APPLIED
+    assert _catalog_snapshot(db_url) == seeded
+
+    # The operator promotes the very pair the redirect row names, in the same order.
+    assert clean_catalog.main(["--promote-pair", str(ids["two"]), str(ids["bare"]), "--yes"]) == 0
+    promoted = capsys.readouterr().out
+    assert "promoted (the pair had a deep_pass_redirect row; its source is now operator): " in promoted
+    assert _feed_rows(db_url) == {(ids["two"], ids["bare"], OPERATOR)}
 
     _report, printed_path, plan = _dry_run(reports, capsys)
 
@@ -1619,56 +1704,102 @@ def test_cli_a_feed_row_inside_a_conflict_does_not_hide_its_third_work(db_url, r
         "works_lookup_rule_conflict": 1,
         "works_detected_duplicates": 1,
     }
-    conflict = _section(plan, "works_lookup_rule_conflict")
-    assert f"  cluster: {sorted(ids.values(), key=str)}" in conflict
-    assert sum(line.startswith("    why: ") for line in conflict) == 2
-    first, second = sorted((ids["one"], ids["two"]), key=str)
-    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
-    assert (
-        f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: "
-        f"{titles[first]!r} / {titles[second]!r}"
-    ) in conflict
     feed = _section(plan, "works_detected_duplicates")
-    assert f"  cluster: {sorted((ids['bare'], ids['two']), key=str)}" in feed
+    assert pair in feed
     assert sum("is also in a works_lookup_rule_conflict group" in line for line in feed) == 2
-    assert any("works_detected_duplicates (source=deep_pass_redirect; " in line for line in feed)
+    assert any("works_detected_duplicates (source=operator; " in line for line in feed)
+    assert _different_books(ids) in _section(plan, "works_lookup_rule_conflict")  # still listed whole
+    assert f"    survivor takes title {VOLUME_TWO!r} (was {BARE!r})" in plan.splitlines()
+    # The pitch on volume one gives "Hollow Tide" as its reason: that title is about to change.
+    assert "    pitch reasons (because_title) naming a title this merge deletes or changes: 1" in plan.splitlines()
+    bare_before = _work_row(db_url, ids["bare"])
 
-    # The feed pair merges, and whichever copy survives ends titled as volume two.
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
-    assert _counts(capsys.readouterr().out, "applied:")["delete_work"] == 1
-    works = _catalog_snapshot(db_url)["works"]
-    assert (ids["one"], VOLUME_ONE) in works
-    assert {title for _id, title in works} == {VOLUME_ONE, VOLUME_TWO}
+    assert _counts(capsys.readouterr().out, "applied:") == {
+        **_NOTHING_APPLIED,
+        "merge_edition": 1,
+        "repoint_read": 1,
+        "repoint_suggestion": 1,
+        "drop_contributor": 1,
+        "delete_detection": 1,
+        "delete_work": 1,
+        "retitle_survivor": 1,
+    }
+    assert _work_row(db_url, ids["bare"]) == {**bare_before, "title": VOLUME_TWO}
+    mara = next(author_id for author_id, _name in seeded["authors"])
+    assert _catalog_snapshot(db_url) == {
+        "works": {(ids["bare"], VOLUME_TWO), (ids["one"], VOLUME_ONE)},
+        "authors": seeded["authors"],
+        "work_contributors": {(ids["bare"], mara, "Author"), (ids["one"], mara, "Author")},
+        "editions": {(ids["bare_edition"], ids["bare"], "ebook"), (ids["one_edition"], ids["one"], "ebook")},
+        "reading_history": {
+            (ids["bare_read"], ids["bare_edition"], DEFAULT_USER_ID, _READ_ON["bare"]),
+            (ids["two_read"], ids["bare_edition"], DEFAULT_USER_ID, _READ_ON["two"]),
+            (ids["one_read"], ids["one_edition"], DEFAULT_USER_ID, _READ_ON["one"]),
+        },
+        "suggestions": {
+            (ids["bare_pitch"], ids["bare"], ids["bare_reader"], "Suggested"),
+            (ids["two_pitch"], ids["bare"], ids["two_reader"], "Suggested"),
+            (ids["one_pitch"], ids["one"], ids["one_reader"], "Suggested"),
+        },
+        "to_read": set(),
+        "work_tropes": seeded["work_tropes"],
+        "detected_duplicates": set(),
+    }
     # Two volumes are left: no pair, no conflict.
     _again, _path, after = _dry_run(reports, capsys)
     assert _counts(after, "summary:") == _NO_CLUSTERS
 
 
 def test_cli_two_feed_rows_joining_a_bare_title_to_both_volumes_merge_nothing(db_url, reports, capsys):
-    """Second probed case: all three merged into one work and the conflict section was empty."""
-    ids = _seed_hollow_tide(db_url, feed=[("bare", "one"), ("two", "bare")], enriched="bare")
+    """Second probed case: all three merged into one work and the conflict section was empty.
+    Operator rows here: two promotions cannot both be right."""
+    ids = _seed_hollow_tide(db_url, feed=[("bare", "one", OPERATOR), ("two", "bare", OPERATOR)], enriched="bare")
     seeded = _catalog_snapshot(db_url)
 
     _report, printed_path, plan = _dry_run(reports, capsys)
 
     assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_conflict": 1, "works_conflict_blocked": 1}
-    trio = f"  cluster: {sorted(ids.values(), key=str)}"
-    first, second = sorted((ids["one"], ids["two"]), key=str)
-    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
-    different_books = (
-        f"    CONFLICT: {first} and {second} are two different books by the lookup's rule: "
-        f"{titles[first]!r} / {titles[second]!r}"
-    )
+    trio = f"  cluster: {sorted((ids['bare'], ids['one'], ids['two']), key=str)}"
     for title in ("works_lookup_rule_conflict", "works_conflict_blocked"):
         section = _section(plan, title)
         assert section[0].endswith("(NEVER APPLIED — operator triage only) ===")
-        assert trio in section and different_books in section
+        assert trio in section and _different_books(ids) in section
     blocked = _section(plan, "works_conflict_blocked")
-    assert sum("works_detected_duplicates (source=deep_pass_redirect; " in line for line in blocked) == 2
+    assert sum("works_detected_duplicates (source=operator; " in line for line in blocked) == 2
+    assert sum(line.startswith("    CONFLICT: ") for line in blocked) == 1
+    assert db_.parse_works_merge_report(plan) == set()
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == _NOTHING_APPLIED
+    assert _catalog_snapshot(db_url) == seeded
+
+
+@pytest.mark.parametrize("enriched", ["bare", "one"])
+def test_cli_two_volumes_joined_through_a_bare_copy_are_blocked_whichever_copy_is_enriched(
+    db_url, reports, capsys, enriched
+):
+    """PR #303 review, final round. The bare copy is credited "Jamie Carrow" and the volumes
+    "Jamie S. A. Carrow", so the lookup sees no conflict, and feed rows join all three. With
+    volume one the best-enriched copy the three merged and volume two's read and pitch moved
+    onto volume one, with no CONFLICT and no NOTE: the block looked at the survivor's title."""
+    ids = _seed_hollow_tide(
+        db_url,
+        feed=[("bare", "one", OPERATOR), ("bare", "two", OPERATOR)],
+        enriched=enriched,
+        authors={"bare": "Jamie Carrow", "one": "Jamie S. A. Carrow", "two": "Jamie S. A. Carrow"},
+    )
+    seeded = _catalog_snapshot(db_url)
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_conflict_blocked": 1}
+    first, second = sorted((ids["one"], ids["two"]), key=str)
+    titles = {ids["one"]: VOLUME_ONE, ids["two"]: VOLUME_TWO}
     assert (
-        f"    CONFLICT: the survivor's title {BARE!r} has no series label and the other copies carry "
-        f"different ones: {[VOLUME_ONE, VOLUME_TWO]}"
-    ) in blocked
+        f"    CONFLICT: {first} and {second} carry different series labels of one title: "
+        f"{titles[first]!r} / {titles[second]!r}"
+    ) in _section(plan, "works_conflict_blocked")
     assert db_.parse_works_merge_report(plan) == set()
 
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
@@ -1680,14 +1811,15 @@ def test_cli_after_a_promoted_pair_is_merged_the_other_volume_is_not_offered_as_
     """The review's sequence. The three works are a conflict; the operator promotes (bare,
     volume one) with --promote-pair; the bare copy is the enriched one and survives. It used to
     keep its bare title, and the next dry run offered it and volume TWO as a clean applyable
-    pair. The survivor takes volume one's title, a reviewed operation of its own."""
+    pair. The survivor takes volume one's label, a reviewed operation of its own."""
     ids = _seed_hollow_tide(db_url, feed=[], enriched="bare")
     _report, _path, before_promotion = _dry_run(reports, capsys)
     assert _counts(before_promotion, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_conflict": 1}
     assert db_.parse_works_merge_report(before_promotion) == set()
 
     assert clean_catalog.main(["--promote-pair", str(ids["bare"]), str(ids["one"]), "--yes"]) == 0
-    capsys.readouterr()
+    assert "\npromoted: " in capsys.readouterr().out
+    assert _feed_rows(db_url) == {(ids["bare"], ids["one"], OPERATOR)}
     _report, printed_path, plan = _dry_run(reports, capsys)
 
     assert _counts(plan, "summary:") == {
@@ -1718,3 +1850,22 @@ def test_cli_after_a_promoted_pair_is_merged_the_other_volume_is_not_offered_as_
     _report, _path, round_two = _dry_run(reports, capsys)
     assert _counts(round_two, "summary:") == _NO_CLUSTERS
     assert db_.parse_works_merge_report(round_two) == set()
+
+
+def test_cli_apply_refuses_a_report_written_before_the_token_block_was_versioned(db_url, reports, capsys):
+    """An older --merge-works wrote '== PLAN TOKENS =='. Its plan does not hold this version's
+    operations, so the report is refused with what to do, and nothing changes."""
+    _seed_lookup_catalog(db_url)
+    reviewed, _printed, plan = _dry_run(reports, capsys)
+    older = reports / "works-merge-older.txt"
+    older.write_text(
+        plan.replace(db_.PLAN_TOKENS_START, "== PLAN TOKENS ==").replace(db_.PLAN_TOKENS_END, "== END PLAN TOKENS =="),
+        encoding="utf-8",
+    )
+    seeded = _catalog_snapshot(db_url)
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(older)]) == 1
+    out = capsys.readouterr().out
+    assert "REFUSING --merge-works-apply: report was written by an older version of this tool" in out
+    assert "new --merge-works dry run" in out
+    assert _catalog_snapshot(db_url) == seeded
