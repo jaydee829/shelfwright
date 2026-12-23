@@ -123,8 +123,9 @@ def _normalized_col(col):
 #   kind-of-book labels are dropped, and only exactly: ": A Fable", ": A Prequel Novella" and
 #   ": Special Edition" are part of the title (a miss), and so is a label on a title whose
 #   other copy carries a series label ("X (S, #1)" / "X: A Novel": neither counts in full).
-# - A book and a collection by one author that share the title in front of the label ("X" the
-#   novel, "X: Stories") are one work.
+# - Two different books by one author that share the title in front of a kind label are one
+#   work: "X" the novel is "X: Stories", "X: Poems" and "X: A Memoir". The label is dropped
+#   against the bare title whatever kind it names.
 # - Titles longer than `MAX_TITLE_CHARS` are compared in full only.
 # - A series label worded another way ("(Lunar Chronicles Book 3)", no "#") is part of the
 #   title, and two titles carrying different labels never match.
@@ -139,12 +140,11 @@ def _normalized_col(col):
 # - A name with other words is another credit ("Jamie Carrow" / "Jamie S. A. Carrow"; "Carrow,
 #   Jamie"). The lookup attaches a request to a work with no review.
 # - A book's other titles (UK and US: "Rivers of London" / "Midnight Riot") are different
-#   titles to the FIRST lookup, which has only what was asked for. The re-check after the
-#   scouts also looks under the titles the accepted catalog records give the book (`also`;
-#   `record_guard.other_titles`), each by this same rule and in full. That covers a book only
-#   when a source lists the stored title: Hardcover's alternative titles are trusted as given,
-#   Google Books and a web-search record list none, and a request the first lookup answers
-#   from a wrong work never reaches it.
+#   titles here. Matching them through the sources' "alternative titles" was built for this
+#   issue and removed after review (PR #306): those lists also hold the series, boxed sets,
+#   excerpts, parts and other volumes, and three rounds of guards each left a way for a
+#   request to be attached to another book, while prod has no known book stored under two
+#   titles. Identity by the source's own book id belongs with GH #300.
 # - Two different books with one title by one author are one work, as before.
 # - This finds an existing WORK. Which author ROW a new book is credited to is persist's
 #   decision, by a NARROWER rule than `_author_key` (`persist.same_author_spelling`: the same
@@ -153,11 +153,8 @@ def _normalized_col(col):
 #   rule gives, or a new row when none or several do (ADR-082 as amended). So a book by "Jo
 #   Walton" finds the WORK stored under "J. O. Walton" when the title matches, and a NEW book
 #   by "Jo Walton" still gets an author row of its own.
-# - A request attached to a work through another title leaves the catalog title unchanged, so
-#   the next tool call that names the book by the title asked for meets the title check of
-#   ADR-073 (`title_match.match_strength`) and is told the catalog title.
 # - Eval baselines taken before #295 and this change differ from runs after them on "already
-#   read" behaviour: a read stored under a labelled or other title is now found.
+#   read" behaviour: a read stored under a labelled title is now found.
 
 
 class _TitleKeys(NamedTuple):
@@ -247,36 +244,22 @@ def _author_key(name: str) -> str:
     return "".join(name_words(name)) or _normalize(name)
 
 
-def _creation_lock_keys(title: str, author: str, also: Iterable[str] = ()) -> list[str]:
+def _creation_lock_keys(title: str, author: str) -> list[str]:
     """The keys concurrent creators of one book serialize on (GH #95), sorted: every form the
     title can match on (`_TitleKeys.forms`: in full, without its series label, and each of
-    those without a kind or edition label), and the same forms of every title in `also`, each
-    with the author's key.
+    those without a kind-of-book label), each with the author's key.
 
     Two titles the lookup treats as one book (`_same_title`) always have a key in common,
     given the same author key, so their creators wait for each other and the second one's
-    re-check sees the first one's row. Taking the keys in sorted order keeps creators that
-    hold several keys each from deadlocking.
+    re-check sees the first one's row. Taking the keys in sorted order keeps two creators
+    that hold several keys each from deadlocking.
 
-    `also` is what the re-check additionally looks under (the book's other titles). A match
-    found that way shares a key with the creator it found, because that creator holds the
-    keys of the title it asked for, which is the title it stored.
-
-    Residuals:
-    - Two creators of one book under two of its titles. Sharing a key makes them wait for
-      each other; it makes ONE work only when the creator that commits LAST knows the other's
-      title, because only that creator's re-check looks under it. So: both know the other
-      title, one work. Only one knows it and it commits last, one work. Only one knows it and
-      it commits FIRST: the other waits, its re-check looks under its own title only, finds
-      nothing and creates a second work. Neither knows it (the source that lists the other
-      title answered neither): no shared key, two works, as before this had `also`.
-    - Titles that only share a form in front of their labels share a key too (two volumes,
-      "X: A Novel" and "X: A Graphic Novel"); they only wait for each other.
-    - A second work can still be created by a path that does not come through `enrich_fast`.
+    Residuals: titles that only share a form in front of their labels share a key too (two
+    volumes; "X: A Novel" and "X: A Memoir"); they only wait for each other. And a second work
+    can still be created by a path that does not come through `enrich_fast`.
     """
     author_key = _author_key(author)
-    forms = {form for each in (title, *also) for form in _title_keys(each).forms()}
-    return sorted(f"{form}|{author_key}" for form in forms)
+    return sorted(f"{form}|{author_key}" for form in _title_keys(title).forms())
 
 
 def author_names_select() -> Select:
@@ -309,13 +292,10 @@ class WorkMatch(NamedTuple):
         work_id: The work.
         spelled_as_asked: Its title and one of its credits equal the title and author asked
             for, ignoring case and whitespace only: the match the lookup made before #285.
-        found_under: The other title of the book it was found under (`also`); None when it
-            was found under the title asked for.
     """
 
     work_id: UUID
     spelled_as_asked: bool
-    found_under: str | None = None
 
 
 def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[WorkMatch]:
@@ -360,22 +340,16 @@ def matching_work_id(rows: Iterable[tuple[UUID, str, str]], title: str, author: 
     return next(iter(matching_work_ids(rows, title, author)), None)
 
 
-def find_work_matches(
-    session: Session, title: str, author: str, *, role: str | None = None, also: Iterable[str] = ()
-) -> list[WorkMatch]:
+def find_work_matches(session: Session, title: str, author: str, *, role: str | None = None) -> list[WorkMatch]:
     """The catalog works that are `title` by `author`, best first; usually one.
 
-    Two queries (see above), whatever `also` holds; one when no author's name matches, none
-    for a blank author.
+    Two queries (see above); one when no author's name matches, none for a blank author.
 
     Args:
         session: An open session.
         title: The title asked for.
         author: The author asked for.
         role: Only a contributor credited in this role counts; any role when None.
-        also: Other titles of the same book (`record_guard.other_titles`). The works found
-            under them, each by the same rule, follow the works found under `title`, in the
-            order the titles are given; none of them is `spelled_as_asked`.
     """
     if not (author or "").strip():
         return []
@@ -385,47 +359,17 @@ def find_work_matches(
     ]
     if not author_ids:
         return []
-    rows = session.execute(works_by_authors_select(author_ids, role)).all()
-    matches = matching_works(rows, title, author)
-    found = {match.work_id for match in matches}
-    for other in also:
-        for match in matching_works(rows, other, author):
-            if match.work_id not in found:
-                found.add(match.work_id)
-                matches.append(WorkMatch(match.work_id, spelled_as_asked=False, found_under=other))
-    return matches
+    return matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
 
 
-def find_existing_works(
-    session: Session, title: str, author: str, *, role: str | None = None, also: Iterable[str] = ()
-) -> list[UUID]:
+def find_existing_works(session: Session, title: str, author: str, *, role: str | None = None) -> list[UUID]:
     """The ids of `find_work_matches`, in its order."""
-    return [match.work_id for match in find_work_matches(session, title, author, role=role, also=also)]
+    return [match.work_id for match in find_work_matches(session, title, author, role=role)]
 
 
-def find_existing_work(session: Session, title: str, author: str, *, also: Iterable[str] = ()) -> UUID | None:
-    """The id of the catalog work that is `title` by `author`, or None (`find_work_matches`).
-
-    A work found only under one of `also` is logged at info: the request is being attached to
-    a work whose title is not the one asked for, on the word of a source's record."""
-    best = next(iter(find_work_matches(session, title, author, also=also)), None)
-    if best is None:
-        return None
-    if best.found_under is not None:
-        logger.info(
-            "existing work %s found under another title of the book: asked for %r, matched as %r",
-            best.work_id,
-            title,
-            best.found_under,
-        )
-    return best.work_id
-
-
-def _other_titles(row: dict) -> list[str]:
-    """The other titles the scouts found for the book in `row` (the merge's `other_titles`,
-    GH #285), taken out of the row: persist has no use for them."""
-    titles = row.pop("other_titles", None)
-    return [title for title in titles if isinstance(title, str) and title.strip()] if isinstance(titles, list) else []
+def find_existing_work(session: Session, title: str, author: str) -> UUID | None:
+    """The id of the catalog work that is `title` by `author`, or None (`find_existing_works`)."""
+    return next(iter(find_existing_works(session, title, author)), None)
 
 
 def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tropes: bool = True) -> dict | None:
@@ -525,17 +469,14 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
         search_id, search_outcome = rescued.search_id, rescued.outcome
 
     _warm_embeddings(row)
-    # GH #285: a book published under two titles. The first lookup had only the title asked
-    # for; the records the scouts accepted as this book say what else it is called.
-    also = _other_titles(row)
 
     with db_manager.get_session() as session:
         if session.get_bind().dialect.name == "postgresql":
             # GH #95: works can't carry a cross-table unique (title+author spans tables) —
             # serialize concurrent same-book creators instead. xact-scoped: released on commit.
-            for key in _creation_lock_keys(title, author, also):
+            for key in _creation_lock_keys(title, author):
                 session.execute(sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
-        existing_id = find_existing_work(session, title, author, also=also)  # dedup re-check (#94/#95)
+        existing_id = find_existing_work(session, title, author)  # dedup re-check (#94/#95)
         if existing_id is not None:
             web_fallback.mark(session, search_id, web_fallback.EXISTING, existing_id)
             return existing_id, False
@@ -591,7 +532,7 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     Returns:
         `read_number`, `already_logged`, `pick_resolved`, `to_read_resolved`, and `title`: the
         work's title as stored (None when the work is gone), so a caller can say which book
-        the read is on when it was asked for under another spelling or title.
+        the read is on when it was asked for under another spelling.
 
     Raises:
         UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.

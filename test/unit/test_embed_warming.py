@@ -68,7 +68,7 @@ def test_persist_row_warms_before_session(monkeypatch):
     fake_manager.get_session = lambda: FakeSession()
     monkeypatch.setattr(two_phase, "db_manager", fake_manager)
     # No existing work, so enrich_fast proceeds to the scouts.
-    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author, **_also: None)
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
 
     row = {
         "Title": "New Book",

@@ -923,8 +923,8 @@ def add_book_to_history(
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
     # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
-    # work may be stored under a series label or under the book's other title, and the model
-    # should see which book the read is on.
+    # work may be stored under a series label the request did not give, and the model should
+    # see which book the read is on.
     stored = logged.get("title")
     shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged["already_logged"]:

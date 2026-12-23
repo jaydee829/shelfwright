@@ -29,7 +29,6 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
-from agentic_librarian.scouts import metadata_scout as md_scout
 
 pytestmark = pytest.mark.db_integration
 
@@ -42,13 +41,11 @@ class Catalog:
 
     def __init__(self):
         self.asked: list[tuple[str, str]] = []
-        # What the merge adds for a book the sources know under other titles (GH #285).
-        self.other_titles: list[str] = []
         self.also_credited: list[str] = []
 
     def enrich(self, title, author, format="ebook", **kwargs):
         self.asked.append((title, author))
-        record = {
+        return {
             "title": title,
             "contributors": [{"name": name, "role": "Author"} for name in (author, *self.also_credited)],
             "genres": ["fantasy"],
@@ -56,7 +53,6 @@ class Catalog:
             "isbn_13": "9780000000024",
             "source_priority": ["HardcoverScout"],
         }
-        return {**record, "other_titles": list(self.other_titles)} if self.other_titles else record
 
 
 @pytest.fixture
@@ -314,102 +310,6 @@ def test_the_author_spelled_as_asked_is_the_one_whose_book_is_returned(db, engin
 
     assert catalog.asked == []
     assert _state(engine) == before
-
-
-# --- a book published under two titles ---------------------------------------------------------------
-
-UK, US = "The Lantern Tide", "Midnight Ferry"
-
-
-@pytest.mark.parametrize(("stored", "asked"), [(US, UK), (UK, US), (f"{US} (Low Tide, #1)", UK)])
-def test_a_book_stored_under_its_other_title_is_found_after_the_scouts(db, engine, catalog, stored, asked):
-    """The first lookup cannot know the other title; the scouts' accepted records name it, and
-    the re-check under the creation lock finds the stored work. Nothing is written."""
-    existing_id = _seed(db, title=stored)
-    catalog.other_titles = ["Die Laternenflut", US, UK]
-    before = _state(engine)
-
-    assert two_phase.enrich_fast(asked, "Jamie S.A. Carrow", "ebook") == (existing_id, False)
-
-    assert catalog.asked == [(asked, "Jamie S.A. Carrow")]  # the scouts did run
-    assert _state(engine) == before
-
-
-def test_a_new_book_asked_for_under_each_of_its_titles_is_one_work(db, engine, catalog):
-    catalog.other_titles = [US, UK]
-    first_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
-    after_first = _state(engine)
-
-    assert two_phase.enrich_fast(US, "Jamie S.A. Carrow", "ebook") == (first_id, False)
-
-    assert created is True
-    assert [title for _id, title, *_rest in after_first["works"]] == [UK]  # stored as asked for
-    assert _state(engine) == after_first
-
-
-@pytest.mark.parametrize("stored", ["Midnight Ferry: The Crossing", "Midnight Ferry 2", "Midnight"])
-def test_another_book_whose_title_only_begins_like_the_other_title_is_left_alone(db, engine, catalog, stored):
-    existing_id = _seed(db, title=stored)
-    catalog.other_titles = [US]
-    before = _state(engine)
-
-    work_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
-
-    assert created is True and work_id != existing_id
-    after = _state(engine)
-    assert sorted(title for _id, title, *_rest in after["works"]) == sorted([stored, UK])
-    assert after["authors"] == before["authors"]
-    for table in ("works", "contributors", "editions", "work_tropes"):
-        assert [row for row in after[table] if existing_id in row] == before[table]
-
-
-def test_the_other_title_of_another_authors_book_is_not_this_book(db, engine, catalog):
-    existing_id = _seed(db, title=US, author="Rowan Pell")
-    catalog.other_titles = [US]
-
-    work_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
-
-    assert created is True and work_id != existing_id
-
-
-class SplitTitleSource(md_scout.BaseScout):
-    """A catalog source that gives a subtitle apart from the title, as Google Books and Open
-    Library do: asked for "Mistborn: Secret History" it answers title "Mistborn", subtitle
-    "Secret History"."""
-
-    catalog_record = True
-
-    def search(self, title, author, **kwargs):
-        head, _colon, subtitle = title.partition(": ")
-        return {
-            "title": head,
-            "subtitle": subtitle,
-            "contributors": [{"name": author, "role": "Author"}],
-            "genres": ["fantasy"],
-            "moods": [],
-            "page_count": 160,
-        }
-
-
-def test_a_subtitled_book_is_not_attached_to_the_book_whose_title_it_begins_with(db, engine, monkeypatch):
-    """PR #306 review (a), HIGH, with the REAL scout merge and `record_guard.other_titles` (the
-    cases above hand `other_titles` in ready-made): the source's bare `title` field was offered
-    as another title, and the request for the novella was attached to the stored novel. As on
-    main, a new work is created and the stored one is untouched."""
-    existing_id = _seed(db, title="Mistborn", author="Brandon Sanderson")
-    before = _state(engine)
-    scouts = md_scout.ScoutManager()
-    scouts.register_scout(SplitTitleSource(), priority=1)
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: scouts)
-
-    work_id, created = two_phase.enrich_fast("Mistborn: Secret History", "Brandon Sanderson", "ebook")
-
-    assert created is True and work_id != existing_id
-    after = _state(engine)
-    assert sorted(title for _id, title, *_rest in after["works"]) == ["Mistborn", "Mistborn: Secret History"]
-    assert after["authors"] == before["authors"]
-    for table in ("works", "contributors", "editions", "work_tropes"):
-        assert [row for row in after[table] if existing_id in row] == before[table]
 
 
 # --- the author row a new book is credited to ------------------------------------------------------

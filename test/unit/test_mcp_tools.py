@@ -752,7 +752,7 @@ def test_check_reading_history_refuses_an_unbounded_or_empty_name_before_any_loo
 
 def test_add_book_to_history_names_the_stored_title_in_its_reply():
     """PR #306 review: asked for as "Emberwing", the read lands on the work stored as
-    "Emberwing (The Cindermarch, #1)" (or under the book's other title). The reply named the
+    "Emberwing (The Cindermarch, #1)". The reply named the
     title asked for, so the model could not see which book it had logged; `update_reading_status`
     already names the stored title."""
     from agentic_librarian.mcp import server

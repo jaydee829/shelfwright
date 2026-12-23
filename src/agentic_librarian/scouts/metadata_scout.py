@@ -37,7 +37,6 @@ from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
     AUDIO,
     EBOOK,
-    MAX_OTHER_TITLES,
     PRINT,
     candidate_rank,
     contributor_names,
@@ -46,7 +45,6 @@ from agentic_librarian.scouts.record_guard import (
     is_direct_candidate,
     judge_record,
     medium,
-    other_titles,
     person_key,
     record_title,
     search_title,
@@ -896,9 +894,6 @@ class ScoutManager:
             "enriched_tropes": [],
         }
         isbn_candidates: list[tuple[str, str]] = []
-        # GH #285: what else the accepted catalog records call the book (record_guard.other_titles),
-        # one per spelling, in the order the sources were asked.
-        also_titled: dict[str, str] = {}
 
         for scout, _ in self.scouts:
             # Skip audiobook-only scouts if format is not audiobook
@@ -930,12 +925,6 @@ class ScoutManager:
                 continue
 
             merged_data["source_priority"].append(scout.source_name)
-
-            if scout.catalog_record:
-                # Accepted as the book asked for, so its titles are names of that book. A
-                # record that is not judged as a whole (an LLM scout's) names nothing.
-                for other in other_titles(res, title):
-                    also_titled.setdefault(" ".join(other.casefold().split()), other)
 
             # Prioritized Merge Logic:
             # Only update fields if they are currently empty (None, "", 0, or default title)
@@ -1015,10 +1004,6 @@ class ScoutManager:
         # callers' not-found paths (books.py 404, import outcome, _run_scouts -> None) work.
         if not merged_data["source_priority"]:
             return {}
-
-        if also_titled:
-            # Only when there are some: most rows have none, and the key is new to callers.
-            merged_data["other_titles"] = list(also_titled.values())[:MAX_OTHER_TITLES]
 
         if isbn_candidates:
             verifiers = [
