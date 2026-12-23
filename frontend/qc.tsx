@@ -133,13 +133,18 @@ const analysis = {
     { name: 'Ornate', count: 2 },
   ],
   // GH #71: top authors for the comparison. Susanna Clarke has too few tagged books, so the
-  // defaults skip her (select her to see the not-enough-data note).
+  // defaults skip her (select her to see the not-enough-data note). GH #267: Tamsin Rooke
+  // (an invented author) has four tagged books but only one with a Warmth tag and two with
+  // a Humor tag, so her shape is withheld and the note names those spokes.
   author_radars: {
     min_tagged_works: 3,
+    min_axis_works: 3,
     authors: [
       { author_id: 'a1', author: 'Brandon Sanderson', work_count: 9, tagged_work_count: 9, enough_data: true,
         scores: { pace: 0.83, density: 0.3, depth: 0.45, inner_focus: 0.35, humor: 0.4, warmth: 0.62, lexicon: 0.3, world_building: 1 } },
       { author_id: 'a2', author: 'Susanna Clarke', work_count: 6, tagged_work_count: 1, enough_data: false, scores: null },
+      { author_id: 'a6', author: 'Tamsin Rooke', work_count: 5, tagged_work_count: 4, enough_data: false, scores: null,
+        axis_work_counts: { pace: 4, density: 4, depth: 4, inner_focus: 3, humor: 2, warmth: 1, lexicon: 4, world_building: 4 } },
       { author_id: 'a3', author: 'Ursula K. Le Guin', work_count: 5, tagged_work_count: 5, enough_data: true,
         scores: { pace: 0.27, density: 0.6, depth: 0.93, inner_focus: 0.8, humor: 0.1, warmth: 0.55, lexicon: 0.67, world_building: 0.85 } },
       { author_id: 'a4', author: 'N. K. Jemisin', work_count: 4, tagged_work_count: 4, enough_data: true,

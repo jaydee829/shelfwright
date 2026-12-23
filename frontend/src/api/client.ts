@@ -98,18 +98,24 @@ export type StyleAxis =
 export type StyleRadar = Record<StyleAxis, number | null>
 
 /** One of the reader's most-read authors on the style radar (GH #71). `scores` is null
- * (and `enough_data` false) when too few of their books have style tags for a fair shape. */
+ * (and `enough_data` false) when too few of their books have style tags for a fair shape,
+ * or when a spoke the chart draws would rest on too few of them (GH #267).
+ * `axis_work_counts` is how many of the reader's books by the author carry a tag on each
+ * scale; rereads do not add to it. */
 export interface AuthorStyle {
   author_id: string
   author: string
   work_count: number
   tagged_work_count: number
+  axis_work_counts?: Partial<Record<StyleAxis, number>>
   enough_data: boolean
   scores: StyleRadar | null
 }
 
 export interface AuthorStyles {
   min_tagged_works: number
+  /** Fewest books behind each drawn spoke; the book minimum when the server names none. */
+  min_axis_works?: number
   authors: AuthorStyle[]
 }
 
