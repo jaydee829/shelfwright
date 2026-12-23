@@ -600,8 +600,9 @@ def test_an_import_row_logs_its_read_in_the_format_the_fast_pass_made_the_editio
 
 @pytest.mark.parametrize("fmt", ["ebook", "audiobook", "paperback", "hardcover"])
 def test_the_fast_pass_persists_the_edition_in_the_format_it_was_asked_for(fmt):
-    """A scout's answer is spread into the row the persist reads; the format the edition is
-    created in has to stay the caller's."""
+    """The row the persist reads carries the caller's format beside what the scouts found, so
+    the edition is created in the format the read is then logged in. (No scout reports a
+    "format" of its own today; one that did would override the caller's in `_run_scouts`.)"""
 
     class _Scouts:
         def enrich(self, title, author, format="Paperback", **kwargs):
