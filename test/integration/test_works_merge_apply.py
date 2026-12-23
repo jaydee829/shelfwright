@@ -1090,6 +1090,7 @@ def test_apply_merges_when_only_the_survivor_has_a_legacy_style_row(db_url, lega
         "drop_style_tags": 0,
         "recompute_author_profile": 0,
         "delete_work": 1,
+        "retitle_survivor": 0,
         "skipped_stale": 0,
         "orphaned_authors_pointer": 0,
     }
