@@ -116,10 +116,12 @@ carries the volume's label, so the next dry run does not pair it with the other 
 ## 3. Apply (owner's go-ahead for this report)
 
 Take an on-demand backup first (`rollback.md` section 5). **Apply with the enrichment queue
-idle** (no deep pass in flight; `gcloud tasks queues describe`, or pause the queue for the
-minute it takes): a deep pass that read a survivor's title before the apply persists by exact
-title afterwards, and where the survivor took a new title it would create the bare work again.
-Step 4's dry run is what shows it.
+idle**: a deep pass that read a survivor's title before the apply persists by exact title
+afterwards, and where the survivor took a new title it would create the bare work again.
+Pause the queue (`gcloud tasks queues pause librarian-enrich --location us-central1`), give
+a task that is already running time to finish (a pause stops new dispatches only), apply, and
+resume it (`... queues resume ...`). The pause is a change to prod: ask for it together with
+the apply. Step 4's dry run is what shows a bare work that came back.
 
 ```bash
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
