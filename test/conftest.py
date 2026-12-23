@@ -237,6 +237,15 @@ def _no_style_tags_prime_at_startup(monkeypatch):
     monkeypatch.setattr(style_tags, "prime", lambda *args, **kwargs: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_cloud_tasks_queue_by_default(monkeypatch):
+    """GH #304: a logged read or a Start reading that creates an edition queues its fill, so
+    most write-path tests now reach `enqueue_edition_completion`. With no queue configured
+    that is a logged no-op; make it so whatever CLOUD_TASKS_QUEUE the developer's environment
+    or .env holds. Tests of the enqueue itself set the variable again."""
+    monkeypatch.delenv("CLOUD_TASKS_QUEUE", raising=False)
+
+
 def pytest_collection_modifyitems(config, items):
     if is_db_reachable():
         return

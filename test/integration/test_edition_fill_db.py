@@ -1,0 +1,455 @@
+"""GH #304 against real Postgres: a format a reader chooses gets its edition, and the fill
+for that edition is queued exactly once.
+
+The case from the issue, through both doors (the To Read list's Start reading route and the
+Librarian's `update_reading_status`): a work added as an ebook is started as an audiobook.
+And a read logged in a format the work did not have, through every door that logs one.
+
+Each test asserts every table the action touches (`to_read`, `editions` column by column,
+`edition_narrators`, `reading_history`) and the queued task's arguments. Cloud Tasks is
+replaced at the one seam the new paths queue through (`edition_fill.enqueue_edition_completion`)."""
+
+from __future__ import annotations
+
+from datetime import date
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from agentic_librarian.api import auth
+from agentic_librarian.api import main as api_main
+from agentic_librarian.api import to_read as api
+from agentic_librarian.core.formats import canonical_format
+from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID, as_user
+from agentic_librarian.db.models import Edition, ImportJob, ImportRow, ReadingHistory, ToRead, edition_narrators
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.enrichment import edition_fill, two_phase
+from agentic_librarian.imports import worker
+from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.toread import service
+from test.integration.toread_helpers import history_count, make_user, make_work
+
+pytestmark = pytest.mark.db_integration
+
+ME = DEFAULT_USER_ID
+TITLE, AUTHOR = "The Salt Cartographer", "Ines Varga"
+ISBN = "9781234567897"
+EMPTY = {"isbn_13": None, "page_count": None, "audio_minutes": None, "publication_date": None, "narrators": 0}
+
+
+@pytest.fixture
+def manager(db_url, monkeypatch):
+    m = DatabaseManager(db_url)
+    monkeypatch.setattr(api, "db_manager", m)
+    monkeypatch.setattr(two_phase, "db_manager", m)
+    monkeypatch.setattr(mcp_server, "db_manager", m)
+    monkeypatch.setattr(worker, "db_manager", m)
+    yield m
+    m.engine.dispose()
+
+
+@pytest.fixture
+def client(manager, monkeypatch):
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides,
+        auth.get_current_user,
+        lambda: auth.AuthenticatedUser(id=ME, email=DEFAULT_USER_EMAIL),
+    )
+    return TestClient(api_main.app)
+
+
+@pytest.fixture
+def queued(monkeypatch) -> list[tuple]:
+    """Every edition fill queued, as (work id, format, user id)."""
+    tasks: list[tuple] = []
+
+    def _enqueue(work_id, fmt, user_id=None, schedule_time=None):
+        tasks.append((work_id, fmt, user_id))
+        return True
+
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", _enqueue)
+    return tasks
+
+
+@pytest.fixture
+def no_scouts(monkeypatch):
+    """The book is in the catalog: nothing in these tests may go looking for it."""
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: pytest.fail("the fast scouts ran"))
+
+
+def _book(manager, title=TITLE, author=AUTHOR) -> UUID:
+    """A catalog work as the app adds one by default: one ebook edition, with its details."""
+    with manager.get_session() as s:
+        work_id = make_work(s, title, author)
+        s.add(Edition(work_id=work_id, format="ebook", isbn_13=ISBN, page_count=412, publication_date=date(2021, 3, 4)))
+        return work_id
+
+
+def _saved(manager, work_id, *, user_id=ME) -> str:
+    with manager.get_session() as s:
+        entry, _created = service.save(s, user_id=user_id, work_id=work_id, source="reader")
+        return str(entry.id)
+
+
+def _entries(manager, user_id=ME) -> list[dict]:
+    with manager.get_session() as s:
+        return [dict(r) for r in s.execute(select(ToRead.__table__).where(ToRead.user_id == user_id)).mappings()]
+
+
+def _editions(manager, work_id) -> dict[str, dict]:
+    """Every edition of the work by format: all its columns and its number of narrators."""
+    with manager.get_session() as s:
+        rows = s.execute(select(Edition.__table__).where(Edition.work_id == work_id)).mappings().all()
+        narrated = list(s.execute(select(edition_narrators.c.edition_id)).scalars())
+        return {r["format"]: {**dict(r), "narrators": narrated.count(r["id"])} for r in rows}
+
+
+def _details(edition: dict) -> dict:
+    return {key: edition[key] for key in EMPTY}
+
+
+def _history(manager, user_id=ME) -> list[tuple]:
+    with manager.get_session() as s:
+        rows = s.execute(
+            select(
+                ReadingHistory.edition_id,
+                ReadingHistory.user_id,
+                ReadingHistory.date_completed,
+                ReadingHistory.user_rating,
+            )
+            .where(ReadingHistory.user_id == user_id)
+            .order_by(ReadingHistory.date_completed)
+        ).all()
+        return [tuple(r) for r in rows]
+
+
+def _history_rows(manager) -> int:
+    with manager.get_session() as s:
+        return history_count(s)
+
+
+# --- the case in the issue: added as an ebook, started as an audiobook ---------------------------
+
+
+def test_start_reading_as_an_audiobook_from_the_list_gets_the_work_that_edition_and_one_fill(client, manager, queued):
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+    entry_id = _saved(manager, work_id)
+
+    resp = client.post(f"/api/to-read/{entry_id}/start", json={"format": "Audiobook"})
+
+    assert resp.status_code == 200
+    assert (resp.json()["id"], resp.json()["state"], resp.json()["format"]) == (entry_id, "reading", "audiobook")
+    (entry,) = _entries(manager)
+    assert (str(entry["id"]), entry["work_id"], entry["state"], entry["format"]) == (
+        entry_id,
+        work_id,
+        "reading",
+        "audiobook",
+    )
+    assert entry["started_at"] is not None
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}  # exactly one audiobook edition, beside the ebook
+    assert editions["ebook"] == ebook  # untouched, column for column
+    assert _details(editions["audiobook"]) == EMPTY  # created empty; the queued pass fills it
+    assert _history_rows(manager) == 0  # starting a book is never a history write
+    one_task = [(str(work_id), "audiobook", str(ME))]
+    assert queued == one_task
+
+    # Tapped again: refused, and nothing more is created or queued.
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 409
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+    # Put back and started again in the same format: the edition is already there.
+    assert client.post(f"/api/to-read/{entry_id}/put-back").status_code == 200
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 200
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+    # Finished: the read lands on that same audiobook edition, and nothing more is queued.
+    finished = client.post(f"/api/to-read/{entry_id}/finish", json={"date_completed": "2024-05-01", "rating": 5})
+    assert finished.status_code == 200
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), 5)]
+    (entry,) = _entries(manager)
+    assert (entry["state"], entry["format"]) == ("finished", "audiobook")
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+
+def test_start_reading_as_an_audiobook_through_the_librarian_gets_the_work_that_edition_and_one_fill(
+    manager, queued, no_scouts
+):
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+
+    reply = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="Audiobook")
+
+    assert reply == f"Marked '{TITLE}' as reading (audiobook). It is under Reading now on the To Read list."
+    (entry,) = _entries(manager)
+    assert (entry["work_id"], entry["source"], entry["state"], entry["format"]) == (
+        work_id,
+        "chat",
+        "reading",
+        "audiobook",
+    )
+    assert entry["started_at"] is not None
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert editions["ebook"] == ebook
+    assert _details(editions["audiobook"]) == EMPTY
+    assert _history_rows(manager) == 0
+    one_task = [(str(work_id), "audiobook", str(ME))]
+    assert queued == one_task
+
+    # Said again: already reading, nothing more.
+    again = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="audiobook")
+    assert again == f"'{TITLE}' is already marked as reading."
+    assert (_entries(manager), _editions(manager, work_id), queued) == ([entry], editions, one_task)
+
+    # Finished in chat with no format named: the entry's format, that same edition, no new task.
+    finished = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01")
+    assert finished == f"Successfully updated status for '{TITLE}' to read."
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
+    assert _entries(manager)[0]["state"] == "finished"
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+
+def test_the_queued_fill_finds_the_edition_start_reading_created_and_fills_it(client, manager, queued, monkeypatch):
+    """The round trip as prod runs it: the task is queued after the commit, so the pass it
+    names (`two_phase.complete_edition`) sees the edition and does not answer "missing"."""
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+    entry_id = _saved(manager, work_id)
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 200
+    ((task_work, task_fmt, _task_user),) = queued
+
+    class _Completion:
+        def enrich(self, title, author, format="Paperback", **kwargs):
+            assert (title, author, format) == (TITLE, AUTHOR, "audiobook")
+            return {"isbn_13": "9789876543217", "audio_minutes": 615, "narrator_names": ["Odile Brandt"]}
+
+    style_requests = []
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _Completion())
+    monkeypatch.setattr(two_phase, "_request_style_scout", style_requests.append)
+
+    assert two_phase.complete_edition(UUID(task_work), task_fmt) == "done"
+
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert editions["ebook"] == ebook
+    audiobook = editions["audiobook"]
+    assert (audiobook["isbn_13"], audiobook["audio_minutes"], audiobook["narrators"]) == ("9789876543217", 615, 1)
+    assert style_requests == [work_id]  # an audiobook edition with a narrator: its style scout is asked for
+
+
+# --- nothing is queued when nothing was created ---------------------------------------------------
+
+
+def test_start_reading_in_the_format_the_work_already_has_queues_nothing(client, manager, queued, no_scouts):
+    work_id = _book(manager)
+    editions = _editions(manager, work_id)
+    entry_id = _saved(manager, work_id)
+
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "ebook"}).status_code == 200
+
+    assert _entries(manager)[0]["format"] == "ebook"
+    assert _editions(manager, work_id) == editions
+    assert queued == []
+
+    other_book = _book(manager, "A Ledger of Small Hours", "Tomas Ruiz")
+    other_editions = _editions(manager, other_book)
+    reply = mcp_server.update_reading_status("A Ledger of Small Hours", "Tomas Ruiz", "reading", format="ebook")
+    assert reply.startswith("Marked 'A Ledger of Small Hours' as reading (ebook)")
+    assert _editions(manager, other_book) == other_editions
+    assert queued == []
+
+
+def test_a_start_that_is_refused_creates_no_edition_and_queues_nothing(client, manager, queued):
+    work_id = _book(manager)
+    editions = _editions(manager, work_id)
+    with manager.get_session() as s:
+        someone_else = make_user(s)
+    their_entry = _saved(manager, work_id, user_id=someone_else)
+
+    resp = client.post(f"/api/to-read/{their_entry}/start", json={"format": "audiobook"})
+
+    assert resp.status_code == 404
+    assert _entries(manager, someone_else)[0]["state"] == "saved"
+    assert _editions(manager, work_id) == editions
+    assert queued == []
+
+
+def test_a_second_reader_starting_the_same_format_shares_the_edition_and_queues_nothing(client, manager, queued):
+    work_id = _book(manager)
+    entry_id = _saved(manager, work_id)
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 200
+    editions = _editions(manager, work_id)
+    one_task = [(str(work_id), "audiobook", str(ME))]
+    assert queued == one_task
+    with manager.get_session() as s:
+        second_reader = make_user(s)
+
+    with as_user(second_reader):
+        reply = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="audiobook")
+
+    assert reply.startswith(f"Marked '{TITLE}' as reading (audiobook)")
+    assert _entries(manager, second_reader)[0]["state"] == "reading"
+    assert _editions(manager, work_id) == editions
+    assert queued == one_task
+
+
+def test_a_queue_failure_leaves_the_start_and_its_edition_committed(client, manager, monkeypatch):
+    def _boom(work_id, fmt, user_id=None, schedule_time=None):
+        raise RuntimeError("Cloud Tasks is down")
+
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", _boom)
+    work_id = _book(manager)
+    entry_id = _saved(manager, work_id)
+
+    resp = client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"})
+
+    assert (resp.status_code, resp.json()["state"], resp.json()["format"]) == (200, "reading", "audiobook")
+    assert (_entries(manager)[0]["state"], _entries(manager)[0]["format"]) == ("reading", "audiobook")
+    assert _details(_editions(manager, work_id)["audiobook"]) == EMPTY
+
+
+# --- a read logged in a format the work did not have ----------------------------------------------
+
+
+def _log_directly(client, work_id):
+    return two_phase.add_read_event(work_id, completed=date(2024, 5, 1), rating=4, notes=None, fmt="paperback")
+
+
+def _log_through_the_tool(client, work_id):
+    return mcp_server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", rating=4, format="Paperback")
+
+
+def _log_through_the_api(client, work_id):
+    body = {"title": TITLE, "author": AUTHOR, "format": "paperback", "date_completed": "2024-05-01", "rating": 4}
+    resp = client.post("/api/books", json=body)
+    assert resp.status_code == 200
+    return resp
+
+
+@pytest.mark.parametrize(
+    "log_the_read",
+    [_log_directly, _log_through_the_tool, _log_through_the_api],
+    ids=["add_read_event", "add_book_to_history", "POST /books"],
+)
+def test_a_read_logged_in_a_new_format_creates_the_edition_and_queues_one_fill(
+    client, manager, queued, no_scouts, log_the_read
+):
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+
+    log_the_read(client, work_id)
+
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "paperback"}
+    assert editions["ebook"] == ebook
+    assert _details(editions["paperback"]) == EMPTY
+    assert _history(manager) == [(editions["paperback"]["id"], ME, date(2024, 5, 1), 4)]
+    one_task = [(str(work_id), "paperback", str(ME))]
+    assert queued == one_task
+
+    # The same read again: already logged, nothing written, nothing queued.
+    log_the_read(client, work_id)
+    assert _history_rows(manager) == 1
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+    # A re-read in that format: a second history row on the same edition, no second task.
+    two_phase.add_read_event(work_id, completed=date(2025, 6, 2), rating=None, notes=None, fmt="paperback")
+    assert [row[0] for row in _history(manager)] == [editions["paperback"]["id"]] * 2
+    assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+
+# --- the import worker ---------------------------------------------------------------------------
+
+
+def _import_row(manager, *, raw_format: str) -> UUID:
+    with manager.get_session() as s:
+        job = ImportJob(user_id=ME, source="goodreads", total_rows=1)
+        s.add(job)
+        s.flush()
+        row = ImportRow(
+            import_job_id=job.id,
+            user_id=ME,
+            raw_title=TITLE,
+            raw_author=AUTHOR,
+            raw_format=raw_format,
+            raw_date="2024-01-01",
+            date_completed=date(2024, 1, 1),
+            destination="history",
+            shelf="read",
+            status="pending",
+        )
+        s.add(row)
+        s.flush()
+        return row.id
+
+
+def _import_outcome(manager, row_id) -> tuple:
+    with manager.get_session() as s:
+        row = s.get(ImportRow, row_id)
+        return row.status, row.outcome, row.work_id
+
+
+@pytest.mark.parametrize("raw_format", ["paperback", "Audible Audio", "Kindle Edition", "Hardcover"])
+def test_an_imported_new_book_gets_its_edition_from_the_fast_pass_and_queues_no_fill(
+    manager, queued, monkeypatch, raw_format
+):
+    """A bulk import of new books adds no completion tasks: the fast pass creates the
+    edition in the row's format WITH the details it found, and the read is logged on it."""
+    fmt = canonical_format(raw_format)
+
+    class _FastScouts:
+        def enrich(self, title, author, format="Paperback", **kwargs):
+            return {
+                "title": TITLE,
+                "contributors": [{"name": AUTHOR, "role": "Author"}],
+                "genres": ["Fantasy"],
+                "moods": [],
+                "isbn_13": ISBN,
+                "page_count": 412,
+            }
+
+    deep = []
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _FastScouts())
+    monkeypatch.setattr(worker, "enqueue_enrichment", lambda work_id, user_id=None: deep.append((work_id, user_id)))
+    row_id = _import_row(manager, raw_format=raw_format)
+
+    assert worker.process_import_row(row_id) == "done"
+
+    status, outcome, work_id = _import_outcome(manager, row_id)
+    assert (status, outcome) == ("done", "created")
+    editions = _editions(manager, work_id)
+    assert set(editions) == {fmt}  # one edition, in the row's format
+    assert (editions[fmt]["isbn_13"], editions[fmt]["page_count"]) == (ISBN, 412)  # with its details
+    assert _history(manager) == [(editions[fmt]["id"], ME, date(2024, 1, 1), None)]
+    assert queued == []
+    assert deep == [(str(work_id), str(ME))]  # the deep pass, as before
+
+
+def test_an_imported_read_in_a_format_an_existing_work_lacks_queues_one_fill_for_the_rows_reader(
+    manager, queued, no_scouts, monkeypatch
+):
+    deep = []
+    monkeypatch.setattr(worker, "enqueue_enrichment", lambda work_id, user_id=None: deep.append(work_id))
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+    row_id = _import_row(manager, raw_format="Audible Audio")
+
+    assert worker.process_import_row(row_id) == "done"
+
+    assert _import_outcome(manager, row_id) == ("done", "linked", work_id)
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert editions["ebook"] == ebook
+    assert _details(editions["audiobook"]) == EMPTY
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 1, 1), None)]
+    assert queued == [(str(work_id), "audiobook", str(ME))]
+    assert deep == []  # the work existed: no deep pass
+
+    # Cloud Tasks redelivers the row: done is done.
+    assert worker.process_import_row(row_id) == "done"
+    assert queued == [(str(work_id), "audiobook", str(ME))]

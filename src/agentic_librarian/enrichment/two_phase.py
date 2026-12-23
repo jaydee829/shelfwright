@@ -42,7 +42,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import web_fallback
+from agentic_librarian.enrichment import edition_fill, web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
 from agentic_librarian.orchestration.definitions import (
     create_completion_scout_manager,
@@ -440,6 +440,11 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     GH #81: a known variant of a format ("e-book") is logged against the canonical
     (work_id, format) edition.
 
+    GH #304: when the work had no edition in that format, the read creates it empty, and
+    the format-completion pass is queued for it once this transaction has committed
+    (best-effort, `edition_fill.request`). Nothing is queued when the edition already
+    existed or the read was already logged.
+
     Raises:
         UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.
             Raised before any session is opened: no entry or pick is resolved, nothing is
@@ -468,7 +473,7 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             }
         # GH #95: uq_editions_work_format backstops this get-then-create against a
         # concurrent add_read_event/persist race for the same (work_id, format).
-        edition, _created = get_or_create(session, Edition, work_id=work_id, format=fmt)
+        edition, edition_created = get_or_create(session, Edition, work_id=work_id, format=fmt)
         session.add(
             ReadingHistory(
                 edition_id=edition.id,
@@ -479,12 +484,17 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             )
         )
         session.flush()
-        return {
+        event = {
             "read_number": len(prior_reads) + 1,
             "already_logged": False,
             "pick_resolved": pick_resolved,
             "to_read_resolved": to_read_resolved,
         }
+    # GH #304. Here, not in the callers, so that every path that logs a read gets it; and
+    # below the `with`, so the edition is committed and no session is open (edition_fill, ORDER).
+    if edition_created:
+        edition_fill.request(work_id, fmt, user_id=user_id)
+    return event
 
 
 def complete_edition(work_id: UUID, fmt: str) -> str:

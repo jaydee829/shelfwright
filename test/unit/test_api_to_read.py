@@ -272,8 +272,11 @@ def test_start_passes_the_normalized_format_and_the_callers_identity(client, mon
 
     def _start(session, *, user_id, entry_id, fmt):
         seen.update(user_id=user_id, entry_id=str(entry_id), fmt=fmt)
+        return SimpleNamespace(work_id=uuid4())
 
     monkeypatch.setattr(service, "start", _start)
+    # The edition the start makes sure of (GH #304) has its own tests: test_edition_fill.py.
+    monkeypatch.setattr(api.edition_fill, "ensure", lambda session, *, work_id, fmt: False)
     monkeypatch.setattr(api, "_load_payload", lambda session, user_id, entry_id: {"id": str(entry_id)})
 
     resp = client.post(f"/api/to-read/{_ENTRY}/start", json={"format": " Audiobook "})
