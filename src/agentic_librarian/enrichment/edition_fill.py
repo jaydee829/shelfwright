@@ -12,12 +12,12 @@ The two halves, used by every path that can make such an edition:
   edition row itself and calls `get_or_create` directly; the rule is the same.)
 - `request`, after that transaction has committed and its session is closed: queue the pass.
 
-ORDER. The pass answers "missing" when it cannot see the edition, and nothing queues it a
-second time. Every caller therefore calls `request` on the statement AFTER its
-`with db_manager.get_session()` block (or after the function that owns the block has
-returned): `get_session` commits on a clean exit and raises when the commit fails, so that
-statement runs only once the edition is committed, and with the session closed (the enqueue
-is a network call; no pooled connection is held for it).
+ORDER. The pass answers "missing" when it cannot see the edition, and no code queues it a
+second time (a redelivery by Cloud Tasks is not counted on). Every caller therefore calls
+`request` only below its `with db_manager.get_session()` block (or after the function that
+owns the block has returned): `get_session` commits on a clean exit and raises when the
+commit fails, so `request` runs only once the edition is committed, and with the session
+closed (the enqueue is a network call; no pooled connection is held for it).
 
 Only the action that created the edition queues its fill. An edition that already existed
 is left alone, even when it is empty.
@@ -29,6 +29,8 @@ RESIDUALS.
   checks the edition's details, not who created it).
 - The pass itself ends "empty" when no source knows the edition, and is not retried.
 - A crash between the commit and `request` loses the task the same way.
+- `request` runs in the reader's request, before the response: a slow Cloud Tasks delays
+  the answer by up to the client's own deadline, as it does for the history format edit.
 """
 
 from __future__ import annotations
