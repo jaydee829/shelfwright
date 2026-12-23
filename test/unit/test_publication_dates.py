@@ -134,6 +134,20 @@ def test_the_source_may_be_a_list_of_names_or_missing(caplog):
     assert "an unnamed source" in second
 
 
+def test_the_warning_names_the_book(caplog):
+    """PR #296 review: the warning named the source and the value but not the book, so the
+    log line did not say which row to look at. A title is catalog data and fine to log."""
+    with caplog.at_level(logging.WARNING):
+        plausible_edition_date("2034-10-10", source="HardcoverScout", title="Meditations", today=TODAY)
+        plausible_publication_year(2034, source="GoogleBooksScout", title="Meditations", today=TODAY)
+        plausible_edition_date("2034-10-10", source="HardcoverScout", today=TODAY)
+        plausible_publication_year(2034, source="GoogleBooksScout", title=float("nan"), today=TODAY)
+    date_named, year_named, date_unnamed, year_unnamed = _warnings(caplog)
+    assert "'Meditations'" in date_named and "HardcoverScout" in date_named and "'2034-10-10'" in date_named
+    assert "'Meditations'" in year_named and "GoogleBooksScout" in year_named and "2034" in year_named
+    assert "an unnamed book" in date_unnamed and "an unnamed book" in year_unnamed
+
+
 def test_today_defaults_to_the_clock_the_module_reads(frozen_today):
     assert plausible_edition_date(HORIZON, source="x") == HORIZON
     assert plausible_edition_date(HORIZON + timedelta(days=1), source="x") is None
@@ -218,6 +232,7 @@ def test_an_edition_dated_as_its_work_keeps_the_works_year_and_loses_the_date(fr
     assert merged["original_publication_year"] == 180
     (message,) = _warnings(caplog)
     assert "HardcoverScout" in message and "'0180-01-01'" in message
+    assert "'Meditations'" in message  # PR #296 review: the book is named
 
 
 def test_a_refused_date_does_not_keep_a_later_sources_date_out(frozen_today, caplog):
@@ -232,7 +247,7 @@ def test_a_refused_date_does_not_keep_a_later_sources_date_out(frozen_today, cap
     assert merged["source_priority"] == ["HardcoverScout", "OpenLibraryScout"]
     messages = _warnings(caplog)
     assert len(messages) == 2  # the date, and the year
-    assert all("HardcoverScout" in m and "2034" in m for m in messages)
+    assert all("HardcoverScout" in m and "2034" in m and "'Meditations'" in m for m in messages)
 
 
 def test_the_first_plausible_date_still_wins(frozen_today, caplog):
@@ -255,7 +270,7 @@ def test_a_google_books_year_past_the_horizon_is_not_the_works_year(frozen_today
     assert merged.get("original_publication_year") is None
     assert merged.get("publication_date") is None
     (message,) = _warnings(caplog)
-    assert "GoogleBooksScout" in message and "2034" in message
+    assert "GoogleBooksScout" in message and "2034" in message and "'Meditations'" in message
 
 
 # --- Hardcover: an edition's date standing in for the work's ------------------------------------------
@@ -337,6 +352,7 @@ def test_a_new_edition_stores_a_plausible_date_or_none_and_keeps_everything_else
             page_count=254,
             publication_date=given,
             metadata_sources=["HardcoverScout", "OpenLibraryScout"],
+            work_title="Meditations",
         )
 
     assert edition.publication_date == stored
@@ -352,6 +368,7 @@ def test_a_new_edition_stores_a_plausible_date_or_none_and_keeps_everything_else
     assert len(messages) == (1 if refused else 0)
     if refused:
         assert "HardcoverScout, OpenLibraryScout" in messages[0] and repr(given) in messages[0]
+        assert "'Meditations'" in messages[0]  # PR #296 review: the book is named
 
 
 def test_an_existing_edition_is_not_judged_on_a_date_it_will_not_take(frozen_today, caplog):
@@ -410,6 +427,7 @@ def test_persist_keeps_an_ancient_work_year_and_hands_the_edition_merge_its_sour
     # The date is judged where the edition is created (the tests above), with these names.
     assert merged["publication_date"] == "0180-01-01"
     assert merged["metadata_sources"] == ["HardcoverScout"]
+    assert merged["work_title"] == "Meditations"  # PR #296 review: so the refusal can name the book
     assert merged["isbn_13"] == "9780000000017"
     assert _warnings(caplog) == []
 
@@ -427,3 +445,4 @@ def test_persist_stores_no_year_for_a_future_or_missing_one_and_still_persists(f
     assert len(messages) == (1 if future else 0)
     if future:
         assert "HardcoverScout" in messages[0] and "2034" in messages[0]
+        assert "'Meditations'" in messages[0]  # PR #296 review: the book is named

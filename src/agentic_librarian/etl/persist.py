@@ -71,6 +71,7 @@ def merge_edition_and_narrators(
     narrator_source=None,
     apply_metadata=True,
     metadata_sources=None,
+    work_title=None,
 ):
     """Resolve narrators and get-or-create/merge the (work_id, fmt)
     Edition. Extracted from persist_enriched_work (history-format-edit spec) so the
@@ -92,7 +93,7 @@ def merge_edition_and_narrators(
 
     GH #241: a new edition's publication_date is stored only when it is a plausible edition
     date (core/publication_dates.py); otherwise the edition is created with no date and a
-    warning names metadata_sources (the row's `source_priority`) and the value.
+    warning names work_title, metadata_sources (the row's `source_priority`) and the value.
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
@@ -155,7 +156,7 @@ def merge_edition_and_narrators(
                 page_count=page_count,
                 audio_minutes=audio_minutes,
                 # Judged only here: an existing edition never takes a new date (below).
-                publication_date=plausible_edition_date(publication_date, source=metadata_sources),
+                publication_date=plausible_edition_date(publication_date, source=metadata_sources, title=work_title),
                 narrators=narrator_objs,
             ),
             lambda: session.query(Edition).filter_by(work_id=work_id, format=fmt).first(),
@@ -348,7 +349,9 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
     # DatatypeMismatch (NaN into an Integer/Date column) across the whole persist path.
     # GH #241: a year past the pre-order horizon is not stored; an ancient one is.
     original_publication_year = plausible_publication_year(
-        _nan_to_none(row.get("original_publication_year")), source=row.get("source_priority")
+        _nan_to_none(row.get("original_publication_year")),
+        source=row.get("source_priority"),
+        title=row.get("Title"),
     )
     description = _nan_to_none(row.get("description"))
     genres = clean_genres(_nan_to_list(row.get("genres")))
@@ -400,6 +403,7 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         narrator_source=row.get("narrator_source"),
         apply_metadata=not row.get("skip_enrichment"),
         metadata_sources=row.get("source_priority"),
+        work_title=row.get("Title"),
     )
 
     # 4. Reading History (The actual read event). pd.NaT/NaN are truthy, so guard with pd.isna

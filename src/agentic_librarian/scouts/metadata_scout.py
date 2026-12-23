@@ -984,14 +984,14 @@ class ScoutManager:
             # is neither stored nor keeps a later source's date out. Kept as ISO text, the
             # shape this key has always had.
             if not merged_data.get("publication_date") and (
-                published := plausible_edition_date(res.get("publication_date"), source=scout.source_name)
+                published := plausible_edition_date(res.get("publication_date"), source=scout.source_name, title=title)
             ):
                 merged_data["publication_date"] = published.isoformat()
 
             # Special handling for publication year
             if not merged_data.get("original_publication_year"):
                 orig_date = res.get("original_publication_date") or res.get("published_date")
-                year = plausible_publication_year(scout._extract_year(orig_date), source=scout.source_name)
+                year = plausible_publication_year(scout._extract_year(orig_date), source=scout.source_name, title=title)
                 if year:
                     merged_data["original_publication_year"] = year
 
