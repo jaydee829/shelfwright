@@ -28,15 +28,24 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   read that creates an edition, and a Start that does, queue the completion pass for it:
   only the creator, after its transaction has committed, with no session open, best-effort
   (a queue failure never fails the reader's action). The queueing for a logged read lives
-  in `add_read_event` itself, so every path that logs a read has it. Existing empty editions
-  are a separate operator pass (dry run and a reviewed list first).
+  in `add_read_event` itself, so every path that logs a read has it. The pass also dates an
+  edition that has no date (`merge_edition_and_narrators(fill_missing_publication_date=True)`,
+  passed only by `complete_edition`): it only ever meets an existing edition, and the merge
+  never dated one, so the date it fetched had always been dropped. The completion enqueue
+  has a 5 s deadline and one more try on UNAVAILABLE. Existing empty editions are a separate
+  operator pass (dry run and a reviewed list first).
 - **Prevention**: when a path creates a row that another process is meant to fill, the same
   change must say who asks for the fill, and a test must assert the request (its arguments,
   that it follows the commit, that no session is open), not only the row. "Created empty,
-  completed later" with one caller of "later" is the pattern to look for. Residuals: the
-  queueing is best-effort with no retry of its own (an edition whose task was lost stays
-  empty until the operator pass or a history format edit); the pass does not set a
-  publication date on an edition that already exists (`merge_edition_and_narrators`).
+  completed later" with one caller of "later" is the pattern to look for. A new way to
+  reach a queue also needs every guard that stands in front of the old ways: the eval
+  harness replaced only the deep-pass enqueue, and an eval case starting an audiobook, run
+  where the Cloud Tasks variables are set, would have queued on the real queue
+  (`evals.suite.recording_enrichment` now replaces
+  `edition_fill`'s seam too; found in the PR #307 review, not in prod). Residuals: the
+  queueing is best-effort and nothing queues a lost fill again; a pass that ends "empty",
+  which includes every scout failing at once, is final; no sweep covers editions
+  (`enrichment/edition_fill.py` lists every way a fill is lost).
 
 ### 2026-12-23 - The To Read rollout check could not see an imported pick resolved in the deploy window (GH #207)
 - **Issue**: `docs/runbooks/to-read-rollout.md` §5 lists the picks the previous release resolved between the migration and the deploy, so that a book a reader dismissed, removed or finished in that window is not left on their list unnoticed. For an imported pick it could list nothing: both lists came back empty while the row stayed saved, or under Reading now. Found by review, not from a row seen in prod; the corrected check had not been run on prod when this was written.

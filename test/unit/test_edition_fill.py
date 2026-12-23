@@ -643,8 +643,11 @@ def test_a_read_logged_through_the_librarians_status_tool_queues_after_both_sess
 
 
 def test_a_read_logged_through_the_librarians_history_tool_queues_after_its_session_has_closed(
-    timeline, queue, logged_read
+    monkeypatch, timeline, queue, logged_read
 ):
+    # The tool opens no session of its own today; counted, so that one held around the read shows.
+    monkeypatch.setattr(server, "db_manager", _CountingManager(timeline))
+
     reply = server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", rating=4, format="Hardback")
 
     assert reply.startswith(f"Added '{TITLE}' to your reading history")
