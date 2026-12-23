@@ -16,6 +16,11 @@ from urllib3.util.retry import Retry
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.publication_dates import (
+    is_plausible_edition_date,
+    plausible_edition_date,
+    plausible_publication_year,
+)
 from agentic_librarian.core.search_log import log_audiobook_discarded
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators, scout_prompts
@@ -708,7 +713,11 @@ class HardcoverScout(APIScout):
             "edition_format": selected.get("edition_format"),
             "page_count": selected.get("pages") or book.get("pages"),
             "publication_date": edition_release,
-            "original_publication_date": book.get("release_date") or edition_release,
+            # The edition's date stands in for the work's only when it is a believable edition
+            # date (GH #241): "0006-01-01" would otherwise become the work's year 6. The
+            # book's own date is taken as given, since a work may be ancient.
+            "original_publication_date": book.get("release_date")
+            or (edition_release if is_plausible_edition_date(edition_release) else None),
             "isbn_13": english_isbn(selected.get("isbn_13")),
             "moods": {m.get("tagSlug") for m in (book.get("moods") or []) if m.get("tagSlug")},
             "genres": {g.get("tagSlug") for g in (book.get("genres") or []) if g.get("tagSlug")},
@@ -967,15 +976,23 @@ class ScoutManager:
                 "average_rating",
                 "thumbnail",
                 "audio_minutes",
-                "publication_date",
             ]:
                 if val := res.get(key):
                     merged_data[key] = merged_data.get(key) or val
 
+            # GH #241: an impossible date is refused here, where its source is known, so it
+            # is neither stored nor keeps a later source's date out. Kept as ISO text, the
+            # shape this key has always had.
+            if not merged_data.get("publication_date") and (
+                published := plausible_edition_date(res.get("publication_date"), source=scout.source_name, title=title)
+            ):
+                merged_data["publication_date"] = published.isoformat()
+
             # Special handling for publication year
             if not merged_data.get("original_publication_year"):
                 orig_date = res.get("original_publication_date") or res.get("published_date")
-                if year := scout._extract_year(orig_date):
+                year = plausible_publication_year(scout._extract_year(orig_date), source=scout.source_name, title=title)
+                if year:
                     merged_data["original_publication_year"] = year
 
         # Final clean up

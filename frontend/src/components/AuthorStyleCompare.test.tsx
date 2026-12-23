@@ -105,13 +105,85 @@ describe('AuthorStyleCompare', () => {
     expect(within(legend()).queryByRole('button', { name: /clarke/i })).not.toBeInTheDocument()
   })
 
-  it('explains an author whose tagged books do not cover every spoke', async () => {
+  it('explains an author whose tagged books do not cover every spoke (a server that sends no counts)', async () => {
     const gaps = author('Gappy Author', 4, null, 4)
     render(<AuthorStyleCompare radar={reader} authorStyles={{ min_tagged_works: 3, authors: [gaps] }} />)
 
     await userEvent.click(screen.getByRole('checkbox', { name: /gappy author/i }))
 
     expect(screen.getByText(/don't cover every spoke/i)).toBeInTheDocument()
+  })
+
+  // GH #267: three tagged books are not three books on every scale. An author is withheld
+  // when one drawn spoke would rest on one or two books, and the note names that spoke.
+  const full = { pace: 4, density: 4, depth: 4, inner_focus: 4, humor: 4, warmth: 4, lexicon: 4, world_building: 4 }
+
+  it.each([
+    ['one thin spoke', { warmth: 1 }, 'Warmth has only 1.'],
+    ['two thin spokes, in chart order', { world_building: 2, warmth: 1 }, 'Warmth has only 1 and World-building has only 2.'],
+    [
+      'three, one with no book at all',
+      { humor: 0, inner_focus: 2, warmth: 1 },
+      'Inner focus has only 2, Humor has none and Warmth has only 1.',
+    ],
+  ])('names the spoke that rests on too few books: %s', async (_case, thin, ending) => {
+    const thinAuthor: AuthorStyle = { ...author('Thin Spoke', 4, null, 4), axis_work_counts: { ...full, ...thin } }
+    render(
+      <AuthorStyleCompare
+        radar={reader}
+        authorStyles={{ min_tagged_works: 3, min_axis_works: 3, authors: [sanderson, thinAuthor] }}
+      />,
+    )
+
+    expect(screen.getByRole('checkbox', { name: /thin spoke.*not enough style data/i })).not.toBeChecked()
+    await userEvent.click(screen.getByRole('checkbox', { name: /thin spoke/i }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Not enough style data for Thin Spoke yet: each spoke of the chart needs at least 3 of your books by them ' +
+        `tagged on its scale. ${ending}`,
+    )
+    expect(screen.queryByText(/don't cover every spoke/i)).not.toBeInTheDocument()
+    // never drawn, in the chart or its legend, and the author with enough data is untouched
+    expect(chart().getAttribute('aria-label')).not.toMatch(/thin spoke/i)
+    expect(chart().getAttribute('aria-label')).toMatch(/brandon sanderson: pace 90%/i)
+    expect(within(legend()).queryByRole('button', { name: /thin spoke/i })).not.toBeInTheDocument()
+  })
+
+  it('counts only the spokes the chart draws', async () => {
+    // The reader's shape has no Humor or Lexicon, so the chart draws neither: a thin Humor
+    // is not a reason, the thin Warmth is.
+    const partial: StyleRadar = { ...reader, humor: null, lexicon: null }
+    const thinAuthor: AuthorStyle = {
+      ...author('Thin Spoke', 4, null, 4),
+      axis_work_counts: { ...full, humor: 1, lexicon: 0, warmth: 2 },
+    }
+    render(
+      <AuthorStyleCompare radar={partial} authorStyles={{ min_tagged_works: 3, min_axis_works: 3, authors: [thinAuthor] }} />,
+    )
+
+    await userEvent.click(screen.getByRole('checkbox', { name: /thin spoke/i }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/tagged on its scale\. Warmth has only 2\.$/)
+  })
+
+  it('uses the book minimum for a spoke when the server names no spoke minimum', async () => {
+    const thinAuthor: AuthorStyle = { ...author('Thin Spoke', 5, null, 5), axis_work_counts: { ...full, depth: 3 } }
+    render(<AuthorStyleCompare radar={reader} authorStyles={{ min_tagged_works: 4, authors: [thinAuthor] }} />)
+
+    await userEvent.click(screen.getByRole('checkbox', { name: /thin spoke/i }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/needs at least 4 of your books by them tagged on its scale\. Depth has only 3\.$/)
+  })
+
+  it('still says too few tagged books first, when that is the reason', async () => {
+    const fewAndThin: AuthorStyle = { ...fewTags, axis_work_counts: { ...full, warmth: 1 } }
+    render(
+      <AuthorStyleCompare radar={reader} authorStyles={{ min_tagged_works: 3, min_axis_works: 3, authors: [fewAndThin] }} />,
+    )
+
+    await userEvent.click(screen.getByRole('checkbox', { name: /susanna clarke/i }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/only 1 of the 6 books you've read by susanna clarke has style tags/i)
   })
 
   it('marks an author without enough data in the picker', () => {

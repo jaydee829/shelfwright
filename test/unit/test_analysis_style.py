@@ -87,7 +87,11 @@ def _by_name(result: dict) -> dict[str, dict]:
 
 
 def test_a_single_author_reader_gets_the_aggregate_numbers_for_that_author():
-    scores = [{"pace": 1.0, "density": 0.25}, {"pace": 0.0, "density": 0.75, "humor": 1 / 3}, {"pace": 2 / 3}]
+    scores = [
+        {"pace": 1.0, "density": 0.25, "humor": 0.0},
+        {"pace": 0.0, "density": 0.75, "humor": 1 / 3},
+        {"pace": 2 / 3, "density": 0.5, "humor": 1.0},
+    ]
     reads = [_read("Le Guin", f"w{i}", s) for i, s in enumerate(scores)]
     reader = m.aggregate_radar(scores)
 
@@ -96,6 +100,7 @@ def test_a_single_author_reader_gets_the_aggregate_numbers_for_that_author():
     assert row["scores"] == reader
     assert row["enough_data"] is True
     assert (row["work_count"], row["tagged_work_count"]) == (3, 3)
+    assert row["axis_work_counts"] == {**dict.fromkeys(m.AXES, 0), "pace": 3, "density": 3, "humor": 3}
 
 
 def test_scores_are_averaged_per_read_like_the_aggregate_so_a_reread_counts_twice():
@@ -174,4 +179,128 @@ def test_a_co_written_book_counts_for_each_author():
 
 
 def test_no_reads_means_no_authors():
-    assert m.author_radars([], m.aggregate_radar([])) == {"min_tagged_works": m.MIN_TAGGED_WORKS, "authors": []}
+    assert m.author_radars([], m.aggregate_radar([])) == {
+        "min_tagged_works": m.MIN_TAGGED_WORKS,
+        "min_axis_works": m.MIN_AXIS_WORKS,
+        "authors": [],
+    }
+
+
+# --- every drawn spoke needs its own three books (GH #267) ------------------------------------------
+#
+# Three books with any scale tag did not stop one book from setting a whole spoke: with
+# Pace and Density on all three and Warmth on one, the author's Warmth point WAS that book's
+# tag. Support is counted per spoke, in distinct books.
+
+_WARM = {"pace": 0.5, "density": 0.5, "warmth": 1.0}
+_PLAIN = {"pace": 0.5, "density": 0.5}
+
+
+def _counts(**axes: int) -> dict[str, int]:
+    return {**dict.fromkeys(m.AXES, 0), **axes}
+
+
+def test_the_per_spoke_minimum_is_the_three_book_minimum():
+    assert m.MIN_AXIS_WORKS == m.MIN_TAGGED_WORKS == 3
+
+
+@pytest.mark.parametrize("warmth", [1.0, 0.0], ids=["the-one-book-is-intimate", "the-one-book-is-clinical"])
+def test_a_spoke_one_book_would_set_is_never_drawn(warmth):
+    """The issue's case. Support is 3 / 3 / 1: before, the overlay drew Warmth at that one
+    book's value, and changing only that book's tag moved the spoke from rim to centre."""
+    reads = [_read("Ada Writer", "w1", {**_PLAIN, "warmth": warmth})]
+    reads += [_read("Ada Writer", "w2", _PLAIN), _read("Ada Writer", "w3", _PLAIN)]
+    reader = m.aggregate_radar([r.scores for r in reads])
+    assert [axis for axis, value in reader.items() if value is not None] == ["pace", "density", "warmth"]
+
+    result = m.author_radars(reads, reader)
+
+    assert (result["min_tagged_works"], result["min_axis_works"]) == (3, 3)
+    assert result["authors"] == [
+        {
+            "author_id": "id-Ada Writer",
+            "author": "Ada Writer",
+            "work_count": 3,
+            "tagged_work_count": 3,
+            "axis_work_counts": _counts(pace=3, density=3, warmth=1),
+            "enough_data": False,
+            "scores": None,  # withheld whole: no spoke is drawn at zero, or at one book's value
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rereads_of_the_warm_book", "warm_books", "expected_support"),
+    [
+        pytest.param(3, 1, 1, id="one-warm-book-read-three-times-more"),
+        pytest.param(5, 2, 2, id="two-warm-books-one-read-five-times-more"),
+    ],
+)
+def test_rereads_do_not_add_support_to_a_spoke(rereads_of_the_warm_book, warm_books, expected_support):
+    """Four reads of the one Warmth-tagged book are still one book's evidence."""
+    reads = [_read("Ada Writer", f"w{i}", _WARM if i < warm_books else _PLAIN) for i in range(4)]
+    reads += [_read("Ada Writer", "w0", _WARM)] * rereads_of_the_warm_book
+    reader = m.aggregate_radar([r.scores for r in reads])
+
+    row = m.author_radars(reads, reader)["authors"][0]
+
+    assert row["axis_work_counts"] == _counts(pace=4, density=4, warmth=expected_support)
+    assert (row["work_count"], row["tagged_work_count"]) == (4, 4)
+    assert (row["enough_data"], row["scores"]) == (False, None)
+
+
+def test_with_three_books_on_every_drawn_spoke_the_shape_is_drawn_from_read_weighted_means():
+    """The control. Support is counted in books; the point itself stays a mean over reads,
+    like the reader's own shape, so the reread still counts twice in the mean."""
+    reads = [_read("Ada Writer", "w1", {"pace": 1.0, "density": 0.5, "warmth": 1.0})] * 2  # read twice
+    reads += [_read("Ada Writer", "w2", {"pace": 0.0, "density": 0.5, "warmth": 0.0})]
+    reads += [_read("Ada Writer", "w3", {"pace": 0.0, "density": 0.5, "warmth": 0.25})]
+    reads += [_read("Ada Writer", "w4", {"pace": 0.0, "density": 0.5})]  # a fourth book, no Warmth tag
+    reader = m.aggregate_radar([r.scores for r in reads])
+
+    row = m.author_radars(reads, reader)["authors"][0]
+
+    assert row["axis_work_counts"] == _counts(pace=4, density=4, warmth=3)
+    assert row["enough_data"] is True
+    assert row["scores"] == reader
+    assert row["scores"]["pace"] == pytest.approx(2 / 5)  # five reads, the reread twice
+    assert row["scores"]["warmth"] == pytest.approx((1.0 + 1.0 + 0.0 + 0.25) / 4)
+    assert row["scores"]["density"] == 0.5
+    assert all(row["scores"][axis] is None for axis in m.AXES if axis not in ("pace", "density", "warmth"))
+
+
+@pytest.mark.parametrize(("books_on_the_spoke", "drawn"), [(0, False), (1, False), (2, False), (3, True), (5, True)])
+def test_the_shape_is_drawn_only_from_the_minimum_on_every_drawn_spoke(books_on_the_spoke, drawn):
+    reads = [_read("A", f"w{i}", _WARM if i < books_on_the_spoke else _PLAIN) for i in range(5)]
+    reader = m.aggregate_radar([_WARM])  # the reader's shape draws Pace, Density and Warmth
+
+    row = m.author_radars(reads, reader)["authors"][0]
+
+    assert row["axis_work_counts"]["warmth"] == books_on_the_spoke
+    assert row["enough_data"] is drawn
+    assert (row["scores"] is not None) is drawn
+
+
+def test_a_thin_spoke_the_chart_does_not_draw_does_not_withhold_the_shape():
+    """Only the reader's axes are drawn, so a spoke outside them cannot mislead."""
+    reads = [_read("A", "w0", _WARM)] + [_read("A", f"w{i}", _PLAIN) for i in range(1, 4)]
+    reader = m.aggregate_radar([_PLAIN])  # no Warmth on the reader's shape
+
+    row = m.author_radars(reads, reader)["authors"][0]
+
+    assert row["axis_work_counts"] == _counts(pace=4, density=4, warmth=1)
+    assert row["enough_data"] is True
+    assert row["scores"]["pace"] == 0.5
+
+
+def test_the_per_spoke_minimum_can_be_set_apart_from_the_book_minimum():
+    reads = [_read("A", "w0", _WARM)] + [_read("A", f"w{i}", _PLAIN) for i in range(1, 3)]
+    reader = m.aggregate_radar([_WARM])
+
+    strict = m.author_radars(reads, reader)
+    loose = m.author_radars(reads, reader, min_axis_works=1)
+
+    assert strict["authors"][0]["enough_data"] is False
+    assert (loose["min_tagged_works"], loose["min_axis_works"]) == (3, 1)
+    assert loose["authors"][0]["enough_data"] is True
+    assert loose["authors"][0]["scores"]["warmth"] == 1.0

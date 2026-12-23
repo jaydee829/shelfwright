@@ -354,6 +354,16 @@ def test_the_chosen_editions_description_in_either_shape(description, expected):
         ("2012-02-30", None),
         ("0000-01-01", None),
         ("2012-13-01", None),
+        # GH #241: forms Open Library holds. Its edition of one prod hardcover says
+        # "06.05.2025", 6 May written day first; none of these is guessed into a date, and a
+        # bare year is not given an invented day.
+        ("06.05.2025", None),
+        ("14/10/2025", None),
+        ("26 Sep 2019", None),
+        ("Sep 20, 2017", None),
+        ("October 2001", None),
+        ("2019", None),
+        ("2026-09-22", "2026-09-22"),
     ],
 )
 def test_only_an_iso_publish_date_reaches_the_date_column(publish_date, expected):

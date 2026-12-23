@@ -48,6 +48,9 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?reader=tagged#/analysis` shows Analysis for a reader whose books carry style tags
   (GH #72): the radar from scale positions, and a style cloud of vocabulary tags (hyphenated,
   multi-word, "Single POV"). Without the switch the fixture is a reader with legacy styles.
+  In "Compare with your top authors", two authors have no shape, each with its own note
+  when picked: Susanna Clarke (too few tagged books) and the invented Tamsin Rooke (four
+  tagged books, but only one with a Warmth tag and two with a Humor tag; GH #267).
 - `qc.html?reader=heavy#/analysis` shows a long-time reader (GH #255) at the sizes the API
   sends: 10 tropes and 20 style tags, with long names. The trope counts have one runaway trope
   and nine close together (200, 70, 60, … 45); `?reader=even` has the same names with an even
