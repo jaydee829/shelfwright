@@ -155,6 +155,8 @@ import asyncio  # noqa: E402
 import json  # noqa: E402
 from uuid import UUID, uuid4  # noqa: E402
 
+from sqlalchemy import select  # noqa: E402
+
 from agentic_librarian.db.models import Suggestions, ToRead, Work  # noqa: E402
 from agentic_librarian.mcp import server as mcp_server  # noqa: E402
 from agentic_librarian.toread import service as toread  # noqa: E402
@@ -451,6 +453,181 @@ def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):
     assert third[1][1]["items"] == [item]  # the same pitch row, now under the newest reply
     messages = client.get("/api/conversations/current").json()["messages"]
     assert ["recommendations" in m for m in messages] == [False, False, False, False, False, True]
+
+
+# --- GH #293: a re-pitch moves the card only when its reply is stored -------------------------
+#
+# The tool commits the pitch in its own transaction; the reply is stored afterwards, in
+# another. A row moved by the tool belonged to no reply when the turn died in between, and the
+# card the reader already had under the earlier reply was gone on reload.
+
+
+_ASKED_AGAIN_WHY = "You asked about it again."
+
+
+def _asked_again(manager, work_id) -> dict:
+    """The re-pitch, with words of its own so a test can tell them from the first pitch's."""
+    return {**_pick(manager, work_id, _ASKED_AGAIN_WHY), "reader_asked": True}
+
+
+def _pitch_rows(manager) -> dict:
+    """{work_id: the whole pitch row, every column} for every pitch (PR #297 review: the
+    tests here say what a turn did to a pitch by naming the columns that changed)."""
+    with manager.get_session() as s:
+        return {row["work_id"]: dict(row) for row in s.execute(select(Suggestions.__table__)).mappings()}
+
+
+def _changed(before: dict, after: dict) -> set[str]:
+    return {column for column in before if before[column] != after[column]}
+
+
+def _list_entries(manager) -> list[tuple]:
+    with manager.get_session() as s:
+        return [(e.id, e.work_id, e.state, e.source, e.suggestion_id) for e in s.query(ToRead).all()]
+
+
+def test_an_interrupted_repitch_leaves_the_card_under_the_earlier_reply(pitching):
+    """The reader asks about a book again; the Librarian presents it (accepted) and the turn
+    dies before its reply is stored. The reload must still show that exact book under the
+    first reply, beside the other card and with the saved entry untouched. The accepted
+    re-pitch still restarts the cooldown, and the next turn's note still lists the book."""
+    client, manager = pitching["client"], pitching["manager"]
+    bystander, newcomer = _works(manager, "Bystander", "Newcomer")
+    with manager.get_session() as s:
+        again = make_work(s, "Asked For Again", "Asked For Again Author", tropes=[("Heist", 0.9, None)])
+    pitching["script"] = [
+        [{**_pick(manager, again), "because_tropes": ["Heist"]}, bystander],
+        [newcomer, _asked_again(manager, again), RuntimeError("the stream was cut")],
+        [],
+    ]
+
+    shown = _send(client)[1][1]["items"]
+    assert [i["work_id"] for i in shown] == [str(again), str(bystander)]
+    with manager.get_session() as s:
+        entry, _created = toread.save(
+            s, user_id=DEFAULT_USER_ID, work_id=bystander, source="chat", suggestion_id=UUID(shown[1]["pitch_id"])
+        )
+        entry_id = str(entry.id)
+    entries_before = _list_entries(manager)
+    before = _pitch_rows(manager)
+    first_turn = _messages(manager)[1]["turn_id"]
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    assert {before[again]["turn_id"], before[bystander]["turn_id"]} == {first_turn}
+    assert (before[again]["justification"], before[again]["because_tropes"]) == ("Fits you.", ["Heist"])
+
+    failed = _send(client, "tell me about Asked For Again again")
+
+    assert [name for name, _ in failed] == ["error"]
+    accepted = pitching["tool_results"][-1]
+    assert accepted["refused"] == []  # the re-pitch was accepted, not refused
+    assert [p["work_id"] for p in accepted["presented"]] == [str(newcomer), str(again)]
+    assert [m["role"] for m in _messages(manager)] == ["user", "assistant"]  # the failed turn stored nothing
+
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert reloaded == [
+        {"role": "user", "content": "recommend something"},
+        {
+            "role": "assistant",
+            "content": "Here are some books.",
+            "recommendations": [shown[0], {**shown[1], "state": "saved", "entry_id": entry_id}],
+        },
+    ]
+    after = _pitch_rows(manager)
+    assert set(after) == {again, bystander, newcomer}
+    # Every column of the re-pitched row. It is the same row under the same reply in the same
+    # place (id, turn_id, turn_position, conversation_id, status, verdict_at, context did
+    # not change). What did change is today's behaviour for an accepted pitch, kept as it
+    # was: the cooldown restarts and the latest pitch's words and reasons replace the old.
+    assert _changed(before[again], after[again]) == {"suggested_at", "justification", "because_tropes"}
+    assert after[again]["suggested_at"] > before[again]["suggested_at"]
+    assert (after[again]["justification"], after[again]["because_tropes"]) == (_ASKED_AGAIN_WHY, None)
+    assert (after[again]["status"], after[again]["verdict_at"], after[again]["context"]) == ("Suggested", None, "chat")
+    assert after[bystander] == before[bystander]
+    # the failed turn's new book is the orphan it always was: under a turn no reply carries
+    orphan = after[newcomer]
+    assert orphan["turn_id"] not in (None, first_turn)
+    assert (orphan["turn_position"], orphan["conversation_id"], orphan["status"]) == (0, conversation_id, "Suggested")
+    assert (orphan["justification"], orphan["because_tropes"], orphan["because_title"]) == ("Fits you.", None, None)
+    assert (orphan["verdict_at"], orphan["context"]) == (None, "chat")
+    assert _list_entries(manager) == entries_before
+    assert mcp_server.get_excluded_work_ids() == {str(again), str(bystander), str(newcomer)}
+
+    events = _send(client, "anything else?")
+
+    assert [name for name, _ in events] == ["text", "done"]
+    note = pitching["received"][-1]
+    assert f'"Asked For Again" by Asked For Again Author | work_id={again} |' in note
+    assert f'"Bystander" by Bystander Author | work_id={bystander} | saved to To Read' in note
+    assert "Newcomer" not in note
+
+
+def test_a_repitch_whose_reply_is_stored_moves_the_card_to_that_reply(pitching):
+    """The control for GH #293: a re-pitch in a turn that succeeds still moves the card to
+    the newer reply, live and on reload, in the place it was presented in."""
+    client, manager = pitching["client"], pitching["manager"]
+    again, bystander, newcomer = _works(manager, "Asked For Again", "Bystander", "Newcomer")
+    pitching["script"] = [[again, bystander], [newcomer, _asked_again(manager, again)]]
+
+    shown = _send(client)[1][1]["items"]
+    before = _pitch_rows(manager)
+
+    second = _send(client, "tell me about Asked For Again again")
+
+    assert [name for name, _ in second] == ["text", "recommendations", "done"]
+    live = second[1][1]["items"]
+    assert [i["work_id"] for i in live] == [str(newcomer), str(again)]
+    assert live[1] == shown[0]  # the same pitch row, now under the newer reply
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert [m.get("recommendations") for m in reloaded] == [None, [shown[1]], None, live]
+    stored = _messages(manager)
+    first_turn, second_turn = stored[1]["turn_id"], stored[3]["turn_id"]
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    after = _pitch_rows(manager)
+    # every column: the same row (id, status, context, conversation unchanged), refreshed by
+    # the pitch and moved under the reply that now carries it
+    assert _changed(before[again], after[again]) == {"suggested_at", "justification", "turn_id", "turn_position"}
+    assert (after[again]["turn_id"], after[again]["turn_position"]) == (second_turn, 1)
+    assert after[again]["conversation_id"] == conversation_id
+    assert after[again]["suggested_at"] > before[again]["suggested_at"]
+    assert after[again]["justification"] == _ASKED_AGAIN_WHY
+    fresh = after[newcomer]
+    assert (fresh["turn_id"], fresh["turn_position"], fresh["conversation_id"]) == (second_turn, 0, conversation_id)
+    assert after[bystander] == before[bystander] and before[bystander]["turn_id"] == first_turn
+    assert _list_entries(manager) == []
+
+
+def test_two_turns_repitching_one_book_never_leave_it_without_a_reply(pitching):
+    """Two turns in flight (two tabs) both re-pitch the book. Its card stays under the reply
+    that shows it until one of them stores a reply, and ends under the reply stored last."""
+    from agentic_librarian.core.turn_context import as_turn
+
+    client, manager = pitching["client"], pitching["manager"]
+    (work_id,) = _works(manager, "Asked Twice")
+    pitching["script"] = [[work_id]]
+    (item,) = _send(client)[1][1]["items"]
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    first_turn = _messages(manager)[1]["turn_id"]
+    pick = _asked_again(manager, work_id)
+    tab_one, tab_two = uuid4(), uuid4()
+
+    def _shown_under() -> tuple:
+        (row,) = _pitch_rows(manager).values()
+        return row["turn_id"], row["turn_position"], row["conversation_id"]
+
+    with as_turn(conversation_id, tab_one):
+        assert mcp_server.present_recommendations([pick])["refused"] == []
+        assert _shown_under() == (first_turn, 0, conversation_id)  # tab one has stored no reply yet
+        with as_turn(conversation_id, tab_two):
+            assert mcp_server.present_recommendations([pick])["refused"] == []
+            assert _shown_under() == (first_turn, 0, conversation_id)  # nor has tab two
+            transcript.append_message(conversation_id, "assistant", "tab two's reply", turn_id=tab_two)
+            assert _shown_under() == (tab_two, 0, conversation_id)
+        transcript.append_message(conversation_id, "assistant", "tab one's reply", turn_id=tab_one)
+    assert _shown_under() == (tab_one, 0, conversation_id)
+
+    reloaded = client.get("/api/conversations/current").json()["messages"]
+    assert [m["content"] for m in reloaded][1:] == ["Here are some books.", "tab two's reply", "tab one's reply"]
+    assert [m.get("recommendations") for m in reloaded] == [None, None, None, [item]]
 
 
 def test_two_turns_in_flight_keep_their_own_rows(pitching):

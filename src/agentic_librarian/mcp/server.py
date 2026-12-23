@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -35,7 +37,6 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
@@ -799,23 +800,18 @@ def update_reading_status(
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
-            # (ADR-073). Ordered, so two catalog rows with the same title and author always
-            # resolve to the same one.
-            work = (
-                session.query(Work)
-                .join(WorkContributor)
-                .join(Author)
-                .filter(_normalized_col(Work.title) == _normalize(title))
-                .filter(_normalized_col(Author.name) == _normalize(author))
-                .order_by(Work.id)
-                .first()
-            )
+            # (ADR-073), found by the rule enrich_and_persist_work uses (GH #285). With two
+            # rules, a book stored as "Title (Series, #1)" was "not found" here by its bare
+            # title while enrich_and_persist_work answered with that same work's id: no call
+            # could ever mark it. Several matching rows always resolve to the same one.
+            work_id = two_phase.find_existing_work(session, title, author)
+            work = session.get(Work, work_id) if work_id is not None else None
             if not work:
                 return f"Work '{title}' by {author} not found in database."
-            work_id = work.id
+            # The replies carry the catalog title, so the model sees which book it marked.
+            stored_title = work.title
             if canonical == "reading":
-                # The reply carries the catalog title, so the model sees which book it marked.
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
+                return _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
             # Format for the history row: what the reader said, else what they chose at Start
             # reading, else the work's own edition format when it is unambiguous (exactly one
             # edition). With none of those the reader is asked: nothing is guessed and nothing
@@ -829,14 +825,14 @@ def update_reading_status(
                 or (canonical_format(editions[0].format) if len(editions) == 1 else None)
             )
             if edition_fmt is None:
-                return f"Error: nothing was logged for '{work.title}'. {ASK_FORMAT_REPLY}"
+                return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
-            return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
+            return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
-        return f"Successfully updated status for '{title}' to {status}.{note}"
+        return f"Successfully updated status for '{stored_title}' to {status}.{note}"
     except Exception as e:
         return f"Error updating status: {str(e)}"
 
@@ -1006,7 +1002,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 MAX_PICKS_PER_CALL = 10
-PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is reserved (retired legacy styles, db/get_or_create.py)
+PRESENT_LOCK_NAMESPACE = pitches.PRESENT_LOCK_NAMESPACE
 
 _PRESENT_MISMATCH_HELP = (
     "Nothing was recorded for this pick. Present the work you are actually recommending: enrich it with"
@@ -1026,9 +1022,15 @@ _STATUS_MISMATCH_HELP = (
 )
 
 
-def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | None:
+def _next_turn_position(
+    session, user_id: UUID, turn_id: UUID | None, pending: Mapping[UUID, int | None] | None = None
+) -> int | None:
     """The position the next pitch of this turn takes under the reply; None with no turn.
-    Callers hold the reader's presenting lock, or two calls would read the same answer."""
+    Callers hold the reader's presenting lock, or two calls would read the same answer.
+
+    `pending` is the turn's `turn_context.pending_moves()`: a book pitched again has its
+    place under the reply to come, but its row still sits under the earlier reply (GH #293),
+    so the stored rows alone would hand its position out twice."""
     if turn_id is None:
         return None
     last = session.execute(
@@ -1036,7 +1038,29 @@ def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | N
             Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
         )
     ).scalar()
-    return 0 if last is None else last + 1
+    taken = [last, *(pending or {}).values()]
+    return max((position for position in taken if position is not None), default=-1) + 1
+
+
+@contextmanager
+def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[UUID]) -> Iterator[None]:
+    """Take a presenting call's own pending-move notes back if its body fails, BEFORE the
+    session around it ends (enter this after the session, so it exits first).
+
+    The session's rollback releases the reader's presenting lock. A parallel call of the
+    same turn that was waiting for the lock must not find a note this call is about to
+    drop: it would not note the book itself, and the move would be lost (PR #297 review).
+    `noted` is emptied, so the caller's own handler cannot drop a note that the parallel
+    call has made since.
+    """
+    try:
+        yield
+    except Exception:
+        if pending is not None:
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
+        noted.clear()
+        raise
 
 
 _REFUSALS = {
@@ -1311,6 +1335,18 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
+    # GH #293: a book pitched again keeps its row under the reply that shows it until this
+    # turn's reply is stored. The turn is told the move it owes; nothing is moved here.
+    pending = turn_context.pending_moves() if turn_id is not None else None
+    if turn_id is not None and pending is None:
+        # A chat backend must run tools in a context that shares the turn's note (rule 4 in
+        # chat/backend.py). Without it nothing can move a card, and nothing else would say so.
+        logger.warning(
+            "present_recommendations: turn %s has no pending-move note in this context;"
+            " a book pitched again will stay under the earlier reply",
+            turn_id,
+        )
+    noted: list[UUID] = []
     if isinstance(picks, (dict, BaseModel)):
         picks = [picks]  # one book sent bare instead of in a list
     if not isinstance(picks, list):
@@ -1328,14 +1364,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
-        with db_manager.get_session() as session:
+        with db_manager.get_session() as session, _notes_dropped_on_error(pending, noted):
             # One presenting call per reader at a time. The model may issue several calls in
             # one turn in parallel (each would read the same "next position"), and two tabs
             # presenting overlapping books in opposite orders could otherwise deadlock on
             # each other's pitch rows.
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
-            position = _next_turn_position(session, user_id, turn_id)
+            position = _next_turn_position(session, user_id, turn_id, pending)
             candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
             last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
             reader_texts: list[str] | None = None  # read once, only if a pick needs it
@@ -1376,7 +1412,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
-                    reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    reason = pitches.block_reason(
+                        session,
+                        user_id=user_id,
+                        work_id=work_id,
+                        turn_id=turn_id,
+                        repitched=pending or (),
+                        now=now,
+                    )
                     if reason is None and recently_read:
                         reason = "already_read"
                     if reason is not None:
@@ -1403,8 +1446,17 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     because_tropes=because_tropes,
                     because_title=because_title,
                     because_supplied=pitches.supplies_because(raw_tropes, raw_title),
+                    repitched=pending or (),
                 )
-                if position is not None and pitch.turn_position == position:
+                shown_at = pitch.turn_position
+                if pending is not None and pitch.turn_id != turn_id:
+                    # Noted while the reader's presenting lock is held, so a parallel call
+                    # of this turn sees it. A second pitch in the turn keeps the first place.
+                    if pitch.id not in pending:
+                        pending[pitch.id] = position
+                        noted.append(pitch.id)
+                    shown_at = pending[pitch.id]
+                if position is not None and shown_at == position:
                     position += 1
                 # Only the latest finish is at hand. The pitch is made today, so it is the one on
                 # or before the pitch; this row is read for authors and state only, and the
@@ -1430,6 +1482,13 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         return {"presented": presented, "refused": refused}
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         logger.exception("present_recommendations failed")
+        if pending is not None:
+            # Only a failed COMMIT gets here with notes left (a failed body dropped them
+            # under the lock, above). The pitches were rolled back, so the turn owes no move
+            # for them. RESIDUAL: the lock is already released, so a parallel call of this
+            # turn that pitched the same book in between relied on a note dropped here.
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
         return {"presented": [], "refused": refused, "error": f"Nothing was presented: {e}"}
 
 
@@ -1524,7 +1583,7 @@ def save_to_read(
                     justification=rationale,
                     conversation_id=conversation_id,
                     turn_id=turn_id,
-                    turn_position=_next_turn_position(session, user_id, turn_id),
+                    turn_position=_next_turn_position(session, user_id, turn_id, turn_context.pending_moves()),
                     because_tropes=kept_tropes,
                     because_title=kept_title,
                 )

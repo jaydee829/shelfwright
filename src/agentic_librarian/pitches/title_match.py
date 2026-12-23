@@ -101,6 +101,56 @@ def _without_brackets(form: str) -> list[str]:
     return out
 
 
+# A Goodreads-style series label closing a title: "(The Empyrean, #1)", "(Discworld, #8; City
+# Watch, #1)", "(The Lord of the Rings, #1-3)". Entries of a name, then "#" and a position, the
+# last one closing the label. "(Volume 2)", "(Book #2)" and "(We Are Bob)" are not one: the
+# first two number the title itself, the third is part of it.
+_SERIES_LABEL = re.compile(
+    r"\s*\((?P<entries>[^()]*?[^\W\d_][^()]*?#\s*\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)\s*\)[\s.,;!]*$"
+)
+_SERIES_ENTRY = re.compile(r"^(?P<series>.*?)[,\s]*#\s*(?P<position>\d+(?:\.\d+)?)(?P<range>\s*[-–]\s*\d+(?:\.\d+)?)?")
+# A "series name" made only of these numbers the title: "Saga (Book #2)" is volume two of Saga.
+_VOLUME_WORDS = frozenset(
+    {"book", "books", "bk", "vol", "volume", "part", "no", "number", "issue", "episode", "chapter", "season"}
+)
+
+
+def without_series_label(title: object) -> str | None:
+    """`title` without its trailing Goodreads-style series label (GH #285): "Fourth Wing" for
+    "Fourth Wing (The Empyrean, #1)". A Goodreads export writes every book of a series this
+    way, and the label says where the book sits, not which book it is.
+
+    Returns:
+        None when the title carries no such label, is nothing but the label, is over-long or
+        is no string. Also None when the label says the title is not the whole of it: an entry
+        that names no series ("Saga (Book #2)"), or one whose series is the title's own name
+        at anything but position 1: "Saga (Saga, #2)" is the second volume, not "Saga" (so is
+        "Saga (Saga, #2; Other Cycle, #1)"), and "Mistborn (Mistborn, #1-3)" is the whole
+        trilogy, not its first book.
+    """
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return None
+    text = _compat(title)
+    label = _SERIES_LABEL.search(text)
+    if label is None:
+        return None
+    base = text[: label.start()]
+    folded = fold_title(base)
+    if not folded:
+        return None
+    for part in label["entries"].split(";"):
+        entry = _SERIES_ENTRY.match(part.strip())
+        if entry is None:
+            continue
+        series = _fold(entry["series"], strip_article=False)
+        if all(word in _VOLUME_WORDS for word in series.split()):
+            return None
+        first_volume = float(entry["position"]) == 1 and entry["range"] is None
+        if fold_title(entry["series"]) == folded and not first_volume:
+            return None
+    return base
+
+
 def _forms(title: object, *, colons: bool) -> set[str]:
     """The folded title and its folded short forms: without trailing series parentheticals
     and, with `colons`, cut before each of its first few colons (and both)."""

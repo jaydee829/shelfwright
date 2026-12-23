@@ -209,6 +209,46 @@ def test_asend_error_propagates_stores_nothing_and_closes(store):
     assert store["conv"].closed == 1
 
 
+def test_a_move_a_tool_notes_during_the_turn_is_there_when_the_reply_is_stored(store, monkeypatch):
+    """GH #293: a re-pitched row moves under the reply only when the reply is stored. The
+    tool notes the move off the event loop (asyncio.to_thread, as ADK runs it) and the store
+    reads it off the loop too, so both must see the turn's own dict; and it ends with the turn."""
+    pitch_id = uuid4()
+    original = _Conv.asend
+    seen = []
+
+    async def _asend(self, message):
+        await asyncio.to_thread(lambda: turn_context.pending_moves().__setitem__(pitch_id, 0))
+        return await original(self, message)
+
+    def _append(conversation_id, role, content, turn_id=None):
+        seen.append((role, turn_id, dict(turn_context.pending_moves())))
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    monkeypatch.setattr(transcript, "append_message", _append)
+    _run(store)
+
+    assert seen == [("user", None, {pitch_id: 0}), ("assistant", _TURN, {pitch_id: 0})]
+    assert turn_context.pending_moves() is None
+
+
+def test_a_turn_that_fails_after_a_tool_noted_a_move_stores_nothing(store, monkeypatch):
+    """The interrupted re-pitch: with no reply stored there is nothing to move the row to."""
+    original = _Conv.asend
+
+    async def _asend(self, message):
+        await asyncio.to_thread(lambda: turn_context.pending_moves().__setitem__(uuid4(), 0))
+        return await original(self, message)
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    store["fail"] = RuntimeError("the stream was cut")
+    with pytest.raises(RuntimeError, match="the stream was cut"):
+        _run(store)
+
+    assert store["messages"] == []
+    assert turn_context.pending_moves() is None
+
+
 def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
     def _append(*args, **kwargs):
         raise RuntimeError("insert failed")
