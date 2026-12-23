@@ -101,6 +101,41 @@ def _without_brackets(form: str) -> list[str]:
     return out
 
 
+# A Goodreads-style series label closing a title: "(The Empyrean, #1)", "(Discworld, #8; City
+# Watch, #1)", "(The Lord of the Rings, #1-3)". A name, then "#" and a position, at the end.
+# "(Volume 2)" and "(We Are Bob)" are not one: the first numbers the title itself, the second
+# is part of it.
+_SERIES_LABEL = re.compile(
+    r"\s*\((?P<series>[^()]*?[^\W\d_][^()]*?)[,;]?\s*#\s*(?P<position>\d+(?:\.\d+)?)"
+    r"(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*\)[\s.,;!]*$"
+)
+
+
+def without_series_label(title: object) -> str | None:
+    """`title` without its trailing Goodreads-style series label (GH #285): "Fourth Wing" for
+    "Fourth Wing (The Empyrean, #1)". A Goodreads export writes every book of a series this
+    way, and the label says where the book sits, not which book it is.
+
+    Returns:
+        None when the title carries no such label, is nothing but the label, is over-long or
+        is no string. Also None when the title before the label is the series' own name and
+        the position is not 1: "Saga (Saga, #2)" is the second volume, not "Saga".
+    """
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return None
+    text = _compat(title)
+    label = _SERIES_LABEL.search(text)
+    if label is None:
+        return None
+    base = text[: label.start()]
+    folded = fold_title(base)
+    if not folded:
+        return None
+    if folded == fold_title(label["series"]) and float(label["position"]) != 1:
+        return None
+    return base
+
+
 def _forms(title: object, *, colons: bool) -> set[str]:
     """The folded title and its folded short forms: without trailing series parentheticals
     and, with `colons`, cut before each of its first few colons (and both)."""

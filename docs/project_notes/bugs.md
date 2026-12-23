@@ -359,3 +359,22 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the app uses, not just a model listing. The real fix is #193 (move off 2.5 Flash). Cloud
   Run resolves a `:latest` secret when an instance starts, so a bad latest version can reach
   new instances and jobs before any redeploy.
+
+### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
+- **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
+  catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and
+  in prod 22 pairs such as "Fourth Wing" beside "Fourth Wing (The Empyrean, #1)". Reader rules
+  are keyed by work id, so already read, Not for me and the cooldown did not apply to the copy.
+- **Root Cause**: `two_phase.enrich_fast` looked the book up by `_normalize` (case and
+  whitespace only) on both title and author name. A Goodreads import stores the title cell as
+  written, series label included (`imports/parsing.parse_rows` → `Work(title=row["Title"])`);
+  chat asks with the bare title. The #95 creation lock was keyed on the same raw spelling.
+- **Solution**: `two_phase.find_existing_work`: titles compared by `title_match.fold_title`,
+  one side allowed to drop a trailing "(Series, #N)" label (`without_series_label`); author
+  names compared without case, spacing, punctuation or accents (`narrators.name_words`). SQL
+  only narrows candidates; the lock uses the same keys. Stored titles are not changed.
+- **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
+  History", and so ": A Novel" too). UK/US titles, the existing duplicates (works-merge tool),
+  the reader rules themselves and new author rows for a variant spelling (persist matches
+  author rows by case only, ADR-082) are not covered: see the residuals above
+  `find_existing_work`.

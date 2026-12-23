@@ -19,12 +19,16 @@ core, tiered scouts."""
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy import text as sa_text  # aliased: a loop variable in _warm_embeddings shadows 'text' (F402)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
@@ -46,6 +50,7 @@ from agentic_librarian.orchestration.definitions import (
     create_deep_scout_manager,
     create_fast_scout_manager,
 )
+from agentic_librarian.scouts.narrators import name_words
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import settings as style_settings
@@ -71,6 +76,159 @@ def _normalize(s: str) -> str:
 def _normalized_col(col):
     """SQL-side equivalent of _normalize: lowercase, collapse whitespace, trim."""
     return func.trim(func.regexp_replace(func.lower(col), r"\s+", " ", "g"))
+
+
+# --- is this book already in the catalog? (GH #285) --------------------------------------------
+#
+# THE RULE. A catalog work is the book asked for when both hold:
+# - TITLE: the two titles fold to the same title (`pitches.title_match.fold_title`: case,
+#   spacing and punctuation do not matter), or one of them, in full, is the other without its
+#   trailing Goodreads-style series label (`title_match.without_series_label`): "Fourth Wing" is
+#   "Fourth Wing (The Empyrean, #1)". One side always counts in full, so two titles that only
+#   share what is in front of their labels are different books.
+# - AUTHOR: one of the work's contributors has the same name once case, spacing, punctuation
+#   and accents are removed (`scouts.narrators.name_words`, joined): "James S.A. Corey" is
+#   "James S. A. Corey", "CG Drews" is "C.G. Drews", "LeGuin" is "Le Guin".
+#
+# Before #285 both were compared by `_normalize` (case and whitespace only). The Librarian
+# asking with "S.A." for a book stored under "S. A." made a second work, and so did a bare
+# title asked for while the catalog held the Goodreads form (an import stores the title cell as
+# written; chat asks with the bare title).
+#
+# SQL only narrows the candidates (`existing_work_select`); the folds above decide. They are
+# the folds the scouts and the Librarian's tools already use, so no further spelling rule
+# exists.
+#
+# RESIDUALS:
+# - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History", and so
+#   "First Lie Wins" is not "First Lie Wins: A Novel" either. `record_guard.strip_labels` holds
+#   a closed list of such kind-of-book labels, but it also drops ": A Graphic Novel" and is
+#   safe for the scouts only behind their derivative check; not used here.
+# - A series label worded another way ("(Lunar Chronicles Book 3)", no "#") is part of the
+#   title, and two titles carrying different labels never match.
+# - The narrowing compares ASCII letters and digits, so a title that differs by an accent, by
+#   "&" against "and" or by a leading article is still not found, although `fold_title` would
+#   accept it.
+# - A name with other words is another credit ("Jamie Carrow" / "Jamie S. A. Carrow"; "Carrow,
+#   Jamie"). The lookup attaches a request to a work with no review.
+# - A book's other titles (UK and US) are different titles here.
+# - Two different books with one title by one author are one work, as before.
+# - This finds an existing WORK. A new book by an author spelled another way still gets a new
+#   author row: persist matches author rows by case only (ADR-082).
+
+_NOT_LETTER_OR_DIGIT = "[^a-zA-Z0-9]+"
+
+
+def _letters_and_digits(text: str) -> str:
+    """The ASCII letters and digits of `text`, lowercased. ASCII only on purpose: the SQL side
+    (`_letters_and_digits_col`) then gives the same answer under any database locale."""
+    return re.sub(_NOT_LETTER_OR_DIGIT, "", text or "").lower()
+
+
+def _letters_and_digits_col(col: ColumnElement[str]) -> ColumnElement[str]:
+    """SQL-side equivalent of `_letters_and_digits`. The pattern removes every non-ASCII
+    character before `lower` runs, so the database never lowercases one."""
+    return func.lower(func.regexp_replace(col, _NOT_LETTER_OR_DIGIT, "", "g"))
+
+
+class _TitleKeys(NamedTuple):
+    """What a title is compared on: in full, and without its series label (None when it
+    carries none)."""
+
+    full: str
+    unlabelled: str | None
+
+
+def _title_keys(title: str) -> _TitleKeys:
+    # Imported here: title_match imports this module.
+    from agentic_librarian.pitches.title_match import fold_title, without_series_label
+
+    base = without_series_label(title)
+    # A title with no letter or digit folds to nothing: compared as written, it matches only itself.
+    return _TitleKeys(fold_title(title) or _normalize(title), fold_title(base) if base is not None else None)
+
+
+def _same_title(a: _TitleKeys, b: _TitleKeys) -> bool:
+    return a.full == b.full or a.full == b.unlabelled or b.full == a.unlabelled
+
+
+def _author_key(name: str) -> str:
+    """What an author's name is compared on; as written when it has no word."""
+    return "".join(name_words(name)) or _normalize(name)
+
+
+def _creation_lock_key(title: str, author: str) -> str:
+    """The key concurrent creators of one book serialize on (GH #95). Every spelling the
+    lookup treats as one book gives one key, so two of them cannot both pass the re-check.
+    Volumes that share the title in front of their series labels share it too; they only wait
+    for each other."""
+    keys = _title_keys(title)
+    return f"{keys.unlabelled or keys.full}|{_author_key(author)}"
+
+
+def existing_work_select(title: str) -> Select:
+    """(work id, work title, contributor name) for every work that could be the book titled
+    `title`: its title is the same ignoring case and whitespace, or its ASCII letters and
+    digits begin with those of the title asked for (taken without its series label). One row
+    per contributor; `matching_work_id` decides.
+
+    Column-explicit: it reads `works` without loading the entity (CLAUDE.md rule 11).
+
+    Args:
+        title: The title asked for.
+
+    Returns:
+        The statement. For a title with no ASCII letter or digit only the first comparison is
+        used: the second would match every title in the catalog.
+    """
+    # Imported here: title_match imports this module.
+    from agentic_librarian.pitches.title_match import without_series_label
+
+    same_title = [_normalized_col(Work.title) == _normalize(title)]
+    base = without_series_label(title)
+    if key := _letters_and_digits(title if base is None else base):
+        # The key holds only [a-z0-9], so it needs no LIKE escaping.
+        same_title.append(_letters_and_digits_col(Work.title).like(f"{key}%"))
+    return (
+        select(Work.id, Work.title, Author.name)
+        .select_from(Work)
+        .join(WorkContributor, WorkContributor.work_id == Work.id)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(or_(*same_title))
+    )
+
+
+def matching_work_id(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> UUID | None:
+    """The work among `rows` that is the book asked for (the rule above), or None.
+
+    Args:
+        rows: (work id, work title, contributor name), as `existing_work_select` returns them.
+        title: The title asked for.
+        author: The author asked for.
+
+    Returns:
+        When several works match: the one spelled as asked ignoring case and whitespace (the
+        work the lookup returned before #285), else one whose whole title matches before one
+        that matches without a series label, else the lowest id. The same answer for every
+        caller, whatever order the rows arrive in.
+    """
+    wanted_title, wanted_author = _title_keys(title), _author_key(author)
+    as_asked = (_normalize(title), _normalize(author))
+    ranks: dict[UUID, tuple[bool, bool]] = {}
+    for work_id, work_title, name in rows:
+        keys = _title_keys(work_title)
+        if _author_key(name) != wanted_author or not _same_title(keys, wanted_title):
+            continue
+        rank = ((_normalize(work_title), _normalize(name)) != as_asked, keys.full != wanted_title.full)
+        ranks[work_id] = min(rank, ranks.get(work_id, rank))
+    if not ranks:
+        return None
+    return min(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
+
+
+def find_existing_work(session: Session, title: str, author: str) -> UUID | None:
+    """The id of the catalog work that is `title` by `author`, or None. One query."""
+    return matching_work_id(session.execute(existing_work_select(title)).all(), title, author)
 
 
 def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tropes: bool = True) -> dict | None:
@@ -138,20 +296,10 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
-    def _find_existing(session, title: str = title, author: str = author):
-        return (
-            session.query(Work)
-            .join(WorkContributor)
-            .join(Author)
-            .filter(_normalized_col(Work.title) == _normalize(title))
-            .filter(_normalized_col(Author.name) == _normalize(author))
-            .first()
-        )
-
     with db_manager.get_session() as session:
-        existing = _find_existing(session)
-        if existing:
-            return existing.id, False  # UUID scalar — safe after close
+        existing_id = find_existing_work(session, title, author)
+        if existing_id is not None:
+            return existing_id, False
 
     row = _run_scouts(create_fast_scout_manager(), title=title, author=author, fmt=fmt, write_fallback_tropes=False)
     search_id, search_outcome = None, None
@@ -160,8 +308,7 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
         # its real spelling), with NO session held while it runs (#94).
         def find_existing_id(found_title: str, found_author: str):
             with db_manager.get_session() as lookup:
-                found = _find_existing(lookup, found_title, found_author)
-                return found.id if found else None
+                return find_existing_work(lookup, found_title, found_author)
 
         rescued = web_fallback.rescue(
             title,
@@ -188,12 +335,12 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
             # serialize concurrent same-book creators instead. xact-scoped: released on commit.
             session.execute(
                 sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
-                {"k": f"{_normalize(title)}|{_normalize(author)}"},
+                {"k": _creation_lock_key(title, author)},
             )
-        existing = _find_existing(session, title, author)  # dedup re-check (#94/#95)
-        if existing:
-            web_fallback.mark(session, search_id, web_fallback.EXISTING, existing.id)
-            return existing.id, False
+        existing_id = find_existing_work(session, title, author)  # dedup re-check (#94/#95)
+        if existing_id is not None:
+            web_fallback.mark(session, search_id, web_fallback.EXISTING, existing_id)
+            return existing_id, False
         work = _persist_row(session, row)
         if work is None:
             web_fallback.mark(session, search_id, web_fallback.ERROR)

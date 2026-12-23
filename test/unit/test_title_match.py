@@ -15,6 +15,7 @@ from agentic_librarian.pitches.title_match import (
     match_strength,
     names_title,
     titles_match,
+    without_series_label,
 )
 
 CRESS = "Cress (The Lunar Chronicles, #3)"
@@ -312,3 +313,66 @@ def test_names_title_residual_the_article_and_word_in_ordinary_prose():
 )
 def test_names_title_sibling_heads_only_block_a_series_head(texts, catalog, siblings, expected):
     assert names_title(texts, catalog, siblings) is expected
+
+
+# --- a Goodreads series label (GH #285) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "base"),
+    [
+        ("Fourth Wing (The Empyrean, #1)", "Fourth Wing"),
+        ("Cress (The Lunar Chronicles, #3)", "Cress"),
+        ("Throne of Glass (Throne of Glass, #1)", "Throne of Glass"),
+        ("The Knave and the Moon  (The Stonewater Kingdom, #2)", "The Knave and the Moon"),
+        ("The Assassin's Blade (Throne of Glass, #0.5)", "The Assassin's Blade"),
+        ("Guards! Guards! (Discworld, #8; City Watch, #1)", "Guards! Guards!"),
+        ("The Lord of the Rings (The Lord of the Rings, #1-3)", "The Lord of the Rings"),
+        ("Cinder (Lunar Chronicles #1).", "Cinder"),
+        ("Cinder （The Lunar Chronicles, ＃1）", "Cinder"),
+        ("We Are Legion (We Are Bob) (Bobiverse, #1)", "We Are Legion (We Are Bob)"),
+    ],
+)
+def test_without_series_label_removes_a_trailing_goodreads_label(title, base):
+    assert without_series_label(title) == base
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Fourth Wing",
+        "Mistborn: Secret History",
+        # A number with no series name numbers the title itself.
+        "Saga (Volume 2)",
+        "Saga (#2)",
+        "Nineteen Eighty-Four (1984)",
+        # No "#": another wording, left alone (see the module's residuals).
+        "Cress (Lunar Chronicles Book 3)",
+        "We Are Legion (We Are Bob)",
+        "Cooking Basics (2nd Edition)",
+        # The label is not at the end, or is all there is.
+        "(The Empyrean, #1) Fourth Wing",
+        "(The Empyrean, #1)",
+        # A volume titled as its series is the first one: these are later volumes.
+        "Saga (Saga, #2)",
+        "Saga (Saga, #1.5)",
+        "x" * (MAX_TITLE_CHARS + 1) + " (Series, #1)",
+        "",
+        None,
+        7,
+    ],
+)
+def test_without_series_label_leaves_every_other_title_alone(title):
+    assert without_series_label(title) is None
+
+
+@pytest.mark.parametrize(
+    "title", ["(a" * 250, "(" + "a" * 499, " " * 500, "(a, #" * 100, "(" + "a, " * 160 + "#", "a (b, #1" * 60]
+)
+def test_a_pathological_title_is_cheap_to_strip(title):
+    """Catalog titles are web-derived text and this runs on every candidate of a lookup."""
+    import time
+
+    started = time.perf_counter()
+    without_series_label(title)
+    assert time.perf_counter() - started < 0.5

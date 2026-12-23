@@ -27,18 +27,6 @@ def test_enrich_fast_opts_out_of_fallback_tropes(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def query(self, *a, **k):
-            return self
-
-        def join(self, *a, **k):
-            return self
-
-        def filter(self, *a, **k):
-            return self
-
-        def first(self):
-            return None
-
         def flush(self):
             pass
 
@@ -50,6 +38,7 @@ def test_enrich_fast_opts_out_of_fallback_tropes(monkeypatch):
         def execute(self, *a, **k):
             pass
 
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
     monkeypatch.setattr(two_phase, "_run_scouts", fake_run_scouts)
     monkeypatch.setattr(two_phase, "_persist_row", fake_persist_row)
     monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: None)
