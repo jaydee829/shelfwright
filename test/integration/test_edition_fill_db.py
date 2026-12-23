@@ -60,17 +60,36 @@ def client(manager, monkeypatch):
     return TestClient(api_main.app)
 
 
+class _NothingFound:
+    """The completion scouts when no source knows the edition: the pass answers "empty"."""
+
+    def enrich(self, title, author, format="Paperback", **kwargs):
+        return {}
+
+
 @pytest.fixture
-def queued(monkeypatch) -> list[tuple]:
-    """Every edition fill queued, as (work id, format, user id)."""
+def queued(manager, monkeypatch):
+    """Every edition fill queued, as (work id, format, user id).
+
+    PR #307 review: each enqueue is also a probe on the REAL session manager, for every path
+    these tests drive. At the moment the task is queued, no connection is checked out of the
+    pool, and the pass the task names is run on the spot: it must see the edition, so it must
+    not answer "missing". (The scouts find nothing here, so it answers "empty" and writes
+    nothing.) `edition_fill.request` swallows whatever its enqueue raises, so the probe
+    records what it saw and the fixture asserts it when the test ends."""
     tasks: list[tuple] = []
+    probes: list[tuple] = []
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _NothingFound())
 
     def _enqueue(work_id, fmt, user_id=None, schedule_time=None):
+        checked_out = manager.engine.pool.checkedout()
+        probes.append((checked_out, two_phase.complete_edition(UUID(work_id), fmt)))
         tasks.append((work_id, fmt, user_id))
         return True
 
     monkeypatch.setattr(edition_fill, "enqueue_edition_completion", _enqueue)
-    return tasks
+    yield tasks
+    assert probes == [(0, "empty")] * len(tasks)
 
 
 @pytest.fixture
@@ -226,7 +245,13 @@ def test_the_queued_fill_finds_the_edition_start_reading_created_and_fills_it(cl
     class _Completion:
         def enrich(self, title, author, format="Paperback", **kwargs):
             assert (title, author, format) == (TITLE, AUTHOR, "audiobook")
-            return {"isbn_13": "9789876543217", "audio_minutes": 615, "narrator_names": ["Odile Brandt"]}
+            return {
+                "isbn_13": "9789876543217",
+                "audio_minutes": 615,
+                "publication_date": "2022-09-13",
+                "narrator_names": ["Odile Brandt"],
+                "source_priority": ["HardcoverScout"],
+            }
 
     style_requests = []
     monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _Completion())
@@ -239,7 +264,38 @@ def test_the_queued_fill_finds_the_edition_start_reading_created_and_fills_it(cl
     assert editions["ebook"] == ebook
     audiobook = editions["audiobook"]
     assert (audiobook["isbn_13"], audiobook["audio_minutes"], audiobook["narrators"]) == ("9789876543217", 615, 1)
+    # PR #307 review: the pass only ever meets an edition that exists, and used to drop the date.
+    assert audiobook["publication_date"] == date(2022, 9, 13)
+    assert audiobook["page_count"] is None
     assert style_requests == [work_id]  # an audiobook edition with a narrator: its style scout is asked for
+
+
+def test_the_fill_dates_only_an_edition_that_has_no_date(manager, monkeypatch):
+    """PR #307 review: a stored date is never replaced, and an implausible one is not stored."""
+    work_id = _book(manager)  # its ebook edition is dated 2021-03-04
+    with manager.get_session() as s:
+        s.add(Edition(work_id=work_id, format="paperback"))
+    payload = {"page_count": 430, "publication_date": "2019-12-16", "source_priority": ["HardcoverScout"]}
+
+    class _Completion:
+        def enrich(self, title, author, format="Paperback", **kwargs):
+            return dict(payload)
+
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: _Completion())
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+    assert two_phase.complete_edition(work_id, "paperback") == "done"
+    editions = _editions(manager, work_id)
+    assert (editions["ebook"]["publication_date"], editions["ebook"]["page_count"]) == (date(2021, 3, 4), 430)
+    assert (editions["paperback"]["publication_date"], editions["paperback"]["page_count"]) == (date(2019, 12, 16), 430)
+
+    with manager.get_session() as s:
+        s.add(Edition(work_id=work_id, format="hardcover"))
+    payload["publication_date"] = "0180-01-01"  # the work's own first year, not an edition's date
+
+    assert two_phase.complete_edition(work_id, "hardcover") == "done"
+    hardcover = _editions(manager, work_id)["hardcover"]
+    assert (hardcover["publication_date"], hardcover["page_count"]) == (None, 430)
 
 
 # --- nothing is queued when nothing was created ---------------------------------------------------

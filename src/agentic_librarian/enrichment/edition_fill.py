@@ -19,18 +19,32 @@ owns the block has returned): `get_session` commits on a clean exit and raises w
 commit fails, so `request` runs only once the edition is committed, and with the session
 closed (the enqueue is a network call; no pooled connection is held for it).
 
-Only the action that created the edition queues its fill. An edition that already existed
-is left alone, even when it is empty.
+Of the paths here (Start reading, a logged read), only the one that created the edition
+queues its fill; an edition they find already there is left alone, even when it is empty.
+The history format edit (api/main.py) is the other caller of the pass and decides
+differently: it queues when the edition it moves an entry ONTO lacks an ISBN, or is an
+audiobook with no narrators, whoever created it.
 
-RESIDUALS.
-- `request` is best-effort. With no queue configured, or when Cloud Tasks refuses the task,
-  the edition stays empty and nothing here tries again: a later read in that format finds
-  the edition and queues nothing. A history format edit onto it does queue the pass (it
-  checks the edition's details, not who created it).
-- The pass itself ends "empty" when no source knows the edition, and is not retried.
-- A crash between the commit and `request` loses the task the same way.
+HOW A FILL IS LOST FOR GOOD. Nothing here queues a fill a second time, and there is no
+sweep for editions (the deep pass has one; this pass does not). The fill is lost when:
+- no queue is configured (`request` answers False);
+- the enqueue fails: one attempt with a 5 s deadline, and one more only when Cloud Tasks
+  answers UNAVAILABLE (`tasks.enqueue_edition_completion`); any other error, or the second
+  UNAVAILABLE, is logged here and dropped;
+- the process dies between the commit and `request`;
+- the pass answers "empty". That is what it answers when no source knows the edition, and
+  ALSO when every scout failed transiently (`ScoutManager.enrich` swallows each scout's
+  error and returns nothing); the endpoint answers 200 and the task is done;
+- the task arrives over budget (the reader's daily one, or the global one) and the
+  endpoint's re-enqueue for the next day fails: it logs "dropping to the requeue sweep"
+  (api/internal.py), which for an edition is nothing.
+After any of these the edition stays as it is. A later read or Start in that format finds
+it and queues nothing. A history format edit onto it queues the pass again, and so would
+the operator pass over empty editions described in GH #304 (not built).
+
+ALSO.
 - `request` runs in the reader's request, before the response: a slow Cloud Tasks delays
-  the answer by up to the client's own deadline, as it does for the history format edit.
+  the answer by up to two enqueue deadlines, as it does for the history format edit.
 """
 
 from __future__ import annotations

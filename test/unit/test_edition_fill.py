@@ -611,3 +611,205 @@ def test_the_fast_pass_persists_the_edition_in_the_format_it_was_asked_for(fmt):
     row = two_phase._run_scouts(_Scouts(), title=TITLE, author=AUTHOR, fmt=fmt, write_fallback_tropes=False)
 
     assert (row["format"], row["isbn_13"], row["page_count"]) == (fmt, "9781234567897", 412)
+
+
+# --- every door that logs a read, with its caller's own sessions counted (PR #307 review) --------
+#
+# The cases above measure add_read_event's own session. These drive it through each caller,
+# with the caller's manager and add_read_event's on ONE timeline: a caller that held a session
+# around the call would show as a session open while the task is queued.
+
+
+@pytest.fixture
+def logged_read(monkeypatch, timeline):
+    """The real add_read_event over a counting manager, creating its edition, with nothing
+    on the reader's list or picks."""
+    monkeypatch.setattr(two_phase.toread, "mark_finished", lambda s, **k: False)
+    monkeypatch.setattr(two_phase, "_resolve_active_pick", lambda s, **k: False)
+    monkeypatch.setattr(two_phase, "db_manager", _CountingManager(timeline, _read_session()))
+    monkeypatch.setattr(two_phase, "enrich_fast", lambda title, author, fmt="ebook": (WORK_ID, False))
+    return _edition_lookup(monkeypatch, two_phase, created=True)
+
+
+def test_a_read_logged_through_the_librarians_status_tool_queues_after_both_sessions_have_closed(
+    timeline, queue, chat, logged_read
+):
+    reply = server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="Paperback")
+
+    assert reply == f"Successfully updated status for '{TITLE}' to read."
+    assert [keys for _session, _model, keys in logged_read] == [{"work_id": WORK_ID, "format": "paperback"}]
+    assert timeline.events == ["commit", "commit", "queue"]  # the tool's lookup, the read, then the task
+    assert queue == [_task("paperback")]  # open_sessions == 0
+
+
+def test_a_read_logged_through_the_librarians_history_tool_queues_after_its_session_has_closed(
+    timeline, queue, logged_read
+):
+    reply = server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", rating=4, format="Hardback")
+
+    assert reply.startswith(f"Added '{TITLE}' to your reading history")
+    assert timeline.events == ["commit", "queue"]
+    assert queue == [_task("hardcover")]
+
+
+def test_a_read_logged_by_finishing_from_the_list_queues_with_no_session_of_the_routes_open(
+    monkeypatch, timeline, queue, logged_read
+):
+    entry = SimpleNamespace(state="reading", work_id=WORK_ID, format="audiobook")
+    monkeypatch.setattr(service, "get_entry", lambda session, **kwargs: entry)
+    monkeypatch.setattr(api, "_load_payload", lambda session, user_id, entry_id: {"id": str(entry_id)})
+    monkeypatch.setattr(api, "db_manager", _CountingManager(timeline))
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides,
+        auth.get_current_user,
+        lambda: auth.AuthenticatedUser(id=ME, email="reader@example.test"),
+    )
+
+    resp = TestClient(api_main.app).post(f"/api/to-read/{ENTRY_ID}/finish", json={"date_completed": "2024-05-01"})
+
+    assert resp.status_code == 200
+    assert (resp.json()["entry"], resp.json()["read_number"], resp.json()["already_logged"]) == (
+        {"id": str(ENTRY_ID)},
+        1,
+        False,
+    )
+    # The route reads the entry, the read commits, the task is queued, the route reads back.
+    assert timeline.events == ["commit", "commit", "queue", "commit"]
+    assert queue == [_task("audiobook")]
+
+
+def test_a_read_logged_through_post_books_queues_after_its_session_has_closed(
+    monkeypatch, timeline, queue, logged_read
+):
+    monkeypatch.setitem(
+        api_main.app.dependency_overrides,
+        auth.get_current_user,
+        lambda: auth.AuthenticatedUser(id=ME, email="reader@example.test"),
+    )
+    body = {"title": TITLE, "author": AUTHOR, "format": "paperback", "date_completed": "2024-05-01"}
+
+    resp = TestClient(api_main.app).post("/api/books", json=body)
+
+    assert (resp.status_code, resp.json()["already_logged"]) == (200, False)
+    assert timeline.events == ["commit", "queue"]
+    assert queue == [_task("paperback")]
+
+
+def test_a_read_logged_by_the_import_worker_queues_with_no_session_of_the_workers_open(
+    monkeypatch, timeline, queue, logged_read
+):
+    row = SimpleNamespace(
+        status="pending",
+        raw_title=TITLE,
+        raw_author=AUTHOR,
+        raw_format="Audible Audio",
+        date_completed=date(2024, 3, 9),
+        rating=None,
+        notes=None,
+        destination="history",
+        shelf="read",
+        user_id=ME,
+        outcome=None,
+        work_id=None,
+    )
+
+    def configure(session):
+        session.get.return_value = row
+
+    monkeypatch.setattr(worker, "db_manager", _CountingManager(timeline, configure))
+    monkeypatch.setattr(worker, "enqueue_enrichment", _raise_if_called("a deep pass for a work that existed"))
+
+    assert worker.process_import_row(uuid4()) == "done"
+
+    assert (row.status, row.outcome, row.work_id) == ("done", "linked", WORK_ID)
+    # The worker claims the row, the read commits, the task is queued, the worker finishes the row.
+    assert timeline.events == ["commit", "commit", "queue", "commit"]
+    assert queue == [_task("audiobook")]  # for the row's reader, with no session open
+
+
+def _raise_if_called(what: str):
+    def _refuse(*args, **kwargs):
+        raise AssertionError(what)
+
+    return _refuse
+
+
+# --- the eval harness's queue guard (PR #307 review) ----------------------------------------------
+#
+# `evals.suite.recording_enrichment` exists because a real enqueue from an eval run would
+# reach prod's queue. Before GH #304 no chat tool could reach the completion enqueue, so the
+# guard replaced only `enqueue_enrichment`. An eval case that starts a book as an audiobook,
+# or logs a read in a new format, now can.
+
+
+@pytest.fixture
+def prod_queue_in_the_environment(monkeypatch):
+    """A host whose environment holds the Cloud Tasks variables: the real enqueue would put a
+    task on that queue. Returns the client it would use, so a test can see it was never used."""
+    monkeypatch.setenv("CLOUD_TASKS_QUEUE", "projects/prod/locations/us-central1/queues/enrich")
+    monkeypatch.setenv("ENRICH_TARGET_BASE_URL", "https://prod.example.run.app")
+    monkeypatch.setenv("ENRICH_INVOKER_SA", "queue@prod.iam.gserviceaccount.com")
+    client = MagicMock()
+    monkeypatch.setattr(tasks, "_client", lambda: client)
+    return client
+
+
+def test_an_eval_case_that_starts_a_book_as_an_audiobook_never_reaches_the_real_queue(
+    monkeypatch, timeline, chat, prod_queue_in_the_environment
+):
+    from agentic_librarian.evals import suite
+
+    _edition_lookup(monkeypatch, edition_fill, created=True)
+    real = edition_fill.enqueue_edition_completion
+
+    with suite.recording_enrichment() as recorder:
+        reply = server.update_reading_status(TITLE, AUTHOR, "reading", format="audiobook")
+
+    assert reply.startswith(f"Marked '{TITLE}' as reading (audiobook)")
+    prod_queue_in_the_environment.create_task.assert_not_called()
+    assert recorder.completions == [(str(WORK_ID), "audiobook", str(ME))]
+    assert recorder.calls == []  # the deep-pass record is a separate list, as before
+    assert edition_fill.enqueue_edition_completion is real  # put back when the run ends
+
+
+def test_an_eval_case_that_logs_a_read_in_a_new_format_never_reaches_the_real_queue(
+    timeline, logged_read, prod_queue_in_the_environment
+):
+    from agentic_librarian.evals import suite
+
+    with suite.recording_enrichment() as recorder:
+        reply = server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", format="paperback")
+
+    assert reply.startswith(f"Added '{TITLE}' to your reading history")
+    prod_queue_in_the_environment.create_task.assert_not_called()
+    assert recorder.completions == [(str(WORK_ID), "paperback", str(ME))]
+
+
+def test_the_eval_guard_on_the_completion_queue_stays_while_a_case_is_still_in_flight(
+    monkeypatch, prod_queue_in_the_environment
+):
+    """The harness's rule for the deep-pass guard, kept for this one: a case still running
+    when the run ends would reach the real queue if the guard were lifted under it."""
+    from agentic_librarian.evals import suite
+
+    real = edition_fill.enqueue_edition_completion
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", real)  # restored after the test
+
+    with suite.recording_enrichment(held=lambda: True) as recorder:
+        pass
+
+    assert edition_fill.enqueue_edition_completion is not real
+    assert edition_fill.request(WORK_ID, "audiobook", user_id=ME) is True
+    assert recorder.completions == [(str(WORK_ID), "audiobook", str(ME))]
+    prod_queue_in_the_environment.create_task.assert_not_called()
+
+
+def test_the_eval_guard_is_lifted_when_the_run_fails(prod_queue_in_the_environment):
+    from agentic_librarian.evals import suite
+
+    real = edition_fill.enqueue_edition_completion
+
+    with pytest.raises(RuntimeError, match="boom"), suite.recording_enrichment():
+        raise RuntimeError("boom")
+
+    assert edition_fill.enqueue_edition_completion is real

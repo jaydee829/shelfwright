@@ -143,7 +143,11 @@ def enrich(
     with ctx:
         result = two_phase.enrich_deep(work_id)
     if result == "missing":
-        # Non-retryable: the work no longer exists. 404 stops Cloud Tasks from retrying.
+        # Nothing a retry would change: the work is gone, or the pass stored nothing. The 404
+        # does NOT stop the queue, though: Cloud Tasks retries every response outside 200-299
+        # (its HttpRequest documentation; not observed on this queue), up to the queue's
+        # --max-attempts=12 (infra/08-cloud-tasks.sh). A gone work answers each redelivery
+        # from one short read; a pass whose persist stored nothing runs its scouts each time.
         raise HTTPException(status_code=404, detail="work not found")
     if result == "redirected":
         # GH #141: the pass completed but persist landed its data on a different (twin) work
@@ -187,14 +191,21 @@ def complete_edition(
     authorization: str | None = Header(None),  # noqa: B008
     user_id: UUID | None = Query(None),  # noqa: B008
 ):
-    """Format-completion pass target (history-format-edit spec). Same OIDC gate as
-    /internal/enrich. 'missing' → 404 (non-retryable: work/edition gone); 'empty' and
-    'done' → 200 (final — no retry economics here, the history edit is already saved).
+    """Format-completion pass target (history-format-edit spec; since GH #304 also queued
+    for an edition a Start reading or a logged read created). Same OIDC gate as
+    /internal/enrich. 'empty' and 'done' → 200 (final — no retry economics here, what the
+    reader did is already saved). 'missing' → 404: the work, its author or the edition is
+    not there, and a retry would not change that. The 404 does NOT stop the queue: Cloud
+    Tasks retries every response outside 200-299 (its HttpRequest documentation; not
+    observed on this queue), up to the queue's --max-attempts=12 (infra/08-cloud-tasks.sh).
+    Each redelivery of a 'missing' is one short read and no scout call.
 
     'empty' INCLUDES the all-scouts-failed case: ScoutManager.enrich swallows each scout's
     exception internally and returns {} when nobody contributed (the GH #98 guard), so a
     transient outage of every scout resolves to 'empty' → 200, NOT to a retry. That is
-    deliberate — the entry is already saved and a later format change re-triggers completion.
+    deliberate, and it loses the fill: the pass is queued for the edition again only by a
+    history format edit onto it. A later read or Start reading in that format finds the
+    edition and queues nothing, and no sweep covers editions (enrichment/edition_fill.py).
     A 500 → normal Cloud Tasks retry only fires for a failure OUTSIDE the scout manager
     (persist/DB error) propagating uncaught, never for the scouts merely finding nothing."""
     _require_queue_caller(authorization)
@@ -205,7 +216,9 @@ def complete_edition(
             requeued = enqueue_edition_completion(
                 str(work_id), format, user_id=str(user_id) if user_id is not None else None, schedule_time=when
             )
-        except Exception:  # noqa: BLE001 - deferral is best-effort; the sweep is the backstop
+        # No sweep covers editions (the warning below says "requeue sweep"; there is none for
+        # this pass): a deferral that cannot be queued loses the fill (enrichment/edition_fill.py).
+        except Exception:  # noqa: BLE001 - deferral is best-effort
             logger.exception("deferral re-enqueue failed for work %s format %s", work_id, format)
             requeued = False
         if not requeued:
@@ -237,7 +250,11 @@ def import_row(row_id: UUID, authorization: str | None = Header(None)):  # noqa:
     try:
         result = worker.process_import_row(row_id)
     except LookupError as e:
-        # Non-retryable: the row is gone. 404 stops Cloud Tasks from retrying.
+        # The row is gone, and a retry would not bring it back. The 404 does NOT stop the
+        # queue, though: Cloud Tasks retries every response outside 200-299 (its HttpRequest
+        # documentation; not observed on this queue). infra/08-cloud-tasks.sh sets no
+        # --max-attempts for the import queue, so the service's own limit applies. Each
+        # redelivery ends here again after one short read.
         raise HTTPException(status_code=404, detail="import row not found") from e
     return {"row_id": str(row_id), "result": result}
 
