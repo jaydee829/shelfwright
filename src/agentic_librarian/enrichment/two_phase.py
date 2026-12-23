@@ -50,6 +50,7 @@ from agentic_librarian.orchestration.definitions import (
     create_fast_scout_manager,
 )
 from agentic_librarian.scouts.narrators import name_words
+from agentic_librarian.scouts.record_guard import is_derivative, strip_labels
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import settings as style_settings
@@ -86,6 +87,13 @@ def _normalized_col(col):
 #   (`title_match.without_series_label`): "Fourth Wing" is "Fourth Wing (The Empyrean, #1)".
 #   One side always counts in full, so two titles that only share what is in front of their
 #   labels are different books.
+#   A trailing label that says what kind of book or which edition it is, not which book
+#   (`record_guard.strip_labels`, the scouts' closed list: ": A Novel", ": A Memoir", ": Stories",
+#   "Collector's Edition"), is dropped from BOTH titles before that comparison: "First Lie Wins"
+#   is "First Lie Wins: A Novel". The same list also drops ": A Graphic Novel", which is another
+#   book, so a match that needs a label dropped is refused when either title is a derivative of
+#   the other by the scouts' own check (`record_guard.is_derivative`: graphic novel, manga,
+#   adaptation, companion, summary, ...). No other subtitle is dropped.
 # - AUTHOR: one of the work's contributors has the same name once case, spacing and
 #   punctuation are removed, and accents that are separate marks once decomposed (é, ö, ñ)
 #   (`scouts.narrators.name_words`, joined): "James S.A. Corey" is "James S. A. Corey", "CG
@@ -107,10 +115,12 @@ def _normalized_col(col):
 #   Narrowing by name in SQL would need the name fold written a second time, in SQL
 #   (Postgres has `normalize()` and the `unaccent` extension), and the two kept in step: a
 #   difference between them is a row the rule accepts and the query never returns.
-# - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History", and so
-#   "First Lie Wins" is not "First Lie Wins: A Novel" either. `record_guard.strip_labels` holds
-#   a closed list of such kind-of-book labels, but it also drops ": A Graphic Novel" and is
-#   safe for the scouts only behind their derivative check; not used here.
+# - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History". Only the
+#   closed list of kind-of-book and edition labels is dropped, and both are lists: a kind not
+#   listed (": A Fable") is a miss, and a derivative worded with none of the listed words
+#   (": An Illustrated Retelling Story") would match the book it retells.
+# - Two books by one author that differ only by such a label ("X: A Novel" / "X: A Memoir",
+#   "X" / "X: Stories") are one work.
 # - A series label worded another way ("(Lunar Chronicles Book 3)", no "#") is part of the
 #   title, and two titles carrying different labels never match.
 # - `fold_title` drops symbols, so titles that differ only by one are one book here: "C++: The
@@ -123,31 +133,68 @@ def _normalized_col(col):
 #   alike; they are taken for one author only when the title matches as well.
 # - A name with other words is another credit ("Jamie Carrow" / "Jamie S. A. Carrow"; "Carrow,
 #   Jamie"). The lookup attaches a request to a work with no review.
-# - A book's other titles (UK and US) are different titles here.
+# - A book's other titles (UK and US: "Rivers of London" / "Midnight Riot") are different
+#   titles to the FIRST lookup, which has only what was asked for. The re-check after the
+#   scouts also looks under the titles the accepted catalog records give the book (`also`;
+#   `record_guard.other_titles`), each by this same rule and in full. That covers a book only
+#   when a source lists the stored title: Hardcover's alternative titles are trusted as given,
+#   Google Books and a web-search record list none, and a request the first lookup answers
+#   from a wrong work never reaches it.
 # - Two different books with one title by one author are one work, as before.
-# - This finds an existing WORK. A new book by an author spelled another way still gets a new
-#   author row: persist matches author rows by case only (ADR-082).
+# - This finds an existing WORK. Which author ROW a new book is credited to is persist's
+#   decision (`persist.find_person`): the one existing row with the same `_author_key`, or a
+#   new row when none or several have it (ADR-082 as amended).
 
 
 class _TitleKeys(NamedTuple):
-    """What a title is compared on: in full, and without its series label (None when it
-    carries none)."""
+    """What a title is compared on.
+
+    Attributes:
+        full: The title in full.
+        unlabelled: Without its series label; None when it carries none.
+        plain: `full` once a trailing kind-of-book or edition label is dropped; equal to
+            `full` for a title with none.
+        plain_unlabelled: `unlabelled` likewise; None when the title carries no series label.
+        title: The title as written, for the derivative check.
+    """
 
     full: str
     unlabelled: str | None
+    plain: str
+    plain_unlabelled: str | None
+    title: str
+
+    def forms(self) -> set[str]:
+        """Every folded form two titles can match on."""
+        return {form for form in (self.full, self.unlabelled, self.plain, self.plain_unlabelled) if form is not None}
 
 
 def _title_keys(title: str) -> _TitleKeys:
     # Imported here: title_match imports this module.
     from agentic_librarian.pitches.title_match import fold_title, without_series_label
 
-    base = without_series_label(title)
+    written = title if isinstance(title, str) else ""
+    base = without_series_label(written)
     # A title with no letter or digit folds to nothing: compared as written, it matches only itself.
-    return _TitleKeys(fold_title(title) or _normalize(title), fold_title(base) if base is not None else None)
+    full = fold_title(written) or _normalize(written)
+    unlabelled = fold_title(base) if base is not None else None
+    return _TitleKeys(
+        full,
+        unlabelled,
+        fold_title(strip_labels(written)) or full,
+        (fold_title(strip_labels(base)) or unlabelled) if base is not None else None,
+        written,
+    )
 
 
 def _same_title(a: _TitleKeys, b: _TitleKeys) -> bool:
-    return a.full == b.full or a.full == b.unlabelled or b.full == a.unlabelled
+    if a.full == b.full or a.full == b.unlabelled or b.full == a.unlabelled:
+        return True
+    if a.plain == b.plain or a.plain == b.plain_unlabelled or b.plain == a.plain_unlabelled:
+        # Only a dropped kind or edition label makes these equal, and the list that drops
+        # ": A Novel" drops ": A Graphic Novel" too.
+        return not (is_derivative(a.title, b.title) or is_derivative(b.title, a.title))
+    return False
 
 
 def _author_key(name: str) -> str:
@@ -155,22 +202,33 @@ def _author_key(name: str) -> str:
     return "".join(name_words(name)) or _normalize(name)
 
 
-def _creation_lock_keys(title: str, author: str) -> list[str]:
-    """The keys concurrent creators of one book serialize on (GH #95), sorted: the title in
-    full and, when it carries a series label, without it, each with the author's key.
+def _creation_lock_keys(title: str, author: str, also: Iterable[str] = ()) -> list[str]:
+    """The keys concurrent creators of one book serialize on (GH #95), sorted: every form the
+    title can match on (`_TitleKeys.forms`: in full, without its series label, and each of
+    those without a kind or edition label), and the same forms of every title in `also`, each
+    with the author's key.
 
     Two titles the lookup treats as one book (`_same_title`) always have a key in common,
     given the same author key, so their creators wait for each other and the second one's
-    re-check sees the first one's row. Taking the keys in sorted order keeps two creators
-    that hold two keys each from deadlocking.
+    re-check sees the first one's row. Taking the keys in sorted order keeps creators that
+    hold several keys each from deadlocking.
 
-    Residuals: volumes that share the title in front of their labels share a key too (they
-    only wait for each other); and a second work can still be created by a path that does not
-    come through `enrich_fast`.
+    `also` is what the re-check additionally looks under (the book's other titles). A match
+    found that way shares a key with the creator it found, because that creator holds the
+    keys of the title it asked for, which is the title it stored.
+
+    Residuals:
+    - Two creators of one book under two of its titles wait for each other only when at
+      least one of them was given the other's title by its scouts. When neither was (the
+      source that lists the other title answered neither, or lists it for neither), they
+      share no key and both create the book, as before this had `also`.
+    - Titles that only share a form in front of their labels share a key too (two volumes,
+      "X: A Novel" and "X: A Graphic Novel"); they only wait for each other.
+    - A second work can still be created by a path that does not come through `enrich_fast`.
     """
-    keys = _title_keys(title)
     author_key = _author_key(author)
-    return sorted({f"{key}|{author_key}" for key in keys if key is not None})
+    forms = {form for each in (title, *also) for form in _title_keys(each).forms()}
+    return sorted(f"{form}|{author_key}" for form in forms)
 
 
 def author_names_select() -> Select:
@@ -251,16 +309,22 @@ def matching_work_id(rows: Iterable[tuple[UUID, str, str]], title: str, author: 
     return next(iter(matching_work_ids(rows, title, author)), None)
 
 
-def find_work_matches(session: Session, title: str, author: str, *, role: str | None = None) -> list[WorkMatch]:
+def find_work_matches(
+    session: Session, title: str, author: str, *, role: str | None = None, also: Iterable[str] = ()
+) -> list[WorkMatch]:
     """The catalog works that are `title` by `author`, best first; usually one.
 
-    Two queries (see above); one when no author's name matches, none for a blank author.
+    Two queries (see above), whatever `also` holds; one when no author's name matches, none
+    for a blank author.
 
     Args:
         session: An open session.
         title: The title asked for.
         author: The author asked for.
         role: Only a contributor credited in this role counts; any role when None.
+        also: Other titles of the same book (`record_guard.other_titles`). The works found
+            under them, each by the same rule, follow the works found under `title`, in the
+            order the titles are given; none of them is `spelled_as_asked`.
     """
     if not (author or "").strip():
         return []
@@ -270,17 +334,34 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
     ]
     if not author_ids:
         return []
-    return matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
+    rows = session.execute(works_by_authors_select(author_ids, role)).all()
+    matches = matching_works(rows, title, author)
+    found = {match.work_id for match in matches}
+    for other in also:
+        for match in matching_works(rows, other, author):
+            if match.work_id not in found:
+                found.add(match.work_id)
+                matches.append(WorkMatch(match.work_id, spelled_as_asked=False))
+    return matches
 
 
-def find_existing_works(session: Session, title: str, author: str, *, role: str | None = None) -> list[UUID]:
+def find_existing_works(
+    session: Session, title: str, author: str, *, role: str | None = None, also: Iterable[str] = ()
+) -> list[UUID]:
     """The ids of `find_work_matches`, in its order."""
-    return [match.work_id for match in find_work_matches(session, title, author, role=role)]
+    return [match.work_id for match in find_work_matches(session, title, author, role=role, also=also)]
 
 
-def find_existing_work(session: Session, title: str, author: str) -> UUID | None:
+def find_existing_work(session: Session, title: str, author: str, *, also: Iterable[str] = ()) -> UUID | None:
     """The id of the catalog work that is `title` by `author`, or None (`find_existing_works`)."""
-    return next(iter(find_existing_works(session, title, author)), None)
+    return next(iter(find_existing_works(session, title, author, also=also)), None)
+
+
+def _other_titles(row: dict) -> list[str]:
+    """The other titles the scouts found for the book in `row` (the merge's `other_titles`,
+    GH #285), taken out of the row: persist has no use for them."""
+    titles = row.pop("other_titles", None)
+    return [title for title in titles if isinstance(title, str) and title.strip()] if isinstance(titles, list) else []
 
 
 def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tropes: bool = True) -> dict | None:
@@ -380,14 +461,17 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
         search_id, search_outcome = rescued.search_id, rescued.outcome
 
     _warm_embeddings(row)
+    # GH #285: a book published under two titles. The first lookup had only the title asked
+    # for; the records the scouts accepted as this book say what else it is called.
+    also = _other_titles(row)
 
     with db_manager.get_session() as session:
         if session.get_bind().dialect.name == "postgresql":
             # GH #95: works can't carry a cross-table unique (title+author spans tables) —
             # serialize concurrent same-book creators instead. xact-scoped: released on commit.
-            for key in _creation_lock_keys(title, author):
+            for key in _creation_lock_keys(title, author, also):
                 session.execute(sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
-        existing_id = find_existing_work(session, title, author)  # dedup re-check (#94/#95)
+        existing_id = find_existing_work(session, title, author, also=also)  # dedup re-check (#94/#95)
         if existing_id is not None:
             web_fallback.mark(session, search_id, web_fallback.EXISTING, existing_id)
             return existing_id, False

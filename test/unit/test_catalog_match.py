@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.enrichment import two_phase
+from agentic_librarian.scouts import metadata_scout as md_scout
 
 FIRST = UUID("00000000-0000-0000-0000-00000000000a")
 SECOND = UUID("00000000-0000-0000-0000-00000000000b")
@@ -137,12 +138,66 @@ def test_a_subtitle_or_another_volume_is_not_the_existing_work(catalog_title, as
     assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
 
 
-def test_a_kind_of_book_subtitle_is_still_part_of_the_title():
-    """Left out on purpose (see the residuals in two_phase): no subtitle is dropped, so the
-    Mistborn case cannot be reached through a list that grows."""
-    rows = [(FIRST, "First Lie Told: A Novel", AUTHOR)]
+@pytest.mark.parametrize(
+    ("catalog_title", "asked_title"),
+    [
+        ("First Lie Told: A Novel", "First Lie Told"),
+        ("First Lie Told", "First Lie Told: A Novel"),
+        ("First Lie Told: a novel", "First Lie Told : A Novel"),
+        ("First Lie Told: A Memoir", "First Lie Told"),
+        ("First Lie Told: An Epic Fantasy Adventure", "First Lie Told"),
+        ("First Lie Told: Stories", "First Lie Told"),
+        ("First Lie Told Collector's Edition", "First Lie Told"),
+        # The kind label under a series label, and against one.
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
+    ],
+)
+def test_a_kind_of_book_label_is_not_part_of_the_title(catalog_title, asked_title):
+    """Prod held "First Lie Wins" beside "First Lie Wins: A Novel". The label says what kind of
+    book it is, not which: the closed list the scouts already use (`record_guard.strip_labels`)
+    is dropped from both titles."""
+    rows = [(FIRST, catalog_title, AUTHOR)]
 
-    assert two_phase.matching_work_id(rows, "First Lie Told", AUTHOR) is None
+    assert two_phase.matching_work_id(rows, asked_title, AUTHOR) == FIRST
+
+
+@pytest.mark.parametrize(
+    ("catalog_title", "asked_title"),
+    [
+        # The same list also drops ": A Graphic Novel", which is another book: the scouts'
+        # derivative check stands in front of it here as it does there.
+        ("First Lie Told: A Graphic Novel", "First Lie Told"),
+        ("First Lie Told", "First Lie Told: A Graphic Novel"),
+        ("First Lie Told: A Graphic Novel", "First Lie Told: A Novel"),
+        ("First Lie Told: A Manga Adventure", "First Lie Told"),
+        ("First Lie Told: An Unofficial Companion Story", "First Lie Told"),
+        # No general subtitle stripping.
+        ("Mistborn: Secret History", "Mistborn"),
+        ("Mistborn", "Mistborn: Secret History"),
+        ("First Lie Told: The Novel of the Year", "First Lie Told"),
+        ("First Lie Told: A Novel Approach to Lying", "First Lie Told"),
+        ("First Lie Told: A Novel", "Second Lie Told: A Novel"),
+        # Two volumes stay two books whatever label follows them.
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel (The Cindermarch, #2)"),
+    ],
+)
+def test_a_label_that_names_another_book_or_a_real_subtitle_is_still_part_of_the_title(catalog_title, asked_title):
+    rows = [(FIRST, catalog_title, AUTHOR)]
+
+    assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
+
+
+def test_two_copies_of_the_same_graphic_novel_are_one_work():
+    rows = [(FIRST, "First Lie Told: A Graphic Novel", AUTHOR)]
+
+    assert two_phase.matching_work_id(rows, "first lie told: a graphic novel", AUTHOR) == FIRST
+
+
+def test_a_whole_title_match_wins_over_a_match_without_the_kind_label():
+    rows = [(FIRST, "First Lie Told: A Novel", AUTHOR), (SECOND, "First Lie Told", AUTHOR)]
+
+    assert two_phase.matching_work_ids(rows, "first lie told", AUTHOR) == [SECOND, FIRST]
 
 
 def test_any_contributor_of_the_work_can_be_the_author_asked_for():
@@ -491,6 +546,10 @@ def test_every_creation_lock_key_is_taken_before_the_recheck_reads(monkeypatch):
         ("Emberwing The Cindermarch 1", "Emberwing (The Cindermarch, #1)"),
         ("Butcher and Blackbird", "Butcher & Blackbird (The Ruinous Love Trilogy, #1)"),
         ("Les Miserables", "Les Misérables"),
+        ("First Lie Told", "First Lie Told: A Novel"),
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
+        ("First Lie Told Collector's Edition", "First Lie Told: A Memoir"),
     ],
 )
 def test_every_pair_the_lookup_treats_as_one_book_shares_a_creation_lock(one, other):
@@ -511,3 +570,183 @@ def test_two_volumes_that_only_share_their_base_title_do_not_match_but_do_share_
 
     assert two_phase.matching_work_id([(FIRST, first, AUTHOR)], second, AUTHOR) is None
     assert set(two_phase._creation_lock_keys(first, AUTHOR)) & set(two_phase._creation_lock_keys(second, AUTHOR))
+
+
+# --- a book published under two titles (GH #285) ------------------------------------------------
+#
+# The eval runs of 2026-12-16 asked for "Rivers of London" while the catalog held the book as
+# "Midnight Riot". Made up here: "The Lantern Tide" (one country) / "Midnight Ferry" (another).
+
+UK, US = "The Lantern Tide", "Midnight Ferry"
+THIRD = UUID("00000000-0000-0000-0000-00000000000c")
+
+
+def _lookup(works, title: str, also) -> list[two_phase.WorkMatch]:
+    return two_phase.find_work_matches(_Session(AUTHORS, works), title, AUTHOR, also=also)
+
+
+def test_a_book_is_found_under_its_other_title():
+    assert _lookup([(FIRST, US, AUTHOR)], UK, [US]) == [two_phase.WorkMatch(FIRST, spelled_as_asked=False)]
+    assert _lookup([(FIRST, US, AUTHOR)], UK, []) == []
+
+
+def test_the_other_title_is_matched_by_the_same_rule_as_the_title_asked_for():
+    """Folded, and with or without a series or kind label; and by the same author only."""
+    assert [m.work_id for m in _lookup([(FIRST, "Midnight Ferry (Low Tide, #1)", AUTHOR)], UK, ["midnight ferry"])] == [
+        FIRST
+    ]
+    assert [m.work_id for m in _lookup([(FIRST, "Midnight Ferry: A Novel", AUTHOR)], UK, [US])] == [FIRST]
+    assert _lookup([(FIRST, US, "Rowan Pell")], UK, [US]) == []
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "Midnight Ferry: The Crossing",  # another book whose title begins with the other title
+        "Midnight Ferry 2",
+        "Midnight",
+        "The Ferry",
+    ],
+)
+def test_the_other_title_matches_in_full_only(stored):
+    assert _lookup([(FIRST, stored, AUTHOR)], UK, [US]) == []
+
+
+def test_works_found_under_the_title_asked_for_come_first_then_the_other_titles_in_order():
+    works = [(THIRD, "The Night Boat", AUTHOR), (SECOND, US, AUTHOR), (FIRST, UK, AUTHOR), (FIRST, US, AUTHOR)]
+
+    matches = _lookup(works, UK, [US, "The Night Boat", US])
+
+    assert matches == [
+        two_phase.WorkMatch(FIRST, spelled_as_asked=True),
+        two_phase.WorkMatch(SECOND, spelled_as_asked=False),
+        two_phase.WorkMatch(THIRD, spelled_as_asked=False),
+    ]
+
+
+def test_other_titles_cost_no_further_query():
+    session = _Session(AUTHORS, [(FIRST, US, AUTHOR)])
+
+    two_phase.find_existing_work(session, UK, AUTHOR, also=[US, "The Night Boat", "La marea del farol"])
+
+    assert session.lookups == ["authors", "works"]
+
+
+def test_the_creation_lock_covers_every_title_the_recheck_looks_under():
+    """Whatever the re-check can match holds a key the creator of that work held: it stored
+    the title it asked for, and its keys were that title's forms."""
+    keys = two_phase._creation_lock_keys(UK, AUTHOR, [US, "Midnight Ferry: A Novel (Low Tide, #1)"])
+
+    assert keys == sorted(keys)
+    assert set(two_phase._creation_lock_keys(UK, AUTHOR)) < set(keys)
+    assert set(two_phase._creation_lock_keys(US, "Jamie S.A. Carrow")) < set(keys)
+    assert set(two_phase._creation_lock_keys("midnight ferry (Low Tide, #1)", AUTHOR)) & set(keys)
+    assert not set(two_phase._creation_lock_keys("The Night Boat", AUTHOR)) & set(keys)
+    assert two_phase._creation_lock_keys(UK, AUTHOR, []) == two_phase._creation_lock_keys(UK, AUTHOR)
+
+
+class Hardcover(md_scout.BaseScout):
+    """A catalog scout answering with one recorded-style record: the keys `HardcoverScout.search`
+    returns, `alternative_titles` among them, as Hardcover lists a first volume."""
+
+    catalog_record = True
+
+    def __init__(self, open_sessions):
+        super().__init__()
+        self._open_sessions = open_sessions
+        self.sessions_open_during_search: list[int] = []
+
+    def search(self, title, author, **kwargs):
+        self.sessions_open_during_search.append(self._open_sessions())
+        return {
+            "title": UK,
+            "contributors": [{"name": AUTHOR, "role": "Author"}],
+            "isbn_13": None,
+            "page_count": 392,
+            "description": "A ferryman who works nights.",
+            "genres": ["Fantasy"],
+            "moods": [],
+            "series_names": ["Low Tide"],
+            "series_position": 1.0,
+            "alternative_titles": ["Die Laternenflut", US, "Low Tide", "The Lantern Tide Books 1-3 Boxed Set", UK],
+            "compilation": False,
+            "direct_candidate": True,
+        }
+
+
+class _CountingManager(_Manager):
+    """`_Manager` that knows how many of its sessions are open."""
+
+    open = 0
+
+    @contextlib.contextmanager
+    def get_session(self):
+        with super().get_session() as session:
+            self.open += 1
+            try:
+                yield session
+            finally:
+                self.open -= 1
+
+
+def _enrich_through_the_real_merge(monkeypatch, manager: _CountingManager, title: str):
+    """`enrich_fast` with the real `_run_scouts` and `ScoutManager.enrich` around one catalog
+    record; only persist, the embedding warm-up and the web-search mark are replaced."""
+    scout = Hardcover(lambda: manager.open)
+    scouts = md_scout.ScoutManager()
+    scouts.register_scout(scout, priority=1)
+    persisted = []
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: scouts)
+    monkeypatch.setattr(two_phase, "_warm_embeddings", lambda row: None)
+    monkeypatch.setattr(two_phase, "_persist_row", lambda session, row: persisted.append(dict(row)))
+    monkeypatch.setattr(two_phase.web_fallback, "mark", lambda *a, **k: None)
+    return two_phase.enrich_fast(title, AUTHOR, "ebook"), scout, persisted
+
+
+@pytest.mark.parametrize(("asked", "stored"), [(UK, US), (US, UK)])
+def test_enrich_fast_finds_the_book_the_catalog_holds_under_its_other_title(monkeypatch, asked, stored):
+    """The whole path at unit level: the first lookup misses, the scouts run with no session
+    open (#94), the accepted record names the other title, and the re-check under the creation
+    lock finds the stored work. Nothing is persisted."""
+    stored_work = [(FIRST, stored, AUTHOR)]
+    manager = _CountingManager([stored_work, stored_work])
+
+    result, scout, persisted = _enrich_through_the_real_merge(monkeypatch, manager, asked)
+
+    assert result == (FIRST, False)
+    assert persisted == []
+    assert scout.sessions_open_during_search == [0]
+    read_session, write_session = manager.sessions
+    assert read_session.lookups == ["authors", "works"] and read_session.lock_keys == []
+    assert write_session.writes == []
+    # Every lock is taken before the re-check reads, and the stored title's key is among them.
+    kinds = ["lock" if "pg_advisory_xact_lock" in str(s) else "lookup" for s in write_session.statements]
+    assert kinds == ["lock"] * len(write_session.lock_keys) + ["lookup", "lookup"]
+    assert write_session.lock_keys == sorted(write_session.lock_keys)
+    assert set(two_phase._creation_lock_keys(stored, AUTHOR)) <= set(write_session.lock_keys)
+    assert set(two_phase._creation_lock_keys(asked, AUTHOR)) <= set(write_session.lock_keys)
+
+
+def test_enrich_fast_does_not_take_a_series_name_or_a_boxed_set_for_the_book(monkeypatch):
+    """The record lists its series ("Low Tide") and a boxed set among its alternative titles.
+    A stored book titled like either is another work: the new book is created."""
+    other_books = [(FIRST, "Low Tide", AUTHOR), (SECOND, "The Lantern Tide Books 1-3 Boxed Set", AUTHOR)]
+    manager = _CountingManager([other_books, other_books])
+
+    result, _scout, persisted = _enrich_through_the_real_merge(monkeypatch, manager, UK)
+
+    assert result is None  # the stand-in persist returns no work
+    assert len(persisted) == 1
+    row = persisted[0]
+    assert row["Title"] == UK
+    assert "other_titles" not in row and "alternative_titles" not in row
+    assert not any("low tide|" in key or "boxed" in key for key in manager.sessions[1].lock_keys)
+
+
+def test_enrich_fast_with_no_other_title_takes_the_locks_and_looks_up_as_before(monkeypatch):
+    manager = _Manager([[], []])
+
+    _enrich_past_the_scouts(monkeypatch, manager, TITLE, AUTHOR)
+
+    assert manager.sessions[1].lock_keys == two_phase._creation_lock_keys(TITLE, AUTHOR)

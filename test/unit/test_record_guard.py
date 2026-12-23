@@ -639,3 +639,110 @@ def test_is_direct_candidate(candidate, expected):
 )
 def test_medium(format_text, reading_format, expected):
     assert rg.medium(format_text, reading_format) == expected
+
+
+# --- the other titles a record gives the book (GH #285) -----------------------------------------
+
+
+def _titled(title, alternative_titles, **extra) -> dict:
+    return {**_record(title, **extra), "alternative_titles": alternative_titles}
+
+
+def test_a_records_own_title_and_its_alternative_titles_are_the_books_other_titles():
+    """A book published as "The Lantern Tide" in one country and "Midnight Ferry" in another:
+    asked for under either, the accepted record names the other."""
+    record = _titled("The Lantern Tide", ["Midnight Ferry", "La marea del farol"])
+
+    assert rg.other_titles(record, "Midnight Ferry") == ["The Lantern Tide", "La marea del farol"]
+    assert rg.other_titles(record, "The Lantern Tide") == ["Midnight Ferry", "La marea del farol"]
+
+
+def test_a_title_that_says_nothing_new_is_left_out():
+    record = _titled("The Lantern Tide", ["the lantern tide", "Lantern Tide", "Midnight Ferry", "MIDNIGHT FERRY!"])
+
+    assert rg.other_titles(record, "The Lantern Tide") == ["Midnight Ferry"]
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        # Seen live on Hardcover's record of a first volume: the series, a set, an excerpt.
+        "The Low Tide Chronicles",
+        "The Lantern Tide Books 1-3 Boxed Set",
+        "The Lantern Tide: Chapters 1-5",
+        "The Lantern Tide: A Graphic Novel",
+        # Words that name no book.
+        "Book 1",
+        "Volume Two",
+        "A Novel",
+        "Unabridged",
+        "#1",
+        "???",
+        "",
+        "   ",
+        None,
+        7,
+        "x" * 501,
+    ],
+)
+def test_an_alternative_title_that_does_not_name_this_one_book_is_not_another_title(alias):
+    record = _titled(
+        "The Lantern Tide", [alias, "Midnight Ferry"], series_names=["The Low Tide Chronicles"], series_position=1.0
+    )
+
+    assert rg.other_titles(record, "The Lantern Tide") == ["Midnight Ferry"]
+
+
+@pytest.mark.parametrize("alias", ["Eleven", "The Story of the Ferry", "Book of Tides", "Seven Novels"])
+def test_a_short_title_that_only_looks_generic_is_kept(alias):
+    assert rg.other_titles(_titled("The Lantern Tide", [alias]), "The Lantern Tide") == [alias]
+
+
+def test_a_later_volumes_alias_that_is_its_series_name_never_points_at_the_first_book():
+    """Hardcover lists a series under its volumes' alternative titles. A request for volume two
+    must not be answered with a stored book titled like the series."""
+    record = _titled("Moonless Harbour", ["Low Tide"], series_names=["Low Tide"], series_position=2.0)
+
+    assert rg.other_titles(record, "Moonless Harbour") == []
+
+
+def test_a_records_own_title_counts_even_when_the_series_is_named_after_it():
+    """Asked for under the other title, the record's own title is the book's title, whatever
+    the series is called."""
+    record = _titled("Low Tide", ["Midnight Ferry", "Low Tide"], series_names=["Low Tide"], series_position=1.0)
+
+    assert rg.other_titles(record, "Midnight Ferry") == ["Low Tide"]
+
+
+def test_a_subtitle_given_apart_gives_both_forms_of_the_records_title():
+    record = _titled("The Lantern Tide", [], subtitle="An Account of the Drowned Coast")
+
+    assert rg.other_titles(record, "Midnight Ferry") == [
+        "The Lantern Tide",
+        "The Lantern Tide: An Account of the Drowned Coast",
+    ]
+
+
+@pytest.mark.parametrize(
+    "labelled", ["The Lantern Tide: A Novel", "The Lantern Tide: Book One of the Low Tide Chronicles"]
+)
+def test_the_same_title_under_a_kind_or_series_label_is_nothing_new(labelled):
+    record = _titled("The Lantern Tide", [labelled, "Midnight Ferry", "Midnight Ferry: A Novel"], subtitle="A Novel")
+
+    assert rg.other_titles(record, "The Lantern Tide") == ["Midnight Ferry"]
+
+
+def test_a_title_asked_for_with_its_goodreads_label_gets_no_bare_copy_of_itself():
+    """An import asks with "Title (Series, #1)" and the record is titled "Title": the lookup
+    already treats the two as one title."""
+    record = _titled("The Lantern Tide", ["The Lantern Tide", "Midnight Ferry (Low Tide, #1)", "Midnight Ferry"])
+
+    assert rg.other_titles(record, "The Lantern Tide (Low Tide, #1)") == ["Midnight Ferry (Low Tide, #1)"]
+
+
+def test_other_titles_are_capped_and_tolerate_a_record_without_any():
+    many = _titled("The Lantern Tide", [f"Invented Title {n}" for n in range(60)])
+
+    assert len(rg.other_titles(many, "The Lantern Tide")) == rg.MAX_OTHER_TITLES
+    assert rg.other_titles({"title": "The Lantern Tide"}, "The Lantern Tide") == []
+    assert rg.other_titles({"title": None, "alternative_titles": "Midnight Ferry"}, "The Lantern Tide") == []

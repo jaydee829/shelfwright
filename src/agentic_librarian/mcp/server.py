@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
@@ -21,7 +21,6 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     TROPE_APPROVED,
-    Author,
     Conversation,
     Edition,
     Message,
@@ -543,34 +542,52 @@ def get_excluded_work_ids() -> set[str]:
 reread_eligibility = pitches.reread_eligibility
 
 
+def reading_history_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
+    """(date completed, rating, work id, work title) of every read `user_id` logged on any of
+    `work_ids`. Column-explicit, and scoped to that one reader in the statement itself."""
+    return (
+        select(ReadingHistory.date_completed, ReadingHistory.user_rating, Work.id, Work.title)
+        .select_from(ReadingHistory)
+        .join(Edition, Edition.id == ReadingHistory.edition_id)
+        .join(Work, Work.id == Edition.work_id)
+        .where(ReadingHistory.user_id == user_id, Edition.work_id.in_(work_ids))
+    )
+
+
 @mcp.tool()
 def check_reading_history(title: str, author: str) -> dict:
     """Checks if a book has been read and determines re-read eligibility."""
+    # The book is found by the catalog's own rule (GH #285): compared exactly, a reader whose
+    # import stored "Fourth Wing (The Empyrean, #1)" was told "Unread" for "Fourth Wing". EVERY
+    # work the title and author name is read, not the one best match: until duplicate works
+    # are merged a reader's history can sit on either copy, and the tool always read across
+    # all works with the pair asked for.
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        entry = (
-            session.query(ReadingHistory)
-            .join(Edition)
-            .join(Work)
-            .join(WorkContributor)
-            .join(Author)
-            .filter(ReadingHistory.user_id == user_id)
-            .filter(Work.title == title)
-            .filter(Author.name == author)
-            .order_by(ReadingHistory.date_completed.desc())
-            .first()
-        )
-
-        if entry:
-            is_candidate, years_since = reread_eligibility(entry.date_completed)
-            return {
-                "status": "Read",
-                "date_completed": entry.date_completed.isoformat(),
-                "years_since_completion": round(years_since, 2),
-                "is_re_read_candidate": is_candidate,
-                "rating": entry.user_rating,
-            }
+        work_ids = two_phase.find_existing_works(session, title, author)
+        reads = session.execute(reading_history_select(user_id, work_ids)).all() if work_ids else []
+        reads = [tuple(read) for read in reads]
+    if not reads:
         return {"status": "Unread", "is_re_read_candidate": True}
+    # The latest read decides. When two copies hold it, the better match is named
+    # (`find_existing_works` lists the work spelled as asked first), a rated row before an
+    # unrated one.
+    best_first = {work_id: position for position, work_id in enumerate(work_ids)}
+    completed, rating, _work_id, stored_title = min(
+        reads, key=lambda read: (-read[0].toordinal(), best_first[read[2]], read[1] is None)
+    )
+    is_candidate, years_since = reread_eligibility(completed)
+    return {
+        "status": "Read",
+        # The catalog's title, so the model sees which book the read is on.
+        "title": stored_title,
+        "date_completed": completed.isoformat(),
+        "years_since_completion": round(years_since, 2),
+        "is_re_read_candidate": is_candidate,
+        "rating": rating,
+        # Distinct dates: one read recorded on both copies of a duplicate pair is one read.
+        "times_read": len({read[0] for read in reads}),
+    }
 
 
 @mcp.tool()

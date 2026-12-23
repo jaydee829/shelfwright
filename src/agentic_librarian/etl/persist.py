@@ -5,6 +5,8 @@ so both paths build the catalog identically (DRY)."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
+from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
@@ -34,27 +36,61 @@ from agentic_librarian.scouts.trope_manager import TropeManager
 logger = logging.getLogger(__name__)
 
 
+def _one_author_spelled_like(name: str, rows: Iterable) -> UUID | None:
+    """The id of the ONE stored author whose name is `name` under the catalog lookup's author
+    fold (`two_phase._author_key`: case, spacing, punctuation and decomposable accents
+    removed), or None when no row or more than one row answers to it. Never a guess between
+    two rows: which of "C.G. Drews" and "CG Drews" a third spelling belongs to is the reviewed
+    author repair's decision (ADR-082). A name with no words names nobody."""
+    # Imported here: two_phase imports this module.
+    from agentic_librarian.enrichment import two_phase
+
+    if not name_words(name):
+        return None
+    key = two_phase._author_key(name)
+    matches = [row.id for row in rows if two_phase._author_key(row.name) == key]
+    return matches[0] if len(matches) == 1 else None
+
+
 def find_person(session: Session, model: type[Author] | type[Narrator], name: str, *, same_person: bool = False):
     """The stored Author or Narrator row `name` names, or None.
 
     First the same name ignoring case (the `uq_*_name_lower` key, so a casing variant reuses
-    the row). With `same_person` (narrators, GH #236), a miss then compares every stored
-    name's words in order, ignoring case, accents and punctuation, so "Kobna Holdbrook Smith"
-    reuses "Kobna Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches
-    a credit with no review, so a different word count or word order ("R. R. Smith" / "R.
-    Smith", "Lee James" / "James Lee") is a different narrator here; the reviewed narrator
-    repair decides those. Authors keep case-only matching: ADR-082 merges spelling variants of
-    an author only on a shared work, through the reviewed repair.
+    the row). On a miss:
 
-    The miss reads (id, name) of the whole table rather than narrowing in SQL: the narrators
-    table holds hundreds of rows, and a narrowing by last word or prefix would miss the accent
-    variants the fold treats as one name ("José García" / "Jose Garcia").
+    - Narrators with `same_person` (GH #236): every stored name's words are compared in order,
+      ignoring case, accents and punctuation, so "Kobna Holdbrook Smith" reuses "Kobna
+      Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches a credit
+      with no review, so a different word count or word order ("R. R. Smith" / "R. Smith",
+      "Lee James" / "James Lee") is a different narrator here; the reviewed narrator repair
+      decides those.
+    - Authors (GH #285; ADR-082 as amended): the one stored row whose name is the same under
+      the catalog lookup's author fold, so a new book by "CG Drews" is credited to the
+      existing "C.G. Drews" instead of a second row. The fold removes case, spacing,
+      punctuation and decomposable accents and nothing else: the letters and their order must
+      be equal, so another initial, another spelling or another word order is still another
+      author. With no such row, or with several, the answer is None and the caller creates a
+      row as before (`_one_author_spelled_like`).
+
+    The miss reads (id, name) of the whole table rather than narrowing in SQL: the tables hold
+    hundreds of rows, and a narrowing by last word or prefix would miss the variants the folds
+    treat as one name ("José García" / "Jose Garcia", "LeGuin" / "Le Guin").
+
+    Residuals of the author rule: two different people whose names differ only by spacing or
+    punctuation ("Ali Smith" / "A. Li Smith") share a row from the second one's first book on,
+    with no review; and two concurrent first inserts of two spellings of one new author still
+    make two rows (the unique index is on `lower(name)`).
     """
     found = session.query(model).filter(func.lower(model.name) == name.lower()).first()
-    if found is not None or not same_person:
+    if found is not None:
         return found
-    rows = session.execute(select(model.id, model.name))
-    match = same_person_id(name, ((row.id, row.name) for row in rows))
+    if model is Author:
+        match = _one_author_spelled_like(name, session.execute(select(model.id, model.name)))
+    elif same_person:
+        rows = session.execute(select(model.id, model.name))
+        match = same_person_id(name, ((row.id, row.name) for row in rows))
+    else:
+        return None
     return session.get(model, match) if match is not None else None
 
 
@@ -328,8 +364,9 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         if key in seen_contributors:  # guard: never write the same author+role twice
             continue
         seen_contributors.add(key)
-        # Case-insensitive lookup so a casing variant ("casualfarmer" vs "Casualfarmer") reuses the
-        # existing row instead of creating a duplicate Author (complements the dedup backfill).
+        # A casing variant ("casualfarmer" vs "Casualfarmer") reuses the existing row, and so
+        # does a spacing or punctuation variant when exactly one row answers to it (GH #285),
+        # instead of creating a duplicate Author (complements the dedup backfill).
         author = find_person(session, Author, name)
         if not author:
             # GH #95: uq_authors_name_lower fires on lower(name), which an exact filter_by
@@ -341,7 +378,10 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                 lambda name=name: find_person(session, Author, name),
             )
 
-        desired.append((author, role))
+        # Two spellings in one row can name one stored author ("C.G. Drews" and "CG Drews"
+        # from two sources): one link, or the work's contributor key is violated.
+        if (author, role) not in desired:
+            desired.append((author, role))
 
     # Coerce every enrichment/CSV field that pandas may deliver as NaN before it reaches the ORM.
     # Scalars -> None (SQL NULL); list-typed fields -> [] so downstream iteration/set() can't crash

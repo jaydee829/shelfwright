@@ -139,9 +139,82 @@ def test_persist_finds_no_narrator_for_a_new_person():
     assert session.got == []
 
 
-def test_author_resolution_is_unchanged_exact_lower_name_only():
-    # Authors keep ADR-082's rule: catalog-wide matching beyond case is not done for them.
-    session = _FakeSession(rows=[(A, "Kobna Holdbrook-Smith")])
+# --- authors: the catalog lookup's fold, and only when one row answers to it (GH #285) -------------
 
-    assert persist.find_person(session, Author, "Kobna Holdbrook Smith") is None
+
+@pytest.mark.parametrize(
+    ("stored", "incoming"),
+    [
+        ("C.G. Drewe", "CG Drewe"),
+        ("CG Drewe", "C. G. Drewe"),
+        ("L. J. Arden", "LJ Arden"),
+        ("Odile K. Le Marchant", "Odile K. LeMarchant"),
+        ("Renée Ostrander", "Renee Ostrander"),
+        ("Kobna Holdbrook-Smith", "Kobna Holdbrook Smith"),
+    ],
+)
+def test_a_new_book_by_an_author_spelled_another_way_reuses_the_one_existing_row(stored, incoming):
+    """A new book by "CG Drews" made a second author row beside "C.G. Drews": persist matched
+    author rows by case only, while the lookup already treated the two as one author."""
+    session = _FakeSession(rows=[(B, "Mara Ellison"), (A, stored)])
+
+    found = persist.find_person(session, Author, incoming)
+
+    assert found.id == A
+    assert session.got == [(Author, A)]
+    assert session.reads == 1
+
+
+def test_an_author_spelled_as_stored_is_found_without_reading_every_name():
+    exact = SimpleNamespace(id=B)
+    session = _FakeSession(exact=exact, rows=[(A, "CG Drewe")])
+
+    assert persist.find_person(session, Author, "C.G. Drewe") is exact
     assert session.reads == 0
+
+
+def test_two_rows_that_answer_to_one_spelling_are_never_guessed_between():
+    """Both "C.G. Drewe" and "CG Drewe" exist: a third spelling gets its own row, as before,
+    and the reviewed author repair decides."""
+    session = _FakeSession(rows=[(A, "C.G. Drewe"), (B, "CG Drewe")])
+
+    assert persist.find_person(session, Author, "C. G. Drewe") is None
+    assert session.got == []
+
+
+@pytest.mark.parametrize(
+    "incoming",
+    [
+        "C.J. Drewe",  # another initial
+        "G.C. Drewe",  # the same letters in another order
+        "C.G. Drewes",
+        "C.G. Drewe Jr.",
+        "Drewe, C.G.",  # word order is the repair's to judge
+        "",
+        "   ",
+        "---",
+    ],
+)
+def test_a_name_that_does_not_fold_to_the_stored_one_is_a_new_author(incoming):
+    session = _FakeSession(rows=[(A, "C.G. Drewe")])
+
+    assert persist.find_person(session, Author, incoming) is None
+    assert session.got == []
+
+
+def test_the_author_fold_is_the_catalog_lookups(monkeypatch):
+    from agentic_librarian.enrichment import two_phase
+
+    session = _FakeSession(rows=[(A, "C.G. Drewe")])
+    assert persist.find_person(session, Author, "CG Drewe").id == A
+
+    monkeypatch.setattr(two_phase, "_author_key", lambda name: name)
+    assert persist.find_person(_FakeSession(rows=[(A, "C.G. Drewe")]), Author, "CG Drewe") is None
+
+
+def test_narrators_keep_their_own_rule_words_in_order():
+    """Unchanged (ADR-091): a narrator's initials written together are another narrator to
+    persist; the narrator repair reviews those."""
+    session = _FakeSession(rows=[(A, "C.G. Drewe")])
+
+    assert persist.find_person(session, Narrator, "CG Drewe", same_person=True) is None

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.db.models import Author, Work, WorkContributor
 from agentic_librarian.mcp.server import (
@@ -16,6 +17,9 @@ from agentic_librarian.mcp.server import (
     update_reading_status,
     update_suggestion_status,
 )
+
+LABELLED = "Emberwing (The Cindermarch, #1)"
+STORED_AUTHOR = "Jamie S. A. Carrow"
 
 
 @pytest.fixture
@@ -108,19 +112,164 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, stan
         assert row["description"] == work.description
 
 
-def test_check_reading_history_mock(mock_db_manager):
+def _mock_history(session, works, reads):
+    """What check_reading_history reads: the catalog's authors, their works (`works`:
+    (work id, title, author name)) and the reader's reads on the works that matched (`reads`:
+    (date completed, rating, work id)). The history statement is kept for inspection."""
+    asked = {"history": []}
+    titles = {work_id: title for work_id, title, _name in works}
+
+    def execute(statement, *args, **kwargs):
+        sql = str(statement)
+        if "reading_history" in sql:
+            asked["history"].append(statement)
+            wanted = set(statement.compile(dialect=postgresql.dialect()).params["work_id_1"])
+            rows = [(day, rating, work_id, titles[work_id]) for day, rating, work_id in reads if work_id in wanted]
+        elif "work_contributors" in sql:
+            rows = list(works)
+        else:
+            rows = [(f"author-of-{name}", name) for name in sorted({name for _id, _title, name in works})]
+        return MagicMock(all=MagicMock(return_value=rows))
+
+    session.execute.side_effect = execute
+    return asked
+
+
+def test_check_reading_history_unread_reply(mock_db_manager):
     session = mock_db_manager.get_session.return_value.__enter__.return_value
+    asked = _mock_history(session, [("other-id", "Another Book", STORED_AUTHOR)], [])
 
-    # Robust mock: use a more flexible chain to ensure 'first()' returns None
-    mock_query = session.query.return_value
-    mock_query.join.return_value = mock_query
-    mock_query.filter.return_value = mock_query
-    mock_query.order_by.return_value = mock_query
-    mock_query.first.return_value = None
+    assert check_reading_history("Emberwing", STORED_AUTHOR) == {"status": "Unread", "is_re_read_candidate": True}
+    # No work matched, so the reader's history is not read at all.
+    assert asked["history"] == []
+    session.query.assert_not_called()
 
-    res = check_reading_history("Unread Book", "Author")
-    assert res["status"] == "Unread"
-    assert res["is_re_read_candidate"] is True
+
+@pytest.mark.parametrize(
+    ("stored", "asked_title"),
+    [
+        (LABELLED, "Emberwing"),  # an import stores the Goodreads form; chat asks with the bare title
+        ("Emberwing", LABELLED),
+        (LABELLED, "emberwing (the cindermarch #1)"),
+    ],
+)
+def test_check_reading_history_finds_a_read_on_a_work_titled_with_or_without_its_series_label(
+    mock_db_manager, stored, asked_title
+):
+    """A reader whose imported history holds "Emberwing (The Cindermarch, #1)" was told
+    "Unread" for "Emberwing": the tool compared title and author exactly. The Critic's check of
+    earlier volumes and the Librarian's own history checks then offered a book already read."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    finished = date.today() - timedelta(days=400)
+    asked = _mock_history(session, [("stored-id", stored, STORED_AUTHOR)], [(finished, 4, "stored-id")])
+
+    reply = check_reading_history(asked_title, "Jamie S.A. Carrow")
+
+    assert reply == {
+        "status": "Read",
+        "title": stored,  # the catalog's title, so the model sees which book the read is on
+        "date_completed": finished.isoformat(),
+        "years_since_completion": round(400 / 365.25, 2),
+        "is_re_read_candidate": False,
+        "rating": 4,
+        "times_read": 1,
+    }
+    assert len(asked["history"]) == 1
+
+
+def test_check_reading_history_counts_reads_on_both_works_of_a_duplicate_pair_once_each(mock_db_manager):
+    """Until the pair is merged the reader's history is split across both works. All of it
+    counts, the latest read decides, and a read recorded on both copies is one read."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    today = date.today()
+    first_read, both_copies, latest = (today - timedelta(days=n) for n in (1500, 900, 30))
+    works = [("bare-id", "Emberwing", STORED_AUTHOR), ("labelled-id", LABELLED, STORED_AUTHOR)]
+    reads = [
+        (first_read, 3, "bare-id"),
+        (both_copies, None, "bare-id"),
+        (both_copies, 5, "labelled-id"),
+        (latest, 5, "labelled-id"),
+    ]
+    asked = _mock_history(session, works, reads)
+
+    reply = check_reading_history("Emberwing", STORED_AUTHOR)
+
+    assert reply == {
+        "status": "Read",
+        "title": LABELLED,  # the latest read is on the labelled copy
+        "date_completed": latest.isoformat(),
+        "years_since_completion": round(30 / 365.25, 2),
+        "is_re_read_candidate": False,
+        "rating": 5,
+        "times_read": 3,
+    }
+    # One statement for both works, not one answer per work.
+    (statement,) = asked["history"]
+    assert set(statement.compile(dialect=postgresql.dialect()).params["work_id_1"]) == {"bare-id", "labelled-id"}
+
+
+def test_check_reading_history_names_the_work_spelled_as_asked_when_both_copies_hold_the_latest_read(mock_db_manager):
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    finished = date.today() - timedelta(days=1000)
+    works = [("labelled-id", LABELLED, STORED_AUTHOR), ("bare-id", "Emberwing", STORED_AUTHOR)]
+    _mock_history(session, works, [(finished, None, "labelled-id"), (finished, 2, "bare-id")])
+
+    reply = check_reading_history("Emberwing", STORED_AUTHOR)
+
+    assert (reply["title"], reply["rating"], reply["times_read"]) == ("Emberwing", 2, 1)
+    assert reply["is_re_read_candidate"] is True
+    assert reply["years_since_completion"] == round(1000 / 365.25, 2)
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked_title", "asked_author"),
+    [
+        ("Mistborn: Secret History", "Mistborn", STORED_AUTHOR),
+        ("Mistborn", "Mistborn: Secret History", STORED_AUTHOR),
+        ("Emberwing (The Cindermarch, #2)", "Emberwing (The Cindermarch, #1)", STORED_AUTHOR),
+        ("Emberwing", "Emberwing", "Rowan Pell"),
+    ],
+)
+def test_check_reading_history_does_not_count_a_read_of_another_book(
+    mock_db_manager, stored, asked_title, asked_author
+):
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    asked = _mock_history(session, [("stored-id", stored, STORED_AUTHOR)], [(date.today(), 5, "stored-id")])
+
+    assert check_reading_history(asked_title, asked_author) == {"status": "Unread", "is_re_read_candidate": True}
+    assert asked["history"] == []
+
+
+def test_the_history_query_is_scoped_to_the_calling_reader_and_the_matched_works():
+    """Reader isolation is in the statement itself: the reader's id, and only the works the
+    title and author named. Column-explicit, no entity load."""
+    from agentic_librarian.mcp import server
+
+    reader, first, second = uuid4(), uuid4(), uuid4()
+    compiled = server.reading_history_select(reader, [first, second]).compile(dialect=postgresql.dialect())
+
+    assert " ".join(str(compiled).split()) == (
+        "SELECT reading_history.date_completed, reading_history.user_rating, works.id, works.title "
+        "FROM reading_history "
+        "JOIN editions ON editions.id = reading_history.edition_id "
+        "JOIN works ON works.id = editions.work_id "
+        "WHERE reading_history.user_id = %(user_id_1)s::UUID AND editions.work_id IN (__[POSTCOMPILE_work_id_1])"
+    )
+    assert compiled.params == {"user_id_1": reader, "work_id_1": [first, second]}
+
+
+def test_check_reading_history_asks_for_the_calling_readers_rows_only(mock_db_manager):
+    from agentic_librarian.core.user_context import as_user
+
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    asked = _mock_history(session, [("stored-id", LABELLED, STORED_AUTHOR)], [(date.today(), None, "stored-id")])
+    other_reader = uuid4()
+
+    with as_user(other_reader):
+        check_reading_history("Emberwing", STORED_AUTHOR)
+
+    (statement,) = asked["history"]
+    assert statement.compile(dialect=postgresql.dialect()).params["user_id_1"] == other_reader
 
 
 def test_update_reading_status_mock(mock_db_manager):
@@ -157,10 +306,6 @@ def _mock_work_lookup(session, work_id="work-uuid", editions=None, title="Test B
     mock_query.filter.return_value = mock_query
     mock_query.all.return_value = list(editions)
     return mock_work
-
-
-LABELLED = "Emberwing (The Cindermarch, #1)"
-STORED_AUTHOR = "Jamie S. A. Carrow"
 
 
 def test_update_reading_status_reading_finds_a_work_stored_with_its_series_label(mock_db_manager):

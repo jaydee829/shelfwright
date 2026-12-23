@@ -9,10 +9,23 @@ titles of the required negative case."""
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from uuid import uuid4
+
 import pytest
 from sqlalchemy import create_engine, text
 
-from agentic_librarian.db.models import Author, Edition, Trope, Work, WorkContributor, WorkTrope
+from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
+from agentic_librarian.db.models import (
+    Author,
+    Edition,
+    ReadingHistory,
+    Trope,
+    User,
+    Work,
+    WorkContributor,
+    WorkTrope,
+)
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
@@ -28,17 +41,21 @@ class Catalog:
 
     def __init__(self):
         self.asked: list[tuple[str, str]] = []
+        # What the merge adds for a book the sources know under other titles (GH #285).
+        self.other_titles: list[str] = []
+        self.also_credited: list[str] = []
 
     def enrich(self, title, author, format="ebook", **kwargs):
         self.asked.append((title, author))
-        return {
+        record = {
             "title": title,
-            "contributors": [{"name": author, "role": "Author"}],
+            "contributors": [{"name": name, "role": "Author"} for name in (author, *self.also_credited)],
             "genres": ["fantasy"],
             "moods": [],
             "isbn_13": "9780000000024",
             "source_priority": ["HardcoverScout"],
         }
+        return {**record, "other_titles": list(self.other_titles)} if self.other_titles else record
 
 
 @pytest.fixture
@@ -156,6 +173,11 @@ def test_another_author_of_the_same_title_is_a_new_work(db, engine, catalog):
         ("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", "Butcher and Blackbird"),
         ("The Road of Bones (Tundra, #1)", "Road of Bones"),
         ("Les Misérables", "Les Miserables"),
+        # A kind-of-book label, the shape of prod's "First Lie Wins" / "First Lie Wins: A Novel".
+        ("First Lie Told: A Novel", "First Lie Told"),
+        ("First Lie Told", "First Lie Told: A Novel"),
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "first lie told"),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Memoir"),
     ],
 )
 def test_a_series_label_or_punctuation_in_the_title_finds_the_existing_work(db, engine, catalog, stored, asked):
@@ -174,6 +196,10 @@ def test_a_series_label_or_punctuation_in_the_title_finds_the_existing_work(db, 
         ("Mistborn", "Mistborn: Secret History"),
         ("Mistborn: Secret History", "Mistborn"),
         ("Emberwing (The Cindermarch, #1)", "Emberwing (The Cindermarch, #2)"),
+        # The closed list that drops ": A Novel" drops this label too; it is another book.
+        ("Emberwing", "Emberwing: A Graphic Novel"),
+        ("Emberwing: A Graphic Novel", "Emberwing"),
+        ("Emberwing: A Graphic Novel", "Emberwing: A Novel"),
     ],
 )
 def test_a_subtitle_or_another_volume_is_a_new_work_by_the_same_author(db, engine, catalog, stored, asked):
@@ -281,3 +307,239 @@ def test_the_author_spelled_as_asked_is_the_one_whose_book_is_returned(db, engin
 
     assert catalog.asked == []
     assert _state(engine) == before
+
+
+# --- a book published under two titles ---------------------------------------------------------------
+
+UK, US = "The Lantern Tide", "Midnight Ferry"
+
+
+@pytest.mark.parametrize(("stored", "asked"), [(US, UK), (UK, US), (f"{US} (Low Tide, #1)", UK)])
+def test_a_book_stored_under_its_other_title_is_found_after_the_scouts(db, engine, catalog, stored, asked):
+    """The first lookup cannot know the other title; the scouts' accepted records name it, and
+    the re-check under the creation lock finds the stored work. Nothing is written."""
+    existing_id = _seed(db, title=stored)
+    catalog.other_titles = ["Die Laternenflut", US, UK]
+    before = _state(engine)
+
+    assert two_phase.enrich_fast(asked, "Jamie S.A. Carrow", "ebook") == (existing_id, False)
+
+    assert catalog.asked == [(asked, "Jamie S.A. Carrow")]  # the scouts did run
+    assert _state(engine) == before
+
+
+def test_a_new_book_asked_for_under_each_of_its_titles_is_one_work(db, engine, catalog):
+    catalog.other_titles = [US, UK]
+    first_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
+    after_first = _state(engine)
+
+    assert two_phase.enrich_fast(US, "Jamie S.A. Carrow", "ebook") == (first_id, False)
+
+    assert created is True
+    assert [title for _id, title, *_rest in after_first["works"]] == [UK]  # stored as asked for
+    assert _state(engine) == after_first
+
+
+@pytest.mark.parametrize("stored", ["Midnight Ferry: The Crossing", "Midnight Ferry 2", "Midnight"])
+def test_another_book_whose_title_only_begins_like_the_other_title_is_left_alone(db, engine, catalog, stored):
+    existing_id = _seed(db, title=stored)
+    catalog.other_titles = [US]
+    before = _state(engine)
+
+    work_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
+
+    assert created is True and work_id != existing_id
+    after = _state(engine)
+    assert sorted(title for _id, title, *_rest in after["works"]) == sorted([stored, UK])
+    assert after["authors"] == before["authors"]
+    for table in ("works", "contributors", "editions", "work_tropes"):
+        assert [row for row in after[table] if existing_id in row] == before[table]
+
+
+def test_the_other_title_of_another_authors_book_is_not_this_book(db, engine, catalog):
+    existing_id = _seed(db, title=US, author="Rowan Pell")
+    catalog.other_titles = [US]
+
+    work_id, created = two_phase.enrich_fast(UK, AUTHOR, "ebook")
+
+    assert created is True and work_id != existing_id
+
+
+# --- the author row a new book is credited to ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored_author", "asked_author"),
+    [("C.G. Drewe", "CG Drewe"), ("CG Drewe", "C. G. Drewe"), ("Odile Le Marchant", "Odile LeMarchant")],
+)
+def test_a_new_book_by_an_author_spelled_another_way_is_credited_to_the_existing_row(
+    db, engine, catalog, stored_author, asked_author
+):
+    """Before: a second author row beside the first, one per spelling. Now the new book's
+    contributor link points at the existing row, whose stored name is unchanged."""
+    existing_id = _seed(db, author=stored_author)
+    before = _state(engine)
+    ((author_id, _name),) = before["authors"]
+
+    work_id, created = two_phase.enrich_fast("A Second Book", asked_author, "ebook")
+
+    assert created is True and work_id != existing_id
+    after = _state(engine)
+    assert after["authors"] == [(author_id, stored_author)]
+    assert [row for row in after["contributors"] if row[0] == work_id] == [(work_id, author_id, "Author")]
+    assert [row for row in after["contributors"] if row[0] == existing_id] == [(existing_id, author_id, "Author")]
+    assert sorted(title for _id, title, *_rest in after["works"]) == ["A Second Book", TITLE]
+
+
+def test_two_spellings_of_one_author_in_one_record_are_one_credit(db, engine, catalog):
+    """Two sources spell the author differently and the merge keeps both names: one stored
+    author, one link, no contributor-key violation."""
+    _seed(db, author="C.G. Drewe")
+    ((author_id, _name),) = _state(engine)["authors"]
+    catalog.also_credited = ["CG Drewe", "c.g. drewe"]
+
+    work_id, created = two_phase.enrich_fast("A Second Book", "C. G. Drewe", "ebook")
+
+    assert created is True
+    after = _state(engine)
+    assert after["authors"] == [(author_id, "C.G. Drewe")]
+    assert [row for row in after["contributors"] if row[0] == work_id] == [(work_id, author_id, "Author")]
+
+
+def test_an_author_two_rows_answer_to_gets_a_row_of_its_own_as_before(db, engine, catalog):
+    """Never a guess between two rows: the reviewed author repair merges them."""
+    _seed(db, author="C.G. Drewe")
+    _seed(db, title="Another Book", author="CG Drewe")
+    before = _state(engine)
+
+    work_id, created = two_phase.enrich_fast("A Third Book", "C. G. Drewe", "ebook")
+
+    assert created is True
+    after = _state(engine)
+    assert sorted(name for _id, name in after["authors"]) == ["C. G. Drewe", "C.G. Drewe", "CG Drewe"]
+    (new_author,) = [author_id for author_id, name in after["authors"] if name == "C. G. Drewe"]
+    assert [row for row in after["contributors"] if row[0] == work_id] == [(work_id, new_author, "Author")]
+    assert [row for row in after["contributors"] if row[0] != work_id] == before["contributors"]
+
+
+def test_an_author_with_another_initial_is_a_new_row(db, engine, catalog):
+    _seed(db, author="C.G. Drewe")
+
+    two_phase.enrich_fast("A Second Book", "C.J. Drewe", "ebook")
+
+    assert sorted(name for _id, name in _state(engine)["authors"]) == ["C.G. Drewe", "C.J. Drewe"]
+
+
+# --- check_reading_history reads the reader's history by the same rule ------------------------------
+
+
+@pytest.fixture
+def tools(db, monkeypatch):
+    monkeypatch.setattr(mcp_server, "db_manager", db)
+    return mcp_server
+
+
+def _read(manager, work_id, *, on: date, rating=None, fmt="ebook", user_id=DEFAULT_USER_ID) -> None:
+    with manager.get_session() as session:
+        edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
+        if edition is None:
+            edition = Edition(work_id=work_id, format=fmt)
+            session.add(edition)
+            session.flush()
+        session.add(ReadingHistory(edition_id=edition.id, user_id=user_id, date_completed=on, user_rating=rating))
+
+
+def _friend(manager):
+    with manager.get_session() as session:
+        friend = User(email=f"{uuid4()}@example.test")
+        session.add(friend)
+        session.flush()
+        return friend.id
+
+
+UNREAD = {"status": "Unread", "is_re_read_candidate": True}
+LABELLED = "Emberwing (The Cindermarch, #1)"
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked"), [(LABELLED, "Emberwing"), ("Emberwing", LABELLED), ("Emberwing: A Novel", "emberwing")]
+)
+def test_a_read_on_a_work_stored_in_another_form_of_its_title_is_found(db, tools, stored, asked):
+    """An imported history stores "Title (Series, #1)"; asked for by the bare title the tool
+    said Unread, and the book could be offered again."""
+    work_id = _seed(db, title=stored)
+    finished = date.today() - timedelta(days=400)
+    _read(db, work_id, on=finished, rating=4)
+
+    assert tools.check_reading_history(asked, "Jamie S.A. Carrow") == {
+        "status": "Read",
+        "title": stored,
+        "date_completed": finished.isoformat(),
+        "years_since_completion": round(400 / 365.25, 2),
+        "is_re_read_candidate": False,
+        "rating": 4,
+        "times_read": 1,
+    }
+
+
+def test_history_on_both_works_of_a_duplicate_pair_is_counted_once_each(db, tools):
+    bare, labelled = _seed(db, title="Emberwing"), _seed(db, title=LABELLED)
+    today = date.today()
+    long_ago, on_both, latest = (today - timedelta(days=n) for n in (1500, 900, 30))
+    _read(db, bare, on=long_ago, rating=3)
+    _read(db, bare, on=on_both)
+    _read(db, labelled, on=on_both, rating=5)
+    _read(db, labelled, on=latest, rating=5, fmt="audiobook")
+
+    expected = {
+        "status": "Read",
+        "title": LABELLED,
+        "date_completed": latest.isoformat(),
+        "years_since_completion": round(30 / 365.25, 2),
+        "is_re_read_candidate": False,
+        "rating": 5,
+        "times_read": 3,
+    }
+    assert tools.check_reading_history("Emberwing", AUTHOR) == expected
+    assert tools.check_reading_history(LABELLED, "Jamie S.A. Carrow") == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked"),
+    [("Mistborn: Secret History", "Mistborn"), ("Mistborn", "Mistborn: Secret History"), (LABELLED, "Emberwing 2")],
+)
+def test_a_read_of_another_book_by_the_author_is_not_this_book(db, tools, stored, asked):
+    _read(db, _seed(db, title=stored), on=date.today(), rating=5)
+
+    assert tools.check_reading_history(asked, AUTHOR) == UNREAD
+
+
+def test_only_the_calling_readers_reads_count_on_every_matching_work(db, tools):
+    """Reader isolation across the wider match: a friend's read on the labelled copy is not
+    mine, and mine on the bare copy is not theirs."""
+    bare, labelled = _seed(db, title="Emberwing"), _seed(db, title=LABELLED)
+    friend = _friend(db)
+    mine, theirs = date.today() - timedelta(days=1000), date.today() - timedelta(days=10)
+    _read(db, bare, on=mine)
+    _read(db, labelled, on=theirs, rating=2, user_id=friend)
+
+    my_reply = tools.check_reading_history(LABELLED, AUTHOR)
+    with as_user(friend):
+        their_reply = tools.check_reading_history("Emberwing", AUTHOR)
+    with as_user(_friend(db)):
+        nobody = tools.check_reading_history("Emberwing", AUTHOR)
+
+    assert (my_reply["title"], my_reply["date_completed"], my_reply["rating"], my_reply["times_read"]) == (
+        "Emberwing",
+        mine.isoformat(),
+        None,
+        1,
+    )
+    assert my_reply["is_re_read_candidate"] is True
+    assert (their_reply["title"], their_reply["date_completed"], their_reply["rating"], their_reply["times_read"]) == (
+        LABELLED,
+        theirs.isoformat(),
+        2,
+        1,
+    )
+    assert nobody == UNREAD

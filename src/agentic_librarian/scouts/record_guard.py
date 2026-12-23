@@ -233,6 +233,91 @@ def is_alias(alternative_titles: object, asked: str) -> bool:
     return any(isinstance(alias, str) and title_tier(alias, asked)[0] == DIRECT for alias in alternative_titles)
 
 
+# How many other titles of one book are carried (Hardcover lists a dozen translations).
+MAX_OTHER_TITLES = 20
+# An alternative title made only of these words and of numbers names no book: "Book 1",
+# "Volume Two", "A Novel", "Unabridged". A number alone is none either; a number word alone
+# ("Eleven") can be a title.
+_GENERIC_TITLE_WORDS = frozenset(
+    {
+        "book", "books", "bk", "vol", "volume", "part", "no", "number", "issue", "episode", "chapter", "season",
+        "series", "novel", "novella", "story", "stories", "memoir", "edition", "unabridged", "abridged",
+        "audiobook", "ebook", "paperback", "hardcover", "untitled",
+    }
+)  # fmt: skip
+_NUMBER_WORDS = frozenset(
+    {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"}
+)
+
+
+def _names_no_book(folded: str) -> bool:
+    words = folded.split()
+    if all(word.isdigit() for word in words):
+        return True
+    return any(word in _GENERIC_TITLE_WORDS for word in words) and all(
+        word in _GENERIC_TITLE_WORDS or word in _NUMBER_WORDS or word.isdigit() for word in words
+    )
+
+
+def other_titles(record: dict, asked: str) -> list[str]:
+    """The other titles a record gives the book asked for (GH #285): a book published as
+    "Rivers of London" in one country and "Midnight Riot" in another is in the catalog under
+    one of them and asked for under the other.
+
+    For a record `judge_record` accepted. Its own title is a title of the book (without and
+    with a subtitle given apart), and so is each of its alternative titles, except one that:
+
+    - is a derivative of the title asked for (`is_derivative`): Hardcover lists boxed sets,
+      excerpts and graphic novels among a book's alternative titles;
+    - is one of the record's series names: Hardcover lists the series there too, and a stored
+      book titled like the series is its first volume, not this one. The record's own title
+      is exempt (a series named after its first book);
+    - is made only of volume and kind words and numbers ("Book 1", "A Novel"), has no letter
+      or digit, or is longer than any real title.
+
+    A title that is the title asked for, or one already listed, once folded and without a
+    Goodreads series label or the labels `strip_labels` drops ("Cinder" and "Cinder: Book One
+    of the Lunar Chronicles" for "Cinder (The Lunar Chronicles, #1)"), adds nothing and is left
+    out. What is left is trusted as the source gives it (see RESIDUALS above): a wrong
+    alternative title on a record becomes a wrong name for the book.
+
+    Args:
+        record: One catalog scout's result.
+        asked: The title the scouts were asked for.
+
+    Returns:
+        At most MAX_OTHER_TITLES titles as written, the record's own first.
+    """
+    from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, fold_title, without_series_label
+
+    def forms(title: str) -> set[str]:
+        """The title folded, in full and without its series label, each without a kind,
+        edition or ": Book N of ..." label."""
+        written = [title, without_series_label(title)]
+        return {fold_title(strip_labels(form, series_label=True)) for form in written if form} - {""}
+
+    own = record_title(record.get("title"), record.get("subtitle"))
+    alternatives = record.get("alternative_titles")
+    candidates = [(record.get("title"), True), (own, True)]
+    candidates += [(alias, False) for alias in (alternatives if isinstance(alternatives, list) else [])]
+    series = _folded_series(record) or set()
+    seen = forms(asked) if isinstance(asked, str) else set()
+    out: list[str] = []
+    for title, is_own in candidates:
+        if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+            continue
+        folded = fold_title(title)
+        if not folded or forms(title) & seen:
+            continue
+        if _names_no_book(folded):
+            continue
+        if not is_own and (folded in series or is_derivative(title, asked)):
+            continue
+        seen |= forms(title)
+        out.append(title)
+    return out[:MAX_OTHER_TITLES]
+
+
 def _name_tokens(name: object) -> frozenset[str]:
     """A person's name as a set of lowercase words, without accents or punctuation."""
     if not isinstance(name, str):

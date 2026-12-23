@@ -37,10 +37,17 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
   are not changed.
 - **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
-  History", and so ": A Novel" too). UK/US titles, the existing duplicates (works-merge tool),
-  the reader rules themselves and new author rows for a variant spelling (persist matches
-  author rows by case only, ADR-082) are not covered: see the residuals above
-  `find_existing_work`.
+  History"). The existing duplicates (works-merge tool) and the reader rules in
+  `pitches/service.py` are not covered: see the residuals above `find_existing_work`.
+- **Follow-ups (same day, same issue)**: a trailing kind-of-book or edition label from the
+  scouts' closed list (": A Novel") is dropped from both titles, behind their derivative check
+  (": A Graphic Novel" is another book); the re-check after the scouts also looks under the
+  titles the accepted records give the book (UK and US titles; `record_guard.other_titles`,
+  carried by the merge as `other_titles`), and the creation lock covers them; persist credits
+  a new book to the ONE existing author row with the same folded name (ADR-082 amended);
+  `check_reading_history` compared title and author exactly, so a read imported as "Title
+  (Series, #1)" was "Unread" for "Title": it now reads the reader's history across every work
+  the lookup matches and names the stored title.
 
 ### 2026-12-23 - A re-pitch in a turn that failed took the book's card away from the earlier reply (GH #293)
 - **Issue**: A reply showed a card for a book. In a later turn the reader asked about that book again, the Librarian presented it (accepted), and the turn ended before its reply was stored (model error, client disconnect, process restart). On reload the earlier reply had lost the card and no reply carried it, so Save / Not for me for that book were out of reach. The To Read list was not touched. Named as a residual in ADR-071; traced from source for #293 and then reproduced by the new db test, which failed on main's code in CI before the fix.
