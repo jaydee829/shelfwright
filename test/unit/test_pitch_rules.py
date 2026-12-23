@@ -406,15 +406,28 @@ def test_the_move_is_one_readers_one_pitch():
     }
 
 
+def _move_session(dialect="postgresql", *, lock_timeout="0", rows_per_move=1):
+    """A session that answers the lock_timeout read with `lock_timeout` and every UPDATE
+    with `rows_per_move` rows."""
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = dialect
+    session.execute.return_value.scalar.return_value = lock_timeout
+    session.execute.return_value.rowcount = rows_per_move
+    return session
+
+
+def _is_move(call) -> bool:
+    return str(call.args[0]).startswith("UPDATE suggestions")
+
+
 def test_move_to_reply_takes_the_presenting_lock_then_moves_each_pitch():
     """The lock a presenting call holds: without it this transaction and another tab's
     presenting call could take the same pitch rows in opposite orders."""
-    from unittest.mock import MagicMock
-
     from agentic_librarian.db.get_or_create import ADVISORY_XACT_LOCK
 
-    session = MagicMock()
-    session.get_bind.return_value.dialect.name = "postgresql"
+    session = _move_session()
     user_id, conversation_id, turn_id = uuid4(), uuid4(), uuid4()
     first, second = uuid4(), uuid4()
 
@@ -422,14 +435,99 @@ def test_move_to_reply_takes_the_presenting_lock_then_moves_each_pitch():
         session, user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, positions={first: 0, second: 3}
     )
 
-    lock, *moves = session.execute.call_args_list
-    assert lock.args == (ADVISORY_XACT_LOCK, {"namespace": service.PRESENT_LOCK_NAMESPACE, "key": str(user_id)})
+    calls = session.execute.call_args_list
+    lock_at = [c.args for c in calls].index(
+        (ADVISORY_XACT_LOCK, {"namespace": service.PRESENT_LOCK_NAMESPACE, "key": str(user_id)})
+    )
     assert service.PRESENT_LOCK_NAMESPACE == 163
+    moves = [c for c in calls if _is_move(c)]
+    assert all(calls.index(move) > lock_at for move in moves)
     moved = [call.args[0].compile(dialect=postgresql.dialect()).params for call in moves]
     assert [(p["id_1"], p["turn_position"], p["turn_id"], p["conversation_id"], p["user_id_1"]) for p in moved] == [
         (first, 0, turn_id, conversation_id, user_id),
         (second, 3, turn_id, conversation_id, user_id),
     ]
+
+
+# PR #297 review: storing a reply took no lock before GH #293. The move must not make a
+# finished reply wait, without limit, for a presenting call that is slow or stuck elsewhere.
+
+
+def test_the_move_waits_for_locks_only_so_long_and_puts_the_readers_setting_back():
+    """A wait for a lock is not an error, so without a limit a stuck presenting transaction
+    in another tab would hold back a reply that is ready to store. The limit is set for the
+    move alone: before the first lock is asked for, and put back once the rows are moved
+    (SET LOCAL outlives a released savepoint; it lasts to the end of the transaction)."""
+    from agentic_librarian.db.get_or_create import ADVISORY_XACT_LOCK
+
+    session = _move_session(lock_timeout="7s")
+    user_id, pitch_id = uuid4(), uuid4()
+
+    service.move_to_reply(session, user_id=user_id, conversation_id=uuid4(), turn_id=uuid4(), positions={pitch_id: 0})
+
+    assert service.MOVE_LOCK_TIMEOUT_MS == 2000
+    assert _sql(service.LOCK_TIMEOUT_NOW) == "SELECT current_setting('lock_timeout')"
+    # the third argument is is_local: true makes it SET LOCAL, gone with the transaction
+    assert _sql(service.SET_LOCK_TIMEOUT) == "SELECT set_config('lock_timeout', %(value)s, true)"
+    calls = session.execute.call_args_list
+    assert [c.args for c in calls if not _is_move(c)] == [
+        (service.LOCK_TIMEOUT_NOW,),
+        (service.SET_LOCK_TIMEOUT, {"value": "2000ms"}),
+        (ADVISORY_XACT_LOCK, {"namespace": service.PRESENT_LOCK_NAMESPACE, "key": str(user_id)}),
+        (service.SET_LOCK_TIMEOUT, {"value": "7s"}),
+    ]
+    # the row updates wait for row locks too: they run inside the limit, before it is put back
+    assert [_is_move(c) for c in calls] == [False, False, False, True, False]
+
+
+def test_a_move_that_times_out_raises_and_leaves_the_setting_to_the_rollback():
+    """The caller's savepoint (chat/transcript.py) takes the limit back with the move:
+    rolling back to a savepoint cancels a SET LOCAL made after it. Nothing can run in the
+    failed transaction anyway, so the function must not try to put the setting back."""
+    from agentic_librarian.db.get_or_create import ADVISORY_XACT_LOCK
+
+    session = _move_session()
+    statements = []
+
+    def _execute(statement, *args, **kwargs):
+        statements.append(statement)
+        if statement is ADVISORY_XACT_LOCK:
+            raise RuntimeError("canceling statement due to lock timeout")
+        return session.execute.return_value
+
+    session.execute.side_effect = _execute
+
+    with pytest.raises(RuntimeError, match="lock timeout"):
+        service.move_to_reply(
+            session, user_id=uuid4(), conversation_id=uuid4(), turn_id=uuid4(), positions={uuid4(): 0}
+        )
+
+    assert statements == [service.LOCK_TIMEOUT_NOW, service.SET_LOCK_TIMEOUT, ADVISORY_XACT_LOCK]
+
+
+def test_off_postgres_the_move_sets_no_lock_timeout():
+    """lock_timeout and advisory locks are Postgres's; another dialect gets the moves only."""
+    session = _move_session(dialect="sqlite")
+
+    service.move_to_reply(session, user_id=uuid4(), conversation_id=uuid4(), turn_id=uuid4(), positions={uuid4(): 0})
+
+    assert [_is_move(c) for c in session.execute.call_args_list] == [True]
+
+
+@pytest.mark.parametrize(("rows_per_move", "warned"), [(1, False), (0, True)])
+def test_a_noted_row_that_did_not_move_is_reported(caplog, rows_per_move, warned):
+    """PR #297 review: the UPDATE matches nothing when the row is gone (a works merge) or is
+    not this reader's. The reply then names a book whose card did not come with it; say so."""
+    session = _move_session(rows_per_move=rows_per_move)
+    turn_id = uuid4()
+
+    with caplog.at_level("WARNING", logger=service.logger.name):
+        service.move_to_reply(
+            session, user_id=uuid4(), conversation_id=uuid4(), turn_id=turn_id, positions={uuid4(): 0, uuid4(): 1}
+        )
+
+    expected = [f"moved 0 of the 2 re-pitched rows noted for the reply of turn {turn_id}"] if warned else []
+    assert [r.getMessage() for r in caplog.records] == expected
 
 
 def test_move_to_reply_with_nothing_to_move_runs_no_statement():

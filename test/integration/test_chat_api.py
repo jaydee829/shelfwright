@@ -155,6 +155,8 @@ import asyncio  # noqa: E402
 import json  # noqa: E402
 from uuid import UUID, uuid4  # noqa: E402
 
+from sqlalchemy import select  # noqa: E402
+
 from agentic_librarian.db.models import Suggestions, ToRead, Work  # noqa: E402
 from agentic_librarian.mcp import server as mcp_server  # noqa: E402
 from agentic_librarian.toread import service as toread  # noqa: E402
@@ -460,17 +462,23 @@ def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):
 # card the reader already had under the earlier reply was gone on reload.
 
 
+_ASKED_AGAIN_WHY = "You asked about it again."
+
+
 def _asked_again(manager, work_id) -> dict:
-    return {**_pick(manager, work_id), "reader_asked": True}
+    """The re-pitch, with words of its own so a test can tell them from the first pitch's."""
+    return {**_pick(manager, work_id, _ASKED_AGAIN_WHY), "reader_asked": True}
 
 
 def _pitch_rows(manager) -> dict:
-    """{work_id: (pitch id, turn id, position, conversation id, suggested_at)} for every pitch."""
+    """{work_id: the whole pitch row, every column} for every pitch (PR #297 review: the
+    tests here say what a turn did to a pitch by naming the columns that changed)."""
     with manager.get_session() as s:
-        return {
-            p.work_id: (p.id, p.turn_id, p.turn_position, p.conversation_id, p.suggested_at)
-            for p in s.query(Suggestions).all()
-        }
+        return {row["work_id"]: dict(row) for row in s.execute(select(Suggestions.__table__)).mappings()}
+
+
+def _changed(before: dict, after: dict) -> set[str]:
+    return {column for column in before if before[column] != after[column]}
 
 
 def _list_entries(manager) -> list[tuple]:
@@ -484,9 +492,11 @@ def test_an_interrupted_repitch_leaves_the_card_under_the_earlier_reply(pitching
     first reply, beside the other card and with the saved entry untouched. The accepted
     re-pitch still restarts the cooldown, and the next turn's note still lists the book."""
     client, manager = pitching["client"], pitching["manager"]
-    again, bystander, newcomer = _works(manager, "Asked For Again", "Bystander", "Newcomer")
+    bystander, newcomer = _works(manager, "Bystander", "Newcomer")
+    with manager.get_session() as s:
+        again = make_work(s, "Asked For Again", "Asked For Again Author", tropes=[("Heist", 0.9, None)])
     pitching["script"] = [
-        [again, bystander],
+        [{**_pick(manager, again), "because_tropes": ["Heist"]}, bystander],
         [newcomer, _asked_again(manager, again), RuntimeError("the stream was cut")],
         [],
     ]
@@ -501,7 +511,9 @@ def test_an_interrupted_repitch_leaves_the_card_under_the_earlier_reply(pitching
     entries_before = _list_entries(manager)
     before = _pitch_rows(manager)
     first_turn = _messages(manager)[1]["turn_id"]
-    assert {before[again][1], before[bystander][1]} == {first_turn}
+    conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
+    assert {before[again]["turn_id"], before[bystander]["turn_id"]} == {first_turn}
+    assert (before[again]["justification"], before[again]["because_tropes"]) == ("Fits you.", ["Heist"])
 
     failed = _send(client, "tell me about Asked For Again again")
 
@@ -522,11 +534,21 @@ def test_an_interrupted_repitch_leaves_the_card_under_the_earlier_reply(pitching
     ]
     after = _pitch_rows(manager)
     assert set(after) == {again, bystander, newcomer}
-    assert after[again][:4] == before[again][:4]  # same row, same reply, same place
-    assert after[again][4] > before[again][4]  # unchanged: an accepted pitch restarts the cooldown
+    # Every column of the re-pitched row. It is the same row under the same reply in the same
+    # place (id, turn_id, turn_position, conversation_id, status, verdict_at, context did
+    # not change). What did change is today's behaviour for an accepted pitch, kept as it
+    # was: the cooldown restarts and the latest pitch's words and reasons replace the old.
+    assert _changed(before[again], after[again]) == {"suggested_at", "justification", "because_tropes"}
+    assert after[again]["suggested_at"] > before[again]["suggested_at"]
+    assert (after[again]["justification"], after[again]["because_tropes"]) == (_ASKED_AGAIN_WHY, None)
+    assert (after[again]["status"], after[again]["verdict_at"], after[again]["context"]) == ("Suggested", None, "chat")
     assert after[bystander] == before[bystander]
     # the failed turn's new book is the orphan it always was: under a turn no reply carries
-    assert after[newcomer][1] not in (None, first_turn) and after[newcomer][2] == 0
+    orphan = after[newcomer]
+    assert orphan["turn_id"] not in (None, first_turn)
+    assert (orphan["turn_position"], orphan["conversation_id"], orphan["status"]) == (0, conversation_id, "Suggested")
+    assert (orphan["justification"], orphan["because_tropes"], orphan["because_title"]) == ("Fits you.", None, None)
+    assert (orphan["verdict_at"], orphan["context"]) == (None, "chat")
     assert _list_entries(manager) == entries_before
     assert mcp_server.get_excluded_work_ids() == {str(again), str(bystander), str(newcomer)}
 
@@ -561,10 +583,16 @@ def test_a_repitch_whose_reply_is_stored_moves_the_card_to_that_reply(pitching):
     first_turn, second_turn = stored[1]["turn_id"], stored[3]["turn_id"]
     conversation_id = UUID(client.get("/api/conversations/current").json()["id"])
     after = _pitch_rows(manager)
-    assert after[again][:4] == (before[again][0], second_turn, 1, conversation_id)
-    assert after[again][4] > before[again][4]
-    assert after[newcomer][1:4] == (second_turn, 0, conversation_id)
-    assert after[bystander] == before[bystander] and before[bystander][1] == first_turn
+    # every column: the same row (id, status, context, conversation unchanged), refreshed by
+    # the pitch and moved under the reply that now carries it
+    assert _changed(before[again], after[again]) == {"suggested_at", "justification", "turn_id", "turn_position"}
+    assert (after[again]["turn_id"], after[again]["turn_position"]) == (second_turn, 1)
+    assert after[again]["conversation_id"] == conversation_id
+    assert after[again]["suggested_at"] > before[again]["suggested_at"]
+    assert after[again]["justification"] == _ASKED_AGAIN_WHY
+    fresh = after[newcomer]
+    assert (fresh["turn_id"], fresh["turn_position"], fresh["conversation_id"]) == (second_turn, 0, conversation_id)
+    assert after[bystander] == before[bystander] and before[bystander]["turn_id"] == first_turn
     assert _list_entries(manager) == []
 
 
@@ -583,8 +611,8 @@ def test_two_turns_repitching_one_book_never_leave_it_without_a_reply(pitching):
     tab_one, tab_two = uuid4(), uuid4()
 
     def _shown_under() -> tuple:
-        ((_pitch_id, turn_id, position, conversation, _at),) = _pitch_rows(manager).values()
-        return turn_id, position, conversation
+        (row,) = _pitch_rows(manager).values()
+        return row["turn_id"], row["turn_position"], row["conversation_id"]
 
     with as_turn(conversation_id, tab_one):
         assert mcp_server.present_recommendations([pick])["refused"] == []

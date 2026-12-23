@@ -282,6 +282,71 @@ def test_a_move_that_fails_is_taken_back_alone_and_the_reply_is_stored(store_db,
     assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[str(work_id)], []]
 
 
+def test_a_presenting_lock_held_elsewhere_does_not_hold_back_the_reply(store_db, monkeypatch, caplog):
+    """PR #297 review. Storing a reply took no lock before GH #293; the move now takes the
+    reader's presenting lock, and a lock WAIT is not an error. With that lock held by another
+    transaction that never lets go (a stuck presenting call in another tab), the reply must
+    still be stored after a bounded wait: the move is given up, the card stays under the
+    reply that showed it, and a warning says so.
+
+    This is also what pins that `lock_timeout` cancels a wait for an ADVISORY lock, which
+    the manual does not state. If it did not, the write would still be waiting when this
+    test stops waiting for it."""
+    import threading
+    import time
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.core.turn_context import as_turn
+    from agentic_librarian.core.user_context import DEFAULT_USER_ID
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+    from agentic_librarian.pitches import service as pitches
+
+    monkeypatch.setattr(pitches, "MOVE_LOCK_TIMEOUT_MS", 300)
+    old_turn, turn = uuid4(), uuid4()
+    conversation_id = transcript.get_or_create_active_conversation().conversation_id
+    transcript.append_message(conversation_id, "assistant", "first reply", turn_id=old_turn)
+    work_id, pitch_id = _shown_pitch(store_db, conversation_id, old_turn)
+    outcome: dict = {}
+
+    def _store_the_reply():
+        # a new thread starts with an empty context: the reader and the turn are set here
+        with as_user(DEFAULT_USER_ID), as_turn(conversation_id, turn):
+            turn_context.pending_moves()[pitch_id] = 3
+            started = time.monotonic()
+            try:
+                transcript.append_message(conversation_id, "assistant", "second reply", turn_id=turn)
+            except Exception as error:  # noqa: BLE001 - reported by the assertions below
+                outcome["error"] = error
+            outcome["seconds"] = time.monotonic() - started
+
+    holder = Session(store_db.engine)
+    thread = threading.Thread(target=_store_the_reply)
+    try:
+        assert advisory_xact_lock(holder, pitches.PRESENT_LOCK_NAMESPACE, str(DEFAULT_USER_ID)) is True
+        with caplog.at_level("WARNING", logger=transcript.logger.name):
+            thread.start()
+            thread.join(timeout=10)
+            stored_while_the_lock_was_held = not thread.is_alive()
+    finally:
+        holder.rollback()
+        holder.close()
+        thread.join(timeout=15)
+
+    assert stored_while_the_lock_was_held, "storing the reply waited for the presenting lock without limit"
+    assert "error" not in outcome
+    assert 0.25 <= outcome["seconds"] < 10  # it did wait, for about the limit
+    assert _shown_under(store_db, pitch_id) == (old_turn, conversation_id, 0)
+    messages = transcript.messages_with_recommendations(transcript.get_or_create_active_conversation())
+    assert [m["content"] for m in messages] == ["first reply", "second reply"]
+    assert [[i["work_id"] for i in m.get("recommendations", [])] for m in messages] == [[str(work_id)], []]
+    (record,) = [r for r in caplog.records if r.name == transcript.logger.name]
+    assert record.getMessage() == "could not move the turn's re-pitched rows; they stay under the earlier reply"
+    assert getattr(record.exc_info[1].orig, "pgcode", None) == "55P03"  # lock_not_available
+
+
 # --- GH #264: dormant and expired conversations --------------------------------------------
 #
 # The clock is injected (`now=`). Seeded rows sit before _NOW; rows the store creates itself
