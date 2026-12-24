@@ -32,7 +32,7 @@ from test.unit.adk_scripted import (
 )
 from test.unit.adk_tools import adk_declaration
 from test.unit.chat_conformance import BLOCK, FOREVER, CallTools, Fail, Received, Reply, ToolSeen
-from test.unit.test_adk_mesh_declarations import _MODEL_SETTINGS, _SETTING_PREFIXES
+from test.unit.test_adk_mesh_declarations import _MESH_SWITCHES, _MODEL_SETTINGS, _SETTING_PREFIXES
 
 _MESH_KEYS = {"Librarian": "librarian", "Analyst": "analyst", "Critic": "critic", "Explorer": "explorer"}
 _RECORDED_TOOLS: dict[str, object] = {
@@ -71,7 +71,7 @@ class GeminiHarness:
         # The mesh at its defaults, as the declaration snapshot was taken: a developer's `.env`
         # may set any of these.
         for name in list(os.environ):
-            if name.startswith(_SETTING_PREFIXES) or name in _MODEL_SETTINGS:
+            if name.startswith(_SETTING_PREFIXES) or name in _MODEL_SETTINGS or name in _MESH_SWITCHES:
                 monkeypatch.delenv(name)
         scripted(monkeypatch)
         # The Explorer's after-model callback logs its search; the logger writes to disk.

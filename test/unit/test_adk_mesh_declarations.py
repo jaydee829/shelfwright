@@ -4,6 +4,9 @@ Every agent's name, description, model, instruction, output settings and callbac
 tool declaration ADK sends to Gemini, as taken on main. A refactor that changes what the model
 is told about its tools fails here. The snapshot is frozen; regenerate it only when a change
 to the mesh is the point of the work.
+
+`CHAT_READER_PROFILE` (GH #258) is off in that snapshot, as in production. Switched on, only
+the Analyst changes; its entry is pinned by a second file beside the first.
 """
 
 from __future__ import annotations
@@ -17,9 +20,12 @@ import pytest
 from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 
-from agentic_librarian.agents import services
+from agentic_librarian.agents import prompts, services
+from agentic_librarian.agents.switches import READER_PROFILE_SETTING
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "chat" / "adk_mesh_declarations.json"
+# The Analyst's entry with CHAT_READER_PROFILE on; every other agent is as in SNAPSHOT.
+SNAPSHOT_READER_PROFILE = SNAPSHOT.with_name("adk_mesh_declarations_reader_profile.json")
 
 # Settings that change the mesh: the per-agent models, and ADK's API variant and feature
 # flags, which change how function declarations are rendered.
@@ -32,6 +38,8 @@ _MODEL_SETTINGS = (
     "EXPLORER_MODEL",
 )
 _SETTING_PREFIXES = ("ADK_", "GOOGLE_GENAI_")
+# Off-by-default switches that change which tools and prompt an agent is built with.
+_MESH_SWITCHES = (READER_PROFILE_SETTING,)
 
 
 @pytest.fixture
@@ -39,7 +47,7 @@ def mesh_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """The environment at its defaults, as the snapshot was taken (a developer's `.env`,
     loaded by `agents.runtime`, may set any of these)."""
     for name in list(os.environ):
-        if name.startswith(_SETTING_PREFIXES) or name in _MODEL_SETTINGS:
+        if name.startswith(_SETTING_PREFIXES) or name in _MODEL_SETTINGS or name in _MESH_SWITCHES:
             monkeypatch.delenv(name)
     monkeypatch.setenv("GOOGLE_API_KEY", "test-adk-key")
 
@@ -88,6 +96,15 @@ def write_snapshot() -> None:
     )
 
 
+def write_reader_profile_snapshot() -> None:
+    """Write the switched-on Analyst's entry (run with `mesh_env`'s environment and the switch on)."""
+    SNAPSHOT_READER_PROFILE.write_text(
+        json.dumps({"Analyst": capture_mesh_declarations()["Analyst"]}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def test_every_agent_and_tool_declaration_matches_the_snapshot_taken_on_main(mesh_env: None) -> None:
     expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     assert capture_mesh_declarations() == expected
@@ -102,3 +119,24 @@ def test_the_snapshot_covers_every_agent_and_tool_of_the_mesh(mesh_env: None) ->
     assert [len(snapshot[a]["tools"]) for a in agents] == [13, 1, 1, 4]
     assert [t["name"] for t in snapshot["Librarian"]["tools"][:3]] == ["Analyst", "Explorer", "Critic"]
     assert all(t["declaration"] for a in snapshot for t in snapshot[a]["tools"])
+
+
+def test_with_the_reader_profile_on_only_the_analysts_tool_and_instruction_change(
+    mesh_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    off = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    pinned = json.loads(SNAPSHOT_READER_PROFILE.read_text(encoding="utf-8"))
+    assert list(pinned) == ["Analyst"]
+    monkeypatch.setenv(READER_PROFILE_SETTING, "on")
+
+    captured = capture_mesh_declarations()
+
+    assert captured == {**off, "Analyst": pinned["Analyst"]}
+    analyst = captured["Analyst"]
+    assert {key for key in analyst if analyst[key] != off["Analyst"][key]} == {"instruction_sha256", "tools"}
+    assert analyst["instruction_sha256"] == hashlib.sha256(prompts.ANALYST_PROFILE_INSTRUCTION.encode()).hexdigest()
+    (tool,) = analyst["tools"]
+    assert (tool["class"], tool["name"]) == ("FunctionTool", "get_reader_profile")
+    # No parameter at all: the model can name no reader and lift no cap.
+    assert set(tool["declaration"]) == {"name", "description"}
+    assert "rated_low" in tool["declaration"]["description"]

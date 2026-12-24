@@ -93,7 +93,7 @@ def test_every_module_level_database_manager_is_swapped() -> None:
     assert found == set(suite.DB_MANAGER_MODULES)
 
 
-PROMPT_NAMES = ("analyst", "critic", "critic_verdict", "explorer", "librarian")
+PROMPT_NAMES = ("analyst", "analyst_profile", "critic", "critic_verdict", "explorer", "librarian")
 
 
 def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> None:

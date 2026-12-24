@@ -146,6 +146,31 @@ def test_get_user_trope_preferences_scoped(scoped_db):
         assert "Found Family" not in mcp_server.get_user_trope_preferences()
 
 
+def test_get_reader_profile_scoped(scoped_db):
+    """GH #258: my profile is built from my rows and my ratings only. Dune is read by both
+    readers, rated 5 by me and 3 by the friend; 'Solo Book' is mine alone and unrated."""
+    with mcp_server.db_manager.get_session() as session:
+        chosen = Trope(name="Chosen One")
+        session.add(chosen)
+        session.flush()
+        session.add(WorkTrope(work_id=UUID(scoped_db), trope_id=chosen.id, justification="evidence"))
+    with as_user(DEFAULT_USER_ID):
+        mine = mcp_server.get_reader_profile()
+    with as_user(FRIEND_ID):
+        theirs = mcp_server.get_reader_profile()
+    # My baseline is (5 + 3 for the unrated book) / 2 = 4, so my 5 on Dune is "liked". The
+    # friend's 3 on the same book is their only rating, hence their baseline: neither liked
+    # nor rated low. Either reader's rating leaking into the other's profile changes a count.
+    assert (mine["books_read"], mine["books_rated"]) == (2, 1)
+    assert sorted(mine["tropes"], key=lambda entry: entry["trope"]) == [
+        {"trope": "Chosen One", "books": 1, "liked": 1, "rated_low": 0},
+        {"trope": "Found Family", "books": 1, "liked": 0, "rated_low": 0},
+    ]
+    assert (theirs["books_read"], theirs["books_rated"]) == (1, 1)
+    assert theirs["tropes"] == [{"trope": "Chosen One", "books": 1, "liked": 0, "rated_low": 0}]
+    assert (mine["basis"], theirs["basis"]) == ("thin", "thin")
+
+
 def test_add_book_duplicate_guard_is_per_user(scoped_db):
     """A friend logging a book on the SAME date the operator read it is NOT a duplicate
     (review finding: reads that gate writes must be user-scoped too)."""
@@ -172,6 +197,8 @@ def test_scoped_tools_fail_closed_without_context(scoped_db):
             mcp_server.get_excluded_work_ids()
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.get_user_trope_preferences()
+        with pytest.raises(RuntimeError, match="No user identity"):
+            mcp_server.get_reader_profile()
         with pytest.raises(RuntimeError, match="No user identity"):
             mcp_server.update_suggestion_status(str(uuid4()), "Dismissed", "Dune")
         with pytest.raises(RuntimeError, match="No user identity"):

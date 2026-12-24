@@ -12,7 +12,7 @@ from google.adk.tools.google_search_tool import GoogleSearchTool
 from google.adk.utils import _schema_utils as _adk_schema_utils
 from pydantic import BaseModel, ValidationError
 
-from agentic_librarian.agents import prompts, style_tags
+from agentic_librarian.agents import prompts, style_tags, switches
 from agentic_librarian.agents.schemas import Targets
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
@@ -21,6 +21,7 @@ from agentic_librarian.mcp.server import (
     add_book_to_history,
     check_reading_history,
     enrich_and_persist_work,
+    get_reader_profile,
     get_recommendation_candidates,
     get_to_read_list,
     get_user_trope_preferences,
@@ -115,15 +116,25 @@ def _gemini(model_name: str) -> Gemini:
 
 
 class AnalystAgent(LlmAgent):
-    """The Strategist. Decomposes vibes into structured tropes/styles and manages User Profile."""
+    """The Strategist. Decomposes vibes into structured tropes/styles and manages User Profile.
+
+    With ``CHAT_READER_PROFILE`` on (GH #258, ADR-103) its one tool is ``get_reader_profile``
+    and its instruction is ``analyst_profile``; off, which is what production runs, both are
+    as before. Read here, when the agent is built, so the eval can set it per configuration.
+    """
 
     def __init__(self):
+        reader_profile = switches.reader_profile_on()
+        if reader_profile:
+            taste_tool = FunctionTool(make_async_tool(get_reader_profile))
+        else:
+            taste_tool = FunctionTool(make_async_tool(get_user_trope_preferences))
         super().__init__(
             model=_gemini(model_for("analyst")),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
-            instruction=style_tags.analyst_instruction(),
-            tools=[FunctionTool(make_async_tool(get_user_trope_preferences))],
+            instruction=style_tags.analyst_instruction(reader_profile=reader_profile),
+            tools=[taste_tool],
             output_schema=Targets,
             output_key="targets",
         )

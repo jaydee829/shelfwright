@@ -3,6 +3,10 @@
 One set of checks run on every chat backend through a harness that drives it with a scripted
 fake model: no network, no key, no database. Stage 1 runs it on the Gemini backend; stage 2
 adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
+
+Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258): the switch changes the
+Analyst's tool and instruction, so a backend must follow it in both positions. Every other
+item runs with it off, as production does.
 """
 
 from __future__ import annotations
@@ -17,7 +21,8 @@ from uuid import UUID
 
 import pytest
 
-from agentic_librarian.agents.tool_registry import AGENT_TOOLS, WebSearchSpec, declaration
+from agentic_librarian.agents.switches import READER_PROFILE_SETTING
+from agentic_librarian.agents.tool_registry import WebSearchSpec, agent_tools, declaration
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import usage as usage_mod
@@ -30,6 +35,7 @@ from test.unit.chat_conformance import (
     MESSAGE,
     NOTE,
     RENDERED,
+    RENDERED_READER_PROFILE,
     REPLY,
     TURN,
     USER,
@@ -61,6 +67,16 @@ def harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     return instance
 
 
+@pytest.fixture(params=[False, True], ids=["reader_profile_off", "reader_profile_on"])
+def reader_profile(request: pytest.FixtureRequest, harness: BackendHarness, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Both positions of `CHAT_READER_PROFILE`, set once the harness is installed."""
+    if request.param:
+        monkeypatch.setenv(READER_PROFILE_SETTING, "on")
+    else:
+        monkeypatch.delenv(READER_PROFILE_SETTING, raising=False)
+    return request.param
+
+
 def _turn(harness: BackendHarness, history: list[dict] | None = None, **overrides: object) -> TurnOutcome:
     arguments: dict = {
         "user_id": USER,
@@ -82,24 +98,30 @@ def _shape(declarations: list) -> list[tuple]:
     return [(d.name, d.description, [(p.name, p.required) for p in d.parameters]) for d in declarations]
 
 
-def test_1_each_agents_tools_are_the_registrys(harness: BackendHarness) -> None:
-    for agent, specs in AGENT_TOOLS.items():
+def test_1_each_agents_tools_are_the_registrys(harness: BackendHarness, reader_profile: bool) -> None:
+    for agent, specs in agent_tools().items():
         expected = _shape([declaration(s) for s in specs if not isinstance(s, WebSearchSpec)])
         assert _shape(harness.declared_tools(agent)) == expected, agent
-    # Guards against a vacuous pass: a registry and a mesh both emptied would still agree.
+    # Guards against a vacuous pass: a registry and a mesh both emptied would still agree,
+    # and so would a registry and a backend that both ignored the switch.
     assert harness.declared_tools("Librarian")
+    analyst_tool = "get_reader_profile" if reader_profile else "get_user_trope_preferences"
+    assert [d.name for d in harness.declared_tools("Analyst")] == [analyst_tool]
 
 
-def test_2_each_agents_instruction_carries_its_prompt_file_text(harness: BackendHarness) -> None:
+def test_2_each_agents_instruction_carries_its_prompt_file_text(harness: BackendHarness, reader_profile: bool) -> None:
+    rendered, other = (RENDERED_READER_PROFILE, RENDERED) if reader_profile else (RENDERED, RENDERED_READER_PROFILE)
     full_mesh_script(harness)
 
     outcome = _turn(harness)
 
     assert outcome.error is None and outcome.reply == REPLY
     received = harness.received()
-    assert {r.agent for r in received} == set(RENDERED)
+    assert {r.agent for r in received} == set(rendered)
     for call in received:
-        assert RENDERED[call.agent] in call.system_instruction, call.agent
+        assert rendered[call.agent] in call.system_instruction, call.agent
+    analyst_calls = [call for call in received if call.agent == "Analyst"]
+    assert analyst_calls and all(other["Analyst"] not in call.system_instruction for call in analyst_calls)
 
 
 def test_3_tools_see_the_reader_conversation_and_turn_everywhere(harness: BackendHarness) -> None:

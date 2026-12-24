@@ -89,7 +89,7 @@ jobs:
           docker run --rm librarian-api:pr python -c "
           from agentic_librarian.agents import prompts
           chat_files = prompts.CHAT_PROMPTS.load_all()
-          assert len(chat_files) == 5, [f.name for f in chat_files]
+          assert len(chat_files) == 6, [f.name for f in chat_files]
           assert not prompts.CHAT_PROMPTS.problems()
           print({name: v.version for name, v in prompts.chat_prompt_versions().items()})
           "
