@@ -2015,3 +2015,113 @@ def test_cli_the_dry_run_counts_only_the_pitch_reasons_the_surviving_title_will_
     assert _history_hit(db_url, "Brine Highway") is None
     kept = _history_hit(db_url, "The Salt Road")
     assert (kept.work_id, kept.title) == (ids["first"], "Salt Road")
+
+
+@pytest.mark.parametrize("promoted_in_the_rows_order", [True, False])
+def test_cli_a_redirect_row_on_a_kind_label_pair_merges_nothing_until_the_operator_promotes_it(
+    db_url, reports, capsys, promoted_in_the_rows_order
+):
+    """A redirect row is written for two works with the same title. Beside "Glass Orchard" and
+    "Glass Orchard: A Novel" it is stale, and nobody judged the label: the dry run used to plan
+    the pair as works_detected_duplicates and the apply merged it. It is blocked, with its
+    reason, and the apply changes nothing. The operator's promotion merges it, whether it takes
+    the redirect row over (the same ordered pair) or adds a row of its own beside it; every row
+    the merge touches is asserted."""
+    bare, labelled = "Glass Orchard", "Glass Orchard: A Novel"
+    ids = _seed_pair(db_url, bare, labelled, reasons=[])
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        session.add(DetectedDuplicate(work_id_a=ids["second"], work_id_b=ids["first"], source=REDIRECT))
+    manager.engine.dispose()
+    seeded = _catalog_snapshot(db_url)
+    pair = sorted((ids["first"], ids["second"]), key=str)
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {
+        **_NO_CLUSTERS,
+        "works_lookup_rule_other_label": 1,
+        "works_conflict_blocked": 1,
+    }
+    blocked = _section(plan, "works_conflict_blocked")
+    assert blocked[0].endswith("(NEVER APPLIED — operator triage only) ===")
+    assert f"  cluster: {pair}" in blocked
+    assert (
+        f"    CONFLICT: {pair[0]} + {pair[1]} are joined by a feed row from ['deep_pass_redirect'] only, and their "
+        "titles are one title only without ': A Novel' (without_kind_label): the label can name another book and "
+        "no operator has judged it; an operator-promoted pair (--promote-pair) is what merges them"
+    ) in blocked
+    assert any("works_detected_duplicates (source=deep_pass_redirect; " in line for line in blocked)
+    assert sum("are one title to the lookup only without ': A Novel'" in line for line in blocked) == 1
+    assert not any("<- survivor" in line for line in blocked)
+    assert _section(plan, "works_detected_duplicates") == ["=== works_detected_duplicates (0) ==="]
+    assert f"  cluster: {pair}" in _section(plan, "works_lookup_rule_other_label")  # still listed
+    assert db_.parse_works_merge_report(plan) == set()
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == _NOTHING_APPLIED
+    assert _catalog_snapshot(db_url) == seeded
+    assert _feed_rows(db_url) == {(ids["second"], ids["first"], REDIRECT)}
+
+    order = ("second", "first") if promoted_in_the_rows_order else ("first", "second")
+    assert clean_catalog.main(["--promote-pair", str(ids[order[0]]), str(ids[order[1]]), "--yes"]) == 0
+    promoted = capsys.readouterr().out.splitlines()
+    if promoted_in_the_rows_order:
+        assert any(
+            line.startswith("promoted (the pair had a deep_pass_redirect row; its source is now operator): ")
+            for line in promoted
+        )
+        feed_rows = {(ids["second"], ids["first"], OPERATOR)}
+    else:
+        assert any(line.startswith("promoted: ") for line in promoted)
+        feed_rows = {(ids["second"], ids["first"], REDIRECT), (ids["first"], ids["second"], OPERATOR)}
+    assert _feed_rows(db_url) == feed_rows
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {
+        **_NO_CLUSTERS,
+        "works_lookup_rule_other_label": 1,
+        "works_detected_duplicates": 1,
+    }
+    feed = _section(plan, "works_detected_duplicates")
+    assert f"  cluster: {pair}" in feed
+    assert not any(line.startswith("    CONFLICT: ") for line in plan.splitlines())
+    assert (
+        f"    NOTE: {pair[0]} + {pair[1]} are one title to the lookup only without ': A Novel' "
+        "(without_kind_label), which this tool does not merge on: check that the label does not name another "
+        "book (a collection, a memoir)"
+    ) in feed
+    tokens = db_.parse_works_merge_report(plan)
+    named = ("merge_cluster:", "delete_work:", "delete_detection:", "keep_title:", "retitle_survivor:")
+    assert {token for token in tokens if token.startswith(named)} == {
+        f"merge_cluster:{ids['first']}:{[str(ids['second'])]}",
+        f"delete_work:{ids['second']}",
+        f"keep_title:{(ids['first'], bare)}",
+        *(f"delete_detection:{(a, b)}" for a, b, _source in feed_rows),
+    }
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == {
+        **_NOTHING_APPLIED,
+        "merge_edition": 1,
+        "repoint_read": 1,
+        "drop_contributor": 1,
+        "delete_detection": len(feed_rows),
+        "delete_work": 1,
+    }
+    kept_edition = next(edition_id for edition_id, work_id, _fmt in seeded["editions"] if work_id == ids["first"])
+    ((read_id, _loser_edition, reader_id, read_on),) = seeded["reading_history"]
+    assert _catalog_snapshot(db_url) == {
+        "works": {row for row in seeded["works"] if row[0] != ids["second"]},
+        "authors": seeded["authors"],
+        "work_contributors": {row for row in seeded["work_contributors"] if row[0] != ids["second"]},
+        "editions": {row for row in seeded["editions"] if row[1] != ids["second"]},
+        "reading_history": {(read_id, kept_edition, reader_id, read_on)},
+        "suggestions": seeded["suggestions"],
+        "to_read": set(),
+        "work_tropes": seeded["work_tropes"],
+        "detected_duplicates": set(),
+    }
+    assert (ids["first"], bare) in _catalog_snapshot(db_url)["works"]
+    _again, _path, after = _dry_run(reports, capsys)
+    assert _counts(after, "summary:") == _NO_CLUSTERS

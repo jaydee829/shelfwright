@@ -972,7 +972,8 @@ class WorksMergeClusters:
     # REPORT ONLY: pairs matched by a part of the lookup's rule this tool does not merge on.
     lookup_rule_other_label: list[WorksMergeCluster] = field(default_factory=list)
     # REPORT ONLY: clusters of the applyable classes that hold two different books by the
-    # lookup's rule, or whose survivor could take two different series labels.
+    # lookup's rule, or whose survivor could take two different series labels, or that a feed
+    # row no operator promoted joins where only an operator can judge (`_why_not_applyable`).
     conflict_blocked: list[WorksMergeCluster] = field(default_factory=list)
     detected_duplicates: list[WorksMergeCluster] = field(default_factory=list)
     # REPORT ONLY (2026-07-15 hardening): an ISBN group whose members' folded titles disagree —
@@ -1151,6 +1152,16 @@ def _why_not_applyable(
        match lands on another row: it says nothing about which volume a bare copy is, and
        inside a conflict it can only be stale. `"operator" in sources` is an allow-list: a
        source added to the feed later does not resolve conflicts either.
+    4. A feed row that no operator promoted joins two works whose titles are one title only
+       by a part of the rule this tool does not merge on (`APPLYABLE_LOOKUP_KINDS`; today the
+       kind-of-book label, "X" beside "X: A Novel"). The redirect row was written for two
+       works with the same title string (reason 3), and no code gives a title a kind label,
+       so one of the two was edited since: the row is stale, the label can name another book
+       ("X: Stories"), and no person has judged it. Decided on the two titles alone, whoever
+       is credited: the question is what the label means. Neither works_same_isbn nor
+       works_same_identity can join such a pair (`_fold` keeps the label's words), so the
+       feed row is all that joins them. Two titles the rule does not pair at all are not
+       caught here: a redirect row between them is applied, as it always was.
     """
     lines = []
     members = cluster.work_ids
@@ -1172,14 +1183,22 @@ def _why_not_applyable(
                 f"{stats_by_work[a].title!r} / {stats_by_work[b].title!r}"
             )
     for pair in sorted(feed_pairs, key=lambda p: sorted(str(work_id) for work_id in p)):
-        if pair in operator_pairs or not any(pair <= group for group in conflict_groups):
+        if pair in operator_pairs:
             continue
         a, b = sorted(pair, key=str)
-        lines.append(
-            f"{a} + {b} are joined inside a works_lookup_rule_conflict group by a feed row from "
-            f"{sorted(feed_sources.get(pair, ()))} only: an operator-promoted pair (--promote-pair) is what "
-            "resolves a conflict"
-        )
+        sources = sorted(feed_sources.get(pair, ()))
+        if any(pair <= group for group in conflict_groups):
+            lines.append(
+                f"{a} + {b} are joined inside a works_lookup_rule_conflict group by a feed row from "
+                f"{sources} only: an operator-promoted pair (--promote-pair) is what resolves a conflict"
+            )
+        match = two_phase.title_match(stats_by_work[a].title, stats_by_work[b].title)
+        if match is not None and match.kind not in APPLYABLE_LOOKUP_KINDS:
+            lines.append(
+                f"{a} + {b} are joined by a feed row from {sources} only, and their titles are one title only "
+                f"without {match.dropped!r} ({match.kind}): the label can name another book and no operator has "
+                "judged it; an operator-promoted pair (--promote-pair) is what merges them"
+            )
     return lines
 
 
@@ -1260,7 +1279,8 @@ def plan_works_merge_clusters(
        when it holds two works the lookup's rule says are different books (`lookup_conflicts`:
        a bare title beside two volumes of it), whatever class joined them; when two of its
        works carry different series labels of one title; or when a feed row no operator
-       promoted joins two works of one conflict (`_why_not_applyable`). PR #303 review: two
+       promoted joins two works of one conflict, or two works whose titles differ by a label
+       this tool does not merge on ("X" / "X: A Novel") (`_why_not_applyable`). PR #303 review: two
        feed rows merged a bare title with both volumes.
     3. Every lookup conflict is listed whole under works_lookup_rule_conflict: all its works,
        all its pairs, and which two works are different books. It is never dropped or

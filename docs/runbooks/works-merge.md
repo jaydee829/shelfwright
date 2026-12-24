@@ -49,12 +49,15 @@ Never applied (each section says so):
 - `works_conflict_blocked`: a cluster the classes above built that must not be merged. Its
   `CONFLICT:` lines say why: it holds two different books of a conflict; or two of its works
   carry different series labels of one title (two volumes, or one book under two label
-  spellings); or a feed row that no operator promoted joins two works of one conflict.
+  spellings); or a feed row that no operator promoted joins two works of one conflict, or
+  two works whose titles differ by a kind-of-book label ("X" / "X: A Novel").
 - `works_lookup_rule_other_label`: pairs matched by a part of the lookup's rule this tool does
   not merge on. Today that is the kind-of-book label: "X" beside "X: A Novel" (the `why:`
   line says `without_kind_label` and gives the dropped text). The label can as well name
   another book ("X: Stories", "X: A Memoir"), so read both works; if they are one book,
   `--promote-pair` is what merges them (the cluster then carries a `NOTE:` naming the label).
+  A `deep_pass_redirect` row between the two does not: that cluster is listed under
+  `works_conflict_blocked` until an operator promotes the pair (step 2).
   These pairs were listed under `works_fuzzy_report_only` before, with no reason.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
@@ -114,6 +117,12 @@ carries the volume's label, so the next dry run does not pair it with the other 
   a conflict is blocked (`works_conflict_blocked`): it was written when the two titles were
   identical and says nothing about which volume the bare copy is. Promoting that same pair
   makes the row the operator's; the tool says so ("its source is now operator").
+- Only an operator's row merges two works whose titles differ by a kind-of-book label ("X" /
+  "X: A Novel"). A `deep_pass_redirect` row between them is blocked too, with a `CONFLICT:`
+  line naming the label: the deep pass writes that row for two works with the same title, so
+  one of the titles was changed afterwards and nobody has judged the label. A redirect row
+  between two works with the same title, or a title and its series-labelled copy, merges
+  them as before.
 - Two works that carry different series labels of one title ("X (S, #1)" beside "X (S, #2)",
   or beside "X (The S Saga, #1)") are blocked in any cluster, whichever copy is the best
   enriched. The one way to merge one book stored under two label spellings is to promote

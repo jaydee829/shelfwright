@@ -218,29 +218,138 @@ def test_a_kind_label_pair_beside_two_volumes_leaves_the_conflict_as_it_is():
     assert conflict.work_ids == sorted((bare, first, second), key=str)
 
 
-@pytest.mark.parametrize("source", ["operator", "deep_pass_redirect"])
-def test_a_kind_label_pair_another_class_joins_is_merged_on_that_class_and_says_so(source):
-    """The tool never merges the pair on the lookup's word. A feed row (an operator's
-    promotion, or a redirect the deep pass recorded) is the feed class's own evidence, as for
-    any two works: the cluster is a works_detected_duplicates one, and a NOTE tells the
-    reviewer which label the two titles differ by. The survivor's title is kept (a kind label
-    is no series label to take over)."""
+def _kind_note(a: UUID, b: UUID, dropped: str = ": A Novel") -> str:
+    first, second = sorted((a, b), key=str)
+    return (
+        f"{first} + {second} are one title to the lookup only without {dropped!r} (without_kind_label), which this "
+        "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+    )
+
+
+def _unjudged_label(a: UUID, b: UUID, dropped: str = ": A Novel") -> str:
+    first, second = sorted((a, b), key=str)
+    return (
+        f"{first} + {second} are joined by a feed row from ['deep_pass_redirect'] only, and their titles are one "
+        f"title only without {dropped!r} (without_kind_label): the label can name another book and no operator "
+        "has judged it; an operator-promoted pair (--promote-pair) is what merges them"
+    )
+
+
+@pytest.mark.parametrize("sources", [["operator"], ["deep_pass_redirect", "operator"]])
+def test_a_kind_label_pair_an_operator_promoted_is_merged_on_the_feed_and_says_so(sources):
+    """The tool never merges the pair on the lookup's word. An operator's promotion is a
+    person's judgement of these two works: the cluster is a works_detected_duplicates one, and
+    a NOTE tells the reviewer which label the two titles differ by. The survivor's title is
+    kept (a kind label is no series label to take over). A redirect row that the operator
+    then promoted is the operator's."""
     bare, kind = _ids(2)
     rows = [(bare, "Glass Orchard", "Mara Ellison"), (kind, "Glass Orchard: A Novel", "Mara Ellison")]
 
-    clusters = _plan(rows, feed={(bare, kind): [source]}, tropes={bare: 3})
+    clusters = _plan(rows, feed={(bare, kind): sources}, tropes={bare: 3})
 
     (cluster,) = applyable_works_merge_clusters(clusters)
     assert cluster.class_name == "works_detected_duplicates"
     assert cluster.work_ids == sorted((bare, kind), key=str) and cluster.survivor_id == bare
+    assert cluster.conflicts == [] and clusters.conflict_blocked == []
     assert db_.survivor_title_plan(cluster) == ("Glass Orchard", None)
-    assert cluster.notes == [
-        f"{bare} + {kind} are one title to the lookup only without ': A Novel' (without_kind_label), which this "
-        "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
-    ]
+    assert cluster.notes == [_kind_note(bare, kind)]
     assert f"    NOTE: {cluster.notes[0]}" in render_works_merge_apply_report(clusters, []).splitlines()
     # Still listed in its own section.
     assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+
+
+@pytest.mark.parametrize("enriched", ["bare", "kind"])
+def test_a_redirect_row_alone_does_not_make_a_kind_label_pair_applyable(enriched):
+    """A redirect row is written when persist's exact title-and-author match lands on another
+    row: the two titles were the same string then. Titles that now differ by a kind-of-book
+    label were changed since, and nobody judged whether "X: A Novel" is "X" or another book
+    ("X: Stories"). The cluster used to be applied as works_detected_duplicates. It is blocked
+    like a redirect row inside a conflict, whichever copy would survive, and nothing of it is
+    tokenised."""
+    bare, kind = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (kind, "Glass Orchard: A Novel", "Mara Ellison")]
+
+    clusters = _plan(rows, feed={(kind, bare): [REDIRECT]}, tropes={{"bare": bare, "kind": kind}[enriched]: 3})
+
+    assert applyable_works_merge_clusters(clusters) == []
+    assert clusters.detected_duplicates == []
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.class_name == "works_conflict_blocked"
+    assert blocked.work_ids == sorted((bare, kind), key=str)
+    assert blocked.conflicts == [_unjudged_label(bare, kind)]
+    assert blocked.notes == [_kind_note(bare, kind)]
+    assert len(blocked.reasons) == 1 and "works_detected_duplicates" in blocked.reasons[0]
+    lines = db_.cluster_lines(blocked)
+    assert f"    CONFLICT: {blocked.conflicts[0]}" in lines
+    assert not any("<- survivor" in line for line in lines)
+    summary = clusters.summary()
+    assert (summary["works_conflict_blocked"], summary["works_detected_duplicates"]) == (1, 0)
+    # Still listed in its own section, and never hidden by the block.
+    assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+    assert "[works_merge] 0" in render_works_merge_apply_report(clusters, [])
+
+
+def test_a_redirect_row_on_a_kind_label_pair_blocks_the_cluster_it_would_have_grown():
+    """The bare title and its series-labelled copy are an applyable pair by themselves. A
+    redirect row to the ": A Novel" copy joins all three; the whole cluster waits for the
+    operator, as a cluster that holds any other unjudged pair does."""
+    bare, kind, labelled = _ids(3)
+    titles = {bare: "Glass Orchard", kind: "Glass Orchard: A Novel", labelled: "Glass Orchard (The Tidewrights, #1)"}
+    rows = [(wid, title, "Mara Ellison") for wid, title in titles.items()]
+
+    clusters = _plan(rows, feed={(bare, kind): [REDIRECT]})
+
+    assert applyable_works_merge_clusters(clusters) == []
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.work_ids == sorted((bare, kind, labelled), key=str)
+    assert blocked.conflicts == [_unjudged_label(bare, kind)]
+
+    promoted = _plan(rows, feed={(bare, kind): [REDIRECT, OPERATOR]})
+    (cluster,) = applyable_works_merge_clusters(promoted)
+    assert cluster.work_ids == sorted((bare, kind, labelled), key=str)
+    assert promoted.conflict_blocked == []
+
+
+def test_a_redirect_row_blocks_a_kind_label_pair_under_a_series_label_and_across_author_rows():
+    """The block is decided on the two titles, as the lookup's title rule reads them: the
+    label may stand in front of a series label, and the pair need not share an author's
+    spelling (then the lookup lists no pair, and the feed row is all there is)."""
+    bare, kind = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (kind, "Glass Orchard: A Novel (Vale, #1)", "Tobin Marsh")]
+    assert lookup_rule_pairs(rows).matches == {}
+
+    clusters = _plan(rows, feed={(bare, kind): [REDIRECT]})
+
+    assert applyable_works_merge_clusters(clusters) == []
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.conflicts == [_unjudged_label(bare, kind, ": A Novel (Vale, #1)")]
+
+
+@pytest.mark.parametrize(
+    ("title_a", "title_b"),
+    [
+        ("Glass Orchard", "Glass Orchard"),
+        ("Glass Orchard", "the glass orchard!"),
+        ("Glass Orchard", "Glass Orchard (The Tidewrights, #1)"),
+        # Two titles the rule does not pair at all: a redirect row is the only evidence, as before.
+        ("Glass Orchard", "Glass Orchard: Secret History"),
+    ],
+)
+def test_a_redirect_row_on_any_other_pair_is_applied_as_before(title_a, title_b):
+    """Only the kind-label pair changed. A redirect row between two works with the same title,
+    or a title and its series-labelled copy, still merges them, filed under the strongest
+    class that joined them and with both classes stated."""
+    a, b = _ids(2)
+    rows = [(a, title_a, "Mara Ellison"), (b, title_b, "Mara Ellison")]
+    lookup_pair = bool(lookup_rule_pairs(rows).applyable)
+
+    clusters = _plan(rows, feed={(a, b): [REDIRECT]})
+
+    (cluster,) = applyable_works_merge_clusters(clusters)
+    assert cluster.work_ids == [a, b]
+    assert cluster.conflicts == [] and clusters.conflict_blocked == []
+    assert cluster.class_name == ("works_lookup_rule" if lookup_pair else "works_detected_duplicates")
+    assert cluster.evidence_classes == (["works_lookup_rule", FEED] if lookup_pair else [FEED])
 
 
 def test_a_series_label_pair_gets_no_such_note():

@@ -108,8 +108,10 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
   works a conflict says are different books; or two of its works carry different series labels
   of one title (the one exemption: a cluster of exactly two works that is itself an
   operator-promoted pair, the way to merge one book stored under two label spellings); or a
-  feed row no operator promoted joins two works of one conflict. Listed with how it was joined
-  and why.
+  feed row no operator promoted joins two works of one conflict, or two works whose titles
+  are one title only by a part of the rule this tool does not merge on ("X" / "X: A Novel":
+  the redirect row was written for two equal titles, so one was edited since, and nobody
+  judged the label). Listed with how it was joined and why.
 - Only an operator's feed row resolves a conflict (`"operator" in sources`, an allow-list). A
   redirect row is written when persist's exact title-and-author match lands on another row;
   it carries no judgement about the volume, and inside a conflict it can only be stale.

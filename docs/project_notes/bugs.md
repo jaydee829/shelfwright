@@ -12,6 +12,25 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - A deep-pass redirect row could make a kind-label pair mergeable with no review (GH #285)
+- **Issue**: a `detected_duplicates` row with `source=deep_pass_redirect` between "X" and
+  "X: A Novel" made the pair an applyable `works_detected_duplicates` cluster, though the tool
+  refuses to merge that pair on the lookup's word (the label can name another book) and no
+  person had judged it. Found by review of PR #306.
+- **Root Cause**: the feed class took every row as evidence, whatever its source. A redirect
+  row is written when persist's exact title-and-author match lands on another row
+  (`two_phase.enrich_deep`, `persist_enriched_work`): the two titles were the same string
+  then. Nothing in the code gives a title a kind label, so the shape needs a title edited by
+  hand after the row was written; the row is then stale.
+- **Solution**: `_why_not_applyable` blocks a cluster in which a feed row no operator promoted
+  joins two works whose titles match only by a part of the rule the tool does not merge on
+  (`works_conflict_blocked`, with a `CONFLICT:` line naming the label). `--promote-pair` on
+  that pair merges it, as it resolves a conflict.
+- **Prevention**: evidence written by a machine for one situation is not evidence for
+  another; when a rule gains a part (PR #306's kind label), check every class that can join
+  the same pair, not only the class the rule feeds. Residual: a redirect row between two
+  works whose titles the rule does not pair at all is still applied.
+
 ### 2026-12-23 - A format chosen at Start reading, or a read logged in a new format, never got its edition's details (GH #304)
 - **Issue**: a reader started a book as an audiobook; the catalog kept only the edition the
   work was added with (an ebook, the default) and never fetched the audiobook's ISBN, length
