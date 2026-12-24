@@ -1192,9 +1192,10 @@ def _why_not_applyable(
        its own two titles, so none is judged stale. The plan shows how each pair was joined
        and the NOTE naming the label; the reader of the report is the check.
     5. Two of its works are linked to one series at different positions (GH #300; both links
-       with a position, `series_link_merge.position_conflicts`): two volumes are two books,
-       whatever class paired them and whoever promoted the pair. A link with no position
-       contradicts nothing. Residual: a WRONG link blocks a merge that is right, until the
+       with a position), or one as a compilation and the other as a single volume
+       (`series_link_merge.position_conflicts`): two volumes are two books, whatever class
+       paired them and whoever promoted the pair. A link with no position contradicts no
+       link of its own kind. Residual: a WRONG link blocks a merge that is right, until the
        link is corrected.
     """
     lines = series_link_merge.position_conflicts(

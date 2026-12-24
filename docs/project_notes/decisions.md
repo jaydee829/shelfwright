@@ -5441,8 +5441,10 @@ PR #316 holds ADR-103. Renumber if another PR lands first.
   two agree.
 - Open Library gives one number per claim, so it corroborates a single volume only: a range
   ("#1-3") or a compilation on either side is never stored as settled on its strength. A
-  single volume and a compilation from the same position are different places, whether or
-  not the compilation's range can be read (PR #317 review, both).
+  single volume and a compilation are different places whether or not the compilation's
+  range can be read, and whether or not it has a position at all: "no position" is not
+  agreement about the kind of volume, in the vote and in the works merge alike (PR #317
+  review, three findings).
 - The works merge has a third operation (replace), and decides which of two links to keep by
   their source as well as their position.
 

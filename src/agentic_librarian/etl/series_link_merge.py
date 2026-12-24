@@ -5,7 +5,8 @@ losing work must first move or drop the links that hang off it. Each series is h
 own, for a loser merged into a survivor (`merge_operation`):
 
     a series the survivor is not in: the loser's link MOVES to the survivor;
-    the same series at DIFFERENT places (both with a position): a CONFLICT. Two works at
+    the same series at DIFFERENT places (both with a position), or one link a compilation
+        and the other a single volume: a CONFLICT (`LinkPlace.contradicts`). Two works at
         positions 1 and 2 of one series are two books (so are book 1 and the omnibus 1-3),
         and the cluster is not merged at all (`position_conflicts`, read by
         `dedup_backfill._why_not_applyable`), whatever the links' sources;
@@ -127,7 +128,7 @@ def merge_operation(survivor: LinkPlace | None, loser: LinkPlace) -> str:
     rule in the module docstring). `DROP` keeps the survivor's link, `REPLACE` the loser's."""
     if survivor is None:
         return MOVE
-    if survivor.placed and loser.placed and survivor != loser:
+    if survivor.contradicts(loser):
         return CONFLICT
     keep_stronger = REPLACE if loser.rank > survivor.rank else DROP
     if survivor.rank != loser.rank and max(survivor.rank, loser.rank) >= service.SETTLED_RANK:
@@ -255,15 +256,16 @@ def catalog_series(session: Session) -> dict[UUID, dict[UUID, tuple[str, LinkPla
 
 
 def position_conflicts(series_by_work: SeriesByWork, work_ids: Sequence[UUID]) -> list[str]:
-    """One line per pair of `work_ids` and series in which the two sit at different places
-    (both with a position). A cluster that has one is never merged."""
+    """One line per pair of `work_ids` and series in which the two links contradict each
+    other (`LinkPlace.contradicts`: different places, both with a position; or a compilation
+    beside a single volume). A cluster that has one is never merged."""
     lines = []
     for index, a in enumerate(work_ids):
         for b in work_ids[index + 1 :]:
             first, second = series_by_work.get(a, {}), series_by_work.get(b, {})
             for series_id in sorted(set(first) & set(second), key=str):
                 (name, place_a), (_name, place_b) = first[series_id], second[series_id]
-                if place_a.placed and place_b.placed and place_a != place_b:
+                if place_a.contradicts(place_b):
                     lines.append(
                         f"{a} and {b} are at different positions of the series {name!r} ({series_id}): "
                         f"{place_a.describe()} / {place_b.describe()}. Two volumes are two books; if one link is "

@@ -625,9 +625,17 @@ class LinkPlace:
     def placed(self) -> bool:
         return self.position is not None
 
+    def contradicts(self, other: LinkPlace) -> bool:
+        """Whether two links to one series say their works are two different volumes: both
+        have a position and the places differ, or one is a compilation and the other a
+        single volume ("no position" is not agreement about the kind of volume)."""
+        if self.is_compilation != other.is_compilation:
+            return True
+        return self.placed and other.placed and self != other
+
     def describe(self) -> str:
         if self.position is None:
-            return "no position"
+            return "no position (a compilation)" if self.is_compilation else "no position"
         text = f"#{self.position.normalize():f}"
         if self.position_end is not None:
             text += f"-{self.position_end.normalize():f}"

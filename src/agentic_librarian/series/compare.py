@@ -13,9 +13,10 @@ A DISAGREEMENT is one of two things:
 - `ANOTHER_SERIES`: Hardcover lists one or more series and none of them is the label's.
 
 NOT a disagreement: the label names one of several series Hardcover lists; the names differ
-only by what the key drops; one side has no position (the other's is taken); both are a
-compilation from the same position and only one says where it ends (that end is taken; in
-both of these the stored link's `source` is the label, which gave the place);
+only by what the key drops; Hardcover has no position and both are the same kind of volume
+(the label's place is taken); both are a compilation from the same position and only one says
+where it ends (that end is taken; in both of these the stored link's `source` is the label,
+which gave the place);
 Hardcover gave no links at all, which is no answer, not "in no series" (the label is then
 used alone).
 
@@ -117,6 +118,16 @@ def _same_place(a: SeriesLink, b: SeriesLink) -> bool:
     return a.position_end == b.position_end or (a.is_compilation and None in (a.position_end, b.position_end))
 
 
+def _agrees(entry: SeriesLink, link: SeriesLink) -> bool:
+    """Whether a label entry and a Hardcover link to its series say the same thing: the same
+    place, or Hardcover gives no position and both are the same kind of volume. "No position"
+    is not agreement about the kind: a link Hardcover marks as a compilation does not agree
+    with a single-volume label, nor the other way round."""
+    if link.position is None:
+        return link.is_compilation == entry.is_compilation
+    return _same_place(entry, link)
+
+
 def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) -> list[Dispute]:
     """The label entries Hardcover's links do not agree with (the module docstring's rule).
 
@@ -131,20 +142,22 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
         same_series = tuple(link for link in hardcover if link.key == entry.key)
         if not same_series:
             disputes.append(Dispute(ANOTHER_SERIES, entry, tuple(hardcover)))
-        elif not any(link.position is None or _same_place(entry, link) for link in same_series):
+        elif not any(_agrees(entry, link) for link in same_series):
             disputes.append(Dispute(ANOTHER_POSITION, entry, same_series))
     return disputes
 
 
 def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
-    """Whether a claim of Open Library's supports a link: the same series, and, when both
-    give a position, the link a single volume at the claim's number. A claim's one number
-    never corroborates a range or a compilation."""
+    """Whether a claim of Open Library's supports a link: the same series, and, when the
+    claim gives a position, the link a single volume, at that number if it has one. A
+    claim's one number never corroborates a range or a compilation, placed or not."""
     if claim.key != link.key:
         return False
-    if claim.position is None or link.position is None:
+    if claim.position is None:
         return True
-    return not link.is_compilation and link.position_end is None and claim.position == link.position
+    if link.is_compilation or link.position_end is not None:
+        return False
+    return link.position is None or claim.position == link.position
 
 
 def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
@@ -193,7 +206,7 @@ def plan_links(
         entry = by_key.get(link.key)
         # In both cases below the stored place is the label's statement, so the label is the
         # link's source (`SeriesLink.source`); Hardcover's id still says which series it is.
-        if entry is not None and link.position is None:
+        if entry is not None and link.position is None and _agrees(entry, link):
             # One side has the series with no position: the other's is taken.
             link = replace(
                 link,

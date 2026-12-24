@@ -100,6 +100,12 @@ BY_OPERATOR = {"source": OPERATOR}
         # Strength never overrides two different places: that is two books.
         (place(1, **BY_OPERATOR), place(2), CONFLICT),
         (place(1), place(2, **SETTLED), CONFLICT),
+        # "No position" is not agreement about the kind of volume: a compilation and a single
+        # volume are two books whether or not both are placed.
+        (place(None, None, True), place(1), CONFLICT),
+        (place(1), place(None, None, True), CONFLICT),
+        (place(None, None, True), place(), CONFLICT),
+        (place(None, None, True), place(1, 3, True), REPLACE),  # both compilations: the placed one is kept
     ],
 )
 def test_merge_operation_keeps_the_stronger_link(survivor, loser, expected):
@@ -255,6 +261,24 @@ def test_a_conflict_between_two_losers_blocks_the_cluster_whoever_survives():
     assert clusters.same_isbn == []
     assert len(clusters.conflict_blocked) == 1
     assert len(clusters.conflict_blocked[0].conflicts) == 1
+
+
+def test_an_unplaced_compilation_and_a_single_volume_block_the_cluster_too():
+    a, b = UUID(int=1), UUID(int=2)
+    stats = {
+        a: _stats(a, "Dune", {SERIES: ("Dune", place(None, None, True))}),
+        b: _stats(b, "Dune", {SERIES: ("Dune", place(1))}),
+    }
+
+    clusters = _clusters(stats, (a, b))
+
+    assert clusters.same_isbn == []
+    (blocked,) = clusters.conflict_blocked
+    assert blocked.conflicts == [
+        f"{a} and {b} are at different positions of the series 'Dune' ({SERIES}): "
+        "no position (a compilation) / #1. "
+        "Two volumes are two books; if one link is wrong, it must be corrected before these can be merged"
+    ]
 
 
 @pytest.mark.parametrize(

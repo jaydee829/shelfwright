@@ -291,6 +291,60 @@ def test_two_hardcover_series_under_one_key_are_never_both_moved_to_the_labels_p
     assert compare.plan_links([label("Mistborn", 5)], [first, second]).links == (first, second)
 
 
+def test_a_compilation_hardcover_gives_no_position_for_is_not_filled_from_a_single_volume_label():
+    """Hardcover: the series, marked a compilation, no position. Label: "#1", a single volume.
+    "No position" is not agreement about the kind of volume: filled from the label it became
+    an undisputed compilation at #1 (PR #317 review). It is a dispute; Open Library's single
+    number backs the label and never the compilation."""
+    unplaced_omnibus = hc("Dune", None, 4001, is_compilation=True)
+
+    (dispute,) = compare.find_disputes([label("Dune", 1)], [unplaced_omnibus])
+    assert dispute.kind == ANOTHER_POSITION
+    assert compare.plan_links([label("Dune", 1)], [unplaced_omnibus], None).links == ()
+    assert outcomes(compare.plan_links([label("Dune", 1)], [unplaced_omnibus], ())) == [
+        (ANOTHER_POSITION, "dune", NO_TWO_AGREE)
+    ]
+    settled = compare.plan_links([label("Dune", 1)], [unplaced_omnibus], (claim("Dune", 1),))
+    assert outcomes(settled) == [(ANOTHER_POSITION, "dune", HARDCOVER_OUTVOTED)]
+    assert settled.links == (
+        replace(
+            unplaced_omnibus,
+            position=Decimal("1"),
+            position_text="1",
+            is_compilation=False,
+            source=TITLE_LABEL,
+            agreed_with=OPEN_LIBRARY,
+        ),
+    )
+
+
+def test_an_unplaced_compilation_takes_the_place_of_a_label_that_is_a_compilation_too():
+    unplaced_omnibus = hc("Dune", None, 4001, is_compilation=True)
+    plan = compare.plan_links([label("Dune", 1, 3)], [unplaced_omnibus])
+
+    assert plan.rulings == ()
+    assert plan.links == (
+        replace(
+            unplaced_omnibus,
+            position=Decimal("1"),
+            position_end=Decimal("3"),
+            position_text="1-3",
+            source=TITLE_LABEL,
+        ),
+    )
+
+
+def test_an_unplaced_single_volume_disagrees_with_a_label_that_is_a_range():
+    """And the other way round: Hardcover says a single volume (no position), the label an
+    omnibus. Open Library's number cannot back the range, so the label is outvoted or nothing
+    is stored; the range is never stored on the label's word alone."""
+    unplaced = hc("Dune", None, 4001)
+    assert [d.kind for d in compare.find_disputes([label("Dune", 1, 3)], [unplaced])] == [ANOTHER_POSITION]
+    assert compare.plan_links([label("Dune", 1, 3)], [unplaced], ()).links == ()
+    outvoted = compare.plan_links([label("Dune", 1, 3)], [unplaced], (claim("Dune", 1),))
+    assert (outvoted.links, outcomes(outvoted)) == ((unplaced,), [(ANOTHER_POSITION, "dune", LABEL_OUTVOTED)])
+
+
 # --- two of three: another series ---------------------------------------------------------------
 
 
