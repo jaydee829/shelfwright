@@ -137,7 +137,6 @@ def test_a_new_series_counts_as_order_matters_with_no_decision():
     assert not table.c.order_matters.nullable and table.c.order_matters.server_default.arg.text == "true"
     assert table.c.order_decided_by.nullable and table.c.order_decided_by.server_default is None
     assert table.c.alias_keys.server_default.arg.text == "'{}'"
-    assert table.c.is_compilation.server_default.arg.text == "false" if "is_compilation" in table.c else True
     assert models.WorkSeries.__table__.c.is_compilation.server_default.arg.text == "false"
 
 
