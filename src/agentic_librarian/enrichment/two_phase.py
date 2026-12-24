@@ -51,10 +51,14 @@ from agentic_librarian.orchestration.definitions import (
     create_deep_scout_manager,
     create_fast_scout_manager,
 )
+from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.narrators import name_words
+from agentic_librarian.scouts.open_library import OpenLibraryScout
 from agentic_librarian.scouts.record_guard import is_derivative
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+from agentic_librarian.series import compare as series_compare
+from agentic_librarian.series import names as series_names
 from agentic_librarian.style_vocab import settings as style_settings
 from agentic_librarian.toread import service as toread
 
@@ -499,12 +503,81 @@ def _warm_embeddings(row: dict) -> None:
             logger.warning("embed warm failed for %r — persist will retry in-session", text)
 
 
+def _open_library_subjects(work_key: str) -> list[str] | None:
+    """The subjects of an Open Library work, or None when Open Library did not answer (or the
+    call was not sent: it is paced, and paused after a failure). One request; the caller
+    holds no session."""
+    try:
+        return OpenLibraryScout().work_subjects(work_key)
+    except SourceUnavailableError as error:
+        logger.info("Open Library subjects not read for %s: %s", work_key, error)
+        return None
+
+
+def _series_links(row: dict) -> list:
+    """The series links to store for a scouted row (GH #300, ADR-104; the rule is
+    series/compare.py's).
+
+    The title's label is compared with Hardcover's links. Only when they disagree is Open
+    Library's opinion read, from what its scout already returned (the work's series link and
+    its editions' series text). The work's subjects are the ONE request this can add to a
+    lookup. It is made only when the label names a series Hardcover does not list for the
+    book ("another series") and no claim of the record is about the label's series or one of
+    Hardcover's. It is never made for "another position": a subject names a series and
+    cannot settle a position. A request that fails leaves the dispute "not settled"; it is
+    never read as "Open Library lists no series".
+    """
+    title = row.get("Title")
+    label = series_names.label_links(title)
+    hardcover = series_names.hardcover_links(row.get("series_links"))
+    claims = None
+    disputes = series_compare.find_disputes(label, hardcover or [])
+    if disputes:
+        record = row.get("open_library_series")
+        subjects = None
+        in_dispute = {d.label.key for d in disputes if d.kind == series_compare.ANOTHER_SERIES}
+        if in_dispute:
+            keys = in_dispute | {link.key for link in hardcover or []}
+            work_key = series_names.subjects_work_key(record, keys)
+            if work_key is not None:
+                subjects = _open_library_subjects(work_key)
+                if subjects is None:
+                    record = None
+        claims = series_names.open_library_claims(record, subjects)
+    plan = series_compare.plan_links(label, hardcover, claims)
+    if plan.rulings:
+        logger.info("series of %r: %s", title, "; ".join(series_compare.describe(plan)))
+    if plan.withheld:
+        left_open = sum(1 for ruling in plan.rulings if ruling.outcome in series_compare.OPEN_OUTCOMES)
+        logger.warning(
+            "%d series dispute(s) left open for %r: %d of the book's link(s) stored", left_open, title, len(plan.links)
+        )
+    return list(plan.links)
+
+
+def _plan_series(row: dict) -> None:
+    """Put the series links persist will store on the row, as `work_series` (GH #300).
+
+    Called with NO session open, after the scouts and before the write session, because it
+    may ask Open Library (`_series_links`). It never raises: a fault here costs the book its
+    series (the backfill's dry run finds it later), never the book."""
+    try:
+        row["work_series"] = _series_links(row)
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("series links could not be planned for %r", row.get("Title"))
+        row["work_series"] = []
+
+
 def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool] | None:
     """Fast pass: de-dup against the catalog; if new, run the API scouts (no session
     held, #94) and persist in a fresh session that RE-CHECKS the dedup (a concurrent
     import may have inserted the work while the scouts ran — the #95 TOCTOU window is
     back to milliseconds). Returns (work_id, created), or None if the scouts found
-    nothing. Logs NO reading_history (see add_read_event)."""
+    nothing. Logs NO reading_history (see add_read_event).
+
+    GH #300: a NEW work's series links are decided between the scouts and the write session
+    (`_plan_series`) and stored by persist. A lookup that finds an existing work stores none:
+    existing works get theirs from the backfill."""
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
@@ -540,6 +613,7 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
         search_id, search_outcome = rescued.search_id, rescued.outcome
 
     _warm_embeddings(row)
+    _plan_series(row)
 
     with db_manager.get_session() as session:
         if session.get_bind().dialect.name == "postgresql":

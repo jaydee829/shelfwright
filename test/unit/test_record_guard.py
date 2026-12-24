@@ -639,3 +639,42 @@ def test_is_direct_candidate(candidate, expected):
 )
 def test_medium(format_text, reading_format, expected):
     assert rg.medium(format_text, reading_format) == expected
+
+
+# --- titles are bounded before a label pattern runs (PR #317 review) ----------------------------
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Dune (" + " " * 480 + "a #1)", "Dune:" + " " * 480 + "a novel x", "Dune	" * 90 + ": A Novel"],
+)
+def test_a_long_run_of_whitespace_in_a_title_is_cheap(title):
+    """`strip_labels` ran its patterns on the title as written: 480 spaces took about four
+    seconds a call, and the scouts call it for every candidate and every Open Library edition
+    (the same class PR #306 fixed in the catalog lookup). Whitespace is collapsed first."""
+    import time
+
+    rg.title_tier("Dune", "Dune")  # the first call imports modules; not what is timed here
+    started = time.perf_counter()
+    rg.strip_labels(title)
+    rg.strip_labels(title, series_label=True)
+    rg.title_tier(title, "Dune")
+    rg.title_tier("Dune", title)
+    rg.is_derivative(title, "Dune")
+    assert time.perf_counter() - started < 0.5
+
+
+def test_collapsing_whitespace_does_not_change_what_strip_labels_answers():
+    """A label is still found across a run of spaces, and a title with no label comes back as
+    it was written (callers compare the answer with the title to learn whether it had one)."""
+    spaced = "Babel" + " " * 40 + ":   A" + " " * 40 + "Novel"
+    assert rg.strip_labels(spaced) == "Babel"
+    unlabelled = "The  Final   Empire"
+    assert rg.strip_labels(unlabelled) is unlabelled
+    assert rg.strip_labels("Babel: A Novel") == "Babel"
+    assert rg.strip_labels("Cinder: Book One of the Lunar Chronicles", series_label=True) == "Cinder"
+
+
+def test_a_title_longer_than_any_real_title_gets_no_label_handling():
+    long_title = "Lie " * 200 + ": A Novel"
+    assert rg.strip_labels(long_title) is long_title

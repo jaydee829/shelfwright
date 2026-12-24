@@ -418,6 +418,38 @@ This file tracks important project configuration, constants, and environment det
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
 
+## Series and positions (ADR-104, GH #300; first PR of slice 1, 2026-12-24)
+- **Tables** (migration `e1f2a3b4c5d6`, additive): `series` (identity `hardcover_series_id`
+  when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns not
+  written yet, so every series counts as "order matters") and `work_series` (one row per
+  work and series: `position` / `position_end` as `numeric(7,2)`, `position_text`,
+  `is_compilation`, `source` in hardcover / open_library / title_label / operator,
+  `agreed_with`). No ON DELETE action on either foreign key; no relationship from `Work`.
+- **Only writer**: `series/service.py` (`write_work_links`; advisory lock namespace 300).
+  Rules: `series/names.py` (the key, the label, positions, Open Library's shapes) and
+  `series/compare.py` (label against Hardcover; two of three with Open Library).
+- **Who gets links**: a book ADDED by the fast pass (`two_phase._plan_series`, then persist).
+  Existing works have none until the backfill tool (a later PR). Titles are not changed.
+- **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
+  canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
+  to settle a disagreement (its search's `series_name`/`series_position`, its editions'
+  `series` text, then one `GET /works/{OLID}.json` for `series:` subjects, asked only when a
+  label names a series Hardcover does not list and nothing else bears on it). Google Books
+  carries no series field (checked 2026-12-24 with the app's key).
+- **`source` on a link** says who gave its place: a position the label supplied for a series
+  Hardcover listed without one is `title_label` on a row whose series has a Hardcover id.
+- **Works merge**: moves, drops or replaces a loser's links (`etl/series_link_merge.py`);
+  of two links to one series the stronger is kept (`series.service.link_rank`: operator,
+  settled, Hardcover, label; an operator's or settled link is never deleted for a weaker
+  one). Never merges two works at different positions of one series
+  (`works_conflict_blocked`), nor a compilation with a single volume of one series, placed
+  or not ("a compilation beside a single volume"). Report token block `v3`; a link token
+  carries both links.
+- **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
+  series), `series links not stored for work` (the write failed or the tables are missing;
+  the book was kept).
+- **Rollout**: `docs/runbooks/series-store-rollout.md` (migrate before merge).
+
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
   `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the

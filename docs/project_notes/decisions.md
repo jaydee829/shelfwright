@@ -5443,3 +5443,182 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   and inspected, the tool's failure behaviour, and scripted turns in both switch positions.
   The statements execute only in CI (`test_reader_profile_db.py`, `test_user_isolation.py`).
   No model was called: whether the Analyst reads the counts as intended is the eval's question.
+
+### ADR-104: A book's series and positions are stored in `series` and `work_series`; one module writes them; a disagreement between the title's label and Hardcover is settled two-of-three with Open Library (2026-12-24)
+
+Numbering: ADR-103 (PR #316) is the highest on main when written; draft PR #290 holds
+ADR-102. Renumber if another PR lands first.
+
+**Context:**
+- GH #300, slice 1 ("store it"), first PR. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  (PR #302; the owner's ten decisions are its "Settled (2026-12-24)" list and are not re-opened here).
+- The catalog did not know which series a book is in. The Hardcover scout fetched series
+  names and one position with every search, used them in the record guard, and dropped them.
+- Checked live on 2026-12-24, before any code (counts are requests made; catalog data only):
+  - Hardcover (31 requests): `book_series { position details featured compilation series { id
+    name books_count primary_books_count is_completed canonical_id canonical { ... } } }`
+    works inside the scout's own by-id book request. Positions are not always whole (0.1,
+    1.2, 6.5 seen). A book can be linked to a series AND to its duplicate row ("Queen's
+    Peril"). A `canonical_id` can point at a series Hardcover does not return, on a row whose
+    state is "active" ("The Perfect Marriage", 132709 -> 404820). The series-side request
+    (a series' books, each with its other series) works, but returns every duplicate book
+    record (44 links for City Watch's 8 positions; Discworld's list is cut at any limit below
+    its size), so the later "order matters" rule must filter merged duplicates
+    (`book.canonical_id IS NULL`) and compilations, as Hardcover's own guide does.
+  - Google Books (11 requests, the app's key): no series field on any of about 30 volumes, in
+    the search or the single-volume answer, with or without `projection=full`. It is not a
+    source for series and is not asked.
+  - Open Library (37 requests, no key): the SEARCH returns the work's series link when asked
+    (`series_key`, `series_name`, `series_position`), and the EDITIONS the scout already
+    fetches carry free-text series ("The Empyrean (#1)", "Cradle, Volume 1", "Ender (5)",
+    and junk such as "Painted Edges Paperback"). So two of its three shapes arrive in requests
+    the scout already makes; only the third (the work's `series:` subjects) needs a request.
+
+**Decision:**
+- Migration `e1f2a3b4c5d6` (additive): `series` (one row per series: `name`, `match_key`,
+  `alias_keys`, `hardcover_series_id` unique when set, `main_books_count`, and the `order_*`
+  columns nothing writes yet) and `work_series` (primary key (work, series); `position` and
+  `position_end` as `numeric(7,2)`, `position_text`, `is_compilation`, `source`,
+  `agreed_with`). Neither foreign key has an ON DELETE action. No existing table changes. No
+  relationship from `Work` (or any existing model) points at them.
+- `series/service.py` is the ONLY writer. A write is a pure plan (`plan_writes`: create a
+  series, adopt an id-less row, add a link, upgrade a label link) executed with explicit-column
+  statements. Identity: a Hardcover series id; without one, the folded name (`series_key`:
+  `fold_title`, then one trailing word of series/saga/trilogy/duology/quartet/cycle/books/novels
+  dropped) INSIDE one author's books. A Hardcover series adopts the author's id-less row of
+  the same key. Names never match across authors. Before reading, the writer takes an
+  advisory lock per key (namespace 300, sorted); the unique Hardcover id is the backstop.
+- The Hardcover scout asks for every series link in its book request and returns all of them
+  (`series_links`); a link to a duplicate row is given as its canonical series only when the
+  canonical series came back. A refused book request is retried without its series part
+  first; for an audiobook, if that fails too the audio part was the cause, and the request
+  goes out without the audio part and WITH the series part, so a refused audio field does not
+  cost the book its series. Cost: a non-audio request is sent at most twice, an audiobook
+  request at most four times (both parts; without series; without audio; plain), where it was
+  once and twice before. The Open Library scout returns `open_library_series` (the work's
+  link, and its editions' series text from editions that are the book itself; `editions` is
+  None when the editions request failed, which is never read as "no edition names a series").
+  The merge keeps both from accepted records only.
+- The fast pass (`two_phase._plan_series`, no session open) compares each entry of the title's
+  label (`title_match.series_label_entries`) with Hardcover's links (`series/compare.py`). A
+  disagreement is "another position" or "another series". Open Library is then the third
+  source and two of three decide; when no two agree, or Open Library gave no answer, NOTHING
+  is stored for the book (for the disputed series only, when another entry of the label
+  agrees) and a warning counts the open disputes. With no label, Hardcover's links are stored;
+  with no Hardcover answer (no record, or a record with no series), the label's.
+  - Open Library's claims are its work link; its editions' text when the work has no link or
+    the link gives no position; and the work's subjects, fetched (one request) only for
+    "another series" and only when no claim is about the label's series or one of
+    Hardcover's. Never for "another position": a subject cannot settle one.
+  - When Hardcover lists several series under the label's key ("Mistborn" and "The Mistborn
+    Saga") and Open Library backs the LABEL's position, no two agree: that is the one outcome
+    that rewrites Hardcover's links, and nothing tells which of them to rewrite. When it
+    backs one of Hardcover's positions the label is outvoted as usual and all of Hardcover's
+    links are stored as given.
+  - In an "another series" dispute Open Library sides with Hardcover when it names one of
+    Hardcover's series "at Hardcover's position, when it gives one" (the design's table):
+    named at another position it agrees with neither, and nothing is stored. When Hardcover's
+    link or the claim has no position, the series alone counts, also for a link Hardcover
+    marks as a compilation with no position. The label's side must be backed in its place,
+    since its entry would be stored as settled.
+  - "No position" is not agreement about the kind of volume, in either direction. Hardcover
+    listing the series as a compilation with no position disputes a single-volume label; and
+    a label "#1-3" disputes a Hardcover link that has no position and is not marked a
+    compilation. With Open Library silent on such a dispute the book gets NO links, Hardcover's
+    undisputed ones included (unless another entry of the label agrees).
+  - `source` on a stored link says who gave its PLACE. When Hardcover lists the series with
+    no position and the label supplies it (or supplies the end of a compilation's range), the
+    link is stored with source `title_label` and Hardcover's series id: the smallest change
+    that makes the row true. A later Hardcover answer at the same place then upgrades it like
+    any unsettled label link.
+- Persist flushes the book's own rows, then writes the planned links last inside a SAVEPOINT;
+  nothing the WRITER raises fails the add (an `SAWarning` excepted, and a failed flush is the
+  book's own error). The writer also checks that the tables exist and skips with a warning.
+- Works merge (`etl/series_link_merge.py`): a loser's link moves to the survivor, or one of
+  the two links to a shared series is kept and the other deleted. A link the operator wrote
+  or a second source settled is never deleted in favour of a weaker one; else the link with a
+  position is kept; else the stronger (`service.link_rank`: operator, settled, Hardcover,
+  label), and between equals the survivor's. Each operation is a token of the reviewed
+  report that carries both links as they are (place, source, who agreed), the report line
+  prints them, and the apply re-decides and refuses on a difference. Two works at different
+  places of one series are listed under `works_conflict_blocked` and never merged, promoted
+  pair or not. The token block is `v3`.
+- `record_guard.strip_labels` collapses whitespace and skips titles over 500 characters
+  before its patterns run (a long run of spaces took seconds per call, and the new edition
+  check calls it per edition).
+- Rollout: migrate, then merge (ADR-058; `docs/runbooks/series-store-rollout.md`).
+
+**Departures from the design, each the smallest that fit what the live checks showed:**
+- Open Library's opinion comes from the scout's own search and editions; the only added
+  request is the work record, and only when a label names another series AND no claim of the
+  record bears on it. The series record (`/series/OL...json`) is never fetched: the search
+  gives the name.
+- Edition text is read from every edition that is the book itself (the scout's title and
+  language rule, any medium), not only the one chosen for its ISBN.
+- A `canonical_id` is followed only when the canonical series is returned.
+- When Open Library names BOTH the label's series and one of Hardcover's, both are stored
+  (the design's table has no such row); when its editions give both disputed positions, no
+  two agree.
+- Open Library gives one number per claim, so it corroborates a single volume only: a range
+  ("#1-3") or a compilation on either side is never stored as settled on its strength. A
+  single volume and a compilation are different places whether or not the compilation's
+  range can be read, and whether or not it has a position at all: "no position" is not
+  agreement about the kind of volume, in the vote and in the works merge alike (PR #317
+  review, three findings).
+- The works merge has a third operation (replace), and decides which of two links to keep by
+  their source as well as their position.
+
+**Not in this PR (the rest of slice 1):** the backfill tool and its reports (existing works
+have no links until it runs), merging two series rows, the "order matters" decision (data
+rule, scout question, owner's ruling), any reader-facing or Librarian change, bare titles.
+
+**Consequences / residuals (named limits):**
+- Only a book ADDED by the fast pass gets links (also one the web-search fallback found).
+  The deep pass, the format-completion pass and the Dagster ETL plan none; a lookup that
+  finds an existing work writes nothing.
+- Hardcover is trusted where there is no label to check it against: every chat lookup.
+- A Hardcover record with no series reads as "no answer", so a book it wrongly lists none
+  for, asked for with a bare title, gets no link and nothing flags it.
+- "No two agree" and "not settled" books have no series until the backfill; the only record
+  of them is a log line. How common they are is not measured.
+- Open Library's free text is matched by key only: a sub-series' short name in a label
+  ("City Watch") does not match Hardcover's long one and goes to the vote; "A Discworld
+  novel" matches nothing. A subject never settles a position.
+- The vote's remaining blind spots all store nothing rather than something wrong: a position
+  dispute where Open Library gives the series without a position anywhere; several Hardcover
+  series under one key when the label's position is the one backed; editions that give both
+  disputed positions; a failed subjects request (not settled); a failed editions request
+  when the work has no link (not settled). When the work HAS a link and it gives no position,
+  a failed editions request is not seen as a failure: Open Library has answered, with a
+  series and no position, so a position dispute is logged `no_two_agree`, not `not_settled`.
+- A link whose place the label supplied carries Hardcover's series id and source
+  `title_label`: a reader of `source` alone cannot tell it from a link of a book Hardcover
+  does not know. `hardcover_series_id` on its series row is what tells them apart.
+- In a works merge, a protected link with NO position is kept over a weaker link that has
+  one, and the position goes with the deleted link (shown in the report line). The rule is
+  on the rank, so it holds for an operator's link and for a settled one (`agreed_with` set);
+  the writer cannot produce an unplaced settled link today, so in practice it is the
+  operator's. A replace keeps the loser's row, so the kept link carries the loser's
+  `created_at`.
+- A works merge is also blocked by a compilation beside a single volume of one series when
+  one of the two links has no position; the conflict line says that, not "different positions".
+- A series row's name and size are as of its first write. Two id-less rows can be made for
+  one series under names that fold to different keys; an adoption that changes a row's key is
+  not serialized against a creator using the old key. An adoption that meets the Hardcover id
+  on another row (two writers saw one series under two names) links the book to that row and
+  leaves the id-less row as a second row for the series (PR #317 review).
+- An `SAWarning` raised while the links are written is not swallowed with the other failures:
+  the suite turns it into an error on purpose.
+- A stored position is never changed by a later answer, right or wrong, and nothing here
+  records the difference.
+- A wrong link blocks a works merge that is right, even for a pair the operator promoted,
+  and until the backfill tool ships a reviewed link-correction operation only a hand-written
+  statement corrects a link. That operation must exist before the backfill populates links.
+- The rollout runbook has not been rehearsed: none of its steps was executed (it says so
+  and lists them).
+- A works-merge report written before this change is refused; a works merge after it must
+  run from a checkout that has it.
+- Hardcover's `primary_books_count` is stored as given (1 for a 127-book list was seen).
+- Executed locally: the unit tests named in the PR (pure rules, compiled SQL, scouts replayed
+  on answers recorded live, the session probe). NOT executed locally: every `db_integration`
+  test and the migration chain; CI is the gate for them.

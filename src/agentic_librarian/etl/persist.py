@@ -11,7 +11,7 @@ from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SAWarning, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
@@ -33,6 +33,7 @@ from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator, name_words, same_person_id
 from agentic_librarian.scouts.trope_manager import TropeManager
+from agentic_librarian.series import service as series_service
 
 logger = logging.getLogger(__name__)
 
@@ -390,9 +391,48 @@ def collect_embedding_texts(row: dict) -> list[str]:
     return texts
 
 
+def _store_series_links(session: Session, work: Work, row: dict) -> None:
+    """Store the series links the row plans for its work (GH #300, ADR-104): `work_series`, a
+    list the fast pass puts there (`two_phase._plan_series`). A row without it (the deep pass,
+    the ETL, a NaN pandas filled in) stores nothing and touches nothing.
+
+    The book's own pending rows are flushed FIRST, outside the `try`: `begin_nested()` would
+    flush them itself before it issues the SAVEPOINT, and a flush error caught below would be
+    logged as a series failure while the enclosing transaction was already rolled back (the
+    caller would then meet PendingRollbackError instead of the cause; GH #137, PR #317
+    review). A flush that fails is the book's failure and is raised as itself.
+
+    The write then goes through the one writer (`series/service.py`) inside a SAVEPOINT, and
+    nothing the WRITER raises leaves this function: the savepoint is rolled back, the failure
+    is logged with its trace, and the book is persisted without its series. Series is an
+    addition to a book, so a missing table (a deploy ahead of its migration, which the
+    service also checks for and skips), a lost race or a fault in the writer must never fail
+    the add or the enrichment that carries it. Unlike `_safe_standardize`, the savepoint
+    makes this safe for database errors too: once it exists, the enclosing transaction stays
+    usable. (If the SAVEPOINT statement itself fails, the connection is gone and the next
+    statement of the caller says so.)
+
+    The one exception is an `SAWarning`: the test suite turns it into an error on purpose
+    (CLAUDE.md, "warnings are errors"), and caught here it would become a log line no test
+    fails on. It is raised. In production a warning is not an exception and never gets here."""
+    links = row.get("work_series")
+    if not isinstance(links, list | tuple) or not links:
+        return
+    session.flush()
+    try:
+        with session.begin_nested():
+            series_service.write_work_links(session, work.id, list(links))
+    except SAWarning:
+        raise
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
+
+
 def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManager) -> Work | None:
     """Create/Update the Work graph for one enriched row. Returns the Work, or None if the
     row has no contributors. Does NOT commit — the caller controls the transaction.
+
+    A row that carries `work_series` also gets its series links stored (`_store_series_links`).
 
     Style keys a row may still carry from before GH #72 (``author_style``, ``work_style``,
     ``narrator_styles``) are ignored: the legacy style tables are archived, and style now
@@ -616,5 +656,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                     )
                     if not existing_link:
                         session.add(WorkTrope(work=work, trope=standardized_trope))
+
+    # 6. Series links (GH #300). Last: the savepoint flushes everything above first.
+    _store_series_links(session, work, row)
 
     return work

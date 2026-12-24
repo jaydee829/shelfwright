@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    Numeric,
     SmallInteger,
     String,
     Table,
@@ -24,6 +26,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -1025,4 +1028,92 @@ class TropeDigest(Base):
     __table_args__ = (
         Index("ix_trope_digests_period_end", "period_end"),
         *(CheckConstraint(sql, name=name) for name, sql in TROPE_DIGEST_CHECKS.items()),
+    )
+
+
+# GH #300 / ADR-104: a book's series and its position in each (migration e1f2a3b4c5d6). The
+# only writer of both tables is series/service.py. The CHECK texts are pinned to the
+# migration's by test_series_migration.py (autogenerate does not compare CHECKs).
+SERIES_ORDER_DECIDERS = ("data", "scout", "owner")
+WORK_SERIES_SOURCES = ("hardcover", "open_library", "title_label", "operator")
+SERIES_CHECKS = {
+    "ck_series_name": "char_length(name) BETWEEN 1 AND 300",
+    "ck_series_match_key": "char_length(match_key) BETWEEN 1 AND 300",
+    "ck_series_main_books_count": "main_books_count IS NULL OR main_books_count >= 0",
+    "ck_series_order_decided_by": "order_decided_by IS NULL OR " + _in_sql("order_decided_by", SERIES_ORDER_DECIDERS),
+}
+WORK_SERIES_CHECKS = {
+    "ck_work_series_source": _in_sql("source", WORK_SERIES_SOURCES),
+    "ck_work_series_agreed_with": "agreed_with IS NULL OR " + _in_sql("agreed_with", WORK_SERIES_SOURCES),
+    "ck_work_series_position": "position IS NULL OR position >= 0",
+    "ck_work_series_position_end": "position_end IS NULL OR (position IS NOT NULL AND position_end > position)",
+}
+
+
+class Series(Base):
+    """One series, whatever its spellings. `hardcover_series_id` is its identity when
+    Hardcover knows it (its canonical id); `name` is display text; `match_key` is the folded
+    name (`series/names.py`) and `alias_keys` the other folded names that mean this series.
+
+    The `order_*` columns say whether the series' order matters and who decided ('data',
+    'scout' or 'owner'). Nothing writes them yet; a row with no decision counts as "order
+    matters". `order_evidence` will hold what each decider said: catalog and web data only.
+
+    There is no author column on purpose: a series is tied to an author through its books,
+    so merging two author rows touches nothing here."""
+
+    __tablename__ = "series"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    match_key: Mapped[str] = mapped_column(Text, nullable=False)
+    # The Postgres ARRAY type, for its overlap operator (`&&`, series/service.py).
+    alias_keys: Mapped[list[str]] = mapped_column(PG_ARRAY(Text), nullable=False, server_default=text("'{}'"))
+    hardcover_series_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Hardcover's count of the series' main books; NULL = not known.
+    main_books_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    order_matters: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    order_decided_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    order_decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    order_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    order_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("hardcover_series_id", name="uq_series_hardcover_series_id"),
+        Index("ix_series_match_key", "match_key"),
+        *(CheckConstraint(sql, name=name) for name, sql in SERIES_CHECKS.items()),
+    )
+
+
+class WorkSeries(Base):
+    """One book in one series, with its position there. A work may have any number of rows,
+    one per series: "Guards! Guards!" is Discworld #8 and City Watch #1 at once.
+
+    `position` is NULL for "in the series, place unknown"; `position_end` is set for a volume
+    that holds several (1 and 3 for "1-3"); `position_text` is the position as the source
+    wrote it. `agreed_with` names the second source that settled a disagreement in this
+    link's favour; such a link, and an 'operator' link, is not changed by a later scout.
+
+    NO RELATIONSHIP FROM `Work` MAY POINT HERE (CLAUDE.md rule 11): the works-merge tool
+    deletes a work through the ORM, which loads every collection declared on `Work`, and it
+    can run against a database that does not have this table yet. Neither foreign key has an
+    ON DELETE action: a link is removed only by a tool that names it in its plan
+    (etl/series_link_merge.py). test_series_migration.py asserts both."""
+
+    __tablename__ = "work_series"
+
+    work_id: Mapped[UUID] = mapped_column(ForeignKey("works.id", name="fk_work_series_work_id"), primary_key=True)
+    series_id: Mapped[UUID] = mapped_column(ForeignKey("series.id", name="fk_work_series_series_id"), primary_key=True)
+    position: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)
+    position_end: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)
+    position_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_compilation: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    agreed_with: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_work_series_series_position", "series_id", "position"),
+        *(CheckConstraint(sql, name=name) for name, sql in WORK_SERIES_CHECKS.items()),
     )
