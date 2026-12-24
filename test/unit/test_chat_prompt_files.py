@@ -127,7 +127,10 @@ def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_titl
 
 ANALYST_TOOL_LINE = "Use the 'get_user_trope_preferences' tool to understand the user's historical taste."
 # Appendix B of the design (docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md),
-# word for word: the text the owner approved on 2026-12-24.
+# the text the owner approved on 2026-12-24, word for word except the open-request point. The
+# appendix had "build targets from entries near the top with more liked than rated_low": for a
+# reader who rates nothing, or rates everything the same, every entry has liked = rated_low = 0,
+# so that wording left them no trope to build from (review on PR #316).
 ANALYST_PROFILE_TOOL_TEXT = """
 Call 'get_reader_profile' once to see this reader's taste. It is built from the books they
 have read and how they rated them.
@@ -137,9 +140,10 @@ have read and how they rated them.
   books (how many of the reader's books carry it), liked (how many of those they rated
   above their usual) and rated_low (how many they rated below it). The tags in the style
   section are ordered and counted the same way.
-- When the request is open ("what next?"), build targets from entries near the top with
-  more liked than rated_low, and from the style section. Choose a few that belong
-  together; do not list them all.
+- When the request is open ("what next?"), build targets from entries near the top and
+  from the style section, preferring entries with more liked than rated_low. An entry
+  with liked and rated_low both 0 is unrated, not disliked: it still says what the
+  reader reads. Choose a few that belong together; do not list them all.
 - An entry with more rated_low than liked is something the reader has read but did not
   enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
   the reader says they want to avoid in this conversation go there.
@@ -175,6 +179,18 @@ def test_the_profile_analyst_prompt_names_the_tool_and_every_field_it_explains()
         assert field in text, field
     # Steer, never hide (the owner's decision 2): a low-rated entry is never an exclusion.
     assert "Do NOT add it to session_constraints" in text
+
+
+def test_the_profile_analyst_prompt_leaves_an_unrated_readers_tropes_usable():
+    """Most readers rate little or nothing, and for them every entry has liked = rated_low = 0.
+    The only entries the prompt rules out are those with MORE rated_low than liked; "more liked
+    than rated_low" is a preference, never the condition for using an entry."""
+    words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
+    assert "An entry with liked and rated_low both 0 is unrated, not disliked" in words
+    assert "preferring entries with more liked than rated_low" in words
+    assert "entries near the top with more liked than rated_low" not in words
+    assert words.count("Do not choose it as a target") == 1
+    assert "An entry with more rated_low than liked is something the reader has read but did not enjoy." in words
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------

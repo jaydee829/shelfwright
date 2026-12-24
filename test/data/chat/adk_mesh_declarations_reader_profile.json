@@ -2,7 +2,7 @@
   "Analyst": {
     "after_model_callbacks": [],
     "description": "Specializes in extracting structured book attributes and analyzing user taste.",
-    "instruction_sha256": "16a17c97605c4fad5630e7e1e73d07fd1fc0fb1923a4112971e152d71f1ff2eb",
+    "instruction_sha256": "d675bcff0f677159e6fbdb1f3cb01813c3b5673e3d70f363ca48eed83efbaf31",
     "model": "gemini-3.1-flash-lite",
     "name": "Analyst",
     "output_key": "targets",

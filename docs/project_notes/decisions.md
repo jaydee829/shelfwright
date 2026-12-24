@@ -5384,7 +5384,11 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   the window's edge are taken in the order of their ids (stable, arbitrary); two rated reads
   of one book on one date give the higher rating; the rating counts as a plain ratio with no
   ceiling; a name longer than 80 characters is left out of the profile; an empty style section
-  keeps its three keys (`books_tagged`, `usual`, `tags`).
+  keeps its three keys (`books_tagged`, `usual`, `tags`). One point of Appendix B is reworded:
+  it told the Analyst to build targets "from entries near the top with more liked than
+  rated_low", which leaves a reader who rates nothing (every count 0) no trope to build from.
+  The prompt now prefers such entries and says an entry with both counts 0 is unrated, not
+  disliked (review on PR #316).
 
 **Consequences / residuals (named limits):**
 - Nothing changes for readers until the switch is set, and it is not to be set in production

@@ -17,9 +17,10 @@ version: 1
               books (how many of the reader's books carry it), liked (how many of those they rated
               above their usual) and rated_low (how many they rated below it). The tags in the style
               section are ordered and counted the same way.
-            - When the request is open ("what next?"), build targets from entries near the top with
-              more liked than rated_low, and from the style section. Choose a few that belong
-              together; do not list them all.
+            - When the request is open ("what next?"), build targets from entries near the top and
+              from the style section, preferring entries with more liked than rated_low. An entry
+              with liked and rated_low both 0 is unrated, not disliked: it still says what the
+              reader reads. Choose a few that belong together; do not list them all.
             - An entry with more rated_low than liked is something the reader has read but did not
               enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
               the reader says they want to avoid in this conversation go there.
