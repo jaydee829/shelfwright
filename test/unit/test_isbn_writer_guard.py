@@ -673,4 +673,12 @@ def test_complete_edition_merges_only_the_agreeing_sources_record(monkeypatch):
     }
     assert merged["narrator_names"] == []
     assert merged["narrator_source"] is None
-    assert set(merged) == {*scouted, "work_id", "narrator_names", "narrator_source"}
+    # PR #307 review: the pass asks the merge to date an undated edition, and names the book
+    # and the sources for the warning an implausible date gets.
+    asked = {key: merged[key] for key in ("fill_missing_publication_date", "work_title", "metadata_sources")}
+    assert asked == {
+        "fill_missing_publication_date": True,
+        "work_title": "Ender's Shadow",
+        "metadata_sources": ["GoogleBooks"],  # the agreeing source only
+    }
+    assert set(merged) == {*scouted, *asked, "work_id", "narrator_names", "narrator_source"}

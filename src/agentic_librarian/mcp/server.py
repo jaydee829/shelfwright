@@ -34,7 +34,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
@@ -733,22 +733,31 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
-def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> str:
+def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
-    if it is not there. Writes nothing when no format is known. Never writes history."""
+    if it is not there. Writes nothing when no format is known. Never writes history.
+
+    GH #304: the work gets an edition in the chosen format in the same transaction.
+
+    Returns:
+        (the reply, the format whose edition this call created or None). The caller queues
+        that edition's fill once the session has committed (`edition_fill.request`).
+    """
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
-        return f"'{title}' is already marked as reading."
+        return f"'{title}' is already marked as reading.", None
     chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
     if chosen is None:
-        return ASK_FORMAT_REPLY
+        return ASK_FORMAT_REPLY, None
     if entry is None:
         pitch = pitches.latest_pitch(session, user_id=user_id, work_id=work_id)
         entry, _created = toread.save(
             session, user_id=user_id, work_id=work_id, source="chat", suggestion_id=pitch.id if pitch else None
         )
     toread.start(session, user_id=user_id, entry_id=entry.id, fmt=chosen)
-    return f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    edition_created = edition_fill.ensure(session, work_id=work_id, fmt=chosen)
+    reply = f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    return reply, chosen if edition_created else None
 
 
 @mcp.tool()
@@ -823,6 +832,7 @@ def update_reading_status(
             assumed_today = True
 
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    started: tuple[str, str | None] | None = None
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
@@ -837,21 +847,29 @@ def update_reading_status(
             # The replies carry the catalog title, so the model sees which book it marked.
             stored_title = work.title
             if canonical == "reading":
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
-            # Format for the history row: what the reader said, else what they chose at Start
-            # reading, else the work's own edition format when it is unambiguous (exactly one
-            # edition). With none of those the reader is asked: nothing is guessed and nothing
-            # is written (GH #81; this used to log the read as "Unknown"). Scalars captured
-            # before the session closes to avoid a DetachedInstanceError on the ORM object.
-            entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
-            editions = session.query(Edition).filter(Edition.work_id == work_id).all()
-            edition_fmt = (
-                chosen_fmt
-                or (canonical_format(entry.format) if entry is not None else None)
-                or (canonical_format(editions[0].format) if len(editions) == 1 else None)
-            )
-            if edition_fmt is None:
-                return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+                started = _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
+            else:
+                # Format for the history row: what the reader said, else what they chose at
+                # Start reading, else the work's own edition format when it is unambiguous
+                # (exactly one edition). With none of those the reader is asked: nothing is
+                # guessed and nothing is written (GH #81; this used to log the read as
+                # "Unknown"). Scalars captured before the session closes to avoid a
+                # DetachedInstanceError on the ORM object.
+                entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+                editions = session.query(Edition).filter(Edition.work_id == work_id).all()
+                edition_fmt = (
+                    chosen_fmt
+                    or (canonical_format(entry.format) if entry is not None else None)
+                    or (canonical_format(editions[0].format) if len(editions) == 1 else None)
+                )
+                if edition_fmt is None:
+                    return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+        if started is not None:
+            reply, created_fmt = started
+            # GH #304: below the `with`, so the edition is committed and no session is open.
+            if created_fmt is not None:
+                edition_fill.request(work_id, created_fmt, user_id=user_id)
+            return reply
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
             return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."

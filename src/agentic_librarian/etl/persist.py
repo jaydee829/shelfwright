@@ -184,6 +184,7 @@ def merge_edition_and_narrators(
     apply_metadata=True,
     metadata_sources=None,
     work_title=None,
+    fill_missing_publication_date=False,
 ):
     """Resolve narrators and get-or-create/merge the (work_id, fmt)
     Edition. Extracted from persist_enriched_work (history-format-edit spec) so the
@@ -206,6 +207,13 @@ def merge_edition_and_narrators(
     GH #241: a new edition's publication_date is stored only when it is a plausible edition
     date (core/publication_dates.py); otherwise the edition is created with no date and a
     warning names work_title, metadata_sources (the row's `source_priority`) and the value.
+
+    GH #304: an EXISTING edition's publication_date is left alone unless the caller passes
+    fill_missing_publication_date=True, and then only a missing one is filled, by the same
+    plausibility rule and warning; a stored date is never replaced. Only the
+    format-completion pass opts in: it always meets an edition that exists (created empty
+    for a reader's format), so without this the date it fetched was never stored. The deep
+    pass and the ETL do not opt in.
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
@@ -267,7 +275,7 @@ def merge_edition_and_narrators(
                 format=fmt,
                 page_count=page_count,
                 audio_minutes=audio_minutes,
-                # Judged only here: an existing edition never takes a new date (below).
+                # Judged here, and below for an undated edition whose caller asked for a fill.
                 publication_date=plausible_edition_date(publication_date, source=metadata_sources, title=work_title),
                 narrators=narrator_objs,
             ),
@@ -276,11 +284,15 @@ def merge_edition_and_narrators(
         session.flush()  # Ensure edition.id is populated for the caller's ReadingHistory check
     else:
         if apply_metadata:
-            # Update existing edition if new metadata found (publication_date intentionally
-            # not updated on existing editions — original behavior preserved).
+            # Update existing edition if new metadata found. A stored publication_date is
+            # never replaced; a missing one is filled only for a caller that asked (GH #304).
             edition.isbn_13 = isbn_13 or edition.isbn_13
             edition.page_count = page_count or edition.page_count
             edition.audio_minutes = audio_minutes or edition.audio_minutes
+            if fill_missing_publication_date and edition.publication_date is None:
+                edition.publication_date = plausible_edition_date(
+                    publication_date, source=metadata_sources, title=work_title
+                )
         if narrator_objs:
             edition.narrators = list(set(edition.narrators) | set(narrator_objs))
 
