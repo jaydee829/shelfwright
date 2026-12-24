@@ -398,6 +398,11 @@ def test_a_reader_with_no_tagged_book_has_an_empty_style():
     assert _style(_style_reader([], untagged=30)) == {"books_tagged": 0, "usual": {}, "tags": []}
 
 
+def test_tagged_books_with_no_tag_on_five_of_them_give_an_empty_style():
+    tagged = [(5, {"pacing": ("Measured",), "tone": ("Atmospheric",), "perspective": ("Single POV",)})] * 4
+    assert _style(_style_reader(tagged, untagged=30)) == {"books_tagged": 4, "usual": {}, "tags": []}
+
+
 @pytest.mark.parametrize(
     ("measured", "fast", "expected"),
     [
