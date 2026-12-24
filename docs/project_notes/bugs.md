@@ -12,6 +12,47 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-23 - A format chosen at Start reading, or a read logged in a new format, never got its edition's details (GH #304)
+- **Issue**: a reader started a book as an audiobook; the catalog kept only the edition the
+  work was added with (an ebook, the default) and never fetched the audiobook's ISBN, length
+  or narrators, so it got no narration style either. In prod (2026-12-23): one Reading now
+  entry whose format had no edition, and 36 editions with reading history and no details.
+- **Root Cause**: three steps that each looked finished. Start reading wrote the format to
+  the To Read entry only (`toread.start`, called by `POST /api/to-read/{id}/start` and by
+  `update_reading_status`). `two_phase.add_read_event` created the edition for a new format,
+  empty, when the read was logged. And the pass that fills an edition
+  (`two_phase.complete_edition`) was queued from one place only, the history format edit
+  (`PATCH /api/history/{id}`). The pass existed and worked; nothing asked for it.
+- **Solution**: `enrichment/edition_fill.py`. Start reading (both doors) makes sure the work
+  has an edition in the chosen format, in the transaction that moves the entry. A logged
+  read that creates an edition, and a Start that does, queue the completion pass for it:
+  only the creator, after its transaction has committed, with no session open, best-effort
+  (a queue failure never fails the reader's action). The queueing for a logged read lives
+  in `add_read_event` itself, so every path that logs a read has it. The pass also dates an
+  edition that has no date (`merge_edition_and_narrators(fill_missing_publication_date=True)`,
+  passed only by `complete_edition`): it only ever meets an existing edition, and the merge
+  never dated one, so the date it fetched had always been dropped. The completion enqueue
+  has a 5 s deadline and one more try on UNAVAILABLE. Existing empty editions are a separate
+  operator pass (dry run and a reviewed list first).
+- **Prevention**: when a path creates a row that another process is meant to fill, the same
+  change must say who asks for the fill, and a test must assert the request (its arguments,
+  that it follows the commit, that no session is open), not only the row. "Created empty,
+  completed later" with one caller of "later" is the pattern to look for. A new way to
+  reach a queue also needs every guard that stands in front of the old ways: the eval
+  harness replaced only the deep-pass enqueue, and an eval case starting an audiobook, run
+  where the Cloud Tasks variables are set, would have queued on the real queue
+  (`evals.suite.recording_enrichment` now replaces
+  `edition_fill`'s seam too; found in the PR #307 review, not in prod). Residuals: the
+  queueing is best-effort and nothing queues a lost fill again; a pass that ends "empty",
+  which includes every scout failing at once, is final; no sweep covers editions
+  (`enrichment/edition_fill.py` lists every way a fill is lost).
+
+### 2026-12-23 - The To Read rollout check could not see an imported pick resolved in the deploy window (GH #207)
+- **Issue**: `docs/runbooks/to-read-rollout.md` §5 lists the picks the previous release resolved between the migration and the deploy, so that a book a reader dismissed, removed or finished in that window is not left on their list unnoticed. For an imported pick it could list nothing: both lists came back empty while the row stayed saved, or under Reading now. Found by review, not from a row seen in prod; the corrected check had not been run on prod when this was written.
+- **Root Cause**: Migration `e5f6a7b8c9d0` copies an imported pick with `suggestion_id = NULL` (the spec's rule, ADR-070), and the "resolved" query joined `suggestions` on `to_read.suggestion_id`. The other query reads only picks that are still 'Suggested'. The PR ran the runbook's SQL by hand on a scratch database; no test executed it, so nothing asked what it returns for each kind of row the copy makes.
+- **Solution**: A third read-only query in §5 finds the pick a row was copied from by reader, work, import shelf and the pick's `suggested_at` (which the copy stored as `created_at`). It keeps the untouched-row guard (`updated_at = created_at`), and a row with more than one possible pick is listed as `review` instead of one being chosen. No code or schema change; a repair of a found row is a separate, approved step.
+- **Prevention**: SQL in a runbook is code. `test_to_read_rollout_check_db.py` reads the queries out of the runbook and runs them after the real sequence (pre-migration schema, the migration, the old release's writes, the new release's writes), on the schema the migration leaves and on head. When a migration treats one class of rows differently (here: no link for imports), every check written for it needs a case of that class.
+
 ### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
 - **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
   catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and

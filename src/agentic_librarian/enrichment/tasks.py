@@ -14,7 +14,9 @@ Config (wired in prod in Stage 4; absent in local dev → enqueue is a logged no
                         when unset — so in prod it must be set to match on both sides.
 
 The same config env vars now also drive POST /internal/complete-edition/{work_id} (the
-edition-completion pass enqueued by enqueue_edition_completion after a history format change)
+edition-completion pass, enqueue_edition_completion: queued after a history format change,
+and since GH #304 by enrichment/edition_fill.py for an edition a Start reading or a logged
+read created, and re-queued by the endpoint itself when it defers an over-budget task)
 and POST /internal/style-scout/{work_id} (the evidence style scout, enqueue_style_scout)."""
 
 from __future__ import annotations
@@ -30,6 +32,13 @@ logger = logging.getLogger(__name__)
 
 _client_cached = None
 _client_lock = threading.Lock()
+
+# The completion enqueue runs inside a reader's request, before the response, and nothing
+# queues a lost fill again (GH #304). So it gets a deadline shorter than the client's own
+# 20 s default for create_task (google-cloud-tasks 2.26), and one more try when Cloud Tasks
+# answers UNAVAILABLE. Worst case before the caller is told: two deadlines.
+COMPLETION_ENQUEUE_TIMEOUT_SECONDS = 5.0
+COMPLETION_ENQUEUE_ATTEMPTS = 2
 
 
 def _client():
@@ -90,8 +99,16 @@ def enqueue_edition_completion(
     work_id: str, fmt: str, user_id: str | None = None, schedule_time: datetime | None = None
 ) -> bool:
     """Enqueue the format-completion pass for (work_id, fmt) — history-format-edit spec.
-    Returns True if enqueued, False if Cloud Tasks is not configured (local dev); the
-    caller (PATCH /history) treats False/raised as non-fatal — the edit is already saved.
+    Returns True if enqueued, False if Cloud Tasks is not configured (local dev). Every
+    caller treats False/raised as non-fatal, because what the reader did is already saved:
+    PATCH /history, enrichment/edition_fill.py (GH #304) and the endpoint's own over-budget
+    deferral.
+
+    create_task gets COMPLETION_ENQUEUE_TIMEOUT_SECONDS, and one more try when Cloud Tasks
+    answers UNAVAILABLE (PR #307 review). The retry can leave two tasks for one edition
+    (the first attempt may have been accepted); the pass only merges, so the second is a
+    repeat, not a conflict. No other failure is retried: a passed deadline has already cost
+    the reader its full length.
 
     user_id (#100) attributes the eventual /internal/complete-edition metering to the
     requesting user; omitted for pre-#100 callers. schedule_time added for Task 4."""
@@ -118,7 +135,19 @@ def enqueue_edition_completion(
     }
     if schedule_time is not None:
         task["schedule_time"] = schedule_time  # proto-plus coerces datetime -> Timestamp
-    _client().create_task(parent=queue, task=task)
+    # Imported here for the reason tasks_v2 is imported in _client(): only where enqueue runs.
+    from google.api_core.exceptions import ServiceUnavailable
+
+    for attempt in range(1, COMPLETION_ENQUEUE_ATTEMPTS + 1):
+        try:
+            _client().create_task(parent=queue, task=task, timeout=COMPLETION_ENQUEUE_TIMEOUT_SECONDS)
+            break
+        except ServiceUnavailable:
+            if attempt == COMPLETION_ENQUEUE_ATTEMPTS:
+                raise
+            logger.warning(
+                "Cloud Tasks unavailable for edition completion of work %s format %s; trying once more", work_id, fmt
+            )
     logger.info("enqueued edition completion for work %s format %s", work_id, fmt)
     return True
 

@@ -128,6 +128,12 @@ def test_done_merges_scouted_values_for_audiobook(monkeypatch, merged, side_call
             "narrator_names": ["Ray Porter"],
             # GH #193: persist adds a model's narrators only to an edition that has none.
             "narrator_source": "catalog",
+            # PR #307 review: the pass only ever meets an existing edition, whose date the
+            # merge does not touch unless asked. It asks, and names the book and the sources
+            # for the warning an implausible date gets.
+            "fill_missing_publication_date": True,
+            "metadata_sources": ["Hardcover"],
+            "work_title": "T",
         }
     ]
     assert side_calls["embedded"] == []  # nothing left to warm: persist standardizes no style
@@ -155,6 +161,9 @@ def test_non_audiobook_requests_no_style_scout(monkeypatch, merged, side_calls):
             "publication_date": None,
             "narrator_names": [],
             "narrator_source": None,
+            "fill_missing_publication_date": True,
+            "metadata_sources": ["Hardcover"],
+            "work_title": "T",
         }
     ]
     assert side_calls == {"embedded": [], "requested": []}

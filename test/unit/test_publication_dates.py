@@ -386,6 +386,90 @@ def test_an_existing_edition_is_not_judged_on_a_date_it_will_not_take(frozen_tod
     assert _warnings(caplog) == []
 
 
+# PR #307 review: the format-completion pass only ever meets an edition that already exists, so
+# the date it fetched was never stored. It now asks, by name, to fill a date that is missing.
+
+
+def _completed(existing: Edition, **incoming) -> Edition:
+    """`existing` after the completion pass's merge of `incoming` onto it."""
+    session = MagicMock()
+    session.query.return_value.filter_by.return_value.first.return_value = existing
+    return persist.merge_edition_and_narrators(
+        session, work_id=None, fmt=existing.format, fill_missing_publication_date=True, **incoming
+    )
+
+
+@pytest.mark.parametrize("given", ["2019-12-16", date(2019, 12, 16), pd.Timestamp("2019-12-16")])
+def test_the_completion_pass_dates_an_existing_edition_that_has_no_date(frozen_today, caplog, given):
+    existing = Edition(format="audiobook", isbn_13=None, publication_date=None)
+
+    with caplog.at_level(logging.WARNING):
+        edition = _completed(existing, isbn_13="9780000000017", audio_minutes=615, publication_date=given)
+
+    assert edition is existing
+    assert edition.publication_date == date(2019, 12, 16)
+    assert (edition.isbn_13, edition.audio_minutes) == ("9780000000017", 615)
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize("given", ["2019-12-16", "2034-10-10", "06.05.2025", None])
+def test_the_completion_pass_never_replaces_a_stored_date(frozen_today, caplog, given):
+    """A stored date stays, and a bad incoming one is not reported: it was never a candidate."""
+    existing = Edition(format="audiobook", isbn_13=None, publication_date=date(2018, 5, 1))
+
+    with caplog.at_level(logging.WARNING):
+        edition = _completed(
+            existing,
+            isbn_13="9780000000017",
+            publication_date=given,
+            metadata_sources=["HardcoverScout"],
+            work_title="Meditations",
+        )
+
+    assert edition.publication_date == date(2018, 5, 1)
+    assert edition.isbn_13 == "9780000000017"
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize("given", ["2034-10-10", "0180-01-01", "06.05.2025"])
+def test_the_completion_pass_refuses_an_implausible_date_and_merges_the_rest(frozen_today, caplog, given):
+    existing = Edition(format="audiobook", isbn_13=None, publication_date=None)
+
+    with caplog.at_level(logging.WARNING):
+        edition = _completed(
+            existing,
+            isbn_13="9780000000017",
+            publication_date=given,
+            metadata_sources=["HardcoverScout", "OpenLibraryScout"],
+            work_title="Meditations",
+        )
+
+    assert edition.publication_date is None
+    assert edition.isbn_13 == "9780000000017"
+    (message,) = _warnings(caplog)
+    assert "HardcoverScout, OpenLibraryScout" in message and repr(given) in message
+    assert "'Meditations'" in message
+
+
+def test_the_completion_pass_with_no_date_to_offer_leaves_the_edition_undated(frozen_today, caplog):
+    existing = Edition(format="audiobook", isbn_13=None, publication_date=None)
+
+    with caplog.at_level(logging.WARNING):
+        edition = _completed(existing, isbn_13="9780000000017")
+
+    assert edition.publication_date is None
+    assert _warnings(caplog) == []
+
+
+def test_persist_never_asks_for_an_existing_editions_date_to_be_filled(frozen_today, monkeypatch):
+    """The deep pass and the ETL go through `persist_enriched_work`: only the completion pass
+    opts in, so `test_an_existing_edition_is_not_judged_on_a_date_it_will_not_take` still
+    describes them."""
+    _work, merged = _persisted_work(monkeypatch, _row(publication_date="2019-12-16", isbn_13="9780000000017"))
+
+    assert "fill_missing_publication_date" not in merged
+
+
 def _persisted_work(monkeypatch, row: dict) -> tuple[Work, dict]:
     """The Work `persist_enriched_work` adds for a new book, and what it handed the edition
     merge. The session is a mock: nothing here reaches a database."""
