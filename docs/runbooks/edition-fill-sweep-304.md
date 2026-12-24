@@ -249,18 +249,20 @@ reason (a run that stopped, sources that were down).
 ## 4. Verify (read-only)
 
 Wait for the queue to drain (the `gcloud tasks list` line above shows no `complete-edition`
-task). Each fill leaves one line in the service log:
+task). Each fill that ran leaves one structured line in the service log, written like the
+`grounded_search` line (`core/search_log.py`; `monitoring-alerts.md` reads that one the
+same way):
 
 ```
-edition completion: work_id=<work id> format=<format> status=<done|empty|missing>
+{"format": "<format>", "message": "edition_completion", "severity": "INFO", "status": "<done|empty|missing>", "work_id": "<work id>"}
 ```
 
 ```bash
-gcloud logging read 'resource.type="cloud_run_revision"
-  AND resource.labels.service_name="librarian-api"
-  AND "edition completion: work_id="' --freshness=2h --limit=100 \
-  --format='value(timestamp,textPayload,jsonPayload.message)'
+gcloud logging read 'jsonPayload.message="edition_completion"' --freshness=2h --limit=100 \
+  --format='value(timestamp,jsonPayload.work_id,jsonPayload.format,jsonPayload.status)'
 ```
+
+A task the service deferred over budget writes no line until it runs, the next day.
 
 `done`: details were stored. `empty`: no source returned anything; the edition is as it
 was. `missing`: the work or edition was gone (merged or deleted since the apply). Match the
