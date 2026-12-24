@@ -736,6 +736,15 @@ eval shows the Analyst misreading this.
 
 ## Appendix B: `analyst_profile.md`, version 1 (proposed)
 
+**As built (2026-12-24):** the text below is the draft the owner approved. The file that
+shipped, `src/agentic_librarian/agents/prompt_files/analyst_profile.md`, differs in three
+points, each found in review and recorded in ADR-103. An entry with `liked` and `rated_low`
+both 0 is unrated, not disliked, so a reader who rates nothing still has entries to build
+from. An entry counts as disliked only when `rated_low` is more than `liked` and is about half
+of its books or more, so one low rating cannot rule out a trope the reader has read many times.
+And the `reads_only` point says what the order means for unrated entries. The file is the
+authority; read it, not this appendix, for the current wording.
+
 The current Analyst text [V `agents/prompt_files/analyst.md`] with its tool line replaced by:
 
 ```text
