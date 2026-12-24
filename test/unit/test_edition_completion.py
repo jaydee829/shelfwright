@@ -405,3 +405,92 @@ def test_only_author_credits_are_asked_about_and_each_name_once(monkeypatch, mer
 
     assert _asked(calls) == [REAL_AUTHOR]
     assert merged == []
+
+
+# --- the time the extra credits may cost (PR #318 review) ---------------------------------------
+#
+# One round of the catalog sources can take about 170 s by arithmetic (retries x timeouts), and
+# the request has 300 s (Cloud Run). So a further credit is asked about only while the rounds
+# so far have been quick.
+
+
+def _slow_answers(monkeypatch, scout_mgr, by_author: dict, *, seconds: float) -> list[dict]:
+    """As `_answers`, with each round of scouts taking `seconds` on the pass's clock."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(two_phase, "_clock", lambda: clock["now"])
+    calls = []
+
+    def enrich(**kwargs):
+        calls.append(kwargs)
+        clock["now"] += seconds
+        return dict(by_author.get(kwargs["author"], {}))
+
+    scout_mgr.enrich.side_effect = enrich
+    return calls
+
+
+ONE_SOURCE = {"isbn_13": "9780000000011", "source_priority": ["HardcoverScout"], "catalog_sources": ["HardcoverScout"]}
+
+
+def test_after_a_slow_round_no_further_credit_is_asked_and_nothing_is_stored(monkeypatch, merged, side_calls, caplog):
+    """The credit not asked about could be the real author, and whatever is stored takes the
+    edition out of the sweep's `empty` class for good. Unfinished asking stores nothing: the
+    edition stays `empty` and the next sweep plans it again."""
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
+    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER))
+    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
+    calls = _slow_answers(
+        monkeypatch,
+        scout_mgr,
+        {PUBLISHER: ONE_SOURCE, REAL_AUTHOR: ALL_SOURCES},
+        seconds=two_phase.EXTRA_CREDIT_BUDGET_SECONDS + 1,
+    )
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "empty"
+
+    assert _asked(calls) == [PUBLISHER]
+    assert merged == []
+    assert side_calls["requested"] == []
+    warning = " ".join(record.getMessage() for record in caplog.records)
+    assert str(work_id) in warning and REAL_AUTHOR in warning and "nothing" in warning
+
+
+def test_rounds_within_the_time_allowed_ask_every_credit(monkeypatch, merged):
+    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER, "Zed Third"))
+    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
+    # Two rounds end exactly on the limit: the third credit is still asked about.
+    calls = _slow_answers(
+        monkeypatch, scout_mgr, {PUBLISHER: ONE_SOURCE}, seconds=two_phase.EXTRA_CREDIT_BUDGET_SECONDS / 2
+    )
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert _asked(calls) == [PUBLISHER, REAL_AUTHOR, "Zed Third"]
+    assert merged == [_merge_of(work_id, "ebook", ONE_SOURCE)]
+
+
+def test_a_slow_round_under_a_works_only_credit_is_stored_as_before(monkeypatch, merged):
+    work = _work_double(title="Cinder", authors=(REAL_AUTHOR,))
+    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
+    calls = _slow_answers(monkeypatch, scout_mgr, {REAL_AUTHOR: ONE_SOURCE}, seconds=500)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert _asked(calls) == [REAL_AUTHOR]
+    assert merged == [_merge_of(work_id, "ebook", ONE_SOURCE)]
+
+
+def test_a_slow_round_that_two_catalog_sources_stand_behind_is_stored(monkeypatch, merged):
+    work = _work_double(title="Cinder", authors=("Neil Gaiman", "Terry Pratchett"))
+    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
+    calls = _slow_answers(monkeypatch, scout_mgr, {"Neil Gaiman": ALL_SOURCES}, seconds=500)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+
+    assert _asked(calls) == ["Neil Gaiman"]
+    assert merged == [_merge_of(work_id, "audiobook", ALL_SOURCES)]

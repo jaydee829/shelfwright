@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import unicodedata
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
@@ -752,6 +753,19 @@ MAX_AUTHOR_CREDITS_ASKED = 3
 # record. One is not proof: recorded live, Google Books lists a "Cinder" volume whose only
 # author is that publisher (test_scout_live_fixtures.py).
 CONFIRMING_CATALOG_SOURCES = 2
+# A further credit is asked about only while the rounds so far took no longer than this. By
+# arithmetic, not measured: one round of the catalog sources can take about 170 s (Hardcover
+# two requests of 4 tries x 10 s plus backoff, Google Books one, Open Library and the ISBN
+# lookups about 28 s, ADR-083), and the request has 300 s (Cloud Run). So the extra rounds add
+# at most this to a pass's worst case, which is otherwise the one round's it always was. An
+# audiobook's round also holds a model call (120 s a try, up to five tries), which could
+# outrun the request on its own before this change and still can.
+EXTRA_CREDIT_BUDGET_SECONDS = 90
+
+
+def _clock() -> float:
+    """Seconds on a clock that only moves forward (a seam for tests)."""
+    return time.monotonic()
 
 
 def _author_credits(work: Work) -> list[str]:
@@ -771,6 +785,12 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
     with more sources of any kind, then the earlier credit's. One answer is returned whole:
     answers under different credits are never mixed.
 
+    Time: a further credit is asked about only while the rounds so far took no longer than
+    `EXTRA_CREDIT_BUDGET_SECONDS`. When that time is spent with a credit still to ask and no
+    answer confirmed, NOTHING is returned: the credit not asked about could be the real
+    author, and whatever is stored takes the edition out of the operator sweep's `empty`
+    class for good. The pass then answers "empty" and the sweep plans the edition again.
+
     Residuals: a work with more credits than the limit whose real author sorts after it is
     still asked about under the wrong names only. A wrong credit that two catalog sources
     accept (two sources filing the book under the publisher) ends the asking. And each extra
@@ -778,17 +798,31 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
 
     Returns:
         What `ScoutManager.enrich` returned for the chosen credit; {} when no credit found
-        anything.
+        anything, or the asking ran out of time.
     """
     manager = create_completion_scout_manager()
+    credits = authors[:MAX_AUTHOR_CREDITS_ASKED]
     best: dict = {}
     best_author: str | None = None
     passed_over: list[str] = []
+    started = _clock()
 
     def support(enriched: dict) -> tuple[int, int]:
         return len(enriched.get("catalog_sources") or []), len(enriched.get("source_priority") or [])
 
-    for author in authors[:MAX_AUTHOR_CREDITS_ASKED]:
+    for index, author in enumerate(credits):
+        if index and _clock() - started > EXTRA_CREDIT_BUDGET_SECONDS:
+            logger.warning(
+                "edition fill of work %s (%s): %.0f s spent asking under %d Author credit(s), none confirmed by %d "
+                "catalog sources; not asked: %s; nothing is stored (GH #304)",
+                work_id,
+                fmt,
+                _clock() - started,
+                index,
+                CONFIRMING_CATALOG_SOURCES,
+                ", ".join(repr(name) for name in credits[index:]),
+            )
+            return {}
         # edition_only: the pass fills ONE existing edition, so a source gives a page count
         # only from an edition of this format, never the book's own or another medium's.
         enriched = manager.enrich(title=title, author=author, format=fmt, edition_only=True) or {}
@@ -853,7 +887,9 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
                   enrichment/edition_fill.py lists how a fill is lost). Unlike the
                   deep pass there is no requeue-sweep backstop economics to protect. A 500 → Cloud Tasks retry only
                   occurs for failures OUTSIDE the scout manager (persist/DB errors), which
-                  propagate uncaught.
+                  propagate uncaught. Also (GH #304) a work with several Author credits
+                  whose asking ran out of time before any credit was confirmed
+                  (`_scout_edition`): nothing is stored, so the edition stays as it was.
       "done"    — scouted values merged onto the edition."""
     fmt = (fmt or "")[:50]
 

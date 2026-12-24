@@ -43,6 +43,9 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   Author credit in name order, at most three, stops at the first one two catalog sources
   accept, and otherwise stores the answer more catalog sources stood behind
   (`two_phase._scout_edition`; `ScoutManager.enrich` now lists them as `catalog_sources`).
+  A further credit is asked about only while the rounds so far took 90 s or less (one round
+  can take about 170 s by arithmetic and the request has 300 s); when that time is spent
+  with a credit still to ask, nothing is stored and the pass answers "empty".
 - **Prevention**: a filter on a field a source often leaves empty hides rows; ask what the
   source does when the field is not set before filtering on it. A value that describes
   another row (the book's page count on an ebook edition) is worse than no value when

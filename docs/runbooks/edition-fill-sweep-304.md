@@ -54,7 +54,8 @@ something missing (a date, a page count). They are left alone for the same reaso
   format: when no source has such an edition, none is stored (the book's own count is
   another edition's). A work with several Author credits is asked about under each, at most
   three, until two catalog sources accept one; each is another round of the sources, and
-  for an audiobook another model call.
+  for an audiobook another model call. If the rounds so far took more than 90 seconds and a
+  credit is still to ask, the fill stores nothing and its line says `empty`.
 - **An audiobook's fill** also asks the grounded model for the narrators and the length
   (one call, two if the first answer has to be asked for again) and links the narrators,
   creating narrator rows that do not exist yet.
