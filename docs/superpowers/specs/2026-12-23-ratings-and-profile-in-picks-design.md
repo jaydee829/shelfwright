@@ -1,8 +1,8 @@
 # Ratings and the Analysis profile in the Librarian's picks (GH #258)
 
-Design. Status: draft for owner approval (2026-12-23). Nothing is built, and nothing here changes
-the app. Items marked **(owner)** were decided by the owner earlier and are not reopened. Items
-marked **(call)** are the author's choices; correct any of them.
+Design. Status: revised 2026-12-24 after the owner's review on PR #298, for his approval read.
+Nothing is built, and nothing here changes the app. Items marked **(owner)** were decided by the
+owner and are not reopened. Items marked **(call)** are the author's choices; correct any of them.
 
 Evidence markers: **[V `path:line`]** means read in the code at that place on `origin/main`
 (bfa3366), or on the eval branch `feat/193-eval-part2` (8f41b7d, draft PR #290) where it says so.
@@ -26,44 +26,55 @@ Words used here:
 
 ## Questions for the owner
 
-1. **Which rating-aware signal?**
-   Three options are in "Choice 1".
-   **Recommended: option A.** Each book the reader has read votes for its tropes with a weight set
-   by its rating: more for 4 and 5 stars, less for 1 and 2, the same as today for 3 stars and for
-   unrated books. Tropes on two or more of the reader's books are listed before tropes on a single
-   book. Tropes found mostly on low-rated books are listed separately. For a reader who rates
-   nothing, or gives every book the same rating of 3 or more, that ordering rule is the only
-   difference from today.
+Six questions were put to the owner on PR #298. All six are settled. One assumption needs a yes
+when approving, and this revision raises one small new point. Apart from those two, the design is
+ready for the approval read.
 
-2. **May a low rating ever hide a book?**
-   **Recommended: no, not in this change.** Low-rated tropes steer what the Analyst asks the search
-   for. They are never turned into exclusions, so no book is dropped because of a rating. Hiding
-   books for a lasting dislike is #268, where the reader can see and edit the list.
+### Settled (2026-12-24)
 
-3. **Should "Not for me" taps and To Read saves count as ratings?**
-   A reader who rates nothing still gives these signals.
-   **Recommended: not yet.** Measure ratings alone first, so the eval compares one change. If the
-   gain is real, taps are the next step, and the first one to help readers who never rate.
+1. **Which rating-aware signal?** One ranked list **(owner)**. Tropes and style tags are ordered
+   by the share of the reader's books that carry them, then modified by how highly those books
+   were rated. There is no separate "rated low" list. See choice 1.
+   - **1a. How far does a low average push a trope down?** "Push down" **(owner)**. The rating
+     only reorders. A much-read, low-rated trope stays in the list, lower, with its counts.
+     Nothing is cut.
+   - **1b. What is "neutral"?** The reader's own average rating once they have at least five
+     rated books, and 3 stars before that **(owner)**.
+2. **May a low rating ever hide a book?** No **(owner)**: steer, never hide. The one list does the
+   steering, through its order and its counts.
+3. **Should "Not for me" taps and To Read saves count as ratings?** Not in this change
+   **(owner)**. Using a "Not for me" tap later needs to know why the book is not for the reader:
+   the genre, or one specific thing. Asking for that is a product change of its own. To Read
+   saves stay out for now, so the eval measures ratings alone.
+4. **Should the chat's style profile be the same data the Analysis page shows?** The same
+   per-book style tags, ranked by the same rule as the tropes and weighted by rating **(owner)**.
+   The cost: the chat's summary can differ from the Analysis page. See choice 3.
+5. **What result adopts it?** The pass mark is agreed as written **(owner)**. It is the result the
+   eval comparison must reach before the change is switched on for readers. The list is at the
+   top of "How the eval would show a gain".
+6. **Must the reader see this profile before it is used?** Not for this change **(owner)**; it
+   becomes a must before any later change that pushes books down or out because of ratings. Of
+   the two reasons given before, one still holds (no book is hidden) and one does not (the style
+   half no longer matches the Analysis page, after decision 4).
 
-4. **Should the chat's style profile be the same data the Analysis page shows?**
-   **Recommended: yes**, read from the same per-book style tags through the same functions, over
-   all the reader's tagged books, not weighted by rating. It is passed as words (the reader's most
-   common tag in each style field), not as the radar's numbers. Reason: the reader can open
-   Analysis and see what the Librarian was told.
+### Still open
 
-5. **What result adopts it?**
-   **Recommended:** against a fresh baseline with the same cases, 3 repeats:
-   - the new "rated low" cases pass more often, beyond noise (code-checked);
-   - hold-out closeness is not lower beyond noise, and no code scorer is worse beyond noise;
-   - persona overlap does not rise (it is already almost zero, so it can only guard);
-   - cost and seconds per step are within noise;
-   - the `customized` judge is read as supporting evidence only, until the owner's labels reach
-     the 80% agreement bar.
+1. **The comparison with the catalog (assumed, not objected to; confirm when approving).**
+   Today's ranking divides the reader's share of a trope by the catalog's share, so a trope that
+   is on a third of all books does not top every reader's list. This design reads "proportion of
+   books" as that ranking and keeps the division. The PR reply said so and asked the owner to say
+   if he meant the plain share; he did not object. If he did mean the plain share, the division
+   is dropped and very common tropes move up for everyone.
 
-6. **Must the reader see this profile before it is used?**
-   **Recommended: not for this change**, because nothing is hidden and the style half already
-   matches the Analysis page. It becomes a must before any later change that pushes books down or
-   out because of ratings.
+2. **A limit on "neutral" for readers who only rate books they liked (new in this revision; yes
+   or no).** Many readers rate only the books they enjoyed. Take a reader with 100 books who
+   rated ten: six 5s and four 4s. Their own average is 4.6. Under 1b as decided, a 5 counts
+   ×1.13 and a 4 counts ×0.8, so their 4-star books count for less than the books they never
+   rated. A reader whose only ratings are 5s gets no effect from rating at all.
+   **Recommended: yes, neutral is never above 4.** Then a 5 always counts for more than an
+   unrated book, and a 4 never counts for less. The reader in 1b's worked example (average 4.0)
+   is unaffected. If the answer is no, the design works as written and this stays a residual
+   risk. The design below is written without the limit.
 
 ## Intent and why
 
@@ -146,22 +157,24 @@ Three things to know before reusing it:
 
 ## Goals
 
-1. A book the reader rated low no longer counts as evidence that they like its tropes.
-2. A book the reader rated high counts for more than one they did not rate.
-3. A reader with no ratings, or with the same rating of 3 or more on everything, gets today's
-   trope ranking with one difference: tropes on a single book come after the rest.
-4. The Analyst is told the reader's main genres and the style tags most of their books share.
+1. A book the reader rated below their usual counts for less than one they did not rate.
+2. A book the reader rated above their usual counts for more than one they did not rate.
+3. A reader with no ratings, or with the same rating on every book, gets today's trope ranking
+   with one difference: tropes on a single book come after the rest.
+4. The Analyst is told the reader's main genres, and their style tags ranked by the same rule as
+   their tropes. One ranking function serves both.
 5. The Librarian's instruction does not grow (#259 wants it shorter).
 6. The eval can switch the change on and off on the same code.
 
 ## Non-goals
 
-- Hiding or pushing down books because of ratings (question 2).
-- "Not for me" taps and To Read saves as signals (question 3).
+- Hiding or pushing down books because of ratings (decision 2).
+- "Not for me" taps and To Read saves as signals (decision 3).
 - Standing preferences across conversations (#268), narrator and audiobook taste (#199), and how
   the Analysis page ranks tropes (#257). See "Out of scope".
 - Changing how the search scores candidates. Ratings change what the Analyst asks for, not how the
   search ranks.
+- Weighting genres by rating. Genres stay plain counts (see the note under Appendix A).
 - The command-line Claude backend, which lists the Analyst's tool by name [V
   `src/agentic_librarian/agents/backends/claude.py:81`]. It keeps the old tool.
 
@@ -170,7 +183,8 @@ Three things to know before reusing it:
 - A reader who has rated nothing gets a trope ranking that differs from today's in any way other
   than single-book tropes moving down.
 - A book is hidden or dropped because of a rating.
-- One low rating turns a trope into something the reader "avoids".
+- A rule about ratings removes a trope or a style tag from the profile (a cut).
+- One low rating sinks a trope the reader has read many times.
 - The reader's own request loses to their profile ("a cozy fantasy, please" answered with their
   usual thrillers).
 - Book titles from the reader's history are sent in the profile.
@@ -192,90 +206,135 @@ Three things to know before reusing it:
 
 ## Approaches
 
-### Choice 1: the rating-aware signal
+### Choice 1: one list, ordered by share and modified by rating (owner)
+
+The owner's rule: tropes and styles are "ordered by proportion of books containing them and then
+modified by the average of how highly rated books with each trope are. This essentially lets 1
+list function as both lists."
 
 "The reader's rating of a book" below means the rating on their latest rated read of it. A book
 read twice counts once, as today.
 
-**Option A: rating-weighted lift, with multi-book tropes first and a separate "rated low" list
-(recommended).**
-- Each book votes for its tropes with a weight: 5 stars 2.0, 4 stars 1.5, 3 stars or unrated 1.0,
-  2 stars 0.25, 1 star 0. (Starting values; see "Left to the builder".)
-- A trope's share is the weight of the reader's books carrying it, divided by the weight of all
-  their books. Lift is that share divided by the catalog share, as today.
-- **Favourites** are ordered in two groups: tropes on two or more of the reader's books first,
-  then tropes on a single book. Inside each group the order is by lift. Today a trope on one book
-  that happens to be rare in the catalog can top the list; a five-star weight would make that
-  worse, so the grouping comes with the weights.
-- A trope is **rated low** when it is on at least two books rated 1 or 2, and on more low-rated
-  books than books rated 4 or 5. Such a trope is taken out of the favourites. So is any trope
-  whose books were all rated low.
-- A reader who rated every book 1 or 2 therefore has no favourites, only a rated-low list and
-  their genres.
+**The rule in steps.**
+1. **Neutral** is the reader's own average rating once they have at least five rated books, and
+   3 stars before that (decision 1b). Open question 2 would keep it at 4 or below.
+2. **Each book gets a rating modifier:** 1 + (rating − neutral) ÷ 3, kept between 0.33 and 1.67.
+   An unrated book gets 1. With neutral at 3 that is ×0.33, ×0.67, ×1, ×1.33 and ×1.67 for 1 to
+   5 stars. These are starting values; see "Left to the builder".
+3. **Each trope gets a score:** the share of the reader's books that carry it, times the average
+   modifier of those books, divided by the catalog's share of that trope. The division is today's
+   comparison with the catalog [V `mcp/server.py:1625-1640`] and is the assumption in open
+   question 1.
+4. **Order.** Tropes on two or more of the reader's books come first, then tropes on a single
+   book, each group by score. Today a trope on one book that is rare in the catalog can top the
+   list, and a high rating would make that worse.
+5. **Counts.** Each entry shows how many of the reader's books it is on, how many of those they
+   liked (rated at least half a star above neutral) and how many they rated low (at least half a
+   star below). With neutral at 3 that is 4 or 5, and 1 or 2.
 
-**Option B: liked against disliked.** Use rated books only. Favourites are tropes more common
-among books rated 4 or 5 than among books rated 1 or 2; the reverse are dislikes.
+Nothing is cut (decision 1a). The list holds up to 15 entries, so a trope pushed below fifteenth
+place is not shown: a size limit, not a rule about ratings.
 
-**Option C: a taste vector.** Average the embeddings of the tropes on liked books into one vector,
-do the same for disliked books, and rank candidates by closeness to one and distance from the
-other.
+**Why this is the earlier draft's option A without its second list.** Option A let each book
+vote for its tropes with a weight set by its rating; a trope's weighted share was the weight of
+the reader's books carrying it, divided by the weight of all their books. For a trope on n of the
+reader's N books:
 
-What each does for three kinds of reader:
+    weight of its books ÷ N  =  (n ÷ N) × (weight of its books ÷ n)  =  share × average modifier
 
-| Reader | A: weighted lift | B: liked against disliked | C: taste vector |
-|---|---|---|---|
-| Rates nothing | Today's ranking (all weights are 1), with single-book tropes moved below the rest. | No signal at all; must fall back to today's tool. | No liked set; must fall back. |
-| Rates everything 5 | The same as rating nothing: equal weights cancel out. | No disliked set, so no contrast; falls back to counting liked books, which is today's ranking. | One vector over everything they read. |
-| Has ten books | Mostly single-book tropes, listed with their count of 1 and marked as a thin history; genres carry more of the picture. | Usually nothing: too few rated books on each side. | A vector from a handful of tropes, unstable. |
+The right-hand side is the owner's rule. Option A divided by the total weight of the reader's
+books where this divides by N. The two differ only by the average modifier over all the reader's
+books, which is the same for every trope, so the order cannot differ. For Dana below they are
+equal: "Enemies to Lovers" has 10 × 0.55 = 5.45 of a total weight of 40.0 (12 × 0.55 +
+10 × 1.55 + 18 × 1), which is 0.14, and 10 ÷ 40 × 0.55 is also 0.14. Only the separate "rated
+low" list is dropped.
 
-Why A:
-- It is the only option that gives a full answer, with no fallback path, to a reader who does not
-  rate. That is most of the evidence we have.
-- It uses every book. B throws away unrated books, usually the majority.
-- A person can check it by hand, and a unit test can state it. C cannot be read by the owner, the
-  reader or the eval's judge.
-- C averages unlike things. A reader who loves cozy mysteries and grimdark fantasy gets a point
-  between them that is close to neither. The catalog has been burned by "near in embedding space"
-  before (#70).
-- C would change how the search ranks, which is a second change measured at the same time.
+**Why unrated books count as neutral.** Most books are unrated. If the average were taken over
+rated books only, a trope on 30 books with one 1-star rating would get a modifier of 0.33 and
+lose two thirds of its score on a single rating. With the 29 unrated books counted as 1, its
+average modifier is 0.98. It also means a reader who rates nothing gets today's order.
 
-What A does not do: it cannot find a dislike from one bad book, and it says nothing new about a
-reader who rates nothing. Both are intended.
+**Why the counts.** Without them the bottom of a short list still reads as "a mild favourite".
+With them the Analyst can tell "read ten, rated all ten low" from "read one".
 
-**A worked example, with a made-up reader.** Dana has read 40 books. Twelve are romantasy for a
-book club, each rated 2. Ten are quiet mysteries, each rated 5. Eighteen are unrated. "Enemies to
-Lovers" is on ten of the romantasy books. "Amateur Sleuth" is on eight of the mysteries. Take a
-catalog of 1,000 analysed books, with "Enemies to Lovers" on 50 and "Amateur Sleuth" on 40.
+**Worked example: Dana, a made-up reader.** Dana has read 40 books. Twelve are romantasy for a
+book club, each rated 2. Ten are quiet mysteries, each rated 5. Eighteen are unrated. Her average
+rating is 3.4 (74 stars over 22 rated books), so a 2 gets a modifier of 0.55 and a 5 gets 1.55.
+Take a catalog of 1,000 analysed books.
 
-| | Enemies to Lovers | Amateur Sleuth |
+| Trope | Dana's books | Their ratings | Share | Average modifier | Catalog books | Score today | New score |
+|---|---|---|---|---|---|---|---|
+| Amateur Sleuth | 8 | eight 5s | 0.20 | 1.55 | 40 | 4.9 | 7.5 |
+| Small Town Secrets | 6 | five 5s, one unrated | 0.15 | 1.45 | 45 | 3.3 | 4.7 |
+| Cold Case | 4 | three 5s, one unrated | 0.10 | 1.41 | 30 | 3.2 | 4.5 |
+| Enemies to Lovers | 10 | ten 2s | 0.25 | 0.55 | 50 | 4.9 | 2.7 |
+| Found Family | 6 | none rated | 0.15 | 1.00 | 80 | 1.9 | 1.9 |
+| Chosen One | 5 | four 2s, one unrated | 0.125 | 0.64 | 60 | 2.1 | 1.3 |
+
+(Score today is share ÷ catalog share. The new score is share × average modifier ÷ catalog share.
+Catalog share is (count + 1) ÷ 1,001, as the code does it [V `mcp/server.py:1636`]. Scores were
+computed before rounding.)
+
+Today "Enemies to Lovers" is first, a hair ahead of "Amateur Sleuth" (4.91 to 4.88), and the
+Analyst is told only the names. With the one list it is fourth of six. It sits below all three
+tropes from the books Dana liked, and above "Found Family", which she has read but never rated,
+and "Chosen One". The Analyst reads its entry as "on 10 books, 0 liked, 10 rated low", and its
+instruction says not to choose such an entry as a target (Appendix B). The order moves it down;
+the counts say why. A steeper modifier (a 2-star book at ×0.25, as the earlier draft had) would
+put it at 1.2, below "Found Family" too. That is the builder's to tune.
+
+**Worked example for neutral: Sam, who only uses 3 to 5.** Sam has rated 20 books: six 3s, eight
+4s and six 5s. Sam's average is 4.0. For Sam a 3 is a disappointment.
+
+| Sam's rating | Modifier if neutral were always 3 | Modifier with Sam's own average |
 |---|---|---|
-| Today: share of Dana's books | 10 of 40 = 0.25 | 8 of 40 = 0.20 |
-| Today: lift | 0.25 / 0.051 = 4.9 | 0.20 / 0.041 = 4.9 |
-| Option A: weighted share | 2.5 of 41 = 0.06 | 16 of 41 = 0.39 |
-| Option A: lift | 1.2 | 9.5 |
-| Option A: list | rated low (10 low-rated books, 0 liked) | favourite |
+| 3 | 1.00 | 0.67 |
+| 4 | 1.33 | 1.00 |
+| 5 | 1.67 | 1.33 |
 
-Today the Analyst is told Dana prefers both about equally. With option A it is told she likes
-"Amateur Sleuth" and has rated "Enemies to Lovers" books low. (41 is the total weight:
-12 x 0.25 + 10 x 2.0 + 18 x 1.0.)
+With neutral fixed at 3, nothing Sam rates could ever push a trope down: a 3-star book would
+count the same as an unrated one. With Sam's own average, a trope on five of Sam's 3-star books
+loses a third of its score and shows "on 5 books, 0 liked, 5 rated low". A reader who rates every
+book the same has that rating as their average: every modifier is 1, so they get today's order,
+whether the ratings are all 5s or all 2s.
+
+**What the rule does for each kind of reader:**
+
+| Reader | Trope list | Style |
+|---|---|---|
+| Rates nothing, or rates every book the same | Every modifier is 1: today's ranking, with single-book tropes moved below the rest. | Ranked by share alone. |
+| Has ten books | Mostly single-book tropes, each showing a count of 1, marked as a thin history; genres carry more of the picture. | Usually empty: a style tag needs five books. |
+| Rated their most-read kind low (Dana) | That kind's tropes move below the liked ones and show their counts. | The same for its style tags. |
+| Rates only books they liked | See open question 2. | See open question 2. |
+
+**Considered and not chosen.**
+- *A separate "rated low" list* (the earlier draft). The owner's one list does both jobs.
+- *A cut:* leaving out a trope whose rated books average below neutral on two or more ratings.
+  Not chosen (decision 1a): it would hide part of the reader's history from the Analyst on as few
+  as two ratings, and "steer, never hide" applies to the profile too.
+- *Liked against disliked, rated books only.* Nothing to say for a reader who rates nothing, and
+  it throws away unrated books, usually the majority.
+- *A taste vector* (averaged embeddings of the tropes on liked books). Nobody can check it by
+  hand; a reader who loves cozy mysteries and grimdark fantasy gets a point close to neither
+  (#70's lesson); and it would change how the search ranks, a second change in one measurement.
+
+The one list cannot find a dislike from one bad book, and it says nothing new about a reader who
+rates nothing. Both are intended.
 
 ### Choice 2: how low ratings are used
 
-- **a. Steer only (recommended, question 2).** The Analyst sees the rated-low list and does not
-  choose those tropes as targets. It never puts them into `session_constraints`, which the search
-  treats as exclusions. A book carrying such a trope can still be found and picked if it matches
-  the request.
-- **b. Push down.** The search ranks books carrying a rated-low trope below the others. This needs
-  a new "demote only" input to the search, and it changes ranking for reasons the reader cannot
-  see.
-- **c. Exclude.** Treat rated-low tropes as constraints. Two low ratings would then remove a kind
-  of book for good, silently. That is #268's subject, with a list the reader can edit.
+**Steer only (owner, decision 2).** With one list, the steering is the order plus the counts:
+low-rated tropes sit lower, and the Analyst is told not to choose an entry with more low ratings
+than liked ones as a target. It never puts such a trope into `session_constraints`, which the
+search treats as exclusions. A book carrying the trope can still be found and picked if it
+matches the request.
 
-**Recommended: a.** It is the smallest change that fixes the fault in the example, and it cannot
-hide a book. If the eval shows rated-low kinds still being picked, b is the next slice, after the
-reader can see the list.
+Not in this change: ranking books with a low-rated trope lower in the search (it needs a new
+input to the search and changes ranking for reasons the reader cannot see), and treating
+low-rated tropes as exclusions (that is #268, with a list the reader can edit). If the eval shows
+low-rated kinds still being picked, the first lever is a steeper modifier.
 
-### Choice 3: how the style profile is passed
+### Choice 3: the style profile, and how it is passed
 
 **Which agent reads it: the Analyst.** It already owns "the reader's taste", already calls one
 taste tool, and already writes the `styles` targets as exact approved tags. The Librarian's
@@ -286,33 +345,63 @@ instruction and tools do not change. The Critic is not given the profile in this
 extra model round trip, as today. A second tool beside the old one would cost a round trip on
 some turns and be skipped on others.
 
-**Its output.** Names and counts only. No titles, no authors, no dates. A made-up example is in
-Appendix A. In outline:
+**Style is ranked by the same rule as tropes (owner, decision 4).** One function takes "which of
+the reader's books carry this item, and how each was rated" and returns the share, the average
+modifier and the counts. Tropes and style tags both go through it. For style, "the reader's
+books" means their style-tagged books, because an untagged book has no style [V
+`style_vocab/reads.py:3-9`].
+- **The style scales.** There are eight (pacing, prose density, depth, humor and so on), and a
+  book has at most one tag on each [V `style_vocab/vocabulary.py:204-301`, `db/models.py:745`].
+  For each scale the tool names the tag with the highest weighted share: each book with a tag on
+  that scale counts with its rating modifier. (The earlier draft said "most common tag".) The
+  minimums stay: the tag is named only when it holds at least half of that scale's weight and at
+  least five of the reader's books carry it. A named tag, unlike the radar's mean, cannot turn
+  "half slow, half fast" into "medium".
+- **The other style tags** come from the pick-several fields the style cloud counts: perspective,
+  structure, tone, prose style and dialogue [V `style_vocab/vocabulary.py:319-431`,
+  `style_vocab/reads.py:187-194`]. Up to 8 are listed, in the ranking's order, each with the
+  same three counts as a trope. A tag needs at least five of the reader's books.
 
+Every name is an approved tag spelled exactly, so the Analyst can pass it straight to the search.
+
+**What weighting style costs.** The chat's style summary can now differ from the Analysis page.
+The page counts every tagged book the reader read and does not read the rating [V
+`api/analysis.py:98-117`]. The chat will say what they liked. Dana shows the gap. Of her 22
+tagged books, 10 are "Measured" (nine 5-star mysteries, one unrated), 9 are "Fast-Paced" (eight
+2-star romantasy books, one unrated) and 3 are "Brisk" (unrated). By plain count no pacing
+reaches half (10 of 22): the earlier draft would have named none, and the page's radar shows an
+average of the three. Weighted by rating, "Measured" holds 64% (14.9 of 23.3) and is named. This
+is the same split tropes already have between the page and the chat (#257). Both read the same
+per-book tags [V `style_vocab/reads.py:138`], so they cannot disagree about the data, only about
+what is summed up: what was read, or what was liked.
+
+**Is there a catalog comparison for style tags? Checked in the code.**
+- Nothing computes one today. The only per-tag count in the style code counts links across
+  books, authors, narrators and editions together [V `style_vocab/service.py:1400-1405`,
+  `service.py:1568-1580`], and the page's style cloud is a plain count over the reader's own
+  books [V `api/analysis_style.py:120-127`].
+- The data for one exists: every tagged book's approved tags can be read in one statement [V
+  `style_vocab/reads.py:366-377`], tagged books are identified by one rule [V
+  `style_vocab/reads.py:110-116`], and the link table is indexed by tag [V `db/models.py:744`].
+  It would be one new grouped query, over tagged books only.
+- Whether it is sensible could not be settled: that needs a count of tags across the catalog,
+  and no query was run for this document. For the pick-several tags the trope argument should
+  carry over: a tag most books carry would otherwise sit near the top for every reader [I]. For
+  the scales it is less clear: the "at least half" rule already picks inside one reader's books,
+  but if most of the catalog sits on a middle value, naming it says little [I]. It is listed
+  under "Left to the builder".
+
+**The tool's output.** Names and counts only. No titles, no authors, no dates. A made-up example
+is in Appendix A. In outline:
 - `books_read`, `books_rated`, and `basis`: `"thin"` when the reader has fewer than fifteen books;
   otherwise `"ratings"` when at least five books are rated, and `"reads_only"` when fewer are.
-- `favourite_tropes`: up to 15, each with the number of the reader's books it is on and how many
-  of those were liked (4 or 5) and rated low (1 or 2). Ordered as in choice 1, so the Analyst can
-  see when a trope rests on one book.
-- `rated_low_tropes`: up to 5, with the same counts.
-- `genres`: up to 6, with book counts. This is the part that still says something for a reader
-  with ten books.
-- `style`: for each style scale (pacing, prose density, humor and so on), the reader's most common
-  tag, but only when at least half of their tagged books with a tag in that field carry it and at
-  least five books do. Then up to 8 of their most common other style tags, from the same count the
-  style cloud uses. Every name is an approved tag spelled exactly, so the Analyst can pass it
-  straight to the search.
+- `tropes`: up to 15, ordered as in choice 1, each with its three counts.
+- `genres`: up to 6, with book counts. This still says something for a reader with ten books.
+- `style`: the named tag for each scale that passes the minimums, then the other tags.
 
-**Why words and not the radar's numbers.** A radar value of 0.5 on pace can mean "always
-medium-paced" or "half slow, half fast". Only the first is a preference. "Most common tag, if at
-least half the books share it" tells the two apart, and the result is a tag the search matches
-exactly. It is computed from the same per-book tags the page reads [V
-`style_vocab/reads.py:138`], so the page and the chat cannot disagree about the data, only about
-how it is summed up.
-
-**Size.** At most about 2,000 characters, enforced in code. That is roughly 500 tokens, against
+**Size.** At most about 2,400 characters, enforced in code. That is roughly 600 tokens, against
 roughly 130 for today's 20 names [I, at four characters a token]. It is read once per Analyst run,
-by the Analyst's model, at $0.25 per million input tokens: about $0.0001 a run, under 1% of the
+by the Analyst's model, at $0.25 per million input tokens: about $0.00015 a run, about 1% of the
 $0.0165 a message step costs today [I, from `evals/prices.toml` on the eval branch and #193's
 figures]. The Librarian never receives it.
 
@@ -320,15 +409,15 @@ figures]. The Librarian never receives it.
 
 | Rule | Where | Why there |
 |---|---|---|
-| The weights; latest rating wins; a book counts once | Tool (code) | Arithmetic. Testable; must be the same for every provider. |
-| Multi-book tropes first; what "rated low" means | Tool | A model would apply it differently each time. |
+| Neutral; the rating modifier; latest rating wins; a book counts once | Tool (code) | Arithmetic. Testable; must be the same for every provider. |
+| One ranking function for tropes and style tags; multi-book tropes first; the style minimums | Tool | A model would apply it differently each time. |
 | Only approved tropes, only justified links | Tool | As today. |
 | No titles in the output; the size cap; the caps on each list | Tool | Privacy and cost must not depend on wording. |
 | `basis` (ratings, reads only, thin) | Tool | A fact about the data. |
-| What each field means | Tool description | The model reads it with the tool, and it travels with the tool to any backend. |
+| What each field and count means | Tool description | The model reads it with the tool, and it travels with the tool to any backend. |
 | The reader's request beats the profile | Analyst instruction | Judgement: how much of the profile fits this request. |
 | Use the profile to fill what the request leaves open | Analyst instruction | Judgement. |
-| Rated-low tropes are never constraints | Analyst instruction, and counted by the eval | The instruction asks, and no code turns the list into exclusions. The eval counts exclusions sent on cases where the reader stated none. |
+| An entry with more low ratings than liked ones is not a target, and never a constraint | Analyst instruction, and counted by the eval | The instruction asks, and no code turns the list into exclusions. The eval counts exclusions sent on cases where the reader stated none. |
 | Anything about ratings or profiles | **Not** the Librarian's instruction | #259. |
 
 ## Prompt changes
@@ -338,7 +427,7 @@ With the switch off, no prompt text changes and the agents are built exactly as 
 With it on:
 1. **A new prompt file, `agents/prompt_files/analyst_profile.md`, version 1**, pinned in
    `manifest.json` and added to `chat_prompt_versions()` so eval runs record it. It is the current
-   Analyst text with the line about the tool replaced by about 900 characters. Proposed text in
+   Analyst text with the line about the tool replaced by about 1,400 characters. Proposed text in
    Appendix B.
 2. **The tool's description** (its docstring), about 500 characters, explaining the fields.
 3. **No change** to `librarian.md`, `critic.md`, `explorer.md` or any other tool's description.
@@ -354,9 +443,11 @@ In every case the turn completes.
 |---|---|
 | Switch off | The Analyst is built with today's tool and text. Nothing new runs. |
 | Reader has no history | Empty lists, `basis` "thin". The Analyst works from the request, as today. |
-| Reader has history but no ratings | Favourites are today's ranking with single-book tropes last; `rated_low_tropes` empty; `basis` "reads_only". |
-| Every book rated 1 or 2 | No favourites; tropes on two or more of the books are in `rated_low_tropes`; genres as usual. No division by a zero total. |
-| No book is style-tagged | `style` is empty. |
+| Reader has history but no ratings | Today's ranking with single-book tropes last; every "liked" and "rated low" count is 0; `basis` "reads_only". |
+| Fewer than five rated books | Neutral is 3 stars. The ratings still modify the order; `basis` "reads_only". |
+| Every book rated the same | Every modifier is 1: today's order with single-book tropes last. |
+| Every book rated 1 or 2, not all the same | The ratings are read against the reader's own average, so the 2s count as their better books. The profile cannot say "this reader liked nothing" (see "Residual risks"). No division by zero: the score divides by the number of books, and no modifier is below 0.33. |
+| No book is style-tagged, or no tag is on five books | `style` is empty. |
 | A rating outside 1 to 5 in an old row | Treated as unrated. (The importer already stores Goodreads' 0 as empty [V `src/agentic_librarian/imports/parsing.py:230-235`].) |
 | The query fails | The tool returns a short error result, as other tools do; the Analyst answers from the request. Logged without reader text. |
 | The Librarian does not call the Analyst | Nothing reaches the turn, as today. Counted in the eval. |
@@ -366,34 +457,38 @@ In every case the turn completes.
 
 TDD, unit tests first. The realistic ways this goes wrong, and the test for each:
 
-**The ranking, as a pure function (no database):**
-- *A default weight shifts every reader.* For generated histories with no ratings, the new order
+**The ranking, as a pure function (no database), run for tropes and for style tags:**
+- *A default modifier shifts every reader.* For generated histories with no ratings, the new order
   is `_lift_ranked`'s order with single-book tropes moved after the others and nothing else
   changed. Parametrised over several histories, not one.
-- *Equal ratings are not neutral.* The same history with every book rated 5, then 4, then 3, gives
+- *Equal ratings are not neutral.* The same history with every book rated 5, then 3, then 2, gives
   the same order as with no ratings.
-- *Division by zero.* Every book rated 1 (total weight 0); a reader with two books; a reader with
-  none.
-- *One bad book brands a trope.* A trope on one low-rated book is not "rated low". A trope on three
-  low-rated and four liked books is not "rated low".
-- *A low-rated trope stays a favourite.* Dana's example: "Enemies to Lovers" is in the rated-low
-  list and absent from favourites; "Amateur Sleuth" is first.
+- *Neutral is wrong.* Four rated books: neutral is 3. Five: it is their average. Sam's ratings give
+  the modifiers in the table above, and a trope on five of Sam's 3-star books counts as rated low.
+  (If open question 2 is a yes: an average of 4.6 gives a neutral of 4.)
+- *Division by zero or a negative modifier.* A rating far from the reader's average; a reader
+  with two books; a reader with none.
+- *One bad book sinks a trope.* A trope on 30 books with one 1-star rating keeps at least 95% of
+  its unrated score.
+- *A low-rated trope stays on top, or disappears.* Dana's example: "Amateur Sleuth" is first;
+  "Enemies to Lovers" is fourth, still in the list, with counts 10, 0 and 10.
 - *A rare one-off outranks real favourites.* A trope on one five-star book that is rare in the
   catalog ranks below every trope on two or more books. With ten books the result is `basis`
   "thin", single-book tropes show a count of 1, and genres are filled.
 - *A re-read counts twice, or an old rating wins.* A book read twice with ratings 2 then 5 counts
-  once, as liked.
-- *Bad ratings.* 0, 6 and empty are unrated.
-- *Unstable order.* Ties break by count, then name; the same input gives the same output.
+  once, with the 5.
+- *Bad ratings, unstable order.* 0, 6 and empty are unrated. Ties break by count, then name.
 
-**The style part, as a pure function:**
-- An untagged book adds nothing. A field is reported only at half or more and five books or more.
-  A reader split evenly between "Slow-Burn" and "Fast-Paced" gets no pacing entry.
+**The style part:**
+- An untagged book adds nothing. A scale is named only at half the weight or more and five books
+  or more. Dana's pacing is "Measured" although no pacing holds half of her books by count; with
+  her ratings removed she gets no pacing entry.
+- Another style tag needs five books, and carries the same counts as a trope.
 - Every style name returned is an approved tag spelled as the vocabulary spells it.
 
 **The tool:**
-- The output never contains a title or an author name, and stays under the size cap for a reader
-  with 1,000 books.
+- The output has one trope list and no other. It never contains a title or an author name, and
+  stays under the size cap for a reader with 1,000 books.
 - It makes no embedding or model call (the embedding function is patched to raise).
 - It refuses to run with no reader in context, like every reader-scoped tool.
 - `db_integration` (CI): three seeded readers; the real queries; every field asserted; one reader's
@@ -411,32 +506,49 @@ has been reviewed.
 
 ## How the eval would show a gain
 
-The eval's parts, and what each can show:
+**The pass mark (owner, agreed 2026-12-24).** This is the result the eval comparison must reach
+before the change is switched on for readers. The eval is run twice on the same cases: once as
+the Librarian is today, and once with the new profile. The change is adopted only if all of these
+hold:
 
-- **New "rated low" cases (code-checked, the main evidence).** A new persona like Dana: most-read
-  kind rated low, a smaller kind rated high. Cases ask an open question ("what should I read
-  next?", "three for the weekend") and require that no pick carries the low-rated kind, using the
-  case format's existing `must_not_have_genres` and `must_not_have_tropes`. Today's Analyst is told
-  this reader prefers the kind she rated low, so the baseline should fail these often.
-- **Three "no harm" personas.** One who rates nothing, one who rates everything 5, one with ten
-  books. Their cases must not get worse. Their tool output is also checked in unit tests against
-  today's ranking, which is the stronger guarantee.
-- **The hold-out grader (code-checked).** It hides a reader's ten most recent well-rated books and
-  asks whether they, or books sharing their tropes, come back. Weighting liked books should raise
-  "closeness". There are five hold-out cases, so only a large change will show; the new persona
-  gets a hold-out case too.
-- **Persona sensitivity.** Measured as overlap: how many books two different personas get for the
-  same request. The first baseline measured 0.005 over 84 pairs (#193), which is almost none. It
-  cannot improve. It is a guard: it must not rise.
-- **The `customized` judge.** It asks whether the picks fit this reader's profile, and its rubric
-  already counts picks that "resemble the kind of book the reader rated low" against a yes [V eval
-  branch `evals/rubrics/customized.v1.toml`]. It should rise.
-  **Caveat:** judge results are unchecked until the owner finishes labelling and agreement reaches
-  80%. Until then a rise is a hint, not a result.
-- **No code scorer worse.** All existing scorers, read with the comparison's intervals. The ones
-  most at risk: `tools_expected` (a renamed tool), `why_grounded` (reasons citing tropes), and
-  `constraints_to_search` (a rated-low trope wrongly sent as an exclusion would show up here and in
-  a new count of exclusions on cases where the reader stated none).
+1. **It fixes the fault.** New made-up readers have rated their most-read kind of book low. Today
+   they are still offered that kind. With the change they are offered it clearly less often, by
+   more than run-to-run noise (the intervals the comparison reports over 3 repeats).
+2. **Nothing else measured gets worse:**
+   - picks are still close to the favourites we hide from a reader's history as a test;
+   - the automatic checks hold (the right tools called, stated limits respected);
+   - two different readers still get different books for the same request;
+   - cost and speed stay the same.
+3. **The AI judge's "customized" score is a hint only**, until the owner's labels show the judge
+   agrees with him 80% of the time.
+
+The rest of this section is the detail for the builder. Each part of the eval, and what it can
+show:
+
+- **New "rated low" cases (code-checked, the main evidence; pass mark 1).** A new persona like
+  Dana: most-read kind rated low, a smaller kind rated high. Cases ask an open question ("what
+  should I read next?", "three for the weekend") and require that no pick carries the low-rated
+  kind, using the case format's existing `must_not_have_genres` and `must_not_have_tropes`. They
+  check the picks, not the profile, so they need no "rated low" list. Today's Analyst is told this
+  reader prefers the kind she rated low, so the baseline should fail these often.
+- **"No harm" personas.** One who rates nothing, one who rates everything 5, one with ten books,
+  and one who uses only 3 to 5 like Sam. Their cases must not get worse. Their tool output is
+  also checked in unit tests against today's ranking, which is the stronger guarantee.
+- **The hold-out grader (code-checked; "close to hidden favourites").** It hides a reader's ten
+  most recent well-rated books and asks whether they, or books sharing their tropes, come back.
+  Counting liked books for more should raise "closeness". There are five hold-out cases, so only a
+  large change will show; the new persona gets a hold-out case too.
+- **Persona sensitivity ("different readers, different books").** Measured as overlap: how many
+  books two different personas get for the same request. The first baseline measured 0.005 over 84
+  pairs (#193), which is almost none. It cannot improve. It is a guard: it must not rise.
+- **The `customized` judge (pass mark 3).** It asks whether the picks fit this reader's profile,
+  and its rubric already counts picks that "resemble the kind of book the reader rated low"
+  against a yes [V eval branch `evals/rubrics/customized.v1.toml`]. It should rise.
+- **No code scorer worse ("the automatic checks hold").** All existing scorers, read with the
+  comparison's intervals. The ones most at risk: `tools_expected` (a renamed tool), `why_grounded`
+  (reasons citing tropes), and `constraints_to_search` (a low-rated trope wrongly sent as an
+  exclusion would show up here and in a new count of exclusions on cases where the reader stated
+  none).
 - **Cost and speed.** `cost_usd_per_step` and `seconds_per_step` within noise. The tool today takes
   0.08 s on average [M]; the new one does a little more work in the same session [I].
 - **Two mechanism counts, read from the traces:** how often the Analyst called the new tool, and
@@ -456,30 +568,31 @@ one comparison [I, from #193's run costs].
 
 ## Rollout
 
-1. PR #290 (eval part 2) merges first; this work builds on its switches and comparison.
-2. One PR: the tool, the pure functions, the new prompt file, the switch, the eval additions. The
+1. The owner approves this design, with his answers to the two open points.
+2. PR #290 (eval part 2) merges first; this work builds on its switches and comparison.
+3. One PR: the tool, the pure functions, the new prompt file, the switch, the eval additions. The
    switch is off, and production does not set it. No migration. No frontend change.
-3. Code review, then the paid comparison (both arms).
-4. The owner reads the comparison against question 5.
-5. If adopted: a second small PR makes it the default (the new text becomes `analyst.md` version 2,
+4. Code review, then the paid comparison (both arms).
+5. The owner reads the comparison against the pass mark.
+6. If adopted: a second small PR makes it the default (the new text becomes `analyst.md` version 2,
    the switch is removed) and updates the pinned declarations snapshot on purpose. Normal deploy.
-6. Undoing it is reverting that PR. No data was written, so there is nothing to clean up.
+7. Undoing it is reverting that PR. No data was written, so there is nothing to clean up.
 
 ## Out of scope, and how each relates
 
 - **#268, standing preferences across conversations.** That is what the reader *says* they never
   want, stored where they can see it, and applied as exclusions in every chat. This design is what
   the reader's ratings *suggest*, recomputed each time, and never an exclusion. They meet later:
-  the rated-low list is a natural thing to offer ("you have rated three love-triangle books low;
-  shall I avoid them?"), and #268 decides whether to.
-- **#199, audiobook and narrator taste.** The same recipe applied to narrator and recording tags:
-  common among well-rated listens, and tags that go with low ratings. This design reads book tags
-  only (the functions it uses are limited to them [V `style_vocab/reads.py:15-18`]). The weighting
-  function is written so #199 can reuse it.
+  an entry with many low ratings is a natural thing to offer ("you have rated three love-triangle
+  books low; shall I avoid them?"), and #268 decides whether to.
+- **#199, audiobook and narrator taste.** The same recipe applied to narrator and recording tags.
+  This design reads book tags only (the functions it uses are limited to them [V
+  `style_vocab/reads.py:15-18`]). The ranking function is written so #199 can reuse it.
 - **#257, how the Analysis page ranks "signature tropes".** The page shows raw counts; the chat
-  uses lift. This design adds what #257 says lift needs, a guard against tropes with a tiny count,
-  in a shared function. Switching the page to it is #257's decision, and a visible change that
-  needs screenshots. Until then the page and the chat still differ on tropes, as they do today.
+  uses the comparison with the catalog. This design adds what #257 says that ranking needs, a
+  guard against tropes with a tiny count, in a shared function. Switching the page to it is
+  #257's decision, and a visible change that needs screenshots. Until then the page and the chat
+  differ on tropes, as they do today, and after this change on style too.
 - **#182, conversation state (draft PR #269).** Its first slice stores what the reader asks to
   avoid in one conversation and adds its own step to capture it. It does not touch the Analyst's
   taste tool, so the two changes do not overlap [I].
@@ -487,10 +600,16 @@ one comparison [I, from #193's run costs].
 ## Left to the builder
 
 - Names: the module, the tool, the switch, the output fields.
-- The weights (start at 2.0, 1.5, 1.0, 0.25, 0) and the thresholds (two books for the first
-  group and for "rated low"; half of tagged books; five books; fifteen books for "thin"). They are
-  guesses. The unit tests pin whatever is chosen; the comparison is run once with the starting
-  values, not tuned against the eval.
+- The modifier's steepness (start at ÷ 3, kept between 0.33 and 1.67) and the thresholds: two
+  books for the first group; five rated books before the reader's own average is used; half a
+  star for "liked" and "rated low"; half the weight and five books for style; fifteen books for
+  "thin". They are guesses. The unit tests pin whatever is chosen; the comparison is run once with
+  the starting values, not tuned against the eval.
+- **Whether style tags are compared with the catalog.** Count how the tags are spread over the
+  tagged catalog books first (one read-only query). Suggested start: compare the pick-several
+  tags, as tropes are; do not compare the scales [I]. See choice 3 for what the code has.
+- Whether the "other style tags" include the kind-of-humor field, which the style cloud leaves
+  out [V `style_vocab/vocabulary.py:303-318`].
 - Whether the counting is done in SQL or in Python over the reader's rows. Start in Python: a
   heavy reader has a few thousand trope links.
 - Whether the genre loop is shared with the Analysis route now or copied until #257.
@@ -498,19 +617,28 @@ one comparison [I, from #193's run costs].
 
 ## Residual risks
 
+- **One list has no named "rated low" list.** The Analyst cannot quote one; it has to read the
+  counts on each entry. Nothing in the design depends on a named list, and the eval's new cases
+  check the picks. But a model can skim past a count more easily than past a heading.
+- **The starting modifier is mild, and its values are guesses.** Dana's most-read, low-rated
+  trope lands fourth of six, above a trope she never rated. The order alone does not say "avoid";
+  the counts and the Analyst's instruction do the rest. If the eval shows such tropes still
+  chosen, steepen the modifier.
 - **Few readers rate.** For them almost nothing changes on tropes (single-book tropes move down);
   only genres and style are new. The gain may be small across the whole suite and visible only on
   the rated-low cases.
+- **A reader's own average hides two things.** A reader who dislikes everything they read looks
+  the same as one who likes everything: ratings are read against each other. And a reader who
+  rates only books they liked has their 4s pushed down (open question 2).
+- **The chat's style summary can differ from the Analysis page**, which shows what was read. A
+  reader comparing the two may be puzzled. Tropes already differ the same way (#257).
+- **Weighted style rests on few books.** Only tagged books count, and a book must also be rated
+  to move the style order. For many readers that is a handful, so style will mostly follow what
+  they read, and an odd set of tagged books gives a skewed summary.
 - **The profile depends on two model choices:** the Librarian calling the Analyst, and passing the
   Analyst's styles on to the search. In one baseline trace the styles were dropped. The mechanism
   counts show how often.
-- **The weights are guesses**, and a rating means different things to different readers. A reader
-  who uses 3 as "bad" is treated as neutral on those books.
 - **Old tastes.** A reader's ratings from years ago count the same as last month's.
-- **Small evidence for "rated low".** Two low-rated books and none liked is enough. Because it only
-  steers targets, the cost of a wrong entry is a missed suggestion, not a hidden book.
-- **The style summary can be wrong for an uneven catalog.** Only tagged books count; a reader whose
-  tagged books are a small or odd part of their history gets a skewed summary.
 - **Reader data in a prompt.** Trope, genre and tag names with counts go to the Analyst's model.
   No titles. This is the same kind of data the tool sends today.
 - **Small case counts.** Five hold-out cases and a handful of new ones. A real but modest gain may
@@ -518,20 +646,19 @@ one comparison [I, from #193's run costs].
 
 ## Appendix A: the tool's output for a made-up reader
 
-Dana, from the worked example, with 22 of her 40 books style-tagged:
+Dana, from the worked examples, with 22 of her 40 books style-tagged:
 
 ```json
 {
   "books_read": 40,
   "books_rated": 22,
   "basis": "ratings",
-  "favourite_tropes": [
+  "tropes": [
     {"trope": "Amateur Sleuth", "books": 8, "liked": 8, "rated_low": 0},
     {"trope": "Small Town Secrets", "books": 6, "liked": 5, "rated_low": 0},
-    {"trope": "Cold Case", "books": 4, "liked": 3, "rated_low": 0}
-  ],
-  "rated_low_tropes": [
+    {"trope": "Cold Case", "books": 4, "liked": 3, "rated_low": 0},
     {"trope": "Enemies to Lovers", "books": 10, "liked": 0, "rated_low": 10},
+    {"trope": "Found Family", "books": 6, "liked": 0, "rated_low": 0},
     {"trope": "Chosen One", "books": 5, "liked": 0, "rated_low": 4}
   ],
   "genres": [
@@ -542,15 +669,24 @@ Dana, from the worked example, with 22 of her 40 books style-tagged:
   "style": {
     "books_tagged": 22,
     "usual": {"pacing": "Measured", "humor": "Occasional Humor"},
-    "common_tags": ["First-Person", "Single POV", "Dry"]
+    "tags": [
+      {"tag": "Single POV", "books": 10, "liked": 9, "rated_low": 0},
+      {"tag": "Atmospheric", "books": 9, "liked": 7, "rated_low": 1},
+      {"tag": "First-Person", "books": 13, "liked": 6, "rated_low": 5},
+      {"tag": "Dual POV", "books": 8, "liked": 0, "rated_low": 8}
+    ]
   }
 }
 ```
 
-Note what the genres show: "Fantasy" and "Romance" are near the top by count, because genres are
-not weighted in this design. The Analyst is told to read genres as "what she reads" and the two
-trope lists as "what she liked and did not". Weighting genres the same way as tropes is a small
-extension if the eval shows the Analyst misreading this.
+"Enemies to Lovers" is fourth: still in the list, below everything Dana liked, with counts that
+say she rated all ten of its books low. "Dual POV" is the same case among the style tags, whose
+order here is for illustration only.
+
+"Fantasy" and "Romance" are near the top of the genres because genres are plain counts in this
+design. The Analyst is told to read genres as "what she reads" and the trope list as "what she
+liked". Weighting genres like tropes is a small extension if the eval shows the Analyst
+misreading this.
 
 ## Appendix B: `analyst_profile.md`, version 1 (proposed)
 
@@ -561,14 +697,20 @@ Call 'get_reader_profile' once to see this reader's taste. It is built from the 
 have read and how they rated them.
 - The reader's request comes first. When they say what they want, take your targets from
   the request. Use the profile only to fill in what the request leaves open.
-- When the request is open ("what next?"), build targets from favourite_tropes and the
-  style section. Choose a few that belong together; do not list them all.
-- rated_low_tropes are tropes on books the reader rated low. Do not choose them as
-  targets. Do NOT add them to session_constraints: only things the reader says they want
-  to avoid in this conversation go there.
+- tropes is one list, strongest evidence of liking first. Each entry gives three counts:
+  books (how many of the reader's books carry it), liked (how many of those they rated
+  above their usual) and rated_low (how many they rated below it). The tags in the style
+  section are ordered and counted the same way.
+- When the request is open ("what next?"), build targets from entries near the top with
+  more liked than rated_low, and from the style section. Choose a few that belong
+  together; do not list them all.
+- An entry with more rated_low than liked is something the reader has read but did not
+  enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
+  the reader says they want to avoid in this conversation go there.
+- An entry with books = 1 rests on a single book: weak evidence.
 - genres says what the reader reads most, not what they liked.
 - When basis is "reads_only", the reader has rated too few books to show likes and
-  dislikes: favourite_tropes then means "reads often".
+  dislikes: the order then means "reads often".
 - When basis is "thin", the reader has few books and the profile is weak evidence. Lean
   on the request.
 ```
