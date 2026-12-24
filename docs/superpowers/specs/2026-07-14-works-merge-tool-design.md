@@ -91,9 +91,12 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
   fold keeps the label's words, and the token overlap is under the fuzzy threshold), so the
   only way in was `--promote-pair`, a write.
 - Only the two parts of the rule named above are merged on (`APPLYABLE_LOOKUP_KINDS`;
-  `two_phase.title_match` says which part matched). A pair matched by a part the lookup's rule
-  gains later is listed under `works_lookup_rule_other_label` (REPORT ONLY) with the part and
-  the dropped text, until this tool names that part.
+  `two_phase.title_match` says which part matched). A pair matched by any other part is listed
+  under `works_lookup_rule_other_label` (REPORT ONLY) with the part and the dropped text. The
+  lookup's third part is one: a kind-of-book label ("X" / "X: A Novel",
+  `two_phase.WITHOUT_KIND_LABEL`). The lookup attaches one request on it; this tool would
+  delete a work on it, and the label can name another book ("X: Stories"). An operator's
+  promotion merges such a pair through the feed class, with a `NOTE:` naming the label.
 - `works_lookup_rule_conflict` (REPORT ONLY): the lookup's rule is not transitive ("X" is one
   book with "X (S, #1)" and with "X (S, #2)"; the two volumes are not one book) and the tool
   joins pairs transitively. A group of works connected by lookup pairs in which some two works
@@ -131,9 +134,12 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
   survivor and ANOTHER volume as a clean pair. Nothing else of a loser's work row is carried
   over: the survivor's first-publication year, description, genres and moods win.
 - What goes stale: `suggestions.because_title` (a pitch's "because you loved X") stores a
-  catalog title and is matched to the reader's history by title, so a reason naming a title
-  the merge deletes or changes stops showing; no wrong book is named. Each composition counts
-  them in the plan and the report (display only). The availability cache is keyed by title and
+  catalog title and is matched to the reader's history by the lookup's title rule
+  (`pitches.history_titles`), so a reason stops showing only when it names a title of the
+  cluster that the survivor's final title does not match; no wrong book is named. Each
+  composition counts those in the plan and the report (display only; an upper bound, by title
+  across readers). A bare title merged with its labelled copy costs none. The availability
+  cache is keyed by title and
   author strings too: a retitled survivor is looked up under its new title and the old rows
   expire.
 - The token block is versioned (`== PLAN TOKENS v2 ==`): a report and the apply must come from

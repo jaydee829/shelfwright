@@ -5,6 +5,9 @@ so both paths build the catalog identically (DRY)."""
 from __future__ import annotations
 
 import logging
+import unicodedata
+from collections.abc import Iterable
+from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
@@ -34,27 +37,136 @@ from agentic_librarian.scouts.trope_manager import TropeManager
 logger = logging.getLogger(__name__)
 
 
+def _name_parts(name: str) -> list[str]:
+    """A name's words as written: cut at whitespace and punctuation, and nothing else changed.
+    No accent or mark is removed (in many scripts the mark is part of the letter)."""
+    parts: list[str] = []
+    word: list[str] = []
+    for ch in unicodedata.normalize("NFKC", name):
+        if ch.isspace() or unicodedata.category(ch)[0] in "PZC":
+            if word:
+                parts.append("".join(word))
+                word = []
+        else:
+            word.append(ch)
+    if word:
+        parts.append("".join(word))
+    return parts
+
+
+def same_author_spelling(a: str, b: str) -> bool:
+    """Whether two author names are one spelling written with other spacing or punctuation.
+
+    The rule by which persist credits a new book to an existing author row (GH #285). It is
+    deliberately narrower than the catalog lookup's author fold (`two_phase._author_key`),
+    which also needs the title to match: this one shares a row on the name alone, with no
+    review (PR #306 review).
+
+    - The letters, in order, are equal once case, spacing and punctuation are set aside. No
+      accent or mark is removed: "Renée" is not "Renee" here, and names in scripts where a
+      mark is part of the word never collapse.
+    - Where one name writes as one word what the other writes as several, and one of those
+      several is a single letter, the one word must be written entirely in capitals in a
+      name that also holds a lower-case letter: "CG Drews" is "C.G. Drews" and "TL Greylock"
+      is "T. L. Greylock", but "Jo Walton" is not "J. O. Walton", nor "Ali Smith" "A. Li
+      Smith", nor "Al Ewing" "A.L. Ewing". A name written all in capitals shows no initials:
+      "JO WALTON" is not "J. O. Walton", and "HOMER" is not "H. Omer". Words of several
+      letters may be written together or apart ("LeGuin" / "Le Guin", "McCarthy" / "Mc
+      Carthy").
+    - Letters regrouped across a word boundary are another name ("Ab Cole" / "A Bcole").
+
+    Residuals: initials in a name written all in capitals are not recognised ("CG DREWS"
+    beside "C.G. Drews" is a second row, as before this rule existed); the reviewed author
+    repair merges those. And it cannot tell apart two different people whose names are the
+    same letters ("LJ Andrews" and another "L. J. Andrews"). No rule on names can.
+    """
+    parts_a, parts_b = _name_parts(a), _name_parts(b)
+    if not parts_a or not parts_b:
+        return False
+    folded_a, folded_b = [part.casefold() for part in parts_a], [part.casefold() for part in parts_b]
+    if "".join(folded_a) != "".join(folded_b):
+        return False
+    i = j = 0
+    while i < len(parts_a) and j < len(parts_b):
+        if folded_a[i] == folded_b[j]:
+            i, j = i + 1, j + 1
+            continue
+        # One side writes as one word what the other writes as several.
+        if len(folded_a[i]) > len(folded_b[j]):
+            one, written_in, several_from, folded_several = parts_a[i], a, parts_b, folded_b
+            start, target = j, folded_a[i]
+        else:
+            one, written_in, several_from, folded_several = parts_b[j], b, parts_a, folded_a
+            start, target = i, folded_b[j]
+        end, joined = start, ""
+        while end < len(folded_several) and len(joined) < len(target):
+            joined += folded_several[end]
+            end += 1
+        if joined != target:
+            return False
+        # Capitals mark initials only where the name also uses lower case: in "JO WALTON"
+        # they mark nothing, and "JO" is as likely the word "Jo".
+        shows_initials = one.isupper() and any(letter.islower() for letter in written_in)
+        if any(len(piece) == 1 for piece in several_from[start:end]) and not shows_initials:
+            return False
+        if several_from is parts_b:
+            i, j = i + 1, end
+        else:
+            i, j = end, j + 1
+    return i == len(parts_a) and j == len(parts_b)
+
+
+def _one_author_spelled_like(name: str, rows: Iterable) -> UUID | None:
+    """The id of the ONE stored author whose name is `name` in another spacing or punctuation
+    (`same_author_spelling`), or None when no row or more than one row answers to it. Never a
+    guess between two rows: which of "C.G. Drews" and "CG Drews" a third spelling belongs to
+    is the reviewed author repair's decision (ADR-082)."""
+    matches = [row.id for row in rows if same_author_spelling(name, row.name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def find_person(session: Session, model: type[Author] | type[Narrator], name: str, *, same_person: bool = False):
     """The stored Author or Narrator row `name` names, or None.
 
     First the same name ignoring case (the `uq_*_name_lower` key, so a casing variant reuses
-    the row). With `same_person` (narrators, GH #236), a miss then compares every stored
-    name's words in order, ignoring case, accents and punctuation, so "Kobna Holdbrook Smith"
-    reuses "Kobna Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches
-    a credit with no review, so a different word count or word order ("R. R. Smith" / "R.
-    Smith", "Lee James" / "James Lee") is a different narrator here; the reviewed narrator
-    repair decides those. Authors keep case-only matching: ADR-082 merges spelling variants of
-    an author only on a shared work, through the reviewed repair.
+    the row). On a miss:
 
-    The miss reads (id, name) of the whole table rather than narrowing in SQL: the narrators
-    table holds hundreds of rows, and a narrowing by last word or prefix would miss the accent
-    variants the fold treats as one name ("José García" / "Jose Garcia").
+    - Narrators with `same_person` (GH #236): every stored name's words are compared in order,
+      ignoring case, accents and punctuation, so "Kobna Holdbrook Smith" reuses "Kobna
+      Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches a credit
+      with no review, so a different word count or word order ("R. R. Smith" / "R. Smith",
+      "Lee James" / "James Lee") is a different narrator here; the reviewed narrator repair
+      decides those.
+    - Authors (GH #285; ADR-082 as amended): the one stored row whose name is the same
+      spelling in another spacing or punctuation (`same_author_spelling`), so a new book by
+      "CG Drews" is credited to the existing "C.G. Drews" instead of a second row. With no
+      such row, or with several, the answer is None and the caller creates a row as before
+      (`_one_author_spelled_like`). The rule is asked for EVERY contributor of every row
+      persist writes, whatever the role (an illustrator or a translator too) and whatever the
+      path (chat, the import, the deep pass, the ETL asset), and the row it picks is the one
+      whose works feed that author's blended style profile.
+
+    The miss reads (id, name) of the whole table rather than narrowing in SQL: the tables hold
+    hundreds of rows, and a narrowing by last word or prefix would miss the variants the rules
+    treat as one name ("José García" / "Jose Garcia" for narrators, "LeGuin" / "Le Guin").
+
+    Residuals of the author rule: two different people whose names are the same letters
+    share a row from the second one's first book on, with no review; a variant the rule does
+    not take ("Jo Walton" beside "J. O. Walton", an accent, initials in a name written all in
+    capitals) still makes a second row; and
+    two concurrent first inserts of two spellings of one new author still make two rows (the
+    unique index is on `lower(name)`).
     """
     found = session.query(model).filter(func.lower(model.name) == name.lower()).first()
-    if found is not None or not same_person:
+    if found is not None:
         return found
-    rows = session.execute(select(model.id, model.name))
-    match = same_person_id(name, ((row.id, row.name) for row in rows))
+    if model is Author:
+        match = _one_author_spelled_like(name, session.execute(select(model.id, model.name)))
+    elif same_person:
+        rows = session.execute(select(model.id, model.name))
+        match = same_person_id(name, ((row.id, row.name) for row in rows))
+    else:
+        return None
     return session.get(model, match) if match is not None else None
 
 
@@ -340,8 +452,9 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         if key in seen_contributors:  # guard: never write the same author+role twice
             continue
         seen_contributors.add(key)
-        # Case-insensitive lookup so a casing variant ("casualfarmer" vs "Casualfarmer") reuses the
-        # existing row instead of creating a duplicate Author (complements the dedup backfill).
+        # A casing variant ("casualfarmer" vs "Casualfarmer") reuses the existing row, and so
+        # does a spacing or punctuation variant when exactly one row answers to it (GH #285),
+        # instead of creating a duplicate Author (complements the dedup backfill).
         author = find_person(session, Author, name)
         if not author:
             # GH #95: uq_authors_name_lower fires on lower(name), which an exact filter_by
@@ -353,7 +466,10 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                 lambda name=name: find_person(session, Author, name),
             )
 
-        desired.append((author, role))
+        # Two spellings in one row can name one stored author ("C.G. Drews" and "CG Drews"
+        # from two sources): one link, or the work's contributor key is violated.
+        if (author, role) not in desired:
+            desired.append((author, role))
 
     # Coerce every enrichment/CSV field that pandas may deliver as NaN before it reaches the ORM.
     # Scalars -> None (SQL NULL); list-typed fields -> [] so downstream iteration/set() can't crash

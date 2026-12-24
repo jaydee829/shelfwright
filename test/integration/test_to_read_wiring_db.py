@@ -94,7 +94,13 @@ def test_add_read_event_finishes_the_active_entry(manager, start):
 
     event = two_phase.add_read_event(work_id, completed=date(2026, 5, 1), rating=4, notes=None, fmt="audiobook")
 
-    assert event == {"read_number": 1, "already_logged": False, "pick_resolved": False, "to_read_resolved": True}
+    assert event == {
+        "read_number": 1,
+        "already_logged": False,
+        "pick_resolved": False,
+        "to_read_resolved": True,
+        "title": "Wired Book",
+    }
     after = _snap(manager, entry_id)
     assert after["state"] == "finished"
     assert after["resolved_at"] is not None
@@ -117,7 +123,13 @@ def test_add_read_event_already_logged_still_finishes_the_entry(manager):
 
     event = two_phase.add_read_event(work_id, completed=date(2026, 5, 1), rating=None, notes=None, fmt="ebook")
 
-    assert event == {"read_number": 1, "already_logged": True, "pick_resolved": False, "to_read_resolved": True}
+    assert event == {
+        "read_number": 1,
+        "already_logged": True,
+        "pick_resolved": False,
+        "to_read_resolved": True,
+        "title": "Wired Book",
+    }
     assert _snap(manager, entry_id)["state"] == "finished"
     with manager.get_session() as s:
         assert history_count(s) == 1

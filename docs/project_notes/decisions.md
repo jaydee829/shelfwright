@@ -3220,6 +3220,33 @@ next quota day.
   author_styles IN SHARE ROW EXCLUSIVE MODE` (10 s lock timeout), takes every listed author's
   style lock, re-plans from the recorded inputs and refuses unless the operations equal the
   reviewed ones in both directions.
+- **Amended 2026-12-23 (GH #285): which row a NEW credit goes to.** Until now persist
+  (`etl/persist.find_person`) reused an author row only for the same name ignoring case, so a
+  new book by "CG Drews" made a second row beside "C.G. Drews" (prod held four such pairs),
+  each then style-scouted as its own author. Persist now credits a new book to the ONE
+  existing row whose name is the same spelling in another spacing or punctuation
+  (`persist.same_author_spelling`). With no such row, or with several, it creates a row as
+  before: it never chooses between two rows, which stays this repair's reviewed decision.
+  The rule (narrowed in the review of PR #306; it first used the catalog lookup's fold, which
+  also equated "Jo Walton" with "J. O. Walton", "Ali Smith" with "A. Li Smith", accent-only
+  spellings, and names in scripts where the fold drops a vowel sign or voicing mark): the
+  letters, in order, are equal once case, spacing and punctuation are set aside, with no
+  accent or mark removed; and where one name writes as one word what the other writes as
+  several, one of them a single letter, the one word must be all capitals in a name that
+  also holds a lower-case letter ("CG Drews" / "C.G. Drews", "TL Greylock" / "T. L. Greylock";
+  not "Jo Walton" / "J. O. Walton"). A name written all in capitals shows no initials, so
+  "JO WALTON" is not "J. O. Walton" and "HOMER" is not "H. Omer" (second review of PR #306:
+  the capitals were first read off the word alone). Words of several letters may be joined
+  ("LeGuin" / "Le Guin"). The four pairs prod held all match. It applies to every contributor
+  of every row persist writes, whatever the role and the path (chat, import, deep pass, ETL),
+  and the row it picks is the one whose works feed that author's blended style profile.
+  Why this does not contradict the decision above: that decision is about MERGING existing
+  rows, which moves every work of the merged row and is destructive, and the alternative it
+  rejects is fuzzy matching, where the names are different spellings ("Jon Smith" / "John
+  Smith"). This rule equates only the same letters in the same order, and attaching one new
+  credit moves nothing. It is the author counterpart of what ADR-091 did for narrators at
+  persist (words in order), wider in ignoring where the spaces fall between capitals and
+  between whole words, narrower in removing no accent.
 
 **Alternatives considered:**
 - Split on any separator: rejected; "Royston and District Local History Society", "Ware,
@@ -3263,6 +3290,14 @@ next quota day.
   record that changes before the apply makes the apply refuse (tokens and fingerprints).
   Blends are not fingerprinted: a blend recomputed between the two runs (a work of a retired
   author scouted) is deleted as it then is, and the archive holds the dry run's version.
+- *(2026-12-23 amendment)* Two different people whose names are the same letters ("LJ
+  Andrews" and another "L. J. Andrews") share one author row from the second one's first
+  book on, with no review; `--exclude-authors` does not help there (nothing is merged), the
+  fix is a new row and a relink by hand. A variant the rule does not take ("Jo Walton" beside
+  "J. O. Walton", an accent, initials in a name written all in capitals: "CG DREWS" beside
+  "C.G. Drews") still makes a second row. Two concurrent first inserts of two spellings of one
+  new author still make two rows (the unique index is on `lower(name)`). Rows that already
+  exist in two spellings are not touched by persist.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the
   db_integration suite of this tool (CLI dry run → remove-links → dry run → apply; drift,
   operation flip, re-scout lock, edited report, `gs://`). Not run against prod: the owner's
@@ -4347,7 +4382,8 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   case-insensitive name first; `persist.find_person`, `narrators.name_words`), so a hyphen or
   accent variant reuses the row, but a different word count or order ("R. R. Smith" / "R.
   Smith", "Lee James" / "James Lee") does not: persist attaches credits with no review. The
-  `lower(name)` unique index stays and authors keep case-only matching. Existing variant rows
+  `lower(name)` unique index stays and authors keep case-only matching (until 2026-12-23: see
+  ADR-082's amendment for GH #285). Existing variant rows
   are merged by the narrator repair tool, not here. Still open: no enrichment path has an ISBN
   to pass today; two concurrent first inserts of two spellings of one new narrator can still
   make two rows (the unique index is on `lower(name)`).

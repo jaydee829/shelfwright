@@ -19,6 +19,7 @@ core, tiered scouts."""
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
@@ -51,6 +52,7 @@ from agentic_librarian.orchestration.definitions import (
     create_fast_scout_manager,
 )
 from agentic_librarian.scouts.narrators import name_words
+from agentic_librarian.scouts.record_guard import is_derivative
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import settings as style_settings
@@ -87,6 +89,16 @@ def _normalized_col(col):
 #   (`title_match.without_series_label`): "Fourth Wing" is "Fourth Wing (The Empyrean, #1)".
 #   One side always counts in full, so two titles that only share what is in front of their
 #   labels are different books.
+#   Or one of them, in full and carrying no such label itself, is the other without its
+#   trailing kind-of-book label (`_without_kind_label`): "First Lie Wins" is "First Lie Wins: A
+#   Novel". The label is the WHOLE of what follows the title's last colon or spaced dash, and
+#   is one of ten (`_KIND_LABELS`: a novel, novel, a memoir, a novella, a thriller, a mystery,
+#   a romance, stories, poems, essays). The lookup has this list of its own: the scouts' pattern
+#   (`record_guard.strip_labels`) allows free words and edition labels and equated "X" with "X:
+#   A Prequel Novella", "X: A Star Wars Story", "X: Special Edition" (PR #306 review). Label
+#   against bare only: two titles that both carry a label are compared in full. A match that
+#   needs the label dropped is refused when either title is a derivative of the other by the
+#   scouts' check (`record_guard.is_derivative`). No other subtitle is dropped.
 # - AUTHOR: one of the work's contributors has the same name once case, spacing and
 #   punctuation are removed, and accents that are separate marks once decomposed (é, ö, ñ)
 #   (`scouts.narrators.name_words`, joined): "James S.A. Corey" is "James S. A. Corey", "CG
@@ -108,10 +120,14 @@ def _normalized_col(col):
 #   Narrowing by name in SQL would need the name fold written a second time, in SQL
 #   (Postgres has `normalize()` and the `unaccent` extension), and the two kept in step: a
 #   difference between them is a row the rule accepts and the query never returns.
-# - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History", and so
-#   "First Lie Wins" is not "First Lie Wins: A Novel" either. `record_guard.strip_labels` holds
-#   a closed list of such kind-of-book labels, but it also drops ": A Graphic Novel" and is
-#   safe for the scouts only behind their derivative check; not used here.
+# - A subtitle is part of the title: "Mistborn" is not "Mistborn: Secret History". Only the ten
+#   kind-of-book labels are dropped, and only exactly: ": A Fable", ": A Prequel Novella" and
+#   ": Special Edition" are part of the title (a miss), and so is a label on a title whose
+#   other copy carries a series label ("X (S, #1)" / "X: A Novel": neither counts in full).
+# - Two different books by one author that share the title in front of a kind label are one
+#   work: "X" the novel is "X: Stories", "X: Poems" and "X: A Memoir". The label is dropped
+#   against the bare title whatever kind it names.
+# - Titles longer than `MAX_TITLE_CHARS` are compared in full only.
 # - A series label worded another way ("(Lunar Chronicles Book 3)", no "#") is part of the
 #   title, and two titles carrying different labels never match.
 # - `fold_title` drops symbols, so titles that differ only by one are one book here: "C++: The
@@ -124,40 +140,115 @@ def _normalized_col(col):
 #   alike; they are taken for one author only when the title matches as well.
 # - A name with other words is another credit ("Jamie Carrow" / "Jamie S. A. Carrow"; "Carrow,
 #   Jamie"). The lookup attaches a request to a work with no review.
-# - A book's other titles (UK and US) are different titles here.
+# - A book's other titles (UK and US: "Rivers of London" / "Midnight Riot") are different
+#   titles here. Matching them through the sources' "alternative titles" was built for this
+#   issue and removed after review (PR #306): those lists also hold the series, boxed sets,
+#   excerpts, parts and other volumes, and three rounds of guards each left a way for a
+#   request to be attached to another book, while prod has no known book stored under two
+#   titles. Identity by the source's own book id belongs with GH #300.
 # - Two different books with one title by one author are one work, as before.
-# - This finds an existing WORK. A new book by an author spelled another way still gets a new
-#   author row: persist matches author rows by case only (ADR-082).
+# - This finds an existing WORK. Which author ROW a new book is credited to is persist's
+#   decision, by a NARROWER rule than `_author_key` (`persist.same_author_spelling`: the same
+#   letters in another spacing or punctuation, no accent removed, initials written together
+#   only in capitals), because it shares a row on the name alone: the one existing row that
+#   rule gives, or a new row when none or several do (ADR-082 as amended). So a book by "Jo
+#   Walton" finds the WORK stored under "J. O. Walton" when the title matches, and a NEW book
+#   by "Jo Walton" still gets an author row of its own.
+# - Eval baselines taken before #295 and this change differ from runs after them on "already
+#   read" behaviour: a read stored under a labelled title is now found.
 
 
 class _TitleKeys(NamedTuple):
-    """What a title is compared on: in full, and without its series label (None when it
-    carries none)."""
+    """What a title is compared on.
+
+    Attributes:
+        full: The title in full.
+        unlabelled: Without its series label; None when it carries none.
+        plain: `full` without its kind-of-book label; None when it carries none.
+        plain_unlabelled: `unlabelled` without its kind-of-book label; None when the title
+            carries no series label or what is in front of it carries no kind label.
+        title: The title as written, whitespace collapsed, for the derivative check.
+    """
 
     full: str
     unlabelled: str | None
+    plain: str | None
+    plain_unlabelled: str | None
+    title: str
+
+    def forms(self) -> set[str]:
+        """Every folded form two titles can match on."""
+        return {form for form in (self.full, self.unlabelled, self.plain, self.plain_unlabelled) if form is not None}
+
+
+# What may follow a title's last colon or spaced dash and say only what kind of book it is.
+# Exact and whole, case aside: no free words ("A Prequel Novella", "An Inspector Gamache
+# Mystery" are other books), no edition labels (PR #306 review).
+_KIND_LABELS = frozenset(
+    {"a novel", "novel", "a memoir", "a novella", "a thriller", "a mystery", "a romance", "stories", "poems", "essays"}
+)
+# Looked for in the title's last characters only (the longest label and its separator fit), so
+# the cost does not grow with the title.
+_KIND_TAIL_CHARS = 16
+_KIND_TAIL = re.compile(r"(?:\s?:\s?|\s-\s|\s?[–—]\s?)(?P<kind>[^\W\d_]+(?: [^\W\d_]+)?)$")
+
+
+def _without_kind_label(title: str) -> str | None:
+    """`title` without its trailing kind-of-book label, or None when it carries none or is
+    nothing but the label.
+
+    Args:
+        title: A title with its whitespace collapsed (`_title_keys` does that).
+    """
+    tail = title[-_KIND_TAIL_CHARS:]
+    found = _KIND_TAIL.search(tail)
+    if found is None or found["kind"].casefold() not in _KIND_LABELS:
+        return None
+    return title[: len(title) - len(tail) + found.start()].strip() or None
 
 
 def _title_keys(title: str) -> _TitleKeys:
     # Imported here: title_match imports this module.
-    from agentic_librarian.pitches.title_match import fold_title, without_series_label
+    from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, fold_title, without_series_label
 
-    base = without_series_label(title)
+    # Whitespace first: every label function below sees single spaces only (PR #306 review:
+    # a label pattern on a title with 400 spaces in it ran for seconds under the creation lock).
+    written = " ".join(title.split()) if isinstance(title, str) else ""
     # A title with no letter or digit folds to nothing: compared as written, it matches only itself.
-    return _TitleKeys(fold_title(title) or _normalize(title), fold_title(base) if base is not None else None)
+    full = fold_title(written) or _normalize(written)
+    if len(written) > MAX_TITLE_CHARS:
+        # Longer than any real title: no label is looked for, as `without_series_label` does.
+        return _TitleKeys(full, None, None, None, written)
+    base = without_series_label(written)
+    kindless, base_kindless = _without_kind_label(written), _without_kind_label(base.strip()) if base else None
+    return _TitleKeys(
+        full,
+        fold_title(base) if base is not None else None,
+        (fold_title(kindless) or None) if kindless else None,
+        (fold_title(base_kindless) or None) if base_kindless else None,
+        written,
+    )
 
 
 # The parts of the title rule, by name (`title_match`).
 SAME_TITLE = "same_title"
 WITHOUT_SERIES_LABEL = "without_series_label"
+WITHOUT_KIND_LABEL = "without_kind_label"
 
 
 def _match_kind(a: _TitleKeys, b: _TitleKeys) -> str | None:
-    """Which part of the title rule makes `a` and `b` one title, or None."""
+    """Which part of the title rule makes `a` and `b` one title, or None. The one decision
+    behind both `_same_title` and `title_match`."""
     if a.full == b.full:
         return SAME_TITLE
     if a.full == b.unlabelled or b.full == a.unlabelled:
         return WITHOUT_SERIES_LABEL
+    for bare, labelled in ((a, b), (b, a)):
+        # Label against bare only: the bare side counts in full and carries no kind label.
+        if bare.plain is None and bare.full in (labelled.plain, labelled.plain_unlabelled):
+            if is_derivative(a.title, b.title) or is_derivative(b.title, a.title):
+                return None
+            return WITHOUT_KIND_LABEL
     return None
 
 
@@ -169,11 +260,14 @@ class TitleMatch(NamedTuple):
     """How two titles are one title under the rule.
 
     Attributes:
-        kind: The part of the rule that matched: SAME_TITLE (equal in full once folded) or
-            WITHOUT_SERIES_LABEL (one, in full, is the other without its series label). A
+        kind: The part of the rule that matched: SAME_TITLE (equal in full once folded),
+            WITHOUT_SERIES_LABEL (one, in full, is the other without its series label) or
+            WITHOUT_KIND_LABEL (one, in full and with no kind label of its own, is the other
+            without its kind-of-book label, and without its series label when it has one). A
             part added to the rule later gets a name of its own here.
         whole: The title that counted in full, as written; None for SAME_TITLE.
-        dropped: What was dropped from the other title, as written; None for SAME_TITLE.
+        dropped: What was dropped from the other title, as written (whitespace collapsed
+            for a kind label); None for SAME_TITLE.
     """
 
     kind: str
@@ -199,9 +293,21 @@ def title_match(title_a: str, title_b: str) -> TitleMatch | None:
         return None
     if kind == SAME_TITLE:
         return TitleMatch(SAME_TITLE, None, None)
-    whole, labelled = (title_a, title_b) if a.full == b.unlabelled else (title_b, title_a)
-    kept = without_series_label(labelled) or ""
-    return TitleMatch(kind, whole, unicodedata.normalize("NFKC", labelled)[len(kept) :].strip())
+    if kind == WITHOUT_SERIES_LABEL:
+        whole, labelled = (title_a, title_b) if a.full == b.unlabelled else (title_b, title_a)
+        kept = without_series_label(labelled) or ""
+        return TitleMatch(kind, whole, unicodedata.normalize("NFKC", labelled)[len(kept) :].strip())
+    # WITHOUT_KIND_LABEL. The bare side is the one `_match_kind` took: it has no kind label.
+    whole, bare, other = (
+        (title_a, a, b) if a.plain is None and a.full in (b.plain, b.plain_unlabelled) else (title_b, b, a)
+    )
+    labelled = front = other.title
+    if bare.full != other.plain:
+        # Under a series label: the kind label ends what stands in front of that label.
+        labelled = unicodedata.normalize("NFKC", labelled).strip()
+        front = (without_series_label(labelled) or labelled).strip()
+    kept = _without_kind_label(front) or ""
+    return TitleMatch(kind, whole, labelled[len(kept) :].strip())
 
 
 def _author_key(name: str) -> str:
@@ -210,21 +316,21 @@ def _author_key(name: str) -> str:
 
 
 def _creation_lock_keys(title: str, author: str) -> list[str]:
-    """The keys concurrent creators of one book serialize on (GH #95), sorted: the title in
-    full and, when it carries a series label, without it, each with the author's key.
+    """The keys concurrent creators of one book serialize on (GH #95), sorted: every form the
+    title can match on (`_TitleKeys.forms`: in full, without its series label, and each of
+    those without a kind-of-book label), each with the author's key.
 
     Two titles the lookup treats as one book (`_same_title`) always have a key in common,
     given the same author key, so their creators wait for each other and the second one's
     re-check sees the first one's row. Taking the keys in sorted order keeps two creators
-    that hold two keys each from deadlocking.
+    that hold several keys each from deadlocking.
 
-    Residuals: volumes that share the title in front of their labels share a key too (they
-    only wait for each other); and a second work can still be created by a path that does not
-    come through `enrich_fast`.
+    Residuals: titles that only share a form in front of their labels share a key too (two
+    volumes; "X: A Novel" and "X: A Memoir"); they only wait for each other. And a second work
+    can still be created by a path that does not come through `enrich_fast`.
     """
-    keys = _title_keys(title)
     author_key = _author_key(author)
-    return sorted({f"{key}|{author_key}" for key in keys if key is not None})
+    return sorted(f"{form}|{author_key}" for form in _title_keys(title).forms())
 
 
 def author_names_select() -> Select:
@@ -499,6 +605,11 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     (best-effort, `edition_fill.request`). Nothing is queued when the edition already
     existed or the read was already logged.
 
+    Returns:
+        `read_number`, `already_logged`, `pick_resolved`, `to_read_resolved`, and `title`: the
+        work's title as stored (None when the work is gone), so a caller can say which book
+        the read is on when it was asked for under another spelling.
+
     Raises:
         UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.
             Raised before any session is opened: no entry or pick is resolved, nothing is
@@ -518,12 +629,14 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             .filter(Edition.work_id == work_id, ReadingHistory.user_id == user_id)
             .all()
         )
+        stored_title = session.execute(select(Work.title).where(Work.id == work_id)).scalar()
         if any(r.date_completed == completed for r in prior_reads):
             return {
                 "read_number": len(prior_reads),
                 "already_logged": True,
                 "pick_resolved": pick_resolved,
                 "to_read_resolved": to_read_resolved,
+                "title": stored_title,
             }
         # GH #95: uq_editions_work_format backstops this get-then-create against a
         # concurrent add_read_event/persist race for the same (work_id, format).
@@ -543,6 +656,7 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             "already_logged": False,
             "pick_resolved": pick_resolved,
             "to_read_resolved": to_read_resolved,
+            "title": stored_title,
         }
     # GH #304. Here, not in the callers, so that every path that logs a read gets it; and
     # below the `with`, so the edition is committed and no session is open (edition_fill, ORDER).

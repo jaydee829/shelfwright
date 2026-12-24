@@ -148,52 +148,108 @@ def test_the_rule_is_the_lookups_own_not_a_copy(monkeypatch):
     assert lookup_rule_pairs(spelled_apart).applyable == []
 
 
-def test_a_pair_matched_by_a_part_of_the_rule_the_tool_does_not_name_is_never_applyable(monkeypatch):
-    """PR #306 review: the lookup's rule will also drop a kind-of-book label ("X" / "X: A
-    Novel"). This tool merges on a lookup match, with a `why:` line written for a series
-    label. A part of the rule it does not name itself must be listed, not merged; with today's
-    rule there is none, so a made-up third part stands in."""
-    real = two_phase.title_match
+KIND_WHY = "without_kind_label: 'Glass Orchard' is 'Glass Orchard: A Novel' without ': A Novel'; author 'Mara Ellison'"
 
-    def with_a_third_part(title_a, title_b):
-        if {title_a, title_b} == {"Glass Orchard", "Glass Orchard: A Novel"}:
-            return two_phase.TitleMatch("without_kind_label", "Glass Orchard", ": A Novel")
-        return real(title_a, title_b)
 
-    monkeypatch.setattr(two_phase, "title_match", with_a_third_part)
+def test_a_kind_label_pair_is_listed_with_its_kind_and_never_applyable():
+    """GH #285, the item held until both PRs met: the lookup's rule drops a kind-of-book label
+    ("X" / "X: A Novel"). This tool merges on a lookup match, with a `why:` line written for a
+    series label; the label may as well name another book ("X: Stories"). The pair is filed
+    under works_lookup_rule_other_label with the kind and the dropped text, and merged never.
+    The series-label pair of the same bare work is applyable as before."""
     bare, kind, labelled = _ids(3)
     titles = {bare: "Glass Orchard", kind: "Glass Orchard: A Novel", labelled: "Glass Orchard (The Tidewrights, #1)"}
-    found = lookup_rule_pairs((wid, title, "Mara Ellison") for wid, title in titles.items())
+    rows = [(wid, title, "Mara Ellison") for wid, title in titles.items()]
+    found = lookup_rule_pairs(rows)
 
-    # The series-label pair is applyable as before; the other pair takes no part in its group.
+    assert two_phase.WITHOUT_KIND_LABEL not in db_.APPLYABLE_LOOKUP_KINDS
     assert found.applyable == [tuple(sorted((bare, labelled), key=str))]
     assert found.conflict_groups == []
     assert found.other_label == [(bare, kind)]
-    assert found.details[frozenset((bare, kind))] == (
-        "without_kind_label: 'Glass Orchard' is 'Glass Orchard: A Novel' without ': A Novel'; author 'Mara Ellison'"
-    )
+    assert found.details[frozenset((bare, kind))] == KIND_WHY
+    assert found.details[frozenset((bare, labelled))].startswith("title_without_label: 'Glass Orchard' is ")
 
-    clusters = plan_works_merge_clusters(
-        same_isbn_pairs=[],
-        same_identity_pairs=[],
-        detected_duplicate_pairs=[],
-        fuzzy_pairs=[],
-        lookup_rule_pairs=found.applyable,
-        lookup_other_label_pairs=found.other_label,
-        pair_details={"works_lookup_rule": found.details, "works_lookup_rule_other_label": found.details},
-        stats_by_work={wid: _stats(wid, title) for wid, title in titles.items()},
-    )
+    clusters = _plan(rows)
+
     assert {wid for c in applyable_works_merge_clusters(clusters) for wid in c.work_ids} == {bare, labelled}
     (other,) = clusters.lookup_rule_other_label
     assert other.class_name == "works_lookup_rule_other_label"
     assert other.work_ids == sorted((bare, kind), key=str)
-    assert other.reasons == [
-        f"{bare} + {kind}: works_lookup_rule_other_label (without_kind_label: 'Glass Orchard' is "
-        "'Glass Orchard: A Novel' without ': A Novel'; author 'Mara Ellison')"
-    ]
+    assert other.reasons == [f"{bare} + {kind}: works_lookup_rule_other_label ({KIND_WHY})"]
     report = render_works_merge_apply_report(clusters, [])
-    assert "=== works_lookup_rule_other_label (1)  (NEVER APPLIED — operator triage only) ===" in report.splitlines()
+    lines = report.splitlines()
+    assert "=== works_lookup_rule_other_label (1)  (NEVER APPLIED — operator triage only) ===" in lines
+    assert f"    why: {bare} + {kind}: works_lookup_rule_other_label ({KIND_WHY})" in lines
     assert clusters.summary()["works_lookup_rule_other_label"] == 1
+    assert clusters.conflict_blocked == []
+
+
+def test_a_kind_label_pair_alone_gives_nothing_to_apply():
+    bare, kind = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (kind, "Glass Orchard: Stories", "Mara Ellison")]
+
+    clusters = _plan(rows)
+
+    assert applyable_works_merge_clusters(clusters) == []
+    assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+    assert clusters.summary()["works_lookup_rule"] == 0
+
+
+def test_a_kind_label_pair_beside_two_volumes_leaves_the_conflict_as_it_is():
+    """A bare title, its ": A Novel" copy and two volumes. The conflict is the bare title and
+    the two volumes, whole; the kind pair is listed beside it and joins neither that group nor
+    any applyable cluster (a labelled title and a volume are no pair by the rule)."""
+    (bare, first, second), rows = _hollow_tide()
+    (kind,) = _ids(1)
+    rows = [*rows, (kind, f"{BARE}: A Novel", "Mara Ellison")]
+    found = lookup_rule_pairs(rows)
+
+    (group,) = found.conflict_groups
+    assert group.work_ids == sorted((bare, first, second), key=str)
+    assert [frozenset(pair) for pair in group.different_books] == [frozenset((first, second))]
+    assert found.applyable == []
+    assert [frozenset(pair) for pair in found.other_label] == [frozenset((bare, kind))]
+
+    clusters = _plan(rows)
+
+    assert applyable_works_merge_clusters(clusters) == []
+    assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+    (conflict,) = clusters.lookup_rule_conflict
+    assert conflict.work_ids == sorted((bare, first, second), key=str)
+
+
+@pytest.mark.parametrize("source", ["operator", "deep_pass_redirect"])
+def test_a_kind_label_pair_another_class_joins_is_merged_on_that_class_and_says_so(source):
+    """The tool never merges the pair on the lookup's word. A feed row (an operator's
+    promotion, or a redirect the deep pass recorded) is the feed class's own evidence, as for
+    any two works: the cluster is a works_detected_duplicates one, and a NOTE tells the
+    reviewer which label the two titles differ by. The survivor's title is kept (a kind label
+    is no series label to take over)."""
+    bare, kind = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (kind, "Glass Orchard: A Novel", "Mara Ellison")]
+
+    clusters = _plan(rows, feed={(bare, kind): [source]}, tropes={bare: 3})
+
+    (cluster,) = applyable_works_merge_clusters(clusters)
+    assert cluster.class_name == "works_detected_duplicates"
+    assert cluster.work_ids == sorted((bare, kind), key=str) and cluster.survivor_id == bare
+    assert db_.survivor_title_plan(cluster) == ("Glass Orchard", None)
+    assert cluster.notes == [
+        f"{bare} + {kind} are one title to the lookup only without ': A Novel' (without_kind_label), which this "
+        "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+    ]
+    assert f"    NOTE: {cluster.notes[0]}" in render_works_merge_apply_report(clusters, []).splitlines()
+    # Still listed in its own section.
+    assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+
+
+def test_a_series_label_pair_gets_no_such_note():
+    bare, labelled = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (labelled, "Glass Orchard (The Tidewrights, #1)", "Mara Ellison")]
+
+    (cluster,) = applyable_works_merge_clusters(_plan(rows))
+
+    assert cluster.notes == []
 
 
 def test_todays_rule_gives_no_other_label_pair():
@@ -464,7 +520,7 @@ def _plan(rows, *, tropes=None, feed=None, identity=(), isbn=(), fuzzy=()):
         lookup_other_label_pairs=found.other_label,
         lookup_matches=found.matches,
         feed_sources=feed_sources,
-        pair_details={LOOKUP: found.details, CONFLICT: found.details},
+        pair_details={LOOKUP: found.details, CONFLICT: found.details, "works_lookup_rule_other_label": found.details},
         stats_by_work={
             work_id: _stats(work_id, title, trope_links=(tropes or {}).get(work_id, 0))
             for work_id, title in titles.items()
@@ -983,20 +1039,66 @@ def test_the_apply_refuses_before_any_write_when_the_survivors_title_is_not_the_
 # --- what the merge costs in pitch reasons (PR #303 review, final round) -----------------------
 
 
-def test_the_titles_a_merge_deletes_or_changes():
-    survivor, loser, other = _ids(3)
-    cluster = WorksMergeCluster(
-        class_name=LOOKUP,
-        work_ids=[survivor, loser, other],
-        titles=[BARE, VOLUME_ONE, "hollow tide"],
-        survivor_id=survivor,
-    )
+CHRONICLE = "Hollow Tide: The Marrow Coast Chronicle"
+STALE_LINE = "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
 
-    # The survivor takes the label: the bare title goes (its other spelling is the same title
-    # to a pitch reason, counted once); the labelled one stays.
-    assert db_.titles_leaving(cluster, VOLUME_ONE) == [BARE]
-    # The survivor keeps its title: the labelled title goes; a copy spelled like the survivor does not count.
-    assert db_.titles_leaving(cluster, BARE) == [VOLUME_ONE]
+
+def _cluster_titled(*titles: str) -> WorksMergeCluster:
+    ids = _ids(len(titles))
+    return WorksMergeCluster(class_name=LOOKUP, work_ids=ids, titles=list(titles), survivor_id=ids[0])
+
+
+def test_only_a_title_the_surviving_title_does_not_match_leaves_a_reason_without_its_book():
+    """GH #285, after the read side changed (`pitches.history_titles`): a pitch's reason is
+    matched to the reader's history by the lookup's title rule. A reason naming the bare title
+    still shows when the survivor ends as the labelled one, so it is not a cost of the merge.
+    The first version of this count (PR #303) compared titles by case and whitespace and
+    counted every bare/labelled merge's reasons as lost."""
+    cluster = _cluster_titled(BARE, VOLUME_ONE, "hollow tide", VOLUME_TWO, "Hollow Tide: A Novel", CHRONICLE)
+
+    # The survivor ends as volume one: the bare spellings match it; another volume, a kind
+    # label beside a series label and a subtitle do not.
+    assert db_.titles_leaving(cluster, VOLUME_ONE) == [VOLUME_TWO, "Hollow Tide: A Novel", CHRONICLE]
+    # The survivor ends bare: every labelled copy matches it; only the subtitle is another title.
+    assert db_.titles_leaving(cluster, BARE) == [CHRONICLE]
+
+
+def test_a_bare_and_labelled_pair_costs_no_pitch_reason_either_way():
+    cluster = _cluster_titled(BARE, VOLUME_ONE)
+
+    assert db_.titles_leaving(cluster, VOLUME_ONE) == []
+    assert db_.titles_leaving(cluster, BARE) == []
+
+
+def test_a_leaving_title_is_decided_by_the_function_the_read_side_matches_with(monkeypatch):
+    """One rule: were the read side's rule to change, this count follows it."""
+    cluster = _cluster_titled(BARE, VOLUME_ONE, CHRONICLE)
+
+    monkeypatch.setattr(two_phase, "title_match", lambda *_titles: None)
+    assert db_.titles_leaving(cluster, VOLUME_ONE) == [BARE, CHRONICLE]  # the final title itself never leaves
+    monkeypatch.setattr(two_phase, "title_match", lambda *_titles: object())
+    assert db_.titles_leaving(cluster, VOLUME_ONE) == []
+
+
+def test_the_composition_counts_reasons_for_the_leaving_titles_only():
+    """No leaving title, no query; otherwise the one count statement over exactly those titles."""
+    from agentic_librarian.etl import dedup_backfill
+
+    seen = []
+
+    class _Counting:
+        def execute(self, statement):
+            seen.append(statement)
+            return SimpleNamespace(scalar=lambda: 3)
+
+    assert dedup_backfill.count_stale_pitch_reasons(_Counting(), _cluster_titled(BARE, VOLUME_ONE), VOLUME_ONE) == 0
+    assert seen == []
+
+    cluster = _cluster_titled(BARE, VOLUME_ONE, CHRONICLE)
+    assert dedup_backfill.count_stale_pitch_reasons(_Counting(), cluster, VOLUME_ONE) == 3
+    (statement,) = seen
+    compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    assert str(compiled).endswith("IN ('hollow tide: the marrow coast chronicle')")
 
 
 def test_pitch_reasons_are_counted_by_normalised_title_in_one_column_explicit_statement():
@@ -1019,8 +1121,18 @@ def test_the_report_and_the_plan_say_how_many_pitch_reasons_a_merge_makes_stale(
 
     report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
 
-    assert "    pitch reasons (because_title) naming a title this merge deletes or changes: 4" in report.splitlines()
+    assert f"{STALE_LINE}4 (at most that many stop showing)" in report.splitlines()
     assert works_merge_tokens([comp]) == works_merge_tokens(
         [WorkMergeComposition(cluster=cluster, survivor_id=survivor, loser_ids=[loser])]
     )  # display only: never a token
     assert "because_title" in db_.KEPT_FROM_THE_SURVIVOR
+    assert "lookup's title rule" in db_.KEPT_FROM_THE_SURVIVOR
+
+
+def test_a_merge_that_costs_no_pitch_reason_prints_no_line_about_them():
+    cluster = _cluster_titled(BARE, VOLUME_ONE)
+    comp = WorkMergeComposition(cluster=cluster, survivor_id=cluster.survivor_id, loser_ids=cluster.work_ids[1:])
+
+    report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
+
+    assert not any(line.startswith(STALE_LINE) for line in report.splitlines())

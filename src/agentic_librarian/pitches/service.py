@@ -63,7 +63,13 @@ from agentic_librarian.db.models import (
     WorkContributor,
     WorkTrope,
 )
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.enrichment.two_phase import (
+    _normalize,
+    _normalized_col,
+    _same_title,
+    _title_keys,
+    _TitleKeys,
+)
 from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.toread import service as toread
 
@@ -342,7 +348,7 @@ def _finished_by_pitch(history: dict[UUID, list[date]], pitch: Suggestions) -> s
 #
 # `because_tropes` and `because_title` are the Librarian's own account of a pitch. They are
 # checked for EXISTENCE only (the trope is on the work; the title is in this reader's
-# history or on their To Read list), never for truth. A value that fails the check is dropped; the pick is never
+# history or on their To Read list, by the catalog lookup's title rule), never for truth. A value that fails the check is dropped; the pick is never
 # refused over it.
 
 
@@ -405,51 +411,102 @@ def supplies_because(because_tropes: Any, because_title: Any) -> bool:
     return has_trope or (isinstance(because_title, str) and bool(because_title.strip()))
 
 
-def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
-    """Which of `titles` are books this reader has read, or failing that has on their To
-    Read list (saved or being read), keyed by normalized title. One query however many
-    titles, plus one more for those not found in history.
-
-    History decides whenever the book is in it, so a book both read and saved is judged by
-    its rating. Only a title not in history is looked up on the list (owner decision
-    2026-12-16); when two saved works share a title, the most recently saved one is named.
-
-    The rating is the reader's LATEST rating: that of their most recent read that carries
-    one, so an unrated re-read does not hide an earlier five stars. When two catalog works
-    share a title, their reads are judged together and the most recently read one is named.
-    """
-    keys = {_normalize(t) for t in titles if _is_lookup_text(t)} - {""}
-    if not keys:
-        return {}
-    rows = session.execute(
+def reader_reads_select(user_id: UUID) -> Select:
+    """(work id, title, rating) of every read in one reader's history, newest read first.
+    Column-explicit; the reader is the only filter (see `history_titles` for why no title is)."""
+    return (
         select(Work.id, Work.title, ReadingHistory.user_rating)
         .join(Edition, Edition.work_id == Work.id)
         .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
-        .where(ReadingHistory.user_id == user_id, _normalized_col(Work.title).in_(keys))
+        .where(ReadingHistory.user_id == user_id)
         .order_by(ReadingHistory.date_completed.desc(), ReadingHistory.id)
     )
+
+
+def reader_list_select(user_id: UUID) -> Select:
+    """(work id, title) of one reader's To Read entries that are saved or being read, most
+    recently saved first."""
+    return (
+        select(Work.id, Work.title)
+        .join(ToRead, ToRead.work_id == Work.id)
+        .where(ToRead.user_id == user_id, ToRead.state.in_(TO_READ_ACTIVE_STATES))
+        .order_by(ToRead.created_at.desc(), ToRead.id)
+    )
+
+
+def _rows_titled(wanted: Mapping[str, _TitleKeys], rows: Iterable[Any]) -> dict[str, list[Any]]:
+    """For each wanted title, the rows (work id, title, ...) whose title is that book by the
+    lookup's title rule (`two_phase._same_title`), in the order given. Rows that match in
+    full, when there are any, and only then those that match once a label is dropped: a bare
+    title beside a bare copy and two volumes names the bare copy.
+
+    Two titles the rule takes for one book always share a folded form (the property the
+    creation lock rests on), so rows are indexed by form and the rule runs on candidates only.
+    """
+    rows = list(rows)
+    keyed: list[_TitleKeys] = []
+    by_form: dict[str, list[int]] = {}
+    seen: dict[str, _TitleKeys] = {}
+    for index, row in enumerate(rows):
+        keys = seen.get(row[1])
+        if keys is None:
+            keys = seen.setdefault(row[1], _title_keys(row[1]))
+        keyed.append(keys)
+        for form in keys.forms():
+            by_form.setdefault(form, []).append(index)
+    found: dict[str, list[Any]] = {}
+    for key, want in wanted.items():
+        candidates = sorted({index for form in want.forms() for index in by_form.get(form, ())})
+        same = [index for index in candidates if _same_title(keyed[index], want)]
+        chosen = [index for index in same if keyed[index].full == want.full] or same
+        if chosen:
+            found[key] = [rows[index] for index in chosen]
+    return found
+
+
+def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
+    """Which of `titles` are books this reader has read, or failing that has on their To
+    Read list (saved or being read), keyed by normalized title AS GIVEN. One query however
+    many titles, plus one more for those not found in history.
+
+    A title is that of a reader's book by the catalog lookup's title rule (GH #285;
+    `two_phase._same_title`): equal in full by the lookup's fold, or equal once a Goodreads
+    series label is dropped. So a reason stored as "Fourth Wing" names the read stored as
+    "Fourth Wing (The Empyrean, #1)", and the other way round; "Mistborn" does not name
+    "Mistborn: Secret History". Because the rule is the lookup's own function, everything it
+    sets aside is set aside here: accents, apostrophes, punctuation, "&" for "and" and one
+    leading English article ("Martian" names "The Martian", which was a miss when titles
+    were compared by case and whitespace only), and its kind-of-book labels ("X" names "X: A
+    Novel"), with that rule's residuals. The title returned is the catalog's.
+
+    History decides whenever the book is in it, so a book both read and saved is judged by
+    its rating. Only a title not in history is looked up on the list (owner decision
+    2026-12-16); when two saved works match a title, the most recently saved one is named.
+
+    The rating is the reader's LATEST rating: that of their most recent read that carries
+    one, so an unrated re-read does not hide an earlier five stars. When two catalog works
+    match a title alike, their reads are judged together and the most recently read one is
+    named.
+
+    Residuals: the rule is applied in Python, so each call reads (work id, title, rating) of
+    the reader's whole history, and of their list when a title is not in history, instead of
+    the rows of the titles asked for. A bare title with no bare copy in history names any
+    volume carrying it ("Hollow Tide" beside "Hollow Tide (Marrow Coast, #1)" and "(..., #2)":
+    the two are judged together).
+    """
+    wanted = {_normalize(t): _title_keys(t) for t in titles if _is_lookup_text(t)}
+    wanted.pop("", None)
+    if not wanted:
+        return {}
     found: dict[str, HistoryTitle] = {}
-    for work_id, title, rating in rows:
-        key = _normalize(title)
-        hit = found.get(key)
-        if hit is None:
-            found[key] = HistoryTitle(work_id, title, rating)
-        elif hit.rating is None and rating is not None:
-            found[key] = hit._replace(rating=rating)
-    unread = keys - found.keys()
+    for key, reads in _rows_titled(wanted, session.execute(reader_reads_select(user_id))).items():
+        work_id, title, _rating = reads[0]
+        found[key] = HistoryTitle(work_id, title, next((r for _id, _title, r in reads if r is not None), None))
+    unread = {key: keys for key, keys in wanted.items() if key not in found}
     if unread:
-        listed = session.execute(
-            select(Work.id, Work.title)
-            .join(ToRead, ToRead.work_id == Work.id)
-            .where(
-                ToRead.user_id == user_id,
-                ToRead.state.in_(TO_READ_ACTIVE_STATES),
-                _normalized_col(Work.title).in_(unread),
-            )
-            .order_by(ToRead.created_at.desc(), ToRead.id)
-        )
-        for work_id, title in listed:
-            found.setdefault(_normalize(title), HistoryTitle(work_id, title, None, saved=True))
+        for key, listed in _rows_titled(unread, session.execute(reader_list_select(user_id))).items():
+            work_id, title = listed[0]
+            found[key] = HistoryTitle(work_id, title, None, saved=True)
     return found
 
 

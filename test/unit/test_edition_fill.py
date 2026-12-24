@@ -199,9 +199,14 @@ def test_request_with_no_queue_configured_is_a_quiet_no(no_queue_configured):
 # --- a logged read (two_phase.add_read_event: every history-writing path) -----------------------
 
 
+STORED_TITLE = "The Ferry Book"
+
+
 def _read_session(prior_reads=()):
     def configure(session):
         session.query.return_value.join.return_value.filter.return_value.all.return_value = list(prior_reads)
+        # The event names the work's stored title (GH #285): the one column read for it.
+        session.execute.return_value.scalar.return_value = STORED_TITLE
 
     return configure
 
@@ -232,7 +237,13 @@ def test_a_read_that_creates_its_edition_queues_the_fill_after_commit_with_no_se
 
     event = read_event(fmt=given)
 
-    assert event == {"read_number": 1, "already_logged": False, "pick_resolved": False, "to_read_resolved": False}
+    assert event == {
+        "read_number": 1,
+        "already_logged": False,
+        "pick_resolved": False,
+        "to_read_resolved": False,
+        "title": STORED_TITLE,
+    }
     (session,) = timeline.sessions
     assert lookups == [(session, Edition, {"work_id": WORK_ID, "format": stored})]
     (read,) = (call.args[0] for call in session.add.call_args_list)
@@ -263,7 +274,13 @@ def test_a_duplicate_read_writes_and_queues_nothing(monkeypatch, timeline, queue
 
     event = read_event(prior_reads=[SimpleNamespace(date_completed=date(2026, 12, 20))])
 
-    assert event == {"read_number": 1, "already_logged": True, "pick_resolved": False, "to_read_resolved": False}
+    assert event == {
+        "read_number": 1,
+        "already_logged": True,
+        "pick_resolved": False,
+        "to_read_resolved": False,
+        "title": STORED_TITLE,
+    }
     assert lookups == []  # no edition is looked up or created for a read that is already logged
     timeline.sessions[0].add.assert_not_called()
     assert queue == []
@@ -298,7 +315,13 @@ def test_a_queue_failure_never_fails_the_logged_read(monkeypatch, timeline, queu
     with caplog.at_level(logging.ERROR, logger=edition_fill.__name__):
         event = read_event()
 
-    assert event == {"read_number": 1, "already_logged": False, "pick_resolved": False, "to_read_resolved": False}
+    assert event == {
+        "read_number": 1,
+        "already_logged": False,
+        "pick_resolved": False,
+        "to_read_resolved": False,
+        "title": STORED_TITLE,
+    }
     assert timeline.events == ["commit"]  # committed before the queue was tried; nothing undoes it
     assert f"edition-completion enqueue failed for work {WORK_ID}" in caplog.text
 
@@ -650,7 +673,8 @@ def test_a_read_logged_through_the_librarians_history_tool_queues_after_its_sess
 
     reply = server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", rating=4, format="Hardback")
 
-    assert reply.startswith(f"Added '{TITLE}' to your reading history")
+    # The reply names the title the catalog stores, not the one asked for (GH #285).
+    assert reply.startswith(f"Added '{STORED_TITLE}' to your reading history")
     assert timeline.events == ["commit", "queue"]
     assert queue == [_task("hardcover")]
 
@@ -783,7 +807,8 @@ def test_an_eval_case_that_logs_a_read_in_a_new_format_never_reaches_the_real_qu
     with suite.recording_enrichment() as recorder:
         reply = server.add_book_to_history(TITLE, AUTHOR, date_completed="2024-05-01", format="paperback")
 
-    assert reply.startswith(f"Added '{TITLE}' to your reading history")
+    # The reply names the title the catalog stores, not the one asked for (GH #285).
+    assert reply.startswith(f"Added '{STORED_TITLE}' to your reading history")
     prod_queue_in_the_environment.create_task.assert_not_called()
     assert recorder.completions == [(str(WORK_ID), "paperback", str(ME))]
 

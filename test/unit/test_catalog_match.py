@@ -137,12 +137,160 @@ def test_a_subtitle_or_another_volume_is_not_the_existing_work(catalog_title, as
     assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
 
 
-def test_a_kind_of_book_subtitle_is_still_part_of_the_title():
-    """Left out on purpose (see the residuals in two_phase): no subtitle is dropped, so the
-    Mistborn case cannot be reached through a list that grows."""
+KIND_LABELS = [
+    "A Novel",
+    "Novel",
+    "A Memoir",
+    "A Novella",
+    "A Thriller",
+    "A Mystery",
+    "A Romance",
+    "Stories",
+    "Poems",
+    "Essays",
+]
+
+
+@pytest.mark.parametrize("label", KIND_LABELS)
+def test_a_kind_of_book_label_is_not_part_of_the_title(label):
+    """Prod held "First Lie Wins" beside "First Lie Wins: A Novel". The label says what kind
+    of book it is, not which. The lookup has its own short, exact list (PR #306 review): the
+    whole of what follows the colon or dash is one of ten labels."""
+    for labelled in (f"First Lie Told: {label}", f"first lie told : {label.upper()}", f"First Lie Told - {label}"):
+        assert two_phase.matching_work_id([(FIRST, labelled, AUTHOR)], "First Lie Told", AUTHOR) == FIRST
+        assert two_phase.matching_work_id([(FIRST, "First Lie Told", AUTHOR)], labelled, AUTHOR) == FIRST
+
+
+@pytest.mark.parametrize(
+    ("catalog_title", "asked_title"),
+    [
+        ("First Lie Told — A Novel", "First Lie Told"),
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),  # under a series label
+        ("The First Lie Told: Stories", "first lie told"),
+    ],
+)
+def test_a_kind_label_is_dropped_against_the_bare_title_only(catalog_title, asked_title):
+    rows = [(FIRST, catalog_title, AUTHOR)]
+
+    assert two_phase.matching_work_id(rows, asked_title, AUTHOR) == FIRST
+
+
+@pytest.mark.parametrize(
+    ("catalog_title", "asked_title"),
+    [
+        # PR #306 review: every one of these matched through the scouts' pattern
+        # (`record_guard.strip_labels`: free words between the article and the kind, edition
+        # labels, no word boundary), and each can be another book.
+        ("First Lie Told: A Prequel Novella", "First Lie Told"),
+        ("First Lie Told: A Sequel Novel", "First Lie Told"),
+        ("First Lie Told: A Star Wars Story", "First Lie Told"),
+        ("First Lie Told: An Inspector Gamache Mystery", "First Lie Told"),
+        ("First Lie Told: Special Edition", "First Lie Told"),
+        ("First Lie Told: A Junior Novel", "First Lie Told"),
+        ("First Lie Told: An Abridged Novel", "First Lie Told"),
+        ("First Lie Told Unlimited Edition", "First Lie Told"),
+        ("First Lie Told Collector's Edition", "First Lie Told"),
+        ("First Lie Told: An Epic Fantasy Adventure", "First Lie Told"),
+        ("First Lie Told: A Graphic Novel", "First Lie Told"),
+        ("First Lie Told", "First Lie Told: A Graphic Novel"),
+        ("First Lie Told: A Manga Adventure", "First Lie Told"),
+        ("First Lie Told: A Story", "First Lie Told"),
+        # Label against label: never.
+        ("First Lie Told: A Christmas Story", "First Lie Told: A Summer Story"),
+        ("First Lie Told: A Novel", "First Lie Told: A Memoir"),
+        ("First Lie Told: Stories", "First Lie Told: Poems"),
+        ("First Lie Told: A Graphic Novel", "First Lie Told: A Novel"),
+        # The bare side counts in full: a series label on it is not bare.
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel"),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel (The Cindermarch, #2)"),
+        # No general subtitle stripping.
+        ("Mistborn: Secret History", "Mistborn"),
+        ("Mistborn", "Mistborn: Secret History"),
+        ("First Lie Told: The Novel of the Year", "First Lie Told"),
+        ("First Lie Told: A Novel Approach to Lying", "First Lie Told"),
+        ("First Lie Told: A Novel", "Second Lie Told: A Novel"),
+        ("First Lie Told-Stories", "First Lie Told"),  # a hyphen inside a word is no separator
+        ("Stories", "A Novel"),
+    ],
+)
+def test_a_label_off_the_list_or_against_another_label_is_still_part_of_the_title(catalog_title, asked_title):
+    rows = [(FIRST, catalog_title, AUTHOR)]
+
+    assert two_phase.matching_work_id(rows, asked_title, AUTHOR) is None
+    assert two_phase.matching_work_id([(FIRST, asked_title, AUTHOR)], catalog_title, AUTHOR) is None
+
+
+def test_the_derivative_check_stands_in_front_of_a_kind_label_match(monkeypatch):
+    """Kept from the first version (PR #306 review: "keep the derivative guard"). With the
+    exact list both titles hold the same words in front of the label, so no real pair was
+    found on which the check changes the answer; this pins that it is asked, and obeyed."""
     rows = [(FIRST, "First Lie Told: A Novel", AUTHOR)]
+    assert two_phase.matching_work_id(rows, "First Lie Told", AUTHOR) == FIRST
+
+    asked_of = []
+    monkeypatch.setattr(two_phase, "is_derivative", lambda record, asked: asked_of.append((record, asked)) or True)
 
     assert two_phase.matching_work_id(rows, "First Lie Told", AUTHOR) is None
+    assert asked_of
+    # A match in full, or by a series label, never asks it.
+    asked_of.clear()
+    assert two_phase.matching_work_id(
+        [(FIRST, "First Lie Told (The Cindermarch, #1)", AUTHOR)], "first lie told", AUTHOR
+    )
+    assert asked_of == []
+
+
+def test_two_copies_of_the_same_labelled_title_are_one_work():
+    rows = [(FIRST, "First Lie Told: A Graphic Novel", AUTHOR)]
+
+    assert two_phase.matching_work_id(rows, "first lie told: a graphic novel", AUTHOR) == FIRST
+
+
+def test_a_whole_title_match_wins_over_a_match_without_the_kind_label():
+    rows = [(FIRST, "First Lie Told: A Novel", AUTHOR), (SECOND, "First Lie Told", AUTHOR)]
+
+    assert two_phase.matching_work_ids(rows, "first lie told", AUTHOR) == [SECOND, FIRST]
+
+
+# --- titles are bounded before any label is looked for (PR #306 review) --------------------------
+
+
+def test_whitespace_is_collapsed_before_a_label_is_looked_for(monkeypatch):
+    """PR #306 review: `_title_keys` ran a label pattern on the title as written, inside
+    sessions and under the creation locks; 400 spaces inside a title took seconds. Every label
+    function is handed the title with its whitespace collapsed."""
+    seen = []
+    real = two_phase._without_kind_label
+    monkeypatch.setattr(two_phase, "_without_kind_label", lambda title: seen.append(title) or real(title))
+    spaced = "First" + " " * 400 + "Lie\tTold :   A" + " " * 400 + "Novel"
+
+    keys = two_phase._title_keys(spaced)
+
+    assert seen and all("  " not in title and "\t" not in title for title in seen)
+    assert keys == two_phase._title_keys("First Lie Told : A Novel")._replace(title=keys.title)
+    assert keys.title == "First Lie Told : A Novel"
+    assert keys.plain == "first lie told"
+
+
+def test_a_title_longer_than_any_real_title_gets_no_label_handling(monkeypatch):
+    """Assert on the path taken, not on the clock: above `MAX_TITLE_CHARS` neither label
+    function is called, and the title matches only in full."""
+    from agentic_librarian.pitches import title_match
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("a label was looked for in an over-long title")
+
+    monkeypatch.setattr(two_phase, "_without_kind_label", never)
+    monkeypatch.setattr(title_match, "without_series_label", never)
+    long_title = "Lie " * 200 + ": A Novel (The Cindermarch, #1)"
+    assert len(long_title) > title_match.MAX_TITLE_CHARS
+
+    keys = two_phase._title_keys(long_title)
+
+    assert (keys.unlabelled, keys.plain, keys.plain_unlabelled) == (None, None, None)
+    assert keys.forms() == {keys.full}
+    assert two_phase._same_title(keys, two_phase._title_keys(long_title.upper()))
+    assert not two_phase._same_title(keys, two_phase._title_keys("Lie " * 200))
 
 
 def test_any_contributor_of_the_work_can_be_the_author_asked_for():
@@ -491,6 +639,9 @@ def test_every_creation_lock_key_is_taken_before_the_recheck_reads(monkeypatch):
         ("Emberwing The Cindermarch 1", "Emberwing (The Cindermarch, #1)"),
         ("Butcher and Blackbird", "Butcher & Blackbird (The Ruinous Love Trilogy, #1)"),
         ("Les Miserables", "Les Misérables"),
+        ("First Lie Told", "First Lie Told: A Novel"),
+        ("First Lie Told: A Novel (The Cindermarch, #1)", "First Lie Told"),
+        ("First Lie Told - Stories", "First Lie Told"),
     ],
 )
 def test_every_pair_the_lookup_treats_as_one_book_shares_a_creation_lock(one, other):
@@ -532,6 +683,39 @@ def test_two_volumes_that_only_share_their_base_title_do_not_match_but_do_share_
         ),
         ("Emberwing (The Cindermarch, #1)", "Emberwing (The Cindermarch, #2)", None),
         ("Mistborn", "Mistborn: Secret History", None),
+        # A kind-of-book label is a part of the rule with a name of its own (GH #285): the
+        # works-merge tool lists such a pair and never merges on it.
+        (
+            "First Lie Told",
+            "First Lie Told: A Novel",
+            two_phase.TitleMatch(two_phase.WITHOUT_KIND_LABEL, "First Lie Told", ": A Novel"),
+        ),
+        (
+            "the first lie told!",
+            "First  Lie Told - Stories",
+            two_phase.TitleMatch(two_phase.WITHOUT_KIND_LABEL, "the first lie told!", "- Stories"),
+        ),
+        # Under a series label too: both labels are what was dropped.
+        (
+            "First Lie Told",
+            "First Lie Told: A Novel (The Cindermarch, #1)",
+            two_phase.TitleMatch(two_phase.WITHOUT_KIND_LABEL, "First Lie Told", ": A Novel (The Cindermarch, #1)"),
+        ),
+        # The same labelled title twice is the same title; the series label alone is that kind.
+        (
+            "First Lie Told: A Novel",
+            "first lie told: a novel",
+            two_phase.TitleMatch(two_phase.SAME_TITLE, None, None),
+        ),
+        (
+            "First Lie Told: A Novel",
+            "First Lie Told: A Novel (The Cindermarch, #1)",
+            two_phase.TitleMatch(two_phase.WITHOUT_SERIES_LABEL, "First Lie Told: A Novel", "(The Cindermarch, #1)"),
+        ),
+        # Label against bare only, and only the ten labels.
+        ("First Lie Told: A Novel", "First Lie Told: A Memoir", None),
+        ("First Lie Told (The Cindermarch, #1)", "First Lie Told: A Novel", None),
+        ("First Lie Told", "First Lie Told: A Prequel Novella", None),
     ],
 )
 def test_the_rule_says_which_of_its_parts_made_two_titles_one(one, other, expected):
@@ -542,3 +726,12 @@ def test_the_rule_says_which_of_its_parts_made_two_titles_one(one, other, expect
     assert two_phase.title_match(other, one) == expected
     # One rule: the lookup's own comparison says yes exactly when a kind is named.
     assert two_phase._same_title(two_phase._title_keys(one), two_phase._title_keys(other)) is (expected is not None)
+
+
+def test_a_kind_label_match_a_derivative_check_refuses_has_no_kind(monkeypatch):
+    """The derivative guard stands in front of the kind-label part in `title_match` as it does
+    in the lookup: one decision (`_match_kind`), so the two cannot disagree."""
+    monkeypatch.setattr(two_phase, "is_derivative", lambda *_titles: True)
+
+    assert two_phase.title_match("First Lie Told", "First Lie Told: A Novel") is None
+    assert two_phase.title_match("First Lie Told", "First Lie Told (The Cindermarch, #1)") is not None
