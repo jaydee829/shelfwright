@@ -1,5 +1,5 @@
 """The title label against Hardcover's series links, and the vote that settles a disagreement
-(GH #300, ADR-103). Pure: no database, no network.
+(GH #300, ADR-104). Pure: no database, no network.
 
 A Goodreads export writes a book's series into its title: "Unsouled (Cradle, #1)". Hardcover
 lists every series a book is in. When both speak, each entry of the label is compared with
@@ -14,7 +14,8 @@ A DISAGREEMENT is one of two things:
 
 NOT a disagreement: the label names one of several series Hardcover lists; the names differ
 only by what the key drops; one side has no position (the other's is taken); both are a
-compilation from the same position and only one says where it ends (that end is taken);
+compilation from the same position and only one says where it ends (that end is taken; in
+both of these the stored link's `source` is the label, which gave the place);
 Hardcover gave no links at all, which is no answer, not "in no series" (the label is then
 used alone).
 
@@ -30,6 +31,8 @@ TWO OF THREE. On a disagreement Open Library is the third source (`names.open_li
 | another series   | one of Hardcover's, not the label's       | all of Hardcover's links                       | `LABEL_OUTVOTED`     |
 | either           | no series, or one that agrees with        | NOTHING for the book                           | `NO_TWO_AGREE`       |
 |                  | neither, or both positions                |                                                |                      |
+| another position | anything, when Hardcover lists SEVERAL    | NOTHING for the book                           | `NO_TWO_AGREE`       |
+|                  | series under the label's key              |                                                |                      |
 | either           | no answer (`claims is None`)              | NOTHING for the book, for now                  | `NOT_SETTLED`        |
 
 "Nothing for the book" is none of its links, Hardcover's undisputed ones included: a dispute
@@ -145,9 +148,14 @@ def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
 
 
 def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
+    entry = dispute.label
+    if dispute.kind == ANOTHER_POSITION and len({link.hardcover_series_id for link in dispute.hardcover}) > 1:
+        # Hardcover lists several series under the label's key ("Mistborn" and "The Mistborn
+        # Saga"): nothing says which of them the label, or Open Library, means, so no answer
+        # of Open Library's can settle it. For the owner, whatever it says.
+        return NO_TWO_AGREE
     if claims is None:
         return NOT_SETTLED
-    entry = dispute.label
     if dispute.kind == ANOTHER_POSITION:
         # The series is not in question, so only a claim that gives a position says anything.
         placed = [claim for claim in claims if claim.position is not None]
@@ -183,6 +191,8 @@ def plan_links(
     links = []
     for link in hardcover:
         entry = by_key.get(link.key)
+        # In both cases below the stored place is the label's statement, so the label is the
+        # link's source (`SeriesLink.source`); Hardcover's id still says which series it is.
         if entry is not None and link.position is None:
             # One side has the series with no position: the other's is taken.
             link = replace(
@@ -191,10 +201,13 @@ def plan_links(
                 position_end=entry.position_end,
                 position_text=entry.position_text,
                 is_compilation=link.is_compilation or entry.is_compilation,
+                source=entry.source,
             )
         elif entry is not None and link.position_end is None and entry.position_end and _same_place(entry, link):
             # Both a compilation from the same position; only the label says where it ends.
-            link = replace(link, position_end=entry.position_end, position_text=entry.position_text)
+            link = replace(
+                link, position_end=entry.position_end, position_text=entry.position_text, source=entry.source
+            )
         links.append(link)
     disputes = find_disputes(label, hardcover)
     if not disputes:

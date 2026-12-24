@@ -666,8 +666,9 @@ GRAPHQL_ERROR = {"errors": [{"message": "field 'audio_editions' not found in typ
 
 def test_a_rejected_audio_query_is_retried_without_its_audio_parts(monkeypatch, caplog):
     plain_book = _book_response(editions=[_edition("Audiobook", users=8, isbn="9781780628493", audio_seconds=36840)])
-    # GH #300: the series links are dropped first (still with the audio parts), then the audio
-    # parts; a refused audio field therefore fails twice before the plain query.
+    # GH #300: the series links are dropped first (still with the audio parts); when that
+    # fails too the audio parts were the cause, and the query goes out without them and WITH
+    # the series links. A refused audio field therefore fails twice and costs no series.
     scout, recorder = _scout(monkeypatch, _search_response(), GRAPHQL_ERROR, GRAPHQL_ERROR, plain_book)
     caplog.set_level("WARNING", logger=md_scout.__name__)
 
@@ -681,7 +682,7 @@ def test_a_rejected_audio_query_is_retried_without_its_audio_parts(monkeypatch, 
     assert len(recorder.requests) == 4
     assert "audio_editions" in recorder.requests[1]["query"] and "book_series" in recorder.requests[1]["query"]
     assert "audio_editions" in recorder.requests[2]["query"] and "book_series" not in recorder.requests[2]["query"]
-    assert "audio_editions" not in recorder.requests[3]["query"] and "book_series" not in recorder.requests[3]["query"]
+    assert "audio_editions" not in recorder.requests[3]["query"] and "book_series" in recorder.requests[3]["query"]
     assert recorder.requests[3]["query"].count("contributions") == 1  # the book's own credits only
     messages = " ".join(r.getMessage() for r in caplog.records)
     assert "field 'audio_editions' not found" in messages

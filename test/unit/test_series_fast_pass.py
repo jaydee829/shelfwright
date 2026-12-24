@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy.exc import ProgrammingError, SAWarning
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SAWarning
 
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.etl import persist
@@ -28,6 +28,7 @@ DISCWORLD = {"series_id": 1018, "name": "Discworld", "position": 8, "details": "
              "primary_books_count": 41}  # fmt: skip
 CITY_WATCH = {"series_id": 11094, "name": "Discworld - Ankh-Morpork City Watch", "position": 1, "details": "1",
               "compilation": False, "primary_books_count": 8}  # fmt: skip
+CRADLE_4 = {"series_id": 2001, "name": "Cradle", "position": 4, "details": "4", "compilation": False}
 NO_SERIES_AT_OPEN_LIBRARY = {"work_key": "/works/OL19357929W", "work": [], "editions": []}
 
 
@@ -120,6 +121,68 @@ def test_a_disagreement_is_settled_from_open_librarys_own_record_with_no_added_r
         ("Rivers of London", Decimal("1"), TITLE_LABEL, OPEN_LIBRARY, None),
     ]
     assert subjects["calls"] == []
+
+
+def test_a_position_dispute_never_asks_for_the_subjects_which_cannot_settle_it(subjects):
+    """A subject names a series and never a position (PR #317 review): for "another position"
+    the request could only cost time. With nothing else from Open Library, no two agree."""
+    row = _row("Blackflame (Cradle, #3)", series_links=[CRADLE_4], open_library_series=NO_SERIES_AT_OPEN_LIBRARY)
+
+    two_phase._plan_series(row)
+
+    assert subjects["calls"] == []
+    assert row["work_series"] == []
+
+
+def test_a_junk_edition_text_does_not_stop_the_subjects_being_asked_for(subjects):
+    """Live, "Fourth Wing" carries the edition series "Painted Edges Paperback". A text that
+    names neither the label's series nor one of Hardcover's says nothing about the dispute,
+    so the subjects are still worth one request, and what they say is added to it."""
+    subjects["answer"] = ["series:Rivers of London"]
+    row = _row(
+        "Rivers of London (Rivers of London, #1)",
+        series_links=[PETER_GRANT],
+        open_library_series={"work_key": "/works/OL19357929W", "work": [], "editions": ["Painted Edges Paperback"]},
+    )
+
+    two_phase._plan_series(row)
+
+    assert subjects["calls"] == ["/works/OL19357929W"]
+    assert _stored(row) == [
+        ("Peter Grant", Decimal("1"), HARDCOVER, None, 2002),
+        ("Rivers of London", Decimal("1"), TITLE_LABEL, OPEN_LIBRARY, None),
+    ]
+
+
+def test_an_edition_text_that_bears_on_the_dispute_means_no_subjects_request(subjects):
+    row = _row(
+        "Rivers of London (Rivers of London, #1)",
+        series_links=[PETER_GRANT],
+        open_library_series={"work_key": "/works/OL19357929W", "work": [], "editions": ["Junk", "Peter Grant #1"]},
+    )
+
+    two_phase._plan_series(row)
+
+    assert subjects["calls"] == []
+    assert _stored(row) == [("Peter Grant", Decimal("1"), HARDCOVER, None, 2002)]
+
+
+def test_open_librarys_editions_request_having_failed_is_no_answer_and_nothing_is_asked(subjects, caplog):
+    """`editions: None` is "the editions request failed" (the scout's gate was paused, or the
+    call failed). With no work link either, Open Library has not answered: the dispute is not
+    settled, it is never "Open Library lists no series", and the paused source is not asked again."""
+    row = _row(
+        "Rivers of London (Rivers of London, #1)",
+        series_links=[PETER_GRANT],
+        open_library_series={"work_key": "/works/OL19357929W", "work": [], "editions": None},
+    )
+    caplog.set_level("INFO", logger=two_phase.__name__)
+
+    two_phase._plan_series(row)
+
+    assert subjects["calls"] == []
+    assert row["work_series"] == []
+    assert "not_settled" in caplog.text and "no_two_agree" not in caplog.text
 
 
 def test_a_disagreement_open_librarys_record_cannot_settle_asks_for_the_works_subjects_once(subjects):
@@ -352,3 +415,36 @@ def test_a_sqlalchemy_warning_from_the_writer_is_never_swallowed(monkeypatch):
         persist._store_series_links(_session(log), MagicMock(id=uuid4()), {"work_series": [object()]})
 
     assert log == ["savepoint", "rolled back"]
+
+
+def test_the_books_own_pending_rows_are_flushed_before_the_savepoint_and_fail_as_themselves(monkeypatch, caplog):
+    """`begin_nested()` flushes pending ORM state before it issues the SAVEPOINT. Inside the
+    `try`, a flush error on the BOOK'S OWN rows was caught, logged as a series failure, and
+    left the outer transaction rolled back: the caller then met PendingRollbackError instead
+    of the cause (what GH #137 forbids; PR #317 review). The flush comes first, outside the
+    `try`, and its error is the book's."""
+    log: list = []
+    session = _session(log)
+    own_failure = IntegrityError("INSERT INTO work_contributors", {}, Exception("uq_work_contributors"))
+    session.flush.side_effect = own_failure
+    written = MagicMock()
+    monkeypatch.setattr(series_service, "write_work_links", written)
+
+    with pytest.raises(IntegrityError) as raised:
+        persist._store_series_links(session, MagicMock(id=uuid4()), {"work_series": [object()]})
+
+    assert raised.value is own_failure
+    assert log == []  # no savepoint was opened
+    written.assert_not_called()
+    assert "series links not stored" not in caplog.text
+
+
+def test_the_flush_comes_before_the_savepoint_when_all_is_well(monkeypatch):
+    order: list = []
+    session = _session(order)
+    session.flush.side_effect = lambda: order.append("flush")
+    monkeypatch.setattr(series_service, "write_work_links", lambda *a: order.append("write"))
+
+    persist._store_series_links(session, MagicMock(id=uuid4()), {"work_series": [object()]})
+
+    assert order == ["flush", "savepoint", "write", "released"]

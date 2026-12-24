@@ -214,9 +214,10 @@ def _work_series(doc: dict) -> list[dict]:
     """The work's series link as the search gives it: `series_name` and `series_position`,
     two lists. A position is paired with a name only when there is one per name: a series
     with no position would shift the others onto the wrong name."""
-    names = [name for name in doc.get("series_name") or [] if isinstance(name, str) and name.strip()]
+    given = doc.get("series_name") if isinstance(doc.get("series_name"), list) else []
+    names = [name for name in given if isinstance(name, str) and name.strip()]
     positions = doc.get("series_position") if isinstance(doc.get("series_position"), list) else []
-    paired = len(positions) == len(names) == len(doc.get("series_name") or [])
+    paired = len(positions) == len(names) == len(given)
     return [
         {"name": name.strip(), "position": positions[index] if paired else None} for index, name in enumerate(names)
     ]
@@ -304,7 +305,9 @@ class OpenLibraryScout(APIScout):
         ]
         # max() keeps the first of equals: Open Library's own relevance order between equals.
         doc = docs[max(range(len(docs)), key=lambda index: ranks[index])]
-        editions = self._editions(doc.get("key"))
+        # None: the editions were not fetched (the request failed, or was not sent).
+        fetched = self._editions(doc.get("key"))
+        editions = fetched or []
         edition = self._pick_edition(editions, format_val, asked=title, work=doc.get("title"))
         year = doc.get("first_publish_year")
         published = edition.get("publish_date")
@@ -323,24 +326,30 @@ class OpenLibraryScout(APIScout):
             # GH #300: what Open Library says of the book's series, from the two requests
             # above. Read only to settle a disagreement between the title's label and
             # Hardcover (series/compare.py), never as a source of series on its own.
+            # `editions` is None when they were not fetched: a failed request must never
+            # read as "no edition names a series".
             "open_library_series": {
                 "work_key": doc.get("key"),
                 "work": _work_series(doc),
-                "editions": self._series_texts(editions, asked=title, work=doc.get("title")),
+                "editions": (
+                    None if fetched is None else self._series_texts(editions, asked=title, work=doc.get("title"))
+                ),
             },
             # No genres: Open Library's subjects are free text ("nyt:young-adult=2012-01-22").
             "direct_candidate": any(is_direct_candidate(rank) for rank in ranks),
         }
 
-    def _editions(self, work_key: object) -> list[dict]:
+    def _editions(self, work_key: object) -> list[dict] | None:
+        """The work's editions, or None when they were not fetched: no usable work key, or
+        the request failed or was not sent (the gate). An empty list is an answer."""
         if not isinstance(work_key, str) or not work_key.startswith("/works/"):
-            return []
+            return None
         try:
             data = self._fetch_json("GET", f"{BASE_URL}{work_key}/editions.json", params={"limit": EDITIONS_LIMIT})
         except SourceUnavailableError as error:
             # The work is still a record; it just brings no edition (no ISBN or page count).
             logger.warning("Open Library editions skipped for %s: %s", work_key, error)
-            return []
+            return None
         return [entry for entry in (data or {}).get("entries") or [] if isinstance(entry, dict)]
 
     @staticmethod
@@ -414,7 +423,10 @@ class OpenLibraryScout(APIScout):
     def work_subjects(self, work_key: object) -> list[str]:
         """The subjects of a work record: `GET /works/{id}.json` (GH #300). Some works carry
         their series there and nowhere else ("series:The Mistborn Saga"). One request through
-        the gate, made only to settle a disagreement.
+        the gate. The fast pass makes it only when a title's label names a series Hardcover
+        does not list for the book and nothing else Open Library returned is about that
+        series or one of Hardcover's (`two_phase._series_links`); never for a disputed
+        position, which a subject cannot settle.
 
         Returns:
             The subjects that are text; empty for a work with none, or a work that is gone.

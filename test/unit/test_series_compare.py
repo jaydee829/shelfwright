@@ -106,10 +106,12 @@ def test_names_that_differ_only_by_what_the_key_drops_agree():
 
 
 def test_hardcover_has_the_series_with_no_position_and_the_label_gives_one():
-    """The position is taken; the link stays Hardcover's (its id says which series)."""
+    """The position is taken, and the stored link says truthfully who gave it: its source is
+    the label (PR #317 review). Hardcover's id still says which series it is."""
     unplaced = hc("The Empyrean", None, 3001)
     plan = compare.plan_links([label("The Empyrean", 2)], [unplaced])
-    assert plan.links == (replace(unplaced, position=Decimal("2"), position_text="2"),)
+    assert plan.links == (replace(unplaced, position=Decimal("2"), position_text="2", source=TITLE_LABEL),)
+    assert (plan.links[0].hardcover_series_id, plan.links[0].agreed_with) == (3001, None)
     assert plan.rulings == ()
 
 
@@ -261,13 +263,32 @@ def test_a_labels_range_agrees_with_a_compilation_at_its_start_and_gives_it_the_
     plan = compare.plan_links([label("Dune", 1, 3)], [UNRANGED_OMNIBUS])
 
     assert plan.rulings == ()
-    assert plan.links == (replace(UNRANGED_OMNIBUS, position_end=Decimal("3"), position_text="1-3"),)
+    # The stored range is the label's statement, so the label is its source.
+    assert plan.links == (
+        replace(UNRANGED_OMNIBUS, position_end=Decimal("3"), position_text="1-3", source=TITLE_LABEL),
+    )
 
 
 def test_a_number_never_corroborates_a_compilation_in_a_series_dispute():
     plan = compare.plan_links([label("Arrakis Tales", 1)], [UNRANGED_OMNIBUS], (claim("Dune", 1),))
 
     assert outcomes(plan) == [(ANOTHER_SERIES, "arrakis tales", NO_TWO_AGREE)]
+
+
+def test_two_hardcover_series_under_one_key_are_never_both_moved_to_the_labels_position():
+    """Label "(Mistborn, #4)"; Hardcover gives "Mistborn" at #1 and "The Mistborn Saga" at #5,
+    which fold to one key; Open Library says "Mistborn #4". Nothing says WHICH of the two the
+    label and Open Library mean, and one ruling rewrote both to #4 (PR #317 review). With more
+    than one Hardcover series under the key, no two agree."""
+    first, second = hc("Mistborn", 1, 1), hc("The Mistborn Saga", 5, 2)
+    assert first.key == second.key == "mistborn"
+
+    for claims in ((claim("Mistborn", 4),), (claim("Mistborn", 1),), (claim("Mistborn", 5),), ()):
+        plan = compare.plan_links([label("Mistborn", 4)], [first, second], claims)
+        assert plan.links == ()
+        assert outcomes(plan) == [(ANOTHER_POSITION, "mistborn", NO_TWO_AGREE)]
+    # A label that agrees with one of the two is no dispute: both are stored as Hardcover gives them.
+    assert compare.plan_links([label("Mistborn", 5)], [first, second]).links == (first, second)
 
 
 # --- two of three: another series ---------------------------------------------------------------

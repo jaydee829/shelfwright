@@ -107,12 +107,25 @@ _DERIVATIVE = re.compile(
 )
 
 
+# Longer than any real title: no label is looked for in one (as `title_match.MAX_TITLE_CHARS`).
+MAX_LABEL_TITLE_CHARS = 500
+
+
 def strip_labels(title: str, *, series_label: bool = False) -> str:
     """`title` without trailing kind-of-book and edition labels, and for a record's title
     (`series_label`) without a trailing series label. A title that is nothing but a label
-    is returned unchanged."""
+    is returned unchanged, and so is a title that carries none (the same string, so a caller
+    can compare the answer with what it gave).
+
+    The patterns run on the title with its whitespace collapsed, and not at all on a title
+    longer than `MAX_LABEL_TITLE_CHARS` (PR #317 review; the class PR #306 fixed in the
+    catalog lookup): on a title as written, 480 spaces inside a bracket took about four
+    seconds a call, and the scouts call this for every candidate and every edition."""
+    collapsed = " ".join(title.split())
+    if len(collapsed) > MAX_LABEL_TITLE_CHARS:
+        return title
     labels = (*_LABELS, _SERIES_LABEL) if series_label else _LABELS
-    current = title
+    current = collapsed
     for _ in range(3):
         shorter = current
         for label in labels:
@@ -120,7 +133,7 @@ def strip_labels(title: str, *, series_label: bool = False) -> str:
         if shorter == current or not shorter.strip():
             break
         current = shorter
-    return current
+    return title if current == collapsed else current
 
 
 def search_title(title: str) -> str:

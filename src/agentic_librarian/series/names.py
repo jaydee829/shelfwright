@@ -1,4 +1,4 @@
-"""The pure readers of series text (GH #300, ADR-103): no database, no network.
+"""The pure readers of series text (GH #300, ADR-104): no database, no network.
 
 THE KEY (design rule R3). A series name is compared on `series_key`: the name folded as
 titles are (`title_match.fold_title`: lower case, Latin accents and punctuation removed, "&"
@@ -67,11 +67,14 @@ class SeriesLink:
         position_end: The last position of a volume that holds several ("1-3"), else None.
         position_text: The position as the source wrote it.
         is_compilation: The source says the volume holds several books of the series.
-        source: `HARDCOVER` or `TITLE_LABEL` for a link read from a source.
+        source: Who gave the link's PLACE (its position, and its end if it has one):
+            `HARDCOVER` or `TITLE_LABEL` for a link read from a source. A series only
+            Hardcover lists, with no position, is `HARDCOVER`.
         agreed_with: The second source that settled a disagreement in this link's favour.
         hardcover_series_id: Hardcover's id of the series (its canonical one), when known.
-            A link whose position came from the label can still carry it: the id says which
-            series, `source` says who gave the position.
+            A link whose place came from the label can still carry it: the id says which
+            series, `source` says who gave the place. That holds for a position the label
+            won in a vote and for one the label supplied because Hardcover had none.
         main_books_count: Hardcover's count of the series' main books, when known.
     """
 
@@ -96,7 +99,8 @@ class SeriesClaim:
 
 
 def series_key(name: object) -> str:
-    """What a series name is compared on (the rule above); "" when it has no letter or digit."""
+    """What a series name is compared on (the rule above); "" when it has no letter or digit,
+    or when the name or its key is longer than `MAX_NAME_CHARS` (no column holds it)."""
     from agentic_librarian.pitches.title_match import fold_title
 
     if not isinstance(name, str) or len(name) > MAX_NAME_CHARS:
@@ -104,7 +108,9 @@ def series_key(name: object) -> str:
     words = fold_title(name).split()
     if len(words) > 1 and words[-1] in KIND_WORDS:
         words = words[:-1]
-    return " ".join(words)
+    key = " ".join(words)
+    # Folding can lengthen a name ("&" becomes "and"); the column holds MAX_NAME_CHARS.
+    return key if len(key) <= MAX_NAME_CHARS else ""
 
 
 def to_position(value: object) -> Decimal | None:
@@ -223,55 +229,87 @@ def parse_series_text(text: object) -> tuple[str, Decimal | None] | None:
     return (text, None) if series_key(name) and not re.fullmatch(r"#?\s*[\d.]+", text) else None
 
 
-def _recorded_claims(record: dict) -> list[SeriesClaim]:
-    """What Open Library's search and editions say (shapes 1 and 2), the work's link first."""
+def _work_claims(record: dict) -> list[SeriesClaim]:
     work = []
     for entry in record.get("work") if isinstance(record.get("work"), list) else []:
         if isinstance(entry, dict) and (key := series_key(entry.get("name"))):
             work.append(SeriesClaim(key, to_position(entry.get("position"))))
-    if work:
-        return work
-    editions = []
+    return work
+
+
+def _answered(record: dict) -> bool:
+    """Whether the record says anything about the book's series: the search gave a work link,
+    or the editions were fetched. `editions: None` is a failed or skipped editions request,
+    which is never read as "no edition names a series"."""
+    return bool(_work_claims(record)) or isinstance(record.get("editions"), list)
+
+
+def _recorded_claims(record: dict) -> list[SeriesClaim]:
+    """What Open Library's search and editions say (shapes 1 and 2), the work's link first.
+    The editions' text is read when the work has no link, and also when its link gives no
+    position (the text may give one)."""
+    claims = _work_claims(record)
+    if claims and all(claim.position is not None for claim in claims):
+        return claims
     for text in record.get("editions") if isinstance(record.get("editions"), list) else []:
         if (parsed := parse_series_text(text)) is not None:
-            editions.append(SeriesClaim(series_key(parsed[0]), parsed[1]))
-    return editions
+            claims.append(SeriesClaim(series_key(parsed[0]), parsed[1]))
+    return claims
 
 
 def open_library_claims(record: object, subjects: object = None) -> tuple[SeriesClaim, ...] | None:
-    """Open Library's series for one book, from its three shapes, the first that says anything:
+    """Open Library's series for one book, from its three shapes:
 
-    1. the work's own series link (a name and a position), which the search returns;
-    2. free text on the book's editions ("The Mistborn Saga #1");
-    3. the work's `series:` subjects, which never carry a position.
+    1. the work's own series link (a name and a position), which the search returns. With a
+       position on every link it is the answer on its own;
+    2. free text on the book's editions ("The Mistborn Saga #1"), read when the work has no
+       link or its link gives no position;
+    3. the work's `series:` subjects, which never carry a position. They cost a request, so
+       they are fetched only when needed (`subjects_work_key`) and, when given, are added.
 
     Args:
         record: `OpenLibraryScout`'s `open_library_series` for a record the guard accepted:
-            `{"work_key", "work": [{"name", "position"}], "editions": [text]}`.
-        subjects: The work record's subjects, when they were fetched (`subjects_work_key`).
+            `{"work_key", "work": [{"name", "position"}], "editions": [text] or None}`.
+            `editions` is None when the editions request failed or was not sent.
+        subjects: The work record's subjects, when they were fetched.
 
     Returns:
-        None when there is no accepted record: Open Library gave NO ANSWER. A tuple, each
-        claim once and possibly empty, when it holds the book: an empty one says Open Library
-        lists no series for it.
+        None when Open Library gave NO ANSWER: there is no accepted record, or the record has
+        no work link and its editions were not fetched. Otherwise a tuple, each claim once and
+        possibly empty: an empty one says Open Library holds the book and lists no series.
     """
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or not _answered(record):
         return None
     claims = _recorded_claims(record)
-    if not claims:
-        for subject in subjects if isinstance(subjects, list) else []:
-            if not isinstance(subject, str) or not subject.strip().casefold().startswith(_SUBJECT_PREFIX):
-                continue
-            parsed = parse_series_text(subject.strip()[len(_SUBJECT_PREFIX) :])
-            if parsed is not None:
-                claims.append(SeriesClaim(series_key(parsed[0]), None))
+    for subject in subjects if isinstance(subjects, list) else []:
+        if not isinstance(subject, str) or not subject.strip().casefold().startswith(_SUBJECT_PREFIX):
+            continue
+        parsed = parse_series_text(subject.strip()[len(_SUBJECT_PREFIX) :])
+        if parsed is not None:
+            claims.append(SeriesClaim(series_key(parsed[0]), None))
     return tuple(dict.fromkeys(claims))
 
 
-def subjects_work_key(record: object) -> str | None:
-    """The Open Library work whose subjects are worth fetching: the record's work key when
-    neither its series link nor its editions' text names a series, else None."""
-    if not isinstance(record, dict) or _recorded_claims(record):
+def subjects_work_key(record: object, keys: object = None) -> str | None:
+    """The Open Library work whose subjects are worth one request, or None.
+
+    Args:
+        record: `open_library_series`, as for `open_library_claims`.
+        keys: The series keys in dispute (the label's series and Hardcover's). The subjects
+            are worth fetching when no claim of the record is about one of them: a junk
+            edition text ("Painted Edges Paperback") is not Open Library speaking to the
+            dispute. With None, any claim at all counts.
+
+    Returns:
+        The record's work key; None when a claim already bears on the dispute, when the
+        record gave no answer (the source is failing: it is not asked again), or when it
+        has no work key.
+    """
+    if not isinstance(record, dict) or not _answered(record):
+        return None
+    claims = _recorded_claims(record)
+    wanted = set(keys) if isinstance(keys, set | frozenset | list | tuple) else None
+    if any(wanted is None or claim.key in wanted for claim in claims):
         return None
     key = record.get("work_key")
     return key if isinstance(key, str) and key.startswith("/works/") else None

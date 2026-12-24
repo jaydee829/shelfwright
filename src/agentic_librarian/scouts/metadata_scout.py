@@ -594,18 +594,25 @@ class HardcoverScout(APIScout):
             }}
         """
         data = self._graphql(query, {"id": book_id})
-        if series and not isinstance(data.get("books"), list):
-            # Hardcover answered, but refused the query (GraphQL `errors`) or held no data. The
-            # series part goes first: a change to it at Hardcover then costs the series, not
-            # the record. The audio part, if any, is still asked for.
+        if series and audio and not isinstance(data.get("books"), list):
+            # Hardcover answered, but refused the query (GraphQL `errors`) or held no data,
+            # and the query had both optional parts. The series part goes first: a change to
+            # it at Hardcover then costs the series, not the record, and the audio part is
+            # still asked for. If THAT request fails too, the audio part was the cause (or
+            # both were), and the branch below asks for the series part again without it.
             logger.warning("Hardcover book %s: the query returned no data; retrying without its series links", book_id)
-            return self._fetch_book(book_id, audio=audio, series=False)
+            return self._fetch_book(book_id, audio=True, series=False)
         if audio and not isinstance(data.get("books"), list):
-            # Hardcover answered, but refused the audio fields (GraphQL `errors`) or held no
-            # data: ask once more without them, so the ISBN, length, description and tags still
-            # arrive (no narrators). A request that got no answer at all raised in `_graphql`
-            # and is never retried as this thinner query.
+            # The audio fields were refused (or there was no data): ask once more without
+            # them, so the ISBN, length, description and tags still arrive (no narrators),
+            # and WITH the series links, which the request above was sent without. A request
+            # that got no answer at all raised in `_graphql` and is never retried as a
+            # thinner query. Worst case for an audiobook: four requests (both parts,
+            # without series, without audio, plain).
             logger.warning("Hardcover book %s: the audiobook query returned no data; retrying without it", book_id)
+            return self._fetch_book(book_id, audio=False, series=True)
+        if series and not isinstance(data.get("books"), list):
+            logger.warning("Hardcover book %s: the query returned no data; retrying without its series links", book_id)
             return self._fetch_book(book_id, audio=False, series=False)
         books = data.get("books") or []
         return books[0] if books else None

@@ -220,9 +220,12 @@ def test_a_refused_series_part_is_retried_once_without_it_and_every_other_field_
     assert "replayed" not in messages  # the API key never reaches the log
 
 
-def test_an_audiobook_request_drops_the_series_part_first_and_the_audio_part_only_then(monkeypatch):
-    plain = _book_response(with_series=False)
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, {"data": None}, plain)
+def test_a_refused_audio_part_does_not_cost_the_book_its_series(monkeypatch):
+    """The series part is dropped first; if the request still fails, the audio part was the
+    cause, and the series part is asked for again without it (PR #317 review: it was not,
+    and a refused audio field cost the series)."""
+    with_series = _book_response(_link(DISCWORLD, 8))
+    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, {"data": None}, with_series)
 
     record = scout.search(TITLE, AUTHOR, format="audiobook")
 
@@ -230,10 +233,38 @@ def test_an_audiobook_request_drops_the_series_part_first_and_the_audio_part_onl
     assert [("book_series" in q, "audio_editions" in q) for q in queries] == [
         (True, True),
         (False, True),
+        (True, False),
+    ]
+    assert [link["series_id"] for link in record["series_links"]] == [1018]
+    assert record["title"] == TITLE
+
+
+def test_a_refused_series_part_of_an_audiobook_request_keeps_the_audio_part(monkeypatch):
+    without_series = _book_response(with_series=False)
+    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, without_series)
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    queries = [request["query"] for request in recorder.requests[1:]]
+    assert [("book_series" in q, "audio_editions" in q) for q in queries] == [(True, True), (False, True)]
+    assert record["series_links"] is None
+
+
+def test_an_audiobook_request_that_keeps_failing_makes_four_requests_at_most(monkeypatch):
+    """The worst case, named in ADR-104: with both parts, without series, without audio, plain."""
+    plain = _book_response(with_series=False)
+    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, SERIES_REFUSED, plain)
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    queries = [request["query"] for request in recorder.requests[1:]]
+    assert [("book_series" in q, "audio_editions" in q) for q in queries] == [
+        (True, True),
+        (False, True),
+        (True, False),
         (False, False),
     ]
-    assert record["series_links"] is None
-    assert record["title"] == TITLE
+    assert (record["series_links"], record["title"]) == (None, TITLE)
 
 
 def test_a_request_that_keeps_failing_is_given_up_after_the_plain_one(monkeypatch):
@@ -460,12 +491,34 @@ def test_series_positions_are_used_only_when_there_is_one_per_name():
     ]
 
 
-def test_a_work_with_no_series_and_no_editions_says_so():
+def test_a_failed_editions_request_is_none_not_an_empty_list():
+    """`[]` would read as "no edition names a series": a failed request is never that
+    (PR #317 review). The work is still a record, with no edition."""
     scout, _sent = _open_library({"docs": [_doc()]}, SourceUnavailableError("down"))
 
     record = scout.search("Fourth Wing", "Rebecca Yarros", format="paperback")
 
+    assert record["open_library_series"] == {"work_key": "/works/OL29226517W", "work": [], "editions": None}
+    assert (record["title"], record["isbn_13"], record["page_count"]) == ("Fourth Wing", "", None)
+
+
+def test_editions_that_were_fetched_and_name_no_series_are_an_empty_list():
+    scout, _sent = _open_library({"docs": [_doc()]}, {"entries": [_edition("Fourth Wing")]})
+
+    record = scout.search("Fourth Wing", "Rebecca Yarros", format="paperback")
+
     assert record["open_library_series"] == {"work_key": "/works/OL29226517W", "work": [], "editions": []}
+
+
+@pytest.mark.parametrize("series_name", ["Discworld", 7, {"name": "Discworld"}, None])
+def test_a_series_name_that_is_not_a_list_gives_no_work_link(series_name):
+    """A string would be read as one series per character, and a number raised (PR #317 review)."""
+    doc = _doc(series_name=series_name, series_position=["8"])
+    scout, _sent = _open_library({"docs": [doc]}, {"entries": []})
+
+    record = scout.search("Fourth Wing", "Rebecca Yarros", format="paperback")
+
+    assert record["open_library_series"]["work"] == []
 
 
 def test_work_subjects_reads_the_work_record_through_the_gate():

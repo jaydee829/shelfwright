@@ -515,27 +515,34 @@ def _open_library_subjects(work_key: str) -> list[str] | None:
 
 
 def _series_links(row: dict) -> list:
-    """The series links to store for a scouted row (GH #300, ADR-103; the rule is
+    """The series links to store for a scouted row (GH #300, ADR-104; the rule is
     series/compare.py's).
 
     The title's label is compared with Hardcover's links. Only when they disagree is Open
-    Library's opinion read: first from what its scout already returned (the work's series
-    link and its editions' series text), and, when that names no series at all, from the
-    work's subjects: the ONE request this can add to a lookup. A request that fails leaves
-    the dispute "not settled"; it is never read as "Open Library lists no series".
+    Library's opinion read, from what its scout already returned (the work's series link and
+    its editions' series text). The work's subjects are the ONE request this can add to a
+    lookup. It is made only when the label names a series Hardcover does not list for the
+    book ("another series") and no claim of the record is about the label's series or one of
+    Hardcover's. It is never made for "another position": a subject names a series and
+    cannot settle a position. A request that fails leaves the dispute "not settled"; it is
+    never read as "Open Library lists no series".
     """
     title = row.get("Title")
     label = series_names.label_links(title)
     hardcover = series_names.hardcover_links(row.get("series_links"))
     claims = None
-    if series_compare.find_disputes(label, hardcover or []):
+    disputes = series_compare.find_disputes(label, hardcover or [])
+    if disputes:
         record = row.get("open_library_series")
         subjects = None
-        work_key = series_names.subjects_work_key(record)
-        if work_key is not None:
-            subjects = _open_library_subjects(work_key)
-            if subjects is None:
-                record = None
+        in_dispute = {d.label.key for d in disputes if d.kind == series_compare.ANOTHER_SERIES}
+        if in_dispute:
+            keys = in_dispute | {link.key for link in hardcover or []}
+            work_key = series_names.subjects_work_key(record, keys)
+            if work_key is not None:
+                subjects = _open_library_subjects(work_key)
+                if subjects is None:
+                    record = None
         claims = series_names.open_library_claims(record, subjects)
     plan = series_compare.plan_links(label, hardcover, claims)
     if plan.rulings:

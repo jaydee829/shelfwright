@@ -58,6 +58,14 @@ def test_a_name_with_no_letter_or_digit_has_no_key(name):
     assert names.series_key(name) == ""
 
 
+@pytest.mark.parametrize("name", ["&" * 300, "a " * 200, "x" * 301])
+def test_a_name_whose_key_no_column_can_hold_has_no_key(name):
+    """`series.match_key` is at most 300 characters (ck_series_match_key). "&" folds to "and",
+    so 300 of them made a key of 1,199 (PR #317 review): bounded here, before the database."""
+    assert names.series_key(name) == ""
+    assert len(names.series_key("b" * 300)) == 300
+
+
 def test_a_name_in_another_script_keeps_its_letters():
     assert names.series_key("ディスクワールド") == "ディスクワールド"
     assert names.series_key("Мир Диска") == "мир диска"
@@ -360,8 +368,51 @@ def test_open_library_subjects_are_used_last_and_never_carry_a_position():
         SeriesClaim("mistborn", None),
         SeriesClaim("mistborn original", None),
     )
-    # With a work link or edition text at hand, the subjects are not read.
-    assert names.open_library_claims({**record, "editions": ["Mistborn"]}, subjects) == (SeriesClaim("mistborn", None),)
+    # Subjects that were fetched are added to what the record says, after it, each claim once.
+    assert names.open_library_claims({**record, "editions": ["Mistborn", "Junk Text"]}, subjects) == (
+        SeriesClaim("mistborn", None),
+        SeriesClaim("junk text", None),
+        SeriesClaim("mistborn original", None),
+    )
+
+
+def test_a_work_link_with_no_position_does_not_hide_the_positions_its_editions_give():
+    """The work's link says which series; when it gives no position, the editions' text is
+    read as well (PR #317 review: it was hidden, and a position dispute went unsettled)."""
+    record = {"work_key": "/works/OL1W", "work": [{"name": "Cradle", "position": None}], "editions": ["Cradle #3"]}
+    assert names.open_library_claims(record) == (SeriesClaim("cradle", None), SeriesClaim("cradle", Decimal("3")))
+    # A work link WITH a position is the answer on its own: the editions are not read.
+    placed = {**record, "work": [{"name": "Cradle", "position": "3"}], "editions": ["Cradle #4"]}
+    assert names.open_library_claims(placed) == (SeriesClaim("cradle", Decimal("3")),)
+
+
+@pytest.mark.parametrize(
+    ("record", "answer"),
+    [
+        ({"work_key": "/works/OL1W", "work": [], "editions": None}, None),  # the editions request failed
+        ({"work_key": "/works/OL1W", "work": []}, None),  # no editions key at all: the same
+        ({"work_key": "/works/OL1W", "work": [{"name": "Cradle", "position": "3"}], "editions": None},
+         (SeriesClaim("cradle", Decimal("3")),)),  # the search's link is an answer by itself
+        ({"work_key": "/works/OL1W", "work": [{"name": "Cradle", "position": None}], "editions": None},
+         (SeriesClaim("cradle", None),)),
+        ({"work_key": "/works/OL1W", "work": [], "editions": []}, ()),  # fetched, and none names a series
+    ],
+)  # fmt: skip
+def test_failed_editions_are_no_answer_unless_the_work_link_answers(record, answer):
+    """A failed request is never read as "Open Library lists no series" (PR #317 review)."""
+    assert names.open_library_claims(record) == answer
+
+
+def test_the_subjects_are_asked_for_unless_a_claim_bears_on_the_series_in_dispute():
+    """With the keys in play (the label's series and Hardcover's), one junk edition text no
+    longer counts as Open Library having spoken (PR #317 review)."""
+    record = {"work_key": "/works/OL1W", "work": [], "editions": ["Painted Edges Paperback"]}
+    assert names.subjects_work_key(record, {"rivers of london", "peter grant"}) == "/works/OL1W"
+    assert names.subjects_work_key({**record, "editions": ["Junk", "Peter Grant #1"]}, {"peter grant"}) is None
+    # Editions that were never fetched: Open Library is not answering, so it is not asked again.
+    assert names.subjects_work_key({**record, "editions": None}, {"peter grant"}) is None
+    # With no keys given, any claim at all means the record has spoken.
+    assert names.subjects_work_key(record) is None
 
 
 def test_an_open_library_record_with_no_series_is_an_answer_and_no_record_is_not():
