@@ -290,14 +290,17 @@ gentle scale. How strongly number 3 counts is a setting for the builder to tune.
   almost nothing [V `mcp/server.py:1636`]. The example leaves that out.
 
 **Why this is the earlier draft's option A without its second list.** Option A let each book vote
-for its tropes with a weight set by its rating, and divided a trope's votes by the reader's
-books. That is number 1 × number 3: for a trope on n of the reader's N books,
+for its tropes with a weight set by its rating, and divided a trope's votes by all the votes the
+reader's books cast. Measured against the reader's own average, an average book casts one vote,
+so the votes cast come to the number of books, N. For a trope on n of those books,
 
-    votes ÷ N  =  (n ÷ N) × (votes ÷ n)  =  share × average modifier
+    votes ÷ N  =  (n ÷ N) × (votes ÷ n)  =  share × average modifier  =  number 1 × number 3
 
 For Dana's "Enemies to Lovers": sixteen 2-star books vote 0.5 each and four unrated books vote 1,
-which is 12 votes; 12 ÷ 100 = 0.12, and 0.20 × 0.60 is also 0.12. Dividing both sides by the
-catalog share gives the score above. Only the separate "rated low" list is dropped.
+which is 12 votes; 12 ÷ 100 = 0.12, and 0.20 × 0.60 is also 0.12. Dividing by the catalog share
+gives the score above. (Where 3 stars or the limit of 4 stands in for the reader's average, the
+votes cast differ from N by one factor that is the same for every trope, so the order is the
+same.) Only the separate "rated low" list is dropped.
 
 **Why unrated books count as the reader's average.** Most books are unrated. If number 3 were
 taken over rated books only, a trope on 30 books with one 1-star rating would lose two thirds of
