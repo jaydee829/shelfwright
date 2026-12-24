@@ -471,11 +471,13 @@ def _validated_title(session, work_id, title, user_id=ME):
         ("The Martian", "The Martian"),
         # Review Focus 2: casing and spacing match, and the catalog's spelling is stored
         ("the  MARTIAN ", "The Martian"),
-        # an article or subtitle difference is a different title: dropped, not guessed
-        ("Martian", None),
+        # a subtitle or another word is a different title: dropped, not guessed
         ("The Martian: Stranded on Mars", None),
-        # GH #285: the title rule is the catalog lookup's, so a series label and one of its ten
-        # kind-of-book labels are not a difference (this case was None before)
+        ("Martians", None),
+        # GH #285: the title rule is the catalog lookup's, so one leading article, a series
+        # label and one of its ten kind-of-book labels are not a difference (the first and
+        # second of these were None before)
+        ("Martian", "The Martian"),
         ("The Martian: A Novel", "The Martian"),
         ("The Martian (Ares, #1)", "The Martian"),
         ("Never Read", None),  # in the catalog, not in anyone's history

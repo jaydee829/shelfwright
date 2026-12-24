@@ -173,6 +173,8 @@ def _sql(statement) -> str:
         # The lookup's fold, not a new one: punctuation and "&" are the title rule's.
         ("Butcher and Blackbird", "Butcher & Blackbird (The Ruinous Love Trilogy, #1)"),
         ("Les Miserables", "Les Misérables"),
+        # ... and its one leading article: "Martian" was no reason for "The Martian" before.
+        ("Martian", "The Martian"),
     ],
 )
 def test_a_reason_is_found_in_history_under_the_books_other_spelling(reason, in_history):
@@ -195,6 +197,7 @@ def test_a_reason_is_found_in_history_under_the_books_other_spelling(reason, in_
         (LABELLED, "Fourth Wing (The Empyrean, #2)"),
         ("Fourth Wing", "Fourth Wing 2"),
         ("Wing", LABELLED),
+        ("Martians", "The Martian"),
     ],
 )
 def test_another_book_whose_title_begins_alike_is_not_the_reason(reason, in_history):

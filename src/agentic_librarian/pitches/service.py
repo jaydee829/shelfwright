@@ -470,12 +470,14 @@ def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) ->
     many titles, plus one more for those not found in history.
 
     A title is that of a reader's book by the catalog lookup's title rule (GH #285;
-    `two_phase._same_title`): equal in full once case, spacing and punctuation are set aside,
-    or equal once a Goodreads series label is dropped. So a reason stored as "Fourth Wing"
-    names the read stored as "Fourth Wing (The Empyrean, #1)", and the other way round;
-    "Mistborn" does not name "Mistborn: Secret History". Because the rule is the lookup's own
-    function, its kind-of-book labels are dropped too ("X" names "X: A Novel"), with that
-    rule's residuals. The title returned is the catalog's.
+    `two_phase._same_title`): equal in full by the lookup's fold, or equal once a Goodreads
+    series label is dropped. So a reason stored as "Fourth Wing" names the read stored as
+    "Fourth Wing (The Empyrean, #1)", and the other way round; "Mistborn" does not name
+    "Mistborn: Secret History". Because the rule is the lookup's own function, everything it
+    sets aside is set aside here: accents, apostrophes, punctuation, "&" for "and" and one
+    leading English article ("Martian" names "The Martian", which was a miss when titles
+    were compared by case and whitespace only), and its kind-of-book labels ("X" names "X: A
+    Novel"), with that rule's residuals. The title returned is the catalog's.
 
     History decides whenever the book is in it, so a book both read and saved is judged by
     its rating. Only a title not in history is looked up on the list (owner decision
