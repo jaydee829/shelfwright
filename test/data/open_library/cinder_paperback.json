@@ -10,7 +10,7 @@
    "url": "/search.json",
    "params": {
     "title": "Cinder",
-    "fields": "key,title,subtitle,author_name,first_publish_year",
+    "fields": "key,title,subtitle,author_name,first_publish_year,series_key,series_name,series_position",
     "limit": 10,
     "author": "Marissa Meyer"
    },

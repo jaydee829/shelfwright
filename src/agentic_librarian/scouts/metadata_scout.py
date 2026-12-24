@@ -431,6 +431,10 @@ class HardcoverScout(APIScout):
             # Not defaulted: a hit that carries no series data must not read as "in no series".
             "series_names": hit.get("series_names"),
             "series_position": hit.get("featured_series_position"),
+            # GH #300: EVERY series the book is in, each with its own position (the two keys
+            # above name series without ids and give one position without saying whose).
+            # None when the series part of the request had to be dropped: no answer.
+            "series_links": self._series_links(book),
             "alternative_titles": hit.get("alternative_titles"),
             "compilation": hit.get("compilation"),
             "direct_candidate": direct_candidate,
@@ -504,8 +508,29 @@ class HardcoverScout(APIScout):
         best = max(range(len(docs)), key=lambda index: (ranks[index], docs[index].get("users_read_count") or 0))
         return docs[best], any(is_direct_candidate(rank) for rank in ranks)
 
-    def _fetch_book(self, book_id: int, *, audio: bool = False) -> dict | None:
-        """The book, its tags and its most-used English editions, in one request.
+    # GH #300. Every series link of the book, in the book request itself (no extra call). The
+    # field names answered live on 2026-12-24. `canonical` is the series a duplicate series
+    # row points at ("Mistborn" -> "The Mistborn Saga"): the canonical one is the series.
+    _SERIES_LINKS = """
+                    book_series {
+                        position
+                        details
+                        featured
+                        compilation
+                        series {
+                            id
+                            name
+                            books_count
+                            primary_books_count
+                            is_completed
+                            canonical_id
+                            canonical { id name books_count primary_books_count is_completed }
+                        }
+                    }"""
+
+    def _fetch_book(self, book_id: int, *, audio: bool = False, series: bool = True) -> dict | None:
+        """The book, its tags, its series links and its most-used English editions, in one
+        request.
 
         Args:
             book_id: Hardcover's book id.
@@ -513,6 +538,8 @@ class HardcoverScout(APIScout):
                 edition, not on the book (GH #193), so the query then also asks for each
                 edition's credits and, as `audio_editions`, for the book's most-used audio
                 editions whatever their language field says (it is often empty on audio).
+            series: Ask for the book's series links (GH #300). The returned book has no
+                `book_series` key when this part was left out.
         """
         # Editions: English only, most-used first, bounded. Unfiltered, a popular book returns
         # hundreds of editions in no useful order (582 for Harry Potter, the first one
@@ -562,20 +589,64 @@ class HardcoverScout(APIScout):
                         language {{ code2 }}
                         reading_format {{ format }}
                         {edition_credits}
-                    }}{audio_editions}
+                    }}{audio_editions}{self._SERIES_LINKS if series else ""}
                 }}
             }}
         """
         data = self._graphql(query, {"id": book_id})
+        if series and not isinstance(data.get("books"), list):
+            # Hardcover answered, but refused the query (GraphQL `errors`) or held no data. The
+            # series part goes first: a change to it at Hardcover then costs the series, not
+            # the record. The audio part, if any, is still asked for.
+            logger.warning("Hardcover book %s: the query returned no data; retrying without its series links", book_id)
+            return self._fetch_book(book_id, audio=audio, series=False)
         if audio and not isinstance(data.get("books"), list):
             # Hardcover answered, but refused the audio fields (GraphQL `errors`) or held no
             # data: ask once more without them, so the ISBN, length, description and tags still
             # arrive (no narrators). A request that got no answer at all raised in `_graphql`
             # and is never retried as this thinner query.
             logger.warning("Hardcover book %s: the audiobook query returned no data; retrying without it", book_id)
-            return self._fetch_book(book_id, audio=False)
+            return self._fetch_book(book_id, audio=False, series=False)
         books = data.get("books") or []
         return books[0] if books else None
+
+    @staticmethod
+    def _series_links(book: dict) -> list[dict] | None:
+        """Every series link of the book as plain values, in Hardcover's order, or None when
+        the book was fetched without its links (`_fetch_book(series=False)`).
+
+        A link to a duplicate series row is given as a link to its canonical series: the
+        canonical id, name and sizes. Only when the canonical series itself came back: live
+        (2026-12-24) some series carry a `canonical_id` that points at no series Hardcover
+        returns ("The Perfect Marriage", series 132709, state "active"), and such a link keeps
+        the series' own id. `featured` is passed on for the record only: it marks the universe
+        list on one book and the plot line on another (seen live), so no rule may read it.
+        """
+        raw = book.get("book_series")
+        if not isinstance(raw, list):
+            return None
+        links = []
+        for link in raw:
+            series = link.get("series") if isinstance(link, dict) else None
+            if not isinstance(series, dict):
+                continue
+            canonical = series.get("canonical")
+            if isinstance(canonical, dict) and canonical.get("id") is not None:
+                series = canonical
+            links.append(
+                {
+                    "series_id": series.get("id"),
+                    "name": series.get("name"),
+                    "position": link.get("position"),
+                    "details": link.get("details"),
+                    "compilation": link.get("compilation") is True,
+                    "featured": link.get("featured") is True,
+                    "books_count": series.get("books_count"),
+                    "primary_books_count": series.get("primary_books_count"),
+                    "is_completed": series.get("is_completed"),
+                }
+            )
+        return links
 
     @staticmethod
     def _pick_edition(book: dict, format_val: str, asked: str, *, isbn: str | None = None) -> dict:
@@ -925,6 +996,17 @@ class ScoutManager:
                 continue
 
             merged_data["source_priority"].append(scout.source_name)
+
+            # GH #300. The series data of the first accepted record that has any; a refused
+            # record never gets here. `series_links` is Hardcover's (a list, possibly empty;
+            # None means it was not heard on series and is left out). Open Library's series
+            # and work key are kept as its second opinion (series/compare.py).
+            if "series_links" not in merged_data and isinstance(res.get("series_links"), list):
+                merged_data["series_links"] = res["series_links"]
+            if "open_library_series" not in merged_data and isinstance(res.get("open_library_series"), dict):
+                merged_data["open_library_series"] = res["open_library_series"]
+            if "open_library_key" not in merged_data and isinstance(res.get("open_library_key"), str):
+                merged_data["open_library_key"] = res["open_library_key"]
 
             # Prioritized Merge Logic:
             # Only update fields if they are currently empty (None, "", 0, or default title)

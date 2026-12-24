@@ -1,0 +1,218 @@
+"""The title label against Hardcover's series links, and the vote that settles a disagreement
+(GH #300, ADR-103). Pure: no database, no network.
+
+A Goodreads export writes a book's series into its title: "Unsouled (Cradle, #1)". Hardcover
+lists every series a book is in. When both speak, each entry of the label is compared with
+Hardcover's links by key (`names.series_key`).
+
+A DISAGREEMENT is one of two things:
+- `ANOTHER_POSITION`: Hardcover has the label's series, at another position (or as a range
+  where the label has a single volume, or the other way round).
+- `ANOTHER_SERIES`: Hardcover lists one or more series and none of them is the label's.
+
+NOT a disagreement: the label names one of several series Hardcover lists; the names differ
+only by what the key drops; one side has no position (the other's is taken); Hardcover gave
+no links at all, which is no answer, not "in no series" (the label is then used alone).
+
+TWO OF THREE. On a disagreement Open Library is the third source (`names.open_library_claims`):
+
+| the dispute      | Open Library says                         | stored                                         | outcome              |
+|------------------|-------------------------------------------|------------------------------------------------|----------------------|
+| another position | the series at Hardcover's position        | all of Hardcover's links                       | `LABEL_OUTVOTED`     |
+| another position | the series at the label's position        | Hardcover's links, this one at the label's     | `HARDCOVER_OUTVOTED` |
+|                  |                                           | position (source label, agreed_with OL)        |                      |
+| another series   | the label's series (also when it names    | Hardcover's links and the label's entry        | `SECOND_NAME`        |
+|                  | one of Hardcover's too)                   | (source label, agreed_with OL)                 |                      |
+| another series   | one of Hardcover's, not the label's       | all of Hardcover's links                       | `LABEL_OUTVOTED`     |
+| either           | no series, or one that agrees with        | NOTHING for the book                           | `NO_TWO_AGREE`       |
+|                  | neither, or both positions                |                                                |                      |
+| either           | no answer (`claims is None`)              | NOTHING for the book, for now                  | `NOT_SETTLED`        |
+
+"Nothing for the book" is none of its links, Hardcover's undisputed ones included: a dispute
+nobody can settle is also a sign that one record may be the wrong book. The exception is a
+label with several entries of which one AGREES with Hardcover: the two sources then already
+agree about the book, Hardcover's other links are stored, and only the disputed series is
+left out.
+
+A claim with a position supports a side only at that side's position; a claim with none (a
+subject) supports a series and can never settle a position.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+
+from agentic_librarian.series.names import OPEN_LIBRARY, SeriesClaim, SeriesLink
+
+ANOTHER_POSITION = "another_position"
+ANOTHER_SERIES = "another_series"
+
+LABEL_OUTVOTED = "label_outvoted"
+HARDCOVER_OUTVOTED = "hardcover_outvoted"
+SECOND_NAME = "possible_second_name"
+NO_TWO_AGREE = "no_two_agree"
+NOT_SETTLED = "not_settled"
+# The outcomes that leave a series, or the whole book, with nothing stored.
+OPEN_OUTCOMES = frozenset({NO_TWO_AGREE, NOT_SETTLED})
+
+
+@dataclass(frozen=True)
+class Dispute:
+    """One label entry Hardcover does not agree with.
+
+    Attributes:
+        kind: `ANOTHER_POSITION` or `ANOTHER_SERIES`.
+        label: The label's entry.
+        hardcover: For another position, Hardcover's links to the label's series; for another
+            series, all of Hardcover's links.
+    """
+
+    kind: str
+    label: SeriesLink
+    hardcover: tuple[SeriesLink, ...]
+
+
+@dataclass(frozen=True)
+class Ruling:
+    """A dispute and how the vote came out (one of the outcome constants)."""
+
+    dispute: Dispute
+    outcome: str
+
+
+@dataclass(frozen=True)
+class SeriesPlan:
+    """The links to store for one book, and what was decided on the way.
+
+    Attributes:
+        links: Every link to write. Empty when no source has a series, or when a dispute
+            was left open.
+        rulings: One per dispute, in the label's order. Empty when nothing was disputed.
+    """
+
+    links: tuple[SeriesLink, ...]
+    rulings: tuple[Ruling, ...] = ()
+
+    @property
+    def withheld(self) -> bool:
+        """Whether a dispute was left open, so a series (or the whole book) got nothing."""
+        return any(ruling.outcome in OPEN_OUTCOMES for ruling in self.rulings)
+
+
+def _same_place(a: SeriesLink, b: SeriesLink) -> bool:
+    return a.position == b.position and a.position_end == b.position_end
+
+
+def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) -> list[Dispute]:
+    """The label entries Hardcover's links do not agree with (the module docstring's rule).
+
+    Args:
+        label: The label's entries (`names.label_links`).
+        hardcover: Hardcover's links; with none there is nothing to disagree with.
+    """
+    if not hardcover:
+        return []
+    disputes = []
+    for entry in label:
+        same_series = tuple(link for link in hardcover if link.key == entry.key)
+        if not same_series:
+            disputes.append(Dispute(ANOTHER_SERIES, entry, tuple(hardcover)))
+        elif not any(link.position is None or _same_place(entry, link) for link in same_series):
+            disputes.append(Dispute(ANOTHER_POSITION, entry, same_series))
+    return disputes
+
+
+def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
+    if claims is None:
+        return NOT_SETTLED
+    entry = dispute.label
+    if dispute.kind == ANOTHER_POSITION:
+        positions = {claim.position for claim in claims if claim.key == entry.key and claim.position is not None}
+        for_label = entry.position in positions
+        for_hardcover = any(link.position in positions for link in dispute.hardcover)
+        if for_label != for_hardcover:
+            return HARDCOVER_OUTVOTED if for_label else LABEL_OUTVOTED
+        return NO_TWO_AGREE
+    if any(claim.key == entry.key and claim.position in (None, entry.position) for claim in claims):
+        return SECOND_NAME
+    for link in dispute.hardcover:
+        for claim in claims:
+            if claim.key == link.key and (claim.position is None or link.position in (None, claim.position)):
+                return LABEL_OUTVOTED
+    return NO_TWO_AGREE
+
+
+def plan_links(
+    label: Sequence[SeriesLink],
+    hardcover: Sequence[SeriesLink] | None,
+    claims: Sequence[SeriesClaim] | None = None,
+) -> SeriesPlan:
+    """The series links to store for one book.
+
+    Args:
+        label: The entries of the title's label (`names.label_links`); empty for a bare title.
+        hardcover: Hardcover's links (`names.hardcover_links`). None or empty is no answer.
+        claims: Open Library's series for the book (`names.open_library_claims`); None when
+            it gave no answer. Read only when there is a dispute.
+    """
+    label = list(label)
+    if not hardcover:
+        return SeriesPlan(tuple(label))
+    by_key = {entry.key: entry for entry in label}
+    links = []
+    for link in hardcover:
+        entry = by_key.get(link.key)
+        if entry is not None and link.position is None:
+            # One side has the series with no position: the other's is taken.
+            link = replace(
+                link,
+                position=entry.position,
+                position_end=entry.position_end,
+                position_text=entry.position_text,
+                is_compilation=link.is_compilation or entry.is_compilation,
+            )
+        links.append(link)
+    disputes = find_disputes(label, hardcover)
+    if not disputes:
+        return SeriesPlan(tuple(links))
+    rulings = tuple(Ruling(dispute, _rule(dispute, claims)) for dispute in disputes)
+    an_entry_agrees = len(disputes) < len(label)
+    if any(ruling.outcome in OPEN_OUTCOMES for ruling in rulings) and not an_entry_agrees:
+        return SeriesPlan((), rulings)
+    for ruling in rulings:
+        entry = ruling.dispute.label
+        if ruling.dispute.kind == ANOTHER_SERIES:
+            if ruling.outcome == SECOND_NAME:
+                links.append(replace(entry, agreed_with=OPEN_LIBRARY))
+        elif ruling.outcome == HARDCOVER_OUTVOTED:
+            links = [
+                replace(
+                    link,
+                    position=entry.position,
+                    position_end=entry.position_end,
+                    position_text=entry.position_text,
+                    is_compilation=entry.is_compilation,
+                    source=entry.source,
+                    agreed_with=OPEN_LIBRARY,
+                )
+                if link.key == entry.key
+                else link
+                for link in links
+            ]
+        elif ruling.outcome in OPEN_OUTCOMES:
+            links = [link for link in links if link.key != entry.key]
+    return SeriesPlan(tuple(links), rulings)
+
+
+def _place(link: SeriesLink) -> str:
+    return f"{link.name!r} #{link.position_text or '?'}"
+
+
+def describe(plan: SeriesPlan) -> list[str]:
+    """One line per ruling, for a log or a report: series names and positions only."""
+    return [
+        f"{ruling.dispute.kind} {_place(ruling.dispute.label)} vs Hardcover "
+        f"{', '.join(_place(link) for link in ruling.dispute.hardcover)}: {ruling.outcome}"
+        for ruling in plan.rulings
+    ]

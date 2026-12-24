@@ -1,0 +1,581 @@
+"""Every write of the `series` and `work_series` tables (GH #300, ADR-103).
+
+INVARIANT: this module is the only writer of both tables (after the migration that creates
+them). A book's links reach the database through `write_work_links`; the works-merge tool
+moves and drops a losing work's links through `move_link` and `delete_link`
+(etl/series_link_merge.py). Nothing here calls a model, the network or an embedder, and no
+function commits: the caller owns the transaction.
+
+WHICH ROW A LINK BELONGS TO (the design's rules R1 to R8):
+
+- R1. A Hardcover series id is the identity. A link that carries one belongs to the row with
+  that id, whatever the names; the stored name is display text and is not changed.
+- R2. A link with no id (from a title label) belongs to a row whose `match_key` or one of whose
+  `alias_keys` is the link's key (`names.series_key`) AND that already holds a work sharing an
+  Author-credited author with the work being linked (authors compared by the catalog lookup's
+  name fold, `two_phase._author_key`). Between several such rows: one Hardcover knows, then
+  the oldest.
+- R4. A Hardcover series with no row yet ADOPTS the author's id-less row of the same key: the
+  row takes the id and Hardcover's name, and its old key becomes an alias. So a series first
+  seen in a label and later met in Hardcover stays one row.
+- R5, R6. Otherwise a new row. No edit distance, no embeddings; a name never matches across
+  authors.
+- R8. Before it reads anything, `write_work_links` takes a transaction-scoped advisory lock
+  on each link's key, in sorted order, so two creators of one series wait for each other and
+  the second sees the first's row. The UNIQUE constraint on `hardcover_series_id` is the
+  backstop: the insert does nothing on a conflict and the winner's row is read again.
+
+WHAT A LATER WRITE CHANGES. It adds links the work does not have. It upgrades the work's own
+label link to a Hardcover one when the two give the same place (or the label link has none).
+It never changes the position of an existing link, and never touches a link that a second
+source settled (`agreed_with`) or that an operator wrote. It never removes a link: a pass
+that saw no series says nothing about the ones stored.
+
+SCHEMA (CLAUDE.md rule 11). Code that reaches this module can run against a database that
+does not have the tables yet: the works-merge tool by design, and the write path during a
+deploy that is ahead of its migration. So:
+- every statement here names its columns, on the Core tables (`SERIES`, `WORK_SERIES`); the
+  ORM models are never loaded as entities;
+- `write_work_links` asks `tables_exist` first and writes nothing, with a warning, when they
+  do not; the merge helpers are called only after `series_link_merge.has_series_tables`.
+test/integration/test_series_pre_migration_db.py drops both tables and runs the paths.
+
+Residuals, named so nobody assumes otherwise:
+- A series row's `name` and `main_books_count` are as of its first write (or its adoption).
+  Nothing refreshes them when Hardcover changes.
+- Two imports that create one id-less series at the same moment under names that fold to
+  DIFFERENT keys make two rows (the lock is on the key). The author's later books then match
+  one of them; a later report must list same-author rows worth merging.
+- Adoption changes a row another transaction may be reading by its old key. Within one
+  transaction the key lock covers both keys only when they are equal; an adoption that also
+  changes the key (through an alias) is not serialized against a creator using the old key.
+- A link whose stored position differs from what a source says now is left as it is, and
+  nothing records the difference here. The backfill's dry run is what will report it.
+- `order_*` columns are not written by anything yet: every row counts as "order matters".
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from agentic_librarian.db.get_or_create import advisory_xact_lock
+from agentic_librarian.db.models import Author, Base, WorkContributor
+from agentic_librarian.series.names import HARDCOVER, TITLE_LABEL, SeriesLink
+
+logger = logging.getLogger(__name__)
+
+# Core tables, not the ORM models: nothing here can entity-load a table that may not exist.
+SERIES = Base.metadata.tables["series"]
+WORK_SERIES = Base.metadata.tables["work_series"]
+MIGRATION = "e1f2a3b4c5d6"
+
+# pg_advisory_xact_lock(namespace, hashtext(key)); see db/get_or_create.py for the other classes.
+SERIES_LOCK_NAMESPACE = 300
+AUTHOR_ROLE = "Author"
+
+TABLES_MISSING = "tables_missing"
+
+
+@dataclass(frozen=True)
+class SeriesRow:
+    """A stored series as the plan reads it.
+
+    Attributes:
+        author_keys: The folded names of every Author-credited author of the works it holds.
+        created_at: None for a row planned in this call and not stored yet.
+    """
+
+    id: UUID
+    name: str
+    match_key: str
+    alias_keys: tuple[str, ...]
+    hardcover_series_id: int | None
+    author_keys: frozenset[str]
+    created_at: datetime | None = None
+
+    def answers_to(self, key: str) -> bool:
+        return key == self.match_key or key in self.alias_keys
+
+
+@dataclass(frozen=True)
+class StoredLink:
+    """A link the work already has."""
+
+    series_id: UUID
+    position: Decimal | None
+    position_end: Decimal | None
+    source: str
+    agreed_with: str | None
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """What `plan_writes` reads of the database: the work's Author-credited authors (folded),
+    the series rows its links could belong to, and the links it already has."""
+
+    work_author_keys: frozenset[str]
+    series: tuple[SeriesRow, ...] = ()
+    links: tuple[StoredLink, ...] = ()
+
+
+@dataclass(frozen=True)
+class CreateSeries:
+    series_id: UUID
+    name: str
+    match_key: str
+    hardcover_series_id: int | None
+    main_books_count: int | None
+
+
+@dataclass(frozen=True)
+class AdoptSeries:
+    """An id-less row takes a Hardcover id, Hardcover's name and key; `alias_keys` is the
+    row's whole new alias list (its old ones and its old key, less the new key)."""
+
+    series_id: UUID
+    hardcover_series_id: int
+    name: str
+    match_key: str
+    alias_keys: tuple[str, ...]
+    main_books_count: int | None
+
+
+@dataclass(frozen=True)
+class AddLink:
+    series_id: UUID
+    link: SeriesLink
+
+
+@dataclass(frozen=True)
+class UpgradeLink:
+    """The work's unsettled label link to this series becomes Hardcover's."""
+
+    series_id: UUID
+    link: SeriesLink
+
+
+Operation = CreateSeries | AdoptSeries | AddLink | UpgradeLink
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    """What one `write_work_links` did. `skipped` is `TABLES_MISSING` when nothing was written
+    because the tables do not exist; `links_lost_to_a_race` counts links whose insert met a
+    row a concurrent writer had just stored (that row is kept)."""
+
+    series_created: int = 0
+    series_adopted: int = 0
+    links_added: int = 0
+    links_upgraded: int = 0
+    links_lost_to_a_race: int = 0
+    skipped: str | None = None
+
+
+# --- the plan (pure) ----------------------------------------------------------------------------
+
+
+def _by_name(rows: Sequence[SeriesRow], key: str, authors: frozenset[str]) -> list[SeriesRow]:
+    """The rows that answer to `key` and hold a book by one of `authors` (R2), best first: a
+    row Hardcover knows, then the oldest; a row planned in this call last."""
+    found = [row for row in rows if row.answers_to(key) and row.author_keys & authors]
+    return sorted(
+        found,
+        key=lambda row: (
+            row.hardcover_series_id is None,
+            row.created_at is None,
+            row.created_at.timestamp() if row.created_at else 0.0,
+            str(row.id),
+        ),
+    )
+
+
+def _upgradable(stored: StoredLink, link: SeriesLink) -> bool:
+    if stored.source != TITLE_LABEL or stored.agreed_with is not None or link.source != HARDCOVER:
+        return False
+    return stored.position is None or (stored.position, stored.position_end) == (link.position, link.position_end)
+
+
+def plan_writes(
+    catalog: Catalog, links: Iterable[SeriesLink], *, new_id: Callable[[], UUID] = uuid4
+) -> list[Operation]:
+    """What storing `links` for one work does, as operations in order. Pure.
+
+    Args:
+        catalog: The database as `load_catalog` read it for this work and these links.
+        links: The links to store (`compare.plan_links`), in order; a link with no key is
+            left out, and of two that resolve to one series row the first is the link.
+        new_id: Makes the id of a new series row.
+    """
+    operations: list[Operation] = []
+    rows = list(catalog.series)
+    stored = {link.series_id: link for link in catalog.links}
+    done: set[UUID] = set()
+    for link in links:
+        if not link.key:
+            continue
+        if link.hardcover_series_id is not None:
+            row = next((r for r in rows if r.hardcover_series_id == link.hardcover_series_id), None)
+            if row is None:
+                adoptable = [
+                    r for r in _by_name(rows, link.key, catalog.work_author_keys) if r.hardcover_series_id is None
+                ]
+                if adoptable:
+                    old = adoptable[0]
+                    aliases = tuple(dict.fromkeys(k for k in (*old.alias_keys, old.match_key) if k != link.key))
+                    row = replace(
+                        old,
+                        hardcover_series_id=link.hardcover_series_id,
+                        name=link.name,
+                        match_key=link.key,
+                        alias_keys=aliases,
+                    )
+                    rows[rows.index(old)] = row
+                    operations.append(
+                        AdoptSeries(
+                            row.id, link.hardcover_series_id, link.name, link.key, aliases, link.main_books_count
+                        )
+                    )
+        else:
+            row = next(iter(_by_name(rows, link.key, catalog.work_author_keys)), None)
+        if row is None:
+            row = SeriesRow(new_id(), link.name, link.key, (), link.hardcover_series_id, catalog.work_author_keys)
+            rows.append(row)
+            operations.append(
+                CreateSeries(row.id, link.name, link.key, link.hardcover_series_id, link.main_books_count)
+            )
+        if row.id in done:
+            continue
+        done.add(row.id)
+        held = stored.get(row.id)
+        if held is None:
+            operations.append(AddLink(row.id, link))
+        elif _upgradable(held, link):
+            operations.append(UpgradeLink(row.id, link))
+    return operations
+
+
+# --- the statements -----------------------------------------------------------------------------
+
+
+def candidate_series_statement(*, hardcover_ids: Sequence[int], keys: Sequence[str]):
+    """The series rows a set of links could belong to: by Hardcover id, by key, or by alias."""
+    return select(
+        SERIES.c.id,
+        SERIES.c.name,
+        SERIES.c.match_key,
+        SERIES.c.alias_keys,
+        SERIES.c.hardcover_series_id,
+        SERIES.c.created_at,
+    ).where(
+        or_(
+            SERIES.c.hardcover_series_id.in_(list(hardcover_ids)),
+            SERIES.c.match_key.in_(list(keys)),
+            SERIES.c.alias_keys.overlap(list(keys)),
+        )
+    )
+
+
+def series_authors_statement(series_ids: Sequence[UUID]):
+    """(series id, author name) for every Author credit of every work linked to the series."""
+    return (
+        select(WORK_SERIES.c.series_id, Author.name)
+        .select_from(WORK_SERIES)
+        .join(WorkContributor, WorkContributor.work_id == WORK_SERIES.c.work_id)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WORK_SERIES.c.series_id.in_(list(series_ids)), WorkContributor.role == AUTHOR_ROLE)
+    )
+
+
+def work_authors_statement(work_id: UUID):
+    """The names of the work's Author-credited authors."""
+    return (
+        select(Author.name)
+        .select_from(WorkContributor)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id == work_id, WorkContributor.role == AUTHOR_ROLE)
+    )
+
+
+def work_links_statement(work_ids: Sequence[UUID]):
+    """Every link of the works, with explicit columns, in a stable order."""
+    return (
+        select(
+            WORK_SERIES.c.work_id,
+            WORK_SERIES.c.series_id,
+            WORK_SERIES.c.position,
+            WORK_SERIES.c.position_end,
+            WORK_SERIES.c.is_compilation,
+            WORK_SERIES.c.source,
+            WORK_SERIES.c.agreed_with,
+        )
+        .where(WORK_SERIES.c.work_id.in_(list(work_ids)))
+        .order_by(WORK_SERIES.c.work_id, WORK_SERIES.c.series_id)
+    )
+
+
+def create_series_statement(operation: CreateSeries):
+    return (
+        pg_insert(SERIES)
+        .values(
+            id=operation.series_id,
+            name=operation.name,
+            match_key=operation.match_key,
+            alias_keys=[],
+            hardcover_series_id=operation.hardcover_series_id,
+            main_books_count=operation.main_books_count,
+        )
+        .on_conflict_do_nothing(index_elements=[SERIES.c.hardcover_series_id])
+        .returning(SERIES.c.id)
+    )
+
+
+def adopt_series_statement(operation: AdoptSeries):
+    return (
+        update(SERIES)
+        .where(SERIES.c.id == operation.series_id, SERIES.c.hardcover_series_id.is_(None))
+        .values(
+            name=operation.name,
+            match_key=operation.match_key,
+            alias_keys=list(operation.alias_keys),
+            hardcover_series_id=operation.hardcover_series_id,
+            main_books_count=operation.main_books_count,
+        )
+    )
+
+
+def add_link_statement(work_id: UUID, series_id: UUID, link: SeriesLink):
+    return (
+        pg_insert(WORK_SERIES)
+        .values(
+            work_id=work_id,
+            series_id=series_id,
+            position=link.position,
+            position_end=link.position_end,
+            position_text=link.position_text,
+            is_compilation=link.is_compilation,
+            source=link.source,
+            agreed_with=link.agreed_with,
+        )
+        .on_conflict_do_nothing(index_elements=[WORK_SERIES.c.work_id, WORK_SERIES.c.series_id])
+    )
+
+
+def upgrade_link_statement(work_id: UUID, series_id: UUID, link: SeriesLink):
+    return (
+        update(WORK_SERIES)
+        .where(
+            WORK_SERIES.c.work_id == work_id,
+            WORK_SERIES.c.series_id == series_id,
+            WORK_SERIES.c.source == TITLE_LABEL,
+            WORK_SERIES.c.agreed_with.is_(None),
+        )
+        .values(
+            position=link.position,
+            position_end=link.position_end,
+            position_text=link.position_text,
+            is_compilation=link.is_compilation,
+            source=link.source,
+        )
+    )
+
+
+def move_link_statement(*, series_id: UUID, from_work: UUID, to_work: UUID):
+    return (
+        update(WORK_SERIES)
+        .where(WORK_SERIES.c.work_id == from_work, WORK_SERIES.c.series_id == series_id)
+        .values(work_id=to_work)
+    )
+
+
+def delete_link_statement(*, work_id: UUID, series_id: UUID):
+    return delete(WORK_SERIES).where(WORK_SERIES.c.work_id == work_id, WORK_SERIES.c.series_id == series_id)
+
+
+# --- reading and writing ------------------------------------------------------------------------
+
+
+def tables_exist(session: Session) -> bool:
+    """Whether both series tables exist in the database this session talks to (they do not
+    before migration e1f2a3b4c5d6). Asked of the session's own connection, so the answer
+    belongs to the transaction the write runs in."""
+    inspector = sa_inspect(session.connection())
+    return inspector.has_table(SERIES.name) and inspector.has_table(WORK_SERIES.name)
+
+
+def _author_keys(names: Iterable[str]) -> frozenset[str]:
+    # Imported here: two_phase imports etl.persist, which imports this module.
+    from agentic_librarian.enrichment.two_phase import _author_key
+
+    return frozenset(_author_key(name) for name in names if isinstance(name, str) and name.strip())
+
+
+def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -> Catalog:
+    """READ ONLY. What `plan_writes` needs to know to store `links` for `work_id`."""
+    hardcover_ids = sorted({link.hardcover_series_id for link in links if link.hardcover_series_id is not None})
+    keys = sorted({link.key for link in links if link.key})
+    found = session.execute(candidate_series_statement(hardcover_ids=hardcover_ids, keys=keys)).all()
+    authors: dict[UUID, set[str]] = {row.id: set() for row in found}
+    if found:
+        for series_id, name in session.execute(series_authors_statement([row.id for row in found])).all():
+            authors[series_id].add(name)
+    stored = session.execute(work_links_statement([work_id])).all()
+    return Catalog(
+        work_author_keys=_author_keys(session.execute(work_authors_statement(work_id)).scalars()),
+        series=tuple(
+            SeriesRow(
+                id=row.id,
+                name=row.name,
+                match_key=row.match_key,
+                alias_keys=tuple(row.alias_keys or ()),
+                hardcover_series_id=row.hardcover_series_id,
+                author_keys=_author_keys(authors[row.id]),
+                created_at=row.created_at,
+            )
+            for row in found
+        ),
+        links=tuple(
+            StoredLink(row.series_id, row.position, row.position_end, row.source, row.agreed_with) for row in stored
+        ),
+    )
+
+
+def apply_writes(session: Session, work_id: UUID, operations: Sequence[Operation]) -> WriteResult:
+    """Execute a plan. A series another transaction created first (same Hardcover id) is
+    read again and used; a link another transaction stored first is kept as it is."""
+    created = adopted = added = upgraded = lost = 0
+    actual: dict[UUID, UUID] = {}
+    for operation in operations:
+        if isinstance(operation, CreateSeries):
+            stored_id = session.execute(create_series_statement(operation)).scalar()
+            if stored_id is None:
+                stored_id = session.execute(
+                    select(SERIES.c.id).where(SERIES.c.hardcover_series_id == operation.hardcover_series_id)
+                ).scalar_one()
+                actual[operation.series_id] = stored_id
+            else:
+                created += 1
+        elif isinstance(operation, AdoptSeries):
+            adopted += session.execute(adopt_series_statement(operation)).rowcount
+        elif isinstance(operation, AddLink):
+            series_id = actual.get(operation.series_id, operation.series_id)
+            stored = session.execute(add_link_statement(work_id, series_id, operation.link)).rowcount
+            added += stored
+            lost += 1 - stored
+        else:
+            upgraded += session.execute(upgrade_link_statement(work_id, operation.series_id, operation.link)).rowcount
+    return WriteResult(created, adopted, added, upgraded, lost)
+
+
+def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -> WriteResult:
+    """Store a work's series links (the rules in the module docstring). Does not commit.
+
+    Args:
+        session: An open session; the caller owns the transaction.
+        work_id: The work, already stored (flushed) with its contributors.
+        links: The links to store (`compare.plan_links(...).links`). Empty writes nothing.
+
+    Returns:
+        What was written. `skipped == TABLES_MISSING` when the database has no series tables
+        yet: nothing is locked, read or written, and a warning names the migration.
+    """
+    links = [link for link in links if link.key]
+    if not links:
+        return WriteResult()
+    if not tables_exist(session):
+        logger.warning(
+            "series links not stored for work %s: the series tables do not exist (migration %s is not applied)",
+            work_id,
+            MIGRATION,
+        )
+        return WriteResult(skipped=TABLES_MISSING)
+    for key in sorted({link.key for link in links}):
+        advisory_xact_lock(session, SERIES_LOCK_NAMESPACE, key)
+    return apply_writes(session, work_id, plan_writes(load_catalog(session, work_id, links), links))
+
+
+# --- for the works-merge tool ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LinkPlace:
+    """Where a stored link puts its work in a series: what two works must share to be the
+    same volume."""
+
+    position: Decimal | None
+    position_end: Decimal | None
+    is_compilation: bool
+
+    @property
+    def placed(self) -> bool:
+        return self.position is not None
+
+    def describe(self) -> str:
+        if self.position is None:
+            return "no position"
+        text = f"#{self.position.normalize():f}"
+        if self.position_end is not None:
+            text += f"-{self.position_end.normalize():f}"
+        return text + (" (a compilation)" if self.is_compilation and self.position_end is None else "")
+
+
+def links_of_works(session: Session, work_ids: Sequence[UUID]) -> dict[UUID, dict[UUID, LinkPlace]]:
+    """READ ONLY. Each work's links as {series id: place}; a work with none has an empty dict."""
+    out: dict[UUID, dict[UUID, LinkPlace]] = {work_id: {} for work_id in work_ids}
+    if not work_ids:
+        return out
+    for row in session.execute(work_links_statement(work_ids)).all():
+        out[row.work_id][row.series_id] = LinkPlace(row.position, row.position_end, bool(row.is_compilation))
+    return out
+
+
+def all_links(session: Session) -> dict[UUID, dict[UUID, LinkPlace]]:
+    """READ ONLY. Every link in the catalog as {work id: {series id: place}}."""
+    out: dict[UUID, dict[UUID, LinkPlace]] = {}
+    statement = select(
+        WORK_SERIES.c.work_id,
+        WORK_SERIES.c.series_id,
+        WORK_SERIES.c.position,
+        WORK_SERIES.c.position_end,
+        WORK_SERIES.c.is_compilation,
+    ).order_by(WORK_SERIES.c.work_id, WORK_SERIES.c.series_id)
+    for row in session.execute(statement).all():
+        out.setdefault(row.work_id, {})[row.series_id] = LinkPlace(
+            row.position, row.position_end, bool(row.is_compilation)
+        )
+    return out
+
+
+def series_names(session: Session, series_ids: Iterable[UUID]) -> dict[UUID, str]:
+    """READ ONLY. The display name of each series, for a report."""
+    ids = sorted(set(series_ids), key=str)
+    if not ids:
+        return {}
+    return dict(session.execute(select(SERIES.c.id, SERIES.c.name).where(SERIES.c.id.in_(ids))).all())
+
+
+def move_link(session: Session, *, series_id: UUID, from_work: UUID, to_work: UUID) -> int:
+    """Re-point one link from a work that is about to be deleted to the work that stays.
+
+    Returns:
+        1, or 0 when the link is gone.
+    """
+    return session.execute(move_link_statement(series_id=series_id, from_work=from_work, to_work=to_work)).rowcount
+
+
+def delete_link(session: Session, *, work_id: UUID, series_id: UUID) -> int:
+    """Delete one link.
+
+    Returns:
+        1, or 0 when the link is gone.
+    """
+    return session.execute(delete_link_statement(work_id=work_id, series_id=series_id)).rowcount

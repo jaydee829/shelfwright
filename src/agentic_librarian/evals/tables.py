@@ -32,6 +32,10 @@ CATALOG_TABLES: frozenset[str] = frozenset(
         # Matching treats a work as style-tagged only when a TAGGED record exists
         # (style_vocab/reads.py); without these rows the copied tags would be ignored.
         "style_scout_records",
+        # GH #300: a book's series and its position in each. Catalog data only (names, ids
+        # and positions from Hardcover, Open Library and title labels; no reader column).
+        "series",
+        "work_series",
     }
 )
 

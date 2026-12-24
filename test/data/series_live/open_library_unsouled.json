@@ -1,0 +1,102 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "Unsouled (Cradle, #1)",
+  "author": "Will Wight",
+  "format": "paperback"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "Unsouled",
+    "fields": "key,title,subtitle,author_name,first_publish_year,series_key,series_name,series_position",
+    "limit": 10,
+    "author": "Will Wight"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 5,
+    "docs": [
+     {
+      "key": "/works/OL20781727W",
+      "title": "Unsouled",
+      "author_name": [
+       "Will Wight"
+      ],
+      "first_publish_year": 2017
+     },
+     {
+      "key": "/works/OL36392741W",
+      "title": "Unsouled",
+      "author_name": [
+       "Will Wight"
+      ],
+      "first_publish_year": 2023
+     },
+     {
+      "key": "/works/OL44616709W",
+      "title": "Unsouled",
+      "author_name": [
+       "Will Wight"
+      ],
+      "first_publish_year": 2023
+     },
+     {
+      "key": "/works/OL37935050W",
+      "title": "Unsouled : Cradle",
+      "author_name": [
+       "Will Wight"
+      ],
+      "first_publish_year": 2021
+     },
+     {
+      "key": "/works/OL32733864W",
+      "title": "Unsouled",
+      "author_name": [
+       "Will L. Wight"
+      ],
+      "first_publish_year": 2023
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL20781727W/editions.json",
+   "params": {
+    "limit": 50
+   },
+   "status": 200,
+   "body": {
+    "size": 2,
+    "entries": [
+     {
+      "title": "Unsouled : Cradle",
+      "subtitle": "Volume One",
+      "isbn_13": [
+       "9781734958171"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2021"
+     },
+     {
+      "title": "Unsouled",
+      "isbn_13": [
+       "9780989671767"
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 292,
+      "publish_date": "Jun 14, 2017",
+      "series": [
+       "Cradle, Volume 1"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

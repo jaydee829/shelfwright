@@ -1,0 +1,294 @@
+"""GH #300: the title label against Hardcover's links, and the two-of-three vote.
+
+One case per line of the design's "Not a disagreement" list and per row of its two-of-three
+table. Every case asserts every stored link and every ruling (CLAUDE.md rule 1)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+
+from agentic_librarian.series import compare
+from agentic_librarian.series.compare import (
+    ANOTHER_POSITION,
+    ANOTHER_SERIES,
+    HARDCOVER_OUTVOTED,
+    LABEL_OUTVOTED,
+    NO_TWO_AGREE,
+    NOT_SETTLED,
+    SECOND_NAME,
+)
+from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, TITLE_LABEL, SeriesClaim, SeriesLink, series_key
+
+
+def hc(name: str, position, series_id: int, **more) -> SeriesLink:
+    place = None if position is None else Decimal(str(position))
+    return SeriesLink(
+        name=name,
+        key=series_key(name),
+        position=place,
+        position_text=None if place is None else str(position),
+        source=HARDCOVER,
+        hardcover_series_id=series_id,
+        **more,
+    )
+
+
+def label(name: str, position, end=None) -> SeriesLink:
+    return SeriesLink(
+        name=name,
+        key=series_key(name),
+        position=Decimal(str(position)),
+        position_end=None if end is None else Decimal(str(end)),
+        position_text=str(position) if end is None else f"{position}-{end}",
+        is_compilation=end is not None,
+        source=TITLE_LABEL,
+    )
+
+
+def claim(name: str, position=None) -> SeriesClaim:
+    return SeriesClaim(series_key(name), None if position is None else Decimal(str(position)))
+
+
+DISCWORLD = hc("Discworld", 8, 1018, main_books_count=41)
+CITY_WATCH = hc("Discworld - Ankh-Morpork City Watch", 1, 11094, main_books_count=8)
+CRADLE_4 = hc("Cradle", 4, 2001)
+PETER_GRANT = hc("Peter Grant", 1, 2002)
+
+
+def outcomes(plan: compare.SeriesPlan) -> list[tuple[str, str, str]]:
+    return [(ruling.dispute.kind, ruling.dispute.label.key, ruling.outcome) for ruling in plan.rulings]
+
+
+# --- one source only ----------------------------------------------------------------------------
+
+
+def test_with_no_label_hardcovers_links_are_all_stored():
+    plan = compare.plan_links([], [DISCWORLD, CITY_WATCH])
+    assert plan.links == (DISCWORLD, CITY_WATCH)
+    assert plan.rulings == ()
+    assert plan.withheld is False
+
+
+@pytest.mark.parametrize("hardcover", [None, []])
+def test_with_no_answer_from_hardcover_the_label_is_used_alone(hardcover):
+    """No record, a refused record, a request that dropped its series part (None), or a record
+    that lists no series ([]): each is "no answer", never "in no series"."""
+    entries = [label("Discworld", 8), label("City Watch", 1)]
+    plan = compare.plan_links(entries, hardcover)
+    assert plan.links == tuple(entries)
+    assert all(link.source == TITLE_LABEL and link.agreed_with is None for link in plan.links)
+    assert plan.rulings == ()
+
+
+def test_neither_source_has_a_series():
+    assert compare.plan_links([], None) == compare.SeriesPlan(links=())
+
+
+# --- not a disagreement -------------------------------------------------------------------------
+
+
+def test_the_label_names_one_of_several_series_hardcover_lists():
+    """Label "(Discworld, #8)"; Hardcover has Discworld #8 and City Watch #1. Both are stored."""
+    plan = compare.plan_links([label("Discworld", 8)], [DISCWORLD, CITY_WATCH])
+    assert plan.links == (DISCWORLD, CITY_WATCH)
+    assert plan.rulings == ()
+    assert compare.find_disputes([label("Discworld", 8)], [DISCWORLD, CITY_WATCH]) == []
+
+
+def test_names_that_differ_only_by_what_the_key_drops_agree():
+    empyrean = hc("The Empyrean", 1, 3001)
+    plan = compare.plan_links([label("Empyrean", 1)], [empyrean])
+    assert plan.links == (empyrean,)
+    assert plan.rulings == ()
+
+
+def test_hardcover_has_the_series_with_no_position_and_the_label_gives_one():
+    """The position is taken; the link stays Hardcover's (its id says which series)."""
+    unplaced = hc("The Empyrean", None, 3001)
+    plan = compare.plan_links([label("The Empyrean", 2)], [unplaced])
+    assert plan.links == (replace(unplaced, position=Decimal("2"), position_text="2"),)
+    assert plan.rulings == ()
+
+
+def test_one_position_written_two_ways_agrees():
+    assert compare.plan_links([label("Cradle", "4")], [hc("Cradle", 4.0, 2001)]).rulings == ()
+    omnibus = hc("Dune", 1, 4001, position_end=Decimal("3"), is_compilation=True)
+    plan = compare.plan_links([label("Dune", 1, 3)], [omnibus])
+    assert plan.links == (omnibus,)
+    assert plan.rulings == ()
+
+
+# --- the two disputes ---------------------------------------------------------------------------
+
+
+def test_another_position_is_a_dispute():
+    (dispute,) = compare.find_disputes([label("Cradle", 3)], [CRADLE_4, DISCWORLD])
+    assert (dispute.kind, dispute.label.key, dispute.hardcover) == (ANOTHER_POSITION, "cradle", (CRADLE_4,))
+
+
+def test_a_single_volume_against_a_range_from_the_same_start_is_a_dispute():
+    """Book 1 and the omnibus 1-3 are two different volumes."""
+    omnibus = hc("Dune", 1, 4001, position_end=Decimal("3"), is_compilation=True)
+    (dispute,) = compare.find_disputes([label("Dune", 1)], [omnibus])
+    assert dispute.kind == ANOTHER_POSITION
+
+
+def test_another_series_is_a_dispute_against_all_of_hardcovers_links():
+    (dispute,) = compare.find_disputes([label("Rivers of London", 1)], [PETER_GRANT])
+    assert (dispute.kind, dispute.label.key, dispute.hardcover) == (ANOTHER_SERIES, "rivers of london", (PETER_GRANT,))
+
+
+# --- two of three: another position -------------------------------------------------------------
+
+
+def test_position_dispute_open_library_sides_with_hardcover():
+    plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4], (claim("Cradle", 4),))
+    assert plan.links == (CRADLE_4,)
+    assert outcomes(plan) == [(ANOTHER_POSITION, "cradle", LABEL_OUTVOTED)]
+    assert plan.withheld is False
+
+
+def test_position_dispute_open_library_sides_with_the_label():
+    """All of Hardcover's links, but this series at the label's position: the label is the
+    link's source, Open Library the source that agreed, and Hardcover's id still says which
+    series it is."""
+    plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4, DISCWORLD], (claim("Cradle Series", 3),))
+    assert plan.links == (
+        replace(CRADLE_4, position=Decimal("3"), position_text="3", source=TITLE_LABEL, agreed_with=OPEN_LIBRARY),
+        DISCWORLD,
+    )
+    assert plan.links[0].hardcover_series_id == 2001
+    assert outcomes(plan) == [(ANOTHER_POSITION, "cradle", HARDCOVER_OUTVOTED)]
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        (),  # Open Library holds the book and lists no series
+        (claim("Cradle", 7),),  # a third position
+        (claim("Cradle"),),  # the series with no position: a subject cannot settle a position
+        (claim("Sacred Beasts", 3),),  # another series at the label's number
+        (claim("Cradle", 3), claim("Cradle", 4)),  # its editions say both
+    ],
+)
+def test_position_dispute_no_two_agree_stores_nothing_for_the_book(claims):
+    """None of the book's links, Hardcover's undisputed ones included."""
+    plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4, DISCWORLD], claims)
+    assert plan.links == ()
+    assert outcomes(plan) == [(ANOTHER_POSITION, "cradle", NO_TWO_AGREE)]
+    assert plan.withheld is True
+
+
+# --- two of three: another series ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("claims", [(claim("Peter Grant", 1),), (claim("Peter Grant"),)])
+def test_series_dispute_open_library_names_hardcovers_series(claims):
+    plan = compare.plan_links([label("Rivers of London", 1)], [PETER_GRANT], claims)
+    assert plan.links == (PETER_GRANT,)
+    assert outcomes(plan) == [(ANOTHER_SERIES, "rivers of london", LABEL_OUTVOTED)]
+
+
+@pytest.mark.parametrize("claims", [(claim("Rivers of London", 1),), (claim("Rivers of London"),)])
+def test_series_dispute_open_library_names_the_labels_series(claims):
+    """Nothing contradicts Hardcover (a book can be in several series), so both are stored,
+    and the report line is where a second name for one series is seen."""
+    entry = label("Rivers of London", 1)
+    plan = compare.plan_links([entry], [PETER_GRANT], claims)
+    assert plan.links == (PETER_GRANT, replace(entry, agreed_with=OPEN_LIBRARY))
+    assert plan.links[1].hardcover_series_id is None
+    assert outcomes(plan) == [(ANOTHER_SERIES, "rivers of london", SECOND_NAME)]
+    assert plan.withheld is False
+
+
+def test_series_dispute_open_library_names_both_series():
+    entry = label("City Watch", 1)
+    plan = compare.plan_links([entry], [DISCWORLD, CITY_WATCH], (claim("Discworld", 8), claim("City Watch", 1)))
+    assert plan.links == (DISCWORLD, CITY_WATCH, replace(entry, agreed_with=OPEN_LIBRARY))
+    assert outcomes(plan) == [(ANOTHER_SERIES, "city watch", SECOND_NAME)]
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        (),
+        (claim("Folly Files", 1),),  # a series that is neither
+        (claim("Rivers of London", 2),),  # the label's series at another position
+        (claim("Peter Grant", 3),),  # Hardcover's series at another position
+    ],
+)
+def test_series_dispute_no_two_agree_stores_nothing_for_the_book(claims):
+    plan = compare.plan_links([label("Rivers of London", 1)], [PETER_GRANT], claims)
+    assert plan.links == ()
+    assert outcomes(plan) == [(ANOTHER_SERIES, "rivers of london", NO_TWO_AGREE)]
+    assert plan.withheld is True
+
+
+# --- no answer from Open Library ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("entry", "hardcover", "kind"),
+    [
+        (label("Cradle", 3), [CRADLE_4, DISCWORLD], ANOTHER_POSITION),
+        (label("Rivers of London", 1), [PETER_GRANT], ANOTHER_SERIES),
+    ],
+)
+def test_a_failed_open_library_request_is_not_settled_never_no_two_agree(entry, hardcover, kind):
+    """`claims=None` is "Open Library did not answer". It must never read as "Open Library
+    lists no series": the first leaves the book for the next dry run, the second for the owner."""
+    plan = compare.plan_links([entry], hardcover, None)
+    assert plan.links == ()
+    assert outcomes(plan) == [(kind, entry.key, NOT_SETTLED)]
+    assert plan.withheld is True
+
+
+# --- a label with two entries -------------------------------------------------------------------
+
+
+def test_one_entry_agrees_and_the_other_series_is_not_settled():
+    """The two sources already agree about the book, so Hardcover's other links are stored;
+    "nothing for that book" then means "nothing for that series"."""
+    plan = compare.plan_links([label("Discworld", 8), label("City Watch", 1)], [DISCWORLD, CITY_WATCH], None)
+    assert plan.links == (DISCWORLD, CITY_WATCH)
+    assert outcomes(plan) == [(ANOTHER_SERIES, "city watch", NOT_SETTLED)]
+    assert plan.withheld is True
+
+
+def test_one_entry_agrees_and_the_other_position_has_no_two_agreeing():
+    cradle, sacred = hc("Cradle", 4, 2001), hc("Sacred Arts", 1, 2003)
+    plan = compare.plan_links([label("Cradle", 3), label("Sacred Arts", 1)], [cradle, sacred], ())
+    assert plan.links == (sacred,)
+    assert outcomes(plan) == [(ANOTHER_POSITION, "cradle", NO_TWO_AGREE)]
+
+
+def test_both_entries_disputed_and_one_not_settled_stores_nothing():
+    plan = compare.plan_links([label("Cradle", 3), label("Sacred Arts", 1)], [CRADLE_4], (claim("Cradle", 3),))
+    assert plan.links == ()
+    assert outcomes(plan) == [
+        (ANOTHER_POSITION, "cradle", HARDCOVER_OUTVOTED),
+        (ANOTHER_SERIES, "sacred arts", NO_TWO_AGREE),
+    ]
+
+
+def test_both_entries_disputed_and_both_settled():
+    second = label("Sacred Arts", 1)
+    plan = compare.plan_links([label("Cradle", 3), second], [CRADLE_4], (claim("Cradle", 3), claim("Sacred Arts", 1)))
+    assert plan.links == (
+        replace(CRADLE_4, position=Decimal("3"), position_text="3", source=TITLE_LABEL, agreed_with=OPEN_LIBRARY),
+        replace(second, agreed_with=OPEN_LIBRARY),
+    )
+    assert [ruling.outcome for ruling in plan.rulings] == [HARDCOVER_OUTVOTED, SECOND_NAME]
+    assert plan.withheld is False
+
+
+# --- what the fast pass logs ------------------------------------------------------------------------
+
+
+def test_describe_names_each_ruling_without_any_reader_data():
+    plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4], ())
+    assert compare.describe(plan) == ["another_position 'Cradle' #3 vs Hardcover 'Cradle' #4: no_two_agree"]
+    assert compare.describe(compare.plan_links([], [DISCWORLD])) == []

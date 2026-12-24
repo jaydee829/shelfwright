@@ -87,10 +87,15 @@ SEARCH_LIMIT = 10
 MAX_PAGES = 100_000
 EDITIONS_LIMIT = 50
 
-_SEARCH_FIELDS = "key,title,subtitle,author_name,first_publish_year"
+# series_*: the work's own series link (GH #300), which the search returns as parallel lists.
+_SEARCH_FIELDS = "key,title,subtitle,author_name,first_publish_year,series_key,series_name,series_position"
 _ISBN_FIELDS = "key,title,subtitle,author_name,editions,editions.key,editions.title,editions.subtitle,editions.isbn"
 _ENGLISH = "/languages/eng"
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_WORK_KEY = re.compile(r"^/works/OL\d+W$")
+# Bounds on what one record carries of free text it does not interpret itself.
+MAX_SERIES_TEXTS = 20
+MAX_SERIES_TEXT_CHARS = 300
 
 
 @dataclass(frozen=True)
@@ -205,6 +210,18 @@ def _authors(doc: dict) -> list[dict]:
     return [{"name": name.strip(), "role": "Author"} for name in names if isinstance(name, str) and name.strip()]
 
 
+def _work_series(doc: dict) -> list[dict]:
+    """The work's series link as the search gives it: `series_name` and `series_position`,
+    two lists. A position is paired with a name only when there is one per name: a series
+    with no position would shift the others onto the wrong name."""
+    names = [name for name in doc.get("series_name") or [] if isinstance(name, str) and name.strip()]
+    positions = doc.get("series_position") if isinstance(doc.get("series_position"), list) else []
+    paired = len(positions) == len(names) == len(doc.get("series_name") or [])
+    return [
+        {"name": name.strip(), "position": positions[index] if paired else None} for index, name in enumerate(names)
+    ]
+
+
 def _pages(value: object) -> int | None:
     # A string, float or bool, or a number no book has, would reach an integer column.
     if isinstance(value, int) and not isinstance(value, bool) and 0 < value < MAX_PAGES:
@@ -287,7 +304,8 @@ class OpenLibraryScout(APIScout):
         ]
         # max() keeps the first of equals: Open Library's own relevance order between equals.
         doc = docs[max(range(len(docs)), key=lambda index: ranks[index])]
-        edition = self._pick_edition(self._editions(doc.get("key")), format_val, asked=title, work=doc.get("title"))
+        editions = self._editions(doc.get("key"))
+        edition = self._pick_edition(editions, format_val, asked=title, work=doc.get("title"))
         year = doc.get("first_publish_year")
         published = edition.get("publish_date")
         return {
@@ -302,6 +320,14 @@ class OpenLibraryScout(APIScout):
             "publication_date": _iso_date(published),
             "original_publication_date": str(year) if isinstance(year, int) else None,
             "description": _text(edition.get("description")) or "",
+            # GH #300: what Open Library says of the book's series, from the two requests
+            # above. Read only to settle a disagreement between the title's label and
+            # Hardcover (series/compare.py), never as a source of series on its own.
+            "open_library_series": {
+                "work_key": doc.get("key"),
+                "work": _work_series(doc),
+                "editions": self._series_texts(editions, asked=title, work=doc.get("title")),
+            },
             # No genres: Open Library's subjects are free text ("nyt:young-adult=2012-01-22").
             "direct_candidate": any(is_direct_candidate(rank) for rank in ranks),
         }
@@ -333,18 +359,12 @@ class OpenLibraryScout(APIScout):
         want = medium(format_val)
         if not want:
             return {}
-        names = [name for name in dict.fromkeys((asked, search_title(asked), work)) if isinstance(name, str) and name]
+        names = OpenLibraryScout._book_names(asked, work)
 
         def fits(edition: dict) -> bool:
-            languages = _languages(edition)
-            if languages and _ENGLISH not in languages:
-                return False
             if medium(edition.get("physical_format")) != want:
                 return False
-            full = record_title(edition.get("title"), edition.get("subtitle"))
-            if not full or is_derivative(full, asked):
-                return False
-            return any(title_tier(full, name)[0] == DIRECT for name in names)
+            return OpenLibraryScout._is_this_book(edition, asked, names)
 
         def rank(edition: dict) -> tuple:
             return (
@@ -356,6 +376,59 @@ class OpenLibraryScout(APIScout):
 
         candidates = [edition for edition in editions if fits(edition)]
         return max(candidates, key=rank) if candidates else {}
+
+    @staticmethod
+    def _book_names(asked: str, work: object) -> list[str]:
+        """The titles an edition of the book may carry: as asked, as searched, and the work's."""
+        return [name for name in dict.fromkeys((asked, search_title(asked), work)) if isinstance(name, str) and name]
+
+    @staticmethod
+    def _is_this_book(edition: dict, asked: str, names: list[str]) -> bool:
+        """Whether an edition filed under the work is the book itself, in English or with no
+        language given: the title and language rule of `_pick_edition`, whatever the medium."""
+        languages = _languages(edition)
+        if languages and _ENGLISH not in languages:
+            return False
+        full = record_title(edition.get("title"), edition.get("subtitle"))
+        if not full or is_derivative(full, asked):
+            return False
+        return any(title_tier(full, name)[0] == DIRECT for name in names)
+
+    @classmethod
+    def _series_texts(cls, editions: list[dict], *, asked: str, work: object) -> list[str]:
+        """The free-text series of the editions that are this book (`_is_this_book`), each
+        text once, in edition order: "The Empyrean (#1)", "Cradle, Volume 1". Not from an
+        omnibus or a translation filed under the novel: its series text is another volume's
+        or another language's. Bounded, and not interpreted here (series/names.py does)."""
+        names = cls._book_names(asked, work)
+        texts: dict[str, None] = {}
+        for edition in editions:
+            if not cls._is_this_book(edition, asked, names):
+                continue
+            series = edition.get("series")
+            for text in [series] if isinstance(series, str) else series if isinstance(series, list) else []:
+                if isinstance(text, str) and text.strip() and len(text) <= MAX_SERIES_TEXT_CHARS:
+                    texts.setdefault(" ".join(text.split()))
+        return list(texts)[:MAX_SERIES_TEXTS]
+
+    def work_subjects(self, work_key: object) -> list[str]:
+        """The subjects of a work record: `GET /works/{id}.json` (GH #300). Some works carry
+        their series there and nowhere else ("series:The Mistborn Saga"). One request through
+        the gate, made only to settle a disagreement.
+
+        Returns:
+            The subjects that are text; empty for a work with none, or a work that is gone.
+
+        Raises:
+            ValueError: `work_key` is not a work key ("/works/OL...W"). Nothing is sent.
+            SourceUnavailableError: Open Library did not answer, or the call was not sent
+                (`SourceSkippedError`). Never read that as "no subjects".
+        """
+        if not isinstance(work_key, str) or not _WORK_KEY.match(work_key):
+            raise ValueError(f"not an Open Library work key: {work_key!r}")
+        data = self._fetch_json("GET", f"{BASE_URL}{work_key}.json")
+        subjects = (data or {}).get("subjects")
+        return [subject for subject in subjects if isinstance(subject, str)] if isinstance(subjects, list) else []
 
     def lookup_isbn(self, isbn: str) -> dict | None:
         """The edition Open Library files under `isbn`, with its work's title as an

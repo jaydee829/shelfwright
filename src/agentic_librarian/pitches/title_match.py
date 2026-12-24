@@ -37,6 +37,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from itertools import islice
+from typing import NamedTuple
 
 from agentic_librarian.enrichment.two_phase import _normalize
 
@@ -162,6 +163,52 @@ def series_label_positions(title: object) -> list[str]:
         return []
     entries = (_SERIES_ENTRY.match(part.strip()) for part in label["entries"].split(";"))
     return [re.sub(r"\s", "", entry["position"] + (entry["range"] or "")) for entry in entries if entry]
+
+
+class LabelEntry(NamedTuple):
+    """One entry of a title's series label, as written.
+
+    Attributes:
+        series: The series name.
+        position: The position, or the first one of a range ("1" of "#1-3").
+        position_end: The last position of a range; None for a single volume.
+    """
+
+    series: str
+    position: str
+    position_end: str | None
+
+
+def series_label_entries(title: object) -> list[LabelEntry]:
+    """The series a title's trailing Goodreads-style label names (GH #300), one entry per
+    series: [("The Empyrean", "1", None)] for "Fourth Wing (The Empyrean, #1)", two entries
+    for "(Discworld, #8; City Watch, #1)", ("The Lord of the Rings", "1", "3") for "#1-3".
+
+    The same label `without_series_label` removes (`_SERIES_LABEL`), read instead of dropped.
+    An entry that only numbers the title ("Saga (Book #2)") names no series and is left out.
+    Unlike `without_series_label`, "Saga (Saga, #2)" has an entry: the title alone is not
+    that book, and the label still says which series and volume it is.
+
+    Returns:
+        Empty for a title with no such label, an over-long title or a non-string.
+    """
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return []
+    label = _SERIES_LABEL.search(_compat(title))
+    if label is None:
+        return []
+    entries = []
+    for part in label["entries"].split(";"):
+        entry = _SERIES_ENTRY.match(part.strip())
+        if entry is None:
+            continue
+        series = entry["series"].strip(" ,")
+        words = _fold(series, strip_article=False).split()
+        if not words or all(word in _VOLUME_WORDS for word in words):
+            continue
+        end = re.sub(r"[\s\-–]", "", entry["range"]) if entry["range"] else None
+        entries.append(LabelEntry(series, entry["position"], end))
+    return entries
 
 
 def _forms(title: object, *, colons: bool) -> set[str]:
