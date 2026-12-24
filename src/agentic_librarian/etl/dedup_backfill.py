@@ -3064,7 +3064,11 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
     (editions -> to_read -> suggestions -> links -> contributors -> detected_duplicates -> Work
     deletes -> the survivor's title),
     matching the design spec's ordered steps. A survivor that is to take a title is checked in
-    front of the first write to still have the title the plan saw (`_refuse_stale_titles`). Every row lookup re-verifies against the session
+    front of the first write to still have the title the plan saw (`_refuse_stale_titles`).
+    The authors' blended profiles are recomputed after the last cluster, each author once, so
+    the count returned for them is the number of `recompute_author_profile:` tokens the fresh
+    plan holds (less an author whose row is gone, or whose every cluster was skipped as stale).
+    Every row lookup re-verifies against the session
     at apply time (session.get) and anything vanished since the fresh plan was composed a moment
     ago is counted under skipped_stale rather than raising — the ordinary "apply what was shown,
     tolerate the sub-second race" discipline every other gated tool in this module follows.
@@ -3137,11 +3141,16 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         "orphaned_authors_pointer": 0,
     }
 
+    # Authors whose blended profile is recomputed, gathered from each cluster as it is merged
+    # and recomputed once each after the last one (below).
+    recompute_author_ids: set[UUID] = set()
+
     for comp in fresh_compositions:
         survivor = session.get(Work, comp.survivor_id)
         if survivor is None:
             result["skipped_stale"] += 1
             continue
+        recompute_author_ids.update(comp.recompute_author_ids)
 
         # 1a. Whole-edition repoints.
         for eid in comp.repoint_edition_ids:
@@ -3378,11 +3387,15 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             result["retitle_survivor"] += 1
             session.flush()
 
-        # GH #72: with the losers gone and the survivor holding the merged tags and authors,
-        # recompute the blended profile of every author the plan named.
-        result["recompute_author_profile"] += style_tag_merge.recompute_author_profiles(
-            session, comp.recompute_author_ids
-        )
+    # GH #72: with the losers gone and the survivors holding the merged tags and authors,
+    # recompute the blended profile of every author the plan named. Once per author, after
+    # every cluster: the plan's `recompute_author_profile:` tokens name an author once however
+    # many clusters list them, and this count is that number. It was taken per cluster, so an
+    # author with books in several clusters was recomputed and counted once for each (prod,
+    # 2026-12-24: 16 tokens reviewed, 23 printed). A blend reads only its author's own works,
+    # all merged by now, so the profile stored is the one the last per-cluster pass stored.
+    if recompute_author_ids:
+        result["recompute_author_profile"] = style_tag_merge.recompute_author_profiles(session, recompute_author_ids)
 
     # Re-check the candidates gathered before the loop: an author now orphaned by THIS apply
     # (its only contributor links lived on losers this apply just deleted) — same predicate as

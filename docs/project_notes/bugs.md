@@ -12,6 +12,23 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
+- **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed
+  `recompute_author_profile 23`; the reviewed report held 16 `recompute_author_profile:<id>`
+  tokens. Nothing was skipped and every other count matched, so it read as the apply doing
+  work nobody reviewed.
+- **Root Cause**: two units of counting. The tokens are a set over all clusters
+  (`works_merge_tokens`): an author once. The apply recomputed and counted per cluster
+  (`apply_works_merge`): an author with books in several clusters once for each. The report's
+  own per-cluster lists (`recompute_author_profiles=[...]`) hold 23 entries, 16 distinct. No
+  author was recomputed that the report did not name; the repeats were wasted work only.
+- **Solution**: the apply gathers the authors of the clusters it merged and recomputes each
+  once, after the last cluster; the printed count is the number of tokens. Runbook step 3 says
+  what to expect.
+- **Prevention**: a count an operator compares with the reviewed report must count what the
+  report's tokens count. The CLI round-trip test seeds one author in two clusters and asserts
+  the printed number equals the number of tokens.
+
 ### 2026-12-24 - A deep-pass redirect row could make a kind-label pair mergeable with no review (GH #285)
 - **Issue**: a `detected_duplicates` row with `source=deep_pass_redirect` between "X" and
   "X: A Novel" made the pair an applyable `works_detected_duplicates` cluster, though the tool

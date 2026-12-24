@@ -1178,6 +1178,85 @@ def test_the_apply_refuses_before_any_write_when_the_survivors_title_is_not_the_
     assert session.loaded == [] and session.flushes == 0
 
 
+# --- the apply's counts are the plan's -----------------------------------------------------------
+
+
+def test_the_apply_recomputes_and_counts_each_author_once_as_the_plan_names_them(monkeypatch, tmp_path):
+    """Prod, 2026-12-24: the reviewed report held 16 `recompute_author_profile:` tokens and the
+    apply printed `recompute_author_profile 23`. The merge was right; the two numbers counted
+    different things. A token names an author once, however many clusters list them; the apply
+    recomputed, and counted, the author once per cluster.
+
+    Two clusters by one author, the second co-written: three entries in the composition lists,
+    two tokens. The apply recomputes each of the two authors once, after the last cluster is
+    merged, and prints 2."""
+    shared, co_author = _ids(2)
+    comps = []
+    for authors in ([shared], [shared, co_author]):
+        (work,) = _ids(1)
+        cluster = WorksMergeCluster(class_name=LOOKUP, work_ids=[work], titles=[BARE], survivor_id=work)
+        comps.append(
+            WorkMergeComposition(
+                cluster=cluster, survivor_id=work, loser_ids=[], survivor_title=BARE, recompute_author_ids=authors
+            )
+        )
+    reviewed = db_.write_works_merge_apply_report(WorksMergeClusters(), comps, reports_dir=tmp_path)
+    report = reviewed.read_text(encoding="utf-8")
+    planned = {token for token in db_.parse_works_merge_report(report) if token.startswith("recompute_author_profile:")}
+    assert planned == {f"recompute_author_profile:{shared}", f"recompute_author_profile:{co_author}"}
+    assert report.count("recompute_author_profiles=[") == 2 and report.count(repr(shared)) == 2  # listed per cluster
+
+    by_survivor = {comp.survivor_id: comp for comp in comps}
+    monkeypatch.setattr(
+        db_, "plan_works_merge", lambda session: WorksMergeClusters(lookup_rule=[comp.cluster for comp in comps])
+    )
+    monkeypatch.setattr(db_, "compose_cluster_merge", lambda session, cluster: by_survivor[cluster.survivor_id])
+    monkeypatch.setattr(db_.legacy_styles, "refuse_if_referenced", lambda session, **ids: None)
+    session = _TitleSession(SimpleNamespace(id=comps[0].survivor_id, title=BARE))
+    recomputed = []
+
+    def _recompute(_session, author_ids):
+        """As `style_tag_merge.recompute_author_profiles`: each author given, once."""
+        distinct = sorted(set(author_ids), key=str)
+        recomputed.append((distinct, session.flushes))
+        return len(distinct)
+
+    monkeypatch.setattr(db_.style_tag_merge, "recompute_author_profiles", _recompute)
+
+    applied = db_.apply_works_merge(session, reviewed)
+
+    assert applied["recompute_author_profile"] == len(planned) == 2
+    assert applied["skipped_stale"] == 0
+    # One pass over the distinct authors, with every cluster's writes already flushed.
+    assert recomputed == [(sorted((shared, co_author), key=str), session.flushes)]
+    assert session.flushes > 0
+
+
+def test_a_cluster_skipped_as_stale_leaves_its_authors_alone(monkeypatch, tmp_path):
+    """A survivor that vanished between the fresh plan and its turn is counted stale and
+    nothing of its cluster is applied; that holds for its authors' profiles too."""
+    (work, author) = _ids(2)
+    cluster = WorksMergeCluster(class_name=LOOKUP, work_ids=[work], titles=[BARE], survivor_id=work)
+    comp = WorkMergeComposition(
+        cluster=cluster, survivor_id=work, loser_ids=[], survivor_title=BARE, recompute_author_ids=[author]
+    )
+    reviewed = db_.write_works_merge_apply_report(WorksMergeClusters(), [comp], reports_dir=tmp_path)
+    monkeypatch.setattr(db_, "plan_works_merge", lambda session: WorksMergeClusters(lookup_rule=[cluster]))
+    monkeypatch.setattr(db_, "compose_cluster_merge", lambda session, _cluster: comp)
+    monkeypatch.setattr(db_.legacy_styles, "refuse_if_referenced", lambda session, **ids: None)
+    asked = []
+    monkeypatch.setattr(
+        db_.style_tag_merge,
+        "recompute_author_profiles",
+        lambda session, ids: asked.append(sorted(set(ids), key=str)) or len(set(ids)),
+    )
+
+    applied = db_.apply_works_merge(_TitleSession(None), reviewed)
+
+    assert (applied["skipped_stale"], applied["recompute_author_profile"]) == (1, 0)
+    assert [ids for ids in asked if ids] == []
+
+
 # --- what the merge costs in pitch reasons (PR #303 review, final round) -----------------------
 
 

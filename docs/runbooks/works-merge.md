@@ -165,6 +165,14 @@ operations applies (they are counted as `skipped_stale`). A survivor that is to 
 read once more in front of the first write; if its title is no longer the planned one the
 apply refuses and changes nothing.
 
+The apply ends with one count per operation. `recompute_author_profile` is the number of
+`recompute_author_profile:` tokens in the report, less any that went stale since (an author
+or a cluster that is gone): an author is recomputed, and counted, once, after the last
+cluster is merged. The composition section lists an author under every cluster that holds
+one of their books (`recompute_author_profiles=[...]`), so those lists can add up to more
+than the tokens. The prod apply of 2026-12-24 still printed that larger number (23 for a
+report with 16 tokens); nothing was recomputed that the report did not name.
+
 What moves to the survivor: editions (a same-format edition is merged: its reads and narrator
 links move; a read of the same reader and date is dropped and counted), pitches and To Read
 entries (an active one is dropped where that reader already has an active one on the

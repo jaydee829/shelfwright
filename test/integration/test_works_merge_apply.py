@@ -28,6 +28,7 @@ from agentic_librarian.core.user_context import DEFAULT_USER_ID
 from agentic_librarian.db.legacy_styles import LegacyStyleRowsError
 from agentic_librarian.db.models import (
     Author,
+    AuthorStyleTag,
     DetectedDuplicate,
     Edition,
     Narrator,
@@ -43,6 +44,10 @@ from agentic_librarian.db.models import (
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import dedup_backfill as db_
+from agentic_librarian.style_vocab import merge as style_merge
+from agentic_librarian.style_vocab import service as style_service
+from agentic_librarian.style_vocab.service import ScoutEvidence
+from agentic_librarian.style_vocab.vocabulary import Entity
 from test.integration.legacy_style_tables import live_legacy_style_tables
 
 pytestmark = pytest.mark.db_integration
@@ -2128,3 +2133,118 @@ def test_cli_a_redirect_row_on_a_kind_label_pair_merges_nothing_until_the_operat
     assert (ids["first"], bare) in _catalog_snapshot(db_url)["works"]
     _again, _path, after = _dry_run(reports, capsys)
     assert _counts(after, "summary:") == _NO_CLUSTERS
+
+
+# --------------------------------------------------------------------------------------------
+# 10. The apply's printed counts against the plan's tokens. Prod, 2026-12-24: 16
+# `recompute_author_profile:` tokens reviewed, `recompute_author_profile 23` printed. A token
+# names an author once; the apply recomputed and counted the author once per cluster.
+# --------------------------------------------------------------------------------------------
+
+_BRISK_AND_DARK = {"pacing": ["Brisk"], "tone": ["Dark"]}
+# Long before any run of this suite: a blend stamped later was recomputed by the apply.
+_TAGGED_AT = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+def _tag_work(session, work_id: UUID, tags: dict[str, list[str]]) -> None:
+    """Store a style-scout result for a work, as the scout does: the blended profile of each
+    of its authors is recomputed, stamped `_TAGGED_AT`."""
+    evidence = ScoutEvidence(
+        search_fired=True,
+        search_queries=("invented query",),
+        research_attempts=1,
+        source_count=3,
+        verified=True,
+        research_note="An invented note.",
+        prompt_versions={"research_work": 1, "classify": 1},
+    )
+    merged = style_merge.combine(tags, {}, None, Entity.WORK)
+    style_service.store_scout(session, Entity.WORK, work_id, merged, evidence, now=_TAGGED_AT)
+
+
+def test_cli_apply_recomputes_each_author_once_and_prints_the_number_of_tokens_the_plan_holds(db_url, reports, capsys):
+    """Two label pairs by one author, the second co-written, each holding a tagged work. The
+    plan lists the shared author under both clusters (three entries) and holds two
+    `recompute_author_profile:` tokens. The apply prints 2, the number of tokens, and both
+    authors' blends are recomputed from the merged catalog."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        mara, tobin, trope = Author(name="Mara Ellison"), Author(name="Tobin Marsh"), Trope(name="Sea Voyage")
+        orchard, orchard_labelled = _work("Glass Orchard"), _work("Glass Orchard (The Tidewrights, #1)")
+        clock, clock_labelled = _work("The Salt Clock"), _work("The Salt Clock (Lanternfall, #1)")
+        session.add_all([mara, tobin, trope, orchard, orchard_labelled, clock, clock_labelled])
+        session.flush()
+        _credit(session, orchard, mara)
+        _credit(session, orchard_labelled, mara)
+        _credit(session, clock, mara, tobin)
+        _credit(session, clock_labelled, mara, tobin)
+        # The labelled copies are the enriched ones: they survive and keep their titles.
+        session.add_all(
+            [
+                WorkTrope(work_id=orchard_labelled.id, trope_id=trope.id, justification="scouted"),
+                WorkTrope(work_id=clock_labelled.id, trope_id=trope.id, justification="scouted"),
+            ]
+        )
+        session.flush()
+        _tag_work(session, orchard.id, _BRISK_AND_DARK)  # the loser's tags: they move to the survivor
+        _tag_work(session, clock_labelled.id, _BRISK_AND_DARK)  # the survivor's own
+        session.flush()
+        ids = {
+            "mara": mara.id,
+            "tobin": tobin.id,
+            "orchard": orchard.id,
+            "orchard_labelled": orchard_labelled.id,
+            "clock": clock.id,
+            "clock_labelled": clock_labelled.id,
+        }
+    manager.engine.dispose()
+    seeded = _catalog_snapshot(db_url)
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule": 2}
+    tokens = db_.parse_works_merge_report(plan)
+    planned = {token for token in tokens if token.startswith("recompute_author_profile:")}
+    assert planned == {f"recompute_author_profile:{ids['mara']}", f"recompute_author_profile:{ids['tobin']}"}
+    listed = [line.strip() for line in plan.splitlines() if line.strip().startswith("recompute_author_profiles=")]
+    assert sorted(listed) == sorted(
+        [
+            f"recompute_author_profiles={[ids['mara']]}",
+            f"recompute_author_profiles={sorted((ids['mara'], ids['tobin']), key=str)}",
+        ]
+    )
+    assert f"move_style_tags:work:{(ids['orchard'], ids['orchard_labelled'])}" in tokens
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == {
+        **_NOTHING_APPLIED,
+        "drop_contributor": 3,  # one author on Glass Orchard, both on The Salt Clock
+        "move_style_tags": 1,
+        "recompute_author_profile": len(planned),  # 2: it was 3, one per cluster and author
+        "delete_work": 2,
+    }
+
+    gone = {ids["orchard"], ids["clock"]}
+    assert _catalog_snapshot(db_url) == {
+        **seeded,
+        "works": {row for row in seeded["works"] if row[0] not in gone},
+        "work_contributors": {row for row in seeded["work_contributors"] if row[0] not in gone},
+    }
+    manager = DatabaseManager(db_url)
+    try:
+        with manager.get_session() as session:
+            works = [ids[name] for name in ("orchard", "orchard_labelled", "clock", "clock_labelled")]
+            tagged = style_service.read_tags(session, Entity.WORK, works)
+            assert set(tagged) == {ids["orchard_labelled"], ids["clock_labelled"]}
+            for name in ("mara", "tobin"):
+                stored = style_service.read_author_profiles(session, [ids[name]])[ids[name]]
+                assert stored == _BRISK_AND_DARK
+                computed = style_service.compute_author_profile(session, ids[name])
+                assert stored == {field: names for field, names in computed.items() if names}
+                stamps = session.execute(
+                    select(AuthorStyleTag.computed_at).where(AuthorStyleTag.author_id == ids[name])
+                ).scalars()
+                # Recomputed by the apply: the seed stamped the blend `_TAGGED_AT`.
+                assert all(stamp > _TAGGED_AT for stamp in stamps)
+    finally:
+        manager.engine.dispose()
