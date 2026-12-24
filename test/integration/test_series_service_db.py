@@ -22,7 +22,7 @@ from agentic_librarian.etl.persist import persist_enriched_work
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.series import names, service
 from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, TITLE_LABEL, SeriesLink
-from agentic_librarian.series.service import AddLink, CreateSeries
+from agentic_librarian.series.service import AddLink, AdoptSeries, CreateSeries
 
 pytestmark = pytest.mark.db_integration
 
@@ -366,6 +366,34 @@ def test_a_link_another_transaction_stored_first_is_kept(manager):
 
     assert (result.links_added, result.links_lost_to_a_race) == (0, 1)
     assert [link[2] for link in _links(manager)] == [Decimal("8.00")]
+
+
+def test_an_adoption_that_meets_the_hardcover_id_on_another_row_links_to_that_row(manager):
+    """Two writers saw one Hardcover series under two names: one created its row, the other
+    planned to adopt the author's id-less row. The adoption's UPDATE violates the unique id;
+    it is contained in a savepoint, the transaction goes on, and the book is linked to the
+    row that holds the id. The id-less row stays as it was."""
+    _persist(manager, _row("Unsouled (Cradle, #1)", "Will Wight", names.label_links("Unsouled (Cradle, #1)")))
+    _persist(manager, _row("Elsewhere", "Another Author", [_hardcover("The Cradle Sequence", 1, 2001)]))
+    other_id = _persist(manager, _row("Soulsmith", "Will Wight"))
+    rows = dict(_all(manager, "SELECT match_key, id FROM series"))
+    idless, holder = rows["cradle"], rows["cradle sequence"]
+    link = _hardcover("Cradle", 2, 2001)
+
+    with manager.get_session() as session:
+        result = service.apply_writes(
+            session, other_id, [AdoptSeries(idless, 2001, "Cradle", "cradle", (), None), AddLink(idless, link)]
+        )
+
+    assert (result.series_adopted, result.links_added, result.links_lost_to_a_race) == (0, 1, 0)
+    assert _series(manager) == [
+        _undecided("Cradle", "cradle", None, None),
+        _undecided("The Cradle Sequence", "cradle sequence", 2001, None),
+    ]
+    assert _all(manager, f"SELECT series_id, position FROM work_series WHERE work_id = '{other_id}'") == [
+        (holder, Decimal("2.00"))
+    ]
+    assert _counts(manager)["work_series"] == 3
 
 
 # --- no failed add ------------------------------------------------------------------------------------

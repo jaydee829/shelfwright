@@ -34,8 +34,10 @@ label with several entries of which one AGREES with Hardcover: the two sources t
 agree about the book, Hardcover's other links are stored, and only the disputed series is
 left out.
 
-A claim with a position supports a side only at that side's position; a claim with none (a
-subject) supports a series and can never settle a position.
+A claim with a position supports a side only at that side's position, and only when that
+side is a single volume: Open Library gives one number, which cannot corroborate a range
+("#1-3"), so a range is never stored as settled on the strength of it. A claim with no
+position (a subject) supports a series and can never settle a position.
 """
 
 from __future__ import annotations
@@ -123,23 +125,33 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
     return disputes
 
 
+def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
+    """Whether a claim of Open Library's supports a link: the same series, and, when both
+    give a position, the link a single volume at the claim's number. A claim's one number
+    never corroborates a range."""
+    if claim.key != link.key:
+        return False
+    if claim.position is None or link.position is None:
+        return True
+    return link.position_end is None and claim.position == link.position
+
+
 def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
     if claims is None:
         return NOT_SETTLED
     entry = dispute.label
     if dispute.kind == ANOTHER_POSITION:
-        positions = {claim.position for claim in claims if claim.key == entry.key and claim.position is not None}
-        for_label = entry.position in positions
-        for_hardcover = any(link.position in positions for link in dispute.hardcover)
+        # The series is not in question, so only a claim that gives a position says anything.
+        placed = [claim for claim in claims if claim.position is not None]
+        for_label = any(_backs(claim, entry) for claim in placed)
+        for_hardcover = any(_backs(claim, link) for link in dispute.hardcover for claim in placed)
         if for_label != for_hardcover:
             return HARDCOVER_OUTVOTED if for_label else LABEL_OUTVOTED
         return NO_TWO_AGREE
-    if any(claim.key == entry.key and claim.position in (None, entry.position) for claim in claims):
+    if any(_backs(claim, entry) for claim in claims):
         return SECOND_NAME
-    for link in dispute.hardcover:
-        for claim in claims:
-            if claim.key == link.key and (claim.position is None or link.position in (None, claim.position)):
-                return LABEL_OUTVOTED
+    if any(_backs(claim, link) for link in dispute.hardcover for claim in claims):
+        return LABEL_OUTVOTED
     return NO_TWO_AGREE
 
 

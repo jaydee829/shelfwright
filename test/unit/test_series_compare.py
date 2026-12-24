@@ -182,6 +182,60 @@ def test_position_dispute_no_two_agree_stores_nothing_for_the_book(claims):
     assert plan.withheld is True
 
 
+def test_open_librarys_single_number_never_corroborates_a_range():
+    """Open Library gives one number. Label "#1-3" (an omnibus), Hardcover #2, Open Library #1:
+    nobody said "1 to 3" but the label, so the range must not be stored as settled
+    (PR #317 review). No two agree."""
+    omnibus_label = label("Dune", 1, 3)
+    plan = compare.plan_links([omnibus_label], [hc("Dune", 2, 4001)], (claim("Dune", 1),))
+
+    assert plan.links == ()
+    assert outcomes(plan) == [(ANOTHER_POSITION, "dune", NO_TWO_AGREE)]
+
+
+def test_a_single_volume_both_other_sources_give_beats_hardcovers_range():
+    """Label "#1", Hardcover the omnibus 1-3, Open Library #1: two say the single volume."""
+    omnibus = hc("Dune", 1, 4001, position_end=Decimal("3"), is_compilation=True)
+    plan = compare.plan_links([label("Dune", 1)], [omnibus], (claim("Dune", 1),))
+
+    assert plan.links == (
+        replace(
+            omnibus,
+            position_end=None,
+            is_compilation=False,
+            source=TITLE_LABEL,
+            agreed_with=OPEN_LIBRARY,
+        ),
+    )
+    assert outcomes(plan) == [(ANOTHER_POSITION, "dune", HARDCOVER_OUTVOTED)]
+
+
+def test_a_labels_range_is_outvoted_by_two_single_volumes():
+    single = hc("Dune", 1, 4001)
+    plan = compare.plan_links([label("Dune", 1, 3)], [single], (claim("Dune", 1),))
+
+    assert plan.links == (single,)
+    assert outcomes(plan) == [(ANOTHER_POSITION, "dune", LABEL_OUTVOTED)]
+
+
+@pytest.mark.parametrize(
+    ("claims", "outcome"),
+    [
+        ((claim("Dune", 1),), NO_TWO_AGREE),  # a number: not the label's range, and not Hardcover's series
+        ((claim("Dune"),), SECOND_NAME),  # the series alone: it confirms the series, and says nothing of the place
+        ((claim("Peter Grant", 1),), LABEL_OUTVOTED),
+    ],
+)
+def test_in_a_series_dispute_a_number_supports_only_a_single_volume_at_that_number(claims, outcome):
+    plan = compare.plan_links([label("Dune", 1, 3)], [PETER_GRANT], claims)
+
+    assert outcomes(plan) == [(ANOTHER_SERIES, "dune", outcome)]
+    omnibus = hc("Peter Grant", 1, 2002, position_end=Decimal("2"), is_compilation=True)
+    # And the other way: Hardcover's range is not corroborated by Open Library's single number.
+    other = compare.plan_links([label("Rivers of London", 1)], [omnibus], (claim("Peter Grant", 1),))
+    assert outcomes(other) == [(ANOTHER_SERIES, "rivers of london", NO_TWO_AGREE)]
+
+
 # --- two of three: another series ---------------------------------------------------------------
 
 

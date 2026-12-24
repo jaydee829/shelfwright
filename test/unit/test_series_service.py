@@ -15,6 +15,7 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 
 from agentic_librarian.series import service
 from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, OPERATOR, TITLE_LABEL, SeriesLink, series_key
@@ -475,3 +476,70 @@ def test_with_no_links_the_database_is_not_touched(monkeypatch):
 
     assert service.write_work_links(session, WORK, []) == service.WriteResult()
     assert session.calls == []
+
+
+# --- an adoption that loses a race ------------------------------------------------------------------
+
+
+class _AdoptionSession:
+    """Answers the statements of one adoption whose UPDATE meets a row that already has the
+    Hardcover id (another transaction stored it under another key)."""
+
+    def __init__(self, holder: UUID | None, *, adopt_fails: bool = True):
+        self.holder = holder
+        self.adopt_fails = adopt_fails
+        self.savepoints: list[str] = []
+        self.linked_to: list[UUID] = []
+
+    def begin_nested(self):
+        session = self
+
+        class _Savepoint:
+            def __enter__(self):
+                session.savepoints.append("opened")
+
+            def __exit__(self, exc_type, exc, tb):
+                session.savepoints.append("rolled back" if exc_type else "released")
+                return False
+
+        return _Savepoint()
+
+    def execute(self, statement):
+        sql = _sql(statement)
+        result = MagicMock()
+        if sql.startswith("UPDATE series"):
+            if self.adopt_fails:
+                raise IntegrityError(sql, {}, Exception("uq_series_hardcover_series_id"))
+            result.rowcount = 0
+        elif sql.startswith("SELECT series.id"):
+            result.scalar.return_value = self.holder
+        elif sql.startswith("INSERT INTO work_series"):
+            self.linked_to.append(statement.compile(dialect=postgresql.dialect()).params["series_id"])
+            result.rowcount = 1
+        return result
+
+
+@pytest.mark.parametrize("adopt_fails", [True, False])
+def test_an_adoption_that_meets_a_row_holding_the_hardcover_id_links_to_that_row(adopt_fails):
+    """The UPDATE violates the unique Hardcover id (or changes no row: the row was adopted a
+    moment ago). The failure is contained in a savepoint of its own, the row that holds the
+    id is read, and the book's link goes there instead of being lost (PR #317 review)."""
+    idless, holder = UUID(int=7), UUID(int=8)
+    link = hc("Cradle", 2, 2001)
+    session = _AdoptionSession(holder, adopt_fails=adopt_fails)
+
+    result = service.apply_writes(
+        session, WORK, [AdoptSeries(idless, 2001, "Cradle", "cradle", (), None), AddLink(idless, link)]
+    )
+
+    assert session.savepoints == ["opened", "rolled back" if adopt_fails else "released"]
+    assert session.linked_to == [holder]
+    assert (result.series_adopted, result.links_added) == (0, 1)
+
+
+def test_an_adoption_that_fails_with_no_row_holding_the_id_is_a_real_failure():
+    """Nothing explains the refused UPDATE: it is raised, not guessed around."""
+    session = _AdoptionSession(None)
+
+    with pytest.raises(IntegrityError):
+        service.apply_writes(session, WORK, [AdoptSeries(UUID(int=7), 2001, "Cradle", "cradle", (), None)])

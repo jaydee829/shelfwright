@@ -49,6 +49,13 @@ Residuals, named so nobody assumes otherwise:
 - Adoption changes a row another transaction may be reading by its old key. Within one
   transaction the key lock covers both keys only when they are equal; an adoption that also
   changes the key (through an alias) is not serialized against a creator using the old key.
+- The key lock serializes two writers of one Hardcover series only while they see it under
+  one key. If they do not (Hardcover renamed the series between their two requests), one can
+  create the row while the other adopts an id-less row for the same id: the adoption's UPDATE
+  then violates the unique id. `apply_writes` contains that in a savepoint of its own, reads
+  the row that holds the id and links to it; the id-less row stays as it was (a second row
+  for the series, for a later merge). An adoption that changes no row and finds no holder of
+  the id raises `SeriesWriteConflict`, which costs that book its series (persist's savepoint).
 - A link whose stored position differs from what a source says now is left as it is, and
   nothing records the difference here. The backfill's dry run is what will report it.
 - `order_*` columns are not written by anything yet: every row counts as "order matters".
@@ -66,6 +73,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.get_or_create import advisory_xact_lock
@@ -84,6 +92,11 @@ SERIES_LOCK_NAMESPACE = 300
 AUTHOR_ROLE = "Author"
 
 TABLES_MISSING = "tables_missing"
+
+
+class SeriesWriteConflict(RuntimeError):  # noqa: N818 - a conflict, named as one
+    """A planned write no longer fits the rows as they are, and nothing says what to do
+    instead. Nothing was written for the operation; the caller's savepoint is rolled back."""
 
 
 @dataclass(frozen=True)
@@ -449,30 +462,64 @@ def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -
     )
 
 
+def _holder(session: Session, hardcover_series_id: int | None) -> UUID | None:
+    """The id of the series row that holds a Hardcover id, or None."""
+    if hardcover_series_id is None:
+        return None
+    return session.execute(select(SERIES.c.id).where(SERIES.c.hardcover_series_id == hardcover_series_id)).scalar()
+
+
 def apply_writes(session: Session, work_id: UUID, operations: Sequence[Operation]) -> WriteResult:
-    """Execute a plan. A series another transaction created first (same Hardcover id) is
-    read again and used; a link another transaction stored first is kept as it is."""
+    """Execute a plan. A series another transaction created or adopted first (same Hardcover
+    id) is read again and used; a link another transaction stored first is kept as it is.
+
+    Raises:
+        SeriesWriteConflict: A series could neither be created or adopted nor found.
+        IntegrityError: The database refused a row for a reason no rule here explains.
+    """
     created = adopted = added = upgraded = lost = 0
     actual: dict[UUID, UUID] = {}
     for operation in operations:
         if isinstance(operation, CreateSeries):
             stored_id = session.execute(create_series_statement(operation)).scalar()
             if stored_id is None:
-                stored_id = session.execute(
-                    select(SERIES.c.id).where(SERIES.c.hardcover_series_id == operation.hardcover_series_id)
-                ).scalar_one()
-                actual[operation.series_id] = stored_id
+                holder = _holder(session, operation.hardcover_series_id)
+                if holder is None:
+                    raise SeriesWriteConflict(f"series {operation.match_key!r} was not created and no row holds its id")
+                actual[operation.series_id] = holder
             else:
                 created += 1
         elif isinstance(operation, AdoptSeries):
-            adopted += session.execute(adopt_series_statement(operation)).rowcount
+            # In a savepoint of its own: a unique violation here (another transaction stored
+            # the Hardcover id under another key; see the residuals) must not cost the link.
+            try:
+                with session.begin_nested():
+                    taken = session.execute(adopt_series_statement(operation)).rowcount == 1
+            except IntegrityError:
+                holder = _holder(session, operation.hardcover_series_id)
+                if holder is None:
+                    raise
+                actual[operation.series_id] = holder
+                continue
+            if taken:
+                adopted += 1
+                continue
+            # No row changed: the id-less row was adopted a moment ago.
+            holder = _holder(session, operation.hardcover_series_id)
+            if holder is None:
+                raise SeriesWriteConflict(
+                    f"series row {operation.series_id} could not take Hardcover id {operation.hardcover_series_id} "
+                    "and no row holds it"
+                )
+            actual[operation.series_id] = holder
         elif isinstance(operation, AddLink):
             series_id = actual.get(operation.series_id, operation.series_id)
             stored = session.execute(add_link_statement(work_id, series_id, operation.link)).rowcount
             added += stored
             lost += 1 - stored
         else:
-            upgraded += session.execute(upgrade_link_statement(work_id, operation.series_id, operation.link)).rowcount
+            series_id = actual.get(operation.series_id, operation.series_id)
+            upgraded += session.execute(upgrade_link_statement(work_id, series_id, operation.link)).rowcount
     return WriteResult(created, adopted, added, upgraded, lost)
 
 

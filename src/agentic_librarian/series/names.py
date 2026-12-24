@@ -160,9 +160,11 @@ def hardcover_links(answer: object) -> list[SeriesLink] | None:
 
     Returns:
         None for no answer: the scout was not asked, did not find the book, or had to drop
-        the series part of its request. Otherwise every usable link, each series once (the
-        first link to it). An empty list is a record that lists no series, which is NOT "in
-        no series" (Hardcover holds records with none for books that are in one).
+        the series part of its request. Otherwise every usable link, each series once: the
+        first link to it, or the first that has a position when that one has none (a book
+        can be linked to a series and to its duplicate row). An empty list is a record that
+        lists no series, which is NOT "in no series" (Hardcover holds records with none for
+        books that are in one).
     """
     if not isinstance(answer, list):
         return None
@@ -171,12 +173,14 @@ def hardcover_links(answer: object) -> list[SeriesLink] | None:
         if not isinstance(raw, dict):
             continue
         series_id, name = raw.get("series_id"), raw.get("name")
-        if not isinstance(series_id, int) or isinstance(series_id, bool) or series_id in links:
+        if not isinstance(series_id, int) or isinstance(series_id, bool):
             continue
         key = series_key(name)
         if not key:
             continue
         position = to_position(raw.get("position"))
+        if series_id in links and (links[series_id].position is not None or position is None):
+            continue
         details = raw.get("details") if isinstance(raw.get("details"), str) and raw["details"].strip() else None
         end = None
         if position is not None and details and (found := _RANGE.match(details)):

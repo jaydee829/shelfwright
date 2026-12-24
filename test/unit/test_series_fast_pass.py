@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import ProgrammingError, SAWarning
 
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.etl import persist
@@ -339,3 +339,16 @@ def test_a_failed_series_write_is_rolled_back_to_its_savepoint_and_the_book_is_k
 
     assert log == ["savepoint", "rolled back"]
     assert f"series links not stored for work {work.id}" in caplog.text
+
+
+def test_a_sqlalchemy_warning_from_the_writer_is_never_swallowed(monkeypatch):
+    """Suite policy: SAWarning is an error (it has found a real bug twice). Raised inside the
+    writer it must fail the test that provoked it, not turn into a log line: the catch-all
+    above would otherwise hide every warning this path can produce (PR #317 review)."""
+    log: list = []
+    monkeypatch.setattr(series_service, "write_work_links", MagicMock(side_effect=SAWarning("relationship X")))
+
+    with pytest.raises(SAWarning, match="relationship X"):
+        persist._store_series_links(_session(log), MagicMock(id=uuid4()), {"work_series": [object()]})
+
+    assert log == ["savepoint", "rolled back"]

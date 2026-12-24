@@ -11,7 +11,7 @@ from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SAWarning, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
@@ -402,13 +402,19 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
     addition to a book, so a missing table (a deploy ahead of its migration, which the
     service also checks for and skips), a lost race or a fault in the writer must never fail
     the add or the enrichment that carries it. Unlike `_safe_standardize`, the savepoint
-    makes this safe for database errors too: the enclosing transaction stays usable."""
+    makes this safe for database errors too: the enclosing transaction stays usable.
+
+    The one exception is an `SAWarning`: the test suite turns it into an error on purpose
+    (CLAUDE.md, "warnings are errors"), and caught here it would become a log line no test
+    fails on. It is raised. In production a warning is not an exception and never gets here."""
     links = row.get("work_series")
     if not isinstance(links, list | tuple) or not links:
         return
     try:
         with session.begin_nested():
             series_service.write_work_links(session, work.id, list(links))
+    except SAWarning:
+        raise
     except Exception:  # noqa: BLE001 - see the docstring
         logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
 

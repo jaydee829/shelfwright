@@ -5413,6 +5413,8 @@ renumber if another PR lands first.
 - When Open Library names BOTH the label's series and one of Hardcover's, both are stored
   (the design's table has no such row); when its editions give both disputed positions, no
   two agree.
+- Open Library gives one number per claim, so it corroborates a single volume only: a range
+  ("#1-3") on either side is never stored as settled on its strength (PR #317 review).
 - The works merge has a third operation (replace) for a survivor's link with no position.
 
 **Not in this PR (the rest of slice 1):** the backfill tool and its reports (existing works
@@ -5433,7 +5435,11 @@ rule, scout question, owner's ruling), any reader-facing or Librarian change, ba
   novel" matches nothing. A subject never settles a position.
 - A series row's name and size are as of its first write. Two id-less rows can be made for
   one series under names that fold to different keys; an adoption that changes a row's key is
-  not serialized against a creator using the old key.
+  not serialized against a creator using the old key. An adoption that meets the Hardcover id
+  on another row (two writers saw one series under two names) links the book to that row and
+  leaves the id-less row as a second row for the series (PR #317 review).
+- An `SAWarning` raised while the links are written is not swallowed with the other failures:
+  the suite turns it into an error on purpose.
 - A stored position is never changed by a later answer, right or wrong, and nothing here
   records the difference.
 - A wrong link blocks a works merge that is right, and until the backfill tool exists only a

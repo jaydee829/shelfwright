@@ -277,6 +277,21 @@ def test_links_with_no_usable_id_or_name_are_dropped_and_one_series_is_one_link(
     assert [(link.hardcover_series_id, link.name, link.position) for link in links] == [(9, "Kept", Decimal("2"))]
 
 
+def test_of_two_links_to_one_series_the_one_with_a_position_is_kept():
+    """Live: "Queen's Peril" is linked to a series and to its duplicate row, which the scout
+    maps onto the same canonical id. A position must not be lost to the link that has none."""
+    links = names.hardcover_links(
+        [
+            {"series_id": 6706, "name": "Star Wars Disney Canon Novel", "position": None},
+            {"series_id": 6706, "name": "Star Wars Disney Canon Novel", "position": 4, "details": "4"},
+            {"series_id": 6706, "name": "Star Wars Disney Canon Novel", "position": 9, "details": "9"},
+        ]
+    )
+    assert [(link.hardcover_series_id, link.position, link.position_text) for link in links] == [
+        (6706, Decimal("4"), "4")
+    ]
+
+
 def test_a_details_range_that_does_not_start_at_the_position_gives_no_end():
     (link,) = names.hardcover_links(
         [{"series_id": 4, "name": "S", "position": 2, "details": "5-3", "compilation": True}]
