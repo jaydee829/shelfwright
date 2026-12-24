@@ -48,6 +48,49 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the same pair, not only the class the rule feeds. Residual: a redirect row between two
   works whose titles the rule does not pair at all is still applied.
 
+### 2026-12-23 - Three editions carried impossible publication dates (GH #241)
+- **Issue**: Dungeon Crawler Carl's earliest edition in prod was dated 2034 (found while
+  choosing books for the #193 trial). A read-only count found exactly three impossible
+  edition dates among 829 dated editions: 2034-10-10 (Dungeon Crawler Carl, ebook),
+  0006-01-01 (Silver Elite, hardcover) and 0180-01-01 (Meditations, ebook).
+- **Root Cause**: the dates came from the metadata source as they were, and nothing checked
+  them. Hardcover's own edition records hold `release_date` 0006-01-01 and 0180-01-01 for
+  those two ISBNs (read from its API on 2026-12-23, once the key worked again). The third
+  edition carried the ISBN of another book: 9781638492993 is the graphic novel "Dungeon
+  Crawler Carl (Graphic Novel): Crocodile", and the 2034 date and page count came with it.
+  The first explanation written on the issue (a date parser reading Open Library text, and a
+  copy from the work's year) was a guess made before the code was traced; the code trace
+  disproved it and the issue comments were corrected.
+- **Solution**: `core/publication_dates.py` (PR #296). An edition's date is stored only when it
+  is a real date, not before 1450 (`EARLIEST_EDITION_YEAR`) and not more than 366 days ahead
+  (`MAX_DAYS_AHEAD`); a work's first-publication year has the same upper limit and no lower
+  one. It is checked where scout results are merged and again where the row is written; a
+  refused value is stored as no value and logged with its source and title. The three rows
+  were corrected with guarded one-row updates (each named the bad value it expected), with
+  the owner's go-ahead: 2025-05-06, 2019-12-16, and for the third the ISBN cleared and the
+  date and page count set to the ebook's (2020-10-02, 446).
+- **Prevention**: a date from outside is data, not fact; the guard covers every writer of
+  those columns. State a root cause on an issue only after reading the code or the source's
+  record, and say "not traced" until then. A wrong ISBN brings every field of another book
+  with it: when one field of an edition is impossible, check whose ISBN it is before fixing
+  the field.
+
+### 2026-12-20 - The Hardcover key expired and nothing said so
+- **Issue**: books added between 2026-12-20 and 2026-12-23 got their details from the
+  lower-priority sources only. One work was stored with next year as its year and a single
+  genre; one edition got an ISBN and page count that Hardcover later replaced. Prod logged
+  three 401 answers from Hardcover (two on 12-20, one on 12-22) and no alert fired.
+- **Root Cause**: Hardcover's API tokens expire (this one on 2026-12-20). The metadata scout
+  treats a failed source as an empty one and goes on to the next, which is right for an
+  outage and silent for an expired key. No alert policy watches a source answering 401.
+- **Solution**: the owner replaced the key locally and added a new version of the prod secret
+  `librarian-hardcover-key` (2026-12-23); no 401 since. The three works added in the gap had
+  an edition fill queued again (two changed, one found nothing new). A work's year and genres have no
+  refresh path, so those stay as stored until fixed by hand (GH #187 holds both gaps).
+- **Prevention**: the key's expiry date is in the token; note the next one when replacing it.
+  GH #187: an authentication or out-of-credits answer from a source is an outage to report,
+  not an empty result to fall through.
+
 ### 2026-12-23 - A format chosen at Start reading, or a read logged in a new format, never got its edition's details (GH #304)
 - **Issue**: a reader started a book as an audiobook; the catalog kept only the edition the
   work was added with (an ebook, the default) and never fetched the audiobook's ISBN, length
