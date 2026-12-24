@@ -42,7 +42,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import web_fallback
+from agentic_librarian.enrichment import edition_fill, web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
 from agentic_librarian.orchestration.definitions import (
     create_completion_scout_manager,
@@ -440,6 +440,11 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     GH #81: a known variant of a format ("e-book") is logged against the canonical
     (work_id, format) edition.
 
+    GH #304: when the work had no edition in that format, the read creates it empty, and
+    the format-completion pass is queued for it once this transaction has committed
+    (best-effort, `edition_fill.request`). Nothing is queued when the edition already
+    existed or the read was already logged.
+
     Raises:
         UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.
             Raised before any session is opened: no entry or pick is resolved, nothing is
@@ -468,7 +473,7 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             }
         # GH #95: uq_editions_work_format backstops this get-then-create against a
         # concurrent add_read_event/persist race for the same (work_id, format).
-        edition, _created = get_or_create(session, Edition, work_id=work_id, format=fmt)
+        edition, edition_created = get_or_create(session, Edition, work_id=work_id, format=fmt)
         session.add(
             ReadingHistory(
                 edition_id=edition.id,
@@ -479,18 +484,25 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             )
         )
         session.flush()
-        return {
+        event = {
             "read_number": len(prior_reads) + 1,
             "already_logged": False,
             "pick_resolved": pick_resolved,
             "to_read_resolved": to_read_resolved,
         }
+    # GH #304. Here, not in the callers, so that every path that logs a read gets it; and
+    # below the `with`, so the edition is committed and no session is open (edition_fill, ORDER).
+    if edition_created:
+        edition_fill.request(work_id, fmt, user_id=user_id)
+    return event
 
 
 def complete_edition(work_id: UUID, fmt: str) -> str:
     """Format-completion pass (history-format-edit spec): fill the (work_id, fmt)
-    edition's metadata after a history-entry format change. Fast API scouts always
-    (ISBN, pages/audio minutes, publication date); audiobook scouts only when fmt is an
+    edition's metadata. Queued after a history-entry format change, and since GH #304 for
+    an edition a Start reading or a logged read created (enrichment/edition_fill.py). Fast
+    API scouts always (ISBN, pages/audio minutes, and a publication date when the edition
+    has none: a stored date is never replaced); audiobook scouts only when fmt is an
     audiobook. Deliberately NEVER LLMTropeScout — the Work is unchanged; this pass must not
     touch deep_enriched_at or the deep pass's retry gating. Style is not scouted here: for
     an audiobook the evidence style scout is requested once the pass is done (GH #72).
@@ -500,16 +512,20 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
     redelivery is safe.
 
     Returns:
-      "missing" — work, its Author link, or the (work_id, fmt) edition no longer exists
-                  (also when the work or edition vanished while scouts ran — re-checked in
-                  the write session). Non-retryable.
+      "missing" — work, its Author link, or the (work_id, fmt) edition is not there (also
+                  when the work or edition vanished while scouts ran — re-checked in the
+                  write session). Nothing a retry would change; the endpoint answers 404,
+                  which Cloud Tasks redelivers all the same (see api/internal.py).
       "empty"   — no scout contributed anything, INCLUDING the all-scouts-failed case: a
                   transient outage of every scout lands here too, because ScoutManager.enrich
                   swallows each scout's exception internally and returns {} when nobody
                   contributed (the GH #98 guard). This is a deliberate FINAL state, not a
-                  transient error to retry-loop: the history entry is already saved, and a
-                  later format change re-triggers completion. Unlike the deep pass there is no
-                  requeue-sweep backstop economics to protect. A 500 → Cloud Tasks retry only
+                  transient error to retry-loop: what the reader did is already saved. The
+                  pass is queued for this edition again only by a history format edit ONTO
+                  it (which checks the edition's details); a later read or Start reading in
+                  the format finds the edition and queues nothing, and no sweep covers
+                  editions (enrichment/edition_fill.py lists how a fill is lost). Unlike the
+                  deep pass there is no requeue-sweep backstop economics to protect. A 500 → Cloud Tasks retry only
                   occurs for failures OUTSIDE the scout manager (persist/DB errors), which
                   propagate uncaught.
       "done"    — scouted values merged onto the edition."""
@@ -554,6 +570,11 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
             publication_date=enriched.get("publication_date"),
             narrator_names=narrator_names,
             narrator_source=enriched.get("narrator_source"),
+            # The edition always exists here (checked above), and the merge dates an existing
+            # edition only when asked: without this the fetched date was dropped (GH #304).
+            fill_missing_publication_date=True,
+            metadata_sources=enriched.get("source_priority"),
+            work_title=title,
         )
         session.flush()
     if "audiobook" in fmt.lower():

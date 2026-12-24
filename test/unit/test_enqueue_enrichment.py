@@ -6,11 +6,18 @@ from agentic_librarian.enrichment import tasks
 
 
 class _FakeClient:
-    def __init__(self):
-        self.created = []
+    """Records each create_task call; `failures` are raised first, one per call."""
 
-    def create_task(self, *, parent, task):
+    def __init__(self, failures=()):
+        self.created = []
+        self.options = []
+        self._failures = list(failures)
+
+    def create_task(self, *, parent, task, **options):
         self.created.append((parent, task))
+        self.options.append(options)
+        if self._failures:
+            raise self._failures.pop(0)
         return object()
 
 
@@ -160,3 +167,90 @@ def test_enqueue_edition_completion_sets_schedule_time_on_task(monkeypatch):
 
     _parent, task = fake.created[0]
     assert task["schedule_time"] == when
+
+
+# --- PR #307 review: the completion enqueue has a short deadline and one more try -----------------
+#
+# A fill is queued once, from inside the reader's request, and nothing queues it again. The
+# pass only merges, so a second task for one edition is harmless: one more try is safe.
+
+WORK = "11111111-1111-4111-8111-111111111111"
+
+
+def _unavailable():
+    from google.api_core.exceptions import ServiceUnavailable
+
+    return ServiceUnavailable("Cloud Tasks is unavailable")
+
+
+def test_enqueue_edition_completion_gives_create_task_a_short_explicit_deadline(monkeypatch):
+    """The installed client's own default for create_task is 20 s, and the call runs before
+    the reader's response."""
+    _set_env(monkeypatch)
+    fake = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    assert tasks.enqueue_edition_completion(WORK, "audiobook") is True
+
+    assert fake.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}]
+    assert 0 < tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS <= 5
+
+
+def test_enqueue_edition_completion_tries_once_more_when_cloud_tasks_is_unavailable(monkeypatch):
+    _set_env(monkeypatch)
+    fake = _FakeClient(failures=[_unavailable()])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    assert tasks.enqueue_edition_completion(WORK, "audiobook", user_id="u-1") is True
+
+    (first, second) = fake.created
+    assert first == second  # the same task to the same queue, not a rebuilt one
+    assert first[1]["http_request"]["url"].endswith(f"/internal/complete-edition/{WORK}?format=audiobook&user_id=u-1")
+    assert fake.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}] * 2
+
+
+def test_enqueue_edition_completion_gives_up_when_cloud_tasks_is_unavailable_twice(monkeypatch):
+    """One more try, not a loop: the caller (edition_fill.request, the history edit) logs it."""
+    from google.api_core.exceptions import ServiceUnavailable
+
+    _set_env(monkeypatch)
+    fake = _FakeClient(failures=[_unavailable(), _unavailable(), _unavailable()])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    with pytest.raises(ServiceUnavailable):
+        tasks.enqueue_edition_completion(WORK, "audiobook")
+
+    assert len(fake.created) == 2
+
+
+def _other_failures():
+    from google.api_core.exceptions import DeadlineExceeded, PermissionDenied
+
+    return [DeadlineExceeded("no answer in time"), PermissionDenied("not allowed"), RuntimeError("boom")]
+
+
+@pytest.mark.parametrize("failure", _other_failures(), ids=lambda failure: type(failure).__name__)
+def test_enqueue_edition_completion_does_not_retry_any_other_failure(monkeypatch, failure):
+    """A deadline that passed is not retried: the reader is already waiting, and the task may
+    have been created."""
+    _set_env(monkeypatch)
+    fake = _FakeClient(failures=[failure])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    with pytest.raises(type(failure)):
+        tasks.enqueue_edition_completion(WORK, "audiobook")
+
+    assert len(fake.created) == 1
+
+
+def test_the_deep_enrichment_enqueue_is_one_call_with_the_clients_own_defaults(monkeypatch):
+    """The retry is the completion enqueue's only: a deep pass is paid, and two of them for
+    one work are not harmless."""
+    _set_env(monkeypatch)
+    fake = _FakeClient(failures=[_unavailable()])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    with pytest.raises(Exception, match="unavailable"):
+        tasks.enqueue_enrichment(WORK)
+
+    assert fake.options == [{}]
