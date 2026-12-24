@@ -221,6 +221,8 @@ def test_dry_run_lists_each_class_and_changes_nothing(db_url, engine, queue, tmp
         "title": "The Salt Cartographer",
         "format": "ebook",
         "missing": ["isbn", "pages", "date"],
+        "narrators": 0,
+        "has_date": False,
         "readers_with_history": 2,  # three history rows, two readers
         "readers_reading_now": 0,
     }
@@ -231,6 +233,14 @@ def test_dry_run_lists_each_class_and_changes_nothing(db_url, engine, queue, tmp
     ) == (["isbn", "length", "date", "narrators"], 0, 1)
     assert by_key["planned_dated_paperback"]["missing"] == ["isbn", "pages"]
     assert by_key["planned_narrated_audiobook"]["missing"] == ["isbn", "length", "date"]
+    # What each planned edition already holds, which a fill keeps (the date) or adds to (the narrator).
+    assert {key: (row["narrators"], row["has_date"]) for key, row in by_key.items()} == {
+        "planned_narrated_audiobook": (1, False),
+        "planned_dated_paperback": (0, True),
+        "planned_salt_audiobook": (0, False),
+        "planned_salt_ebook": (0, False),
+    }
+    assert (payload["limit"], payload["not_planned_this_run"]) == (None, [])
     assert payload["report_only"] == {
         "audiobook_without_narrator": [
             {
@@ -264,6 +274,8 @@ def test_dry_run_lists_each_class_and_changes_nothing(db_url, engine, queue, tmp
         "reader_chosen_editions": 9,
         "planned": 4,
         "planned_by_format": {"audiobook": 2, "ebook": 1, "paperback": 1},
+        "planned_audiobooks": 2,
+        "not_planned_this_run": 0,
         "audiobook_without_narrator": 1,
         "empty_unfillable": 1,
         "reading_format_without_edition": 1,
@@ -297,6 +309,30 @@ def test_apply_queues_exactly_the_planned_fills_and_writes_nothing(db_url, engin
 
     assert queue.created == [_task(ids, key) for key in PLANNED]
     assert "QUEUED 4 of 4 planned fill(s)" in capsys.readouterr().out
+    assert _tables(engine) == before
+
+
+def test_a_limited_dry_run_plans_the_first_editions_and_its_apply_queues_only_those(
+    db_url, engine, queue, tmp_path, capsys
+):
+    ids = _seed(db_url)
+    before = _tables(engine)
+    path = tmp_path / "canary.json"
+
+    assert sweep.main(["--report", str(path), "--limit", "2"]) == 0
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["limit"] == 2
+    assert [row["edition_id"] for row in payload["planned"]] == [ids[key] for key in PLANNED[:2]]
+    assert [row["edition_id"] for row in payload["not_planned_this_run"]] == [ids[key] for key in PLANNED[2:]]
+    assert (payload["summary"]["planned"], payload["summary"]["not_planned_this_run"]) == (2, 2)
+
+    assert _apply(path, report_store.sha256(path.read_bytes())) == 0
+
+    assert queue.created == [_task(ids, key) for key in PLANNED[:2]]
+    out = capsys.readouterr().out
+    assert "QUEUED 2 of 2 planned fill(s)" in out
+    assert "Empty now but not in the report (not queued): 2" in out
     assert _tables(engine) == before
 
 

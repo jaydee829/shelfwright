@@ -239,6 +239,9 @@ def complete_edition(
     ctx = as_user(user_id) if user_id is not None else contextlib.nullcontext()
     with ctx:
         result = two_phase.complete_edition(work_id, format)
+    # The one place a fill's result is visible afterwards (the response body is not logged):
+    # the edition sweep's runbook verifies against this line. No reader in it.
+    logger.info("edition completion: work_id=%s format=%s status=%s", work_id, format, result)
     if result == "missing":
         raise HTTPException(status_code=404, detail="work or edition not found")
     return {"work_id": str(work_id), "format": format, "status": result}

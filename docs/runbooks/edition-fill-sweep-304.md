@@ -1,8 +1,11 @@
 # Runbook: fill the empty editions readers chose (GH #304)
 
-Operator-run. The apply queues tasks on prod's enrichment queue, so it needs the owner's
-go-ahead for the reviewed report. It does not write to the database: the tasks do, through
-the same fill the app queues for a new edition since PR #307.
+Operator-run, after the PR that adds the tool is merged and deployed (step 4 reads a log
+line that PR adds). The apply queues tasks on prod's enrichment queue, so it needs the
+owner's go-ahead for the reviewed report. The tool itself does not write to the database.
+The tasks it queues do: each runs the same fill the app queues for a new edition since PR
+#307, and an audiobook's fill also starts the style scout of its work (see "What a fill
+does and costs").
 
 - Tool: `scripts/requeue_edition_fills.py` (logic and the reasons for each rule in
   `src/agentic_librarian/etl/edition_fill_sweep.py`).
@@ -29,7 +32,12 @@ Why only `empty` is queued: the fill replaces a stored ISBN, page count or lengt
 its sources return (`persist.merge_edition_and_narrators`; on 2026-12-23 a fill replaced a
 filled hardcover's ISBN and page count with Hardcover's). On an edition where all three are
 missing it has nothing to replace. It never replaces a publication date and only adds
-narrators, so an edition that holds just a date or a narrator is still `empty`.
+narrators, so an edition that holds just a date or a narrator is still `empty`. Each planned
+row shows `has_date` and `narrators` (a count): an audiobook that already has a narrator can
+come out of its fill with a second one beside it.
+
+"Missing" means NULL. An edition whose ISBN is an empty string, or whose page count or
+length is 0, counts as detailed and is never planned.
 
 Why the last class is not fixed here: the fill needs the edition row, and this tool does not
 write to the database. The row is created, and its fill queued, when that reader logs the
@@ -38,35 +46,107 @@ read; or the reader can put the book back and start it again in that format.
 The summary also counts `detailed_with_gaps_not_planned`: editions with some details and
 something missing (a date, a page count). They are left alone for the same reason.
 
+## What a fill does and costs
+
+- **Every fill** asks the catalog sources (Hardcover first, then Google Books and Open
+  Library) and writes what they return onto the edition: ISBN, page count or length, a
+  publication date if it has none.
+- **An audiobook's fill** also asks the grounded model for the narrators and the length
+  (one call, two if the first answer has to be asked for again) and links the narrators,
+  creating narrator rows that do not exist yet.
+- **An audiobook's fill that got an answer from any source then queues the style scout for the work**
+  (`two_phase.complete_edition`, when the service runs with `STYLE_SCOUT_MODE=tags`, the
+  default). That is a second task, `POST /internal/style-scout/<work_id>`. It scouts every
+  subject of the work that has no scout record yet: the work, its audiobook edition, each
+  author, each narrator (the ones the fill just added included). One subject is up to eight
+  model calls. It writes style tags and scout records for those subjects. This is intended:
+  a narrator with no style is the gap GH #304 started from. The scout takes up to three
+  requests to get through a work's subjects and never repeats one that has a record; a
+  request that dies mid-subject is redelivered at most twice and can repeat that subject.
+- **Worst case, from the dry run's "Planned audiobooks" line.** One planned audiobook with
+  one author and one narrator is at most 4 subjects: 4 × 8 = 32 style calls, plus the
+  fill's own 1 or 2. Call it 34 per audiobook, 8 more for each further author or narrator.
+  Three planned audiobooks: at most about 100 model calls. Usually it is less, because the
+  work and its author already have a scout record and only the new edition and a new
+  narrator are scouted (2 subjects, up to 16 calls). Ebooks, paperbacks and hardcovers make
+  no model call.
+- **Budget and metering.** The tasks carry no reader. Before running one (a fill or its
+  style scout) the service checks only its global daily budget, and puts a task that arrives
+  over it back on the queue for the next day. With no reader, a model call writes no usage
+  row (`core/usage.record_llm_call` drops it with a warning): the sweep's calls are not
+  counted toward the budget readers' own enrichment draws on, and they are not in the usage
+  table. The arithmetic above is the only record of what a sweep can spend.
+
 **Where it runs:** as the other prod data tools (`phase6-3-schema-rollout.md` step 2): a WSL
 shell at `~/agentic_librarian`, the Cloud SQL proxy running, `PROD_DB_URL` set, docker-wrapped
 Python, a checkout that contains this tool. The apply also needs the queue settings and
 Google credentials (step 3).
 
+## 0. Before you start
+
+- **Check that Hardcover is answering.** It is the first source a fill asks. Its key expired
+  on 2026-12-20 and for three days fills fell back to the other sources. That matters more
+  here than anywhere: an edition that gets any ISBN is no longer `empty` and this sweep
+  never looks at it again, so a sweep run while Hardcover is down fixes the editions with
+  second-best details for good. Look for its failure line in the service log for the last
+  day (not run by the author; the text is what `scouts/metadata_scout.py` prints):
+
+  ```bash
+  gcloud logging read 'resource.type="cloud_run_revision"
+    AND resource.labels.service_name="librarian-api"
+    AND "HardcoverScout request failed"' --freshness=1d --limit=20 \
+    --format='value(timestamp,textPayload,jsonPayload.message)'
+  ```
+
+  No lines: go on. Any line with `401`: stop and fix the key first.
+- **Know what the service will do with an audiobook**: step 3 prints `STYLE_SCOUT_MODE`
+  with the queue settings. `tags` (or not set) means the style scout runs as described above.
+- **Nothing in the tool ties the database to the service.** `DATABASE_URL` says which
+  catalog is read; `ENRICH_TARGET_BASE_URL` says which service runs the tasks. Both must be
+  prod's. The apply prints both before it queues; read them.
+- A full undo of what the fills write is a database restore (see Rollback). Take an
+  on-demand backup first if you want that option (`rollback.md` section 5).
+
 ## 1. Dry run (read-only)
 
+Start with a small one: `--limit 5` plans only the first five `empty` editions (in the
+report's order: title, then work, format and edition id) and lists the rest under
+`not_planned_this_run`. Apply it (step 3), read what the five fills did (step 4), then run
+the dry run again without `--limit` for the rest.
+
 ```bash
+: "${PROD_DB_URL:?not set}"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
   -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
-  python scripts/requeue_edition_fills.py --report "data/reports/edition-fill-304-$STAMP.json"
+  python scripts/requeue_edition_fills.py --limit 5 \
+  --report "data/reports/edition-fill-304-$STAMP.json"
 ```
 
-It prints counts per class and the SHA-256 of the report. Nothing is queued. A report is
-never overwritten; a second dry run needs a new path (`gs://bucket/object` works too).
+It prints counts per class, the number of planned audiobooks on its own line, and the
+SHA-256 of the report. Nothing is queued. A report is never overwritten; a second dry run
+needs a new path (`gs://bucket/object` works too).
+
+Check the `Database:` line. The checkout is mounted at `/app` and the code loads a `.env`
+file from there: if `PROD_DB_URL` were empty, the tool would fall back to the database that
+file describes. The first line of the command stops that; the `Database:` line shows it.
 
 ## 2. What to check in the report
 
 - `classes`: the definitions above, as the code states them.
-- `planned`: one row per fill, with the work id, title, format, edition id, what is missing
-  and how many readers have it (counts only; the report names no reader). Read the titles.
-  Expect about the 36 counted on 2026-12-23 (25 ebook, 6 paperback, 3 audiobook,
-  2 hardcover), a few more or fewer: that count required the date to be missing too and did
-  not include editions that are only being read now.
+- `limit` and `not_planned_this_run`: what this run leaves for the next dry run.
+- `planned`: one row per fill, with the work id, title, format, edition id, what is missing,
+  `narrators` and `has_date` (what it already holds) and how many readers have it (counts
+  only; the report names no reader). Read the titles. Without a limit, expect about the 36
+  counted on 2026-12-23 (25 ebook, 6 paperback, 3 audiobook, 2 hardcover), a few more or
+  fewer: that count required the date to be missing too and did not include editions that
+  are only being read now.
+- `summary.planned_audiobooks`: multiply by 34 for the worst-case number of model calls
+  (see "What a fill does and costs").
 - `report_only`: decide whether any of these needs a hand. For an
   `audiobook_without_narrator` the row says which stored values a fill could replace; if the
   owner accepts that for one edition, queue that one by hand, with the four settings of
-  step 3 exported:
+  step 3 exported (it starts the style scout like any audiobook fill):
 
   ```bash
   gcloud tasks create-http-task --project=agentic-librarian-prod --location=us-central1 \
@@ -76,7 +156,7 @@ never overwritten; a second dry run needs a new path (`gs://bucket/object` works
   ```
 - A book no source knows stays empty after its fill and comes back in every later dry run.
   If this is not the first sweep, compare with the previous report: a title that is in both
-  has already had its fill.
+  has already had its fill, and queueing it again buys the same answer.
 
 The owner approves the report by its SHA-256. Do not edit the file.
 
@@ -86,71 +166,110 @@ The apply queues through the app's own enqueue, so it needs the four settings th
 runs with. `deploy.yml` sets them from repo Variables: `CLOUD_TASKS_QUEUE`
 (`GCP_CLOUD_TASKS_QUEUE`), `ENRICH_INVOKER_SA` (`GCP_ENRICH_INVOKER_SA`), and
 `ENRICH_TARGET_BASE_URL` and `ENRICH_OIDC_AUDIENCE` (both `GCP_RUN_BASE_URL`). Read them
-from the live service so they cannot differ from it:
+from the live service so they cannot differ from it (not run by the author):
 
 ```bash
 gcloud run services describe librarian-api --region=us-central1 --format=json \
   | python3 -c 'import json,sys
 env = {e["name"]: e.get("value") for e in json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["env"]}
-for name in ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA", "ENRICH_OIDC_AUDIENCE"):
+for name in ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA", "ENRICH_OIDC_AUDIENCE",
+             "STYLE_SCOUT_MODE"):
     print(name, "=", env.get(name))'
 ```
 
-Export the four values in the shell. Credentials: the Cloud Tasks client uses application
-default credentials (`gcloud auth application-default login`), mounted into the container
-as in `lift1-multi-user-rollout.md`. The account must be allowed to create tasks on the
-queue and to act as the invoker service account (the account that queued tasks by hand on
-2026-12-23 is).
+Export the first four in the shell (`STYLE_SCOUT_MODE` is only for you to read: the service
+decides, not this tool). Credentials: the Cloud Tasks client uses application default
+credentials (`gcloud auth application-default login`). Only that one file is mounted, read
+only. The account must be allowed to create tasks on the queue and to act as the invoker
+service account (the account that queued tasks by hand on 2026-12-23 is). This step has not
+been run by the author: the first apply is where the credentials are proven.
 
 ```bash
+: "${PROD_DB_URL:?not set}"
 docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
-  -v "$HOME/.config/gcloud:/home/appuser/.config/gcloud" -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod \
+  -v "$HOME/.config/gcloud/application_default_credentials.json:/home/appuser/.config/gcloud/application_default_credentials.json:ro" \
+  -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod \
   -e DATABASE_URL="$PROD_DB_URL" \
-  -e CLOUD_TASKS_QUEUE -e ENRICH_TARGET_BASE_URL -e ENRICH_INVOKER_SA -e ENRICH_OIDC_AUDIENCE \
+  -e CLOUD_TASKS_QUEUE="$CLOUD_TASKS_QUEUE" -e ENRICH_TARGET_BASE_URL="$ENRICH_TARGET_BASE_URL" \
+  -e ENRICH_INVOKER_SA="$ENRICH_INVOKER_SA" -e ENRICH_OIDC_AUDIENCE="$ENRICH_OIDC_AUDIENCE" \
   agentic_librarian-app:latest \
   python scripts/requeue_edition_fills.py --apply \
   --report "data/reports/edition-fill-304-$STAMP.json" --expect-report-sha256 <the SHA-256>
 ```
 
-What it does: checks the report against the approved SHA-256, reads the database again, and
-queues a fill for a planned edition only if it is still `empty` on the same work and format.
-It prints the queue and target it used, each edition it queued, and:
+Each setting is passed as `-e NAME="$NAME"` on purpose. A setting you did not export then
+arrives empty and the tool refuses. With a bare `-e NAME` it would be absent, and the `.env`
+file in the mounted checkout could supply a value you never looked at.
+
+What it does: checks the report against the approved SHA-256, prints the database and all
+four settings it will use (**read them**: queue, target, invoker and audience must be the
+values printed above), reads the database again, and queues a fill for a planned edition
+only if it is still `empty` on the same work and format. It then prints each edition it
+queued, and:
 
 - **Dropped as stale**: planned editions that are no longer `empty` (filled since, moved by
   a works merge, deleted, history gone). Not queued. Expected when time passed.
-- **Empty now but not in the report**: not queued, because nobody reviewed them. An edition
-  a reader made a moment ago is in this list until its own fill has run. Run a new dry run
-  if any should be swept.
+- **Empty now but not in the report**: not queued, because nobody reviewed them. After a
+  `--limit` run these are the editions left for the next dry run. An edition a reader made a
+  moment ago is in this list too, until its own fill has run.
 
 It refuses, queueing nothing (exit 1, `REFUSED:`), when the report is not byte for byte the
 approved one, was edited, was written for another database (pass
-`--accept-report-database '<value>'` if it is this database under another address), or when
-any of the four settings is missing.
+`--accept-report-database '<the report's database value>'` if it is this database under
+another address), or when any of the four settings is missing or empty.
 
-If an enqueue fails (credentials, permissions) the apply **stops** at that edition (exit 1,
-`STOPPED`) and prints what it queued before it and what it did not. Fix the cause and run the
-same command again. Do not queue the rest by hand from the report: a hand-made task skips the
-still-empty check.
+If an enqueue fails (credentials, permissions, a timeout) the apply **stops** at that
+edition (exit 1, `STOPPED`). It prints what it queued before it, the edition it stopped on
+as `MAY OR MAY NOT have been queued` (a request that timed out after its 5 seconds, or whose
+answer was lost, may have been accepted), and the rest as `NOT queued`. Before running the
+apply again, look at the queue:
 
-Running the apply twice is safe. Once the first run's tasks have finished, the second finds
-those editions filled and drops them as stale. Run again before they finish, it queues them
-a second time; the second fill repeats the first on the same edition.
+```bash
+gcloud tasks list --queue=librarian-enrich --location=us-central1 \
+  --format='value(name,httpRequest.url)' | grep complete-edition
+```
 
-Cost and budget. Each fill asks the catalog sources (Hardcover, Google Books, Open
-Library); only an audiobook's fill also makes one grounded model call, for its narrators and
-length. Tasks carry no reader, so the service checks only its global daily budget before
-running one, and puts a task that arrives over it back on the queue for the next day. With
-no reader, the model call writes no usage row (`core/usage.record_llm_call` drops it with a
-warning): the sweep does not use up the budget readers' own enrichment draws on, and its
-few model calls are not in the usage table. Count the audiobooks under `planned` to know
-how many there will be.
+If the edition it stopped on has a task there, wait for it to run before the next apply, or
+that edition is queued twice. Do not queue the rest by hand from the report: a hand-made
+task skips the still-empty check.
+
+**Running the apply again.** It never queues an edition that has details. So once the first
+run's tasks have finished, a second apply of the same report drops every edition that was
+filled. It does queue again:
+
+- every edition whose fill answered `empty` (no source knows the book, or every source
+  failed at that moment): it is still empty, so each re-apply repeats its fill, and for an
+  audiobook its model call;
+- every edition whose task has not run yet, if you re-apply before the queue has drained:
+  the second task repeats the first on the same edition.
+
+Neither corrupts anything; both cost the sources and the model again. Re-apply only for a
+reason (a run that stopped, sources that were down).
 
 ## 4. Verify (read-only)
 
-Wait for the queue to drain (`gcloud tasks list --queue=librarian-enrich
---location=us-central1` shows none of the `complete-edition` tasks), then run the dry run
-again to a new path. `planned` should hold only books no source knows (their fills answered
-`empty`; in the service log, `POST /internal/complete-edition/...` with status `empty`).
+Wait for the queue to drain (the `gcloud tasks list` line above shows no `complete-edition`
+task). Each fill leaves one line in the service log:
+
+```
+edition completion: work_id=<work id> format=<format> status=<done|empty|missing>
+```
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision"
+  AND resource.labels.service_name="librarian-api"
+  AND "edition completion: work_id="' --freshness=2h --limit=100 \
+  --format='value(timestamp,textPayload,jsonPayload.message)'
+```
+
+`done`: details were stored. `empty`: no source returned anything; the edition is as it
+was. `missing`: the work or edition was gone (merged or deleted since the apply). Match the
+work ids against the apply's output. After a `--limit` run, also look at two or three of
+the filled editions in the app before planning the rest: the right book's ISBN, a sensible
+page count or length, the right narrator.
+
+Then run the dry run again to a new path. With no limit, `planned` should hold only the
+editions whose line said `empty`.
 
 The count, for a quick look in a read-only session (`BEGIN TRANSACTION READ ONLY; ...
 ROLLBACK;`). It is the `empty` class without the Author-credit check:
@@ -169,21 +288,36 @@ ORDER BY e.format;
 GH #304 closes when this count is down to the books no source knows and the owner has
 looked at the report-only rows.
 
-## Rollback and residuals
+## Rollback
 
-- There is nothing of this tool's to roll back in the database: it only reads. A queued task
-  that has not run yet can be deleted (`gcloud tasks delete <task> --queue=librarian-enrich
-  --location=us-central1`).
-- A fill that has run cannot be undone by this tool. It wrote onto an edition that had no
-  ISBN, page count or length, so undoing it by hand is setting those back to NULL; the
-  report lists every edition id.
+- The tool wrote nothing to the database. A queued task that has not run yet can be deleted
+  (`gcloud tasks delete <task> --queue=librarian-enrich --location=us-central1`).
+- A fill that has run is not undone by any tool. What it wrote, per edition in the report:
+  the ISBN, page count or length and the publication date (if it had none); for an
+  audiobook, narrator links and any narrator rows it created; and, through the style scout
+  it started, style tags and scout records for the work, the edition, its authors and its
+  narrators. Undoing one edition by hand means setting those columns back to NULL, removing
+  the narrator links it added, and deciding about the style rows. The style rows are meant
+  to stay; `scripts/rollback_style_tags.py` (`style-rescout.md`, Rollback) removes the style
+  scouts stored in a time window if they must go.
+- Undoing a whole sweep is a database restore to before the apply (`rollback.md` section 5),
+  which also undoes everything readers did since.
+
+## Residuals
+
+- Nothing checks that the database and the service are the same environment (step 0).
+- Only the edition, work and format are compared between dry run and apply. A work whose
+  title or author was corrected in between is filled under its new name; the report shows
+  the old one.
 - Between the apply's check and a task's run, another writer (a reader's history edit, the
   deep pass) can fill the same edition; the task then replaces that ISBN, page count or
   length with its own sources' values. The window is seconds, or a day for a task deferred
   over budget.
 - A source can return the wrong edition's details; the fill stores them as it does for any
-  new edition. The ISBN repair (`isbn-repair-145.md`) finds an ISBN that ends up on two works.
+  new edition, and the edition is then no longer `empty`. The ISBN repair
+  (`isbn-repair-145.md`) finds an ISBN that ends up on two works.
 - A planned work that is merged away or deleted before its task runs answers 404; the queue
   redelivers it up to its attempt limit, each time one short read.
-- The enqueue from an operator's shell was not run against Google before this runbook's
-  first use. The first apply proves the credentials; it queues nothing if they are wrong.
+- The sweep's model calls are not metered (see "What a fill does and costs").
+- The enqueue from an operator's shell, the credentials mount and the `gcloud` commands
+  in this runbook were not run against Google by the author.

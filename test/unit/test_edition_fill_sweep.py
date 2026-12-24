@@ -16,7 +16,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from google.api_core.exceptions import PermissionDenied
+from google.api_core.exceptions import DeadlineExceeded, PermissionDenied
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.enrichment import tasks
@@ -246,8 +246,8 @@ SNAPSHOT = sweep.Snapshot(
 )
 
 
-def _report_text(snapshot: sweep.Snapshot = SNAPSHOT) -> str:
-    return sweep.serialize_report(snapshot, generated_at="2026-12-24T12:00:00+00:00", database=DATABASE)
+def _report_text(snapshot: sweep.Snapshot = SNAPSHOT, limit: int | None = None) -> str:
+    return sweep.serialize_report(snapshot, generated_at="2026-12-24T12:00:00+00:00", database=DATABASE, limit=limit)
 
 
 def _planned_row(edition: sweep.EditionState) -> dict:
@@ -258,6 +258,8 @@ def _planned_row(edition: sweep.EditionState) -> dict:
         "title": edition.title,
         "format": edition.format,
         "missing": sweep.missing(edition),
+        "narrators": edition.narrators,
+        "has_date": edition.publication_date is not None,
         "readers_with_history": edition.readers_with_history,
         "readers_reading_now": edition.readers_reading_now,
     }
@@ -310,10 +312,14 @@ def test_the_report_lists_each_class_and_states_its_definition():
             {"work_id": GAP.work_id, "title": GAP.title, "format": "audiobook", "readers": 1}
         ],
     }
+    assert payload["limit"] is None
+    assert payload["not_planned_this_run"] == []
     assert payload["summary"] == {
         "reader_chosen_editions": 6,
         "planned": 2,
         "planned_by_format": {"audiobook": 1, "ebook": 1},
+        "planned_audiobooks": 1,
+        "not_planned_this_run": 0,
         "audiobook_without_narrator": 1,
         "empty_unfillable": 1,
         "reading_format_without_edition": 1,
@@ -323,6 +329,50 @@ def test_the_report_lists_each_class_and_states_its_definition():
         [sweep.PlannedRow(EMPTY_EBOOK.edition_id, EMPTY_EBOOK.work_id, "ebook")]
         + [sweep.PlannedRow(EMPTY_AUDIOBOOK.edition_id, EMPTY_AUDIOBOOK.work_id, "audiobook")]
     )
+
+
+def test_a_planned_row_shows_the_narrators_and_the_date_the_edition_already_has():
+    """A fill adds to the narrators an edition has and keeps its date: the reviewer sees which
+    planned rows those are."""
+    narrated = _edition(50, format="audiobook", narrators=2)
+    dated = _edition(51, format="paperback", publication_date=date(2019, 6, 1))
+
+    payload = json.loads(_report_text(sweep.Snapshot(editions=(narrated, dated), reading_gaps=())))
+
+    assert [(row["narrators"], row["has_date"]) for row in payload["planned"]] == [(2, False), (0, True)]
+
+
+def test_the_columns_shown_to_the_reviewer_are_not_part_of_what_the_apply_consumes():
+    """The plan hash covers the class, edition, work and format of each row: what the apply
+    compares and sends. The file's SHA-256 pin covers every byte, these columns included."""
+    payload = json.loads(_report_text())
+    expected = sweep.parse_report(json.dumps(payload))
+    payload["planned"][0].update(narrators=7, has_date=True, missing=[], title="Another Title")
+
+    assert sweep.parse_report(json.dumps(payload)) == expected
+
+
+def test_a_limit_plans_the_first_editions_in_the_report_order_and_lists_the_rest():
+    payload = json.loads(_report_text(limit=1))
+
+    assert payload["limit"] == 1
+    assert payload["planned"] == [_planned_row(EMPTY_EBOOK)]
+    rest = _planned_row(EMPTY_AUDIOBOOK)
+    del rest["class"]
+    assert payload["not_planned_this_run"] == [rest]
+    assert (payload["summary"]["planned"], payload["summary"]["not_planned_this_run"]) == (1, 1)
+    assert payload["summary"]["planned_by_format"] == {"ebook": 1}
+    assert payload["summary"]["planned_audiobooks"] == 0
+    assert payload["plan_sha256"] == sweep.plan_sha256([_row(EMPTY_EBOOK)])
+    assert sweep.parse_report(json.dumps(payload)).planned == (_row(EMPTY_EBOOK),)
+    # The report-only classes are not cut.
+    assert len(payload["report_only"]["audiobook_without_narrator"]) == 1
+
+
+def test_a_limit_at_or_above_the_number_of_empty_editions_plans_them_all():
+    payload = json.loads(_report_text(limit=2))
+
+    assert (payload["limit"], len(payload["planned"]), payload["not_planned_this_run"]) == (2, 2, [])
 
 
 def test_the_report_holds_counts_of_readers_and_nothing_that_names_one():
@@ -533,6 +583,7 @@ def test_dry_run_then_apply_queues_one_fill_per_planned_edition(catalog, queue, 
     assert "dry run (nothing was queued, nothing was changed)" in out
     assert f"Database: {DATABASE}" in out
     assert "Planned (a fill is queued for each): 2" in out
+    assert "Planned audiobooks (each can also start a style scout of its work): 1" in out
     assert "  audiobook: 1" in out
     assert "  ebook: 1" in out
     assert "audiobook_without_narrator: 1" in out
@@ -550,8 +601,13 @@ def test_dry_run_then_apply_queues_one_fill_per_planned_edition(catalog, queue, 
     assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
     assert queue.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}] * 2
     out = capsys.readouterr().out
-    assert f"Queue: {QUEUE}" in out
-    assert f"Target: {BASE}" in out
+    # Every setting the tasks are built from, before the first one is queued: a value picked
+    # up from a .env file instead of the operator's shell is there to be seen.
+    header = out[: out.index("QUEUED")]
+    assert f"Queue (CLOUD_TASKS_QUEUE): {QUEUE}" in header
+    assert f"Target (ENRICH_TARGET_BASE_URL): {BASE}" in header
+    assert f"Invoker (ENRICH_INVOKER_SA): {INVOKER}" in header
+    assert f"Audience (ENRICH_OIDC_AUDIENCE): {BASE}" in header
     assert "QUEUED 2 of 2 planned fill(s)" in out
     assert EMPTY_EBOOK.edition_id in out and EMPTY_AUDIOBOOK.edition_id in out
     assert "Dropped as stale: 0" in out
@@ -672,10 +728,18 @@ def test_apply_without_the_approved_hash_is_refused(catalog, queue, tmp_path, ca
 
 
 @pytest.mark.parametrize("unset", sorted(QUEUE_ENV))
-def test_apply_refuses_when_the_queue_is_not_fully_configured(catalog, queue, tmp_path, capsys, monkeypatch, unset):
+@pytest.mark.parametrize("how", ["absent", "empty"])
+def test_apply_refuses_when_the_queue_is_not_fully_configured(
+    catalog, queue, tmp_path, capsys, monkeypatch, unset, how
+):
+    """Empty counts as missing: the runbook passes each setting as `-e NAME="$NAME"`, so one
+    the operator did not export arrives empty instead of being filled from a .env file."""
     path = tmp_path / "sweep.json"
     sha = _dry_run(path)
-    monkeypatch.delenv(unset)
+    if how == "absent":
+        monkeypatch.delenv(unset)
+    else:
+        monkeypatch.setenv(unset, "")
     capsys.readouterr()
 
     assert _apply(path, sha) == 1
@@ -710,24 +774,86 @@ def test_apply_refuses_inside_an_eval_run_and_reaches_neither_the_queue_nor_the_
     assert "REFUSED" in out and "replaced in this process" in out
 
 
-def test_apply_stops_at_the_first_enqueue_that_fails_and_says_what_was_queued(catalog, queue, tmp_path, capsys):
+@pytest.mark.parametrize(
+    "error",
+    [PermissionDenied("cloudtasks.tasks.create denied"), DeadlineExceeded("deadline of 5.0s exceeded")],
+)
+def test_apply_stops_at_the_first_enqueue_that_fails_and_says_what_was_queued(catalog, queue, tmp_path, capsys, error):
+    """The row the run stopped on is not called "not queued": a request that timed out, or
+    whose answer was lost, may have been accepted."""
     third = _edition(41, format="paperback")
     catalog.editions.append(third)
     path = tmp_path / "sweep.json"
     sha = _dry_run(path)
     queue.succeed_first = 1
-    queue.failures = [PermissionDenied("cloudtasks.tasks.create denied")]
+    queue.failures = [error]
     capsys.readouterr()
 
     assert _apply(path, sha) == 1
 
-    # The second is the refused attempt; the third is never tried.
+    # The second is the failed attempt; the third is never tried.
     assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
     out = capsys.readouterr().out
-    assert f"STOPPED at edition {EMPTY_AUDIOBOOK.edition_id}" in out and "cloudtasks.tasks.create denied" in out
+    assert f"STOPPED at edition {EMPTY_AUDIOBOOK.edition_id}" in out and error.message in out
     assert "QUEUED 1 of 3 planned fill(s)" in out
-    assert f"NOT queued: {EMPTY_AUDIOBOOK.edition_id}" in out
+    assert f"MAY OR MAY NOT have been queued (the request failed): {EMPTY_AUDIOBOOK.edition_id}" in out
+    assert f"NOT queued: {EMPTY_AUDIOBOOK.edition_id}" not in out
     assert f"NOT queued: {third.edition_id}" in out
+    assert "Check the queue before running the apply again" in out
+
+
+def test_a_limited_dry_run_makes_a_small_first_apply_and_the_next_dry_run_plans_the_rest(
+    catalog, queue, tmp_path, capsys
+):
+    path = tmp_path / "canary.json"
+
+    assert sweep.main(["--report", str(path), "--limit", "1"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Limit: 1 (empty editions not planned this run: 1)" in out
+    assert "Planned (a fill is queued for each): 1" in out
+    sha = report_store.sha256(path.read_bytes())
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(EMPTY_EBOOK)]
+    out = capsys.readouterr().out
+    assert "QUEUED 1 of 1 planned fill(s)" in out
+    assert "Empty now but not in the report (not queued): 1" in out
+    assert EMPTY_AUDIOBOOK.edition_id in out
+
+    catalog.editions[0] = replace(EMPTY_EBOOK, isbn_13="9780000003045")  # the canary's fill ran
+    rest = tmp_path / "rest.json"
+    sha = _dry_run(rest)
+
+    payload = json.loads(rest.read_text(encoding="utf-8"))
+    assert (payload["limit"], [row["edition_id"] for row in payload["planned"]]) == (None, [EMPTY_AUDIOBOOK.edition_id])
+    assert _apply(rest, sha) == 0
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+
+
+@pytest.mark.parametrize("limit", ["0", "-3"])
+def test_a_limit_must_be_a_positive_number(catalog, queue, tmp_path, capsys, limit):
+    path = tmp_path / "sweep.json"
+
+    assert sweep.main(["--report", str(path), "--limit", limit]) == 1
+
+    assert not path.exists()
+    assert catalog.loads == 0
+    assert "--limit must be 1 or more" in capsys.readouterr().out
+
+
+def test_a_limit_belongs_to_the_dry_run(catalog, queue, tmp_path, capsys):
+    """The apply takes its plan from the report alone; a limit there would be a second, unreviewed cut."""
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    capsys.readouterr()
+
+    assert _apply(path, sha, "--limit", "1") == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1
+    assert "--limit is for a dry run only" in capsys.readouterr().out
 
 
 def test_a_dry_run_never_overwrites_a_report(catalog, queue, tmp_path, capsys):
@@ -754,6 +880,13 @@ def test_a_report_from_another_database_is_refused_unless_the_operator_names_it(
     assert queue.created == []
     assert catalog.loads == 1
     assert f"--accept-report-database '{DATABASE}'" in capsys.readouterr().out
+
+    # Naming the database the apply is connected to, or any other value, is not naming the report's.
+    assert _apply(path, sha, "--accept-report-database", "127.0.0.1:5432/catalog") == 1
+    assert _apply(path, sha, "--accept-report-database", "db.example:5432/other") == 1
+    assert queue.created == []
+    assert catalog.loads == 1
+    capsys.readouterr()
 
     assert _apply(path, sha, "--accept-report-database", DATABASE) == 0
 

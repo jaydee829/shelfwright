@@ -36,6 +36,8 @@ moment on the same work and format. A reported edition that no longer is (filled
 gone) is dropped and listed as stale; an edition that is empty now and is not in the report
 is listed and NOT queued (a reader may have made it a second ago, and its own fill is on
 its way; it was not reviewed). The apply does less than the report on drift, never more.
+`--limit N` on the dry run plans only the first N `empty` editions, in the read's order,
+and lists the rest: a small first apply, with the gate unchanged.
 
 The database is only read, in both modes, in a REPEATABLE READ, READ ONLY transaction.
 Every statement names its columns through `table()` constructs; no ORM model is loaded.
@@ -47,10 +49,23 @@ apply refuses when that attribute has been replaced, and when any of CLOUD_TASKS
 ENRICH_TARGET_BASE_URL, ENRICH_INVOKER_SA or ENRICH_OIDC_AUDIENCE is unset: the app's
 enqueue would default the audience to the task's own URL, which the receiver refuses.
 Tasks carry no reader: the report holds counts of readers and nothing that names one.
-The receiver therefore checks only the global daily budget before a task runs, and the one
-grounded model call an audiobook's fill makes writes no usage row (`usage.record_llm_call`
-drops it when no reader is in context): the sweep's calls do not count toward that budget
-and are not metered.
+
+WHAT A QUEUED FILL SETS OFF. This tool writes nothing; its tasks do.
+- Any format: the catalog sources are asked and the edition gets what they return.
+- An audiobook: also one grounded model call for narrators and length (two when the
+  schema is refused and the prompt form is tried), and narrator rows and links.
+- An audiobook whose fill answered "done": `two_phase.complete_edition` then requests the
+  evidence style scout for the work (`STYLE_SCOUT_MODE=tags`, the default), a second task
+  with no reader. It scouts every subject of the work that has no scout record (the work,
+  its audiobook edition, each author, each narrator, the ones just added included), up to
+  eight model calls a subject (`enrichment/style_scout.py`), and writes style tags and
+  scout records. With one author and one narrator that is at most 4 subjects: 32 calls,
+  34 with the fill's own. That is wanted (a narrator with no style is where #304 began),
+  and it is the sweep's real cost: the dry run prints the planned audiobooks on a line of
+  their own so it can be multiplied out.
+- With no reader in context no usage row is written (`usage.record_llm_call` drops it):
+  the receiver checks only the global daily budget before each task, and none of these
+  calls counts toward it or is metered.
 
 Residuals:
 - Between the apply's read and a task's run (seconds; a day when the task arrives over the
@@ -59,7 +74,21 @@ Residuals:
   behaviour for every caller, not something this tool adds.
 - An apply run twice before the first run's tasks have executed queues each edition twice.
   The second task repeats the first: the same scouts, merged onto the same edition.
-- An edition no source knows stays empty and is planned again by the next dry run.
+- An edition whose fill answered "empty" (no source knows it, or every source failed at
+  that moment) is still empty: every re-apply of the same report queues it again, and the
+  next dry run plans it again. For an audiobook each repeat is its model call again.
+- An enqueue that fails after its request was accepted (the 5 s deadline, a lost answer)
+  leaves a task the apply cannot see; it reports that row as "may or may not have been
+  queued" and stops.
+- A fill that gets an ISBN from a lower-priority source (Hardcover down, as on
+  2026-12-20) takes the edition out of `empty` for good; this tool never plans it again.
+- "Empty" is NULL: an `isbn_13` of '' or a count of 0 reads as detailed and is never planned.
+- Nothing ties DATABASE_URL to the service behind ENRICH_TARGET_BASE_URL; the apply prints
+  both, and all four queue settings, before it queues. Any of them can come from a .env
+  file in the working directory (`db/session.py` loads it) when the shell does not set it;
+  an empty value is refused, an absent one is filled from that file.
+- Only edition, work and format are compared between dry run and apply: a title or author
+  corrected in between is not drift, and the task scouts under the new one.
 - A task for a work that is deleted or merged away before it runs answers 404 and is
   redelivered up to the queue's attempt limit; each redelivery is one short read.
 - The enqueue was never run against Cloud Tasks from an operator's shell before this tool:
@@ -429,11 +458,29 @@ def _identity(edition: EditionState) -> dict[str, str | None]:
     }
 
 
-def _payload(snapshot: Snapshot, *, generated_at: str, database: str) -> dict:
+def _reviewed(edition: EditionState) -> dict:
+    """What a reviewer needs to see of an `empty` edition. `narrators` and `has_date` show what
+    it already holds: a fill adds to the narrators and keeps the date. None of this is in the
+    plan hash, which covers what the apply consumes (class, edition, work, format); the pin on
+    the file's bytes covers it all."""
+    return {
+        **_identity(edition),
+        "missing": missing(edition),
+        "narrators": edition.narrators,
+        "has_date": edition.publication_date is not None,
+        **_readers(edition),
+    }
+
+
+def _payload(snapshot: Snapshot, *, generated_at: str, database: str, limit: int | None = None) -> dict:
     by_class: dict[str | None, list[EditionState]] = {}
     for edition in snapshot.editions:
         by_class.setdefault(classify(edition), []).append(edition)
-    planned = by_class.get(EMPTY, [])
+    # In the read's order (title, work, format, edition id), so a limited run is the same
+    # first N for as long as the catalog does not change.
+    every_empty = by_class.get(EMPTY, [])
+    planned = every_empty if limit is None else every_empty[:limit]
+    not_planned = every_empty[len(planned) :]
     narratorless = by_class.get(AUDIOBOOK_WITHOUT_NARRATOR, [])
     unfillable = by_class.get(EMPTY_UNFILLABLE, [])
     return {
@@ -443,13 +490,20 @@ def _payload(snapshot: Snapshot, *, generated_at: str, database: str) -> dict:
         "database": database,
         "action": (
             "--apply queues POST /internal/complete-edition/<work_id>?format=<format> for each edition under "
-            "'planned' that is still empty then. Nothing under 'report_only' is queued. The database is not written."
+            "'planned' that is still empty then. Nothing under 'report_only' or 'not_planned_this_run' is queued. "
+            "This tool does not write to the database; the queued fills do, and an audiobook's fill also starts "
+            "the style scout of its work."
         ),
+        # --limit N: only the first N `empty` editions are planned; the rest are listed under
+        # 'not_planned_this_run' and a later dry run plans them. null: no limit.
+        "limit": limit,
         "classes": CLASSES,
         "summary": {
             "reader_chosen_editions": len(snapshot.editions),
             "planned": len(planned),
             "planned_by_format": dict(sorted(Counter(edition.format for edition in planned).items())),
+            "planned_audiobooks": sum(1 for edition in planned if edition.format == "audiobook"),
+            "not_planned_this_run": len(not_planned),
             AUDIOBOOK_WITHOUT_NARRATOR: len(narratorless),
             EMPTY_UNFILLABLE: len(unfillable),
             READING_FORMAT_WITHOUT_EDITION: len(snapshot.reading_gaps),
@@ -457,10 +511,8 @@ def _payload(snapshot: Snapshot, *, generated_at: str, database: str) -> dict:
             "detailed_with_gaps_not_planned": sum(1 for edition in by_class.get(None, []) if missing(edition)),
         },
         "plan_sha256": plan_sha256(PlannedRow(e.edition_id, e.work_id, e.format) for e in planned),
-        "planned": [
-            {"class": EMPTY, **_identity(edition), "missing": missing(edition), **_readers(edition)}
-            for edition in planned
-        ],
+        "planned": [{"class": EMPTY, **_reviewed(edition)} for edition in planned],
+        "not_planned_this_run": [_reviewed(edition) for edition in not_planned],
         "report_only": {
             AUDIOBOOK_WITHOUT_NARRATOR: [
                 {
@@ -483,9 +535,10 @@ def _payload(snapshot: Snapshot, *, generated_at: str, database: str) -> dict:
     }
 
 
-def serialize_report(snapshot: Snapshot, *, generated_at: str, database: str) -> str:
-    """The JSON file the owner reviews and `--apply` reads back."""
-    payload = _payload(snapshot, generated_at=generated_at, database=database)
+def serialize_report(snapshot: Snapshot, *, generated_at: str, database: str, limit: int | None = None) -> str:
+    """The JSON file the owner reviews and `--apply` reads back. `limit` plans only the first
+    `limit` empty editions."""
+    payload = _payload(snapshot, generated_at=generated_at, database=database, limit=limit)
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -630,9 +683,11 @@ def database_label(engine: Engine) -> str:
 
 def _dry_run(engine: Engine, args: argparse.Namespace) -> None:
     where = location(args.report)
+    if args.limit is not None and args.limit < 1:
+        raise RepairRefusedError("--limit must be 1 or more")
     database = database_label(engine)
     snapshot = load_snapshot(engine)
-    payload = _payload(snapshot, generated_at=datetime.now(UTC).isoformat(), database=database)
+    payload = _payload(snapshot, generated_at=datetime.now(UTC).isoformat(), database=database, limit=args.limit)
     data = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     try:
         report_store.create(where, data)
@@ -643,9 +698,12 @@ def _dry_run(engine: Engine, args: argparse.Namespace) -> None:
     print("GH #304 edition-fill sweep - dry run (nothing was queued, nothing was changed)")
     print(f"Database: {database}")
     print(f"Reader-chosen editions: {summary['reader_chosen_editions']}")
+    if args.limit is not None:
+        print(f"Limit: {args.limit} (empty editions not planned this run: {summary['not_planned_this_run']})")
     print(f"Planned (a fill is queued for each): {summary['planned']}")
     for fmt, count in summary["planned_by_format"].items():
         print(f"  {fmt}: {count}")
+    print(f"Planned audiobooks (each can also start a style scout of its work): {summary['planned_audiobooks']}")
     print("Report only (never queued):")
     for name in (AUDIOBOOK_WITHOUT_NARRATOR, EMPTY_UNFILLABLE, READING_FORMAT_WITHOUT_EDITION):
         print(f"  {name}: {summary[name]}")
@@ -657,6 +715,8 @@ def _dry_run(engine: Engine, args: argparse.Namespace) -> None:
 
 def _apply(engine: Engine, args: argparse.Namespace) -> int:
     where = location(args.report)
+    if args.limit is not None:
+        raise RepairRefusedError("--limit is for a dry run only; an apply queues what the reviewed report plans")
     if not args.expect_report_sha256:
         raise RepairRefusedError(
             "an apply needs --expect-report-sha256 <the SHA-256 the dry run printed for the approved report>"
@@ -678,8 +738,10 @@ def _apply(engine: Engine, args: argparse.Namespace) -> int:
     print(f"Report: {where}  SHA-256 {sha}")
     print(f"Report generated at {report.generated_at} against {report.database}")
     print(f"Database: {target}")
-    print(f"Queue: {settings['CLOUD_TASKS_QUEUE']}")
-    print(f"Target: {settings['ENRICH_TARGET_BASE_URL']}")
+    # All four, with their names: any of them can come from a .env file in the working
+    # directory (db/session.py loads it) instead of the operator's shell.
+    for label, name in zip(("Queue", "Target", "Invoker", "Audience"), QUEUE_ENV, strict=True):
+        print(f"{label} ({name}): {settings[name]}")
     if report.database != target:
         if args.accept_report_database != report.database:
             raise RepairRefusedError(
@@ -705,8 +767,14 @@ def _apply(engine: Engine, args: argparse.Namespace) -> int:
     print(f"QUEUED {len(queued)} of {len(result.queue)} planned fill(s):")
     for row in queued:
         print(f"  {row.edition_id}  work {row.work_id}  {row.format}")
-    for row in result.queue[len(queued) :]:
-        print(f"  NOT queued: {row.edition_id}  work {row.work_id}  {row.format}")
+    if failure is not None:
+        # A request that timed out (the enqueue's deadline is 5 s) or whose answer was lost
+        # may have been accepted, so this row is not reported as "not queued".
+        row = failure[0]
+        print(f"  MAY OR MAY NOT have been queued (the request failed): {row.edition_id}  work {row.work_id}")
+        for row in result.queue[len(queued) + 1 :]:
+            print(f"  NOT queued: {row.edition_id}  work {row.work_id}  {row.format}")
+        print("  Check the queue before running the apply again.")
     print(f"Dropped as stale: {len(result.stale)}")
     for row, reason in result.stale:
         print(f"  {row.edition_id}  {reason}")
@@ -731,6 +799,12 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="A local path or gs://bucket/object. Dry run: the report to create (never overwritten). Apply: the "
         "reviewed report.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help="Dry run: plan only the first N empty editions (a small first run); the report lists the rest.",
     )
     parser.add_argument(
         "--expect-report-sha256",
