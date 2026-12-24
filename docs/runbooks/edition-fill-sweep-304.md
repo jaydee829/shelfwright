@@ -136,8 +136,14 @@ Running the apply twice is safe. Once the first run's tasks have finished, the s
 those editions filled and drops them as stale. Run again before they finish, it queues them
 a second time; the second fill repeats the first on the same edition.
 
-Tasks carry no reader, so only the service's global daily budget applies. A task that
-arrives over it is put back on the queue for the next day by the service.
+Cost and budget. Each fill asks the catalog sources (Hardcover, Google Books, Open
+Library); only an audiobook's fill also makes one grounded model call, for its narrators and
+length. Tasks carry no reader, so the service checks only its global daily budget before
+running one, and puts a task that arrives over it back on the queue for the next day. With
+no reader, the model call writes no usage row (`core/usage.record_llm_call` drops it with a
+warning): the sweep does not use up the budget readers' own enrichment draws on, and its
+few model calls are not in the usage table. Count the audiobooks under `planned` to know
+how many there will be.
 
 ## 4. Verify (read-only)
 

@@ -47,6 +47,10 @@ apply refuses when that attribute has been replaced, and when any of CLOUD_TASKS
 ENRICH_TARGET_BASE_URL, ENRICH_INVOKER_SA or ENRICH_OIDC_AUDIENCE is unset: the app's
 enqueue would default the audience to the task's own URL, which the receiver refuses.
 Tasks carry no reader: the report holds counts of readers and nothing that names one.
+The receiver therefore checks only the global daily budget before a task runs, and the one
+grounded model call an audiobook's fill makes writes no usage row (`usage.record_llm_call`
+drops it when no reader is in context): the sweep's calls do not count toward that budget
+and are not metered.
 
 Residuals:
 - Between the apply's read and a task's run (seconds; a day when the task arrives over the
