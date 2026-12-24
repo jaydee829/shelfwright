@@ -51,7 +51,11 @@ Never applied (each section says so):
   carry different series labels of one title (two volumes, or one book under two label
   spellings); or a feed row that no operator promoted joins two works of one conflict.
 - `works_lookup_rule_other_label`: pairs matched by a part of the lookup's rule this tool does
-  not merge on. Empty unless the lookup's rule has grown.
+  not merge on. Today that is the kind-of-book label: "X" beside "X: A Novel" (the `why:`
+  line says `without_kind_label` and gives the dropped text). The label can as well name
+  another book ("X: Stories", "X: A Memoir"), so read both works; if they are one book,
+  `--promote-pair` is what merges them (the cluster then carries a `NOTE:` naming the label).
+  These pairs were listed under `works_fuzzy_report_only` before, with no reason.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
 ### What to check on every applyable cluster
@@ -67,10 +71,15 @@ Never applied (each section says so):
   survivor's own title with the label added ("The Stand" + "(Castle Rock, #1)"), and it is
   planned only when the two works are a pair by the lookup's rule (same author, the labelled
   title is the bare one plus the label). Check that the label is this book's.
-- `pitch reasons (because_title) naming a title this merge deletes or changes: N`: a pitch's
-  "because you loved X" stores a catalog title and is matched to the reader's history by
-  title. N such reasons stop showing after this merge (no wrong book is named). Weigh it;
-  nothing rewrites them.
+- `pitch reasons (because_title) naming a title the surviving work's title will not match: N
+  (at most that many stop showing)`: a pitch's "because you loved X" stores a catalog title
+  and is matched to the reader's history by the lookup's title rule. A reason that differs
+  from the surviving title only by what that rule sets aside (a series label, a kind label,
+  an article, punctuation) keeps showing, so a bare title merged with its labelled copy
+  prints no such line. The line appears when the cluster holds another title (two works an
+  ISBN or a promotion joined): N stored reasons name it. It is an upper bound: the count is
+  by title across all readers and reads no reader's history. No wrong book is named; nothing
+  rewrites them.
 - `why:` lines: one per pair and class that found it. `MIXED EVIDENCE` marks a cluster joined
   by more than one class (a lookup pair that is also a feed row): read each line.
 - `NOTE:` lines:

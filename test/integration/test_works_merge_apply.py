@@ -1710,8 +1710,9 @@ def test_cli_a_redirect_row_inside_a_conflict_merges_nothing_until_the_operator_
     assert any("works_detected_duplicates (source=operator; " in line for line in feed)
     assert _different_books(ids) in _section(plan, "works_lookup_rule_conflict")  # still listed whole
     assert f"    survivor takes title {VOLUME_TWO!r} (was {BARE!r})" in plan.splitlines()
-    # The pitch on volume one gives "Hollow Tide" as its reason: that title is about to change.
-    assert "    pitch reasons (because_title) naming a title this merge deletes or changes: 1" in plan.splitlines()
+    # The pitch on volume one gives "Hollow Tide" as its reason. That title is about to change,
+    # and the new one is the same title to the read side (the series label aside): no cost.
+    assert not any("pitch reasons (because_title)" in line for line in plan.splitlines())
     bare_before = _work_row(db_url, ids["bare"])
 
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
@@ -1869,3 +1870,148 @@ def test_cli_apply_refuses_a_report_written_before_the_token_block_was_versioned
     assert "REFUSING --merge-works-apply: report was written by an older version of this tool" in out
     assert "new --merge-works dry run" in out
     assert _catalog_snapshot(db_url) == seeded
+
+
+# --------------------------------------------------------------------------------------------
+# GH #285, once the lookup's kind-of-book label and the read side of a pitch's reason met this
+# tool: "X" / "X: A Novel" is listed and never merged on the lookup's word, and the dry run
+# counts only the pitch reasons the surviving title will not match.
+# --------------------------------------------------------------------------------------------
+
+_STALE_LINE = "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
+
+
+def _seed_pair(db_url, title_a: str, title_b: str, *, reasons: list[str]) -> dict[str, UUID]:
+    """Two works by one author, the first enriched (it survives any merge of the two), each
+    with an ebook edition; the default reader has read the SECOND. One pitch per entry of
+    `reasons`, each by a reader of its own on a third book, with that `because_title`."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        author, trope = Author(name="Mara Ellison"), Trope(name="Sea Voyage")
+        first, second, pitched = _work(title_a), _work(title_b), _work("A Pitched Book")
+        session.add_all([author, trope, first, second, pitched])
+        session.flush()
+        _credit(session, first, author)
+        _credit(session, second, author)
+        session.add(WorkTrope(work_id=first.id, trope_id=trope.id, justification="scouted"))
+        editions = [Edition(work_id=first.id, format="ebook"), Edition(work_id=second.id, format="ebook")]
+        session.add_all(editions)
+        session.flush()
+        session.add(ReadingHistory(edition_id=editions[1].id, user_id=DEFAULT_USER_ID, date_completed=date(2025, 6, 6)))
+        for reason in reasons:
+            session.add(
+                Suggestions(
+                    work_id=pitched.id,
+                    user_id=_second_user(session).id,
+                    status="Suggested",
+                    justification="why",
+                    because_title=reason,
+                )
+            )
+        session.flush()
+        ids = {"first": first.id, "second": second.id}
+    manager.engine.dispose()
+    return ids
+
+
+def _history_hit(db_url, reason: str):
+    """What the To Read card's "because" line is decided from, for the default reader."""
+    from agentic_librarian.pitches import service as pitches
+
+    manager = DatabaseManager(db_url)
+    try:
+        with manager.get_session() as session:
+            return pitches.history_titles(session, user_id=DEFAULT_USER_ID, titles=[reason]).get(
+                " ".join(reason.lower().split())
+            )
+    finally:
+        manager.engine.dispose()
+
+
+def test_cli_a_kind_label_pair_is_listed_with_its_kind_and_merged_only_on_a_promotion(db_url, reports, capsys):
+    """The lookup takes "Glass Orchard" and "Glass Orchard: A Novel" for one book; the label
+    could as well be ": Stories". The dry run files the pair as report-only with the kind and
+    the dropped label, plans nothing, and the apply changes nothing. The operator's promotion
+    merges it, as a works_detected_duplicates cluster with a NOTE; the survivor keeps its
+    title, and a reason naming the labelled title still finds the reader's book afterwards."""
+    bare, labelled = "Glass Orchard", "Glass Orchard: A Novel"
+    ids = _seed_pair(db_url, bare, labelled, reasons=[labelled])
+    seeded = _catalog_snapshot(db_url)
+    pair = sorted((ids["first"], ids["second"]), key=str)
+    why = (
+        f"{pair[0]} + {pair[1]}: works_lookup_rule_other_label (without_kind_label: 'Glass Orchard' is "
+        "'Glass Orchard: A Novel' without ': A Novel'; author 'Mara Ellison')"
+    )
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {**_NO_CLUSTERS, "works_lookup_rule_other_label": 1}
+    section = _section(plan, "works_lookup_rule_other_label")
+    assert section[0].endswith("(NEVER APPLIED — operator triage only) ===")
+    assert f"  cluster: {pair}" in section
+    assert f"    why: {why}" in section
+    assert db_.parse_works_merge_report(plan) == set()
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:") == _NOTHING_APPLIED
+    assert _catalog_snapshot(db_url) == seeded
+    assert _history_hit(db_url, bare).title == labelled  # the read side already matches across the label
+
+    assert clean_catalog.main(["--promote-pair", str(ids["first"]), str(ids["second"]), "--yes"]) == 0
+    capsys.readouterr()
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:") == {
+        **_NO_CLUSTERS,
+        "works_lookup_rule_other_label": 1,
+        "works_detected_duplicates": 1,
+    }
+    feed = _section(plan, "works_detected_duplicates")
+    assert f"  cluster: {pair}" in feed
+    assert (
+        f"    NOTE: {pair[0]} + {pair[1]} are one title to the lookup only without ': A Novel' "
+        "(without_kind_label), which this tool does not merge on: check that the label does not name another "
+        "book (a collection, a memoir)"
+    ) in feed
+    tokens = db_.parse_works_merge_report(plan)
+    assert f"keep_title:{(ids['first'], bare)}" in tokens
+    assert not any(token.startswith("retitle_survivor:") for token in tokens)
+    # The reason names the title that goes, and the surviving title matches it: no cost.
+    assert not any(line.startswith(_STALE_LINE) for line in plan.splitlines())
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    applied = _counts(capsys.readouterr().out, "applied:")
+    assert (applied["delete_work"], applied["delete_detection"], applied["retitle_survivor"]) == (1, 1, 0)
+    assert applied["skipped_stale"] == 0
+    assert _catalog_snapshot(db_url)["works"] >= {(ids["first"], bare)}
+    assert ids["second"] not in {work_id for work_id, _title in _catalog_snapshot(db_url)["works"]}
+    hit = _history_hit(db_url, labelled)
+    assert (hit.work_id, hit.title) == (ids["first"], bare)
+
+
+def test_cli_the_dry_run_counts_only_the_pitch_reasons_the_surviving_title_will_not_match(db_url, reports, capsys):
+    """Two works with two titles the lookup does not pair, promoted by the operator: the
+    survivor keeps "Salt Road" and "Brine Highway" goes. The reasons counted are the ones
+    naming the title that goes (case and whitespace aside); a reason naming the surviving title,
+    with or without its article, is not a cost. After the apply the read side agrees: the
+    counted reason finds no book of the reader's, the other one does."""
+    ids = _seed_pair(
+        db_url,
+        "Salt Road",
+        "Brine Highway",
+        reasons=["Brine Highway", "brine   HIGHWAY", "Salt Road", "The Salt Road", "Brine Highway: A Novel"],
+    )
+    assert clean_catalog.main(["--promote-pair", str(ids["first"]), str(ids["second"]), "--yes"]) == 0
+    capsys.readouterr()
+    assert _history_hit(db_url, "Brine Highway").work_id == ids["second"]
+
+    _report, printed_path, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:")["works_detected_duplicates"] == 1
+    assert f"{_STALE_LINE}2 (at most that many stop showing)" in plan.splitlines()
+    assert "lookup's title rule" in plan  # the header says how a reason is matched
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:")["delete_work"] == 1
+    assert _history_hit(db_url, "Brine Highway") is None
+    kept = _history_hit(db_url, "The Salt Road")
+    assert (kept.work_id, kept.title) == (ids["first"], "Salt Road")

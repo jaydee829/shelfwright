@@ -235,7 +235,7 @@ def _many_clusters(count: int, *, report_only: int = 0):
     )
 
 
-def _run_dry_run(monkeypatch, capsys, tmp_path, clusters) -> tuple[list[str], str]:
+def _run_dry_run(monkeypatch, capsys, tmp_path, clusters, *, stale_pitch_reasons=0) -> tuple[list[str], str]:
     db = clean_catalog.dedup_backfill
     _patch_db(monkeypatch)
     monkeypatch.setattr(db, "plan_works_merge", lambda session: clusters)
@@ -249,6 +249,7 @@ def _run_dry_run(monkeypatch, capsys, tmp_path, clusters) -> tuple[list[str], st
             delete_work_ids=[wid for wid in cluster.work_ids if wid != cluster.survivor_id],
             survivor_title="Invented Book",
             retitle="Invented Book (Made Up, #1)",
+            stale_pitch_reasons=stale_pitch_reasons,
         ),
     )
     monkeypatch.chdir(tmp_path)
@@ -272,6 +273,23 @@ def test_every_applyable_cluster_is_printed_however_many_there_are(monkeypatch, 
         sum(line == "survivor takes title 'Invented Book (Made Up, #1)' (was 'Invented Book')" for line in lines) == 25
     )
     assert not any("more" in line and "cluster" in line for line in lines)
+
+
+def test_the_terminal_plan_says_how_many_pitch_reasons_may_stop_showing_and_nothing_when_none(
+    monkeypatch, capsys, tmp_path
+):
+    """GH #285: the count is of reasons naming a title the surviving title will not match (the
+    read side matches by the lookup's title rule), worded as the upper bound it is."""
+    _pairs, clusters = _many_clusters(2)
+    line = "pitch reasons (because_title) naming a title the surviving work's title will not match: "
+
+    lines, report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters, stale_pitch_reasons=3)
+    assert sum(text == f"{line}3 (at most that many stop showing)" for text in lines) == 2
+    assert (tmp_path / report).read_text(encoding="utf-8").count(f"{line}3 (at most that many stop showing)") == 2
+    (tmp_path / report).unlink()
+
+    lines, _report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)
+    assert not any(text.startswith("pitch reasons") for text in lines)
 
 
 def test_report_only_clusters_past_twenty_are_counted_and_pointed_at_the_report(monkeypatch, capsys, tmp_path):

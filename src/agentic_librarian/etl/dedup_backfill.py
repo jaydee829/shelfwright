@@ -734,10 +734,13 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #                                different books), whatever else joins its works, and its
 #                                lookup pairs are not applyable edges.
 #   2d. works_lookup_rule_other_label — REPORT ONLY. Pairs matched by a part of the lookup's
-#                                rule that is not in `APPLYABLE_LOOKUP_KINDS`. None today: the
-#                                rule has the two parts above. A part added to it later (a
-#                                kind-of-book label, ": A Novel") lands here until this tool
-#                                names it (PR #306 review).
+#                                rule that is not in `APPLYABLE_LOOKUP_KINDS`. Today that is the
+#                                kind-of-book label: "X" beside "X: A Novel"
+#                                (`two_phase.WITHOUT_KIND_LABEL`). The label can as well name
+#                                another book ("X: Stories", "X: A Memoir"), so the pair is
+#                                listed with the kind and the dropped text and merged only when
+#                                an operator promotes it. A part added to the rule later lands
+#                                here too until this tool names it (PR #306 review).
 #   2e. works_conflict_blocked — REPORT ONLY. A cluster the four applyable classes built that
 #                                must not be merged (`_why_not_applyable`, decided on the
 #                                cluster's works, never on which survives): it holds two works
@@ -1208,6 +1211,15 @@ def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list
                     "that work and the survivor are not a pair by the lookup's rule (another author or another "
                     "title), so the label is not taken"
                 )
+    for pair in sorted(cluster.title_matches, key=lambda p: sorted(str(work_id) for work_id in p)):
+        match = cluster.title_matches[pair]
+        if match.kind not in APPLYABLE_LOOKUP_KINDS:
+            # Joined by another class (a feed row, an ISBN): that class's evidence, not the label's.
+            a, b = sorted(pair, key=str)
+            notes.append(
+                f"{a} + {b} are one title to the lookup only without {match.dropped!r} ({match.kind}), which this "
+                "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+            )
     for work_id in cluster.work_ids:
         if work_id in in_a_conflict:
             notes.append(
@@ -1852,8 +1864,10 @@ KEPT_FROM_THE_SURVIVOR = (
     "kept from the survivor: its title, first-publication year, description, genres and moods, as they are; "
     "the losers' are dropped with their rows. The one exception is listed per cluster as 'survivor takes "
     "title': a survivor whose title has no series label takes the label of its labelled copy. What goes stale: "
-    "a pitch's reason (suggestions.because_title) stores a catalog title and is matched by title, so one that "
-    "names a title this merge deletes or changes stops showing (no wrong book is named); each cluster says how many."
+    "a pitch's reason (suggestions.because_title) stores a catalog title and is matched to the reader's books by "
+    "the lookup's title rule, so one that names a title the surviving work's title will not match stops showing "
+    "(no wrong book is named). A bare title beside its series-labelled copy is a match and costs nothing; a cluster "
+    "that holds another title says how many reasons name it."
 )
 
 
@@ -2280,9 +2294,11 @@ def legacy_style_tokens(reviewed: dict[str, set[str]]) -> set[str]:
 # then on: the cache rows under its old title are simply not found again and expire (hours).
 #
 # The other thing keyed by a catalog title string: `suggestions.because_title`, a pitch's
-# "because you loved X". It is matched to the reader's history by title, so a reason naming a
-# title the merge deletes or changes stops showing (no wrong book is named). Not rewritten
-# here; each composition counts them (`stale_pitch_reasons`) so the reviewer sees the cost.
+# "because you loved X". It is matched to the reader's history by the lookup's title rule
+# (`pitches.history_titles`), so a reason naming a title that the surviving work's final
+# title does not match stops showing (no wrong book is named); one that differs from it only
+# by what the rule sets aside (a series label, a kind label, an article, punctuation) keeps
+# showing. Not rewritten here; each composition counts the former (`stale_pitch_reasons`).
 #
 # DISJOINTNESS PROOF (deliverable 2 — the deferred-intersections discipline, reasoned through
 # rather than found empirically): after plan_works_merge_clusters' union-find, every cluster is a
@@ -2394,19 +2410,21 @@ class WorkMergeComposition:
     retitle: str | None = None
 
     # Display only, never a token: how many pitches give as their reason ("because you loved
-    # X", `suggestions.because_title`) a title this merge deletes or changes. Such a reason is
-    # matched to the reader's history by title, so it silently stops showing.
+    # X", `suggestions.because_title`) a title of this cluster that the survivor's final title
+    # does not match (`count_stale_pitch_reasons`). An upper bound on the reasons that stop
+    # showing.
     stale_pitch_reasons: int = 0
 
 
 def titles_leaving(cluster: WorksMergeCluster, final_title: str) -> list[str]:
-    """The titles of the cluster's works that no work of it carries after the merge: every
-    title but the one the survivor ends with, compared as pitch reasons are (`_normalize`),
-    each once, in the order of the works."""
-    final = _normalize(final_title)
+    """The titles of the cluster's works that a pitch's reason can no longer be matched to a
+    book by after the merge: those the survivor's final title is not, under the lookup's title
+    rule (`two_phase.title_match`, the decision `pitches.history_titles` matches a reason to
+    the reader's history with). Each once (case and whitespace aside), in the order of the
+    works. A bare title and its series-labelled copy match, so that merge leaves none."""
     leaving: dict[str, str] = {}
     for title in cluster.titles:
-        if _normalize(title) != final:
+        if _normalize(title) != _normalize(final_title) and two_phase.title_match(title, final_title) is None:
             leaving.setdefault(_normalize(title), title)
     return list(leaving.values())
 
@@ -2421,6 +2439,19 @@ def stale_pitch_reasons_select(titles: Iterable[str]) -> Select:
         .select_from(Suggestions)
         .where(two_phase._normalized_col(Suggestions.because_title).in_(wanted))
     )
+
+
+def count_stale_pitch_reasons(session: Session, cluster: WorksMergeCluster, final_title: str) -> int:
+    """How many pitches give as their reason a title of `cluster` that its survivor's final
+    title does not match (`titles_leaving`); no query when there is no such title.
+
+    An upper bound on the reasons that stop showing, not the number: it counts stored reasons
+    by title across all readers and reads no reader's history. A reason was showing only for
+    a reader who has that book, and it keeps showing for a reader who has another book its
+    title matches.
+    """
+    leaving = titles_leaving(cluster, final_title)
+    return (session.execute(stale_pitch_reasons_select(leaving)).scalar() or 0) if leaving else 0
 
 
 def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkMergeComposition:
@@ -2440,10 +2471,9 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
     loser_ids = sorted((wid for wid in cluster.work_ids if wid != survivor_id), key=str)
     comp = WorkMergeComposition(cluster=cluster, survivor_id=survivor_id, loser_ids=loser_ids)
     comp.survivor_title, comp.retitle = survivor_title_plan(cluster)
-    leaving = titles_leaving(cluster, comp.retitle or comp.survivor_title)
     # `because_title` came with the same revision as `to_read` (e5f6a7b8c9d0): not read before it.
-    if leaving and _has_to_read(session):
-        comp.stale_pitch_reasons = session.execute(stale_pitch_reasons_select(leaving)).scalar() or 0
+    if _has_to_read(session):
+        comp.stale_pitch_reasons = count_stale_pitch_reasons(session, cluster, comp.retitle or comp.survivor_title)
 
     # --- 1. Editions -------------------------------------------------------------------------
     survivor_editions_by_fmt: dict[str, Edition] = {
@@ -2818,8 +2848,8 @@ def render_works_merge_apply_report(
             lines.append(f"    survivor keeps title {comp.survivor_title!r}")
         if comp.stale_pitch_reasons:
             lines.append(
-                "    pitch reasons (because_title) naming a title this merge deletes or changes: "
-                f"{comp.stale_pitch_reasons}"
+                "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
+                f"{comp.stale_pitch_reasons} (at most that many stop showing)"
             )
         lines.append(
             f"    repoint_editions={comp.repoint_edition_ids}  "

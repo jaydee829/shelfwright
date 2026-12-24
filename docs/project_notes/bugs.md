@@ -84,6 +84,9 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   title; and a pitch's reason (`suggestions.because_title`) is matched to the reader's
   history and list by the lookup's title rule (`pitches.history_titles`), so "because you
   loved Fourth Wing" still shows when the read is stored as "Fourth Wing (The Empyrean, #1)".
+  The works-merge tool lists a kind-label pair ("X" / "X: A Novel") with its match kind and
+  never merges it on the lookup's word (`works_lookup_rule_other_label`), and its dry run
+  counts only the pitch reasons the surviving title will not match.
 - **Built and removed in review (PR #306), never merged**: finding a book the catalog holds
   under its OTHER title (UK and US) through the sources' alternative-title lists. Three review
   rounds each found a new way for it to attach a request to another book: a record's bare
