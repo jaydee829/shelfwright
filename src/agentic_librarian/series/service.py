@@ -1,4 +1,4 @@
-"""Every write of the `series` and `work_series` tables (GH #300, ADR-103).
+"""Every write of the `series` and `work_series` tables (GH #300, ADR-104).
 
 INVARIANT: this module is the only writer of both tables (after the migration that creates
 them). A book's links reach the database through `write_work_links`; the works-merge tool
@@ -66,7 +66,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -79,7 +79,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.db.get_or_create import advisory_xact_lock
 from agentic_librarian.db.models import Author, Base, WorkContributor
-from agentic_librarian.series.names import HARDCOVER, TITLE_LABEL, SeriesLink
+from agentic_librarian.series.names import HARDCOVER, OPERATOR, TITLE_LABEL, SeriesLink
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,23 @@ SERIES_LOCK_NAMESPACE = 300
 AUTHOR_ROLE = "Author"
 
 TABLES_MISSING = "tables_missing"
+
+# WHOSE WORD COUNTS FOR MORE, when two links to one series meet. The one order, used by the
+# writer (`_upgradable`: only an unsettled label link gives way to Hardcover's) and by the
+# works merge (etl/series_link_merge.py: which of two links is kept):
+#   the operator's  >  one a second source settled (`agreed_with`)  >  Hardcover's  >  a label's.
+# From SETTLED_RANK up a link is protected: no scout changes it, and no merge deletes it in
+# favour of a weaker one.
+LABEL_RANK, HARDCOVER_RANK, SETTLED_RANK, OPERATOR_RANK = 0, 1, 2, 3
+
+
+def link_rank(source: str | None, agreed_with: str | None) -> int:
+    """How much a stored link's word counts (the order above)."""
+    if source == OPERATOR:
+        return OPERATOR_RANK
+    if agreed_with is not None:
+        return SETTLED_RANK
+    return HARDCOVER_RANK if source == HARDCOVER else LABEL_RANK
 
 
 class SeriesWriteConflict(RuntimeError):  # noqa: N818 - a conflict, named as one
@@ -215,7 +232,10 @@ def _by_name(rows: Sequence[SeriesRow], key: str, authors: frozenset[str]) -> li
 
 
 def _upgradable(stored: StoredLink, link: SeriesLink) -> bool:
-    if stored.source != TITLE_LABEL or stored.agreed_with is not None or link.source != HARDCOVER:
+    # Only an unsettled label link (the lowest rank) gives way, and only to Hardcover's.
+    if stored.source != TITLE_LABEL or link_rank(stored.source, stored.agreed_with) != LABEL_RANK:
+        return False
+    if link.source != HARDCOVER:
         return False
     if stored.position is None:
         return True
@@ -568,12 +588,38 @@ def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink
 
 @dataclass(frozen=True)
 class LinkPlace:
-    """Where a stored link puts its work in a series: what two works must share to be the
-    same volume."""
+    """A stored link as the works merge reads it. Two links are EQUAL when they put their work
+    at the same place (position, end, compilation): what two works must share to be the same
+    volume. `source` and `agreed_with` say where the link came from; they are not part of the
+    comparison, and they decide which of two links is kept (`link_rank`)."""
 
     position: Decimal | None
     position_end: Decimal | None
     is_compilation: bool
+    source: str | None = field(default=None, compare=False)
+    agreed_with: str | None = field(default=None, compare=False)
+
+    @property
+    def rank(self) -> int:
+        return link_rank(self.source, self.agreed_with)
+
+    def provenance(self) -> str:
+        """Where the link came from, for a report: "hardcover", "title_label, agreed with
+        open_library"."""
+        source = self.source or "unknown source"
+        return f"{source}, agreed with {self.agreed_with}" if self.agreed_with else source
+
+    def signature(self) -> str:
+        """The link exactly, for a plan token: position, end, single or compilation, source,
+        who agreed ("2|-|single|hardcover|-"). Any change to the link changes it."""
+
+        def number(value: Decimal | None) -> str:
+            return "-" if value is None else f"{value.normalize():f}"
+
+        kind = "compilation" if self.is_compilation else "single"
+        return "|".join(
+            (number(self.position), number(self.position_end), kind, self.source or "-", self.agreed_with or "-")
+        )
 
     @property
     def placed(self) -> bool:
@@ -594,7 +640,9 @@ def links_of_works(session: Session, work_ids: Sequence[UUID]) -> dict[UUID, dic
     if not work_ids:
         return out
     for row in session.execute(work_links_statement(work_ids)).all():
-        out[row.work_id][row.series_id] = LinkPlace(row.position, row.position_end, bool(row.is_compilation))
+        out[row.work_id][row.series_id] = LinkPlace(
+            row.position, row.position_end, bool(row.is_compilation), row.source, row.agreed_with
+        )
     return out
 
 
@@ -607,10 +655,12 @@ def all_links(session: Session) -> dict[UUID, dict[UUID, LinkPlace]]:
         WORK_SERIES.c.position,
         WORK_SERIES.c.position_end,
         WORK_SERIES.c.is_compilation,
+        WORK_SERIES.c.source,
+        WORK_SERIES.c.agreed_with,
     ).order_by(WORK_SERIES.c.work_id, WORK_SERIES.c.series_id)
     for row in session.execute(statement).all():
         out.setdefault(row.work_id, {})[row.series_id] = LinkPlace(
-            row.position, row.position_end, bool(row.is_compilation)
+            row.position, row.position_end, bool(row.is_compilation), row.source, row.agreed_with
         )
     return out
 

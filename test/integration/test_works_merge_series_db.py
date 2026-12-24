@@ -2,9 +2,12 @@
 the real `--merge-works` dry run, then `--merge-works-apply` with the report it wrote.
 
 `work_series.work_id` has no ON DELETE action, so before a losing work is deleted each of its
-links is moved to the survivor, dropped, or replaces the survivor's link that has no position;
+links is moved to the survivor, dropped, or replaces the survivor's link (the stronger link is
+kept; a link the operator wrote or a second source settled is never deleted for a weaker one);
 two works at different positions of one series are never merged; and the apply refuses when a
-link was added or changed after the report was reviewed. The books are made up.
+link was added after the report was reviewed, when an operation flipped, or when a link's
+position changed while its operation stayed the same (the token carries both links as they
+were). Every stored link is compared field by field. The books are made up.
 
 The schema before the migration is test_series_pre_migration_db.py's."""
 
@@ -23,7 +26,7 @@ from agentic_librarian.db.models import Author, Edition, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import dedup_backfill as db_
 from agentic_librarian.series import service
-from agentic_librarian.series.names import HARDCOVER, TITLE_LABEL
+from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, OPERATOR, TITLE_LABEL
 
 pytestmark = pytest.mark.db_integration
 
@@ -83,19 +86,36 @@ def _seed(manager: DatabaseManager) -> dict[str, UUID]:
         return ids
 
 
-def _link(manager: DatabaseManager, work_id: UUID, series_id: UUID, position=None, *, source=HARDCOVER, end=None):
+def _link(
+    manager: DatabaseManager,
+    work_id: UUID,
+    series_id: UUID,
+    position=None,
+    *,
+    source=HARDCOVER,
+    end=None,
+    agreed_with=None,
+) -> tuple:
+    """Store one link (seeded directly: these tests need exact states) and return its row as
+    `_snapshot` reads it, for field-by-field comparison."""
+    values = {
+        "work_id": work_id,
+        "series_id": series_id,
+        "position": None if position is None else Decimal(str(position)),
+        "position_end": None if end is None else Decimal(str(end)),
+        "position_text": None if position is None else (str(position) if end is None else f"{position}-{end}"),
+        "is_compilation": end is not None,
+        "source": source,
+        "agreed_with": agreed_with,
+    }
     with manager.get_session() as session:
-        session.execute(
-            insert(service.WORK_SERIES).values(
-                work_id=work_id,
-                series_id=series_id,
-                position=None if position is None else Decimal(str(position)),
-                position_end=None if end is None else Decimal(str(end)),
-                position_text=None if position is None else str(position),
-                is_compilation=end is not None,
-                source=source,
-            )
-        )
+        session.execute(insert(service.WORK_SERIES).values(**values))
+    return tuple(values.values())
+
+
+def _on(link: tuple, work_id: UUID) -> tuple:
+    """The same link row, re-pointed at another work: every other field as it was."""
+    return (work_id, *link[1:])
 
 
 _TABLES = {
@@ -143,19 +163,14 @@ def _dry_run(reports: Path, capsys) -> tuple[str, str, str]:
     return printed_path, out, report.read_text(encoding="utf-8")
 
 
-def _links_of(snapshot: dict[str, set], work_id: UUID) -> set[tuple]:
-    """(series id, position, source) of a work's links."""
-    return {(row[1], row[2], row[6]) for row in snapshot["work_series"] if row[0] == work_id}
-
-
 def test_links_are_moved_dropped_and_replaced_through_the_dry_run_and_the_apply(manager, reports, capsys):
     ids = _seed(manager)
     survivor, loser = ids["survivor"], ids["loser"]
-    _link(manager, survivor, ids["universe"], 8)
+    kept_own = _link(manager, survivor, ids["universe"], 8)
     _link(manager, survivor, ids["loose"], None, source=TITLE_LABEL)
     _link(manager, loser, ids["universe"], 8)  # the survivor has it at the same place: dropped
-    _link(manager, loser, ids["plot_line"], 1)  # the survivor is not in it: moved
-    _link(manager, loser, ids["loose"], 3, source=TITLE_LABEL)  # the survivor's has no position: replaced
+    moved = _link(manager, loser, ids["plot_line"], 1)  # the survivor is not in it: moved
+    replacing = _link(manager, loser, ids["loose"], 3, source=TITLE_LABEL)  # the survivor's has no position
     seeded = _snapshot(manager)
 
     printed_path, out, plan = _dry_run(reports, capsys)
@@ -164,12 +179,15 @@ def test_links_are_moved_dropped_and_replaced_through_the_dry_run_and_the_apply(
     assert _snapshot(manager) == seeded
     assert _counts(plan, "summary:")["works_same_isbn"] == 1
     assert _counts(plan, "summary:")["works_conflict_blocked"] == 0
+    # Each line says what happens to the loser's link, where both links came from, and so
+    # which of the two survives.
     expected_lines = [
-        f"    series link of work {loser} to 'Lanternfall' ({ids['universe']}) at #8: drop; {survivor} keeps its own",
-        f"    series link of work {loser} to 'Lanternfall: The Clockmakers' ({ids['plot_line']}) at #1: "
+        f"    series link of work {loser} to 'Lanternfall' ({ids['universe']}) at #8 [hardcover]: drop; "
+        f"{survivor} keeps its own (#8 [hardcover])",
+        f"    series link of work {loser} to 'Lanternfall: The Clockmakers' ({ids['plot_line']}) at #1 [hardcover]: "
         f"move to {survivor}",
-        f"    series link of work {loser} to 'Tide Tales' ({ids['loose']}) at #3: move to {survivor}, "
-        "replacing its link that has no position",
+        f"    series link of work {loser} to 'Tide Tales' ({ids['loose']}) at #3 [title_label]: move to {survivor}, "
+        "replacing its link (no position [title_label])",
     ]
     human = plan.split(db_.PLAN_TOKENS_START)[0].splitlines()
     for line in expected_lines:
@@ -181,9 +199,9 @@ def test_links_are_moved_dropped_and_replaced_through_the_dry_run_and_the_apply(
     assert any(line.startswith(f"      series of {loser}: ") for line in human)
     tokens = db_.parse_works_merge_report(plan)
     assert {token for token in tokens if "series_link" in token} == {
-        f"drop_series_link:{(loser, survivor, ids['universe'])}",
-        f"move_series_link:{(loser, survivor, ids['plot_line'])}",
-        f"replace_series_link:{(loser, survivor, ids['loose'])}",
+        f"drop_series_link:{(loser, survivor, ids['universe'])}:8|-|single|hardcover|-:8|-|single|hardcover|-",
+        f"move_series_link:{(loser, survivor, ids['plot_line'])}:1|-|single|hardcover|-",
+        f"replace_series_link:{(loser, survivor, ids['loose'])}:3|-|single|title_label|-:-|-|single|title_label|-",
     }
 
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
@@ -194,13 +212,9 @@ def test_links_are_moved_dropped_and_replaced_through_the_dry_run_and_the_apply(
     after = _snapshot(manager)
     assert after["works"] == {(survivor, "The Salt Clock")}
     assert after["series"] == seeded["series"]  # no series row is created, changed or deleted
-    assert _links_of(after, survivor) == {
-        (ids["universe"], Decimal("8.00"), HARDCOVER),
-        (ids["plot_line"], Decimal("1.00"), HARDCOVER),
-        (ids["loose"], Decimal("3.00"), TITLE_LABEL),
-    }
-    assert _links_of(after, loser) == set()
-    assert len(after["work_series"]) == 3
+    # Every field of every link: the survivor's own row untouched, the two moved rows as the
+    # loser held them (position text, compilation mark, source, who agreed), nothing else.
+    assert after["work_series"] == {kept_own, _on(moved, survivor), _on(replacing, survivor)}
     assert {row[1] for row in after["editions"]} == {survivor}
     assert {row[0] for row in after["work_contributors"]} == {survivor}
 
@@ -208,6 +222,84 @@ def test_links_are_moved_dropped_and_replaced_through_the_dry_run_and_the_apply(
     _path, _out, again = _dry_run(reports, capsys)
     assert _counts(again, "summary:")["works_same_isbn"] == 0
     assert db_.parse_works_merge_report(again) == set()
+
+
+def test_a_cluster_of_three_works_ends_with_one_link_per_series_the_strongest(manager, reports, capsys):
+    """Three copies of one book, each with links. The losers are merged in id order, which
+    differs from run to run, so the assertions are on what must hold either way: the plan
+    lists one operation per loser link, and the survivor ends with exactly one link to each
+    series, the strongest one, every field as it was stored."""
+    ids = _seed(manager)
+    survivor, first = ids["survivor"], ids["loser"]
+    with manager.get_session() as session:
+        third = Work(title="The Salt Clock")
+        session.add(third)
+        session.flush()
+        (author_id,) = session.execute(
+            text("SELECT author_id FROM work_contributors WHERE work_id = :w"), {"w": survivor}
+        ).one()
+        session.add_all(
+            [
+                WorkContributor(work_id=third.id, author_id=author_id, role="Author"),
+                Edition(work_id=third.id, isbn_13=_ISBN, format="paperback"),
+            ]
+        )
+        second = third.id
+    kept_own = _link(manager, survivor, ids["universe"], 8)
+    _link(manager, first, ids["universe"], 8, source=TITLE_LABEL)  # the same place, weaker: goes
+    _link(manager, first, ids["plot_line"], 1, end=3)  # Hardcover's, an omnibus 1-3
+    settled = _link(manager, second, ids["plot_line"], 1, end=3, source=TITLE_LABEL, agreed_with=OPEN_LIBRARY)
+    operators = _link(manager, second, ids["loose"], None, source=OPERATOR)
+    seeded = _snapshot(manager)
+    assert len(seeded["works"]) == 3 and len(seeded["work_series"]) == 5
+
+    printed_path, _out, plan = _dry_run(reports, capsys)
+
+    assert _counts(plan, "summary:")["works_same_isbn"] == 1
+    human = plan.split(db_.PLAN_TOKENS_START)[0].splitlines()
+    link_lines = [line for line in human if line.startswith("    series link of work")]
+    assert len(link_lines) == 4  # one per loser link
+    link_tokens = {token for token in db_.parse_works_merge_report(plan) if "series_link" in token}
+    assert len(link_tokens) == 4
+    # The settled link is the one that ends on the survivor, whichever loser is merged first:
+    # either it moves there and the Hardcover link is dropped, or it replaces the moved one.
+    settled_signature = "1|3|compilation|title_label|open_library"
+    assert any(
+        token.startswith(("move_series_link:", "replace_series_link:")) and f":{settled_signature}" in token
+        for token in link_tokens
+    )
+    assert not any(token.startswith("conflict_series_link:") for token in link_tokens)
+
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    applied = _counts(capsys.readouterr().out, "applied:")
+
+    assert applied["move_series_link"] + applied["drop_series_link"] + applied["replace_series_link"] == 4
+    assert (applied["delete_work"], applied["skipped_stale"]) == (2, 0)
+    after = _snapshot(manager)
+    assert after["works"] == {(survivor, "The Salt Clock")}
+    assert after["series"] == seeded["series"]
+    assert after["work_series"] == {kept_own, _on(settled, survivor), _on(operators, survivor)}
+    assert {row[2] for row in after["editions"]} == {"ebook", "audiobook", "paperback"}
+
+
+def test_an_operators_link_is_never_deleted_in_favour_of_a_scouts(manager, reports, capsys):
+    """The survivor holds the operator's link with no position; the loser's Hardcover link has
+    one. By position alone the operator's link was replaced (PR #317 review). It is kept, and
+    the report shows both links so the reader sees what is given up."""
+    ids = _seed(manager)
+    survivor, loser = ids["survivor"], ids["loser"]
+    operators = _link(manager, survivor, ids["universe"], None, source=OPERATOR)
+    _link(manager, loser, ids["universe"], 3)
+
+    printed_path, _out, plan = _dry_run(reports, capsys)
+
+    assert (
+        f"    series link of work {loser} to 'Lanternfall' ({ids['universe']}) at #3 [hardcover]: drop; "
+        f"{survivor} keeps its own (no position [operator])"
+    ) in plan.splitlines()
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    assert _counts(capsys.readouterr().out, "applied:")["drop_series_link"] == 1
+    assert _snapshot(manager)["work_series"] == {operators}
 
 
 def test_two_copies_at_different_positions_of_one_series_are_listed_and_never_merged(manager, reports, capsys):
@@ -239,22 +331,54 @@ def test_two_copies_at_different_positions_of_one_series_are_listed_and_never_me
 
 def _a_link_is_added_to_the_loser(manager, ids) -> str:
     _link(manager, ids["loser"], ids["loose"], 2, source=TITLE_LABEL)
-    return f"move_series_link:{(ids['loser'], ids['survivor'], ids['loose'])}"
+    return f"move_series_link:{(ids['loser'], ids['survivor'], ids['loose'])}:2|-|single|title_label|-"
 
 
 def _the_survivor_gets_the_same_link(manager, ids) -> str:
     _link(manager, ids["survivor"], ids["plot_line"], 1)
-    return f"drop_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}"
+    return (
+        f"drop_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}"
+        ":1|-|single|hardcover|-:1|-|single|hardcover|-"
+    )
 
 
-@pytest.mark.parametrize("change", [_a_link_is_added_to_the_loser, _the_survivor_gets_the_same_link])
+def _the_losers_link_is_renumbered(manager, ids) -> str:
+    """Still a move of the same link, now at #5: the operation did not change, the link did."""
+    with manager.get_session() as session:
+        session.execute(
+            text("UPDATE work_series SET position = 5, position_text = '5' WHERE work_id = :w AND series_id = :s"),
+            {"w": ids["loser"], "s": ids["plot_line"]},
+        )
+    return f"move_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}:5|-|single|hardcover|-"
+
+
+def _the_losers_link_changes_source(manager, ids) -> str:
+    with manager.get_session() as session:
+        session.execute(
+            text("UPDATE work_series SET source = 'operator' WHERE work_id = :w AND series_id = :s"),
+            {"w": ids["loser"], "s": ids["plot_line"]},
+        )
+    return f"move_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}:1|-|single|operator|-"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _a_link_is_added_to_the_loser,
+        _the_survivor_gets_the_same_link,
+        _the_losers_link_is_renumbered,
+        _the_losers_link_changes_source,
+    ],
+)
 def test_apply_refuses_and_changes_nothing_when_a_series_link_moved_after_the_review(manager, reports, capsys, change):
-    """A link added between the dry run and the apply, or a move that became a drop on the same
-    link, is a token the reviewed report does not hold."""
+    """A link added between the dry run and the apply, a move that became a drop on the same
+    link, or a link whose position or source changed under an unchanged operation: each is a
+    token the reviewed report does not hold."""
     ids = _seed(manager)
     _link(manager, ids["loser"], ids["plot_line"], 1)
     printed_path, _out, plan = _dry_run(reports, capsys)
-    assert f"move_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}" in db_.parse_works_merge_report(plan)
+    reviewed = f"move_series_link:{(ids['loser'], ids['survivor'], ids['plot_line'])}:1|-|single|hardcover|-"
+    assert reviewed in db_.parse_works_merge_report(plan)
 
     new_token = change(manager, ids)
     changed = _snapshot(manager)

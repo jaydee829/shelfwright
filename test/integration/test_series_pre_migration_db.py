@@ -59,11 +59,15 @@ def pre_migration(db_url, monkeypatch):
     cfg.set_main_option("script_location", str(_REPO / "alembic"))
     cfg.set_main_option("sqlalchemy.url", db_url)
     command.downgrade(cfg, PRE)
-    manager = DatabaseManager(db_url)
     try:
-        yield manager
+        manager = DatabaseManager(db_url)
+        try:
+            yield manager
+        finally:
+            manager.engine.dispose()
     finally:
-        manager.engine.dispose()
+        # In a `finally` of its own: nothing that fails above (the manager, the test, the
+        # dispose) may leave the database at the earlier revision for the rest of the session.
         command.upgrade(cfg, "head")
 
 

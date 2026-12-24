@@ -29,17 +29,24 @@ from agentic_librarian.etl.dedup_backfill import (
     works_merge_tokens,
 )
 from agentic_librarian.etl.series_link_merge import CONFLICT, DROP, MOVE, REPLACE, SeriesLinkOp
+from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, OPERATOR, TITLE_LABEL
 from agentic_librarian.series.service import LinkPlace
 
 SERIES, OTHER = UUID(int=900), UUID(int=901)
 
 
-def place(position=None, end=None, compilation=False) -> LinkPlace:
+def place(position=None, end=None, compilation=False, *, source=HARDCOVER, agreed_with=None) -> LinkPlace:
     return LinkPlace(
         None if position is None else Decimal(str(position)),
         None if end is None else Decimal(str(end)),
         compilation,
+        source,
+        agreed_with,
     )
+
+
+def op(operation, loser, survivor, series, link, kept=None, name=None) -> SeriesLinkOp:
+    return SeriesLinkOp(operation, loser, survivor, series, link, kept, name)
 
 
 # --- one loser's link against the survivor's ------------------------------------------------------
@@ -66,32 +73,83 @@ def test_merge_operation(survivor, loser, expected):
     assert series_link_merge.merge_operation(survivor, loser) == expected
 
 
-def test_the_token_carries_the_operation_so_a_flip_is_a_new_token():
+# What a link's word counts for, weakest first: a label's, Hardcover's, one a second source
+# settled, the operator's (`service.link_rank`).
+LABEL = {"source": TITLE_LABEL}
+SETTLED = {"source": TITLE_LABEL, "agreed_with": OPEN_LIBRARY}
+BY_OPERATOR = {"source": OPERATOR}
+
+
+@pytest.mark.parametrize(
+    ("survivor", "loser", "expected"),
+    [
+        # The reviewer's case: allowed (the position is worth keeping), and now shown.
+        (place(), place(3, **LABEL), REPLACE),
+        # A settled or operator link is never deleted in favour of a weaker one.
+        (place(**BY_OPERATOR), place(3), DROP),
+        (place(**BY_OPERATOR), place(3, **SETTLED), DROP),
+        (place(3, **SETTLED), place(3), DROP),
+        (place(3), place(3, **SETTLED), REPLACE),  # the same place: the settled one is the one kept
+        (place(3, **LABEL), place(3, **BY_OPERATOR), REPLACE),
+        (place(3), place(**BY_OPERATOR), REPLACE),  # the operator's "place unknown" outranks a scout's number
+        (place(3, **BY_OPERATOR), place(3, **BY_OPERATOR), DROP),  # equals: the survivor's stays
+        # Between two links nobody settled, at one place, the stronger source is kept.
+        (place(3, **LABEL), place(3), REPLACE),
+        (place(3), place(3, **LABEL), DROP),
+        (place(3, **LABEL), place(3, **LABEL), DROP),
+        # Strength never overrides two different places: that is two books.
+        (place(1, **BY_OPERATOR), place(2), CONFLICT),
+        (place(1), place(2, **SETTLED), CONFLICT),
+    ],
+)
+def test_merge_operation_keeps_the_stronger_link(survivor, loser, expected):
+    """PR #317 review: replace and drop decided on position alone."""
+    assert series_link_merge.merge_operation(survivor, loser) == expected
+
+
+def test_the_token_carries_the_operation_and_both_links_as_they_are():
+    """The operation is part of the token, so a move that became a drop is a new token; and so
+    are the loser's link and the survivor's (place, source, who agreed), so a position or a
+    source that changed while the operation stayed the same is a new token too (PR #317
+    review: a link reviewed at #2 was applied at #5)."""
     loser, survivor = UUID(int=2), UUID(int=1)
-    tokens = {
-        operation: SeriesLinkOp(operation, loser, survivor, SERIES, "#1").token for operation in (MOVE, DROP, REPLACE)
-    }
+    ids = (loser, survivor, SERIES)
 
-    assert tokens == {
-        MOVE: f"move_series_link:{(loser, survivor, SERIES)}",
-        DROP: f"drop_series_link:{(loser, survivor, SERIES)}",
-        REPLACE: f"replace_series_link:{(loser, survivor, SERIES)}",
-    }
-    assert len(set(tokens.values())) == 3
+    assert op(MOVE, loser, survivor, SERIES, place(2)).token == f"move_series_link:{ids}:2|-|single|hardcover|-"
+    assert op(DROP, loser, survivor, SERIES, place(2, **LABEL), place(2)).token == (
+        f"drop_series_link:{ids}:2|-|single|title_label|-:2|-|single|hardcover|-"
+    )
+    assert op(REPLACE, loser, survivor, SERIES, place(1, 3, True, **SETTLED), place()).token == (
+        f"replace_series_link:{ids}:1|3|compilation|title_label|open_library:-|-|single|hardcover|-"
+    )
+    moved_at_two, moved_at_five = (op(MOVE, loser, survivor, SERIES, place(n)).token for n in (2, 5))
+    assert moved_at_two != moved_at_five
+    assert (
+        op(MOVE, loser, survivor, SERIES, place(2)).token != op(MOVE, loser, survivor, SERIES, place(2, **LABEL)).token
+    )
+    kept_changed = (
+        op(DROP, loser, survivor, SERIES, place(), place(2)),
+        op(DROP, loser, survivor, SERIES, place(), place(4)),
+    )
+    assert kept_changed[0].token != kept_changed[1].token
 
 
-def test_an_operation_says_in_words_what_happens_to_the_link():
+def test_an_operation_says_in_words_what_happens_to_each_link_and_where_it_came_from():
     loser, survivor = UUID(int=2), UUID(int=1)
 
-    assert SeriesLinkOp(MOVE, loser, survivor, SERIES, "#2", "Cradle").describe() == (
-        f"series link of work {loser} to 'Cradle' ({SERIES}) at #2: move to {survivor}"
+    assert op(MOVE, loser, survivor, SERIES, place(2), None, "Cradle").describe() == (
+        f"series link of work {loser} to 'Cradle' ({SERIES}) at #2 [hardcover]: move to {survivor}"
     )
-    assert SeriesLinkOp(DROP, loser, survivor, SERIES, "#2", "Cradle").describe() == (
-        f"series link of work {loser} to 'Cradle' ({SERIES}) at #2: drop; {survivor} keeps its own"
+    assert op(DROP, loser, survivor, SERIES, place(2, **LABEL), place(2), "Cradle").describe() == (
+        f"series link of work {loser} to 'Cradle' ({SERIES}) at #2 [title_label]: drop; "
+        f"{survivor} keeps its own (#2 [hardcover])"
     )
-    assert SeriesLinkOp(REPLACE, loser, survivor, SERIES, "#2", "Cradle").describe() == (
-        f"series link of work {loser} to 'Cradle' ({SERIES}) at #2: move to {survivor}, "
-        "replacing its link that has no position"
+    assert op(REPLACE, loser, survivor, SERIES, place(3, **SETTLED), place(), "Cradle").describe() == (
+        f"series link of work {loser} to 'Cradle' ({SERIES}) at #3 [title_label, agreed with open_library]: "
+        f"move to {survivor}, replacing its link (no position [hardcover])"
+    )
+    assert op(MOVE, loser, survivor, SERIES, place(**BY_OPERATOR)).describe() == (
+        f"series link of work {loser} to series {SERIES} with no position [operator]: move to {survivor}"
     )
 
 
@@ -116,7 +174,9 @@ def test_links_are_moved_dropped_and_kept_for_a_survivor_and_losers_in_several_s
         (MOVE, second, third_series),
     ]
     assert all(op.survivor_id == survivor for op in ops)
-    assert (ops[0].series_name, ops[0].place, ops[1].series_name) == ("Discworld", "#8", None)
+    assert (ops[0].series_name, ops[0].link, ops[0].kept, ops[1].series_name) == ("Discworld", place(8), place(8), None)
+    assert (ops[1].link, ops[1].kept) == (place(1), None)
+    assert (ops[2].link, ops[2].kept) == (place(1), place(1))  # kept: the link the first loser brought
 
 
 def test_a_loser_with_no_links_and_a_survivor_with_some_plan_nothing():
@@ -130,11 +190,12 @@ def test_a_position_met_only_at_compose_time_is_planned_as_a_conflict_nobody_can
     written in between still must not be merged over."""
     survivor, loser = UUID(int=1), UUID(int=2)
 
-    (op,) = series_link_merge.plan_from_places(
+    (planned,) = series_link_merge.plan_from_places(
         {survivor: {SERIES: place(1)}, loser: {SERIES: place(2)}}, survivor, [loser]
     )
 
-    assert (op.operation, op.token) == (CONFLICT, f"conflict_series_link:{(loser, survivor, SERIES)}")
+    assert planned.operation == CONFLICT
+    assert planned.token.startswith(f"conflict_series_link:{(loser, survivor, SERIES)}:")
 
 
 # --- series positions block a cluster -------------------------------------------------------------
@@ -244,8 +305,8 @@ def _composition(ops: list[SeriesLinkOp]) -> WorkMergeComposition:
 def test_every_series_operation_is_a_token_and_a_line_of_the_report():
     survivor, loser = uuid4(), uuid4()
     ops = [
-        SeriesLinkOp(MOVE, loser, survivor, SERIES, "#1", "Cradle"),
-        SeriesLinkOp(DROP, loser, survivor, OTHER, "#8"),
+        op(MOVE, loser, survivor, SERIES, place(1), None, "Cradle"),
+        op(DROP, loser, survivor, OTHER, place(8), place(8)),
     ]
     comp = _composition(ops)
 
@@ -262,14 +323,16 @@ def test_every_series_operation_is_a_token_and_a_line_of_the_report():
 def test_a_link_added_or_flipped_after_the_review_is_a_token_the_reviewed_report_does_not_hold():
     """The gate: apply refuses on any token of the fresh plan that the reviewed one lacks."""
     survivor, loser = uuid4(), uuid4()
-    reviewed_op = SeriesLinkOp(MOVE, loser, survivor, SERIES, "#1")
+    reviewed_op = op(MOVE, loser, survivor, SERIES, place(1))
     reviewed = works_merge_tokens([_composition([reviewed_op])])
 
-    added = _composition([reviewed_op, SeriesLinkOp(MOVE, loser, survivor, OTHER, "#2")])
-    flipped = _composition([SeriesLinkOp(DROP, loser, survivor, SERIES, "#1")])
+    added_op = op(MOVE, loser, survivor, OTHER, place(2))
+    flipped_op = op(DROP, loser, survivor, SERIES, place(1), place(1))
+    renumbered_op = op(MOVE, loser, survivor, SERIES, place(5))  # still a move, at another position
 
-    assert works_merge_delta(reviewed, [added]) == {f"move_series_link:{(loser, survivor, OTHER)}"}
-    assert works_merge_delta(reviewed, [flipped]) == {f"drop_series_link:{(loser, survivor, SERIES)}"}
+    assert works_merge_delta(reviewed, [_composition([reviewed_op, added_op])]) == {added_op.token}
+    assert works_merge_delta(reviewed, [_composition([flipped_op])]) == {flipped_op.token}
+    assert works_merge_delta(reviewed, [_composition([renumbered_op])]) == {renumbered_op.token}
     assert works_merge_delta(reviewed, [_composition([reviewed_op])]) == set()
 
 
@@ -356,6 +419,8 @@ def test_apply_moves_drops_and_replaces_exactly_as_planned(links):
         ),  # the survivor linked: move -> drop
         lambda places, survivor, loser: places[loser].clear(),  # the planned link is gone
         lambda places, survivor, loser: places[survivor].update({SERIES: place(5)}),  # now two volumes
+        lambda places, survivor, loser: places[loser].update({SERIES: place(5)}),  # still a move, at #5 not #1
+        lambda places, survivor, loser: places[loser].update({SERIES: place(1, **LABEL)}),  # another source
     ],
 )
 def test_apply_refuses_when_what_a_link_calls_for_now_is_not_what_was_planned(links, change):
