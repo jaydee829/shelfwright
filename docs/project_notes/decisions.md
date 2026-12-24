@@ -3168,6 +3168,17 @@ next quota day.
   a name with no comma, then the fuller name. Left for the operator: a spelling difference
   with equal links, and a group in which any two names are not near-duplicates of each other
   ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
+  *Amended 2026-12-23 (GH #285):* a fifth basis, `spacing`: two rows on the SAME work whose
+  names are one name under the catalog lookup's author fold (`two_phase._author_key`: case,
+  spacing, punctuation and decomposable accents removed). The word-by-word rules above never
+  matched initials written together ("C.G. Drews" / "CG Drews": "C.G." is two words once
+  the periods go) or a surname written as one word or two ("LeGuin" / "Le Guin"), the shapes
+  of the four author-row pairs counted in prod. The shared-work condition is unchanged: such a
+  pair on two different books is still not merged (residual, below). With equal link counts a
+  `spacing` pair is left for the operator like a `spelling` pair (`--survivor`): the survivor
+  rank prefers more words and the longer name, which would keep "Cormac Mc Carthy" over
+  "Cormac McCarthy" (PR #303 review). The basis, like the others, is asked of any two rows
+  credited on one work whatever their roles.
 - **Survivor names (owner review of the prod dry run, 2026-12-13).** The row with more links
   survives, but never with an ALL-CAPS or oddly spaced name when a well-formed variant is in
   the group: it takes that variant's name (`rename_author`, run after the deletes, which free
@@ -3230,6 +3241,11 @@ next quota day.
   row for that check, and `--exclude-authors` is the escape.
 - A split can create a near-duplicate pair on one work that the same run cannot see (it
   detects before splitting); the runbook's verify step re-runs the audit until clean.
+- *(2026-12-23, GH #285)* Two author rows that differ only by spacing or punctuation and are
+  never credited on one work stay two rows: the tool has no catalog-wide class for authors
+  (the narrator repair has one for `punctuation`, ADR-091). A works merge that folds two
+  copies of a book credited to the two spellings puts both rows on the survivor, and the next
+  audit then finds them.
 - Most `contributor_review` entries are real one-off co-authors; the list is a reading aid,
   not evidence.
 - The lists are lists: an organization word not listed, or a suffix not listed, is not

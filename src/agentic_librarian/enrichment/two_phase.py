@@ -19,6 +19,7 @@ core, tiered scouts."""
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -146,8 +147,61 @@ def _title_keys(title: str) -> _TitleKeys:
     return _TitleKeys(fold_title(title) or _normalize(title), fold_title(base) if base is not None else None)
 
 
+# The parts of the title rule, by name (`title_match`).
+SAME_TITLE = "same_title"
+WITHOUT_SERIES_LABEL = "without_series_label"
+
+
+def _match_kind(a: _TitleKeys, b: _TitleKeys) -> str | None:
+    """Which part of the title rule makes `a` and `b` one title, or None."""
+    if a.full == b.full:
+        return SAME_TITLE
+    if a.full == b.unlabelled or b.full == a.unlabelled:
+        return WITHOUT_SERIES_LABEL
+    return None
+
+
 def _same_title(a: _TitleKeys, b: _TitleKeys) -> bool:
-    return a.full == b.full or a.full == b.unlabelled or b.full == a.unlabelled
+    return _match_kind(a, b) is not None
+
+
+class TitleMatch(NamedTuple):
+    """How two titles are one title under the rule.
+
+    Attributes:
+        kind: The part of the rule that matched: SAME_TITLE (equal in full once folded) or
+            WITHOUT_SERIES_LABEL (one, in full, is the other without its series label). A
+            part added to the rule later gets a name of its own here.
+        whole: The title that counted in full, as written; None for SAME_TITLE.
+        dropped: What was dropped from the other title, as written; None for SAME_TITLE.
+    """
+
+    kind: str
+    whole: str | None
+    dropped: str | None
+
+
+def title_match(title_a: str, title_b: str) -> TitleMatch | None:
+    """How `title_a` and `title_b` are one title under the lookup's rule, or None when they
+    are two titles. The same decision as `_same_title`, with the part of the rule named.
+
+    For a caller that acts on a match more heavily than the lookup does. The works-merge tool
+    (`etl/dedup_backfill.lookup_rule_pairs`) merges two works on it, and applies only the
+    kinds it names itself: a kind added here later is listed for the operator there, not
+    merged on the strength of a reason written for another kind (PR #306 review).
+    """
+    # Imported here: title_match imports this module.
+    from agentic_librarian.pitches.title_match import without_series_label
+
+    a, b = _title_keys(title_a), _title_keys(title_b)
+    kind = _match_kind(a, b)
+    if kind is None:
+        return None
+    if kind == SAME_TITLE:
+        return TitleMatch(SAME_TITLE, None, None)
+    whole, labelled = (title_a, title_b) if a.full == b.unlabelled else (title_b, title_a)
+    kept = without_series_label(labelled) or ""
+    return TitleMatch(kind, whole, unicodedata.normalize("NFKC", labelled)[len(kept) :].strip())
 
 
 def _author_key(name: str) -> str:

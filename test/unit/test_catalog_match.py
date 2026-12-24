@@ -511,3 +511,34 @@ def test_two_volumes_that_only_share_their_base_title_do_not_match_but_do_share_
 
     assert two_phase.matching_work_id([(FIRST, first, AUTHOR)], second, AUTHOR) is None
     assert set(two_phase._creation_lock_keys(first, AUTHOR)) & set(two_phase._creation_lock_keys(second, AUTHOR))
+
+
+# --- which part of the rule matched (PR #306 review, for the works-merge tool) -------------------
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "expected"),
+    [
+        ("Emberwing", "emberwing!", two_phase.TitleMatch(two_phase.SAME_TITLE, None, None)),
+        (
+            "Emberwing",
+            "Emberwing (The Cindermarch, #1)",
+            two_phase.TitleMatch(two_phase.WITHOUT_SERIES_LABEL, "Emberwing", "(The Cindermarch, #1)"),
+        ),
+        (
+            "Emberwing  (The Cindermarch, #2).",
+            "The Emberwing",
+            two_phase.TitleMatch(two_phase.WITHOUT_SERIES_LABEL, "The Emberwing", "(The Cindermarch, #2)."),
+        ),
+        ("Emberwing (The Cindermarch, #1)", "Emberwing (The Cindermarch, #2)", None),
+        ("Mistborn", "Mistborn: Secret History", None),
+    ],
+)
+def test_the_rule_says_which_of_its_parts_made_two_titles_one(one, other, expected):
+    """PR #306 review: the works-merge tool applies pairs found by this rule. It must know HOW
+    two titles matched, so that a kind of match added to the rule later is not merged on the
+    strength of a `why:` line written for another kind."""
+    assert two_phase.title_match(one, other) == expected
+    assert two_phase.title_match(other, one) == expected
+    # One rule: the lookup's own comparison says yes exactly when a kind is named.
+    assert two_phase._same_title(two_phase._title_keys(one), two_phase._title_keys(other)) is (expected is not None)

@@ -1,0 +1,157 @@
+# Runbook: merge duplicate works (GH #141, #285)
+
+Operator-run. Destructive: the apply deletes work rows and moves readers' history. The owner
+approves the reviewed report before any apply.
+
+- Tool: `scripts/clean_catalog.py --merge-works` (the dry run), `--merge-works-apply` (the
+  apply), `--promote-pair` (hand a pair to the tool). Logic: `etl/dedup_backfill.py`. Design:
+  `docs/superpowers/specs/2026-07-14-works-merge-tool-design.md`.
+- No migration. The dry run reads in one `REPEATABLE READ, READ ONLY` transaction and writes
+  only the report file. `--promote-pair` and the apply write to the database.
+- **Run the dry run and the apply from the same version of the code.** The report's token
+  block is versioned (`== PLAN TOKENS v2 ==`): this code refuses a report written by older
+  code and says to run a new dry run, and older code does not find its marker in a report
+  written by this code and refuses it too.
+
+**Where it runs:** as the other prod data tools (`phase6-3-schema-rollout.md` step 2): a WSL
+shell at `~/agentic_librarian`, the Cloud SQL proxy running, `PROD_DB_URL` set, docker-wrapped
+Python, a checkout that contains this version of the tool.
+
+## 1. Dry run (read-only)
+
+```bash
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+  python scripts/clean_catalog.py --merge-works
+```
+
+The terminal prints every cluster that would be merged, with its operations; a report-only
+class with more than 20 clusters prints 20 and says how many more are in the report. **Review
+the report file** (`data/reports/works-merge-<UTC>.txt`), not the terminal.
+
+### What the classes mean
+
+Applied by the apply:
+
+- `works_same_isbn`: a shared ISBN and equal titles.
+- `works_same_identity`: equal titles (punctuation aside) and an author word in common.
+- `works_lookup_rule`: the catalog lookup's rule (GH #285): the same author once case, spacing,
+  punctuation and accents are folded, and the same title, or one title that is the other
+  without its trailing series label ("Fourth Wing" / "Fourth Wing (The Empyrean, #1)").
+- `works_detected_duplicates`: a feed row (`source=deep_pass_redirect`, written by the deep
+  pass, or `source=operator`, written by `--promote-pair`).
+
+Never applied (each section says so):
+
+- `works_lookup_rule_conflict`: works connected by the lookup's rule where two of them are
+  different books: a bare "X" beside "X (S, #1)" and "X (S, #2)". Listed whole, with a
+  `CONFLICT:` line naming the two different books.
+- `works_conflict_blocked`: a cluster the classes above built that must not be merged. Its
+  `CONFLICT:` lines say why: it holds two different books of a conflict; or two of its works
+  carry different series labels of one title (two volumes, or one book under two label
+  spellings); or a feed row that no operator promoted joins two works of one conflict.
+- `works_lookup_rule_other_label`: pairs matched by a part of the lookup's rule this tool does
+  not merge on. Empty unless the lookup's rule has grown.
+- `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
+
+### What to check on every applyable cluster
+
+- The works: title, `year` (first publication), justified tropes, `deep_enriched_at`, and each
+  edition's format and ISBN. Same title is not the same book: check the author and the year.
+- `<- survivor`: the copy that is kept (most justified tropes, then newest deep pass, then
+  most editions, then lowest id). Its row is kept as it is: title, year, description, genres
+  and moods. The other copies' are dropped with their rows.
+- `survivor takes title '...' (was '...')` in the composition: the one exception. A survivor
+  whose title has no series label takes the label of its labelled copy, so the series label is
+  not lost (until GH #300 it is the only record of the series). The new title is the
+  survivor's own title with the label added ("The Stand" + "(Castle Rock, #1)"), and it is
+  planned only when the two works are a pair by the lookup's rule (same author, the labelled
+  title is the bare one plus the label). Check that the label is this book's.
+- `pitch reasons (because_title) naming a title this merge deletes or changes: N`: a pitch's
+  "because you loved X" stores a catalog title and is matched to the reader's history by
+  title. N such reasons stop showing after this merge (no wrong book is named). Weigh it;
+  nothing rewrites them.
+- `why:` lines: one per pair and class that found it. `MIXED EVIDENCE` marks a cluster joined
+  by more than one class (a lookup pair that is also a feed row): read each line.
+- `NOTE:` lines:
+  - *the works disagree on the first-publication year*: often a reissue; sometimes two books.
+  - *the series position ... is not a single whole number* (#0.5, #1-3): a novella or an
+    omnibus; check it is the same volume as the bare title.
+  - *is also in a works_lookup_rule_conflict group*: the cluster merges two works of a
+    conflict, on an operator's promotion. Read the conflict's section before approving.
+  - *the survivor keeps its title ... the label is not taken*: a copy with a series label is
+    merged into a survivor that is not its pair by the lookup's rule (another author, another
+    title). The label goes with the deleted row; retitle the survivor by hand if it is right.
+- What nothing here can judge: two works alone, "X" and "X (S, #2)", are an applyable pair
+  whether the bare copy is volume two or volume one; two different authors whose names fold
+  alike ("Ali Smith" / "A. Li Smith") and two titles that fold alike ("The Stand" / "Stand",
+  "C++ Primer" / "C Primer") are pairs.
+
+## 2. Resolve a conflict (optional; writes one row per pair)
+
+When you know which volume the bare copy is, promote that pair:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+  python scripts/clean_catalog.py --promote-pair <WORK_ID_A> <WORK_ID_B> --yes
+```
+
+Then run the dry run again. The pair is now a `works_detected_duplicates` cluster with a note
+that it stands in a conflict; the conflict is still listed whole. After its apply the survivor
+carries the volume's label, so the next dry run does not pair it with the other volume.
+
+- Only an operator's row resolves a conflict. A `deep_pass_redirect` row between two works of
+  a conflict is blocked (`works_conflict_blocked`): it was written when the two titles were
+  identical and says nothing about which volume the bare copy is. Promoting that same pair
+  makes the row the operator's; the tool says so ("its source is now operator").
+- Two works that carry different series labels of one title ("X (S, #1)" beside "X (S, #2)",
+  or beside "X (The S Saga, #1)") are blocked in any cluster, whichever copy is the best
+  enriched. The one way to merge one book stored under two label spellings is to promote
+  exactly that pair: a cluster of those two works alone, promoted by an operator, is applied.
+- Promoting the bare copy with BOTH volumes is blocked: the two promotions cannot both be
+  right. There is no command that takes a promotion back; delete the wrong
+  `detected_duplicates` row by hand, with the owner's go-ahead.
+
+## 3. Apply (owner's go-ahead for this report)
+
+Take an on-demand backup first (`rollback.md` section 5). **Apply with the enrichment queue
+idle**: a deep pass that read a survivor's title before the apply persists by exact title
+afterwards, and where the survivor took a new title it would create the bare work again.
+Pause the queue (`gcloud tasks queues pause librarian-enrich --location us-central1`), give
+a task that is already running time to finish (a pause stops new dispatches only), apply, and
+resume it (`... queues resume ...`). The pause is a change to prod: ask for it together with
+the apply. Step 4's dry run is what shows a bare work that came back.
+
+```bash
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest \
+  python scripts/clean_catalog.py --merge-works-apply --yes --report data/reports/works-merge-<UTC>.txt
+```
+
+One transaction. It plans again and refuses, changing nothing, when the fresh plan holds any
+operation the report does not: a new cluster, another survivor, a repoint that became a drop,
+a title that changed on a survivor or on the copy it takes its label from. It then prints the
+new operations and writes a fresh report: review that one and apply it. A plan that lost
+operations applies (they are counted as `skipped_stale`). A survivor that is to take a title is
+read once more in front of the first write; if its title is no longer the planned one the
+apply refuses and changes nothing.
+
+What moves to the survivor: editions (a same-format edition is merged: its reads and narrator
+links move; a read of the same reader and date is dropped and counted), pitches and To Read
+entries (an active one is dropped where that reader already has an active one on the
+survivor), trope links, contributor links, style tags and scout records (the survivor keeps
+its own; with none it takes the first other copy's). `import_rows.work_id` and
+`web_fallback_searches.work_id` are not repointed (no foreign key, by design).
+
+## 4. Verify
+
+Run the dry run again, always: the merged clusters are gone, and no bare copy of a retitled
+survivor has come back (see step 3). Then run the author-credit audit
+(`author-credit-repair-203.md`): a merge of two copies credited to two spellings of one author
+puts both author rows on the survivor, which is what that tool looks for.
+
+## Rollback
+
+There is no undo tool. The report lists every id it changes; anything larger is the backup
+from step 3.
