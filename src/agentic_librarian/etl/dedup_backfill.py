@@ -1221,24 +1221,40 @@ def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list
                 f"the series position in {title!r} is not a single whole number: check these are the same volume"
             )
     current = titles[cluster.survivor_id]
+    # Pairs the lookup's rule matches by a part this tool does not merge on. Such a pair gets
+    # ONE note, below: it IS a pair by the rule, so the "not a pair" note would be false for
+    # it (PR #306 review: both were printed, one contradicting the other).
+    other_kind = {
+        pair: match for pair, match in cluster.title_matches.items() if match.kind not in APPLYABLE_LOOKUP_KINDS
+    }
+    label_not_taken: dict[frozenset, str] = {}
     if two_phase._title_keys(current).unlabelled is None:
         for loser_id in _loser_ids(cluster):
             labelled = two_phase._title_keys(titles[loser_id]).unlabelled is not None
             if labelled and _label_taken_from(cluster, loser_id) is None:
+                pair = frozenset((cluster.survivor_id, loser_id))
+                if pair in other_kind:
+                    label_not_taken[pair] = titles[loser_id]
+                    continue
                 notes.append(
                     f"the survivor keeps its title {current!r}: {titles[loser_id]!r} carries a series label, but "
                     "that work and the survivor are not a pair by the lookup's rule (another author or another "
                     "title), so the label is not taken"
                 )
-    for pair in sorted(cluster.title_matches, key=lambda p: sorted(str(work_id) for work_id in p)):
-        match = cluster.title_matches[pair]
-        if match.kind not in APPLYABLE_LOOKUP_KINDS:
-            # Joined by another class (a feed row, an ISBN): that class's evidence, not the label's.
-            a, b = sorted(pair, key=str)
-            notes.append(
-                f"{a} + {b} are one title to the lookup only without {match.dropped!r} ({match.kind}), which this "
-                "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+    for pair in sorted(other_kind, key=lambda p: sorted(str(work_id) for work_id in p)):
+        match = other_kind[pair]
+        # Joined by another class (a feed row, an ISBN): that class's evidence, not the label's.
+        a, b = sorted(pair, key=str)
+        note = (
+            f"{a} + {b} are one title to the lookup only without {match.dropped!r} ({match.kind}), which this "
+            "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+        )
+        if pair in label_not_taken:
+            note += (
+                f"; the survivor keeps its title {current!r}, so the series label of "
+                f"{label_not_taken[pair]!r} is not taken"
             )
+        notes.append(note)
     for work_id in cluster.work_ids:
         if work_id in in_a_conflict:
             notes.append(

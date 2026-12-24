@@ -94,6 +94,12 @@ Never applied (each section says so):
   - *the survivor keeps its title ... the label is not taken*: a copy with a series label is
     merged into a survivor that is not its pair by the lookup's rule (another author, another
     title). The label goes with the deleted row; retitle the survivor by hand if it is right.
+  - *are one title to the lookup only without ': A Novel' (without_kind_label), which this
+    tool does not merge on*: the two works differ by a kind-of-book label and were joined by
+    something else (a promotion). Check that the label does not name another book. When the
+    labelled copy also carries a series label ("X: A Novel (S, #1)") and the bare copy
+    survives, the same note ends *the survivor keeps its title ..., so the series label ... is
+    not taken*: this pair gets that one note, not the one above.
 - What nothing here can judge: two works alone, "X" and "X (S, #2)", are an applyable pair
   whether the bare copy is volume two or volume one; two different authors whose names fold
   alike ("Ali Smith" / "A. Li Smith") and two titles that fold alike ("The Stand" / "Stand",

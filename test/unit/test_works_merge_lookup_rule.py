@@ -352,6 +352,39 @@ def test_a_redirect_row_on_any_other_pair_is_applied_as_before(title_a, title_b)
     assert cluster.evidence_classes == (["works_lookup_rule", FEED] if lookup_pair else [FEED])
 
 
+@pytest.mark.parametrize("sources", [["operator"], ["deep_pass_redirect"]])
+def test_a_kind_label_in_front_of_a_series_label_is_explained_once_and_truly(sources):
+    """PR #306 review, finding 1: for "Glass Orchard" beside "Glass Orchard: A Novel (Vale,
+    #1)" one NOTE said the two "are not a pair by the lookup's rule (another author or another
+    title)" and the next that they "are one title to the lookup only without ': A Novel (Vale,
+    #1)'". The first was false: they are a pair by the rule, by its kind-label part. One note
+    gives that reason and says what it costs: the series label is not taken."""
+    bare, labelled = _ids(2)
+    long_title = "Glass Orchard: A Novel (Vale, #1)"
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (labelled, long_title, "Mara Ellison")]
+
+    clusters = _plan(rows, feed={(bare, labelled): sources}, tropes={bare: 3})
+
+    (cluster,) = [*applyable_works_merge_clusters(clusters), *clusters.conflict_blocked]
+    assert cluster.survivor_id == bare
+    assert db_.survivor_title_plan(cluster) == ("Glass Orchard", None)
+    assert cluster.notes == [
+        _kind_note(bare, labelled, ": A Novel (Vale, #1)")
+        + f"; the survivor keeps its title 'Glass Orchard', so the series label of {long_title!r} is not taken"
+    ]
+    assert not any("not a pair by the lookup's rule" in line for line in db_.cluster_lines(cluster))
+
+
+def test_a_labelled_survivor_of_a_kind_label_pair_says_nothing_about_a_label_not_taken():
+    bare, labelled = _ids(2)
+    rows = [(bare, "Glass Orchard", "Mara Ellison"), (labelled, "Glass Orchard: A Novel (Vale, #1)", "Mara Ellison")]
+
+    (cluster,) = applyable_works_merge_clusters(_plan(rows, feed={(bare, labelled): [OPERATOR]}, tropes={labelled: 3}))
+
+    assert cluster.survivor_id == labelled
+    assert cluster.notes == [_kind_note(bare, labelled, ": A Novel (Vale, #1)")]
+
+
 def test_a_series_label_pair_gets_no_such_note():
     bare, labelled = _ids(2)
     rows = [(bare, "Glass Orchard", "Mara Ellison"), (labelled, "Glass Orchard (The Tidewrights, #1)", "Mara Ellison")]
