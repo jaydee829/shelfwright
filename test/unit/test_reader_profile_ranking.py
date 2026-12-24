@@ -228,8 +228,12 @@ def _generated_history(seed: int) -> tuple[dict[str, list[str]], dict[str, int],
         # Many tropes on one book, some on a few, a few on many: ties and near-ties included.
         size = rng.choice([1, 1, 1, 2, 2, 3, rng.randint(1, books)])
         carriers[f"Trope {t:02d}"] = rng.sample(keys, k=min(size, books))
-    catalog_books = rng.randint(books, 5000)
-    catalog_counts = {name: rng.randint(len(on), catalog_books) for name, on in carriers.items() if rng.random() < 0.9}
+    # Small whole numbers on the catalog side, so that different tropes land on exactly the
+    # same lift and the tie-breaks (more books first, then the name) are exercised too.
+    catalog_books = rng.randint(books + 10, books + 200)
+    catalog_counts = {
+        name: min(len(on) + rng.randint(0, 6), catalog_books) for name, on in carriers.items() if rng.random() < 0.9
+    }
     return carriers, catalog_counts, books, catalog_books
 
 
@@ -252,6 +256,51 @@ def test_no_ratings_or_equal_ratings_give_todays_order_with_single_book_tropes_l
         carriers, catalog_counts, count, catalog_books
     )
     assert all(item.rating == 1.0 and (item.liked, item.rated_low) == (0, 0) for item in ranked)
+
+
+def _reader_from(
+    carriers: dict[str, list[str]], catalog_counts: dict[str, int], count: int, catalog_books: int, rating
+):
+    on_book: dict[str, list[str]] = {}
+    for name, keys in carriers.items():
+        for key in keys:
+            on_book.setdefault(key, []).append(name)
+    books = tuple(FakeBook(f"b{i}", days_ago(i), rating, tropes=tuple(on_book.get(f"b{i}", ()))) for i in range(count))
+    return FakeReader(books, catalog_counts, catalog_books)
+
+
+@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("rating", [None, 4], ids=["unrated", "all_4"])
+def test_the_whole_profile_lists_todays_order_with_single_book_tropes_last_cut_at_fifteen(seed, rating):
+    """The same guarantee one level up, through `build_profile`: the cut at fifteen, the name
+    filter and the size cap sit between the ranking and what the Analyst reads. The generated
+    names are short, so the filter and the cap remove nothing here."""
+    carriers, catalog_counts, count, catalog_books = _generated_history(seed)
+
+    profile = ranking.build_profile(inputs(_reader_from(carriers, catalog_counts, count, catalog_books, rating)))
+
+    expected = _todays_order_with_single_book_tropes_last(carriers, catalog_counts, count, catalog_books)
+    assert profile["tropes"] == [
+        {"trope": name, "books": len(carriers[name]), "liked": 0, "rated_low": 0} for name in expected[:15]
+    ]
+
+
+def test_the_generated_histories_do_include_exact_ties_and_more_than_fifteen_tropes():
+    """Guards the guarantee tests against a vacuous pass on the tie-breaks and on the cut."""
+    tied, long_lists = 0, 0
+    for seed in range(40):
+        carriers, catalog_counts, count, catalog_books = _generated_history(seed)
+        ranked = ranking.rank_items(
+            carriers,
+            {f"b{i}": Book(DAY - timedelta(days=i)) for i in range(count)},
+            3.0,
+            population=count,
+            catalog=Catalog(catalog_counts, catalog_books),
+        )
+        scores = [(item.books >= 2, item.score) for item in ranked]
+        tied += len(scores) != len(set(scores))
+        long_lists += len(ranked) > 15
+    assert tied >= 20 and long_lists >= 10
 
 
 def test_the_generated_histories_do_include_single_book_tropes_that_today_outrank_others():
@@ -344,6 +393,63 @@ def test_liked_and_rated_low_are_half_a_star_from_the_baseline():
     assert (at_35.liked, at_35.rated_low) == (2, 2)  # 4 is exactly half a star above, 3 half below
     (at_4,) = ranking.rank_items({"X": list(books)}, books, 4.0, population=5)
     assert (at_4.liked, at_4.rated_low) == (1, 2)  # Dana: 5 stars liked, 3 or fewer rated low
+
+
+# --- liked and rated low at the ends of the scale ---------------------------------------------------------
+
+
+def _counts(ratings: list[int | None], on: range) -> ranking.RankedItem:
+    books = _books(ratings)
+    (item,) = ranking.rank_items({"X": [f"b{i}" for i in on]}, books, ranking.baseline(books), population=len(books))
+    return item
+
+
+def test_one_low_rating_among_thirty_unrated_books_is_one_low_rating_and_costs_two_percent():
+    """Review case A: 60 books, one rated 1 star, a trope on 30 of them with the 1-star among them."""
+    rated = _counts([1] + [None] * 59, range(30))
+    unrated = _counts([None] * 60, range(30))
+    assert ranking.baseline(_books([1] + [None] * 59)) == pytest.approx(2.96)
+    assert (rated.books, rated.liked, rated.rated_low) == (30, 0, 1)
+    assert rated.score / unrated.score == pytest.approx((29 + 1 / 2.96) / 30)
+    assert rated.score / unrated.score > 0.97
+
+
+def test_a_5_above_the_baseline_is_liked_even_inside_the_half_star_band():
+    """Review case B: forty-nine 5s and one 4 (baseline 4.98); a trope on the 4 and nineteen 5s."""
+    item = _counts([4] + [5] * 49, range(20))
+    assert ranking.baseline(_books([4] + [5] * 49)) == pytest.approx(4.98)
+    assert (item.books, item.liked, item.rated_low) == (20, 19, 1)
+
+
+def test_a_reader_whose_baseline_is_above_4_5_can_still_have_liked_books():
+    """Review case C: forty 5s and ten 4s (baseline 4.8). No rating reaches 5.3, so with the
+    half-star rule alone nothing could ever be liked while every 4 counted as rated low."""
+    ratings = [5] * 40 + [4] * 10
+    item = _counts(ratings, range(25, 45))  # fifteen 5s and five 4s
+    assert ranking.baseline(_books(ratings)) == pytest.approx(4.8)
+    assert (item.books, item.liked, item.rated_low) == (20, 15, 5)
+
+
+def test_a_1_below_the_baseline_is_rated_low_even_inside_the_half_star_band():
+    ratings = [1] * 40 + [2] * 10
+    item = _counts(ratings, range(25, 45))  # fifteen 1s and five 2s
+    assert ranking.baseline(_books(ratings)) == pytest.approx(1.2)
+    assert (item.books, item.liked, item.rated_low) == (20, 5, 15)
+
+
+def test_only_the_ends_of_the_scale_count_inside_the_band():
+    # Baseline 3.75: a 4 is above it and a 3.5-or-lower would be below, but neither end of the scale.
+    books = _books([4, 4, 4, 3])
+    (item,) = ranking.rank_items({"X": list(books)}, books, ranking.baseline(books), population=4)
+    assert ranking.baseline(books) == 3.75
+    assert (item.liked, item.rated_low) == (0, 1)  # the 3 is three quarters of a star below
+
+
+@pytest.mark.parametrize("rating", [1, 2, 3, 4, 5])
+def test_a_reader_who_rates_everything_the_same_has_nothing_liked_and_nothing_rated_low(rating):
+    """Their rating IS their baseline, so a 5 is not above it and a 1 is not below it."""
+    item = _counts([rating] * 64, range(64))
+    assert (item.books, item.liked, item.rated_low, item.rating) == (64, 0, 0, 1.0)
 
 
 # --- genres -------------------------------------------------------------------------------------------------
@@ -621,6 +727,33 @@ def test_the_profile_holds_one_trope_list_and_only_names_and_counts():
     fields = {"books_read", "books_rated", "basis", "tropes", "genres", "style", "books_tagged", "usual", "tags"}
     fields |= {"trope", "genre", "tag", "books", "liked", "rated_low", "ratings", *SCALE_FIELDS}
     assert set(_strings(profile)) <= names | fields
+
+
+def test_a_scale_tag_too_long_to_be_real_is_not_named_and_cannot_empty_the_trope_list():
+    long_tag = "P" * 5000
+    reader = FakeReader(
+        tuple(
+            FakeBook(
+                f"b{i}",
+                days_ago(i),
+                tropes=("Found Family",),
+                genres=("Mystery",),
+                style={"pacing": (long_tag,), "humor": ("Serious",), "tone": ("Atmospheric",)},
+            )
+            for i in range(20)
+        ),
+        {"Found Family": 30},
+        1000,
+    )
+    profile = ranking.build_profile(inputs(reader))
+    assert len(json.dumps(profile, ensure_ascii=False)) <= ranking.MAX_PROFILE_CHARS
+    assert profile["tropes"] == [{"trope": "Found Family", "books": 20, "liked": 0, "rated_low": 0}]
+    assert profile["genres"] == [{"genre": "Mystery", "books": 20}]
+    assert profile["style"] == {
+        "books_tagged": 20,
+        "usual": {"humor": "Serious"},
+        "tags": [{"tag": "Atmospheric", "books": 20, "liked": 0, "rated_low": 0}],
+    }
 
 
 def _heavy_reader(name_length: int) -> FakeReader:

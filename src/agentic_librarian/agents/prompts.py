@@ -155,9 +155,11 @@ def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, 
 
     Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
     ``librarian`` (the ADK rendering). The one-shot pipeline's Critic sends ``critic`` followed
-    by ``critic_verdict``. Both Analyst texts are always listed: the Analyst is given
-    ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on and ``analyst`` otherwise, and a run
-    records that setting beside these.
+    by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
+    given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
+    record does not say which. An eval run records the switch only when its configuration's
+    ``[settings]`` carries it; set in the shell or ``.env`` alone it is not recorded until the
+    eval lists it among its ambient settings.
     """
     texts = {
         "analyst": analyst_instruction(vocabulary),

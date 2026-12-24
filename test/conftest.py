@@ -238,6 +238,14 @@ def _no_style_tags_prime_at_startup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reader_profile_switch_off_by_default(monkeypatch):
+    """GH #258: every test builds the chat agents with `CHAT_READER_PROFILE` unset, as
+    production does, whatever the developer's environment or .env holds. Tests of the switch
+    set it themselves."""
+    monkeypatch.delenv("CHAT_READER_PROFILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_cloud_tasks_queue_by_default(monkeypatch):
     """GH #304: a logged read or a Start reading that creates an edition queues its fill, so
     most write-path tests now reach `enqueue_edition_completion`. With no queue configured

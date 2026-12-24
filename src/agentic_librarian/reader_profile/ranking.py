@@ -45,6 +45,11 @@ BASELINE_WINDOW = 50
 UNRATED_STARS = 3
 # "Liked" and "rated low" are at least this far above or below the baseline.
 LIKED_MARGIN = 0.5
+# The ends of the scale. A reader whose baseline is above 4.5 has no rating half a star above
+# it, so a 5 above the baseline counts as liked whatever the margin; a 1 below it likewise
+# counts as rated low.
+TOP_RATING = 5
+BOTTOM_RATING = 1
 # One book is thin evidence: items on fewer books than this are listed after the rest.
 ESTABLISHED_MIN_BOOKS = 2
 THIN_BELOW_BOOKS = 15
@@ -97,8 +102,10 @@ class RankedItem:
     Attributes:
         name: The trope or style tag.
         books: How many of the reader's books carry it.
-        liked: How many of those the reader rated at least half a star above their baseline.
-        rated_low: How many they rated at least half a star below it.
+        liked: How many of those the reader rated at least half a star above their baseline,
+            or 5 stars when the baseline is below 5.
+        rated_low: How many they rated at least half a star below it, or 1 star when the
+            baseline is above 1.
         unusual: The reader's share of books with it over the catalog's share; the reader's
             share alone when nothing was compared.
         rating: The average rating modifier of its books; 1 when none is rated.
@@ -193,6 +200,24 @@ def rating_modifier(rating: int | None, baseline: float) -> float:
     return 1.0 if rating is None else rating / baseline
 
 
+def is_liked(rating: int | None, baseline: float) -> bool:
+    """Whether a rating is clearly above the reader's baseline.
+
+    At least half a star above it; or the top of the scale and above it at all. A reader who
+    gives every book the same rating has that rating as their baseline, so none of theirs is.
+    """
+    if rating is None:
+        return False
+    return rating >= baseline + LIKED_MARGIN or (rating == TOP_RATING and rating > baseline)
+
+
+def is_rated_low(rating: int | None, baseline: float) -> bool:
+    """Whether a rating is clearly below the reader's baseline (the mirror of ``is_liked``)."""
+    if rating is None:
+        return False
+    return rating <= baseline - LIKED_MARGIN or (rating == BOTTOM_RATING and rating < baseline)
+
+
 def rank_items(
     carriers: Mapping[str, Collection[Hashable]],
     books: Mapping[Hashable, Book],
@@ -233,8 +258,8 @@ def rank_items(
             RankedItem(
                 name=name,
                 books=count,
-                liked=sum(1 for r in ratings if r is not None and r >= baseline + LIKED_MARGIN),
-                rated_low=sum(1 for r in ratings if r is not None and r <= baseline - LIKED_MARGIN),
+                liked=sum(1 for r in ratings if is_liked(r, baseline)),
+                rated_low=sum(1 for r in ratings if is_rated_low(r, baseline)),
                 unusual=(count / population) / catalog_share,
                 # fsum: the same books in another order must give the same score to the last bit.
                 rating=math.fsum(rating_modifier(r, baseline) for r in ratings) / count,
@@ -290,7 +315,9 @@ def usual_scale_tags(
             continue
         (leader,) = leaders
         enough_weight = top >= SCALE_MIN_WEIGHT_SHARE * math.fsum(weight.values())
-        if enough_weight and len(modifiers[leader]) >= STYLE_MIN_BOOKS:
+        # A tag whose name cannot be listed still holds its weight: the scale then has no
+        # nameable usual tag, rather than its runner-up being named in its place.
+        if enough_weight and len(modifiers[leader]) >= STYLE_MIN_BOOKS and _usable(leader):
             usual[field_name] = leader
     return usual
 

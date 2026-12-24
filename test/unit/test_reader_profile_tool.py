@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import re
 from unittest.mock import MagicMock
 from uuid import UUID
 
@@ -99,10 +100,21 @@ def test_a_failed_read_becomes_a_short_error_result_logged_without_its_message(d
         result = server.get_reader_profile()
 
     assert result == {"error": "The reader's profile could not be read. Work from the reader's request alone."}
-    ours = [r for r in caplog.records if r.name == SERVER_LOGGER]
-    assert [(r.levelno, r.getMessage()) for r in ours] == [
-        (logging.WARNING, "get_reader_profile could not read the profile (RuntimeError); returning an error result")
-    ]
+    (record,) = [r for r in caplog.records if r.name == SERVER_LOGGER]
+    assert record.levelno == logging.WARNING
+    # The class, and where it was raised (module and line of the innermost frame), so a failure
+    # that repeats for one reader can be found. Never the message, never an argument.
+    found = re.fullmatch(
+        r"get_reader_profile could not read the profile \(RuntimeError at ([\w.]+):(\d+)\); returning an error result",
+        record.getMessage(),
+    )
+    assert found, record.getMessage()
+    if where == "reading":
+        assert found.group(1) == __name__
+        assert int(found.group(2)) == explode.__code__.co_firstlineno + 1
+    else:
+        assert found.group(1) == "unittest.mock"
+    assert record.exc_info is None
     logged = "\n".join(r.getMessage() + str(r.exc_info or "") for r in caplog.records)
     assert "A Private Title" not in logged and str(READER) not in logged
 

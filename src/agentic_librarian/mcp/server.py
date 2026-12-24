@@ -1811,6 +1811,16 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
         return _lift_ranked(user_counts, catalog_counts, user_works, catalog_works, limit)
 
 
+def _raised_at(error: BaseException) -> str:
+    """``module:line`` of the innermost frame of an exception's traceback; no message, no values."""
+    tb = error.__traceback__
+    if tb is None:
+        return "unknown"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{tb.tb_frame.f_globals.get('__name__', 'unknown')}:{tb.tb_lineno}"
+
+
 @mcp.tool()
 def get_reader_profile() -> dict:
     """The reader's taste profile, from the books they have read and how they rated them.
@@ -1832,9 +1842,12 @@ def get_reader_profile() -> dict:
         # Built after the session closes: the arithmetic needs no connection.
         return reader_profile_ranking.build_profile(inputs)
     except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
-        # The class only: a driver error quotes the statement and its parameters.
+        # The class and where it was raised, so a failure that repeats for one reader can be
+        # found. Never the message: a driver error quotes the statement and its parameters.
         logger.warning(
-            "get_reader_profile could not read the profile (%s); returning an error result", type(error).__name__
+            "get_reader_profile could not read the profile (%s at %s); returning an error result",
+            type(error).__name__,
+            _raised_at(error),
         )
         return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
 

@@ -3,8 +3,8 @@
 A switch is on only when its setting is the word ``on`` (any case, spaces ignored). Unset,
 blank or any other value is off, so a typo cannot switch a change on. Production sets none.
 
-This module imports only the standard library: the tool registry and the prompts read it, and
-both must load without ADK.
+This module imports only the standard library: the tool registry reads it, and the registry
+must load without ADK. (``agents/services.py`` reads it too; the prompts module does not.)
 """
 
 from __future__ import annotations

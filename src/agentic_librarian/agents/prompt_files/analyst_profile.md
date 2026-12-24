@@ -21,13 +21,15 @@ version: 1
               from the style section, preferring entries with more liked than rated_low. An entry
               with liked and rated_low both 0 is unrated, not disliked: it still says what the
               reader reads. Choose a few that belong together; do not list them all.
-            - An entry with more rated_low than liked is something the reader has read but did not
-              enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
-              the reader says they want to avoid in this conversation go there.
+            - An entry is something the reader read but did not enjoy only when rated_low is more
+              than liked AND rated_low is about half of its books or more. Do not choose such an
+              entry as a target. One or two low ratings on an entry with many books are not a
+              dislike. Do NOT add a low-rated entry to session_constraints: only things the reader
+              says they want to avoid in this conversation go there.
             - An entry with books = 1 rests on a single book: weak evidence.
             - genres says what the reader reads most, not what they liked.
-            - When basis is "reads_only", the reader has rated too few books to show likes and
-              dislikes: the order then means "reads often".
+            - When basis is "reads_only", the reader has rated few books: most entries have no
+              ratings, and for them the order means "reads often".
             - When basis is "thin", the reader has few books and the profile is weak evidence. Lean
               on the request.
             Respond with the structured fields tropes, styles, session_constraints.

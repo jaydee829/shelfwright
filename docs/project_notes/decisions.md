@@ -5357,7 +5357,11 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   books with each unrated one counted as 3 (all books if fewer). An unrated book counts x 1.
   Tropes on two or more books come first, single-book tropes after. A low average only moves
   a trope down; nothing is removed because of a rating. Each entry shows `books`, `liked`
-  (rated at least half a star above the baseline) and `rated_low` (half a star below).
+  (rated at least half a star above the baseline, or 5 stars when the baseline is below 5)
+  and `rated_low` (half a star below, or 1 star when the baseline is above 1). The ends of
+  the scale were added after review: with a baseline above 4.5 no rating is half a star above
+  it, so nothing could be liked while every 4 was rated low. A reader who gives every book
+  the same rating still has 0 and 0 everywhere, since that rating is their baseline.
 - **Style tags go through the same function**, over the reader's style-tagged books and with
   no catalog comparison. For each of the eight scales the tool names the tag holding the most
   rating-weighted share, only when that is at least half the scale's weight, on five or more
@@ -5384,11 +5388,20 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   the window's edge are taken in the order of their ids (stable, arbitrary); two rated reads
   of one book on one date give the higher rating; the rating counts as a plain ratio with no
   ceiling; a name longer than 80 characters is left out of the profile; an empty style section
-  keeps its three keys (`books_tagged`, `usual`, `tags`). One point of Appendix B is reworded:
-  it told the Analyst to build targets "from entries near the top with more liked than
-  rated_low", which leaves a reader who rates nothing (every count 0) no trope to build from.
-  The prompt now prefers such entries and says an entry with both counts 0 is unrated, not
-  disliked (review on PR #316).
+  keeps its three keys (`books_tagged`, `usual`, `tags`).
+- Three points of Appendix B are reworded after review on PR #316, so the prompt file differs
+  from the design's text there:
+  - It told the Analyst to build targets "from entries near the top with more liked than
+    rated_low", which leaves a reader who rates nothing (every count 0) no trope to build
+    from. The prompt now prefers such entries and says an entry with both counts 0 is
+    unrated, not disliked.
+  - It ruled out every entry "with more rated_low than liked". One 1-star book among thirty
+    unrated ones gives `liked 0, rated_low 1`, so the instruction cut a trope whose score had
+    kept 98%: the design's anti-goal "one low rating sinks a trope the reader has read many
+    times", brought back by wording. The rule is now proportional: an entry is a dislike only
+    when rated_low is more than liked AND about half of its books or more.
+  - Its `reads_only` point said the reader had rated too few books to show dislikes, which
+    contradicted that rule for the entries that do carry ratings.
 
 **Consequences / residuals (named limits):**
 - Nothing changes for readers until the switch is set, and it is not to be set in production
@@ -5397,6 +5410,21 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   new personas and cases, the candidate configuration) is not in this change: it builds on
   PR #290. Until then `test_known_tool_names_match_the_mesh_building_code` states the gap.
 - The one-shot pipeline builds the same `AnalystAgent`, so the switch moves its Analyst too.
+- `get_reader_profile` is registered with `@mcp.tool()` like every tool function in
+  `mcp/server.py`, so the standalone MCP server (`python -m agentic_librarian.mcp.server`,
+  not part of the web app) lists it whatever the switch says. That is harmless: it takes no
+  argument, reads only the rows of the user in context, and raises when there is none
+  (ADR-048), exactly as `get_user_trope_preferences` does there today.
+- The 80-character name filter removes nothing today: a read-only count in prod on
+  2026-12-24 (run by the main session, not by this change's author) found 879 approved tropes,
+  the longest name 73 characters, none over 80. It is kept as a guard for the size cap, and it
+  also keeps an over-long scale tag from being named as a usual tag.
+- A run's prompt record (`chat_prompt_versions`) lists both Analyst texts and does not say
+  which one the Analyst was given. The eval records the switch only when a configuration's
+  `[settings]` carries it; until `CHAT_READER_PROFILE` is among the eval's ambient settings, a
+  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded.
+- A failed read is logged with the exception's class and the module and line of the frame
+  that raised it, never its message or arguments.
 - Style tags are not compared with the catalog. The design asked for a count of how the tags
   spread over the tagged catalog first; that query was not run. A tag most books carry will
   rank high for every reader with enough tagged books.

@@ -127,10 +127,16 @@ def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_titl
 
 ANALYST_TOOL_LINE = "Use the 'get_user_trope_preferences' tool to understand the user's historical taste."
 # Appendix B of the design (docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md),
-# the text the owner approved on 2026-12-24, word for word except the open-request point. The
-# appendix had "build targets from entries near the top with more liked than rated_low": for a
-# reader who rates nothing, or rates everything the same, every entry has liked = rated_low = 0,
-# so that wording left them no trope to build from (review on PR #316).
+# the text the owner approved on 2026-12-24, word for word except three points changed after
+# review on PR #316:
+# - The appendix had "build targets from entries near the top with more liked than rated_low":
+#   for a reader who rates nothing, or rates everything the same, every entry has
+#   liked = rated_low = 0, so that wording left them no trope to build from.
+# - It ruled out every entry "with more rated_low than liked". One 1-star book among thirty
+#   unrated ones gives liked 0, rated_low 1: the rule cut a trope whose score had kept 98%,
+#   which the design's anti-goals forbid. The rule is now proportional.
+# - Its "reads_only" point said the reader had rated too few books to show dislikes, which
+#   contradicted the rule above for the entries that do have ratings.
 ANALYST_PROFILE_TOOL_TEXT = """
 Call 'get_reader_profile' once to see this reader's taste. It is built from the books they
 have read and how they rated them.
@@ -144,13 +150,15 @@ have read and how they rated them.
   from the style section, preferring entries with more liked than rated_low. An entry
   with liked and rated_low both 0 is unrated, not disliked: it still says what the
   reader reads. Choose a few that belong together; do not list them all.
-- An entry with more rated_low than liked is something the reader has read but did not
-  enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
-  the reader says they want to avoid in this conversation go there.
+- An entry is something the reader read but did not enjoy only when rated_low is more
+  than liked AND rated_low is about half of its books or more. Do not choose such an
+  entry as a target. One or two low ratings on an entry with many books are not a
+  dislike. Do NOT add a low-rated entry to session_constraints: only things the reader
+  says they want to avoid in this conversation go there.
 - An entry with books = 1 rests on a single book: weak evidence.
 - genres says what the reader reads most, not what they liked.
-- When basis is "reads_only", the reader has rated too few books to show likes and
-  dislikes: the order then means "reads often".
+- When basis is "reads_only", the reader has rated few books: most entries have no
+  ratings, and for them the order means "reads often".
 - When basis is "thin", the reader has few books and the profile is weak evidence. Lean
   on the request.
 """
@@ -178,7 +186,9 @@ def test_the_profile_analyst_prompt_names_the_tool_and_every_field_it_explains()
     for field in ("tropes", "books", "liked", "rated_low", "genres", "basis", '"reads_only"', '"thin"', "style"):
         assert field in text, field
     # Steer, never hide (the owner's decision 2): a low-rated entry is never an exclusion.
-    assert "Do NOT add it to session_constraints" in text
+    assert "Do NOT add a low-rated entry to session_constraints" in _words(text)
+    # The reader's request wins over the profile.
+    assert "The reader's request comes first." in text
 
 
 def test_the_profile_analyst_prompt_leaves_an_unrated_readers_tropes_usable():
@@ -189,8 +199,26 @@ def test_the_profile_analyst_prompt_leaves_an_unrated_readers_tropes_usable():
     assert "An entry with liked and rated_low both 0 is unrated, not disliked" in words
     assert "preferring entries with more liked than rated_low" in words
     assert "entries near the top with more liked than rated_low" not in words
-    assert words.count("Do not choose it as a target") == 1
-    assert "An entry with more rated_low than liked is something the reader has read but did not enjoy." in words
+
+
+def test_the_profile_analyst_prompt_rules_an_entry_out_only_when_low_ratings_are_much_of_it():
+    """One low rating must not sink a trope the reader has read many times (a design anti-goal).
+    `books 30, liked 0, rated_low 1` has more rated_low than liked; so does Dana's
+    `books 20, liked 0, rated_low 16`. Only the second is a dislike, so the rule needs both
+    conditions, and the "reads_only" point must not contradict it."""
+    words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
+    assert (
+        "An entry is something the reader read but did not enjoy only when rated_low is more than liked"
+        " AND rated_low is about half of its books or more. Do not choose such an entry as a target."
+    ) in words
+    assert "One or two low ratings on an entry with many books are not a dislike." in words
+    assert "An entry with more rated_low than liked is something the reader has read" not in words
+    assert words.count("Do not choose") == 1
+    assert "too few books to show likes and dislikes" not in words
+    assert (
+        'When basis is "reads_only", the reader has rated few books: most entries have no ratings,'
+        ' and for them the order means "reads often".'
+    ) in words
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------
