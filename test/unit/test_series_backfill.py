@@ -254,6 +254,142 @@ def test_new_series_ids_are_the_same_on_every_plan_and_never_an_existing_rows():
     assert {token[1] for token in ops(plan, "create_series")} == {new_series(uid(1), 1), new_series(uid(1), 2)}
 
 
+def test_a_label_is_linked_to_the_hardcover_row_its_authors_later_book_joins_whatever_the_work_ids():
+    """A shared world: one Hardcover series with books by two authors. The label-only work
+    comes first by id. Planned work by work it would get an id-less row of its own, because
+    no book of its author is in the Hardcover row yet; the Hardcover-identified links of
+    EVERY work are planned first, so the label finds the row."""
+    works = {
+        uid(1): sb.WorkRow("A Side Story (Shared World, #2)", ("Second Author",)),  # Hardcover does not know it
+        uid(2): sb.WorkRow("The Opener", ("First Author",)),
+        uid(3): sb.WorkRow("The Closer", ("Second Author",)),
+    }
+    answers = (
+        answer(uid(1), works[uid(1)], not_found()),
+        answer(uid(2), works[uid(2)], found(raw(6001, "Shared World", 1), book_id=1, author="First Author")),
+        answer(uid(3), works[uid(3)], found(raw(6001, "Shared World", 3), book_id=3, author="Second Author")),
+    )
+    plan = sb.plan_backfill(catalog(works), sb.PlanInputs(answers))
+    shared = new_series(uid(2))
+
+    assert ops(plan, "create_series") == [("create_series", shared, "6001|shared world|Shared World", "-")]
+    assert [(token[1], token[2], token[4]) for token in ops(plan, "link")] == [
+        (uid(1), shared, "2|-|2|single|title_label|-"),
+        (uid(2), shared, "1|-|1|single|hardcover|-"),
+        (uid(3), shared, "3|-|3|single|hardcover|-"),
+    ]
+    # The apply executes in the plan's order: the row exists before the label is linked to it.
+    assert [work_id for work_id, _operations in plan.writes] == [uid(2), uid(3), uid(1)]
+    assert sb.plan_backfill(plan.after, sb.PlanInputs(answers)).operations() == []
+
+
+def test_a_work_already_linked_under_a_key_is_not_linked_to_a_second_row_of_that_key():
+    """The writer picks among the rows of one key by who else is linked to them, and that
+    changes as other works are linked. A work that holds a link to a row of the label's key
+    is in that series already: a later dry run must not link it to another row as well."""
+    own, hardcovers = uid(70), uid(71)
+    works = {
+        uid(1): sb.WorkRow("A Side Story (Shared World, #2)", ("Second Author",)),
+        uid(3): sb.WorkRow("The Closer", ("Second Author",)),
+    }
+    series = [row(own, "Shared World", "shared world"), row(hardcovers, "Shared World", "shared world", 6001)]
+    links = {uid(1): (stored(own, 2, source=TITLE_LABEL),), uid(3): (stored(hardcovers, 3),)}
+    answers = (
+        answer(uid(1), works[uid(1)], not_found()),
+        answer(uid(3), works[uid(3)], found(raw(6001, "Shared World", 3), book_id=3, author="Second Author")),
+    )
+
+    plan = sb.plan_backfill(catalog(works, series, links), sb.PlanInputs(answers))
+
+    assert plan.operations() == []
+    assert plan.after.links == links
+
+
+def _random_catalog(seed: int) -> tuple[dict[str, sb.WorkRow], sb.PlanInputs]:
+    """A made-up catalog and its recorded answers: few authors and few series names, so that
+    co-authors, shared series, labels that disagree and every status meet often."""
+    import random
+
+    rng = random.Random(seed)
+    authors = ["Will Wight", "Terry Pratchett", "Ben Aaronovitch", "Mara Ellison", "N. K. Jemisin"]
+    hardcover_series = [
+        (2001, "Cradle"),
+        (1018, "Discworld"),
+        (3001, "Peter Grant"),
+        (3002, "Rivers of London"),
+        (4001, "The Broken Earth"),
+        (5001, "Tide Tales"),
+    ]
+    labels = ["Cradle", "The Cradle Series", "Discworld", "City Watch", "Rivers of London", "Tide Tales", "Saga"]
+    works: dict[str, sb.WorkRow] = {}
+    answers: list[sb.Answer] = []
+    for n in range(1, rng.randint(3, 30)):
+        title = f"Book {n}"
+        if rng.random() < 0.5:
+            entries = "; ".join(
+                f"{rng.choice(labels)}, #{rng.choice(['1', '2', '3', '0.5', '1-3'])}"
+                for _ in range(rng.choice([1, 1, 2]))
+            )
+            title += f" ({entries})"
+        credited = tuple(sorted(rng.sample(authors, rng.choice([0, 1, 1, 1, 2]))))
+        works[uid(n)] = sb.WorkRow(title, credited)
+        if not credited or rng.random() < 0.1:
+            continue
+        status = rng.choice([sb.FOUND] * 6 + [sb.NO_RECORD, sb.REFUSED, sb.AMBIGUOUS, sb.FAILED])
+        links = None
+        if status == sb.FOUND:
+            links = tuple(
+                raw(*rng.choice(hardcover_series), rng.choice([None, 1, 2, 3, 0.5]))
+                for _ in range(rng.choice([0, 1, 1, 2, 3]))
+            )
+        first = sb.HardcoverAnswer(
+            status, asked_author=credited[0] if status == sb.FOUND else "", credits_asked=credited, series_links=links
+        )
+        second = None
+        if rng.random() < 0.6:
+            found_there = rng.random() < 0.7
+            second = sb.OpenLibraryAnswer(
+                sb.FOUND if found_there else rng.choice([sb.NO_RECORD, sb.REFUSED, sb.FAILED]),
+                asked_author=first.asked_author,
+                record={
+                    "work_key": "/works/OL1W",
+                    "work": [{"name": rng.choice(labels), "position": rng.choice([None, "1", "2", "3"])}][
+                        : rng.choice([0, 1])
+                    ],
+                    "editions": rng.choice([None, [], [f"{rng.choice(labels)} #{rng.choice([1, 2, 3])}"]]),
+                }
+                if found_there
+                else None,
+                subjects=rng.choice([None, (), (f"series:{rng.choice(labels)}",)]) if found_there else None,
+            )
+        answers.append(sb.Answer(uid(n), title, credited, first, second))
+    return works, sb.PlanInputs(tuple(answers))
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_on_any_catalog_a_second_plan_plans_nothing_and_no_failed_work_is_linked(seed):
+    """What must hold whatever the catalog: applying a plan and planning again changes
+    nothing (so a dry run after an apply is empty, and a refused apply costs one cheap dry
+    run), every operation is named once, and a work whose request failed has no link."""
+    works, inputs = _random_catalog(seed)
+
+    first = sb.plan_backfill(catalog(works), inputs)
+    again = sb.plan_backfill(first.after, inputs)
+
+    assert again.operations() == []
+    assert again.measures == first.measures
+    assert len(set(first.operations())) == len(first.operations())
+    failed = {recorded.work_id for recorded in inputs.answers if recorded.hardcover.status == sb.FAILED}
+    assert not failed & set(first.after.links)
+    report = sb.parse_report(sb.serialize_report(first, generated_at="t", database="d"))
+    assert list(report.operations) == first.operations()
+    # At most one link per work and series, and every link is to a row that exists.
+    rows = {series.id for series in first.after.series}
+    for held in first.after.links.values():
+        assert len({link.series_id for link in held}) == len(held)
+        assert {link.series_id for link in held} <= rows
+
+
 # --- which book: what Hardcover does not know ------------------------------------------------------
 
 
@@ -743,6 +879,7 @@ def test_a_set_rewrites_the_stored_link_as_the_operators_and_the_token_carries_b
             "2001|cradle|Cradle",
             "3|-|3|single|hardcover|-",
             "2|-|2|single|operator|-",
+            "Soulsmith|Will Wight",
         )
     ]
     assert plan.sections["corrections"] == [
@@ -750,6 +887,7 @@ def test_a_set_rewrites_the_stored_link_as_the_operators_and_the_token_carries_b
             "line": f"set {uid(1)} {SERIES} 2",
             "work_id": uid(1),
             "title": "Soulsmith",
+            "authors": [WIGHT],
             "series_id": SERIES,
             "series": "Cradle",
             "before": stored(SERIES, 3).to_json(),
@@ -782,7 +920,9 @@ def test_a_set_adds_the_operators_link_where_the_work_has_none(place, compilatio
     works, series, links = _two_volumes()
     plan = _corrections_only(works, series, links, sb.Correction(sb.SET, uid(1), OTHER_SERIES, place, compilation))
 
-    assert plan.operations() == [("add_operator_link", uid(1), OTHER_SERIES, "2002|sacred arts|Sacred Arts", signature)]
+    assert plan.operations() == [
+        ("add_operator_link", uid(1), OTHER_SERIES, "2002|sacred arts|Sacred Arts", signature, "Soulsmith|Will Wight")
+    ]
     assert plan.sections["corrections"][0]["before"] is None
     assert len(plan.after.links[uid(1)]) == 2
 
@@ -798,7 +938,7 @@ def test_a_remove_deletes_the_link_and_the_links_plan_does_not_write_it_again():
     plan = sb.plan_backfill(catalog(works, series, links), sb.PlanInputs(recorded, (removal,)))
 
     assert ops(plan, "remove_link") == [
-        ("remove_link", uid(1), SERIES, "2001|cradle|Cradle", "3|-|3|single|hardcover|-")
+        ("remove_link", uid(1), SERIES, "2001|cradle|Cradle", "3|-|3|single|hardcover|-", "Soulsmith|Will Wight")
     ]
     # Hardcover still lists Cradle for the work; the removal holds, and its other series is linked.
     assert [(token[1], token[2]) for token in ops(plan, "link")] == [(uid(1), OTHER_SERIES)]
@@ -982,6 +1122,33 @@ def test_a_link_changed_under_a_reviewed_correction_is_drift():
 
     assert reviewed != now
     assert {token[4] for token in now} == {"4|-|4|single|hardcover|-"}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [sb.WorkRow("Blackflame", (WIGHT,)), sb.WorkRow("Soulsmith", (WIGHT, "A New Credit")), sb.WorkRow("Soulsmith", ())],
+    ids=["retitled", "a_credit_added", "its_credit_removed"],
+)
+@pytest.mark.parametrize(
+    "correction",
+    [
+        sb.Correction(sb.SET, uid(1), SERIES, "2"),
+        sb.Correction(sb.SET, uid(1), OTHER_SERIES, "1"),
+        sb.Correction(sb.REMOVE, uid(1), SERIES),
+    ],
+    ids=["correct", "add", "remove"],
+)
+def test_a_work_retitled_or_recredited_under_a_reviewed_correction_is_drift(correction, changed):
+    """A corrections-only report carries no recorded answer, so nothing else would notice
+    that the work the owner read about is no longer that work (PR #319 review)."""
+    works, series, links = _two_volumes()
+    reviewed = set(_corrections_only(works, series, links, correction).operations())
+
+    now = set(_corrections_only({**works, uid(1): changed}, series, links, correction).operations())
+
+    assert len(reviewed) == len(now) == 1
+    assert reviewed & now == set()
+    assert next(iter(reviewed))[-1] == "Soulsmith|Will Wight"
 
 
 # --- the report ------------------------------------------------------------------------------------------

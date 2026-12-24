@@ -56,7 +56,8 @@ def _replaying_hardcover(responses: list) -> tuple[md_scout.HardcoverScout, list
 
 
 def _about(work: sb.WorkRow, scout) -> sb.HardcoverAnswer:
-    return sb.ask_hardcover_about(work, scout, now=lambda: NOW)
+    watch = sb._Paced(scout, 0.0, lambda seconds: None, lambda: 0.0)
+    return sb.ask_hardcover_about(work, scout, watch, now=lambda: NOW)
 
 
 # --- which book -------------------------------------------------------------------------------------
@@ -170,6 +171,48 @@ def test_a_request_that_fails_is_failed_never_no_record():
     assert answer.detail.startswith("SourceUnavailableError: Hardcover did not answer")
 
 
+GRAPHQL_ERROR = {"errors": [{"message": "query execution timed out"}]}
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [GRAPHQL_ERROR],  # the search itself
+        [{"data": None, "errors": [{"message": "query execution timed out"}]}],
+        ["search", GRAPHQL_ERROR, GRAPHQL_ERROR],  # the book request, and its retry without the series part
+        [{"data": None}],  # an answer with no data and no reason
+    ],
+    ids=["the_search", "the_search_with_null_data", "the_book_request_twice", "null_data"],
+)
+def test_a_request_hardcover_answers_with_errors_is_failed_never_no_record(responses):
+    """Hardcover answers a query it could not run with HTTP 200 and `errors`. The scout logs
+    that and carries on with no data, which a lookup reads as "no such book" (PR #319 review).
+    Here that would link the work from its label alone, without Hardcover's vote, and keep
+    the wrong answer in the checkpoint for good."""
+    search = _fixture("hardcover_guards_guards")["hardcover_responses"][0]
+    scout, queue = _replaying_hardcover([search if response == "search" else response for response in responses])
+
+    answer = _about(sb.WorkRow("Guards! Guards! (Discworld, #8)", ("Terry Pratchett",)), scout)
+
+    assert queue == []
+    assert (answer.status, answer.series_links, answer.book_id) == (sb.FAILED, None, None)
+    assert answer.detail.startswith("Hardcover answered a request with errors")
+    if any(isinstance(response, dict) and response.get("errors") for response in responses):
+        assert "query execution timed out" in answer.detail
+
+
+def test_an_error_under_a_later_credit_fails_the_whole_answer():
+    """The first credit's record was accepted; the second credit's lookup errored. Whether
+    the two would have been one book is not known, so the work is not linked on the first."""
+    fixture = _fixture("hardcover_the_perfect_marriage")
+    scout, queue = _replaying_hardcover([*fixture["hardcover_responses"], GRAPHQL_ERROR])
+
+    answer = _about(sb.WorkRow("The Perfect Marriage", ("Jeneva Rose", "Zed Coauthor")), scout)
+
+    assert queue == []
+    assert (answer.status, answer.asked_author, answer.series_links) == (sb.FAILED, "", None)
+
+
 def test_an_answer_without_the_series_part_is_failed_not_a_record_that_lists_no_series():
     """Hardcover refuses the series part of the book request, and the scout asks again
     without it: the record then says nothing about series. Read as "lists none", every
@@ -183,7 +226,15 @@ def test_an_answer_without_the_series_part_is_failed_not_a_record_that_lists_no_
     answer = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
 
     assert queue == []
-    assert (answer.status, answer.detail) == (sb.FAILED, "Hardcover answered without the series part of the request")
+    assert answer.status == sb.FAILED
+    assert answer.detail == (
+        "Hardcover answered a request with errors (field 'book_series' not found in type: 'books')"
+    )
+
+    # The same record with no error to explain it (the block simply missing): still no answer.
+    scout, queue = _replaying_hardcover([search, book])
+    silent = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+    assert (silent.status, silent.detail) == (sb.FAILED, "Hardcover answered without the series part of the request")
 
 
 # --- bounded -----------------------------------------------------------------------------------------
@@ -766,8 +817,42 @@ def test_no_database_session_is_open_during_any_request(cli, tmp_path):
     # Library: one, for the one work whose label disagrees.
     assert len(cli["during_requests"]) == 7 + 1
     assert set(cli["during_requests"]) == {0}  # THE ADR-059 assertion
-    assert cli["opened"] == 1  # one read-only session, closed before the first request
+    # Two read-only sessions: one closed before the first request, one opened after the last.
+    assert cli["opened"] == 2
     assert json.loads(report.read_text(encoding="utf-8"))["summary"]["run"]["hardcover_requests"] == 7
+
+
+def test_the_plan_is_made_from_the_catalog_as_it_is_after_the_sources_were_asked(cli, tmp_path, monkeypatch):
+    """Asking takes the better part of an hour. A book added meanwhile can store a series the
+    run would otherwise plan to create, and the report would be refused at the apply."""
+    series_id = UUID(uid(70))
+    before = cli["catalog"]
+    after = sb.Catalog(dict(WORKS), (SeriesRow(series_id, "Cradle", "cradle", (), 2001, frozenset()),))
+    reads = iter([before, after])
+    monkeypatch.setattr(sb, "load_catalog", lambda session: next(reads))
+
+    code, report = _dry_run(cli, tmp_path)
+
+    written = json.loads(report.read_text(encoding="utf-8"))
+    assert code == 0
+    assert "Cradle" not in {created["name"] for created in written["series_created"]}
+    assert [token[2] for token in written["operations"] if token[0] == "link" and token[1] in (uid(1), uid(2))] == [
+        str(series_id),
+        str(series_id),
+    ]
+    assert set(cli["during_requests"]) == {0}
+
+
+def test_a_report_name_that_is_taken_refuses_before_any_source_is_asked(cli, tmp_path, capsys):
+    report = tmp_path / "report.json"
+    report.write_text("an earlier report", encoding="utf-8")
+
+    code, _report = _dry_run(cli, tmp_path)
+
+    assert code == 1
+    assert "already exists" in capsys.readouterr().out
+    assert cli["during_requests"] == []
+    assert report.read_text(encoding="utf-8") == "an earlier report"
 
 
 def test_the_dry_run_asks_open_library_only_about_the_work_that_disagrees_and_writes_the_report(cli, tmp_path, capsys):
@@ -860,6 +945,41 @@ def test_a_failed_work_refuses_the_report_unless_told_to_plan_without_it(cli, tm
     assert all(uid(1) not in token for token in written["operations"])
 
 
+def test_a_work_hardcover_answered_with_errors_is_asked_again_and_never_linked_from_its_label(cli, tmp_path, capsys):
+    """The real scout, replaying: Hardcover answers the search for a labelled work with
+    GraphQL errors. No report; the failure is kept as one; the next run asks again and plans
+    Hardcover's link, not the label's."""
+    work = sb.WorkRow("Guards! Guards! (Discworld, #7)", ("Terry Pratchett",))  # the label is wrong: it is #8
+    cli["catalog"] = sb.Catalog({uid(1): work})
+    recorded = _fixture("hardcover_guards_guards")["hardcover_responses"]
+    scout, queue = _replaying_hardcover([GRAPHQL_ERROR])
+    cli["hardcover"] = scout
+    cli["open_library"] = FakeOpenLibrary(
+        {work.title: {"work_key": "/works/OL1W", "work": [{"name": "Discworld", "position": "8"}], "editions": []}}
+    )
+
+    code, report = _dry_run(cli, tmp_path)
+
+    assert code == 1
+    assert "Hardcover failed for 1 of 1 works; no report was written." in capsys.readouterr().out
+    assert not report.exists()
+    kept = sb.Checkpoint.open(str(tmp_path / "answers.jsonl"), "localhost:5432/catalog")
+    assert kept.hardcover(uid(1), work) is None
+    assert kept.hardcover_as_kept(uid(1), work).status == sb.FAILED
+
+    scout, queue = _replaying_hardcover(recorded)
+    cli["hardcover"] = scout
+    code, report = _dry_run(cli, tmp_path)
+
+    written = json.loads(report.read_text(encoding="utf-8"))
+    assert (code, queue) == (0, [])
+    assert written["summary"]["disputes_by_outcome"] == {compare.LABEL_OUTVOTED: 1}
+    assert sorted(token[4] for token in written["operations"] if token[0] == "link") == [
+        "1|-|1|single|hardcover|-",
+        "8|-|8|single|hardcover|-",
+    ]
+
+
 def test_a_trial_asks_about_the_first_works_only_and_the_full_run_reuses_them(cli, tmp_path):
     code, report = _dry_run(cli, tmp_path, "trial.json", "--limit", "2")
     trial = json.loads(report.read_text(encoding="utf-8"))
@@ -903,7 +1023,15 @@ def test_corrections_only_asks_no_source_and_needs_no_checkpoint(cli, tmp_path):
     assert cli["during_requests"] == []  # no request of any kind
     assert written["summary"]["scope"] == sb.CORRECTIONS_ONLY
     assert written["operations"] == [
-        ["correct_link", uid(2), series_id, "2001|cradle|Cradle", "3|-|3|single|hardcover|-", "2|-|2|single|operator|-"]
+        [
+            "correct_link",
+            uid(2),
+            series_id,
+            "2001|cradle|Cradle",
+            "3|-|3|single|hardcover|-",
+            "2|-|2|single|operator|-",
+            "Soulsmith (Cradle, #3)|Will Wight",
+        ]
     ]
     assert written["inputs"]["answers"] == []
 

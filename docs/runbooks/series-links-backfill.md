@@ -41,7 +41,7 @@ Every work gets exactly one class. The report repeats these definitions (`classe
 | `label_only` | Hardcover does not know the work (no record, a refused record, or two different books for its credits), or its record lists no series; the title ends in a label the parser reads. | The label's entries, source `title_label`. |
 | `no_series_known` | An accepted record that lists no series, and no label. | Nothing. Counted only. |
 | `not_found_no_label` | Hardcover does not know the work and the title has no label. | Nothing. Listed. |
-| `hardcover_failed` | The request failed, or came back without its series part. | Nothing, the label included. Asked again by the next run. |
+| `hardcover_failed` | The request failed, Hardcover answered it with errors, or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
 | `no_author_credit` | The work has no Author credit. | Nothing. Listed. |
 | `stale_answer` | The title or the Author credits changed since the work was asked about. | Nothing; at apply time this refuses the report. |
 | `not_asked` | No answer recorded (beyond `--limit`, or added since). | Nothing. |
@@ -162,8 +162,10 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
   minutes. Open Library is asked only about the works whose label disagrees with Hardcover:
   two requests each, three when the work's subjects are wanted; the design guessed 50 to 150
   such works. Nobody has counted them: the run prints the number before it asks. No charge.
-- **The database transaction is closed before the first request.** One read-only
-  `REPEATABLE READ` session reads the catalog; no session is open while a source is asked.
+- **No database session is open while a source is asked.** One read-only `REPEATABLE READ`
+  session reads the catalog and is closed before the first request; a second one reads it
+  again after the last, and the plan is made from that, so the report describes the
+  database as it is when the report is written, not as it was an hour earlier.
 - **It prints progress every 50 works.**
 - **If it stops** (`REFUSED: the dry run stopped: ...`): Hardcover failed for three works
   in a row (an outage, the key, the daily limit), or the request budget was used up. No
@@ -231,6 +233,13 @@ re-plans from the report's recorded answers against the database as it now is, a
 only if the operations are exactly the reviewed ones, in both directions. It prints the
 count of each operation.
 
+The lock is held until the apply commits, and the apply sends one statement per series row
+and per link through the proxy: about 2,000 statements for the first full run, so a minute
+or two (arithmetic, not measured). A book added in that time waits at the moment its series
+links are written. If the app gives up waiting, that book is stored without its links (the
+write path keeps the book and logs `series links not stored for work`); the next dry run
+asks about it like any other work and plans its links. Pick a quiet moment.
+
 It refuses (`REFUSED: the database has drifted from the report ...`, nothing changed) when
 anything the report names changed since the dry run: a work retitled, deleted or given
 another Author credit; a series row renamed; a link written; **or a book added in between
@@ -295,7 +304,8 @@ $RUN python scripts/backfill_series_links.py --apply \
 ```
 
 `--corrections-only` asks no source and plans no other link, so it takes seconds. The apply
-refuses if the link is no longer what the report showed.
+refuses if the link is no longer what the report showed, if the series row was renamed, or
+if the work's title or Author credits changed since.
 
 **Keep one corrections file and add to it.** A line already in force plans nothing
 (`already_in_force`, `removal_in_force`), so the whole file can be passed every time. Pass

@@ -5664,22 +5664,44 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   included (read as "no record", the label alone would link a work Hardcover might have
   disputed), and so does an answer that came back without the series part of the request.
   The dry run writes no report while more than `--allow-failed` works are in that state.
+  A request Hardcover answers with GraphQL `errors` (HTTP 200) is a failure too, under any
+  of the work's credits: the scout logs it and carries on with no data, which its callers
+  read as "no such book", and the first version of this tool read it as `no_record` and
+  would have kept that answer in the checkpoint (PR #319 review, Codex). The tool sees it
+  on the scout's request seam, which it already wraps for pacing; the scout is unchanged.
 - **The vote is the write path's.** `series/compare.plan_links` on the label, Hardcover's
   links and Open Library's claims, from recorded answers. Open Library is asked only about
   works whose label disagrees with Hardcover, through its scout's own search and the guard;
   its subjects only when `compare.subjects_wanted` says so. That function is new: the fast
   pass's inline rule moved there so both callers share it (`two_phase._series_links` is
   otherwise unchanged).
-- **The writer's plan, simulated.** The plan calls `service.plan_writes` per work, in work
-  id order, against the rows as the earlier works' operations leave them, so two volumes
-  share the row the first one creates and an id-less row is adopted once. The apply executes
-  those operations through `service.apply_writes` and refuses unless each work's result is
-  exactly what was planned. A new series row's id is a UUIDv5 of the work id and a counter
-  (skipping any id a row already has), so a dry run and its apply name the same rows.
+- **The writer's plan, simulated.** The plan calls `service.plan_writes` against the rows
+  as the earlier operations leave them, so two volumes share the row the first one creates
+  and an id-less row is adopted once. It runs in TWO rounds over every work, each in work id
+  order: first the links that carry a Hardcover series id, then the id-less ones (a
+  label's). An id-less link belongs to the row of its key that holds a book by the same
+  author, a Hardcover row first; planned work by work, a label met before its author's first
+  Hardcover-linked book of a shared series got a row of its own. And an id-less link is
+  SATISFIED, and plans nothing, when the work already holds a link to a row that answers to
+  its key: the writer picks among the rows of one key by who else is linked to them, which
+  changes as works are linked, and without this a later dry run linked the same work to a
+  second row of the same series (found by a random-catalog check before the first CI run;
+  60 seeded catalogs are now a unit test: a second plan from the catalog a plan leaves
+  plans nothing). The apply executes the operations in the plan's order through
+  `service.apply_writes` and refuses unless each result is exactly what was planned. A new
+  series row's id is a UUIDv5 of the work id and a counter (skipping any id a row already
+  has), so a dry run and its apply name the same rows.
 - **Tokens carry what was reviewed.** A link token holds the series row as the plan saw it
   (Hardcover id, key, name) and the link in full; an upgrade and a correction hold the link
-  before and after. A renamed series, a link written or changed, a retitled or deleted
+  before and after. A correction's token also holds the work's title and Author credits: a
+  corrections-only report records no answer, so nothing else would refuse when the work was
+  retitled or re-credited after the review (PR #319 review, Codex). A renamed series, a link written or changed, a retitled or deleted
   work, a new Author credit, and a creation that became an adoption are all drift.
+- **No session during a request (ADR-059), and a plan from the catalog as it is.** The dry
+  run reads the catalog, closes the transaction, asks the sources, then reads the catalog
+  again and plans from the second read: asking takes most of an hour, and a book added
+  meanwhile can store a series the first read would have planned to create. A report name
+  that is taken and a corrections file that cannot be planned refuse before the first request.
 - **Bounded and resumable.** `--request-interval` (default 1.2 s), `--max-requests`
   (default 3000 a run: checked before a work whose worst case would pass it),
   `--stop-after-failures` (default 3 works in a row), `--limit`. Every answer is appended to
@@ -5726,6 +5748,10 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   The lists above are how a reviewer catches it; nothing catches it by rule.
 - A work whose only Author credit is wrong is asked under that credit alone. A work with
   more than three credits is asked under the first three by name.
+- Two rows of one key that both hold books of one author (a label's own row beside a
+  Hardcover row it did not find at the time, or two rows the write path made) stay two rows:
+  a work linked to one is not linked to the other, and nothing here lists such pairs. Joining
+  them is the series merge's job (the next PR).
 - A Hardcover record that lists no series is not "in no series": such a work with a bare
   title gets no link and is only counted (`no_series_known`).
 - A `remove` lives in the corrections file, not in the database: a later dry run that is

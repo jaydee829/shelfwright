@@ -774,6 +774,7 @@ def test_a_wrong_link_that_blocks_a_merge_is_corrected_through_the_report_and_th
             "9001|lanternfall|Lanternfall",
             "9|-|9|single|hardcover|-",
             "8|-|8|single|operator|-",
+            "The Salt Clock|Mara Ellison",
         ]
     ]
     assert correction["corrections"][0]["before"]["position"] == "9"
@@ -830,6 +831,34 @@ def test_a_link_changed_after_a_correction_was_reviewed_refuses_the_apply(manage
     out = capsys.readouterr().out
     assert "in the report, no longer planned: ['correct_link'" in out
     assert "5|-|5|single|hardcover|-" in out  # the link as it is now
+    assert _snapshot(manager) == drifted
+
+
+def test_a_work_retitled_after_a_correction_was_reviewed_refuses_the_apply(manager, tmp_path, sources, capsys):
+    """A corrections-only report records no answer, so the correction's own token carries the
+    work as the owner read about it (PR #319 review)."""
+    ids = _seed(manager)
+    report_path, _report = _dry_run(tmp_path)
+    assert _apply(report_path) == 0
+    (cradle,) = [row[0] for row in _snapshot(manager)["series"] if row[1] == CRADLE]
+    corrections = tmp_path / "corrections.txt"
+    corrections.write_text(f"set {ids['soulsmith']} {cradle} 3\n", encoding="utf-8")
+    correction_path, correction = _dry_run(tmp_path, "c.json", "--corrections", str(corrections), "--corrections-only")
+    assert correction["corrections"][0]["title"] == "Soulsmith"
+    assert correction["corrections"][0]["authors"] == ["Will Wight"]
+    assert correction["operations"][0][-1] == "Soulsmith|Will Wight"
+
+    with manager.engine.begin() as connection:
+        connection.execute(text("UPDATE works SET title = 'Ghostwater' WHERE id = :w"), {"w": ids["soulsmith"]})
+    drifted = _snapshot(manager)
+    capsys.readouterr()
+
+    assert _apply(correction_path) == 1
+
+    out = capsys.readouterr().out
+    assert "in the report, no longer planned: ['correct_link'" in out
+    assert "now planned, not in the report: ['correct_link'" in out
+    assert "Ghostwater|Will Wight" in out
     assert _snapshot(manager) == drifted
 
 

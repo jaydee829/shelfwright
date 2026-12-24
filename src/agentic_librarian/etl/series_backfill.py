@@ -33,8 +33,10 @@ credits, and a wrong match would write another book's series. So:
   as the write path does, and is listed either way;
 * a request that FAILED (an outage, a bad key, the daily limit) is never read as "no record"
   or "no series": nothing at all is planned for that work, label included, and the dry run
-  writes no report while more than `--allow-failed` works are in that state. An answer that
-  came back without the series part of the request counts as failed too.
+  writes no report while more than `--allow-failed` works are in that state. So is a request
+  Hardcover answered with GraphQL `errors` (HTTP 200; the scout itself carries on with no
+  data, which reads as "no such book"), under any of the work's credits, and an answer that
+  came back without the series part of the request.
 
 BOUNDED AND RESUMABLE. Hardcover documents 60 requests a minute and 5,000 a day on the free
 plan (read 2026-12-24; not measured). The dry run spaces its requests `--request-interval`
@@ -47,6 +49,13 @@ missing. A failed answer is not kept as final and is asked again. A kept answer 
 while the work's title and Author credits are what was asked. The file names the database
 it was made against; a rehearsal's answers (a local copy of prod holds the same works under
 the same ids) are used for prod only with `--accept-checkpoint-database`.
+
+THE PLAN is the writer's own (`service.plan_writes`), run against the rows as the plan's
+earlier operations leave them, in two rounds over every work: the links that carry a
+Hardcover series id first, then the id-less ones (a label's), so a label finds the Hardcover
+row its author's other books were just linked to. An id-less link plans nothing when the
+work already holds a link to a row of its key. A second plan from the catalog a plan leaves
+plans nothing.
 
 THE REPORT lists, per work, every link that would be written (series, position, source, who
 agreed), every dispute and how the vote came out, and the classes below (`CLASSES`, repeated
@@ -74,11 +83,15 @@ later dry run (the runbook says where it is kept).
 
 THE GATE (CLAUDE.md rules 6 and 7). The dry run reads in a REPEATABLE READ, READ ONLY
 transaction and closes it before the first request: no session is open during any request
-(ADR-059). It writes a JSON report (local or ``gs://``, never overwritten) whose inputs
+(ADR-059). When the sources have answered it reads the catalog again, the same way, and
+plans from that: asking takes the better part of an hour and books are added meanwhile.
+It writes a JSON report (local or ``gs://``, never overwritten) whose inputs
 (every recorded answer, the corrections) and tagged operation tokens are hashed together.
 Every token names its rows by id and carries the series row as the plan saw it (Hardcover
 id, key, name) and the link in full, so a renamed series, a changed link or an operation
-that flipped (a link that became an adoption) is a different token. ``--apply --report <r>
+that flipped (a link that became an adoption) is a different token. A correction's token
+also carries the work's title and Author credits as reviewed (the links plan has its
+recorded answer for that). ``--apply --report <r>
 --expect-report-sha256 <sha>``, in one transaction: this tool's advisory lock, both tables
 locked against writers, a re-plan from the report's recorded answers against the database
 as it now is, and a refusal unless the operations equal the reviewed ones in both
@@ -105,6 +118,8 @@ Residuals, named so nobody assumes otherwise:
 - The request counts are requests this tool handed to the scouts. The HTTP adapter under
   Hardcover's scout resends a 429 or 5xx up to three times; those are not counted.
 - A `remove` is undone by a later dry run that is not given the corrections file.
+- Two rows of one key that both hold books of one author stay two rows; a work linked to
+  one is not linked to the other, and no list names such pairs. The series merge joins them.
 - A book added between the dry run and the apply can create a series row the report planned
   to create; the apply then refuses (the token differs) and a new dry run is needed. With
   the same checkpoint it costs no request.
@@ -247,7 +262,8 @@ CLASSES = {
         "Nothing is planned; listed under report_only.hardcover_not_found."
     ),
     HARDCOVER_FAILED: (
-        "The request failed (an outage, a bad key, the daily limit) or came back without its series part. "
+        "The request failed (an outage, a bad key, the daily limit), was answered with errors, or came back "
+        "without its series part. "
         "Never read as 'no series': nothing is planned, the title's label included. Asked again by the next "
         "dry run with the same checkpoint."
     ),
@@ -781,6 +797,11 @@ class Plan:
         return {name: tally.get(name, 0) for name in OPERATIONS}
 
 
+def work_signature(work: WorkRow) -> str:
+    """A work as the plan saw it: a new title or another Author credit changes it."""
+    return f"{work.title}|{'; '.join(work.authors)}"
+
+
 def series_signature(row: SeriesRow) -> str:
     """A series row as the plan saw it: a rename, a new key or an adoption changes it."""
     return f"{row.hardcover_series_id if row.hardcover_series_id is not None else '-'}|{row.match_key}|{row.name}"
@@ -940,17 +961,21 @@ def _plan_corrections(state: _State, catalog: Catalog, inputs: PlanInputs, plan:
             "line": correction.line(),
             "work_id": work_id,
             "title": catalog.works[work_id].title,
+            "authors": list(catalog.works[work_id].authors),
             "series_id": correction.series_id,
             "series": row.name,
             "before": None if held is None else held.to_json(),
         }
-        signature = series_signature(row)
+        # A correction's token also carries the work as it was reviewed (title and Author
+        # credits). The links plan has its recorded answer for that; a corrections-only plan
+        # has nothing else that would notice the work is no longer the one the owner read about.
+        signature, reviewed_work = series_signature(row), work_signature(catalog.works[work_id])
         if correction.action == REMOVE:
             removed.add((work_id, series_id))
             if held is None:
                 section.append({**entry, "after": None, "operation": "removal_in_force"})
                 continue
-            token = (REMOVE_LINK, work_id, correction.series_id, signature, held.signature())
+            token = (REMOVE_LINK, work_id, correction.series_id, signature, held.signature(), reviewed_work)
             plan.correction_steps.append((token, None))
             plan.tokens.append(token)
             state.drop(work_id, series_id)
@@ -962,9 +987,17 @@ def _plan_corrections(state: _State, catalog: Catalog, inputs: PlanInputs, plan:
             section.append({**entry, "after": wanted.to_json(), "operation": "already_in_force"})
             continue
         if held is None:
-            token = (ADD_OPERATOR_LINK, work_id, correction.series_id, signature, wanted.signature())
+            token = (ADD_OPERATOR_LINK, work_id, correction.series_id, signature, wanted.signature(), reviewed_work)
         else:
-            token = (CORRECT_LINK, work_id, correction.series_id, signature, held.signature(), wanted.signature())
+            token = (
+                CORRECT_LINK,
+                work_id,
+                correction.series_id,
+                signature,
+                held.signature(),
+                wanted.signature(),
+                reviewed_work,
+            )
         plan.correction_steps.append((token, link))
         plan.tokens.append(token)
         state.put(work_id, wanted)
@@ -1023,6 +1056,209 @@ def _work_class(answer: Answer, plan: compare.SeriesPlan, hardcover: list[Series
     return NO_SERIES_KNOWN if answer.hardcover.status == FOUND else NOT_FOUND_NO_LABEL
 
 
+@dataclass
+class _WorkPlan:
+    """One work the links plan decided something for, while the writer's rounds run.
+
+    Attributes:
+        decided: The links the vote decided on (`series_plan`).
+        before: The work's stored links as this run found them (after any correction).
+        suppressed: Decided links the corrections file removes, with the row it names.
+        listed: The reviewer's entry per decided link, filled in as the rounds run.
+        shown: The series rows already listed for the work.
+        wrote: Whether any operation was planned for the work.
+    """
+
+    work_id: str
+    work: WorkRow
+    answer: Answer
+    klass: str
+    decided: compare.SeriesPlan
+    before: dict[UUID, LinkRow]
+    suppressed: dict[SeriesLink, SeriesRow]
+    listed: list[dict[str, Any]] = field(default_factory=list)
+    shown: set[UUID] = field(default_factory=set)
+    wrote: bool = False
+
+
+def _plan_writes_for(
+    state: _State,
+    plan: Plan,
+    sections: dict[str, list[dict[str, Any]]],
+    report_only: dict[str, list[Any]],
+    removed: set[tuple[str, UUID]],
+    item: _WorkPlan,
+    *,
+    with_id: bool,
+) -> None:
+    """One round of the writer's plan for one work: its decided links that carry a Hardcover
+    series id (`with_id`) or the ones that do not. Plans them with `service.plan_writes`
+    against the rows as they now stand, applies the operations to the state, records their
+    tokens, and lists every link of the round for the reviewer."""
+    work_id, work_keys = item.work_id, state.work_keys[item.work_id]
+    ref = {"work_id": work_id, "title": item.work.title}
+    in_round = [link for link in item.decided.links if link.key and (link.hardcover_series_id is not None) == with_id]
+    if not in_round:
+        return
+    wanted = [link for link in in_round if link not in item.suppressed]
+    # An id-less link whose series the work is ALREADY linked to (a row that answers to its
+    # key) is satisfied, whichever row the writer's rule would pick today. The writer picks
+    # among the rows of that key by who else is linked to them, which changes as other works
+    # are linked; without this, a later dry run could link one work to a second row of the
+    # same series. Two rows of one key and one author are for the series merge to join.
+    held_by_key: dict[SeriesLink, SeriesRow] = {}
+    if not with_id:
+        for link in wanted:
+            for series_id in sorted(state.links_of(work_id), key=str):
+                if state.rows[series_id].answers_to(link.key):
+                    held_by_key[link] = state.rows[series_id]
+                    break
+        wanted = [link for link in wanted if link not in held_by_key]
+
+    def writes(links: Sequence[SeriesLink]) -> list[service.Operation]:
+        seen = service.Catalog(
+            work_author_keys=work_keys,
+            series=tuple(state.rows.values()),
+            links=tuple(link.stored() for link in state.links_of(work_id).values()),
+        )
+        return service.plan_writes(seen, links, new_id=state.new_ids(work_id))
+
+    operations = writes(wanted)
+    again = {
+        op.link: state.rows[op.series_id]
+        for op in operations
+        if isinstance(op, AddLink | service.UpgradeLink) and (work_id, op.series_id) in removed
+    }
+    if again:
+        item.suppressed.update(again)
+        wanted = [link for link in wanted if link not in item.suppressed]
+        operations = writes(wanted)
+
+    done: dict[UUID, str] = {}
+    for op in operations:
+        if isinstance(op, CreateSeries):
+            row = SeriesRow(op.series_id, op.name, op.match_key, (), op.hardcover_series_id, frozenset())
+            state.rows[op.series_id] = row
+            state.created.add(op.series_id)
+            plan.tokens.append(
+                (
+                    CREATE_SERIES,
+                    str(op.series_id),
+                    series_signature(row),
+                    "-" if op.main_books_count is None else str(op.main_books_count),
+                )
+            )
+            sections["series_created"].append(
+                {
+                    "series_id": str(op.series_id),
+                    "name": op.name,
+                    "match_key": op.match_key,
+                    "hardcover_series_id": op.hardcover_series_id,
+                    "main_books_count": op.main_books_count,
+                    "first_work": ref,
+                }
+            )
+        elif isinstance(op, AdoptSeries):
+            old = state.rows[op.series_id]
+            row = replace(
+                old,
+                hardcover_series_id=op.hardcover_series_id,
+                name=op.name,
+                match_key=op.match_key,
+                alias_keys=op.alias_keys,
+            )
+            state.rows[op.series_id] = row
+            plan.tokens.append(
+                (
+                    ADOPT_SERIES,
+                    str(op.series_id),
+                    series_signature(old),
+                    series_signature(row),
+                    ",".join(op.alias_keys),
+                    "-" if op.main_books_count is None else str(op.main_books_count),
+                )
+            )
+            sections["series_adopted"].append(
+                {
+                    "series_id": str(op.series_id),
+                    "was": {"name": old.name, "match_key": old.match_key},
+                    "becomes": {
+                        "name": op.name,
+                        "match_key": op.match_key,
+                        "alias_keys": list(op.alias_keys),
+                        "hardcover_series_id": op.hardcover_series_id,
+                        "main_books_count": op.main_books_count,
+                    },
+                    "by_work": ref,
+                }
+            )
+        elif isinstance(op, AddLink):
+            link = LinkRow.of(op.series_id, op.link)
+            state.put(work_id, link)
+            done[op.series_id] = LINK
+            plan.tokens.append(
+                (LINK, work_id, str(op.series_id), series_signature(state.rows[op.series_id]), link.signature())
+            )
+        else:
+            old_link = state.links_of(work_id)[op.series_id]
+            link = replace(LinkRow.of(op.series_id, op.link), agreed_with=old_link.agreed_with)
+            state.put(work_id, link)
+            done[op.series_id] = UPGRADE_LINK
+            plan.tokens.append(
+                (
+                    UPGRADE_LINK,
+                    work_id,
+                    str(op.series_id),
+                    series_signature(state.rows[op.series_id]),
+                    old_link.signature(),
+                    link.signature(),
+                )
+            )
+    if operations:
+        plan.writes.append((work_id, operations))
+        item.wrote = True
+
+    # The reviewer's view: every link of the round, the row it belongs to as the rows stand
+    # right after the round's operations, and what becomes of it.
+    rows_now = tuple(state.rows.values())
+    for link in in_round:
+        row = item.suppressed.get(link) or held_by_key.get(link) or service.row_of(rows_now, link, work_keys)
+        if row is None:
+            continue
+        planned = LinkRow.of(row.id, link)
+        if link in item.suppressed:
+            operation = "suppressed_by_correction"
+            report_only["suppressed_by_correction"].append({**ref, "series_id": str(row.id), "series": row.name})
+        elif row.id in item.shown:
+            operation = "same_series_as_another_link"
+        elif row.id in done:
+            operation = done[row.id]
+            planned = state.links_of(work_id)[row.id]
+            if planned.position is None:
+                report_only["links_without_position"].append({**ref, "series_id": str(row.id), "series": row.name})
+            if planned.is_compilation:
+                report_only["compilations"].append(
+                    {**ref, "series_id": str(row.id), "series": row.name, **planned.to_json()}
+                )
+        else:
+            stored = item.before.get(row.id) or state.links_of(work_id).get(row.id)
+            if stored is not None and stored.place != planned.place:
+                operation = "stored_differs"
+                report_only["stored_link_differs"].append(
+                    {
+                        **ref,
+                        "series_id": str(row.id),
+                        "series": row.name,
+                        "stored": stored.to_json(),
+                        "sources_say": planned.to_json(),
+                    }
+                )
+            else:
+                operation = "already_stored"
+        item.shown.add(row.id)
+        item.listed.append(_link_json(row, planned, operation, new_series=row.id in state.created))
+
+
 def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, NoteSeries] | None = None) -> Plan:
     """Decide every operation. Pure: the same catalog and inputs always give the same plan.
 
@@ -1065,6 +1301,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     by_class: Counter[str] = Counter()
     by_book: dict[int, list[str]] = defaultdict(list)
     answers = {answer.work_id: answer for answer in inputs.answers}
+    pending: list[_WorkPlan] = []
 
     for work_id in sorted(set(catalog.works) | set(answers)) if inputs.scope == LINKS else ():
         work, answer = catalog.works.get(work_id), answers.get(work_id)
@@ -1118,24 +1355,10 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             elif ruling.outcome == compare.NOT_SETTLED:
                 report_only["not_settled"].append(entry)
 
-        # What the writer would do with these links for this work, as the rows now stand.
-        work_keys = state.work_keys[work_id]
-        before = dict(state.links_of(work_id))
-
-        def writes(
-            links: Sequence[SeriesLink], work_id=work_id, work_keys=work_keys, before=before
-        ) -> list[service.Operation]:
-            seen = service.Catalog(
-                work_author_keys=work_keys,
-                series=tuple(state.rows.values()),
-                links=tuple(link.stored() for link in before.values()),
-            )
-            return service.plan_writes(seen, links, new_id=state.new_ids(work_id))
-
         # A link the corrections file removes is not planned again. It is matched to the
         # series row the file names BEFORE the writer plans (by Hardcover id when both have
         # one, else by key), so a label whose row holds no other book cannot come back as a
-        # new row; the check after the plan is the backstop.
+        # new row; the check after the writer's plan is the backstop.
         removed_rows = [
             state.rows[series_id] for removed_work, series_id in sorted(removed, key=str) if removed_work == work_id
         ]
@@ -1144,169 +1367,49 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             for row in removed_rows:
                 if _is_series(link, row):
                     suppressed.setdefault(link, row)
-        wanted = [link for link in decided.links if link.key and link not in suppressed]
-        operations = writes(wanted)
-        again = {
-            op.link: state.rows[op.series_id]
-            for op in operations
-            if isinstance(op, AddLink | service.UpgradeLink) and (work_id, op.series_id) in removed
-        }
-        if again:
-            suppressed.update(again)
-            wanted = [link for link in wanted if link not in suppressed]
-            operations = writes(wanted)
+        pending.append(_WorkPlan(work_id, work, answer, klass, decided, dict(state.links_of(work_id)), suppressed))
 
-        done: dict[UUID, str] = {}
-        for op in operations:
-            if isinstance(op, CreateSeries):
-                row = SeriesRow(op.series_id, op.name, op.match_key, (), op.hardcover_series_id, frozenset())
-                state.rows[op.series_id] = row
-                state.created.add(op.series_id)
-                plan.tokens.append(
-                    (
-                        CREATE_SERIES,
-                        str(op.series_id),
-                        series_signature(row),
-                        "-" if op.main_books_count is None else str(op.main_books_count),
-                    )
-                )
-                sections["series_created"].append(
-                    {
-                        "series_id": str(op.series_id),
-                        "name": op.name,
-                        "match_key": op.match_key,
-                        "hardcover_series_id": op.hardcover_series_id,
-                        "main_books_count": op.main_books_count,
-                        "first_work": ref,
-                    }
-                )
-            elif isinstance(op, AdoptSeries):
-                old = state.rows[op.series_id]
-                row = replace(
-                    old,
-                    hardcover_series_id=op.hardcover_series_id,
-                    name=op.name,
-                    match_key=op.match_key,
-                    alias_keys=op.alias_keys,
-                )
-                state.rows[op.series_id] = row
-                plan.tokens.append(
-                    (
-                        ADOPT_SERIES,
-                        str(op.series_id),
-                        series_signature(old),
-                        series_signature(row),
-                        ",".join(op.alias_keys),
-                        "-" if op.main_books_count is None else str(op.main_books_count),
-                    )
-                )
-                sections["series_adopted"].append(
-                    {
-                        "series_id": str(op.series_id),
-                        "was": {"name": old.name, "match_key": old.match_key},
-                        "becomes": {
-                            "name": op.name,
-                            "match_key": op.match_key,
-                            "alias_keys": list(op.alias_keys),
-                            "hardcover_series_id": op.hardcover_series_id,
-                            "main_books_count": op.main_books_count,
-                        },
-                        "by_work": ref,
-                    }
-                )
-            elif isinstance(op, AddLink):
-                link = LinkRow.of(op.series_id, op.link)
-                state.put(work_id, link)
-                done[op.series_id] = LINK
-                plan.tokens.append(
-                    (LINK, work_id, str(op.series_id), series_signature(state.rows[op.series_id]), link.signature())
-                )
-            else:
-                old_link = before[op.series_id]
-                link = replace(LinkRow.of(op.series_id, op.link), agreed_with=old_link.agreed_with)
-                state.put(work_id, link)
-                done[op.series_id] = UPGRADE_LINK
-                plan.tokens.append(
-                    (
-                        UPGRADE_LINK,
-                        work_id,
-                        str(op.series_id),
-                        series_signature(state.rows[op.series_id]),
-                        old_link.signature(),
-                        link.signature(),
-                    )
-                )
-        if operations:
-            plan.writes.append((work_id, operations))
+    # The writer's plan, in TWO rounds over every work: first the links that carry a Hardcover
+    # series id, then the ones that do not (a label's). An id-less link belongs to the row of
+    # its key that holds a book by the same author, a Hardcover row first; planned work by
+    # work, a label met before its author's first Hardcover-linked book would get a row of
+    # its own, and the next dry run would then link the same work to the Hardcover row too.
+    for with_id in (True, False):
+        for item in pending:
+            _plan_writes_for(state, plan, sections, report_only, removed, item, with_id=with_id)
 
-        # The reviewer's view: every link the plan decided on, and what becomes of it.
-        rows_now = tuple(state.rows.values())
-        listed: list[dict[str, Any]] = []
-        shown: set[UUID] = set()
-        for link in (item for item in decided.links if item.key):
-            row = suppressed.get(link) or service.row_of(rows_now, link, work_keys)
-            if row is None:
-                continue
-            planned = LinkRow.of(row.id, link)
-            if link in suppressed:
-                operation = "suppressed_by_correction"
-                report_only["suppressed_by_correction"].append({**ref, "series_id": str(row.id), "series": row.name})
-            elif row.id in shown:
-                operation = "same_series_as_another_link"
-            elif row.id in done:
-                operation = done[row.id]
-                planned = state.links_of(work_id)[row.id]
-                if planned.position is None:
-                    report_only["links_without_position"].append({**ref, "series_id": str(row.id), "series": row.name})
-                if planned.is_compilation:
-                    report_only["compilations"].append(
-                        {**ref, "series_id": str(row.id), "series": row.name, **planned.to_json()}
-                    )
-            else:
-                stored = before.get(row.id)
-                if stored is not None and stored.place != planned.place:
-                    operation = "stored_differs"
-                    report_only["stored_link_differs"].append(
-                        {
-                            **ref,
-                            "series_id": str(row.id),
-                            "series": row.name,
-                            "stored": stored.to_json(),
-                            "sources_say": planned.to_json(),
-                        }
-                    )
-                else:
-                    operation = "already_stored"
-            shown.add(row.id)
-            listed.append(_link_json(row, planned, operation, new_series=row.id in state.created))
-        note = (notes or {}).get(work_id)
-        note_check = None if note is None else _note_check(note, decided.links)
-        if operations:
-            entry = {
+    for item in pending:
+        if not item.wrote:
+            continue
+        ref = {"work_id": item.work_id, "title": item.work.title}
+        note = (notes or {}).get(item.work_id)
+        note_check = None if note is None else _note_check(note, item.decided.links)
+        sections["works_linked"].append(
+            {
                 **ref,
-                "authors": list(work.authors),
-                "class": klass,
+                "authors": list(item.work.authors),
+                "class": item.klass,
                 "hardcover": {
-                    "status": answer.hardcover.status,
-                    "book_id": answer.hardcover.book_id,
-                    "record_title": answer.hardcover.record_title,
-                    "asked_author": answer.hardcover.asked_author,
+                    "status": item.answer.hardcover.status,
+                    "book_id": item.answer.hardcover.book_id,
+                    "record_title": item.answer.hardcover.record_title,
+                    "asked_author": item.answer.hardcover.asked_author,
                 },
-                "links": listed,
+                "links": item.listed,
                 "style_note": None
                 if note is None
                 else {"series": note.series, "position": _decimal_text(note.position), "check": note_check},
             }
-            sections["works_linked"].append(entry)
-            if note_check not in (None, "agrees"):
-                report_only["style_note_says_otherwise"].append(
-                    {
-                        **ref,
-                        "note_series": note.series,
-                        "note_position": _decimal_text(note.position),
-                        "check": note_check,
-                    }
-                )
+        )
+        if note is not None and note_check != "agrees":
+            report_only["style_note_says_otherwise"].append(
+                {
+                    **ref,
+                    "note_series": note.series,
+                    "note_position": _decimal_text(note.position),
+                    "check": note_check,
+                }
+            )
 
     for book_id in sorted(book for book, works in by_book.items() if len(works) > 1):
         report_only["same_hardcover_book"].append(
@@ -1405,11 +1508,29 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _graphql_refusal(answer: object) -> str | None:
+    """Why a GraphQL answer is not an answer, or None. Hardcover answers a query it could not
+    run (a timeout, a throttle, a field it no longer has) with HTTP 200 and `errors`; the
+    scout logs that and carries on with no data, which a lookup reads as "no such book".
+    Messages only: never the request."""
+    if not isinstance(answer, dict):
+        return None
+    errors = answer.get("errors")
+    if errors:
+        found = [str(e.get("message")) for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+        return "; ".join(found)[:300] or "no message"
+    if "data" in answer and not isinstance(answer["data"], dict):
+        return "no data"
+    return None
+
+
 class _Paced:
-    """Wraps a scout's request seam: spaces requests and counts them."""
+    """Wraps a scout's request seam: spaces requests, counts them, and notes every answer
+    that carried GraphQL errors (`refusals`)."""
 
     def __init__(self, scout, interval: float, sleep: Callable[[float], None], clock: Callable[[], float]):
         self.requests = 0
+        self.refusals: list[str] = []
         self._last: float | None = None
         inner = scout._make_request
 
@@ -1420,23 +1541,34 @@ class _Paced:
                     sleep(wait)
             self._last = clock()
             self.requests += 1
-            return inner(method, url, **kwargs)
+            answer = inner(method, url, **kwargs)
+            if (refusal := _graphql_refusal(answer)) is not None:
+                self.refusals.append(refusal)
+            return answer
 
         scout._make_request = paced
 
 
-def ask_hardcover_about(work: WorkRow, scout, *, now: Callable[[], str] = _now) -> HardcoverAnswer:
+def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[], str] = _now) -> HardcoverAnswer:
     """One work's answer (the module docstring's "WHICH BOOK"). Call with no session open.
 
     Asked under each Author credit in name order, at most `MAX_CREDITS`; every record goes
     through `judge_record` with the stored title and the credit asked under; the accepted
-    records must be one Hardcover book.
+    records must be one Hardcover book. A request that failed, or that Hardcover answered
+    with errors (`watch.refusals`), under ANY of the credits fails the whole answer: what
+    that credit would have led to is not known.
+
+    Args:
+        work: The work as stored.
+        scout: A `HardcoverScout`.
+        watch: The wrapper on that scout's request seam.
     """
     credits = work.authors[:MAX_CREDITS]
     accepted: list[tuple[str, dict]] = []
     reasons: list[str] = []
     refused = False
     for credit in credits:
+        errors_before = len(watch.refusals)
         try:
             record = scout.search(work.title, credit, format=ASK_FORMAT)
         except Exception as error:  # noqa: BLE001 - one work's failure is recorded, not fatal
@@ -1444,6 +1576,16 @@ def ask_hardcover_about(work: WorkRow, scout, *, now: Callable[[], str] = _now) 
             # a timeout, a bad key, the daily limit): a failure, never "no record".
             return HardcoverAnswer(
                 FAILED, credits_asked=credits, detail=f"{type(error).__name__}: {error}"[:300], asked_at=now()
+            )
+        if len(watch.refusals) > errors_before:
+            # Whatever the scout made of it (no hit, no book, a record without its series
+            # part): Hardcover did not answer the question. Never "no record".
+            said = "; ".join(dict.fromkeys(watch.refusals[errors_before:]))
+            return HardcoverAnswer(
+                FAILED,
+                credits_asked=credits,
+                detail=f"Hardcover answered a request with errors ({said})"[:400],
+                asked_at=now(),
             )
         if not record:
             reasons.append(f"{credit}: no record")
@@ -1533,7 +1675,7 @@ def ask_hardcover(
         worst = WORST_REQUESTS_PER_CREDIT * len(work.authors[:MAX_CREDITS])
         if paced.requests + worst > max_requests:
             return AskOutcome(asked, paced.requests, f"the request budget (--max-requests {max_requests}) is used up")
-        answer = ask_hardcover_about(work, scout)
+        answer = ask_hardcover_about(work, scout, paced)
         on_answer(work_id, work, answer)
         asked += 1
         failures = failures + 1 if answer.status == FAILED else 0
@@ -2246,11 +2388,8 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
     return answers, run
 
 
-def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
-    corrections = parse_corrections_file(read_text(args.corrections, "corrections file")) if args.corrections else ()
-    where = location(args.report)
-    database = database_label(db_manager.engine)
-    scope = CORRECTIONS_ONLY if args.corrections_only else LINKS
+def _read(db_manager: DatabaseManager, *, with_notes: bool) -> tuple[Catalog, dict[str, NoteSeries]]:
+    """Read the catalog in one REPEATABLE READ, READ ONLY transaction, closed on return."""
     with db_manager.get_session() as session:
         session.execute(READ_ONLY_SNAPSHOT)
         if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
@@ -2260,15 +2399,32 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
                 f"the series tables do not exist (migration {service.MIGRATION} is not applied); nothing was read"
             )
         catalog = load_catalog(session)
-        notes = load_notes(session) if scope == LINKS else {}
+        notes = load_notes(session) if with_notes else {}
         session.rollback()
+    return catalog, notes
+
+
+def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
+    corrections = parse_corrections_file(read_text(args.corrections, "corrections file")) if args.corrections else ()
+    where = location(args.report)
+    target = report_store.parse_location(where)
+    if isinstance(target, Path) and target.exists():
+        # Found out now, not after the sources were asked (the write itself never overwrites).
+        raise RepairRefusedError(f"{target} already exists; choose a new report name (reports are never overwritten)")
+    database = database_label(db_manager.engine)
+    scope = CORRECTIONS_ONLY if args.corrections_only else LINKS
+    catalog, notes = _read(db_manager, with_notes=False)
     # A corrections file that cannot be planned refuses now, not after the sources were asked.
     _validate(catalog, PlanInputs((), corrections, scope))
-    # From here to the report no session is open (ADR-059): the sources are asked now.
+    # From here until the sources have answered no session is open (ADR-059).
     answers: tuple[Answer, ...] = ()
     run = None
     if scope == LINKS:
         answers, run = _collect_answers(catalog, args, database)
+        # Asking takes the better part of an hour, and books are added meanwhile. The plan is
+        # made from the catalog as it is NOW: a work that changed since it was asked about is
+        # stale, and a series a new book stored in the meantime is linked to, not created.
+        catalog, notes = _read(db_manager, with_notes=True)
         failed = [answer for answer in answers if answer.hardcover.status == FAILED]
         if len(failed) > args.allow_failed:
             raise RepairRefusedError(
