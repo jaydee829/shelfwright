@@ -26,9 +26,8 @@ Words used here:
 
 ## Questions for the owner
 
-Six questions were put to the owner on PR #298. All six are settled. One question has come up
-since and is open: whether the reader's share of a trope is still compared with the catalog. The
-rest of the design is ready for the approval read.
+All questions are settled: the six put to the owner on PR #298, and one that came up while he
+reviewed the answers. Nothing is open. The design is ready for his approval read.
 
 ### Settled (2026-12-24)
 
@@ -39,9 +38,9 @@ rest of the design is ready for the approval read.
      only reorders. A much-read, low-rated trope stays in the list, lower, with its counts.
      Nothing is cut.
    - **1b. What is "neutral"?** The reader's own average rating once they have at least five
-     rated books, and 3 stars before that **(owner)**. One author's **(call)** sits on top: the
-     average is never taken as higher than 4 (choice 1, the details). Say no and it is removed;
-     nothing else changes.
+     rated books, and 3 stars before that **(owner)**. It does two jobs: it is the baseline a
+     trope's ratings are measured against, and unrated books are counted at it (choice 1,
+     number 3).
 2. **May a low rating ever hide a book?** No **(owner)**: steer, never hide. The one list does the
    steering, through its order and its counts.
 3. **Should "Not for me" taps and To Read saves count as ratings?** Not in this change
@@ -58,39 +57,11 @@ rest of the design is ready for the approval read.
    becomes a must before any later change that pushes books down or out because of ratings. Of
    the two reasons given before, one still holds (no book is hidden) and one does not (the style
    half no longer matches the Analysis page, after decision 4).
-
-### Still open
-
-**One question: is the reader's share compared with the catalog, or used alone?**
-
-The owner's "proportion of books with a trope" is the reader's books with the trope, divided by
-the books the reader has read. Nothing about the catalog goes into it, and the design uses that
-number. The open point is the step after it. Today's chat ranking divides that share by how
-common the trope is across all books [V `mcp/server.py:1625-1640`]. So it answers "which tropes
-does this reader have more of than readers in general?", not "which tropes are on most of this
-reader's books?". Read literally, the owner's rule drops that step. In choice 1's walk-through
-it is number 2.
-
-A made-up reader with 100 books. The catalog figures are invented; none were measured.
-
-| Trope | On the reader's books | On all catalog books | The reader's share alone | Share against the catalog |
-|---|---|---|---|---|
-| Found Family | 30 of 100 | 30% | 0.30, first | 0.30 ÷ 0.30 = 1.0, second |
-| Amateur Sleuth | 15 of 100 | 3% | 0.15, second | 0.15 ÷ 0.03 = 5.0, first |
-
-The rating then modifies whichever number is chosen, in the same way.
-
-| | Share against the catalog (today's ranking) | The reader's share alone |
-|---|---|---|
-| What tops the list | What sets this reader apart, which is what the Analyst searches with. | Broad tropes, for every reader. #257 describes this on the Analysis page: one large word that says little about the reader. |
-| A reader who rates nothing | Keeps today's order, apart from single-book tropes moving down. | Gets a new order, like every other reader. |
-| What the eval can attribute | A change in the result comes from the rating-aware profile. | Two changes are measured at once, a new ranking and the ratings. The result cannot say which one moved it. |
-| Explaining it | Harder to say in one line. A rare trope on a couple of books can rank high, which is why single-book tropes are listed last. | Simple to state and to show a reader: "on 30% of your books". |
-
-**Recommended: keep the comparison with the catalog for this change,** with the rating applied on
-top as the owner described. Ranking by the reader's share alone would then be its own later
-change with its own eval comparison, so each effect can be seen separately. The rest of this
-document is written for the recommended variant. Choice 1 says what changes under the other.
+7. **Is the reader's share of a trope still compared with the catalog?** Yes **(owner)**. After
+   the walk-through that now opens choice 1 he said: "Ok, that makes way more sense, I was not
+   clear on how you were combining 1 and 2. That is a really good metric." The score is the
+   reader's share against the catalog, times how they rated those books. Ranking by the reader's
+   share alone is listed in choice 1 as an alternative that was considered.
 
 ## Intent and why
 
@@ -234,11 +205,18 @@ list function as both lists."
    owner's own definition.
 2. **How unusual that is.** The reader's share, divided by the share of all catalog books with the
    trope. 1 means the reader meets the trope as often as it turns up anyway; 5 means five times as
-   often. This is today's ranking [V `mcp/server.py:1625-1640`]. Whether it is used is the open
-   question.
+   often. This is today's ranking [V `mcp/server.py:1625-1640`], and it stays (decision 7).
 3. **How they rated them.** The average rating of their books with the trope, divided by the
-   reader's own average rating. An unrated book counts as the reader's average. Until the reader
-   has five rated books, 3 stars stands in for their average.
+   reader's own average rating over all the books they have rated. The reader's own average does
+   two jobs here:
+   - **It is the baseline.** A reader who averages 4.0 and gives a trope's books 4.6 gets 1.15. A
+     reader who averages 3.0 and gives them 4.6 gets 1.53.
+   - **It fills in for unrated books.** An unrated book enters the trope's average at the reader's
+     own average. So unrated books pull this number toward 1 and never away from it.
+
+   Two things follow. A reader who rates everything the same gets 1 on every trope. A reader who
+   only uses 3 to 5 has a 3 counted as below their usual. Until the reader has five rated books,
+   both jobs use 3 stars.
 
 **Score = number 2 × number 3.** Tropes on two or more of the reader's books come first, sorted by
 score. Tropes on a single book come after them. Each entry shows its counts: on N books, M liked,
@@ -264,8 +242,6 @@ What to read from it:
   average. Its score is 1.0.
 - "Heist" scores 2.5 from one five-star book. It is listed after the others because one book is
   thin evidence. Today it would tie for second.
-- Without number 2 (the reader's share alone) the order is "Found Family" 0.30, "Amateur Sleuth"
-  0.17, "Enemies to Lovers" 0.12.
 
 In this example the ratings move the scores a long way but not the order of the three: this is a
 gentle scale. How strongly number 3 counts is a setting for the builder to tune. A steeper one
@@ -280,10 +256,6 @@ gentle scale. How strongly number 3 counts is a setting for the builder to tune.
   average modifier of its books.
 - "Liked" means rated at least half a star above the reader's average. "Rated low" means at least
   half a star below. For Dana that is 5 stars, and 3 or fewer.
-- **(call)** The reader's average is never taken as higher than 4. Many readers rate only the
-  books they enjoyed. One who rated ten of 100 books, six 5s and four 4s, averages 4.6; without
-  the limit their 4-star books would count for less than books they never rated, and a reader
-  whose only ratings are 5s would get nothing from rating.
 - Nothing is cut (decision 1a). The list holds up to 15 entries, so a trope pushed below fifteenth
   place is not shown: a size limit, not a rule about ratings.
 - The code adds 1 to each catalog count so that a trope the catalog barely has cannot divide by
@@ -298,8 +270,8 @@ so the votes cast come to the number of books, N. For a trope on n of those book
 
 For Dana's "Enemies to Lovers": sixteen 2-star books vote 0.5 each and four unrated books vote 1,
 which is 12 votes; 12 ÷ 100 = 0.12, and 0.20 × 0.60 is also 0.12. Dividing by the catalog share
-gives the score above. (Where 3 stars or the limit of 4 stands in for the reader's average, the
-votes cast differ from N by one factor that is the same for every trope, so the order is the
+gives the score above. (Before five rated books, 3 stars stands in for the reader's average and
+the votes cast differ from N by one factor that is the same for every trope, so the order is the
 same.) Only the separate "rated low" list is dropped.
 
 **Why unrated books count as the reader's average.** Most books are unrated. If number 3 were
@@ -319,8 +291,8 @@ eight 4s and six 5s. Sam's average is 4.0. For Sam a 3 is a disappointment.
 With 3 for everyone, nothing Sam rates could ever push a trope down: a 3-star book would count
 the same as an unrated one. With Sam's own average, a trope on five of Sam's 3-star books loses a
 quarter of its score and shows "on 5 books, 0 liked, 5 rated low". A reader who rates every book
-the same gets the same modifier on every book, so they get today's order, whether the ratings
-are all 5s or all 2s.
+the same gets a modifier of 1 on every book, so they get today's order, whether the ratings are
+all 5s or all 2s.
 
 **What the rule does for each kind of reader:**
 
@@ -329,18 +301,16 @@ are all 5s or all 2s.
 | Rates nothing, or rates every book the same | Every book gets the same modifier: today's ranking, with single-book tropes moved below the rest. | Ranked by share alone. |
 | Has ten books | Mostly single-book tropes, each showing a count of 1, marked as a thin history; genres carry more of the picture. | Usually empty: a style tag needs five books. |
 | Rated a much-read kind low (Dana) | That kind's tropes score lower and show their counts. | The same for its style tags. |
-| Rates only books they liked | Their average is taken as 4 at most (call): their 5s count for more than unrated books, their 4s the same. | The same. |
-
-**If the owner chooses the reader's share alone,** this changes. The score becomes number 1 ×
-number 3, and the tool no longer counts tropes across the catalog. Goal 3 and the first anti-goal
-go: a reader who rates nothing no longer gets today's order, because every reader's order
-changes. The tests that pin today's order (`_lift_ranked`'s order for unrated and equally rated
-histories) are replaced by tests that pin the plain-share order. And the eval baseline no longer
-isolates the ratings: the comparison would need a third arm (the plain share with ratings
-ignored) to tell the two effects apart [I]. The builder's question about a catalog comparison
-for style tags also goes away.
+| Rates only books they liked | Their average is high, so their 4s can count as below their usual (see "Residual risks"). | The same. |
 
 **Considered and not chosen.**
+- *The reader's share alone* (number 1 × number 3, with no comparison with the catalog). It is
+  simple to show a reader: "on 30% of your books". But broad tropes then lead every list: for
+  Dana the order becomes "Found Family" 0.30, "Amateur Sleuth" 0.17, "Enemies to Lovers" 0.12.
+  It would also change every reader's order, including a reader who rates nothing, so goal 3, the
+  tests that pin today's order and the eval's baseline would all have to change, and the eval
+  would measure a new ranking and the ratings at once. Not chosen (decision 7). If it is wanted
+  later, it is its own change with its own eval comparison.
 - *A separate "rated low" list* (the earlier draft). The owner's one list does both jobs.
 - *A cut:* leaving out a trope whose rated books average below the reader's average on two or
   more ratings. Not chosen (decision 1a): it would hide part of the reader's history from the
@@ -498,7 +468,7 @@ TDD, unit tests first. The realistic ways this goes wrong, and the test for each
   the same order as with no ratings.
 - *The wrong average.* Four rated books: 3 stars is used. Five: the reader's own average. Sam's
   ratings give the modifiers in the table above, and a trope on five of Sam's 3-star books counts
-  as rated low. An average of 4.6 is taken as 4.
+  as rated low.
 - *Division by zero.* A reader with two books; a reader with none; a trope the catalog lacks.
 - *One bad book sinks a trope.* A trope on 30 books with one 1-star rating keeps at least 95% of
   its unrated score.
@@ -601,7 +571,7 @@ one comparison [I, from #193's run costs].
 
 ## Rollout
 
-1. The owner approves this design, with his answer to the open question.
+1. The owner approves this design.
 2. PR #290 (eval part 2) merges first; this work builds on its switches and comparison.
 3. One PR: the tool, the pure functions, the new prompt file, the switch, the eval additions. The
    switch is off, and production does not set it. No migration. No frontend change.
@@ -633,12 +603,14 @@ one comparison [I, from #193's run costs].
 ## Left to the builder
 
 - Names: the module, the tool, the switch, the output fields.
-- How strongly number 3 counts (start with the plain ratio in choice 1), and whether it needs a
-  ceiling for a reader with a very low average (a 5 from a reader who averages 2 counts ×2.5).
-  The thresholds: two books for the first group; five rated books before the reader's own average
-  is used, and its limit of 4; half a star for "liked" and "rated low"; half the weight and five
-  books for style; fifteen books for "thin". They are guesses. The unit tests pin whatever is
-  chosen; the comparison is run once with the starting values, not tuned against the eval.
+- How strongly number 3 counts. Start with the plain ratio in choice 1. This is the one part of
+  the rating factor that is the builder's to tune, and it includes whether a very large factor
+  needs a ceiling (a 5 from a reader who averages 2 counts ×2.5). The reader's own average and
+  its two jobs are the owner's decision, not a setting.
+- The other thresholds: two books for the first group; half a star for "liked" and "rated low";
+  half the weight and five books for style; fifteen books for "thin". They are guesses. The unit
+  tests pin whatever is chosen; the comparison is run once with the starting values, not tuned
+  against the eval.
 - **Whether style tags are compared with the catalog.** Count how the tags are spread over the
   tagged catalog books first (one read-only query). Suggested start: no comparison, because #257
   reports that the style cloud has not shown the skew tropes show; add it for the pick-several
@@ -663,8 +635,12 @@ one comparison [I, from #193's run costs].
   only genres and style are new. The gain may be small across the whole suite and visible only on
   the rated-low cases.
 - **A reader's own average hides the level.** A reader who dislikes everything they read looks
-  the same as one who likes everything: ratings are read against each other. The limit of 4
-  covers only the reader who rates nothing but favourites.
+  the same as one who likes everything: ratings are read against each other.
+- **A reader who rates only the books they enjoyed.** One who rated ten of 100 books, six 5s and
+  four 4s, averages 4.6. Their 4-star books then count ×0.87, less than the books they never
+  rated, and a reader whose only ratings are 5s gets nothing from rating. Ratings are sparse, so
+  this reader may be common. The remedy would be a limit on the average (never above 4, say). It
+  is not in the design: the owner's rule is the plain average, so adding it is his decision.
 - **The chat's style summary can differ from the Analysis page**, which shows what was read. A
   reader comparing the two may be puzzled. Tropes already differ the same way (#257).
 - **Weighted style rests on few books.** Only tagged books count, and a book must also be rated
