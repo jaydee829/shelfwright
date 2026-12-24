@@ -691,8 +691,9 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
                   transient error to retry-loop: what the reader did is already saved. The
                   pass is queued for this edition again only by a history format edit ONTO
                   it (which checks the edition's details); a later read or Start reading in
-                  the format finds the edition and queues nothing, and no sweep covers
-                  editions (enrichment/edition_fill.py lists how a fill is lost). Unlike the
+                  the format finds the edition and queues nothing, and the only sweep of
+                  editions is the operator's (etl/edition_fill_sweep.py;
+                  enrichment/edition_fill.py lists how a fill is lost). Unlike the
                   deep pass there is no requeue-sweep backstop economics to protect. A 500 → Cloud Tasks retry only
                   occurs for failures OUTSIDE the scout manager (persist/DB errors), which
                   propagate uncaught.

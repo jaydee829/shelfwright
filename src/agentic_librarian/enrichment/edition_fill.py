@@ -25,8 +25,8 @@ The history format edit (api/main.py) is the other caller of the pass and decide
 differently: it queues when the edition it moves an entry ONTO lacks an ISBN, or is an
 audiobook with no narrators, whoever created it.
 
-HOW A FILL IS LOST FOR GOOD. Nothing here queues a fill a second time, and there is no
-sweep for editions (the deep pass has one; this pass does not). The fill is lost when:
+HOW A FILL IS LOST. Nothing here queues a fill a second time, and nothing automatic
+sweeps editions; an operator can (etl/edition_fill_sweep.py, below). The fill is lost when:
 - no queue is configured (`request` answers False);
 - the enqueue fails: one attempt with a 5 s deadline, and one more only when Cloud Tasks
   answers UNAVAILABLE (`tasks.enqueue_edition_completion`); any other error, or the second
@@ -37,10 +37,12 @@ sweep for editions (the deep pass has one; this pass does not). The fill is lost
   error and returns nothing); the endpoint answers 200 and the task is done;
 - the task arrives over budget (the reader's daily one, or the global one) and the
   endpoint's re-enqueue for the next day fails: it logs "dropping to the requeue sweep"
-  (api/internal.py), which for an edition is nothing.
+  (api/internal.py), which for an edition is the operator's sweep, when someone runs it.
 After any of these the edition stays as it is. A later read or Start in that format finds
-it and queues nothing. A history format edit onto it queues the pass again, and so would
-the operator pass over empty editions described in GH #304 (not built).
+it and queues nothing. A history format edit onto it queues the pass again, and so does
+the operator sweep (etl/edition_fill_sweep.py, docs/runbooks/edition-fill-sweep-304.md):
+run by hand, it queues the pass for every edition a reader chose that has no ISBN, page
+count or length.
 
 ALSO.
 - `request` runs in the reader's request, before the response: a slow Cloud Tasks delays

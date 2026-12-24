@@ -1,0 +1,782 @@
+"""GH #304 sweep of the empty editions readers chose: the classes, the SQL it sends (compiled
+for Postgres and inspected, never run on sqlite), the report and its checks, and the CLI
+round trip the operator runs (dry run, then `--apply` of that report) with the database
+read replaced at the tool's one read seam and Cloud Tasks replaced at its client. The same
+round trip against real Postgres is test/integration/test_edition_fill_sweep_db.py.
+
+Every apply test asserts the tasks the queue was given (all of them, with their arguments),
+the exit code and what the operator is told."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+from google.api_core.exceptions import PermissionDenied
+from sqlalchemy.dialects import postgresql
+
+from agentic_librarian.enrichment import tasks
+from agentic_librarian.etl import edition_fill_sweep as sweep
+from agentic_librarian.etl import report_store
+
+QUEUE = "projects/p/locations/us-central1/queues/librarian-enrich"
+BASE = "https://librarian.example.run.app"
+INVOKER = "enrich-invoker@p.iam.gserviceaccount.com"
+QUEUE_ENV = {
+    "CLOUD_TASKS_QUEUE": QUEUE,
+    "ENRICH_TARGET_BASE_URL": BASE,
+    "ENRICH_INVOKER_SA": INVOKER,
+    "ENRICH_OIDC_AUDIENCE": BASE,
+}
+DATABASE = "db.example:5432/catalog"
+
+
+def _id(n: int) -> str:
+    return f"{n:08d}-0000-4000-8000-000000000000"
+
+
+def _edition(n: int, **overrides) -> sweep.EditionState:
+    """A reader-chosen edition with no details at all; `overrides` give it some."""
+    fields = {
+        "edition_id": _id(n),
+        "work_id": _id(1000 + n),
+        "title": f"Invented Title {n}",
+        "format": "ebook",
+        "isbn_13": None,
+        "page_count": None,
+        "audio_minutes": None,
+        "publication_date": None,
+        "narrators": 0,
+        "work_has_author": True,
+        "readers_with_history": 1,
+        "readers_reading_now": 0,
+    }
+    return sweep.EditionState(**{**fields, **overrides})
+
+
+EMPTY_EBOOK = _edition(1)
+EMPTY_AUDIOBOOK = _edition(2, format="audiobook", readers_with_history=0, readers_reading_now=1)
+DETAILED_HARDCOVER = _edition(
+    3, format="hardcover", isbn_13="9780000003041", page_count=412, publication_date=date(2021, 3, 4)
+)
+NARRATORLESS_AUDIOBOOK = _edition(4, format="audiobook", isbn_13="9780000003042", audio_minutes=600)
+EMPTY_NO_AUTHOR = _edition(5, format="paperback", work_has_author=False)
+ISBN_ONLY_EBOOK = _edition(6, isbn_13="9780000003043")
+GAP = sweep.ReadingGap(work_id=_id(2007), title="Invented Title 7", format="audiobook", readers=1)
+
+
+def _sql(statement) -> str:
+    compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    return re.sub(r"\s+", " ", str(compiled)).strip()
+
+
+# --- the classes ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("edition", "expected"),
+    [
+        (EMPTY_EBOOK, sweep.EMPTY),
+        (EMPTY_AUDIOBOOK, sweep.EMPTY),
+        # A date is never replaced by the fill, so an edition holding only a date is still safe.
+        (_edition(10, publication_date=date(2020, 1, 1)), sweep.EMPTY),
+        # Narrators are added to, never replaced.
+        (_edition(11, format="audiobook", narrators=2), sweep.EMPTY),
+        # Anything the fill could replace keeps the edition out of the plan.
+        (ISBN_ONLY_EBOOK, None),
+        (_edition(12, format="paperback", page_count=300), None),
+        (_edition(13, format="audiobook", audio_minutes=600, narrators=1), None),
+        (DETAILED_HARDCOVER, None),
+        (NARRATORLESS_AUDIOBOOK, sweep.AUDIOBOOK_WITHOUT_NARRATOR),
+        (_edition(14, format="audiobook", page_count=1), sweep.AUDIOBOOK_WITHOUT_NARRATOR),
+        # The pass answers "missing" for these: a task would only be redelivered until it gives up.
+        (EMPTY_NO_AUTHOR, sweep.EMPTY_UNFILLABLE),
+        (_edition(15, format=None), sweep.EMPTY_UNFILLABLE),
+    ],
+)
+def test_classify(edition, expected):
+    assert sweep.classify(edition) == expected
+
+
+@pytest.mark.parametrize(
+    ("edition", "expected"),
+    [
+        (EMPTY_EBOOK, ["isbn", "pages", "date"]),
+        (EMPTY_AUDIOBOOK, ["isbn", "length", "date", "narrators"]),
+        (_edition(20, format="audiobook", narrators=1, publication_date=date(2020, 1, 1)), ["isbn", "length"]),
+        (NARRATORLESS_AUDIOBOOK, ["date", "narrators"]),
+        (ISBN_ONLY_EBOOK, ["pages", "date"]),
+        (DETAILED_HARDCOVER, []),
+    ],
+)
+def test_missing_names_what_the_edition_lacks_for_its_format(edition, expected):
+    assert sweep.missing(edition) == expected
+
+
+def test_what_a_fill_could_replace_is_named_for_a_report_only_edition():
+    assert sweep.replaceable(NARRATORLESS_AUDIOBOOK) == ["isbn", "length"]
+    assert sweep.replaceable(_edition(21, page_count=10)) == ["pages"]
+    assert sweep.replaceable(EMPTY_EBOOK) == []
+
+
+# --- the SQL ----------------------------------------------------------------------------------
+
+ALLOWED_COLUMNS = {
+    "editions": {"id", "work_id", "format", "isbn_13", "page_count", "audio_minutes", "publication_date"},
+    "works": {"id", "title"},
+    "reading_history": {"edition_id", "user_id"},
+    "to_read": {"work_id", "user_id", "state", "format"},
+    "edition_narrators": {"edition_id"},
+    "work_contributors": {"work_id", "role"},
+}
+
+
+@pytest.mark.parametrize("statement", [sweep.chosen_editions_statement(), sweep.reading_gaps_statement()])
+def test_every_statement_is_a_select_that_names_its_columns(statement):
+    sql = _sql(statement)
+
+    assert sql.startswith("SELECT ")
+    assert "*" not in sql.replace("count(*)", "")
+    for table_name, column_name in re.findall(r"\b([a-z_]+)\.([a-z_0-9]+)\b", sql):
+        assert column_name in ALLOWED_COLUMNS[table_name], f"{table_name}.{column_name}"
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE|LOCK)\b", sql)
+
+
+def test_chosen_editions_are_the_ones_with_history_or_a_reading_now_entry_in_their_format():
+    sql = _sql(sweep.chosen_editions_statement())
+
+    assert "FROM editions LEFT OUTER JOIN works ON works.id = editions.work_id" in sql
+    assert (
+        "WHERE (EXISTS (SELECT 1 FROM reading_history WHERE reading_history.edition_id = editions.id)) "
+        "OR (EXISTS (SELECT 1 FROM to_read WHERE to_read.work_id = editions.work_id "
+        "AND to_read.format = editions.format AND to_read.state = 'reading'))"
+    ) in sql
+    # Readers are counted, never listed: the only use of a user id is inside count(DISTINCT ...).
+    assert sql.count("user_id") == sql.count("count(DISTINCT reading_history.user_id)") + sql.count(
+        "count(DISTINCT to_read.user_id)"
+    )
+    assert "work_contributors.role = 'Author'" in sql
+    assert sql.endswith("ORDER BY works.title, editions.work_id, editions.format, editions.id")
+
+
+def test_reading_gaps_are_reading_now_formats_the_work_has_no_edition_in():
+    sql = _sql(sweep.reading_gaps_statement())
+
+    assert sql.startswith(
+        "SELECT to_read.work_id, works.title, to_read.format, count(DISTINCT to_read.user_id) AS readers "
+        "FROM to_read LEFT OUTER JOIN works ON works.id = to_read.work_id "
+        "WHERE to_read.state = 'reading' AND to_read.format IS NOT NULL AND NOT (EXISTS (SELECT 1 FROM editions "
+        "WHERE editions.work_id = to_read.work_id AND editions.format = to_read.format))"
+    )
+    assert sql.endswith(
+        "GROUP BY to_read.work_id, works.title, to_read.format ORDER BY works.title, to_read.work_id, to_read.format"
+    )
+
+
+class _Connection:
+    """Answers the read-only probe with `read_only` and records every statement it is sent."""
+
+    def __init__(self, read_only: str):
+        self.read_only = read_only
+        self.sent: list[str] = []
+        self.rolled_back = 0
+        self.committed = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement):
+        sql = re.sub(r"\s+", " ", str(statement)).strip()
+        self.sent.append(sql)
+        if sql == "SHOW transaction_read_only":
+            return SimpleNamespace(scalar=lambda: self.read_only)
+        return []
+
+    def rollback(self):
+        self.rolled_back += 1
+
+    def commit(self):
+        self.committed += 1
+
+
+def test_the_snapshot_is_read_in_a_read_only_transaction_that_is_rolled_back():
+    connection = _Connection("on")
+
+    snapshot = sweep.load_snapshot(SimpleNamespace(connect=lambda: connection))
+
+    assert snapshot == sweep.Snapshot(editions=(), reading_gaps=())
+    assert connection.sent[:2] == [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        "SHOW transaction_read_only",
+    ]
+    assert len(connection.sent) == 4  # the two reads, and nothing else
+    assert all(sql.startswith("SELECT ") for sql in connection.sent[2:])
+    assert (connection.rolled_back, connection.committed) == (1, 0)
+
+
+def test_nothing_is_read_when_the_transaction_is_not_read_only():
+    connection = _Connection("off")
+
+    with pytest.raises(sweep.RepairRefusedError, match="not READ ONLY"):
+        sweep.load_snapshot(SimpleNamespace(connect=lambda: connection))
+
+    assert len(connection.sent) == 2
+    assert (connection.rolled_back, connection.committed) == (1, 0)
+
+
+# --- the report -------------------------------------------------------------------------------
+
+SNAPSHOT = sweep.Snapshot(
+    editions=(
+        EMPTY_EBOOK,
+        EMPTY_AUDIOBOOK,
+        DETAILED_HARDCOVER,
+        NARRATORLESS_AUDIOBOOK,
+        EMPTY_NO_AUTHOR,
+        ISBN_ONLY_EBOOK,
+    ),
+    reading_gaps=(GAP,),
+)
+
+
+def _report_text(snapshot: sweep.Snapshot = SNAPSHOT) -> str:
+    return sweep.serialize_report(snapshot, generated_at="2026-12-24T12:00:00+00:00", database=DATABASE)
+
+
+def _planned_row(edition: sweep.EditionState) -> dict:
+    return {
+        "class": "empty",
+        "edition_id": edition.edition_id,
+        "work_id": edition.work_id,
+        "title": edition.title,
+        "format": edition.format,
+        "missing": sweep.missing(edition),
+        "readers_with_history": edition.readers_with_history,
+        "readers_reading_now": edition.readers_reading_now,
+    }
+
+
+def test_the_report_lists_each_class_and_states_its_definition():
+    payload = json.loads(_report_text())
+
+    assert payload["tool"] == "edition-fill-sweep-304"
+    assert payload["format_version"] == 1
+    assert payload["generated_at"] == "2026-12-24T12:00:00+00:00"
+    assert payload["database"] == DATABASE
+    assert set(payload["classes"]) == {
+        "reader_chosen",
+        "empty",
+        "audiobook_without_narrator",
+        "empty_unfillable",
+        "reading_format_without_edition",
+    }
+    assert all(isinstance(text, str) and text for text in payload["classes"].values())
+    assert "PLANNED" in payload["classes"]["empty"]
+    for name in ("audiobook_without_narrator", "empty_unfillable", "reading_format_without_edition"):
+        assert "REPORT ONLY" in payload["classes"][name]
+    assert payload["planned"] == [_planned_row(EMPTY_EBOOK), _planned_row(EMPTY_AUDIOBOOK)]
+    assert payload["report_only"] == {
+        "audiobook_without_narrator": [
+            {
+                "edition_id": NARRATORLESS_AUDIOBOOK.edition_id,
+                "work_id": NARRATORLESS_AUDIOBOOK.work_id,
+                "title": NARRATORLESS_AUDIOBOOK.title,
+                "format": "audiobook",
+                "missing": ["date", "narrators"],
+                "a_fill_could_replace": ["isbn", "length"],
+                "readers_with_history": 1,
+                "readers_reading_now": 0,
+            }
+        ],
+        "empty_unfillable": [
+            {
+                "edition_id": EMPTY_NO_AUTHOR.edition_id,
+                "work_id": EMPTY_NO_AUTHOR.work_id,
+                "title": EMPTY_NO_AUTHOR.title,
+                "format": "paperback",
+                "reason": "the work has no Author credit",
+                "readers_with_history": 1,
+                "readers_reading_now": 0,
+            }
+        ],
+        "reading_format_without_edition": [
+            {"work_id": GAP.work_id, "title": GAP.title, "format": "audiobook", "readers": 1}
+        ],
+    }
+    assert payload["summary"] == {
+        "reader_chosen_editions": 6,
+        "planned": 2,
+        "planned_by_format": {"audiobook": 1, "ebook": 1},
+        "audiobook_without_narrator": 1,
+        "empty_unfillable": 1,
+        "reading_format_without_edition": 1,
+        "detailed_with_gaps_not_planned": 1,
+    }
+    assert payload["plan_sha256"] == sweep.plan_sha256(
+        [sweep.PlannedRow(EMPTY_EBOOK.edition_id, EMPTY_EBOOK.work_id, "ebook")]
+        + [sweep.PlannedRow(EMPTY_AUDIOBOOK.edition_id, EMPTY_AUDIOBOOK.work_id, "audiobook")]
+    )
+
+
+def test_the_report_holds_counts_of_readers_and_nothing_that_names_one():
+    text = _report_text()
+
+    assert "user" not in text.lower()
+    assert "email" not in text.lower()
+
+
+def test_the_report_round_trips():
+    report = sweep.parse_report(_report_text())
+
+    assert report.generated_at == "2026-12-24T12:00:00+00:00"
+    assert report.database == DATABASE
+    assert report.planned == (
+        sweep.PlannedRow(EMPTY_EBOOK.edition_id, EMPTY_EBOOK.work_id, "ebook"),
+        sweep.PlannedRow(EMPTY_AUDIOBOOK.edition_id, EMPTY_AUDIOBOOK.work_id, "audiobook"),
+    )
+
+
+def test_an_empty_report_round_trips():
+    report = sweep.parse_report(_report_text(sweep.Snapshot(editions=(DETAILED_HARDCOVER,), reading_gaps=())))
+
+    assert report.planned == ()
+
+
+def _drop_row(payload):
+    del payload["planned"][0]
+
+
+def _drop_row_and_fix_the_count(payload):
+    del payload["planned"][0]
+    payload["summary"]["planned"] = 1
+
+
+def _add_row(payload):
+    payload["planned"].append({**payload["planned"][0], "edition_id": DETAILED_HARDCOVER.edition_id})
+    payload["summary"]["planned"] = 3
+
+
+def _retarget_row(payload):
+    payload["planned"][0]["edition_id"] = DETAILED_HARDCOVER.edition_id
+
+
+def _change_format(payload):
+    payload["planned"][0]["format"] = "hardcover"
+
+
+def _repeat_row(payload):
+    payload["planned"][1] = dict(payload["planned"][0])
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (lambda p: p.update(tool="isbn-repair-145"), "not an edition-fill sweep report"),
+        (lambda p: p.update(format_version=2), "unsupported report format version"),
+        (lambda p: p.pop("database"), "no valid 'database'"),
+        (lambda p: p.pop("planned"), "no valid 'planned'"),
+        (lambda p: p.pop("plan_sha256"), "no valid 'plan_sha256'"),
+        (_drop_row, "summary.planned is 2 but the report lists 1"),
+        (_drop_row_and_fix_the_count, "edited"),
+        (_add_row, "edited"),
+        (_retarget_row, "edited"),
+        (_change_format, "edited"),
+        (_repeat_row, "listed more than once"),
+        (lambda p: p["planned"][0].update(edition_id="not-a-uuid"), "not a UUID"),
+        (lambda p: p["planned"][0].update(format="vinyl"), "not a format"),
+        (lambda p: p["planned"][0].update({"class": "audiobook_without_narrator"}), "only 'empty' editions"),
+        (lambda p: p["planned"].__setitem__(0, "x"), "is not an object"),
+    ],
+)
+def test_parse_refuses_a_report_that_is_not_one_or_was_edited(damage, message):
+    payload = json.loads(_report_text())
+    damage(payload)
+
+    with pytest.raises(sweep.ReportError, match=message):
+        sweep.parse_report(json.dumps(payload))
+
+
+def test_parse_refuses_text_that_is_not_json():
+    with pytest.raises(sweep.ReportError, match="not valid JSON"):
+        sweep.parse_report("{")
+
+
+# --- report against database ------------------------------------------------------------------
+
+
+def _row(edition: sweep.EditionState) -> sweep.PlannedRow:
+    return sweep.PlannedRow(edition.edition_id, edition.work_id, edition.format)
+
+
+def test_compare_queues_only_what_is_in_the_report_and_still_empty():
+    rows = [_row(_edition(n)) for n in range(30, 37)]
+    now = sweep.Snapshot(
+        editions=(
+            _edition(30),  # as reviewed
+            _edition(31, isbn_13="9780000003044"),  # filled since
+            _edition(32, work_id=_id(9999)),  # moved to another work (a works merge)
+            _edition(33, format="paperback"),  # format changed
+            _edition(34, work_has_author=False),  # no longer fillable
+            # 35 is gone: deleted, or nobody has it in their history now
+            _edition(36, publication_date=date(2024, 1, 1)),  # gained only a date: still safe
+            _edition(37),  # empty now, never reviewed
+            DETAILED_HARDCOVER,
+        ),
+        reading_gaps=(),
+    )
+
+    result = sweep.compare(rows, now)
+
+    assert result.queue == (rows[0], rows[6])
+    assert result.stale == (
+        (rows[1], "has details now"),
+        (rows[2], "is on another work or in another format now"),
+        (rows[3], "is on another work or in another format now"),
+        (rows[4], "cannot be filled now (its work has no Author credit, or it has no format)"),
+        (rows[5], "is no longer an edition a reader has chosen (deleted, merged away, or its history is gone)"),
+    )
+    assert result.new == (_edition(37),)
+
+
+# --- the CLI round trip -------------------------------------------------------------------------
+
+
+class _FakeClient:
+    """The Cloud Tasks client: records each create_task; `failures` are raised, one per call,
+    after `succeed_first` calls have succeeded."""
+
+    def __init__(self):
+        self.created: list[tuple] = []
+        self.options: list[dict] = []
+        self.failures: list[Exception] = []
+        self.succeed_first = 0
+
+    def create_task(self, *, parent, task, **options):
+        self.created.append((parent, task))
+        self.options.append(options)
+        if len(self.created) > self.succeed_first and self.failures:
+            raise self.failures.pop(0)
+        return object()
+
+
+def _task(edition: sweep.EditionState) -> tuple:
+    """Exactly what the app's own enqueue sends for this edition, with no reader attached."""
+    return (
+        QUEUE,
+        {
+            "http_request": {
+                "http_method": "POST",
+                "url": f"{BASE}/internal/complete-edition/{edition.work_id}?format={edition.format}",
+                "oidc_token": {"service_account_email": INVOKER, "audience": BASE},
+            }
+        },
+    )
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    """The database, as the tool's one read seam returns it. `editions` and `gaps` can be
+    changed between a dry run and an apply; `loads` counts the reads; `host` is the address
+    the tool believes it is connected to."""
+    state = SimpleNamespace(editions=list(SNAPSHOT.editions), gaps=[GAP], loads=0, host="db.example")
+
+    def _load(engine):
+        state.loads += 1
+        return sweep.Snapshot(editions=tuple(state.editions), reading_gaps=tuple(state.gaps))
+
+    def _manager():
+        engine = SimpleNamespace(
+            dialect=SimpleNamespace(name="postgresql"),
+            url=SimpleNamespace(host=state.host, port=5432, database="catalog"),
+            dispose=lambda: None,
+        )
+        return SimpleNamespace(engine=engine)
+
+    monkeypatch.setattr(sweep, "load_snapshot", _load)
+    monkeypatch.setattr(sweep, "DatabaseManager", _manager)
+    return state
+
+
+@pytest.fixture
+def queue(monkeypatch):
+    """A configured queue whose client is a recorder."""
+    for name, value in QUEUE_ENV.items():
+        monkeypatch.setenv(name, value)
+    client = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: client)
+    return client
+
+
+def _dry_run(path) -> str:
+    """Run the dry run; return the SHA-256 the operator is told to pin."""
+    assert sweep.main(["--report", str(path)]) == 0
+    return report_store.sha256(path.read_bytes())
+
+
+def _apply(path, sha: str, *extra: str) -> int:
+    return sweep.main(["--apply", "--report", str(path), "--expect-report-sha256", sha, *extra])
+
+
+def test_dry_run_then_apply_queues_one_fill_per_planned_edition(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "reports" / "sweep.json"
+
+    sha = _dry_run(path)
+
+    out = capsys.readouterr().out
+    assert "dry run (nothing was queued, nothing was changed)" in out
+    assert f"Database: {DATABASE}" in out
+    assert "Planned (a fill is queued for each): 2" in out
+    assert "  audiobook: 1" in out
+    assert "  ebook: 1" in out
+    assert "audiobook_without_narrator: 1" in out
+    assert "empty_unfillable: 1" in out
+    assert "reading_format_without_edition: 1" in out
+    assert f"Report SHA-256: {sha}" in out
+    assert "Invented Title" not in out  # counts only; the titles are in the report
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert [row["edition_id"] for row in payload["planned"]] == [EMPTY_EBOOK.edition_id, EMPTY_AUDIOBOOK.edition_id]
+    assert queue.created == []  # a dry run queues nothing
+    reviewed = path.read_bytes()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    assert queue.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}] * 2
+    out = capsys.readouterr().out
+    assert f"Queue: {QUEUE}" in out
+    assert f"Target: {BASE}" in out
+    assert "QUEUED 2 of 2 planned fill(s)" in out
+    assert EMPTY_EBOOK.edition_id in out and EMPTY_AUDIOBOOK.edition_id in out
+    assert "Dropped as stale: 0" in out
+    assert "Empty now but not in the report (not queued): 0" in out
+    assert path.read_bytes() == reviewed  # the apply never rewrites the reviewed report
+    assert catalog.loads == 2  # one read per run
+
+
+def test_an_edition_filled_since_the_dry_run_is_dropped_and_the_rest_are_queued(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.editions[0] = replace(EMPTY_EBOOK, isbn_13="9780000003045", page_count=320)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(EMPTY_AUDIOBOOK)]
+    out = capsys.readouterr().out
+    assert "QUEUED 1 of 1 planned fill(s)" in out
+    assert "Dropped as stale: 1" in out
+    assert f"{EMPTY_EBOOK.edition_id}  has details now" in out
+
+
+def test_an_edition_that_became_empty_after_the_dry_run_is_reported_and_not_queued(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    newcomer = _edition(40, format="hardcover")
+    catalog.editions.append(newcomer)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    out = capsys.readouterr().out
+    assert "Empty now but not in the report (not queued): 1" in out
+    assert newcomer.edition_id in out
+    assert "They were not reviewed. A new dry run lists them." in out
+
+
+def test_a_second_apply_after_the_fills_ran_queues_nothing(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    assert _apply(path, sha) == 0
+    catalog.editions[0] = replace(EMPTY_EBOOK, isbn_13="9780000003045")
+    catalog.editions[1] = replace(EMPTY_AUDIOBOOK, audio_minutes=540, narrators=1)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]  # the first apply's two, no more
+    out = capsys.readouterr().out
+    assert "QUEUED 0 of 0 planned fill(s)" in out
+    assert "Dropped as stale: 2" in out
+
+
+def test_a_report_edited_after_it_was_approved_is_refused_before_anything_is_read(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    _drop_row_and_fix_the_count(payload)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1  # the dry run's read only
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and f"not the approved {sha}" in out
+
+
+def test_a_report_edited_and_pinned_again_is_still_refused(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    _dry_run(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    _retarget_row(payload)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(path, report_store.sha256(path.read_bytes())) == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1
+    assert "edited" in capsys.readouterr().out
+
+
+def test_a_forged_row_for_a_detailed_edition_is_never_queued(catalog, queue, tmp_path, capsys):
+    """Past both hashes, the last gate: only an edition that is empty in the database at
+    apply time is queued, so no report can make the fill replace stored details."""
+    path = tmp_path / "sweep.json"
+    _dry_run(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["planned"][0].update(
+        edition_id=DETAILED_HARDCOVER.edition_id, work_id=DETAILED_HARDCOVER.work_id, format="hardcover"
+    )
+    payload["plan_sha256"] = sweep.plan_sha256(
+        [_row(DETAILED_HARDCOVER), _row(EMPTY_AUDIOBOOK)],
+    )
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert _apply(path, report_store.sha256(path.read_bytes())) == 0
+
+    assert queue.created == [_task(EMPTY_AUDIOBOOK)]
+    assert f"{DETAILED_HARDCOVER.edition_id}  has details now" in capsys.readouterr().out
+
+
+def test_apply_without_the_approved_hash_is_refused(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    _dry_run(path)
+    capsys.readouterr()
+
+    assert sweep.main(["--apply", "--report", str(path)]) == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1
+    assert "--expect-report-sha256" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("unset", sorted(QUEUE_ENV))
+def test_apply_refuses_when_the_queue_is_not_fully_configured(catalog, queue, tmp_path, capsys, monkeypatch, unset):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    monkeypatch.delenv(unset)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1  # refused before the database is read
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and unset in out
+    assert "QUEUED" not in out
+
+
+def test_apply_refuses_inside_an_eval_run_and_reaches_neither_the_queue_nor_the_recorder(
+    catalog, queue, tmp_path, capsys
+):
+    """PR #307 review: an eval run replaces the fill enqueue so that nothing reaches prod's
+    queue. An apply in such a process must not report fills as queued that only a recorder saw."""
+    from agentic_librarian.evals import suite
+
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    capsys.readouterr()
+
+    with suite.recording_enrichment() as recorder:
+        code = _apply(path, sha)
+
+    assert code == 1
+    assert queue.created == []
+    assert recorder.completions == []
+    assert recorder.calls == []
+    assert catalog.loads == 1
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "replaced in this process" in out
+
+
+def test_apply_stops_at_the_first_enqueue_that_fails_and_says_what_was_queued(catalog, queue, tmp_path, capsys):
+    third = _edition(41, format="paperback")
+    catalog.editions.append(third)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    queue.succeed_first = 1
+    queue.failures = [PermissionDenied("cloudtasks.tasks.create denied")]
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 1
+
+    # The second is the refused attempt; the third is never tried.
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    out = capsys.readouterr().out
+    assert f"STOPPED at edition {EMPTY_AUDIOBOOK.edition_id}" in out and "cloudtasks.tasks.create denied" in out
+    assert "QUEUED 1 of 3 planned fill(s)" in out
+    assert f"NOT queued: {EMPTY_AUDIOBOOK.edition_id}" in out
+    assert f"NOT queued: {third.edition_id}" in out
+
+
+def test_a_dry_run_never_overwrites_a_report(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    _dry_run(path)
+    reviewed = path.read_bytes()
+    catalog.editions.clear()
+    capsys.readouterr()
+
+    assert sweep.main(["--report", str(path)]) == 1
+
+    assert path.read_bytes() == reviewed
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_a_report_from_another_database_is_refused_unless_the_operator_names_it(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.host = "127.0.0.1"
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 1
+
+    assert queue.created == []
+    assert catalog.loads == 1
+    assert f"--accept-report-database '{DATABASE}'" in capsys.readouterr().out
+
+    assert _apply(path, sha, "--accept-report-database", DATABASE) == 0
+
+    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+
+
+def test_a_dry_run_refuses_the_flags_that_belong_to_an_apply(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+
+    assert sweep.main(["--report", str(path), "--expect-report-sha256", "0" * 64]) == 1
+
+    assert not path.exists()
+    assert catalog.loads == 0
+    assert "for --apply only" in capsys.readouterr().out
+
+
+def test_the_tool_only_runs_against_postgres(catalog, queue, tmp_path, capsys, monkeypatch):
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"), dispose=lambda: None)
+    monkeypatch.setattr(sweep, "DatabaseManager", lambda: SimpleNamespace(engine=engine))
+    path = tmp_path / "sweep.json"
+
+    assert sweep.main(["--report", str(path)]) == 1
+
+    assert not path.exists()
+    assert catalog.loads == 0
+    assert "PostgreSQL" in capsys.readouterr().out
