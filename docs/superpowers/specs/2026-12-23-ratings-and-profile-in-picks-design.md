@@ -26,8 +26,9 @@ Words used here:
 
 ## Questions for the owner
 
-All questions are settled: the six put to the owner on PR #298, and one that came up while he
-reviewed the answers. Nothing is open. The design is ready for his approval read.
+All questions are settled: the six put to the owner on PR #298, and two that came up while he
+reviewed the answers. Nothing is open unless he objects. The design is ready for his approval
+read.
 
 ### Settled (2026-12-24)
 
@@ -37,10 +38,8 @@ reviewed the answers. Nothing is open. The design is ready for his approval read
    - **1a. How far does a low average push a trope down?** "Push down" **(owner)**. The rating
      only reorders. A much-read, low-rated trope stays in the list, lower, with its counts.
      Nothing is cut.
-   - **1b. What is "neutral"?** The reader's own average rating once they have at least five
-     rated books, and 3 stars before that **(owner)**. It does two jobs: it is the baseline a
-     trope's ratings are measured against, and unrated books are counted at it (choice 1,
-     number 3).
+   - **1b. What is "neutral"?** The reader's own level, not 3 stars for everyone **(owner)**.
+     Decision 8 says how it is worked out.
 2. **May a low rating ever hide a book?** No **(owner)**: steer, never hide. The one list does the
    steering, through its order and its counts.
 3. **Should "Not for me" taps and To Read saves count as ratings?** Not in this change
@@ -62,6 +61,13 @@ reviewed the answers. Nothing is open. The design is ready for his approval read
    clear on how you were combining 1 and 2. That is a really good metric." The score is the
    reader's share against the catalog, times how they rated those books. Ranking by the reader's
    share alone is listed in choice 1 as an alternative that was considered.
+8. **What are a trope's ratings measured against?** A moving average **(owner)**: "What about a
+   moving average? You use the ratings from the last 50 or 100 books, assuming unrated is 3
+   stars. Then take that average and use it for the unrated books when calculating the rating
+   bumps". This is the baseline in choice 1, number 3. It replaces "the reader's average over
+   their rated books" and the rule "use 3 stars until five books are rated". The main session
+   recommended it over the other idea he floated (scaling each rating by the reader's range of
+   ratings) and started the window at 50 books, which is the builder's to tune.
 
 ## Intent and why
 
@@ -144,8 +150,8 @@ Three things to know before reusing it:
 
 ## Goals
 
-1. A book the reader rated below their usual counts for less than one they did not rate.
-2. A book the reader rated above their usual counts for more than one they did not rate.
+1. A book the reader rated below their baseline counts for less than one they did not rate.
+2. A book the reader rated above their baseline counts for more than one they did not rate.
 3. A reader with no ratings, or with the same rating on every book, gets today's trope ranking
    with one difference: tropes on a single book come after the rest.
 4. The Analyst is told the reader's main genres, and their style tags ranked by the same rule as
@@ -207,23 +213,24 @@ list function as both lists."
    trope. 1 means the reader meets the trope as often as it turns up anyway; 5 means five times as
    often. This is today's ranking [V `mcp/server.py:1625-1640`], and it stays (decision 7).
 3. **How they rated them.** The average rating of their books with the trope, divided by the
-   reader's own average rating over all the books they have rated. The reader's own average does
-   two jobs here:
-   - **It is the baseline.** A reader who averages 4.0 and gives a trope's books 4.6 gets 1.15. A
-     reader who averages 3.0 and gives them 4.6 gets 1.53.
-   - **It fills in for unrated books.** An unrated book enters the trope's average at the reader's
-     own average. So unrated books pull this number toward 1 and never away from it.
+   reader's **baseline**. The baseline is a moving average **(owner, decision 8)**: take the 50
+   books the reader finished most recently, count each unrated one as 3 stars, and average. A
+   reader with fewer than 50 books uses all of them. The baseline does two jobs:
+   - **It is what a trope's ratings are measured against.** With a baseline of 4.0, a trope whose
+     books average 4.6 gets 1.15. With a baseline of 3.0 it gets 1.53.
+   - **It fills in for unrated books.** An unrated book enters the trope's average at the
+     baseline, so it always counts × 1.0. It is never treated as "a 3-star book". Unrated books
+     pull this number toward 1 and never away from it.
 
-   Two things follow. A reader who rates everything the same gets 1 on every trope. A reader who
-   only uses 3 to 5 has a 3 counted as below their usual. Until the reader has five rated books,
-   both jobs use 3 stars.
+   Only the baseline is taken from the last 50 books. A rating on an older book still counts in
+   its tropes' averages.
 
 **Score = number 2 × number 3.** Tropes on two or more of the reader's books come first, sorted by
 score. Tropes on a single book come after them. Each entry shows its counts: on N books, M liked,
 K rated low.
 
-**Example: Dana, a made-up reader.** Dana has read 100 books and her average rating is 4.0. The
-catalog figures are invented.
+**Example: Dana, a made-up reader.** Dana has read 100 books. She has rated all of her last 50,
+and they average 4.0, so her baseline is 4.0. The catalog figures are invented.
 
 | Trope | Dana's books | 1. Her share | Catalog share | 2. How unusual | Her average on them | 3. Rating | Score | The entry shows |
 |---|---|---|---|---|---|---|---|---|
@@ -232,14 +239,17 @@ catalog figures are invented.
 | Found Family | 30 | 0.30 | 30% | 1.0 | 4.0 | 1.00 | 1.00 | 30 books, 5 liked, 5 rated low |
 | Heist | 1 | 0.01 | 0.5% | 2.0 | 5.0 | 1.25 | 2.50 | 1 book, 1 liked; listed last |
 
+("Her average on them" counts her unrated books with the trope at her baseline. "Amateur Sleuth"
+is nine 5s and six unrated: (45 + 6 × 4.0) ÷ 15 = 4.6.)
+
 What to read from it:
-- "Amateur Sleuth" leads: unusual for a reader, and rated above Dana's average.
-- "Enemies to Lovers" is on more of her books but rated well below her average, so its score falls
-  from 2.0 to 1.2. It stays in the list, just above "Found Family". The Analyst reads its entry as
-  "on 20 books, 0 liked, 16 rated low", and its instruction says not to choose such an entry as a
-  target (Appendix B). Today the Analyst gets the name alone, in second place.
+- "Amateur Sleuth" leads: unusual for a reader, and rated above Dana's baseline.
+- "Enemies to Lovers" is on more of her books but rated well below her baseline, so its score
+  falls from 2.0 to 1.2. It stays in the list, just above "Found Family". The Analyst reads its
+  entry as "on 20 books, 0 liked, 16 rated low", and its instruction says not to choose such an
+  entry as a target (Appendix B). Today the Analyst gets the name alone, in second place.
 - "Found Family" is on the most books, but no more than on books in general, and rated at her
-  average. Its score is 1.0.
+  baseline. Its score is 1.0.
 - "Heist" scores 2.5 from one five-star book. It is listed after the others because one book is
   thin evidence. Today it would tie for second.
 
@@ -248,14 +258,37 @@ gentle scale. How strongly number 3 counts is a setting for the builder to tune.
 (number 3 squared, say, which makes 0.60 into 0.36) would put "Enemies to Lovers" at 0.72, below
 "Found Family".
 
+**How the baseline behaves: three made-up readers.** The owner's reason for a moving average: a
+reader who imports a history has hundreds of unrated books. A baseline over all of them would
+stay near 3 for years. A baseline over rated books only is skewed, because readers pick which
+books to rate.
+
+| Reader | Their last 50 books | Baseline | A 5 counts | A 4 counts | A 3 counts | Unrated |
+|---|---|---|---|---|---|---|
+| (a) Imported 360 books, rates most new ones | 30 rated (twelve 5s, thirteen 4s, five 3s), 20 unrated | (127 + 20 × 3) ÷ 50 = 3.74 | × 1.34 | × 1.07 | × 0.80 | × 1.00 |
+| (b) The same reader a year on, rating everything | 50 rated (twenty 5s, twenty 4s, ten 3s) | 210 ÷ 50 = 4.20 | × 1.19 | × 0.95 | × 0.71 | × 1.00 |
+| (c) Rates one book in ten, only ones they liked | 5 rated (three 5s, two 4s), 45 unrated | (23 + 45 × 3) ÷ 50 = 3.16 | × 1.58 | × 1.27 | none given | × 1.00 |
+
+What follows from the rule:
+- A reader who rates nothing has a baseline of 3 and gets 1 on every trope: today's order.
+- A reader who rates every book the same ends with that rating as their baseline, and also gets
+  1 on every trope.
+- A reader who starts rating sees the baseline climb slowly from 3 toward their own average,
+  as (a) shows. One who rates everything ends at exactly their own average, as (b) shows.
+- Reader (b) only uses 3 to 5. For them a 3 is a disappointment, and it counts as one (× 0.71).
+  With a fixed baseline of 3 it would count the same as an unrated book.
+- Reader (c) rates only favourites, and both their 4s and their 5s count for more than a book
+  they never rated.
+
 **The details behind the three numbers.**
-- A book's rating is the rating on the reader's latest rated read of it. A book read twice counts
-  once, as today.
-- For one book, number 3 is its rating divided by the reader's average, and 1 if it is unrated.
-  The rest of this document calls that the book's **rating modifier**. A trope's number 3 is the
-  average modifier of its books.
-- "Liked" means rated at least half a star above the reader's average. "Rated low" means at least
-  half a star below. For Dana that is 5 stars, and 3 or fewer.
+- "Most recently finished" is by the date the book was finished, which every history row has [V
+  `db/models.py:269`]. A book read twice counts once, at its latest read, and its rating is the
+  one on the reader's latest rated read of it.
+- For one book, number 3 is its rating divided by the baseline, and 1 if it is unrated. The rest
+  of this document calls that the book's **rating modifier**. A trope's number 3 is the average
+  modifier of its books.
+- "Liked" means rated at least half a star above the baseline. "Rated low" means at least half a
+  star below. For Dana that is 5 stars, and 3 or fewer.
 - Nothing is cut (decision 1a). The list holds up to 15 entries, so a trope pushed below fifteenth
   place is not shown: a size limit, not a rule about ratings.
 - The code adds 1 to each catalog count so that a trope the catalog barely has cannot divide by
@@ -263,36 +296,20 @@ gentle scale. How strongly number 3 counts is a setting for the builder to tune.
 
 **Why this is the earlier draft's option A without its second list.** Option A let each book vote
 for its tropes with a weight set by its rating, and divided a trope's votes by all the votes the
-reader's books cast. Measured against the reader's own average, an average book casts one vote,
-so the votes cast come to the number of books, N. For a trope on n of those books,
+reader's books cast. The owner's rule divides by the number of books, N. For a trope on n books,
 
     votes ÷ N  =  (n ÷ N) × (votes ÷ n)  =  share × average modifier  =  number 1 × number 3
 
 For Dana's "Enemies to Lovers": sixteen 2-star books vote 0.5 each and four unrated books vote 1,
 which is 12 votes; 12 ÷ 100 = 0.12, and 0.20 × 0.60 is also 0.12. Dividing by the catalog share
-gives the score above. (Before five rated books, 3 stars stands in for the reader's average and
-the votes cast differ from N by one factor that is the same for every trope, so the order is the
-same.) Only the separate "rated low" list is dropped.
+gives the score above. The two forms differ only by the average vote over all the reader's books,
+which is the same for every trope, so the order is the same. Only the separate "rated low" list
+is dropped.
 
-**Why unrated books count as the reader's average.** Most books are unrated. If number 3 were
-taken over rated books only, a trope on 30 books with one 1-star rating would lose two thirds of
-its score or more on a single rating. With the 29 unrated books counted in, its number 3 is about
+**Why an unrated book counts at the baseline.** Most books are unrated. If number 3 were taken
+over rated books only, a trope on 30 books with one 1-star rating would lose two thirds of its
+score or more on a single rating. With the 29 unrated books counted in, its number 3 is about
 0.98. It also means a reader who rates nothing gets today's order.
-
-**Why the reader's own average: Sam, who only uses 3 to 5.** Sam has rated 20 books: six 3s,
-eight 4s and six 5s. Sam's average is 4.0. For Sam a 3 is a disappointment.
-
-| Sam's rating | Modifier if every reader's average were taken as 3 | Modifier with Sam's own average |
-|---|---|---|
-| 3 | 1.00 | 0.75 |
-| 4 | 1.33 | 1.00 |
-| 5 | 1.67 | 1.25 |
-
-With 3 for everyone, nothing Sam rates could ever push a trope down: a 3-star book would count
-the same as an unrated one. With Sam's own average, a trope on five of Sam's 3-star books loses a
-quarter of its score and shows "on 5 books, 0 liked, 5 rated low". A reader who rates every book
-the same gets a modifier of 1 on every book, so they get today's order, whether the ratings are
-all 5s or all 2s.
 
 **What the rule does for each kind of reader:**
 
@@ -301,7 +318,7 @@ all 5s or all 2s.
 | Rates nothing, or rates every book the same | Every book gets the same modifier: today's ranking, with single-book tropes moved below the rest. | Ranked by share alone. |
 | Has ten books | Mostly single-book tropes, each showing a count of 1, marked as a thin history; genres carry more of the picture. | Usually empty: a style tag needs five books. |
 | Rated a much-read kind low (Dana) | That kind's tropes score lower and show their counts. | The same for its style tags. |
-| Rates only books they liked | Their average is high, so their 4s can count as below their usual (see "Residual risks"). | The same. |
+| Rates only books they liked | Reader (c) above: the baseline stays near 3, so their 4s and 5s both count for more than unrated books. | The same. |
 
 **Considered and not chosen.**
 - *The reader's share alone* (number 1 × number 3, with no comparison with the catalog). It is
@@ -312,9 +329,16 @@ all 5s or all 2s.
   would measure a new ranking and the ratings at once. Not chosen (decision 7). If it is wanted
   later, it is its own change with its own eval comparison.
 - *A separate "rated low" list* (the earlier draft). The owner's one list does both jobs.
-- *A cut:* leaving out a trope whose rated books average below the reader's average on two or
-  more ratings. Not chosen (decision 1a): it would hide part of the reader's history from the
+- *A cut:* leaving out a trope whose rated books average below the baseline on two or more
+  ratings. Not chosen (decision 1a): it would hide part of the reader's history from the
   Analyst on as few as two ratings, and "steer, never hide" applies to the profile too.
+- *Other baselines.* The reader's average over rated books only: a reader who rated ten of 100
+  books, six 5s and four 4s, averages 4.6, so a 4 would count × 0.87, less than an unrated book.
+  Counting unrated books as 3 over all books: reader (a) would sit at (127 + 330 × 3) ÷ 360 =
+  3.10, stuck near 3 by the import. A cap at 4 on the rated-only average: it fixes that reader,
+  but the 4 is arbitrary. Scaling each rating by the reader's range of ratings: unstable with few
+  ratings, undefined for a reader who has only ever given one value, and it makes a selective
+  rater's 4 the bottom of their scale, which is the same problem made worse.
 - *Liked against disliked, rated books only.* Nothing to say for a reader who rates nothing, and
   it throws away unrated books, usually the majority.
 - *A taste vector* (averaged embeddings of the tropes on liked books). Nobody can check it by
@@ -412,7 +436,7 @@ figures]. The Librarian never receives it.
 
 | Rule | Where | Why there |
 |---|---|---|
-| The three numbers; the reader's average; latest rating wins; a book counts once | Tool (code) | Arithmetic. Testable; must be the same for every provider. |
+| The three numbers; the baseline; latest rating wins; a book counts once | Tool (code) | Arithmetic. Testable; must be the same for every provider. |
 | One ranking function for tropes and style tags; multi-book tropes first; the style minimums | Tool | A model would apply it differently each time. |
 | Only approved tropes, only justified links | Tool | As today. |
 | No titles in the output; the size cap; the caps on each list | Tool | Privacy and cost must not depend on wording. |
@@ -446,10 +470,11 @@ In every case the turn completes.
 |---|---|
 | Switch off | The Analyst is built with today's tool and text. Nothing new runs. |
 | Reader has no history | Empty lists, `basis` "thin". The Analyst works from the request, as today. |
-| Reader has history but no ratings | Today's ranking with single-book tropes last; every "liked" and "rated low" count is 0; `basis` "reads_only". |
-| Fewer than five rated books | 3 stars stands in for the reader's average. The ratings still modify the order; `basis` "reads_only". |
-| Every book rated the same | Every book gets the same modifier: today's order with single-book tropes last. |
-| Every book rated 1 or 2, not all the same | The ratings are read against the reader's own average, so the 2s count as their better books. The profile cannot say "this reader liked nothing" (see "Residual risks"). No division by zero: the reader's average is at least 1, and so is the number of books. |
+| Reader has history but no ratings | The baseline is 3 and every modifier is 1. Today's ranking with single-book tropes last; every "liked" and "rated low" count is 0; `basis` "reads_only". |
+| Fewer than 50 books | The baseline is taken over all of them. |
+| Fewer than five rated books | The few ratings still count; `basis` is "reads_only". |
+| Every book rated the same | The baseline is that rating and every modifier is 1: today's order with single-book tropes last. |
+| Every book rated 1 or 2, not all the same | The ratings are read against the reader's baseline, so the 2s count as their better books. The profile cannot say "this reader liked nothing" (see "Residual risks"). No division by zero: the baseline is at least 1, and so is the number of books. |
 | No book is style-tagged, or no tag is on five books | `style` is empty. |
 | A rating outside 1 to 5 in an old row | Treated as unrated. (The importer already stores Goodreads' 0 as empty [V `src/agentic_librarian/imports/parsing.py:230-235`].) |
 | The query fails | The tool returns a short error result, as other tools do; the Analyst answers from the request. Logged without reader text. |
@@ -466,9 +491,8 @@ TDD, unit tests first. The realistic ways this goes wrong, and the test for each
   changed. Parametrised over several histories, not one.
 - *Equal ratings are not neutral.* The same history with every book rated 5, then 3, then 2, gives
   the same order as with no ratings.
-- *The wrong average.* Four rated books: 3 stars is used. Five: the reader's own average. Sam's
-  ratings give the modifiers in the table above, and a trope on five of Sam's 3-star books counts
-  as rated low.
+- *The wrong modifier.* Readers (a), (b) and (c) give the modifiers in the table above, and a
+  trope on five of reader (b)'s 3-star books counts as rated low.
 - *Division by zero.* A reader with two books; a reader with none; a trope the catalog lacks.
 - *One bad book sinks a trope.* A trope on 30 books with one 1-star rating keeps at least 95% of
   its unrated score.
@@ -481,6 +505,13 @@ TDD, unit tests first. The realistic ways this goes wrong, and the test for each
 - *A re-read counts twice, or an old rating wins.* A book read twice with ratings 2 then 5 counts
   once, with the 5.
 - *Bad ratings, unstable order.* 0, 6 and empty are unrated. Ties break by count, then name.
+
+**The baseline, as its own pure function:**
+- A reader with fewer than 50 books: all of them are used.
+- All unrated: exactly 3. All rated: exactly the average of those ratings.
+- A rating on a book outside the window does not move the baseline, and still counts in its
+  tropes' averages.
+- A re-read counts once, at its latest read: an old book re-read last month is inside the window.
 
 **The style part:**
 - An untagged book adds nothing. A scale is named only at half the weight or more and five books
@@ -535,8 +566,9 @@ show:
   check the picks, not the profile, so they need no "rated low" list. Today's Analyst is told this
   reader prefers the kind she rated low, so the baseline should fail these often.
 - **"No harm" personas.** One who rates nothing, one who rates everything 5, one with ten books,
-  and one who uses only 3 to 5 like Sam. Their cases must not get worse. Their tool output is
-  also checked in unit tests against today's ranking, which is the stronger guarantee.
+  one who uses only 3 to 5, and one who rates one book in ten. Their cases must not get worse.
+  Their tool output is also checked in unit tests against today's ranking, which is the stronger
+  guarantee.
 - **The hold-out grader (code-checked; "close to hidden favourites").** It hides a reader's ten
   most recent well-rated books and asks whether they, or books sharing their tropes, come back.
   Counting liked books for more should raise "closeness". There are five hold-out cases, so only a
@@ -588,6 +620,8 @@ one comparison [I, from #193's run costs].
   the reader's ratings *suggest*, recomputed each time, and never an exclusion. They meet later:
   an entry with many low ratings is a natural thing to offer ("you have rated three love-triangle
   books low; shall I avoid them?"), and #268 decides whether to.
+- **#315, "Not for me" as a signal about a book's tropes.** Counting a "Not for me" tap as a
+  phantom low rating is logged there (decision 3).
 - **#199, audiobook and narrator taste.** The same recipe applied to narrator and recording tags.
   This design reads book tags only (the functions it uses are limited to them [V
   `style_vocab/reads.py:15-18`]). The ranking function is written so #199 can reuse it.
@@ -603,10 +637,13 @@ one comparison [I, from #193's run costs].
 ## Left to the builder
 
 - Names: the module, the tool, the switch, the output fields.
-- How strongly number 3 counts. Start with the plain ratio in choice 1. This is the one part of
-  the rating factor that is the builder's to tune, and it includes whether a very large factor
-  needs a ceiling (a 5 from a reader who averages 2 counts ×2.5). The reader's own average and
-  its two jobs are the owner's decision, not a setting.
+- How strongly number 3 counts. Start with the plain ratio in choice 1. This includes whether a
+  very large factor needs a ceiling (a 5 against a baseline of 2 counts × 2.5).
+- The baseline's window: start at 50 books (the owner said "the last 50 or 100"). That the
+  baseline is a moving average with unrated books at 3, and that it does both jobs, is the
+  owner's decision and not a setting.
+- How to order books that share a finish date when taking the last 50. The column is a date with
+  no time of day [V `db/models.py:269`], and an import can put many rows on one date [I].
 - The other thresholds: two books for the first group; half a star for "liked" and "rated low";
   half the weight and five books for style; fifteen books for "thin". They are guesses. The unit
   tests pin whatever is chosen; the comparison is run once with the starting values, not tuned
@@ -634,13 +671,10 @@ one comparison [I, from #193's run costs].
 - **Few readers rate.** For them almost nothing changes on tropes (single-book tropes move down);
   only genres and style are new. The gain may be small across the whole suite and visible only on
   the rated-low cases.
-- **A reader's own average hides the level.** A reader who dislikes everything they read looks
-  the same as one who likes everything: ratings are read against each other.
-- **A reader who rates only the books they enjoyed.** One who rated ten of 100 books, six 5s and
-  four 4s, averages 4.6. Their 4-star books then count ×0.87, less than the books they never
-  rated, and a reader whose only ratings are 5s gets nothing from rating. Ratings are sparse, so
-  this reader may be common. The remedy would be a limit on the average (never above 4, say). It
-  is not in the design: the owner's rule is the plain average, so adding it is his decision.
+- **The baseline hides the level.** A reader who rates everything and dislikes it all looks the
+  same as one who likes it all: ratings are read against each other.
+- **The baseline moves.** It follows the last 50 books, so a reader who stops rating drifts back
+  toward 3, and an old rating is measured against today's baseline, not the one of its time.
 - **The chat's style summary can differ from the Analysis page**, which shows what was read. A
   reader comparing the two may be puzzled. Tropes already differ the same way (#257).
 - **Weighted style rests on few books.** Only tagged books count, and a book must also be rated
