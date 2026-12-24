@@ -531,18 +531,14 @@ def _series_links(row: dict) -> list:
     label = series_names.label_links(title)
     hardcover = series_names.hardcover_links(row.get("series_links"))
     claims = None
-    disputes = series_compare.find_disputes(label, hardcover or [])
-    if disputes:
+    if series_compare.find_disputes(label, hardcover or []):
         record = row.get("open_library_series")
         subjects = None
-        in_dispute = {d.label.key for d in disputes if d.kind == series_compare.ANOTHER_SERIES}
-        if in_dispute:
-            keys = in_dispute | {link.key for link in hardcover or []}
-            work_key = series_names.subjects_work_key(record, keys)
-            if work_key is not None:
-                subjects = _open_library_subjects(work_key)
-                if subjects is None:
-                    record = None
+        work_key = series_compare.subjects_wanted(label, hardcover, record)
+        if work_key is not None:
+            subjects = _open_library_subjects(work_key)
+            if subjects is None:
+                record = None
         claims = series_names.open_library_claims(record, subjects)
     plan = series_compare.plan_links(label, hardcover, claims)
     if plan.rulings:

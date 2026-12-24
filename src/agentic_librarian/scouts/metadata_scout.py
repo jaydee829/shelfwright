@@ -435,6 +435,9 @@ class HardcoverScout(APIScout):
             # above name series without ids and give one position without saying whose).
             # None when the series part of the request had to be dropped: no answer.
             "series_links": self._series_links(book),
+            # Hardcover's own id of the book. Read only by the links backfill's report (two
+            # works that resolve to one book are listed there); the merge does not keep it.
+            "hardcover_book_id": book_id,
             "alternative_titles": hit.get("alternative_titles"),
             "compilation": hit.get("compilation"),
             "direct_candidate": direct_candidate,

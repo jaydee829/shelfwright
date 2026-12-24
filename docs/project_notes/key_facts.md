@@ -429,7 +429,8 @@ This file tracks important project configuration, constants, and environment det
   Rules: `series/names.py` (the key, the label, positions, Open Library's shapes) and
   `series/compare.py` (label against Hardcover; two of three with Open Library).
 - **Who gets links**: a book ADDED by the fast pass (`two_phase._plan_series`, then persist).
-  Existing works have none until the backfill tool (a later PR). Titles are not changed.
+  Existing works have none until the links backfill is applied in prod (the tool is below;
+  its dry run and apply are the owner's to approve). Titles are not changed.
 - **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
   canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
   to settle a disagreement (its search's `series_name`/`series_position`, its editions'
@@ -449,6 +450,20 @@ This file tracks important project configuration, constants, and environment det
   series), `series links not stored for work` (the write failed or the tables are missing;
   the book was kept).
 - **Rollout**: `docs/runbooks/series-store-rollout.md` (migrate before merge).
+- **Links backfill and corrections** (ADR-105, second PR of slice 1, 2026-12-24):
+  `scripts/backfill_series_links.py` (`etl/series_backfill.py`), runbook
+  `docs/runbooks/series-links-backfill.md`. Dry run: asks Hardcover about every work under
+  each Author credit (at most three; the accepted records must be one Hardcover book), Open
+  Library only where the title's label disagrees; answers kept in a local `--checkpoint`
+  file (JSON lines), so a stopped run continues; report JSON under `data/reports/` or
+  `gs://`. Apply: `--apply --report <r> --expect-report-sha256 <sha>`, no network request,
+  advisory lock namespace 301, both series tables locked. Corrections file
+  (`--corrections`, `--corrections-only`): `set <work> <series> <place> [compilation]`,
+  `remove <work> <series>`; a `set` writes an `operator` link. Keep ONE corrections file and
+  pass it to every dry run: a removal is recorded nowhere else.
+- **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
+  5,000 a day on the free plan, shared by the app and every operator tool on the same key.
+  The backfill paces at 1.2 s and stops at 3,000 requests a run by default.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml

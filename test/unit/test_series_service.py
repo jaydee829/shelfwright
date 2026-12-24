@@ -562,3 +562,57 @@ def test_an_adoption_that_fails_with_no_row_holding_the_id_is_a_real_failure():
 
     with pytest.raises(IntegrityError):
         service.apply_writes(session, WORK, [AdoptSeries(UUID(int=7), 2001, "Cradle", "cradle", (), None)])
+
+
+# --- what the backfill tool needs of the writer (GH #300, ADR-105) ------------------------------------
+
+
+def test_row_of_names_the_row_a_link_belongs_to_once_the_plan_has_run():
+    by_id = SeriesRow(UUID(int=7), "Cradle", "cradle", (), 2001, OTHER_AUTHOR)
+    by_name = SeriesRow(UUID(int=8), "Tide Tales", "tide tales", ("tides",), None, WIGHT, EARLY)
+    rows = [by_id, by_name]
+    # A Hardcover id is the identity, whoever wrote the books the row holds.
+    assert service.row_of(rows, hc("Cradle Series", 1, 2001), WIGHT) == by_id
+    assert service.row_of(rows, hc("Unknown", 1, 9999), WIGHT) is None
+    # Without one: the key (or an alias) inside the author's books, and never across authors.
+    assert service.row_of(rows, label("Tide Tales", 2), WIGHT) == by_name
+    assert service.row_of(rows, label("Tides", 2), WIGHT) == by_name
+    assert service.row_of(rows, label("Tide Tales", 2), OTHER_AUTHOR) is None
+
+
+def test_author_keys_fold_names_as_the_catalog_lookup_does():
+    assert service.author_keys(["Will Wight", "will  wight", "", "R.F. Kuang"]) == frozenset({"willwight", "rfkuang"})
+
+
+def test_the_correction_statement_rewrites_one_link_as_the_operators():
+    link = SeriesLink(
+        name="Cradle",
+        key="cradle",
+        position=Decimal("2"),
+        position_end=Decimal("4"),
+        position_text="2-4",
+        is_compilation=True,
+        source=OPERATOR,
+    )
+    statement = service.correct_link_statement(WORK, UUID(int=7), link)
+    assert _sql(statement) == (
+        "UPDATE work_series SET position=%(position)s, position_end=%(position_end)s, "
+        "position_text=%(position_text)s, is_compilation=%(is_compilation)s, source=%(source)s, "
+        "agreed_with=%(agreed_with)s WHERE work_series.work_id = %(work_id_1)s::UUID "
+        "AND work_series.series_id = %(series_id_1)s::UUID"
+    )
+    assert statement.compile(dialect=postgresql.dialect()).params == {
+        "position": Decimal("2"),
+        "position_end": Decimal("4"),
+        "position_text": "2-4",
+        "is_compilation": True,
+        "source": OPERATOR,
+        "agreed_with": None,
+        "work_id_1": WORK,
+        "series_id_1": UUID(int=7),
+    }
+
+
+def test_a_correction_refuses_any_source_but_the_operators():
+    with pytest.raises(ValueError, match="operator"):
+        service.correct_link_statement(WORK, UUID(int=7), hc("Cradle", 2, 2001))

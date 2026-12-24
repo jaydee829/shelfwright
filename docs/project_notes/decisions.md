@@ -5622,3 +5622,127 @@ rule, scout question, owner's ruling), any reader-facing or Librarian change, ba
 - Executed locally: the unit tests named in the PR (pure rules, compiled SQL, scouts replayed
   on answers recorded live, the session probe). NOT executed locally: every `db_integration`
   test and the migration chain; CI is the gate for them.
+
+### ADR-105: Existing works get their series links from a reviewed backfill that asks under every Author credit and keeps its answers; one link is corrected through the same gate (2026-12-24)
+
+Numbering: ADR-104 (PR #317) is the highest on main when written; draft PR #290 holds
+ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR lands first.
+
+**Context:**
+- GH #300, slice 1, second PR. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "The backfill" (its "Settled (2026-12-24)" decisions are not re-opened here).
+- After PR #317 only a book that is ADDED gets series links. Prod's 1,175 works have none,
+  and both tables are empty.
+- ADR-104 left one thing owed before links are populated: two works at different positions
+  of one series are never merged, promoted pair or not, and only a hand-written statement
+  could correct a wrong link.
+- The write path has just looked a book up under the author the reader gave. A backfill
+  starts from a stored title and the work's Author credits, and a wrong match writes
+  another book's series. GH #304's canary showed what an arbitrary first credit does: a
+  publisher credited as Author made the guard refuse the right record.
+- Hardcover's documented limits, read through Context7 on 2026-12-24 (not measured): 60
+  requests a minute, burst 10, 5,000 a day on the free plan; a 429 once the day is used up.
+  The operator's key is the app's own, so the day's allowance is shared with production.
+
+**Decision:**
+- `etl/series_backfill.py` (`scripts/backfill_series_links.py`), plan, report, apply, in the
+  narrator repair's shape: a `REPEATABLE READ, READ ONLY` dry run, a JSON report through
+  `report_store` (never overwritten) whose recorded answers and tagged operation tokens are
+  hashed together, and `--apply --report <r> --expect-report-sha256 <sha>` in one
+  transaction (the tool's advisory lock, namespace 301; `series` and `work_series` locked
+  `SHARE ROW EXCLUSIVE`; a re-plan from the recorded answers; a refusal unless the
+  operations are the reviewed ones in both directions). The apply builds no scout.
+- **Which book.** Each work is asked about through `HardcoverScout.search` (the write
+  path's lookup, as an ebook) under EACH Author credit in name order, at most three. Every
+  record goes through `record_guard.judge_record` with the stored title and that credit;
+  nothing in the guard is changed. The accepted records must be ONE Hardcover book (the
+  scout's result now carries `hardcover_book_id`; nothing stores it): two credits that
+  accept two books make the work `ambiguous`. `no_record`, `refused` and `ambiguous` are
+  "Hardcover does not know this work": no link of Hardcover's, and the title's own label
+  alone when it has one, as the write path does.
+- **A failure is never an answer.** A failed request plans NOTHING for the work, its label
+  included (read as "no record", the label alone would link a work Hardcover might have
+  disputed), and so does an answer that came back without the series part of the request.
+  The dry run writes no report while more than `--allow-failed` works are in that state.
+- **The vote is the write path's.** `series/compare.plan_links` on the label, Hardcover's
+  links and Open Library's claims, from recorded answers. Open Library is asked only about
+  works whose label disagrees with Hardcover, through its scout's own search and the guard;
+  its subjects only when `compare.subjects_wanted` says so. That function is new: the fast
+  pass's inline rule moved there so both callers share it (`two_phase._series_links` is
+  otherwise unchanged).
+- **The writer's plan, simulated.** The plan calls `service.plan_writes` per work, in work
+  id order, against the rows as the earlier works' operations leave them, so two volumes
+  share the row the first one creates and an id-less row is adopted once. The apply executes
+  those operations through `service.apply_writes` and refuses unless each work's result is
+  exactly what was planned. A new series row's id is a UUIDv5 of the work id and a counter
+  (skipping any id a row already has), so a dry run and its apply name the same rows.
+- **Tokens carry what was reviewed.** A link token holds the series row as the plan saw it
+  (Hardcover id, key, name) and the link in full; an upgrade and a correction hold the link
+  before and after. A renamed series, a link written or changed, a retitled or deleted
+  work, a new Author credit, and a creation that became an adoption are all drift.
+- **Bounded and resumable.** `--request-interval` (default 1.2 s), `--max-requests`
+  (default 3000 a run: checked before a work whose worst case would pass it),
+  `--stop-after-failures` (default 3 works in a row), `--limit`. Every answer is appended to
+  `--checkpoint`, a local JSON-lines file with a header naming the tool and the database,
+  flushed and fsynced before the next request. A later run reuses an answer only for the
+  same work id, title and Author credits; a failed answer, an Open Library answer with a
+  failed request, and one whose wanted subjects were not read are asked again. A torn last
+  line is cut off; a file that is not this tool's checkpoint is refused untouched. A
+  checkpoint made against a copy of the database (the rehearsal) is used for another only
+  with `--accept-checkpoint-database`.
+- **Corrections** (`--corrections <file>`; `--corrections-only` asks no source): `set
+  <work> <series> <place> [compilation]` rewrites the work's link as the operator's (or adds
+  it), `remove <work> <series>` deletes it. New writer functions `service.correct_link` and
+  `service.add_link`; `correct_link_statement` refuses any link that is not the operator's.
+  In a links plan the corrections come first: a link the operator set is left alone, and a
+  link the file removes is not planned again (matched to the row the file names before the
+  writer plans, by Hardcover id or key).
+- **Report-only lists**: disputes with what each source said; `no_two_agree`; `not_settled`
+  with why; works Hardcover does not know, with the guard's reason; failures; works that
+  resolve to one Hardcover book; works by one author at one main-volume position of one
+  series; a stored link at another place than the sources give; unplaced links and
+  compilations; titles that seem to carry a series in a form the label reader does not read
+  (`unread_series_marker`); and, beside each linked work, what the style scout's stored note
+  says of its series (model text: a cross-check that changes no operation).
+- No migration. No new dependency.
+
+**Departures from the design, each named:**
+- A work is asked about under up to three credits, not once, and `ambiguous` is a status
+  the design does not have. Cost: two requests more for each further credit.
+- Google Books is not asked (ADR-104: it carries no series). Open Library's series record
+  is not fetched (its search gives the name).
+- The pin flag is `--expect-report-sha256` (the house's newer spelling), not
+  `--require-report-sha256`.
+- Not in this PR, by the owner's ordering on #300: `merge_series`, the operator's file of
+  links and rulings (`--add-links`), `retitle`, the order report. The design's list of
+  "pairs of series that share most of their books" is left to the order report, which is
+  what reads it.
+- The design's "a failed Open Library request ... not settled" is kept; a work Open Library
+  has no accepted record for is `not_settled` too, because that is what the write path's
+  rule gives (`claims is None`). The report says which of the two it is.
+
+**Consequences / residuals (named limits):**
+- Two books with one title by an author of the same name pass the guard (its own residual).
+  The lists above are how a reviewer catches it; nothing catches it by rule.
+- A work whose only Author credit is wrong is asked under that credit alone. A work with
+  more than three credits is asked under the first three by name.
+- A Hardcover record that lists no series is not "in no series": such a work with a bare
+  title gets no link and is only counted (`no_series_known`).
+- A `remove` lives in the corrections file, not in the database: a later dry run that is
+  not given the file plans the link again. A line naming a work that a merge deleted refuses
+  the dry run until it is taken out of the file.
+- A book added between the dry run and the apply can create a series row the report planned
+  to create; the apply refuses and a new dry run is needed (no request, with the checkpoint).
+- The request counts are requests handed to the scouts; the HTTP adapter under Hardcover's
+  scout resends a 429 or 5xx up to three times and those are not counted.
+- A kept answer has no expiry: it is as old as its `asked_at` says, and the report shows it.
+- `same_position_candidates` is a list for a reader. The identity slice's merge rules are
+  not built.
+- The runbook (`docs/runbooks/series-links-backfill.md`) has not been rehearsed: no step of
+  it was executed against prod, a copy of prod or a live source. Its request and time
+  figures are arithmetic from the design's estimate.
+- Executed locally: the unit tests named in the PR (the plan, the asking against answers
+  recorded live on 2026-12-24, the checkpoint, the command line against a manager that
+  counts open sessions, compiled SQL). NOT executed locally: every `db_integration` test
+  (`test_series_backfill_db.py`, the round trip with the works merge included); CI is the
+  gate for them. No request was made to Hardcover or Open Library for this PR.

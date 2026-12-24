@@ -504,3 +504,33 @@ def test_describe_names_each_ruling_without_any_reader_data():
     plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4], ())
     assert compare.describe(plan) == ["another_position 'Cradle' #3 vs Hardcover 'Cradle' #4: no_two_agree"]
     assert compare.describe(compare.plan_links([], [DISCWORLD])) == []
+
+
+# --- which Open Library subjects the vote needs (shared by the fast pass and the backfill) ----------
+
+
+def _record(work=(), editions=(), key="/works/OL1W"):
+    return {"work_key": key, "work": [{"name": n, "position": p} for n, p in work], "editions": list(editions)}
+
+
+def test_subjects_are_wanted_only_for_another_series_nothing_bears_on():
+    entry = label("Rivers of London", 1)
+    # The label names a series Hardcover does not list and Open Library's record is silent.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record()) == "/works/OL1W"
+    # A claim about the label's series, or about one of Hardcover's, already speaks to it.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(work=[("Rivers of London", 1)])) is None
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(editions=["Peter Grant #1"])) is None
+    # Junk edition text is not Open Library speaking to the dispute.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(editions=["Painted Edges Paperback"])) == (
+        "/works/OL1W"
+    )
+
+
+def test_subjects_are_never_wanted_for_a_disputed_position_or_without_a_dispute():
+    # A subject names a series and cannot settle a position.
+    assert compare.subjects_wanted([label("Cradle", 3)], [CRADLE_4], _record()) is None
+    assert compare.subjects_wanted([label("Discworld", 8)], [DISCWORLD, CITY_WATCH], _record()) is None
+    assert compare.subjects_wanted([], [DISCWORLD], _record()) is None
+    assert compare.subjects_wanted([label("Cradle", 3)], None, _record()) is None
+    # No record, or one that gave no answer: the source is not asked again.
+    assert compare.subjects_wanted([label("Rivers of London", 1)], [PETER_GRANT], None) is None

@@ -3,8 +3,10 @@
 INVARIANT: this module is the only writer of both tables (after the migration that creates
 them). A book's links reach the database through `write_work_links`; the works-merge tool
 moves and drops a losing work's links through `move_link` and `delete_link`
-(etl/series_link_merge.py). Nothing here calls a model, the network or an embedder, and no
-function commits: the caller owns the transaction.
+(etl/series_link_merge.py); the links backfill executes the plan it reviewed through
+`apply_writes`, and an operator's correction of one link through `correct_link`, `add_link`
+and `delete_link` (etl/series_backfill.py, ADR-105). Nothing here calls a model, the network
+or an embedder, and no function commits: the caller owns the transaction.
 
 WHICH ROW A LINK BELONGS TO (the design's rules R1 to R8):
 
@@ -307,6 +309,16 @@ def plan_writes(
     return operations
 
 
+def row_of(rows: Sequence[SeriesRow], link: SeriesLink, work_author_keys: frozenset[str]) -> SeriesRow | None:
+    """The row a link belongs to among `rows` AS THEY ARE: by Hardcover id (R1), else by key
+    inside the author's books (R2), best first. No adoption and no creation: asked of the rows
+    left by `plan_writes`' operations it names the row each link was written to (or already
+    had), which the backfill's report prints beside every link."""
+    if link.hardcover_series_id is not None:
+        return next((row for row in rows if row.hardcover_series_id == link.hardcover_series_id), None)
+    return next(iter(_by_name(rows, link.key, work_author_keys)), None)
+
+
 # --- the statements -----------------------------------------------------------------------------
 
 
@@ -432,6 +444,31 @@ def upgrade_link_statement(work_id: UUID, series_id: UUID, link: SeriesLink):
     )
 
 
+def correct_link_statement(work_id: UUID, series_id: UUID, link: SeriesLink):
+    """One link rewritten as the operator's: its whole place, and `source` 'operator' with no
+    `agreed_with`, whatever it was. From then on no scout and no merge changes it for a weaker
+    one (`link_rank`).
+
+    Raises:
+        ValueError: `link` is not an operator's. Only a reviewed correction may overwrite a
+            stored place (etl/series_backfill.py).
+    """
+    if link.source != OPERATOR or link.agreed_with is not None:
+        raise ValueError("only an operator's link may overwrite a stored one")
+    return (
+        update(WORK_SERIES)
+        .where(WORK_SERIES.c.work_id == work_id, WORK_SERIES.c.series_id == series_id)
+        .values(
+            position=link.position,
+            position_end=link.position_end,
+            position_text=link.position_text,
+            is_compilation=link.is_compilation,
+            source=link.source,
+            agreed_with=None,
+        )
+    )
+
+
 def move_link_statement(*, series_id: UUID, from_work: UUID, to_work: UUID):
     return (
         update(WORK_SERIES)
@@ -460,6 +497,13 @@ def _author_keys(names: Iterable[str]) -> frozenset[str]:
     from agentic_librarian.enrichment.two_phase import _author_key
 
     return frozenset(_author_key(name) for name in names if isinstance(name, str) and name.strip())
+
+
+def author_keys(names: Iterable[str]) -> frozenset[str]:
+    """Author names as `load_catalog` compares them (the catalog lookup's name fold): what a
+    caller that plans without `load_catalog` puts in `Catalog.work_author_keys` and
+    `SeriesRow.author_keys`."""
+    return _author_keys(names)
 
 
 def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -> Catalog:
@@ -704,3 +748,24 @@ def delete_link(session: Session, *, work_id: UUID, series_id: UUID) -> int:
         1, or 0 when the link is gone.
     """
     return session.execute(delete_link_statement(work_id=work_id, series_id=series_id)).rowcount
+
+
+# --- for the links backfill tool (etl/series_backfill.py) -----------------------------------------
+
+
+def add_link(session: Session, work_id: UUID, series_id: UUID, link: SeriesLink) -> int:
+    """Store one link to an existing series row.
+
+    Returns:
+        1, or 0 when the work already has a link to that series (it is left as it is).
+    """
+    return session.execute(add_link_statement(work_id, series_id, link)).rowcount
+
+
+def correct_link(session: Session, work_id: UUID, series_id: UUID, link: SeriesLink) -> int:
+    """Rewrite one stored link as the operator's (`correct_link_statement`).
+
+    Returns:
+        1, or 0 when the link is gone.
+    """
+    return session.execute(correct_link_statement(work_id, series_id, link)).rowcount

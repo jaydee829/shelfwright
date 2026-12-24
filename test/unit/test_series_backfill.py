@@ -1,0 +1,1294 @@
+"""GH #300: the links backfill's plan, without a database or a network (ADR-105).
+
+The plan is pure: a catalog as `load_catalog` reads it and the recorded answers go in, and
+the operations (as tokens), the reviewer's sections and the catalog the operations leave
+come out. Each case here is one way the tool could write another book's series, write
+something the vote did not decide, or fail to notice that the database moved under a
+reviewed report. The statements are compiled for Postgres and inspected (CLAUDE.md rule 4);
+CI executes the whole dry-run -> apply round trip in test_series_backfill_db.py.
+
+The books are well-known published ones, or made up where a case needs an exact shape."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import UUID, uuid5
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from agentic_librarian.etl import series_backfill as sb
+from agentic_librarian.etl.merge_repair import PlanError, ReportError
+from agentic_librarian.series import compare, service
+from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, OPERATOR, TITLE_LABEL
+from agentic_librarian.series.service import SeriesRow
+
+WIGHT, PRATCHETT, AARONOVITCH = "Will Wight", "Terry Pratchett", "Ben Aaronovitch"
+EARLY = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def uid(n: int) -> str:
+    return str(UUID(int=n))
+
+
+def new_series(work_id: str, n: int = 0) -> str:
+    """The id the plan gives the n-th series row a work's links create."""
+    return str(uuid5(sb._NEW_SERIES_NAMESPACE, f"{work_id}:{n}"))
+
+
+def raw(series_id: int, name: str, position, *, details=None, compilation=False, count=None) -> dict:
+    """One series link as `HardcoverScout` returns it."""
+    return {
+        "series_id": series_id,
+        "name": name,
+        "position": position,
+        "details": (None if position is None else str(position)) if details is None else details,
+        "compilation": compilation,
+        "featured": False,
+        "books_count": count,
+        "primary_books_count": count,
+        "is_completed": None,
+    }
+
+
+CRADLE = (2001, "Cradle")
+DISCWORLD = (1018, "Discworld")
+CITY_WATCH = (11094, "Discworld - Ankh-Morpork City Watch")
+PETER_GRANT = (3001, "Peter Grant")
+
+
+def found(*links: dict, book_id: int = 9000, author: str = WIGHT, title: str = "") -> sb.HardcoverAnswer:
+    return sb.HardcoverAnswer(
+        sb.FOUND,
+        asked_author=author,
+        credits_asked=(author,),
+        book_id=book_id,
+        record_title=title,
+        series_links=tuple(links),
+        asked_at="2026-12-24T12:00:00+00:00",
+    )
+
+
+def not_found(status: str = sb.NO_RECORD, detail: str = "") -> sb.HardcoverAnswer:
+    return sb.HardcoverAnswer(status, credits_asked=(WIGHT,), detail=detail, asked_at="2026-12-24T12:00:00+00:00")
+
+
+def open_library(
+    *, work=(), editions=(), subjects=None, status=sb.FOUND, failed=0, author=WIGHT
+) -> sb.OpenLibraryAnswer:
+    record = None
+    if status == sb.FOUND:
+        record = {
+            "work_key": "/works/OL1W",
+            "work": [{"name": name, "position": position} for name, position in work],
+            "editions": None if editions is None else list(editions),
+        }
+    return sb.OpenLibraryAnswer(
+        status,
+        asked_author=author,
+        record=record,
+        subjects=None if subjects is None else tuple(subjects),
+        failed_requests=failed,
+        asked_at="2026-12-24T12:05:00+00:00",
+    )
+
+
+def catalog(works: dict[str, sb.WorkRow], series=(), links=None) -> sb.Catalog:
+    return sb.Catalog(works, tuple(series), links or {})
+
+
+def answer(work_id: str, work: sb.WorkRow, hardcover: sb.HardcoverAnswer, second=None) -> sb.Answer:
+    return sb.Answer(work_id, work.title, work.authors, hardcover, second)
+
+
+def plan_for(works: dict[str, sb.WorkRow], answers: dict[str, tuple], *, series=(), links=None, corrections=()):
+    """Plan a catalog of `works` with one recorded answer each: {work id: (hardcover, open library)}."""
+    recorded = tuple(
+        answer(work_id, works[work_id], *(given if isinstance(given, tuple) else (given,)))
+        for work_id, given in answers.items()
+    )
+    return sb.plan_backfill(catalog(works, series, links), sb.PlanInputs(recorded, tuple(corrections)))
+
+
+def stored(series_id: str, position=None, *, source=HARDCOVER, end=None, agreed_with=None, text=None) -> sb.LinkRow:
+    place = None if position is None else Decimal(str(position))
+    return sb.LinkRow(
+        UUID(series_id),
+        place,
+        None if end is None else Decimal(str(end)),
+        text if text is not None else (None if position is None else str(position)),
+        end is not None,
+        source,
+        agreed_with,
+    )
+
+
+def row(series_id: str, name: str, key: str, hardcover_id=None, aliases=()) -> SeriesRow:
+    return SeriesRow(UUID(series_id), name, key, tuple(aliases), hardcover_id, frozenset(), EARLY)
+
+
+def ops(plan: sb.Plan, name: str) -> list[tuple]:
+    return [token for token in plan.operations() if token[0] == name]
+
+
+# --- Hardcover's links, where nothing disagrees --------------------------------------------------------
+
+
+def test_two_volumes_of_one_series_share_one_new_row_and_every_field_is_in_the_report():
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {
+            uid(1): found(raw(*CRADLE, 1, count=12), book_id=501, title="Unsouled"),
+            uid(2): found(raw(*CRADLE, 2, count=12), book_id=502, title="Soulsmith"),
+        },
+    )
+    cradle = new_series(uid(1))
+
+    assert plan.operations() == [
+        ("create_series", cradle, "2001|cradle|Cradle", "12"),
+        ("link", uid(1), cradle, "2001|cradle|Cradle", "1|-|1|single|hardcover|-"),
+        ("link", uid(2), cradle, "2001|cradle|Cradle", "2|-|2|single|hardcover|-"),
+    ]
+    assert plan.sections["series_created"] == [
+        {
+            "series_id": cradle,
+            "name": "Cradle",
+            "match_key": "cradle",
+            "hardcover_series_id": 2001,
+            "main_books_count": 12,
+            "first_work": {"work_id": uid(1), "title": "Unsouled"},
+        }
+    ]
+    assert plan.sections["works_linked"][0] == {
+        "work_id": uid(1),
+        "title": "Unsouled",
+        "authors": [WIGHT],
+        "class": sb.HARDCOVER_LINKS,
+        "hardcover": {"status": "found", "book_id": 501, "record_title": "Unsouled", "asked_author": WIGHT},
+        "links": [
+            {
+                "series_id": cradle,
+                "series": "Cradle",
+                "hardcover_series_id": 2001,
+                "new_series": True,
+                "position": "1",
+                "position_end": None,
+                "position_text": "1",
+                "is_compilation": False,
+                "source": HARDCOVER,
+                "agreed_with": None,
+                "operation": "link",
+            }
+        ],
+        "style_note": None,
+    }
+    assert [entry["work_id"] for entry in plan.sections["works_linked"]] == [uid(1), uid(2)]
+    assert plan.by_class[sb.HARDCOVER_LINKS] == 2
+    assert sum(plan.by_class.values()) == 2
+    assert plan.measures == {
+        "works_with_a_link": 2,
+        "works_in_more_than_one_series": 0,
+        "works_linked_from_a_label_only": 0,
+        "links": 2,
+        "links_by_source": {"hardcover": 2},
+        "series_rows": 1,
+        "series_rows_hardcover_knows": 1,
+    }
+    assert sb.summarize(plan)["operations"] == 3
+    # Nothing was disputed, so nothing is listed for anyone.
+    assert all(not items for items in plan.report_only.values())
+
+
+def test_a_book_in_a_series_and_its_sub_series_gets_both_links_and_the_label_does_not_dispute_them():
+    """The label names one of several series Hardcover lists: not a disagreement."""
+    works = {uid(1): sb.WorkRow("Guards! Guards! (Discworld, #8)", (PRATCHETT,))}
+    plan = plan_for(works, {uid(1): found(raw(*DISCWORLD, 8, count=41), raw(*CITY_WATCH, 1, count=8))})
+
+    assert [token[0] for token in plan.operations()] == ["create_series", "create_series", "link", "link"]
+    assert [
+        (link["series"], link["position"], link["source"]) for link in plan.sections["works_linked"][0]["links"]
+    ] == [
+        ("Discworld", "8", HARDCOVER),
+        ("Discworld - Ankh-Morpork City Watch", "1", HARDCOVER),
+    ]
+    assert plan.sections["disputes"] == []
+    assert plan.by_class[sb.HARDCOVER_LINKS] == 1
+    assert plan.measures["works_in_more_than_one_series"] == 1
+
+
+def test_a_second_plan_from_the_catalog_the_first_one_leaves_plans_nothing():
+    works = {
+        uid(1): sb.WorkRow("Unsouled (Cradle, #1)", (WIGHT,)),
+        uid(2): sb.WorkRow("Guards! Guards!", (PRATCHETT,)),
+        uid(3): sb.WorkRow("A Web Serial (Tide Tales, #2)", ("Mara Ellison",)),
+    }
+    answers = (
+        answer(uid(1), works[uid(1)], found(raw(*CRADLE, 1))),
+        answer(uid(2), works[uid(2)], found(raw(*DISCWORLD, 8), raw(*CITY_WATCH, 1), author=PRATCHETT)),
+        answer(uid(3), works[uid(3)], not_found()),
+    )
+    first = sb.plan_backfill(catalog(works), sb.PlanInputs(answers))
+    assert len(first.operations()) == 8  # four series rows and four links
+
+    second = sb.plan_backfill(first.after, sb.PlanInputs(answers))
+
+    assert second.operations() == []
+    assert second.sections["works_linked"] == []
+    assert second.measures == first.measures
+
+
+def test_new_series_ids_are_the_same_on_every_plan_and_never_an_existing_rows():
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,))}
+    answers = {uid(1): found(raw(*CRADLE, 1), raw(2002, "Sacred Arts", 1))}
+    first, again = plan_for(works, answers), plan_for(works, answers)
+    assert first.operations() == again.operations()
+    assert {token[1] for token in ops(first, "create_series")} == {new_series(uid(1), 0), new_series(uid(1), 1)}
+
+    # A row that already has the id the plan would mint (left by an earlier run) is passed over.
+    taken = row(new_series(uid(1), 0), "Something Else", "something else", 7)
+    plan = plan_for(works, answers, series=[taken])
+    assert {token[1] for token in ops(plan, "create_series")} == {new_series(uid(1), 1), new_series(uid(1), 2)}
+
+
+# --- which book: what Hardcover does not know ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("hardcover", "listed_as"),
+    [
+        (not_found(sb.NO_RECORD), "no_record"),
+        (not_found(sb.REFUSED, "Will Wight: title: it is another book's"), "refused"),
+        (not_found(sb.AMBIGUOUS, "the credits lead to different books"), "ambiguous"),
+        (found(), None),  # an accepted record that lists no series: no answer, not "in none"
+    ],
+    ids=["no_record", "refused", "ambiguous", "found_without_series"],
+)
+def test_a_work_hardcover_does_not_know_is_linked_from_its_own_label_only(hardcover, listed_as):
+    works = {uid(1): sb.WorkRow("Unsouled (Cradle, #1)", (WIGHT,))}
+    plan = plan_for(works, {uid(1): hardcover})
+    cradle = new_series(uid(1))
+
+    assert plan.operations() == [
+        ("create_series", cradle, "-|cradle|Cradle", "-"),
+        ("link", uid(1), cradle, "-|cradle|Cradle", "1|-|1|single|title_label|-"),
+    ]
+    assert plan.by_class[sb.LABEL_ONLY] == 1
+    assert plan.measures["works_linked_from_a_label_only"] == 1
+    assert plan.measures["series_rows_hardcover_knows"] == 0
+    listed = plan.report_only["hardcover_not_found"]
+    if listed_as is None:
+        assert listed == []
+    else:
+        assert listed == [
+            {
+                "work_id": uid(1),
+                "title": "Unsouled (Cradle, #1)",
+                "authors": [WIGHT],
+                "status": listed_as,
+                "detail": hardcover.detail,
+                "label_used": True,
+            }
+        ]
+
+
+@pytest.mark.parametrize("status", [sb.NO_RECORD, sb.REFUSED, sb.AMBIGUOUS])
+def test_a_work_hardcover_does_not_know_with_a_bare_title_is_listed_and_never_linked(status):
+    works = {uid(1): sb.WorkRow("An Unknown Web Serial", (WIGHT,))}
+    plan = plan_for(works, {uid(1): not_found(status, "why")})
+
+    assert plan.operations() == []
+    assert plan.by_class[sb.NOT_FOUND_NO_LABEL] == 1
+    assert [(e["work_id"], e["status"], e["label_used"]) for e in plan.report_only["hardcover_not_found"]] == [
+        (uid(1), status, False)
+    ]
+    assert plan.measures["works_with_a_link"] == 0
+
+
+def test_a_record_with_no_series_and_a_bare_title_is_only_counted():
+    works = {uid(1): sb.WorkRow("Piranesi", ("Susanna Clarke",))}
+    plan = plan_for(works, {uid(1): found(author="Susanna Clarke")})
+
+    assert plan.operations() == []
+    assert plan.by_class[sb.NO_SERIES_KNOWN] == 1
+    assert all(not items for items in plan.report_only.values())
+
+
+def test_a_failed_request_is_never_read_as_no_series_not_even_the_label_is_used():
+    """A failure says nothing about the book. Read as "Hardcover has no record" it would let
+    the label alone link the work, hiding a disagreement Hardcover would have raised."""
+    works = {uid(1): sb.WorkRow("Unsouled (Cradle, #1)", (WIGHT,))}
+    failed = sb.HardcoverAnswer(sb.FAILED, credits_asked=(WIGHT,), detail="SourceUnavailableError: no answer")
+    plan = plan_for(works, {uid(1): failed})
+
+    assert plan.operations() == []
+    assert plan.by_class == {**dict.fromkeys(sb.WORK_CLASSES, 0), sb.HARDCOVER_FAILED: 1}
+    assert plan.report_only["hardcover_failed"] == [
+        {"work_id": uid(1), "title": "Unsouled (Cradle, #1)", "detail": "SourceUnavailableError: no answer"}
+    ]
+    assert plan.report_only["hardcover_not_found"] == []
+    assert plan.measures["works_with_a_link"] == 0
+
+
+def test_works_not_asked_about_stale_or_without_an_author_plan_nothing():
+    works = {
+        uid(1): sb.WorkRow("Unsouled (Cradle, #1)", (WIGHT,)),  # no answer recorded
+        uid(2): sb.WorkRow("Soulsmith (Cradle, #2)", (WIGHT,)),  # retitled since it was asked
+        uid(3): sb.WorkRow("Blackflame (Cradle, #3)", (WIGHT, "A New Credit")),  # a credit was added
+        uid(4): sb.WorkRow("An Anthology (Tide Tales, #1)", ()),  # no Author credit
+    }
+    recorded = (
+        sb.Answer(uid(2), "Soulsmith", (WIGHT,), found(raw(*CRADLE, 2))),
+        sb.Answer(uid(3), "Blackflame (Cradle, #3)", (WIGHT,), found(raw(*CRADLE, 3))),
+        sb.Answer(uid(9), "A Deleted Work", (WIGHT,), found(raw(*CRADLE, 9))),
+    )
+    plan = sb.plan_backfill(catalog(works), sb.PlanInputs(recorded))
+
+    assert plan.operations() == []
+    assert plan.by_class[sb.NOT_ASKED] == 1
+    assert plan.by_class[sb.STALE_ANSWER] == 3
+    assert plan.by_class[sb.NO_AUTHOR_CREDIT] == 1
+    assert plan.report_only["not_asked"] == [uid(1)]
+    assert [(e["work_id"], e["reason"]) for e in plan.report_only["stale_answers"]] == [
+        (uid(2), "the title or the Author credits changed since it was asked"),
+        (uid(3), "the title or the Author credits changed since it was asked"),
+        (uid(9), "the work is gone"),
+    ]
+    assert plan.report_only["no_author_credit"] == [{"work_id": uid(4), "title": "An Anthology (Tide Tales, #1)"}]
+
+
+# --- the vote, from the recorded answers ----------------------------------------------------------------
+
+UNSOULED_AS_3 = "Unsouled (Cradle, #3)"
+
+
+@pytest.mark.parametrize(
+    ("second", "outcome", "links"),
+    [
+        # Open Library sides with Hardcover: all of Hardcover's links, as given.
+        (open_library(work=[("Cradle", "4")]), compare.LABEL_OUTVOTED, [("4|-|4|single|hardcover|-")]),
+        # Open Library sides with the label: Hardcover's series at the label's position.
+        (
+            open_library(editions=["Cradle, Volume 3"]),
+            compare.HARDCOVER_OUTVOTED,
+            [("3|-|3|single|title_label|open_library")],
+        ),
+        # Open Library holds the book and lists no series: no two agree, nothing stored.
+        (open_library(), compare.NO_TWO_AGREE, []),
+        # No answer of any kind: not settled, nothing stored.
+        (None, compare.NOT_SETTLED, []),
+        (open_library(status=sb.FAILED, failed=1), compare.NOT_SETTLED, []),
+        (open_library(status=sb.NO_RECORD), compare.NOT_SETTLED, []),
+        (open_library(status=sb.REFUSED), compare.NOT_SETTLED, []),
+        # The work has no link and its editions could not be read: no answer, not "no series".
+        (open_library(editions=None, failed=1), compare.NOT_SETTLED, []),
+    ],
+    ids=[
+        "label_outvoted",
+        "hardcover_outvoted",
+        "no_two_agree",
+        "not_asked",
+        "failed",
+        "no_record",
+        "refused",
+        "editions_not_read",
+    ],
+)
+def test_a_disputed_position_is_stored_as_two_of_three_decide_or_not_at_all(second, outcome, links):
+    works = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,))}
+    plan = plan_for(works, {uid(1): (found(raw(*CRADLE, 4)), second)})
+
+    assert [token[4] for token in ops(plan, "link")] == links
+    assert len(ops(plan, "create_series")) == len(links)
+    assert plan.by_class[sb.DISPUTED] == 1
+    [dispute] = plan.sections["disputes"]
+    assert (dispute["work_id"], dispute["kind"], dispute["outcome"]) == (uid(1), compare.ANOTHER_POSITION, outcome)
+    assert dispute["label"] == {
+        "series": "Cradle",
+        "hardcover_series_id": None,
+        "position": "3",
+        "position_end": None,
+        "is_compilation": False,
+    }
+    assert [(place["series"], place["position"]) for place in dispute["hardcover"]] == [("Cradle", "4")]
+    assert plan.report_only["no_two_agree"] == ([dispute] if outcome == compare.NO_TWO_AGREE else [])
+    assert plan.report_only["not_settled"] == ([dispute] if outcome == compare.NOT_SETTLED else [])
+    assert sb.summarize(plan)["disputes_by_outcome"] == {outcome: 1}
+
+
+@pytest.mark.parametrize(
+    ("second", "why"),
+    [
+        (None, "not_asked"),
+        (open_library(status=sb.FAILED, failed=1), "failed"),
+        (open_library(status=sb.NO_RECORD), "no_record"),
+        (open_library(status=sb.REFUSED), "refused"),
+        (open_library(editions=None, failed=1), "failed"),
+    ],
+)
+def test_a_dispute_that_was_not_settled_says_whether_asking_again_can_help(second, why):
+    works = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,))}
+    plan = plan_for(works, {uid(1): (found(raw(*CRADLE, 4)), second)})
+    assert [entry["open_library"] for entry in plan.report_only["not_settled"]] == [why]
+
+
+def test_a_label_naming_another_series_is_stored_beside_hardcovers_only_when_open_library_backs_it():
+    works = {uid(1): sb.WorkRow("Midnight Riot (Rivers of London, #1)", (AARONOVITCH,))}
+    hardcover = found(raw(*PETER_GRANT, 1), author=AARONOVITCH)
+
+    backed = plan_for(works, {uid(1): (hardcover, open_library(work=[("Rivers of London", "1")]))})
+    assert [token[4] for token in ops(backed, "link")] == [
+        "1|-|1|single|hardcover|-",
+        "1|-|1|single|title_label|open_library",
+    ]
+    assert [d["outcome"] for d in backed.sections["disputes"]] == [compare.SECOND_NAME]
+    assert backed.measures["links_by_source"] == {"hardcover": 1, f"{TITLE_LABEL}+{OPEN_LIBRARY}": 1}
+
+    outvoted = plan_for(works, {uid(1): (hardcover, open_library(work=[("Peter Grant", "1")]))})
+    assert [token[4] for token in ops(outvoted, "link")] == ["1|-|1|single|hardcover|-"]
+    assert [d["outcome"] for d in outvoted.sections["disputes"]] == [compare.LABEL_OUTVOTED]
+
+
+def test_subjects_the_vote_wants_and_did_not_get_leave_the_dispute_open():
+    """Open Library's record is silent on both series, so its subjects are the one thing that
+    could settle it. Not read (the request failed) is "no answer", never "no series"."""
+    works = {uid(1): sb.WorkRow("Midnight Riot (Rivers of London, #1)", (AARONOVITCH,))}
+    hardcover = found(raw(*PETER_GRANT, 1), author=AARONOVITCH)
+
+    unread = plan_for(works, {uid(1): (hardcover, open_library(subjects=None, failed=1))})
+    assert unread.operations() == []
+    assert [d["outcome"] for d in unread.sections["disputes"]] == [compare.NOT_SETTLED]
+
+    read = plan_for(works, {uid(1): (hardcover, open_library(subjects=["Fiction", "series:Rivers of London"]))})
+    assert [d["outcome"] for d in read.sections["disputes"]] == [compare.SECOND_NAME]
+
+    nothing_there = plan_for(works, {uid(1): (hardcover, open_library(subjects=["Fiction"]))})
+    assert [d["outcome"] for d in nothing_there.sections["disputes"]] == [compare.NO_TWO_AGREE]
+    assert nothing_there.operations() == []
+
+
+def test_open_library_is_wanted_only_for_a_work_whose_label_disagrees():
+    assert sb.is_disputed(UNSOULED_AS_3, found(raw(*CRADLE, 4))) is True
+    assert sb.is_disputed("Unsouled (Cradle, #1)", found(raw(*CRADLE, 1))) is False
+    assert sb.is_disputed("Unsouled", found(raw(*CRADLE, 4))) is False
+    # No Hardcover links: nothing to disagree with (the label is used alone).
+    assert sb.is_disputed(UNSOULED_AS_3, found()) is False
+    assert sb.is_disputed(UNSOULED_AS_3, not_found()) is False
+
+
+# --- what is already stored -----------------------------------------------------------------------------
+
+
+def test_an_authors_id_less_row_is_adopted_and_the_label_link_on_it_upgraded():
+    """A series first stored from a label and now met in Hardcover stays one row (R4)."""
+    series_id = uid(70)
+    works = {uid(1): sb.WorkRow("Unsouled (Cradle, #1)", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {uid(1): found(raw(*CRADLE, 1, count=12)), uid(2): found(raw(*CRADLE, 2, count=12))},
+        series=[row(series_id, "Cradle Series", "cradle")],
+        links={uid(1): (stored(series_id, 1, source=TITLE_LABEL),)},
+    )
+
+    assert plan.operations() == [
+        ("adopt_series", series_id, "-|cradle|Cradle Series", "2001|cradle|Cradle", "", "12"),
+        ("link", uid(2), series_id, "2001|cradle|Cradle", "2|-|2|single|hardcover|-"),
+        (
+            "upgrade_link",
+            uid(1),
+            series_id,
+            "2001|cradle|Cradle",
+            "1|-|1|single|title_label|-",
+            "1|-|1|single|hardcover|-",
+        ),
+    ]
+    assert plan.sections["series_adopted"] == [
+        {
+            "series_id": series_id,
+            "was": {"name": "Cradle Series", "match_key": "cradle"},
+            "becomes": {
+                "name": "Cradle",
+                "match_key": "cradle",
+                "alias_keys": [],
+                "hardcover_series_id": 2001,
+                "main_books_count": 12,
+            },
+            "by_work": {"work_id": uid(1), "title": "Unsouled (Cradle, #1)"},
+        }
+    ]
+    assert [link["operation"] for link in plan.sections["works_linked"][0]["links"]] == ["upgrade_link"]
+
+
+def test_a_series_name_never_matches_across_authors():
+    series_id = uid(70)
+    works = {
+        uid(1): sb.WorkRow("A Book (Legacy, #1)", ("First Author",)),
+        uid(2): sb.WorkRow("Another Book (Legacy, #1)", ("Second Author",)),
+    }
+    plan = plan_for(
+        works,
+        {uid(2): not_found()},
+        series=[row(series_id, "Legacy", "legacy")],
+        links={uid(1): (stored(series_id, 1, source=TITLE_LABEL),)},
+    )
+    [created] = ops(plan, "create_series")
+    assert created[1] != series_id
+    assert [token[2] for token in ops(plan, "link")] == [created[1]]
+
+
+def test_a_stored_link_at_another_place_is_reported_and_never_changed():
+    series_id = uid(70)
+    works = {uid(1): sb.WorkRow("Soulsmith", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {uid(1): found(raw(*CRADLE, 2))},
+        series=[row(series_id, "Cradle", "cradle", 2001)],
+        links={uid(1): (stored(series_id, 3),)},
+    )
+
+    assert plan.operations() == []
+    assert plan.sections["works_linked"] == []
+    assert plan.report_only["stored_link_differs"] == [
+        {
+            "work_id": uid(1),
+            "title": "Soulsmith",
+            "series_id": series_id,
+            "series": "Cradle",
+            "stored": stored(series_id, 3).to_json(),
+            "sources_say": stored(series_id, 2).to_json(),
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "held",
+    [stored(uid(70), 2, source=OPERATOR), stored(uid(70), 2, source=TITLE_LABEL, agreed_with=OPEN_LIBRARY)],
+    ids=["operator", "settled"],
+)
+def test_a_link_the_operator_wrote_or_a_vote_settled_is_left_alone(held):
+    works = {uid(1): sb.WorkRow("Soulsmith", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {uid(1): found(raw(*CRADLE, 2))},
+        series=[row(uid(70), "Cradle", "cradle", 2001)],
+        links={uid(1): (held,)},
+    )
+    assert plan.operations() == []
+    assert plan.after.links[uid(1)] == (held,)
+
+
+def test_positions_compilations_and_unplaced_links_are_listed_for_the_reviewer():
+    works = {
+        uid(1): sb.WorkRow("The Lord of the Rings", ("J.R.R. Tolkien",)),
+        uid(2): sb.WorkRow("The Silmarillion", ("J.R.R. Tolkien",)),
+    }
+    plan = plan_for(
+        works,
+        {
+            uid(1): found(raw(4001, "The Lord of the Rings", 1, details="1-3", compilation=True)),
+            uid(2): found(raw(4002, "Middle-earth", None)),
+        },
+    )
+
+    assert [token[4] for token in ops(plan, "link")] == [
+        "1|3|1-3|compilation|hardcover|-",
+        "-|-|-|single|hardcover|-",
+    ]
+    assert [(e["work_id"], e["position"], e["position_end"]) for e in plan.report_only["compilations"]] == [
+        (uid(1), "1", "3")
+    ]
+    assert [e["work_id"] for e in plan.report_only["links_without_position"]] == [uid(2)]
+
+
+# --- the lists that catch a wrong match ---------------------------------------------------------------
+
+
+def test_works_that_resolve_to_one_hardcover_book_are_listed_together():
+    works = {
+        uid(1): sb.WorkRow("Rivers of London", (AARONOVITCH,)),
+        uid(2): sb.WorkRow("Midnight Riot", (AARONOVITCH,)),
+        uid(3): sb.WorkRow("Moon Over Soho", (AARONOVITCH,)),
+    }
+    plan = plan_for(
+        works,
+        {
+            uid(1): found(raw(*PETER_GRANT, 1), book_id=700, author=AARONOVITCH),
+            uid(2): found(raw(*PETER_GRANT, 1), book_id=700, author=AARONOVITCH),
+            uid(3): found(raw(*PETER_GRANT, 2), book_id=701, author=AARONOVITCH),
+        },
+    )
+
+    assert plan.report_only["same_hardcover_book"] == [
+        {
+            "hardcover_book_id": 700,
+            "works": [{"work_id": uid(1), "title": "Rivers of London"}, {"work_id": uid(2), "title": "Midnight Riot"}],
+        }
+    ]
+    # They also sit at one main-volume position of one series, with a shared author.
+    [candidates] = plan.report_only["same_position_candidates"]
+    assert (candidates["series"], candidates["position"]) == ("Peter Grant", "1")
+    assert [w["work_id"] for w in candidates["works"]] == [uid(1), uid(2)]
+
+
+def test_same_position_candidates_leave_out_novellas_compilations_other_authors_and_pairs_apart_elsewhere():
+    works = {
+        uid(1): sb.WorkRow("A", ("One Author",)),
+        uid(2): sb.WorkRow("B", ("One Author",)),  # at 1.5 with uid(1)'s twin: a novella, not a main volume
+        uid(3): sb.WorkRow("C", ("One Author",)),
+        uid(4): sb.WorkRow("D", ("Another Author",)),  # same place, no shared author
+        uid(5): sb.WorkRow("E", ("One Author",)),  # same place in one series, apart in another
+        uid(6): sb.WorkRow("F", ("One Author",)),
+    }
+    plan = plan_for(
+        works,
+        {
+            uid(1): found(raw(5001, "Halves", 1.5), book_id=1, author="One Author"),
+            uid(2): found(raw(5001, "Halves", 1.5), book_id=2, author="One Author"),
+            uid(3): found(raw(5002, "Mixed", 2), book_id=3, author="One Author"),
+            uid(4): found(raw(5002, "Mixed", 2), book_id=4, author="Another Author"),
+            uid(5): found(raw(5003, "Two Lists", 1), raw(5004, "Other List", 1), book_id=5, author="One Author"),
+            uid(6): found(raw(5003, "Two Lists", 1), raw(5004, "Other List", 7), book_id=6, author="One Author"),
+        },
+    )
+    assert plan.report_only["same_position_candidates"] == []
+
+
+@pytest.mark.parametrize(
+    ("title", "marker"),
+    [
+        ("Cupcakes, Trinkets, and Other Deadly Magic, Dowser #1", "#1"),
+        ("Cress (Lunar Chronicles Book 3)", "Book 3"),
+        ("Dungeon Crawler Carl Book 4", "Book 4"),
+        ("Saga, Vol. 2", "Vol. 2"),
+        ("Saga (Book #2)", "#2"),
+        ("The Wandering Inn: Volume One", "Volume One"),
+        ("A Trilogy [1]", "[1]"),
+        # A label the reader DOES read is not "unread", and a number in a title is not a marker.
+        ("Unsouled (Cradle, #1)", None),
+        ("Cupcakes, Trinkets, and Other Deadly Magic (Dowser, #1)", None),
+        ("Catch-22", None),
+        ("Fahrenheit 451", None),
+        ("The 5th Wave", None),
+        ("Station Eleven", None),
+        ("The Book of the New Sun", None),
+        ("We Are Legion (We Are Bob)", None),
+        (None, None),
+        ("x" * 600 + " #1", None),
+    ],
+)
+def test_titles_that_carry_a_series_the_label_reader_does_not_read(title, marker):
+    assert sb.unread_series_marker(title) == marker
+
+
+def test_unread_label_forms_are_listed_and_no_link_is_planned_from_them():
+    works = {uid(1): sb.WorkRow("Cupcakes, Trinkets, and Other Deadly Magic, Dowser #1", ("Meghan Ciana Doidge",))}
+    plan = plan_for(works, {uid(1): not_found(sb.REFUSED, "title: it is another book's")})
+
+    assert plan.operations() == []
+    assert plan.report_only["unread_label_forms"] == [
+        {"work_id": uid(1), "title": "Cupcakes, Trinkets, and Other Deadly Magic, Dowser #1", "marker": "#1"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "check"),
+    [
+        (sb.NoteSeries("The Cradle Series", Decimal("1")), "agrees"),
+        (sb.NoteSeries("Cradle", None), "agrees"),
+        (sb.NoteSeries("Cradle", Decimal("4")), "position_differs"),
+        (sb.NoteSeries("The Traveler's Gate", Decimal("1")), "says_otherwise"),
+        (sb.NoteSeries(None), "says_standalone"),
+    ],
+)
+def test_the_style_scouts_note_is_shown_beside_the_links_and_changes_no_operation(note, check):
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,))}
+    inputs = sb.PlanInputs((answer(uid(1), works[uid(1)], found(raw(*CRADLE, 1))),))
+    without = sb.plan_backfill(catalog(works), inputs)
+
+    plan = sb.plan_backfill(catalog(works), inputs, notes={uid(1): note})
+
+    assert plan.operations() == without.operations()
+    assert plan.sections["works_linked"][0]["style_note"]["check"] == check
+    assert [e["check"] for e in plan.report_only["style_note_says_otherwise"]] == ([] if check == "agrees" else [check])
+
+
+# --- corrections -----------------------------------------------------------------------------------------
+
+SERIES, OTHER_SERIES = uid(70), uid(71)
+
+
+def _two_volumes():
+    works = {uid(1): sb.WorkRow("Soulsmith", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith (Cradle, #2)", (WIGHT,))}
+    series = [row(SERIES, "Cradle", "cradle", 2001), row(OTHER_SERIES, "Sacred Arts", "sacred arts", 2002)]
+    links = {uid(1): (stored(SERIES, 3),), uid(2): (stored(SERIES, 2),)}
+    return works, series, links
+
+
+def _corrections_only(works, series, links, *corrections) -> sb.Plan:
+    return sb.plan_backfill(catalog(works, series, links), sb.PlanInputs((), tuple(corrections), sb.CORRECTIONS_ONLY))
+
+
+def test_a_set_rewrites_the_stored_link_as_the_operators_and_the_token_carries_both():
+    works, series, links = _two_volumes()
+    plan = _corrections_only(works, series, links, sb.Correction(sb.SET, uid(1), SERIES, "2"))
+
+    assert plan.operations() == [
+        (
+            "correct_link",
+            uid(1),
+            SERIES,
+            "2001|cradle|Cradle",
+            "3|-|3|single|hardcover|-",
+            "2|-|2|single|operator|-",
+        )
+    ]
+    assert plan.sections["corrections"] == [
+        {
+            "line": f"set {uid(1)} {SERIES} 2",
+            "work_id": uid(1),
+            "title": "Soulsmith",
+            "series_id": SERIES,
+            "series": "Cradle",
+            "before": stored(SERIES, 3).to_json(),
+            "after": stored(SERIES, 2, source=OPERATOR).to_json(),
+            "operation": "correct_link",
+        }
+    ]
+    assert plan.after.links[uid(1)] == (stored(SERIES, 2, source=OPERATOR),)
+    assert plan.after.links[uid(2)] == links[uid(2)]  # no other link is touched
+    # Corrections-only: no work is asked about, classified or listed as not asked.
+    assert sum(plan.by_class.values()) == 0
+    assert plan.report_only["not_asked"] == []
+    # Planned again once applied, it is in force and plans nothing.
+    again = sb.plan_backfill(plan.after, plan.inputs)
+    assert again.operations() == []
+    assert [entry["operation"] for entry in again.sections["corrections"]] == ["already_in_force"]
+
+
+@pytest.mark.parametrize(
+    ("place", "compilation", "signature"),
+    [
+        ("2.5", False, "2.5|-|2.5|single|operator|-"),
+        ("1-3", True, "1|3|1-3|compilation|operator|-"),
+        ("3", True, "3|-|3|compilation|operator|-"),
+        ("-", False, "-|-|-|single|operator|-"),
+        ("-", True, "-|-|-|compilation|operator|-"),
+    ],
+)
+def test_a_set_adds_the_operators_link_where_the_work_has_none(place, compilation, signature):
+    works, series, links = _two_volumes()
+    plan = _corrections_only(works, series, links, sb.Correction(sb.SET, uid(1), OTHER_SERIES, place, compilation))
+
+    assert plan.operations() == [("add_operator_link", uid(1), OTHER_SERIES, "2002|sacred arts|Sacred Arts", signature)]
+    assert plan.sections["corrections"][0]["before"] is None
+    assert len(plan.after.links[uid(1)]) == 2
+
+
+def test_a_remove_deletes_the_link_and_the_links_plan_does_not_write_it_again():
+    works, series, links = _two_volumes()
+    removal = sb.Correction(sb.REMOVE, uid(1), SERIES)
+    recorded = (
+        answer(uid(1), works[uid(1)], found(raw(*CRADLE, 3), raw(2002, "Sacred Arts", 1))),
+        answer(uid(2), works[uid(2)], found(raw(*CRADLE, 2))),
+    )
+
+    plan = sb.plan_backfill(catalog(works, series, links), sb.PlanInputs(recorded, (removal,)))
+
+    assert ops(plan, "remove_link") == [
+        ("remove_link", uid(1), SERIES, "2001|cradle|Cradle", "3|-|3|single|hardcover|-")
+    ]
+    # Hardcover still lists Cradle for the work; the removal holds, and its other series is linked.
+    assert [(token[1], token[2]) for token in ops(plan, "link")] == [(uid(1), OTHER_SERIES)]
+    assert plan.report_only["suppressed_by_correction"] == [
+        {"work_id": uid(1), "title": "Soulsmith", "series_id": SERIES, "series": "Cradle"}
+    ]
+    assert [link["operation"] for link in plan.sections["works_linked"][0]["links"]] == [
+        "suppressed_by_correction",
+        "link",
+    ]
+    assert SERIES not in {str(link.series_id) for link in plan.after.links[uid(1)]}
+
+    # With the same file, the next plan removes nothing and still does not bring the link back.
+    again = sb.plan_backfill(plan.after, plan.inputs)
+    assert again.operations() == []
+    assert [entry["operation"] for entry in again.sections["corrections"]] == ["removal_in_force"]
+
+
+def test_a_removed_label_link_does_not_come_back_as_a_new_series_row():
+    """The row holds no other book of the author once the link is gone, so by the writer's
+    rule the label would no longer match it and would create a second row."""
+    works = {uid(1): sb.WorkRow("A Web Serial (Tide Tales, #2)", ("Mara Ellison",))}
+    series = [row(SERIES, "Tide Tales", "tide tales")]
+    links = {uid(1): (stored(SERIES, 2, source=TITLE_LABEL),)}
+    inputs = sb.PlanInputs((answer(uid(1), works[uid(1)], not_found()),), (sb.Correction(sb.REMOVE, uid(1), SERIES),))
+
+    plan = sb.plan_backfill(catalog(works, series, links), inputs)
+
+    assert [token[0] for token in plan.operations()] == ["remove_link"]
+    assert sb.plan_backfill(plan.after, inputs).operations() == []
+
+
+def test_a_link_the_operator_set_is_not_touched_by_the_links_plan_in_the_same_report():
+    works, series, links = _two_volumes()
+    recorded = (answer(uid(1), works[uid(1)], found(raw(*CRADLE, 3))),)
+    plan = sb.plan_backfill(
+        catalog(works, series, links), sb.PlanInputs(recorded, (sb.Correction(sb.SET, uid(1), SERIES, "2"),))
+    )
+    assert [token[0] for token in plan.operations()] == ["correct_link"]
+    assert plan.after.links[uid(1)] == (stored(SERIES, 2, source=OPERATOR),)
+    # What the sources say is still shown, as a difference from what is now stored.
+    assert [e["series_id"] for e in plan.report_only["stored_link_differs"]] == [SERIES]
+
+
+@pytest.mark.parametrize(
+    ("correction", "message"),
+    [
+        (sb.Correction(sb.SET, uid(9), SERIES, "2"), "no such work"),
+        (sb.Correction(sb.SET, uid(1), uid(99), "2"), "no such series row"),
+        (sb.Correction("rename", uid(1), SERIES, "2"), "the action must be"),
+        (sb.Correction(sb.SET, uid(1), SERIES, "two"), "the place must be"),
+        (sb.Correction(sb.SET, uid(1), SERIES, "3-1", True), "a range must end after it starts"),
+        (sb.Correction(sb.SET, uid(1), SERIES, "999999"), "out of range"),
+    ],
+)
+def test_a_correction_that_cannot_be_planned_refuses_the_whole_plan(correction, message):
+    works, series, links = _two_volumes()
+    with pytest.raises(PlanError, match=message):
+        _corrections_only(works, series, links, correction)
+
+
+def test_a_work_and_series_named_twice_refuse():
+    works, series, links = _two_volumes()
+    with pytest.raises(PlanError, match="more than once"):
+        _corrections_only(
+            works, series, links, sb.Correction(sb.SET, uid(1), SERIES, "2"), sb.Correction(sb.REMOVE, uid(1), SERIES)
+        )
+
+
+def test_the_corrections_file_is_read_line_by_line():
+    content = f"""
+    # Soulsmith is book 2 (checked on the publisher's page)
+    set {uid(1).upper()} {SERIES} 2
+    set {uid(1)} {OTHER_SERIES} 1-3   # the omnibus
+    set {uid(2)} {OTHER_SERIES} 3 compilation
+    set {uid(3)} {OTHER_SERIES} -
+    REMOVE {uid(2)} {SERIES}
+    """
+    assert sb.parse_corrections_file(content) == (
+        sb.Correction(sb.SET, uid(1), SERIES, "2", False),
+        sb.Correction(sb.SET, uid(1), OTHER_SERIES, "1-3", True),
+        sb.Correction(sb.SET, uid(2), OTHER_SERIES, "3", True),
+        sb.Correction(sb.SET, uid(3), OTHER_SERIES, "-", False),
+        sb.Correction(sb.REMOVE, uid(2), SERIES),
+    )
+    # Every line it accepts is the line the report prints back.
+    assert [item.line() for item in sb.parse_corrections_file(content)][1:3] == [
+        f"set {uid(1)} {OTHER_SERIES} 1-3",
+        f"set {uid(2)} {OTHER_SERIES} 3 compilation",
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"set {uid(1)} {SERIES}",
+        f"set {uid(1)} {SERIES} two",
+        f"set {uid(1)} {SERIES} 2 omnibus",
+        f"remove {uid(1)}",
+        f"delete {uid(1)} {SERIES}",
+        f"set not-a-uuid {SERIES} 2",
+        f"set {uid(1)} {SERIES} 2\nremove {uid(1)} {SERIES}",
+    ],
+)
+def test_a_corrections_line_the_parser_does_not_read_refuses(line):
+    with pytest.raises(PlanError):
+        sb.parse_corrections_file(line)
+
+
+# --- drift: what changed under a reviewed report changes its tokens -------------------------------------
+
+
+def _reviewed():
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith", (WIGHT,))}
+    series = [row(SERIES, "Cradle", "cradle", 2001)]
+    inputs = sb.PlanInputs(
+        (
+            answer(uid(1), works[uid(1)], found(raw(*CRADLE, 1))),
+            answer(uid(2), works[uid(2)], found(raw(*CRADLE, 2))),
+        )
+    )
+    return works, series, inputs, set(sb.plan_backfill(catalog(works, series), inputs).operations())
+
+
+def test_the_reviewed_plan_links_both_works_to_the_stored_row():
+    _works, _series, _inputs, reviewed = _reviewed()
+    assert reviewed == {
+        ("link", uid(1), SERIES, "2001|cradle|Cradle", "1|-|1|single|hardcover|-"),
+        ("link", uid(2), SERIES, "2001|cradle|Cradle", "2|-|2|single|hardcover|-"),
+    }
+
+
+def test_a_link_written_since_the_review_is_drift():
+    works, series, inputs, reviewed = _reviewed()
+    now = set(sb.plan_backfill(catalog(works, series, {uid(1): (stored(SERIES, 1),)}), inputs).operations())
+    assert reviewed - now == {("link", uid(1), SERIES, "2001|cradle|Cradle", "1|-|1|single|hardcover|-")}
+    assert now - reviewed == set()
+
+
+def test_a_series_renamed_since_the_review_is_drift():
+    works, _series, inputs, reviewed = _reviewed()
+    now = set(sb.plan_backfill(catalog(works, [row(SERIES, "The Cradle Saga", "cradle", 2001)]), inputs).operations())
+    assert now - reviewed == {
+        ("link", uid(1), SERIES, "2001|cradle|The Cradle Saga", "1|-|1|single|hardcover|-"),
+        ("link", uid(2), SERIES, "2001|cradle|The Cradle Saga", "2|-|2|single|hardcover|-"),
+    }
+    assert len(reviewed - now) == 2
+
+
+def test_a_work_deleted_or_retitled_since_the_review_is_drift():
+    works, series, inputs, reviewed = _reviewed()
+    deleted = {uid(1): works[uid(1)]}
+    retitled = {**works, uid(2): sb.WorkRow("Soulsmith (Cradle, #2)", (WIGHT,))}
+    for changed in (deleted, retitled):
+        now = set(sb.plan_backfill(catalog(changed, series), inputs).operations())
+        assert reviewed - now == {("link", uid(2), SERIES, "2001|cradle|Cradle", "2|-|2|single|hardcover|-")}
+
+
+def test_an_operation_that_flips_from_a_creation_to_an_adoption_is_drift():
+    """Reviewed: Hardcover's series gets a new row. Since then an import stored the same
+    author's label for it as an id-less row: the plan now adopts that row instead."""
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith (Cradle, #2)", (WIGHT,))}
+    inputs = sb.PlanInputs((answer(uid(1), works[uid(1)], found(raw(*CRADLE, 1))),))
+    reviewed = set(sb.plan_backfill(catalog(works), inputs).operations())
+    assert {token[0] for token in reviewed} == {"create_series", "link"}
+
+    since = catalog(works, [row(SERIES, "Cradle", "cradle")], {uid(2): (stored(SERIES, 2, source=TITLE_LABEL),)})
+    now = set(sb.plan_backfill(since, inputs).operations())
+
+    assert {token[0] for token in now} == {"adopt_series", "link"}
+    assert reviewed & now == set()
+
+
+def test_a_link_changed_under_a_reviewed_correction_is_drift():
+    works, series, links = _two_volumes()
+    correction = sb.Correction(sb.SET, uid(1), SERIES, "2")
+    reviewed = set(_corrections_only(works, series, links, correction).operations())
+
+    moved = {**links, uid(1): (stored(SERIES, 4),)}
+    now = set(_corrections_only(works, series, moved, correction).operations())
+
+    assert reviewed != now
+    assert {token[4] for token in now} == {"4|-|4|single|hardcover|-"}
+
+
+# --- the report ------------------------------------------------------------------------------------------
+
+
+def _sample_plan() -> sb.Plan:
+    works = {
+        uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,)),
+        uid(2): sb.WorkRow("Guards! Guards!", (PRATCHETT,)),
+        uid(3): sb.WorkRow("Soulsmith", (WIGHT,)),
+    }
+    series = [row(SERIES, "Cradle", "cradle", 2001)]
+    links = {uid(3): (stored(SERIES, 3),)}
+    recorded = (
+        answer(uid(1), works[uid(1)], found(raw(*CRADLE, 4)), open_library(editions=["Cradle, Volume 3"])),
+        answer(uid(2), works[uid(2)], found(raw(*DISCWORLD, 8), raw(*CITY_WATCH, 1), author=PRATCHETT)),
+    )
+    corrections = (sb.Correction(sb.SET, uid(3), SERIES, "2"),)
+    return sb.plan_backfill(catalog(works, series, links), sb.PlanInputs(recorded, corrections))
+
+
+def test_the_report_round_trips_and_its_hash_covers_the_answers_and_the_corrections():
+    plan = _sample_plan()
+    run = {"hardcover_requests": 4, "open_library_requests": 2, "answers_reused": 0}
+    text = sb.serialize_report(plan, generated_at="2026-12-24T12:00:00+00:00", database="db:5432/x", run=run)
+    payload = json.loads(text)
+
+    report = sb.parse_report(text)
+
+    assert report.inputs == plan.inputs
+    assert list(report.operations) == plan.operations()
+    assert (report.generated_at, report.database) == ("2026-12-24T12:00:00+00:00", "db:5432/x")
+    assert payload["summary"]["operations"] == len(plan.operations()) == 6
+    assert payload["summary"]["by_operation"] == {
+        "create_series": 2,
+        "adopt_series": 0,
+        "link": 3,
+        "upgrade_link": 0,
+        "correct_link": 1,
+        "add_operator_link": 0,
+        "remove_link": 0,
+    }
+    assert payload["summary"]["run"] == run
+    assert payload["summary"]["hardcover_answers"] == {
+        "found": 2,
+        "no_record": 0,
+        "refused": 0,
+        "ambiguous": 0,
+        "failed": 0,
+    }
+    assert payload["summary"]["disputes_by_outcome"] == {compare.HARDCOVER_OUTVOTED: 1}
+    # The report explains its own classes, and every class and list it uses is explained.
+    assert set(sb.WORK_CLASSES) <= set(payload["classes"])
+    assert set(payload["report_only"]) == set(payload["classes"]["report_only"])
+    # Every recorded answer is in the inputs, as asked.
+    assert [a["work_id"] for a in payload["inputs"]["answers"]] == [uid(1), uid(2)]
+    assert payload["inputs"]["answers"][0]["open_library"]["record"]["editions"] == ["Cradle, Volume 3"]
+    assert payload["inputs"]["corrections"] == [["set", uid(3), SERIES, "2", False]]
+
+
+def _edited(change) -> str:
+    payload = json.loads(sb.serialize_report(_sample_plan(), generated_at="t", database="d"))
+    change(payload)
+    return json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda p: p["inputs"]["answers"][0]["hardcover"]["series_links"][0].update(position=3),
+        lambda p: p["inputs"]["answers"][0]["open_library"]["record"].update(editions=[]),
+        lambda p: p["inputs"]["answers"][0].update(title="Unsouled"),
+        lambda p: p["inputs"]["corrections"][0].__setitem__(3, "5"),
+        lambda p: p["inputs"].update(scope=sb.CORRECTIONS_ONLY),
+        lambda p: p["operations"].pop(),
+        lambda p: p["operations"][0].__setitem__(1, uid(9)),
+        lambda p: p.update(tool="narrator-repair-193-236"),
+        lambda p: p.update(format_version=2),
+        lambda p: p["inputs"]["answers"][0]["hardcover"].update(status="found?"),
+        lambda p: p["inputs"]["answers"][0]["hardcover"].update(series_links=None),
+    ],
+    ids=[
+        "an_answers_position",
+        "open_librarys_editions",
+        "the_title_asked",
+        "a_corrections_place",
+        "the_scope",
+        "an_operation_removed",
+        "an_operations_row",
+        "another_tools_report",
+        "another_version",
+        "an_unknown_status",
+        "a_found_record_without_links",
+    ],
+)
+def test_a_report_that_is_not_this_tools_or_was_altered_is_refused(edit):
+    with pytest.raises(ReportError):
+        sb.parse_report(_edited(edit))
+
+
+def test_a_report_only_section_edited_does_not_change_what_an_apply_consumes():
+    """The bytes are pinned by --expect-report-sha256; the plan hash covers what is executed."""
+    text = _edited(lambda p: p["report_only"]["not_asked"].append(uid(5)))
+    assert list(sb.parse_report(text).operations) == _sample_plan().operations()
+
+
+def test_the_report_holds_catalog_data_only():
+    """Whatever a scout returns beside its series links (a description, a cover, anything a
+    later scout adds) stays out of the recorded answers."""
+    noisy = {**raw(*CRADLE, 1), "description": "x" * 50, "reader_note": "private", "nested": {"a": 1}}
+    kept = sb._recorded_links([noisy, "not a link"])
+    assert kept == [raw(*CRADLE, 1)]
+    record = sb._recorded_open_library(
+        {"work_key": "/works/OL1W", "work": [{"name": "Cradle", "position": "1", "x": 1}], "editions": ["a", 5], "y": 2}
+    )
+    assert record == {"work_key": "/works/OL1W", "work": [{"name": "Cradle", "position": "1"}], "editions": ["a"]}
+
+
+# --- the statements and the gate (compiled for Postgres; executed in CI) ----------------------------------
+
+
+def _sql(statement) -> str:
+    return " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
+
+
+@pytest.mark.parametrize("name", ["works", "authors", "series", "links"])
+def test_catalog_reads_name_their_columns(name):
+    sql = _sql(sb.catalog_statements()[name])
+    assert "*" not in sql
+    # Nothing a plan does not need: no sometimes-filled column can decide anything (rule 7).
+    for column in ("deep_enriched_at", "metadata_source", "description", "order_matters", "order_decided_by"):
+        assert column not in sql
+
+
+def test_the_catalog_reads_are_these():
+    statements = sb.catalog_statements()
+    assert _sql(statements["works"]) == "SELECT works.id, works.title FROM works"
+    assert _sql(statements["authors"]) == (
+        "SELECT work_contributors.work_id, authors.name FROM work_contributors JOIN authors "
+        "ON authors.id = work_contributors.author_id WHERE work_contributors.role = %(role_1)s"
+    )
+    assert _sql(statements["series"]) == (
+        "SELECT series.id, series.name, series.match_key, series.alias_keys, series.hardcover_series_id, "
+        "series.created_at FROM series"
+    )
+    assert _sql(statements["links"]) == (
+        "SELECT work_series.work_id, work_series.series_id, work_series.position, work_series.position_end, "
+        "work_series.position_text, work_series.is_compilation, work_series.source, work_series.agreed_with "
+        "FROM work_series"
+    )
+    assert _sql(sb.notes_statement()) == (
+        "SELECT style_scout_records.work_id, style_scout_records.research_note FROM style_scout_records "
+        "WHERE style_scout_records.work_id IS NOT NULL AND style_scout_records.research_note IS NOT NULL"
+    )
+
+
+def test_the_apply_locks_both_tables_against_writers_under_its_own_lock_class():
+    assert str(sb.LOCK_TABLES) == "LOCK TABLE series, work_series IN SHARE ROW EXCLUSIVE MODE"
+    assert "pg_try_advisory_xact_lock(:namespace, hashtext('series-links-backfill-apply'))" in str(sb.TOOL_LOCK)
+    assert sb.LOCK_NAMESPACE not in (72, 85, 163, 173, 203, 204, 236, service.SERIES_LOCK_NAMESPACE)
+
+
+class _Session:
+    """Answers the apply's gate statements; anything else is a write and is recorded."""
+
+    def __init__(self, *, tool_lock: bool = True):
+        self.tool_lock = tool_lock
+        self.statements: list[str] = []
+
+    def get_bind(self):
+        return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+    def execute(self, statement, params=None):
+        self.statements.append(str(statement))
+        lock = self.tool_lock
+        return type("Result", (), {"scalar": lambda self: lock})()
+
+
+def _apply_with(monkeypatch, now: sb.Catalog, report: sb.Report, session=None):
+    calls: list[tuple] = []
+    monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(sb, "load_catalog", lambda session: now)
+    monkeypatch.setattr(
+        service, "apply_writes", lambda session, work_id, operations: calls.append((str(work_id), operations))
+    )
+    for name in ("delete_link", "correct_link", "add_link"):
+        monkeypatch.setattr(service, name, lambda *a, _name=name, **k: calls.append((_name, a[1:], k)) or 1)
+    return sb.apply_report(session or _Session(), report), calls
+
+
+def _reviewed_report() -> tuple[sb.Catalog, sb.Report]:
+    works, series, inputs, reviewed = _reviewed()
+    return catalog(works, series), sb.Report("t", "d", inputs, tuple(sorted(reviewed)))
+
+
+def test_apply_takes_its_locks_before_it_plans_and_executes_the_reviewed_operations(monkeypatch):
+    before, report = _reviewed_report()
+    session = _Session()
+    monkeypatch.setattr(
+        service,
+        "apply_writes",
+        lambda session, work_id, operations: service.WriteResult(links_added=len(operations)),
+    )
+    monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    order: list[str] = []
+    monkeypatch.setattr(sb, "load_catalog", lambda s: order.append("plan") or before)
+    session.execute = lambda statement, params=None, _inner=session.execute: (
+        order.append(str(statement)),
+        _inner(statement, params),
+    )[1]
+
+    plan, counts = sb.apply_report(session, report)
+
+    assert order == [str(merge_lock_timeout()), str(sb.TOOL_LOCK), str(sb.LOCK_TABLES), "plan"]
+    assert counts["link"] == 2
+    assert [work_id for work_id, _ops in plan.writes] == [uid(1), uid(2)]
+
+
+def merge_lock_timeout():
+    from agentic_librarian.etl.merge_repair import LOCK_TIMEOUT
+
+    return LOCK_TIMEOUT
+
+
+def test_apply_refuses_when_the_plan_made_now_is_not_the_reviewed_one_and_writes_nothing(monkeypatch):
+    from agentic_librarian.etl.merge_repair import DriftError
+
+    before, report = _reviewed_report()
+    drifted = sb.Catalog(before.works, before.series, {uid(1): (stored(SERIES, 1),)})
+
+    with pytest.raises(DriftError) as refusal:
+        _apply_with(monkeypatch, drifted, report)
+
+    assert "in the report, no longer planned: ['link', '" + uid(1) in str(refusal.value)
+    # And in the other direction: an operation the report never showed.
+    fewer = sb.Report("t", "d", report.inputs, report.operations[:1])
+    with pytest.raises(DriftError, match="now planned, not in the report"):
+        _apply_with(monkeypatch, before, fewer)
+
+
+def test_apply_refuses_when_a_write_did_not_do_exactly_what_was_planned(monkeypatch):
+    from agentic_librarian.etl.merge_repair import RepairRefusedError
+
+    before, report = _reviewed_report()
+    monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(sb, "load_catalog", lambda session: before)
+    # The writer met a link another transaction stored first and kept that one.
+    monkeypatch.setattr(
+        service, "apply_writes", lambda session, work_id, operations: service.WriteResult(links_lost_to_a_race=1)
+    )
+    with pytest.raises(RepairRefusedError, match="not the planned"):
+        sb.apply_report(_Session(), report)
+
+
+def test_apply_refuses_beside_another_apply_and_without_the_tables(monkeypatch):
+    from agentic_librarian.etl.merge_repair import RepairRefusedError
+
+    before, report = _reviewed_report()
+    with pytest.raises(RepairRefusedError, match="another series links backfill apply is running"):
+        _apply_with(monkeypatch, before, report, _Session(tool_lock=False))
+
+    monkeypatch.setattr(service, "tables_exist", lambda session: False)
+    monkeypatch.setattr(sb, "load_catalog", lambda session: pytest.fail("planned without the tables"))
+    session = _Session()
+    with pytest.raises(RepairRefusedError, match="e1f2a3b4c5d6"):
+        sb.apply_report(session, report)
+    assert str(sb.LOCK_TABLES) not in session.statements
+
+
+def test_corrections_are_executed_through_the_writer_one_row_each(monkeypatch):
+    works, series, links = _two_volumes()
+    corrections = (
+        sb.Correction(sb.SET, uid(1), SERIES, "2"),
+        sb.Correction(sb.SET, uid(1), OTHER_SERIES, "1"),
+        sb.Correction(sb.REMOVE, uid(2), SERIES),
+    )
+    inputs = sb.PlanInputs((), corrections, sb.CORRECTIONS_ONLY)
+    now = catalog(works, series, links)
+    reviewed = tuple(sb.plan_backfill(now, inputs).operations())
+
+    (_plan, counts), calls = _apply_with(monkeypatch, now, sb.Report("t", "d", inputs, reviewed))
+
+    assert counts == {**dict.fromkeys(sb.OPERATIONS, 0), "correct_link": 1, "add_operator_link": 1, "remove_link": 1}
+    assert [call[0] for call in calls] == ["correct_link", "add_link", "delete_link"]
+    corrected = calls[0][1]
+    assert (corrected[0], corrected[1]) == (UUID(uid(1)), UUID(SERIES))
+    assert (corrected[2].position, corrected[2].source, corrected[2].agreed_with) == (Decimal("2"), OPERATOR, None)
+    assert calls[2][2] == {"work_id": UUID(uid(2)), "series_id": UUID(SERIES)}
+
+
+def test_a_correction_that_changes_no_row_refuses(monkeypatch):
+    from agentic_librarian.etl.merge_repair import RepairRefusedError
+
+    works, series, links = _two_volumes()
+    inputs = sb.PlanInputs((), (sb.Correction(sb.REMOVE, uid(2), SERIES),), sb.CORRECTIONS_ONLY)
+    now = catalog(works, series, links)
+    plan = sb.plan_backfill(now, inputs)
+    monkeypatch.setattr(service, "delete_link", lambda *a, **k: 0)
+    with pytest.raises(RepairRefusedError, match="changed 0 rows, not 1"):
+        sb.execute_plan(_Session(), plan)
+
+
+def test_a_plan_keeps_no_reference_to_the_catalog_it_was_made_from():
+    """The apply plans from a fresh read; a plan that mutated its inputs would hide drift."""
+    works, series, links = _two_volumes()
+    before = catalog(works, series, links)
+    snapshot = replace(before)
+    sb.plan_backfill(before, sb.PlanInputs((), (sb.Correction(sb.SET, uid(1), SERIES, "2"),), sb.CORRECTIONS_ONLY))
+    assert before == snapshot
+    assert before.links[uid(1)] == (stored(SERIES, 3),)

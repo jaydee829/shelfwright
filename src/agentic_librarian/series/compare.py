@@ -56,7 +56,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from agentic_librarian.series.names import OPEN_LIBRARY, SeriesClaim, SeriesLink
+from agentic_librarian.series.names import OPEN_LIBRARY, SeriesClaim, SeriesLink, subjects_work_key
 
 ANOTHER_POSITION = "another_position"
 ANOTHER_SERIES = "another_series"
@@ -148,6 +148,26 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
         elif not any(_agrees(entry, link) for link in same_series):
             disputes.append(Dispute(ANOTHER_POSITION, entry, same_series))
     return disputes
+
+
+def subjects_wanted(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink] | None, record: object) -> str | None:
+    """The Open Library work whose subjects the vote needs, or None: the ONE request the vote
+    can add to what the scouts already fetched. One rule for the fast pass and the backfill.
+
+    Wanted only when the label names a series Hardcover does not list for the book ("another
+    series") and no claim of the record is about the label's series or one of Hardcover's
+    (`names.subjects_work_key`). Never for "another position": a subject names a series and
+    cannot settle a position.
+
+    Args:
+        label: The label's entries.
+        hardcover: Hardcover's links; None or empty is no answer, so nothing is disputed.
+        record: `OpenLibraryScout`'s `open_library_series` for a record the guard accepted.
+    """
+    in_dispute = {d.label.key for d in find_disputes(label, hardcover or []) if d.kind == ANOTHER_SERIES}
+    if not in_dispute:
+        return None
+    return subjects_work_key(record, in_dispute | {link.key for link in hardcover or []})
 
 
 def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
