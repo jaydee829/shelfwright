@@ -22,7 +22,7 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import tasks, two_phase
 from agentic_librarian.etl import edition_fill_sweep as sweep
 from agentic_librarian.etl import report_store
-from test.integration.toread_helpers import make_user, make_work
+from test.integration.toread_helpers import OTHER_USER_EMAIL, make_user, make_work
 
 pytestmark = pytest.mark.db_integration
 
@@ -30,6 +30,7 @@ ME = DEFAULT_USER_ID
 QUEUE = "projects/p/locations/us-central1/queues/librarian-enrich"
 BASE = "https://librarian.example.run.app"
 INVOKER = "enrich-invoker@p.iam.gserviceaccount.com"
+THIRD_READER_EMAIL = "third-reader@example.test"
 TABLES = ("editions", "works", "reading_history", "to_read", "edition_narrators", "narrators", "work_contributors")
 HARDCOVER_DETAILS = {"isbn_13": "9780000003041", "page_count": 412, "publication_date": date(2021, 3, 4)}
 
@@ -43,12 +44,8 @@ def engine(db_url):
 
 @pytest.fixture(autouse=True)
 def _operator_env(monkeypatch, db_url):
-    """The tool finds its database and its queue the way an operator's shell gives them."""
+    """The tool finds its database the way an operator's shell gives it: DATABASE_URL."""
     monkeypatch.setenv("DATABASE_URL", db_url)
-    monkeypatch.setenv("CLOUD_TASKS_QUEUE", QUEUE)
-    monkeypatch.setenv("ENRICH_TARGET_BASE_URL", BASE)
-    monkeypatch.setenv("ENRICH_INVOKER_SA", INVOKER)
-    monkeypatch.setenv("ENRICH_OIDC_AUDIENCE", BASE)
 
 
 class _FakeClient:
@@ -62,6 +59,12 @@ class _FakeClient:
 
 @pytest.fixture
 def queue(monkeypatch):
+    """The four queue settings of an operator's shell, and a recorder for the client. Set
+    here, in a requested fixture, so they follow conftest's removal of CLOUD_TASKS_QUEUE."""
+    monkeypatch.setenv("CLOUD_TASKS_QUEUE", QUEUE)
+    monkeypatch.setenv("ENRICH_TARGET_BASE_URL", BASE)
+    monkeypatch.setenv("ENRICH_INVOKER_SA", INVOKER)
+    monkeypatch.setenv("ENRICH_OIDC_AUDIENCE", BASE)
     client = _FakeClient()
     monkeypatch.setattr(tasks, "_client", lambda: client)
     return client
@@ -74,7 +77,8 @@ def _seed(db_url) -> dict[str, str]:
     ids: dict[str, str] = {}
     with manager.get_session() as s:
         second = make_user(s)
-        third = make_user(s, "third-reader@example.test")
+        third = make_user(s, THIRD_READER_EMAIL)
+        ids["reader:second"], ids["reader:third"] = str(second), str(third)
 
         def edition(key: str, work_id: UUID, fmt: str | None, **details) -> Edition:
             row = Edition(work_id=work_id, format=fmt, **details)
@@ -274,7 +278,8 @@ def test_dry_run_lists_each_class_and_changes_nothing(db_url, engine, queue, tmp
         "isbn_only_ebook",
     ):
         assert ids[key] not in listed
-    assert str(ME) not in listed and "example" not in listed  # no reader id, no address
+    for reader in (str(ME), ids["reader:second"], ids["reader:third"], OTHER_USER_EMAIL, THIRD_READER_EMAIL):
+        assert reader not in listed  # readers are counted, never named
     assert queue.created == []
     assert _tables(engine) == before
 
