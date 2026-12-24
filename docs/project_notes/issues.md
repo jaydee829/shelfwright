@@ -12,6 +12,16 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
+- **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.
+- **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts
+  keep the series data they fetch; a book added by the fast pass gets its links, a label that
+  disagrees with Hardcover is settled two-of-three with Open Library; the works merge moves or
+  drops a loser's links and never merges two volumes (ADR-103).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Next PRs of slice 1: the links backfill tool and its runbook, the series merge,
+  the "order matters" decision. Rollout: `docs/runbooks/series-store-rollout.md`.
+
 ### 2026-12-13 - GH #72, #82, #178: legacy style system retired (archive, tags only)
 - **Status**: PR open (merges after #218 and #221; its migration is re-pointed onto #221's head).
 - **Description**: Every reader reads style tags only (an untagged work has no style); the

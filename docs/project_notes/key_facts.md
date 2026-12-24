@@ -418,6 +418,31 @@ This file tracks important project configuration, constants, and environment det
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
 
+## Series and positions (ADR-103, GH #300; first PR of slice 1, 2026-12-24)
+- **Tables** (migration `e1f2a3b4c5d6`, additive): `series` (identity `hardcover_series_id`
+  when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns not
+  written yet, so every series counts as "order matters") and `work_series` (one row per
+  work and series: `position` / `position_end` as `numeric(7,2)`, `position_text`,
+  `is_compilation`, `source` in hardcover / open_library / title_label / operator,
+  `agreed_with`). No ON DELETE action on either foreign key; no relationship from `Work`.
+- **Only writer**: `series/service.py` (`write_work_links`; advisory lock namespace 300).
+  Rules: `series/names.py` (the key, the label, positions, Open Library's shapes) and
+  `series/compare.py` (label against Hardcover; two of three with Open Library).
+- **Who gets links**: a book ADDED by the fast pass (`two_phase._plan_series`, then persist).
+  Existing works have none until the backfill tool (a later PR). Titles are not changed.
+- **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
+  canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
+  to settle a disagreement (its search's `series_name`/`series_position`, its editions'
+  `series` text, then one `GET /works/{OLID}.json` for `series:` subjects). Google Books
+  carries no series field (checked 2026-12-24 with the app's key).
+- **Works merge**: moves, drops or replaces a loser's links (`etl/series_link_merge.py`),
+  never merges two works at different positions of one series (`works_conflict_blocked`),
+  report token block `v3`.
+- **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
+  series), `series links not stored for work` (the write failed or the tables are missing;
+  the book was kept).
+- **Rollout**: `docs/runbooks/series-store-rollout.md` (migrate before merge).
+
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
   `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the

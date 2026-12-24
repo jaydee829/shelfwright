@@ -9,9 +9,19 @@ approves the reviewed report before any apply.
 - No migration. The dry run reads in one `REPEATABLE READ, READ ONLY` transaction and writes
   only the report file. `--promote-pair` and the apply write to the database.
 - **Run the dry run and the apply from the same version of the code.** The report's token
-  block is versioned (`== PLAN TOKENS v2 ==`): this code refuses a report written by older
+  block is versioned (`== PLAN TOKENS v3 ==`): this code refuses a report written by older
   code and says to run a new dry run, and older code does not find its marker in a report
   written by this code and refuses it too.
+- **Series links (GH #300, since `v3`).** Once migration `e1f2a3b4c5d6` is applied, a work
+  can be linked to series. The plan lists each work's series under it (`series of <id>: ...`)
+  and, per cluster, what happens to each of a loser's links: `move to` the survivor (it is
+  not in that series), `drop` (the survivor has the series at the same place, or the loser's
+  link has no position), or move `replacing its link that has no position`. Two works at
+  DIFFERENT positions of one series are two books: the cluster is listed under
+  `works_conflict_blocked` with a `CONFLICT:` line naming the series and both positions, and
+  is never merged, promoted pair or not. If one of the two links is wrong, it has to be
+  corrected first (no tool does that yet; ask a Claude session, with a dry run of the exact
+  row). Before the migration the tool runs as before, with no series lines.
 
 **Where it runs:** as the other prod data tools (`phase6-3-schema-rollout.md` step 2): a WSL
 shell at `~/agentic_librarian`, the Cloud SQL proxy running, `PROD_DB_URL` set, docker-wrapped
