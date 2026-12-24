@@ -190,6 +190,12 @@ def enrich(
 # the queue's twelve attempts. Two redeliveries are allowed, as for the style scout; after
 # that the task is given up. A reader-chosen edition that is still empty is planned the next
 # time an operator runs the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
+#
+# Three quick deliveries do not race the edition's own commit (review of PR #318): every
+# caller queues the task AFTER the transaction that made the edition has committed
+# (enrichment/edition_fill.py, the history edit in api/main.py, the sweep), so a 'missing' is
+# a work or edition that is gone, which more attempts would not bring back. The queue's
+# backoff is not set in this repo (Cloud Tasks' default applies; not read from the queue).
 EDITION_FILL_GIVE_UP_AFTER_RETRIES = 2
 
 
