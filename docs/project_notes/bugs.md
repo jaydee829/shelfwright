@@ -12,6 +12,47 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - Two edition fills of the #304 canary missed details the sources hold (GH #304)
+- **Issue**: the five-edition canary of the edition sweep left two editions with second-best
+  details. The ebook of "A Bargain So Bloody" got 497 pages and no ISBN; Hardcover holds its
+  ISBN (9781966921097) and date. The audiobook of "Cinder" got a length and a narrator and
+  no ISBN or date; all three catalog sources hold them. An edition with any detail is never
+  planned by the sweep again, so both were permanent.
+- **Root Cause**: (1) `HardcoverScout._fetch_book` asked only for editions labelled English.
+  Hardcover leaves the language empty on many editions; that book's ebook and audio editions
+  have none, so the picker was handed the paperback alone. With no edition of the medium
+  selected, the record's page count fell back to the book's own, which is the paperback's
+  (`selected.get("pages") or book.get("pages")`). (2) `two_phase.complete_edition` asked the
+  scouts under `next(...)` of the work's Author credits, in whatever order the database
+  returned them. The work is also credited to "Perfection Learning Corporation" (a
+  publisher). Under that name Hardcover still finds the book (it searches by title) and the
+  record guard refuses the record whole, as another author's
+  (`record_guard.judge_record`: "author: the title matches but none of the record's
+  contributors is the author"; discarded in `ScoutManager.enrich`). Only the audiobook
+  model's answer was left. The second-source ISBN check was not involved: it keeps an ISBN
+  no other source can speak to.
+- **Solution**: (1) the book query also asks, as a list of its own, for the 20 most-used
+  editions with no language (`language_id: {_is_null: true}`, checked against the live API
+  on 2026-12-24). Such an edition is a candidate only when its title is the book's (a direct
+  match) and its ISBN, if any, is in an English-language group; an edition labelled English
+  that has an ISBN still wins. The live check showed why the ISBN group alone is not enough:
+  Harry Potter's unlabelled editions include Russian, German and French ones under 978-0 and
+  978-1. The completion pass passes `edition_only=True`: Hardcover then gives no book-level
+  page count and Google Books gives its volume's count only for that volume's medium. A new
+  work's first edition keeps the book-level count (ADR-075). (2) the pass asks under each
+  Author credit in name order, at most three, stops at the first one two catalog sources
+  accept, and otherwise stores the answer more catalog sources stood behind
+  (`two_phase._scout_edition`; `ScoutManager.enrich` now lists them as `catalog_sources`).
+- **Prevention**: a filter on a field a source often leaves empty hides rows; ask what the
+  source does when the field is not set before filtering on it. A value that describes
+  another row (the book's page count on an ebook edition) is worse than no value when
+  "has any value" is what a later tool reads as done. And a pass that reads "the first" of
+  an unordered relationship has no defined input: pick by a stated order, and by evidence
+  when a wrong member can exist. Residuals: the deep pass (`_enrich_deep_pass`) still takes
+  the first Author credit for its model prompts; a translation that keeps the English title
+  exactly and has no ISBN passes the unlabelled-edition rule; a fill that finds no ISBN,
+  page count or length leaves the edition `empty`, and the next sweep plans it again.
+
 ### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
 - **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed
   `recompute_author_profile 23`; the reviewed report held 16 `recompute_author_profile:<id>`

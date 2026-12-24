@@ -50,7 +50,11 @@ something missing (a date, a page count). They are left alone for the same reaso
 
 - **Every fill** asks the catalog sources (Hardcover first, then Google Books and Open
   Library) and writes what they return onto the edition: ISBN, page count or length, a
-  publication date if it has none.
+  publication date if it has none. The page count is only ever one of an edition in that
+  format: when no source has such an edition, none is stored (the book's own count is
+  another edition's). A work with several Author credits is asked about under each, at most
+  three, until two catalog sources accept one; each is another round of the sources, and
+  for an audiobook another model call.
 - **An audiobook's fill** also asks the grounded model for the narrators and the length
   (one call, two if the first answer has to be asked for again) and links the narrators,
   creating narrator rows that do not exist yet.
@@ -271,7 +275,8 @@ the filled editions in the app before planning the rest: the right book's ISBN, 
 page count or length, the right narrator.
 
 Then run the dry run again to a new path. With no limit, `planned` should hold only the
-editions whose line said `empty`.
+editions whose line said `empty`, and any whose line said `done` while the sources gave no
+ISBN, page count or length (a date or a narrator alone leaves an edition `empty`).
 
 The count, for a quick look in a read-only session (`BEGIN TRANSACTION READ ONLY; ...
 ROLLBACK;`). It is the `empty` class without the Author-credit check:

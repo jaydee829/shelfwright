@@ -739,6 +739,82 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     return event
 
 
+# GH #304: how the completion pass chooses among a work's Author credits. A work can carry a
+# credit that is not an author of the book (prod: "Cinder" is also credited to "Perfection
+# Learning Corporation", a publisher). Asked under such a name the catalog sources' records are
+# refused as another author's (`record_guard.judge_record`), and the fill stored a model's
+# narrator and length with no ISBN and no date.
+#
+# At most this many credits are asked about, in name order. Each is one more round of the
+# scouts inside the same task; for an audiobook that includes one grounded model call.
+MAX_AUTHOR_CREDITS_ASKED = 3
+# The asking stops at the first credit under which this many catalog sources accepted a
+# record. One is not proof: recorded live, Google Books lists a "Cinder" volume whose only
+# author is that publisher (test_scout_live_fixtures.py).
+CONFIRMING_CATALOG_SOURCES = 2
+
+
+def _author_credits(work: Work) -> list[str]:
+    """The work's Author credits, each name once, in name order. `work.contributors` has no
+    order of its own: the first one was whichever the database returned first."""
+    names = {c.author.name for c in work.contributors if c.role == "Author"}
+    return sorted(names, key=lambda name: (name.casefold(), name))
+
+
+def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> dict:
+    """The completion scouts' answer for the edition, asked under the work's Author credits
+    in turn. Called with NO session open (GH #94).
+
+    The asking stops at the first credit that `CONFIRMING_CATALOG_SOURCES` catalog sources
+    accepted a record under. Otherwise every credit up to `MAX_AUTHOR_CREDITS_ASKED` is asked
+    and the answer more catalog sources stood behind is returned; between equals the one
+    with more sources of any kind, then the earlier credit's. One answer is returned whole:
+    answers under different credits are never mixed.
+
+    Residuals: a work with more credits than the limit whose real author sorts after it is
+    still asked about under the wrong names only. A wrong credit that two catalog sources
+    accept (two sources filing the book under the publisher) ends the asking. And each extra
+    credit asked repeats the round's requests, for an audiobook its model call too.
+
+    Returns:
+        What `ScoutManager.enrich` returned for the chosen credit; {} when no credit found
+        anything.
+    """
+    manager = create_completion_scout_manager()
+    best: dict = {}
+    best_author: str | None = None
+    passed_over: list[str] = []
+
+    def support(enriched: dict) -> tuple[int, int]:
+        return len(enriched.get("catalog_sources") or []), len(enriched.get("source_priority") or [])
+
+    for author in authors[:MAX_AUTHOR_CREDITS_ASKED]:
+        # edition_only: the pass fills ONE existing edition, so a source gives a page count
+        # only from an edition of this format, never the book's own or another medium's.
+        enriched = manager.enrich(title=title, author=author, format=fmt, edition_only=True) or {}
+        if best_author is None or support(enriched) > support(best):
+            if best_author is not None:
+                passed_over.append(best_author)
+            best, best_author = enriched, author
+        else:
+            passed_over.append(author)
+        if support(best)[0] >= CONFIRMING_CATALOG_SOURCES:
+            break
+    if passed_over and best:
+        # WARNING, not INFO: the app configures no logging, and a credit the catalogs do not
+        # know is something an operator should be able to find (catalog data only).
+        logger.warning(
+            "edition fill of work %s (%s): asked under Author credit %r (catalog sources: %s); "
+            "the other credit(s) asked about got less: %s (GH #304)",
+            work_id,
+            fmt,
+            best_author,
+            ", ".join(best.get("catalog_sources") or []) or "none",
+            ", ".join(repr(name) for name in passed_over),
+        )
+    return best
+
+
 def complete_edition(work_id: UUID, fmt: str) -> str:
     """Format-completion pass (history-format-edit spec): fill the (work_id, fmt)
     edition's metadata. Queued after a history-entry format change, and since GH #304 for
@@ -748,6 +824,13 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
     audiobook. Deliberately NEVER LLMTropeScout — the Work is unchanged; this pass must not
     touch deep_enriched_at or the deep pass's retry gating. Style is not scouted here: for
     an audiobook the evidence style scout is requested once the pass is done (GH #72).
+
+    GH #304: the scouts are asked under the work's Author credits in name order until the
+    catalog sources stand behind one (`_scout_edition`): the first credit the database
+    returned could be one no catalog knows. And a page count is stored only when it is an
+    edition's of this format (`edition_only`): the book's own count describes some other
+    edition, and any stored detail takes the edition out of the operator sweep's `empty`
+    class for good (etl/edition_fill_sweep.py).
 
     Same session discipline as the other passes here (#94): short read session, scouts
     with NO session held, fresh write session. Idempotent (all merges) — Cloud Tasks
@@ -778,15 +861,15 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
         work = session.get(Work, work_id)
         if work is None:
             return "missing"
-        author = next((c.author.name for c in work.contributors if c.role == "Author"), None)
-        if author is None:
+        authors = _author_credits(work)
+        if not authors:
             return "missing"
         title = work.title  # scalars captured before close (detached-instance rule)
         edition = session.query(Edition).filter_by(work_id=work_id, format=fmt).first()
         if edition is None:
             return "missing"
 
-    enriched = create_completion_scout_manager().enrich(title=title, author=author, format=fmt)
+    enriched = _scout_edition(work_id, title, authors, fmt)
     if not enriched:
         return "empty"
 
@@ -899,6 +982,10 @@ def _enrich_deep_pass(work_id: UUID, completed: list[UUID]) -> str:
         work = session.get(Work, work_id)
         if work is None:
             return "missing"
+        # Known residual (GH #304): the first Author credit the database returns, which on a
+        # work with a wrong extra credit can be that one. The completion pass chooses by what
+        # the catalog sources accept (`_scout_edition`); this pass asks models only, so it
+        # has no such evidence, and its prompts then name the wrong author.
         author = next((c.author.name for c in work.contributors if c.role == "Author"), None)
         if author is None:
             return "missing"

@@ -236,6 +236,86 @@ def test_google_books_isbn_only_for_the_volumes_own_medium(fmt, isbn):
     assert record["page_count"] == 400  # the rest of the record does not depend on the format
 
 
+@pytest.mark.parametrize(
+    ("fmt", "pages"),
+    [
+        pytest.param("ebook", 400, id="the_ebook_volumes_count_for_an_ebook"),
+        pytest.param("Paperback", None, id="not_for_a_paperback"),
+        pytest.param("audiobook", None, id="never_for_an_audiobook"),
+    ],
+)
+def test_google_books_gives_the_fill_of_an_existing_edition_only_its_own_mediums_page_count(fmt, pages):
+    """GH #304: the completion pass fills ONE edition that already exists. A page count from
+    a volume of another medium describes another edition, and any stored detail takes the
+    edition out of the sweep's `empty` class for good."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+    _hardcover, google = _scouts(fixture)
+
+    record = google.search("Cinder (The Lunar Chronicles, #1)", "Marissa Meyer", format=fmt, edition_only=True)
+
+    assert (record["title"], record["page_count"]) == ("Cinder", pages)
+    # The rest of the record describes the work and does not depend on the format.
+    assert record["contributors"] == [{"name": "Marissa Meyer", "role": "Author"}]
+    assert record["google_id"]
+
+
+class _AudiobookModel(md_scout.BaseScout):
+    """Stands in for DirectKnowledgeScout: a model's narrator and length, no title to judge."""
+
+    def search(self, title, author, **kwargs):
+        return {"narrator_names": ["Rebecca Soler"], "audio_minutes": 606}
+
+
+def _cinder_audiobook(author: str) -> dict:
+    hardcover, _google = _scouts(_fixture("cinder_the_lunar_chronicles_1"))
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(_AudiobookModel(), priority=4)
+    return manager.enrich("Cinder (The Lunar Chronicles, #1)", author, format="audiobook")
+
+
+def test_asked_under_a_credit_hardcover_does_not_list_its_whole_record_is_refused(caplog):
+    """GH #304, the Cinder canary. The work is also credited to "Perfection Learning
+    Corporation" (a publisher). Asked under that name, Hardcover still finds the book (it
+    searches by title), and the record guard then refuses the record whole, because none of
+    its contributors is the author asked for: no ISBN and no date reach the merge, only the
+    model's narrator and length."""
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    merged = _cinder_audiobook("Perfection Learning Corporation")
+
+    assert merged["source_priority"] == ["_AudiobookModel"]
+    assert "isbn_13" not in merged and "publication_date" not in merged and "page_count" not in merged
+    assert (merged["audio_minutes"], merged["narrator_names"]) == (606, ["Rebecca Soler"])
+    assert "author: the title matches but none of the record's contributors is the author" in caplog.text
+
+    as_the_author = _cinder_audiobook("Marissa Meyer")
+
+    assert as_the_author["source_priority"] == ["HardcoverScout", "_AudiobookModel"]
+    assert (as_the_author["isbn_13"], as_the_author["publication_date"]) == ("9781427215000", "2012-01-01")
+
+
+def test_the_merge_names_the_catalog_sources_whose_record_it_accepted():
+    """GH #304: what the completion pass counts to tell a confirmed Author credit from one
+    no catalog knows. A model's answer is not judged against the book, so it is no evidence."""
+    assert _cinder_audiobook("Marissa Meyer")["catalog_sources"] == ["HardcoverScout"]
+    assert _cinder_audiobook("Perfection Learning Corporation")["catalog_sources"] == []
+
+
+def test_one_catalog_source_can_accept_a_record_under_a_wrong_credit():
+    """Recorded live: Google Books lists a "Cinder" volume whose only author is "Perfection
+    Learning Corporation". Asked under that name it is accepted as the book, so one accepting
+    catalog source does not prove a credit: the completion pass asks for two."""
+    _hardcover, google = _scouts(_fixture("cinder_the_lunar_chronicles_1"))
+    manager = md_scout.ScoutManager()
+    manager.register_scout(google, priority=2)
+
+    merged = manager.enrich("Cinder (The Lunar Chronicles, #1)", "Perfection Learning Corporation", format="audiobook")
+
+    assert merged["catalog_sources"] == ["GoogleBooksScout"]
+    assert "isbn_13" not in merged and "publication_date" not in merged
+
+
 def test_an_isbn_of_another_language_group_is_not_stored_even_from_an_edition_labelled_english():
     """Recorded live: Hardcover files 9783748087328 (978-3, the German-language group) under
     an edition of Dungeon Crawler Carl it labels English, US and Audible, with 181 users.
@@ -375,7 +455,9 @@ def _edition(isbn, fmt, *, language="en", reading="Read", users=10, title="Cinde
             [_edition("9781466800113", "ebook", language=None)],
             "ebook",
             "9781466800113",
-            id="language_not_returned_trusts_the_query",
+            # GH #304: such an edition is judged by its title and ISBN
+            # (test_hardcover_unlabelled_editions.py).
+            id="no_language_but_the_books_title_and_an_english_group_isbn",
         ),
     ],
 )

@@ -90,6 +90,8 @@ def _merged_from_the_book(source: str) -> dict:
         "genres": ["shadow-genre"],
         "moods": ["shadow-mood"],
         "source_priority": [source],
+        # GH #304: the catalog sources whose record was accepted (both test sources are).
+        "catalog_sources": [source],
         "narrator_names": [],
         "narrator_source": None,
         "enriched_tropes": [],

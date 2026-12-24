@@ -36,6 +36,7 @@ from agentic_librarian.scouts.grounded_llm import (
 from agentic_librarian.scouts.isbn_check import cross_check
 from agentic_librarian.scouts.record_guard import (
     AUDIO,
+    DIRECT,
     EBOOK,
     PRINT,
     candidate_rank,
@@ -48,6 +49,7 @@ from agentic_librarian.scouts.record_guard import (
     person_key,
     record_title,
     search_title,
+    title_tier,
 )
 from agentic_librarian.scouts.schemas import AudiobookFacts, TropeList
 
@@ -336,7 +338,8 @@ class GoogleBooksScout(APIScout):
         item = data["items"][best]
         book = item.get("volumeInfo") or {}
         isbn_13 = ""
-        if self._edition_fits(item, kwargs.get("format", "Paperback")):
+        fits = self._edition_fits(item, kwargs.get("format", "Paperback"))
+        if fits:
             for id_obj in book.get("industryIdentifiers", []):
                 if id_obj.get("type") == "ISBN_13":
                     isbn_13 = english_isbn(id_obj.get("identifier")) or ""
@@ -352,7 +355,9 @@ class GoogleBooksScout(APIScout):
             "contributors": contributors,
             "published_date": book.get("publishedDate"),
             "description": book.get("description", ""),
-            "page_count": book.get("pageCount"),  # Default None
+            # GH #304: a caller filling ONE existing edition (`edition_only`) gets the count
+            # only from a volume of that edition's medium, as it gets the ISBN.
+            "page_count": book.get("pageCount") if fits or kwargs.get("edition_only") is not True else None,
             "genres": book.get("categories", []),
             "average_rating": book.get("averageRating"),
             "thumbnail": book.get("imageLinks", {}).get("thumbnail"),
@@ -427,7 +432,13 @@ class HardcoverScout(APIScout):
         return {
             # isbn: the edition the caller already holds (the narrator repair passes it), so
             # that exact edition is selected when Hardcover lists it.
-            **self._book_to_metadata(book, format_val, asked=title, isbn=kwargs.get("isbn")),
+            **self._book_to_metadata(
+                book,
+                format_val,
+                asked=title,
+                isbn=kwargs.get("isbn"),
+                edition_only=kwargs.get("edition_only") is True,
+            ),
             # Not defaulted: a hit that carries no series data must not read as "in no series".
             "series_names": hit.get("series_names"),
             "series_position": hit.get("featured_series_position"),
@@ -528,9 +539,15 @@ class HardcoverScout(APIScout):
                         }
                     }"""
 
-    def _fetch_book(self, book_id: int, *, audio: bool = False, series: bool = True) -> dict | None:
-        """The book, its tags, its series links and its most-used English editions, in one
-        request.
+    # How many editions with no language are asked for beside the 40 English ones. They come
+    # most-used first, and the books that need them have few editions (GH #304).
+    _UNLABELLED_EDITIONS = 20
+
+    def _fetch_book(
+        self, book_id: int, *, audio: bool = False, series: bool = True, unlabelled: bool = True
+    ) -> dict | None:
+        """The book, its tags, its series links, its most-used English editions and its
+        most-used editions with no language set, in one request.
 
         Args:
             book_id: Hardcover's book id.
@@ -540,11 +557,32 @@ class HardcoverScout(APIScout):
                 editions whatever their language field says (it is often empty on audio).
             series: Ask for the book's series links (GH #300). The returned book has no
                 `book_series` key when this part was left out.
+            unlabelled: Ask for the editions with no language (GH #304). The returned book
+                has no `unlabelled_editions` key when this part was left out.
         """
         # Editions: English only, most-used first, bounded. Unfiltered, a popular book returns
         # hundreds of editions in no useful order (582 for Harry Potter, the first one
         # Portuguese), and the old "first edition" fallback stored a translation's ISBN.
+        #
+        # GH #304: and, as a list of their own, the most-used editions whose language is not
+        # set. Hardcover leaves it empty on many editions (live, 2026-12-24: the only ebook
+        # edition of "A Bargain So Bloody", with 74 of the book's 75 users), and the English
+        # filter never returns those. A list of their own, so that no English edition is
+        # pushed out of the 40 by one of them; `_pick_edition` decides which of them may be
+        # used. `language_id: {_is_null: true}` answered live on 2026-12-24.
         edition_credits = "contributions { author { name } contribution }" if audio else ""
+        edition_fields = f"""
+                        title
+                        isbn_13
+                        edition_format
+                        pages
+                        audio_seconds
+                        release_date
+                        users_count
+                        country {{ name }}
+                        language {{ code2 }}
+                        reading_format {{ format }}
+                        {edition_credits}"""
         # reading_format_id 2 is Hardcover's "Listened" class.
         audio_editions = (
             """
@@ -563,6 +601,17 @@ class HardcoverScout(APIScout):
             if audio
             else ""
         )
+        unlabelled_editions = (
+            f"""
+                    unlabelled_editions: editions(
+                        where: {{language_id: {{_is_null: true}}}}
+                        order_by: {{users_count: desc}}
+                        limit: {self._UNLABELLED_EDITIONS}
+                    ) {{{edition_fields}
+                    }}"""
+            if unlabelled
+            else ""
+        )
         query = f"""
             query GetBook($id: Int!) {{
                 books(where: {{id: {{_eq: $id}}}}) {{
@@ -577,23 +626,23 @@ class HardcoverScout(APIScout):
                         where: {{language: {{code2: {{_eq: "en"}}}}}}
                         order_by: {{users_count: desc}}
                         limit: 40
-                    ) {{
-                        title
-                        isbn_13
-                        edition_format
-                        pages
-                        audio_seconds
-                        release_date
-                        users_count
-                        country {{ name }}
-                        language {{ code2 }}
-                        reading_format {{ format }}
-                        {edition_credits}
-                    }}{audio_editions}{self._SERIES_LINKS if series else ""}
+                    ) {{{edition_fields}
+                    }}{unlabelled_editions}{audio_editions}{self._SERIES_LINKS if series else ""}
                 }}
             }}
         """
         data = self._graphql(query, {"id": book_id})
+        if unlabelled and not isinstance(data.get("books"), list):
+            # Hardcover answered, but refused the query (GraphQL `errors`) or held no data.
+            # The newest optional part goes first: a change at Hardcover to how an edition
+            # with no language is asked for then costs those editions, not the record, its
+            # series links or its narrators. The requests below are all sent without it.
+            # Worst case: one request more than before #304 (five for an audiobook).
+            logger.warning(
+                "Hardcover book %s: the query returned no data; retrying without the editions that have no language",
+                book_id,
+            )
+            return self._fetch_book(book_id, audio=audio, series=series, unlabelled=False)
         if series and audio and not isinstance(data.get("books"), list):
             # Hardcover answered, but refused the query (GraphQL `errors`) or held no data,
             # and the query had both optional parts. The series part goes first: a change to
@@ -601,19 +650,19 @@ class HardcoverScout(APIScout):
             # still asked for. If THAT request fails too, the audio part was the cause (or
             # both were), and the branch below asks for the series part again without it.
             logger.warning("Hardcover book %s: the query returned no data; retrying with fewer parts", book_id)
-            return self._fetch_book(book_id, audio=True, series=False)
+            return self._fetch_book(book_id, audio=True, series=False, unlabelled=False)
         if audio and not isinstance(data.get("books"), list):
             # The audio fields were refused (or there was no data): ask once more without
             # them, so the ISBN, length, description and tags still arrive (no narrators),
             # and WITH the series links, which the request above was sent without. A request
             # that got no answer at all raised in `_graphql` and is never retried as a
-            # thinner query. Worst case for an audiobook: four requests (both parts,
-            # without series, without audio, plain).
+            # thinner query. Worst case for an audiobook: five requests (every part,
+            # without the unlabelled editions, without series, without audio, plain).
             logger.warning("Hardcover book %s: the audiobook query returned no data; retrying without it", book_id)
-            return self._fetch_book(book_id, audio=False, series=True)
+            return self._fetch_book(book_id, audio=False, series=True, unlabelled=False)
         if series and not isinstance(data.get("books"), list):
             logger.warning("Hardcover book %s: the query returned no data; retrying without its series links", book_id)
-            return self._fetch_book(book_id, audio=False, series=False)
+            return self._fetch_book(book_id, audio=False, series=False, unlabelled=False)
         books = data.get("books") or []
         return books[0] if books else None
 
@@ -665,11 +714,37 @@ class HardcoverScout(APIScout):
         (`is_other_production`) is chosen only when no other audio edition exists, since its
         length, ISBN and cast describe another recording (GH #236 follow-up to ADR-090; live,
         Good Omens' most-used audio edition is the BBC Radio 4 dramatisation). Then: one that
-        has an ISBN first, then the exact format ("Paperback" over "Hardcover"), then a US
-        edition, then the most used. No fallback to another medium or language: its ISBN,
-        pages-as-printed and date would describe a different edition.
+        has an ISBN first, then one Hardcover labels English, then the exact format
+        ("Paperback" over "Hardcover"), then a US edition, then the most used. No fallback to
+        another medium or language: its ISBN, pages-as-printed and date would describe a
+        different edition.
+
+        GH #304: an edition with NO language (`unlabelled_editions`) is a candidate only when
+        it reads as this book in English, by the rule the Open Library scout has for such
+        editions (`OpenLibraryScout._is_this_book`): its title is the title asked for (as
+        asked or as searched) or the book's own, a direct match (`record_guard.title_tier`; a
+        subtitle match is not enough, "Dune: Der Wüstenplanet" has that shape); and its
+        ISBN, if it has one, is in an English-language registration group. `english_isbn` on
+        the stored value is not enough here. Live (2026-12-24), Harry Potter's unlabelled
+        editions include a Russian ebook (9781781109571) and a German edition
+        (9780685360958) under 978-1 and 978-0, and an edition's pages and date are never
+        checked by it. Residual: a translation that keeps the title exactly and has no ISBN,
+        or one in an English group, passes; it loses to any edition labelled English that
+        has an ISBN, and its ISBN still goes through the second-source check
+        (scouts/isbn_check.py).
         """
         want = medium(format_val)
+        asked_as = (asked, search_title(asked) if isinstance(asked, str) else None, book.get("title"))
+        names = [name for name in dict.fromkeys(asked_as) if isinstance(name, str) and name.strip()]
+
+        def labelled_english(e: dict) -> bool:
+            language = e.get("language")
+            return isinstance(language, dict) and language.get("code2") == "en"
+
+        def reads_as_the_book_in_english(e: dict) -> bool:
+            if e.get("isbn_13") and not english_isbn(e.get("isbn_13")):
+                return False
+            return any(title_tier(e.get("title"), name)[0] == DIRECT for name in names)
 
         def same_format(edition_format: object, asked_format: object) -> bool:
             # "Trade Paperback" is the paperback asked for (core.formats, ADR-074).
@@ -686,17 +761,21 @@ class HardcoverScout(APIScout):
                 return False
             # An edition row of a book can be a boxed set that contains it (seen live under
             # Harry Potter: "Harry Potter Books 1-7 Special Edition Boxed Set").
-            return not is_derivative(e.get("title"), asked)
+            if is_derivative(e.get("title"), asked):
+                return False
+            return labelled_english(e) or reads_as_the_book_in_english(e)
 
         def rank(e: dict) -> tuple:
             return (
                 bool(english_isbn(e.get("isbn_13"))),
+                labelled_english(e),
                 same_format(e.get("edition_format"), format_val),
                 ((e.get("country") or {}).get("name")) == "United States of America",
                 e.get("users_count") or 0,
             )
 
-        candidates = [e for e in (book.get("editions") or []) if want and fits(e)]
+        editions = [*(book.get("editions") or []), *(book.get("unlabelled_editions") or [])]
+        candidates = [e for e in editions if want and fits(e)]
         wanted_isbn = english_isbn(isbn)
         if matched := [e for e in candidates if wanted_isbn and english_isbn(e.get("isbn_13")) == wanted_isbn]:
             return max(matched, key=rank)
@@ -752,8 +831,28 @@ class HardcoverScout(APIScout):
         return names, (BOOK_CREDIT if names else None)
 
     def _book_to_metadata(
-        self, book: dict, format_val: str, *, asked: str | None = None, isbn: str | None = None
+        self,
+        book: dict,
+        format_val: str,
+        *,
+        asked: str | None = None,
+        isbn: str | None = None,
+        edition_only: bool = False,
     ) -> dict:
+        """The scout's record of a Hardcover book, for the format asked for.
+
+        Args:
+            book: The book as `_fetch_book` returned it.
+            format_val: The format asked for.
+            asked: The title asked for; the book's own when None.
+            isbn: The ISBN of the edition the caller already holds, if any (`_pick_edition`).
+            edition_only: The caller is filling ONE edition that already exists (the
+                completion pass, GH #304). The page count is then the selected edition's or
+                nothing. Otherwise (a new work's first edition) the book's own count stands
+                in when no edition was selected or the selected one has none (ADR-075). The
+                book's count is some edition's, often another medium's: live, the 497 pages
+                of "A Bargain So Bloody" are the paperback's and were stored on the ebook.
+        """
         asked_title = asked if asked is not None else (book.get("title") or "")
         selected = self._pick_edition(book, format_val, asked_title, isbn=isbn)
 
@@ -789,7 +888,7 @@ class HardcoverScout(APIScout):
             "selected_by_isbn": by_isbn,
             "selected_is_production": bool(audio and selected and is_other_production(selected, asked_title)),
             "edition_format": selected.get("edition_format"),
-            "page_count": selected.get("pages") or book.get("pages"),
+            "page_count": selected.get("pages") or (None if edition_only else book.get("pages")),
             "publication_date": edition_release,
             # The edition's date stands in for the work's only when it is a believable edition
             # date (GH #241): "0006-01-01" would otherwise become the work's year 6. The
@@ -965,6 +1064,11 @@ class ScoutManager:
             "genres": set(),
             "moods": set(),
             "source_priority": [],
+            # GH #304. The catalog sources among `source_priority`: each returned a record
+            # that the record guard accepted as this title by this author. The completion
+            # pass counts them to tell an Author credit the catalogs know from one they do
+            # not. A model's answer is not judged against the book and is never listed.
+            "catalog_sources": [],
             "narrator_names": [],
             # narrators.CATALOG or narrators.MODEL once a source supplied narrators: persist adds
             # a model's narrators only to an edition that has none.
@@ -1003,6 +1107,8 @@ class ScoutManager:
                 continue
 
             merged_data["source_priority"].append(scout.source_name)
+            if scout.catalog_record:
+                merged_data["catalog_sources"].append(scout.source_name)
 
             # GH #300. The series data of the first accepted record that has any; a refused
             # record never gets here. `series_links` is Hardcover's (a list, possibly empty;
