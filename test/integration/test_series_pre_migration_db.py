@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 
 from agentic_librarian.db.models import Author, Edition, Work, WorkContributor
@@ -35,10 +36,9 @@ pytestmark = pytest.mark.db_integration
 
 PRE = "a4ff97e8b8da"
 _ISBN = "9781039452275"
+_REPO = Path(__file__).resolve().parents[2]
 
-_spec = importlib.util.spec_from_file_location(
-    "clean_catalog", Path(__file__).resolve().parents[2] / "scripts" / "clean_catalog.py"
-)
+_spec = importlib.util.spec_from_file_location("clean_catalog", _REPO / "scripts" / "clean_catalog.py")
 clean_catalog = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(clean_catalog)
 
@@ -48,9 +48,15 @@ DISCWORLD = {"series_id": 1018, "name": "Discworld", "position": 8, "details": "
 @pytest.fixture
 def pre_migration(db_url, monkeypatch):
     """A manager on the test database taken back to the revision BEFORE e1f2a3b4c5d6, and
-    returned to head whatever the test did."""
+    returned to head whatever the test did.
+
+    The Alembic paths are absolute: a test here changes the working directory (the CLI writes
+    its reports under it), and this teardown runs before that is undone. With relative paths
+    the upgrade back to head failed there, and every later test met a database without the
+    series tables (this PR's first CI run)."""
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
-    cfg = Config("alembic.ini")
+    cfg = Config(str(_REPO / "alembic.ini"))
+    cfg.set_main_option("script_location", str(_REPO / "alembic"))
     cfg.set_main_option("sqlalchemy.url", db_url)
     command.downgrade(cfg, PRE)
     manager = DatabaseManager(db_url)
@@ -206,3 +212,18 @@ def test_the_dedup_gate_plans_on_the_pre_migration_schema(pre_migration):
         plan = db_.plan_dedup(session)
 
     assert isinstance(plan.summary(), dict)
+
+
+def test_the_database_is_back_at_head_after_the_tests_above(db_url):
+    """The fixture's promise, checked from outside it: a test that leaves the database at the
+    earlier revision breaks every test that runs after this file."""
+    manager = DatabaseManager(db_url)
+    try:
+        with manager.get_session() as session:
+            assert service.tables_exist(session) is True
+        cfg = Config(str(_REPO / "alembic.ini"))
+        cfg.set_main_option("script_location", str(_REPO / "alembic"))
+        head = ScriptDirectory.from_config(cfg).get_current_head()
+        assert _scalar(manager, "SELECT version_num FROM alembic_version") == head
+    finally:
+        manager.engine.dispose()
