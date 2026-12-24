@@ -5337,10 +5337,10 @@ first; renumber if the order changes.
     provider and key source today. A route that carries a key must not be `repr`'d into a log
     line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).
 
-### ADR-103: A book's series and positions are stored in `series` and `work_series`; one module writes them; a disagreement between the title's label and Hardcover is settled two-of-three with Open Library (2026-12-24)
+### ADR-104: A book's series and positions are stored in `series` and `work_series`; one module writes them; a disagreement between the title's label and Hardcover is settled two-of-three with Open Library (2026-12-24)
 
-Numbering: ADR-101 is the highest on main when written and draft PR #290 holds ADR-102;
-renumber if another PR lands first.
+Numbering: ADR-101 is the highest on main when written; draft PR #290 holds ADR-102 and
+PR #316 holds ADR-103. Renumber if another PR lands first.
 
 **Context:**
 - GH #300, slice 1 ("store it"), first PR. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
@@ -5383,10 +5383,15 @@ renumber if another PR lands first.
   advisory lock per key (namespace 300, sorted); the unique Hardcover id is the backstop.
 - The Hardcover scout asks for every series link in its book request and returns all of them
   (`series_links`); a link to a duplicate row is given as its canonical series only when the
-  canonical series came back. A refused series part is retried once without it, before the
-  audio part is dropped. The Open Library scout returns `open_library_series` (the work's link
-  and its editions' series text, from editions that are the book itself). The merge keeps both
-  from accepted records only.
+  canonical series came back. A refused book request is retried without its series part
+  first; for an audiobook, if that fails too the audio part was the cause, and the request
+  goes out without the audio part and WITH the series part, so a refused audio field does not
+  cost the book its series. Cost: a non-audio request is sent at most twice, an audiobook
+  request at most four times (both parts; without series; without audio; plain), where it was
+  once and twice before. The Open Library scout returns `open_library_series` (the work's
+  link, and its editions' series text from editions that are the book itself; `editions` is
+  None when the editions request failed, which is never read as "no edition names a series").
+  The merge keeps both from accepted records only.
 - The fast pass (`two_phase._plan_series`, no session open) compares each entry of the title's
   label (`title_match.series_label_entries`) with Hardcover's links (`series/compare.py`). A
   disagreement is "another position" or "another series". Open Library is then the third
@@ -5394,19 +5399,40 @@ renumber if another PR lands first.
   is stored for the book (for the disputed series only, when another entry of the label
   agrees) and a warning counts the open disputes. With no label, Hardcover's links are stored;
   with no Hardcover answer (no record, or a record with no series), the label's.
-- Persist writes the planned links last, inside a SAVEPOINT, and nothing the write raises
-  fails the add. The writer also checks that the tables exist and skips with a warning.
-- Works merge (`etl/series_link_merge.py`): a loser's link moves to the survivor, is dropped
-  (same place, or it has no position), or replaces the survivor's link that has no position;
-  each is a token of the reviewed report, and the apply re-decides and refuses on a
-  difference. Two works at different places of one series are listed under
-  `works_conflict_blocked` and never merged. The token block is `v3`.
+  - Open Library's claims are its work link; its editions' text when the work has no link or
+    the link gives no position; and the work's subjects, fetched (one request) only for
+    "another series" and only when no claim is about the label's series or one of
+    Hardcover's. Never for "another position": a subject cannot settle one.
+  - When Hardcover lists several series under the label's key ("Mistborn" and "The Mistborn
+    Saga") at positions the label disputes, no two agree, whatever Open Library says: nothing
+    tells which of them the label means.
+  - `source` on a stored link says who gave its PLACE. When Hardcover lists the series with
+    no position and the label supplies it (or supplies the end of a compilation's range), the
+    link is stored with source `title_label` and Hardcover's series id: the smallest change
+    that makes the row true. A later Hardcover answer at the same place then upgrades it like
+    any unsettled label link.
+- Persist flushes the book's own rows, then writes the planned links last inside a SAVEPOINT;
+  nothing the WRITER raises fails the add (an `SAWarning` excepted, and a failed flush is the
+  book's own error). The writer also checks that the tables exist and skips with a warning.
+- Works merge (`etl/series_link_merge.py`): a loser's link moves to the survivor, or one of
+  the two links to a shared series is kept and the other deleted. A link the operator wrote
+  or a second source settled is never deleted in favour of a weaker one; else the link with a
+  position is kept; else the stronger (`service.link_rank`: operator, settled, Hardcover,
+  label), and between equals the survivor's. Each operation is a token of the reviewed
+  report that carries both links as they are (place, source, who agreed), the report line
+  prints them, and the apply re-decides and refuses on a difference. Two works at different
+  places of one series are listed under `works_conflict_blocked` and never merged, promoted
+  pair or not. The token block is `v3`.
+- `record_guard.strip_labels` collapses whitespace and skips titles over 500 characters
+  before its patterns run (a long run of spaces took seconds per call, and the new edition
+  check calls it per edition).
 - Rollout: migrate, then merge (ADR-058; `docs/runbooks/series-store-rollout.md`).
 
 **Departures from the design, each the smallest that fit what the live checks showed:**
 - Open Library's opinion comes from the scout's own search and editions; the only added
-  request is the work record, and only when a label disagrees AND the record names no series.
-  The series record (`/series/OL...json`) is never fetched: the search gives the name.
+  request is the work record, and only when a label names another series AND no claim of the
+  record bears on it. The series record (`/series/OL...json`) is never fetched: the search
+  gives the name.
 - Edition text is read from every edition that is the book itself (the scout's title and
   language rule, any medium), not only the one chosen for its ISBN.
 - A `canonical_id` is followed only when the canonical series is returned.
@@ -5417,7 +5443,8 @@ renumber if another PR lands first.
   ("#1-3") or a compilation on either side is never stored as settled on its strength. A
   single volume and a compilation from the same position are different places, whether or
   not the compilation's range can be read (PR #317 review, both).
-- The works merge has a third operation (replace) for a survivor's link with no position.
+- The works merge has a third operation (replace), and decides which of two links to keep by
+  their source as well as their position.
 
 **Not in this PR (the rest of slice 1):** the backfill tool and its reports (existing works
 have no links until it runs), merging two series rows, the "order matters" decision (data
@@ -5435,6 +5462,16 @@ rule, scout question, owner's ruling), any reader-facing or Librarian change, ba
 - Open Library's free text is matched by key only: a sub-series' short name in a label
   ("City Watch") does not match Hardcover's long one and goes to the vote; "A Discworld
   novel" matches nothing. A subject never settles a position.
+- The vote's remaining blind spots all store nothing rather than something wrong: a position
+  dispute where Open Library gives the series without a position anywhere; several Hardcover
+  series under one key; editions that give both disputed positions; a failed editions or
+  subjects request (not settled).
+- A link whose place the label supplied carries Hardcover's series id and source
+  `title_label`: a reader of `source` alone cannot tell it from a link of a book Hardcover
+  does not know. `hardcover_series_id` on its series row is what tells them apart.
+- In a works merge, an operator's link with NO position is kept over a scout's link that has
+  one, and the position goes with the deleted link (shown in the report line). A replace keeps
+  the loser's row, so the kept link carries the loser's `created_at`.
 - A series row's name and size are as of its first write. Two id-less rows can be made for
   one series under names that fold to different keys; an adoption that changes a row's key is
   not serialized against a creator using the old key. An adoption that meets the Hardcover id
@@ -5444,8 +5481,11 @@ rule, scout question, owner's ruling), any reader-facing or Librarian change, ba
   the suite turns it into an error on purpose.
 - A stored position is never changed by a later answer, right or wrong, and nothing here
   records the difference.
-- A wrong link blocks a works merge that is right, and until the backfill tool exists only a
-  hand-written statement corrects a link.
+- A wrong link blocks a works merge that is right, even for a pair the operator promoted,
+  and until the backfill tool ships a reviewed link-correction operation only a hand-written
+  statement corrects a link. That operation must exist before the backfill populates links.
+- The rollout runbook has not been rehearsed: none of its steps was executed (it says so
+  and lists them).
 - A works-merge report written before this change is refused; a works merge after it must
   run from a checkout that has it.
 - Hardcover's `primary_books_count` is stored as given (1 for a 127-book list was seen).

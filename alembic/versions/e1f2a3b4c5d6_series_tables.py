@@ -1,4 +1,4 @@
-"""series_tables — a book's series and its position in each (GH #300, ADR-103).
+"""series_tables — a book's series and its position in each (GH #300, ADR-104).
 
 Revision ID: e1f2a3b4c5d6
 Revises: a4ff97e8b8da
@@ -25,8 +25,12 @@ merged, and that is what a later duplicate report looks for.
 
 Rule 11 (tools that run against the schema BEFORE this revision). No existing model gains a
 column or a relationship, so every existing tool keeps working unchanged on either side of
-it. The only code that names the new tables is `series/service.py` (the single writer) and
-`etl/series_link_merge.py`; both use explicit columns and ask whether the tables exist first.
+it. The only code that reads or writes their rows is `series/service.py` (the single writer),
+which `etl/series_link_merge.py` calls for the works merge; every statement names its columns
+and both ask whether the tables exist first. Two other places name the tables and never
+touch a row themselves: `db/models.py` declares them, and `evals/tables.py` lists both among
+the catalog tables the eval snapshot copies (the snapshot tool copies whichever of them the
+source database has and records the ones it lacks).
 test/integration/test_series_pre_migration_db.py drops both tables and runs an add of a book
 and a works-merge dry run and apply.
 

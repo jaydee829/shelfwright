@@ -1,4 +1,4 @@
-"""The series migration (e1f2a3b4c5d6, GH #300, ADR-103) against the models, without a
+"""The series migration (e1f2a3b4c5d6, GH #300, ADR-104) against the models, without a
 database. Executed in CI by the migration chain (test/integration/test_migrations.py, which
 also compares the migrated schema with the models) and by test_series_service_db.py."""
 

@@ -1031,7 +1031,7 @@ class TropeDigest(Base):
     )
 
 
-# GH #300 / ADR-103: a book's series and its position in each (migration e1f2a3b4c5d6). The
+# GH #300 / ADR-104: a book's series and its position in each (migration e1f2a3b4c5d6). The
 # only writer of both tables is series/service.py. The CHECK texts are pinned to the
 # migration's by test_series_migration.py (autogenerate does not compare CHECKs).
 SERIES_ORDER_DECIDERS = ("data", "scout", "owner")

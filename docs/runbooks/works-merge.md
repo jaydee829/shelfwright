@@ -15,8 +15,14 @@ approves the reviewed report before any apply.
 - **Series links (GH #300, since `v3`).** Once migration `e1f2a3b4c5d6` is applied, a work
   can be linked to series. The plan lists each work's series under it (`series of <id>: ...`)
   and, per cluster, what happens to each of a loser's links: `move to` the survivor (it is
-  not in that series), `drop` (the survivor has the series at the same place, or the loser's
-  link has no position), or move `replacing its link that has no position`. Two works at
+  not in that series), `drop` (the survivor keeps its own link to that series), or move
+  `replacing its link`. Each line prints both links with where they came from, e.g.
+  `at #3 [title_label]: move to <id>, replacing its link (no position [hardcover])`, so you
+  can see which link survives. A link the operator wrote or one a second source settled
+  (`agreed with ...`) is never deleted in favour of a weaker one; otherwise the link that
+  has a position is kept, then the stronger source (operator, settled, Hardcover, label).
+  The plan token of each line carries both links as they are, so a link whose position or
+  source changes after the review refuses the apply. Two works at
   DIFFERENT positions of one series are two books: the cluster is listed under
   `works_conflict_blocked` with a `CONFLICT:` line naming the series and both positions, and
   is never merged, promoted pair or not. If one of the two links is wrong, it has to be

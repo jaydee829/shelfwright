@@ -17,7 +17,7 @@ This file tracks work history and ticket references.
 - **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts
   keep the series data they fetch; a book added by the fast pass gets its links, a label that
   disagrees with Hardcover is settled two-of-three with Open Library; the works merge moves or
-  drops a loser's links and never merges two volumes (ADR-103).
+  drops a loser's links and never merges two volumes (ADR-104).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: Next PRs of slice 1: the links backfill tool and its runbook, the series merge,
   the "order matters" decision. Rollout: `docs/runbooks/series-store-rollout.md`.

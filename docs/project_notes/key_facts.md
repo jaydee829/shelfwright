@@ -418,7 +418,7 @@ This file tracks important project configuration, constants, and environment det
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
 
-## Series and positions (ADR-103, GH #300; first PR of slice 1, 2026-12-24)
+## Series and positions (ADR-104, GH #300; first PR of slice 1, 2026-12-24)
 - **Tables** (migration `e1f2a3b4c5d6`, additive): `series` (identity `hardcover_series_id`
   when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns not
   written yet, so every series counts as "order matters") and `work_series` (one row per
@@ -433,11 +433,16 @@ This file tracks important project configuration, constants, and environment det
 - **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
   canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
   to settle a disagreement (its search's `series_name`/`series_position`, its editions'
-  `series` text, then one `GET /works/{OLID}.json` for `series:` subjects). Google Books
+  `series` text, then one `GET /works/{OLID}.json` for `series:` subjects, asked only when a
+  label names a series Hardcover does not list and nothing else bears on it). Google Books
   carries no series field (checked 2026-12-24 with the app's key).
-- **Works merge**: moves, drops or replaces a loser's links (`etl/series_link_merge.py`),
-  never merges two works at different positions of one series (`works_conflict_blocked`),
-  report token block `v3`.
+- **`source` on a link** says who gave its place: a position the label supplied for a series
+  Hardcover listed without one is `title_label` on a row whose series has a Hardcover id.
+- **Works merge**: moves, drops or replaces a loser's links (`etl/series_link_merge.py`);
+  of two links to one series the stronger is kept (`series.service.link_rank`: operator,
+  settled, Hardcover, label; an operator's or settled link is never deleted for a weaker
+  one). Never merges two works at different positions of one series
+  (`works_conflict_blocked`). Report token block `v3`; a link token carries both links.
 - **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
   series), `series links not stored for work` (the write failed or the tables are missing;
   the book was kept).
