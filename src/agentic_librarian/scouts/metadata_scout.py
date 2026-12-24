@@ -38,7 +38,9 @@ from agentic_librarian.scouts.record_guard import (
     AUDIO,
     DIRECT,
     EBOOK,
+    ENGLISH_SPEAKING_COUNTRIES,
     PRINT,
+    author_listed,
     candidate_rank,
     contributor_names,
     english_isbn,
@@ -46,6 +48,7 @@ from agentic_librarian.scouts.record_guard import (
     is_direct_candidate,
     judge_record,
     medium,
+    names_another_language,
     person_key,
     record_title,
     search_title,
@@ -714,37 +717,30 @@ class HardcoverScout(APIScout):
         (`is_other_production`) is chosen only when no other audio edition exists, since its
         length, ISBN and cast describe another recording (GH #236 follow-up to ADR-090; live,
         Good Omens' most-used audio edition is the BBC Radio 4 dramatisation). Then: one that
-        has an ISBN first, then one Hardcover labels English, then the exact format
-        ("Paperback" over "Hardcover"), then a US edition, then the most used. No fallback to
-        another medium or language: its ISBN, pages-as-printed and date would describe a
-        different edition.
+        has an ISBN first, then the exact format ("Paperback" over "Hardcover"), then a US
+        edition, then the most used. No fallback to another medium or language: its ISBN,
+        pages-as-printed and date would describe a different edition.
 
-        GH #304: an edition with NO language (`unlabelled_editions`) is a candidate only when
-        it reads as this book in English, by the rule the Open Library scout has for such
-        editions (`OpenLibraryScout._is_this_book`): its title is the title asked for (as
-        asked or as searched) or the book's own, a direct match (`record_guard.title_tier`; a
-        subtitle match is not enough, "Dune: Der Wüstenplanet" has that shape); and its
-        ISBN, if it has one, is in an English-language registration group. `english_isbn` on
-        the stored value is not enough here. Live (2026-12-24), Harry Potter's unlabelled
-        editions include a Russian ebook (9781781109571) and a German edition
-        (9780685360958) under 978-1 and 978-0, and an edition's pages and date are never
-        checked by it. Residual: a translation that keeps the title exactly and has no ISBN,
-        or one in an English group, passes; it loses to any edition labelled English that
-        has an ISBN, and its ISBN still goes through the second-source check
-        (scouts/isbn_check.py).
+        GH #304: the editions with NO language (`unlabelled_editions`) are a FALLBACK. They
+        are looked at only when no edition of the English list fits the medium, so a book
+        that had such an edition gets the pick it got before. One of them is a candidate only
+        when everything it says reads as this book in English (`_reads_as_english`), and
+        among them the order is: an ISBN first, then the most used, then the exact format,
+        then a US edition. Use comes before format text here because most of these editions
+        carry no format text at all. `english_isbn` on the stored value is not enough for
+        them: live (2026-12-24), Harry Potter's unlabelled editions include a Russian ebook
+        (9781781109571) and a German edition (9780685360958) under 978-1 and 978-0, and an
+        edition's pages and date are never checked by it.
+
+        Residual: a translation that keeps the title exactly, with no language, no country,
+        no language bracket in its title, and no ISBN or one in an English group, is taken
+        when the book has no English-labelled edition in the medium. Its ISBN still goes
+        through the second-source check (scouts/isbn_check.py); its pages, date and length
+        do not.
         """
         want = medium(format_val)
-        asked_as = (asked, search_title(asked) if isinstance(asked, str) else None, book.get("title"))
-        names = [name for name in dict.fromkeys(asked_as) if isinstance(name, str) and name.strip()]
-
-        def labelled_english(e: dict) -> bool:
-            language = e.get("language")
-            return isinstance(language, dict) and language.get("code2") == "en"
-
-        def reads_as_the_book_in_english(e: dict) -> bool:
-            if e.get("isbn_13") and not english_isbn(e.get("isbn_13")):
-                return False
-            return any(title_tier(e.get("title"), name)[0] == DIRECT for name in names)
+        if not want:
+            return {}
 
         def same_format(edition_format: object, asked_format: object) -> bool:
             # "Trade Paperback" is the paperback asked for (core.formats, ADR-074).
@@ -761,27 +757,81 @@ class HardcoverScout(APIScout):
                 return False
             # An edition row of a book can be a boxed set that contains it (seen live under
             # Harry Potter: "Harry Potter Books 1-7 Special Edition Boxed Set").
-            if is_derivative(e.get("title"), asked):
-                return False
-            return labelled_english(e) or reads_as_the_book_in_english(e)
+            return not is_derivative(e.get("title"), asked)
+
+        def has_isbn(e: dict) -> bool:
+            return bool(english_isbn(e.get("isbn_13")))
+
+        def exact_format(e: dict) -> bool:
+            return same_format(e.get("edition_format"), format_val)
+
+        def from_the_us(e: dict) -> bool:
+            return ((e.get("country") or {}).get("name")) == "United States of America"
+
+        def users(e: dict) -> int:
+            return e.get("users_count") or 0
 
         def rank(e: dict) -> tuple:
-            return (
-                bool(english_isbn(e.get("isbn_13"))),
-                labelled_english(e),
-                same_format(e.get("edition_format"), format_val),
-                ((e.get("country") or {}).get("name")) == "United States of America",
-                e.get("users_count") or 0,
-            )
+            return (has_isbn(e), exact_format(e), from_the_us(e), users(e))
 
-        editions = [*(book.get("editions") or []), *(book.get("unlabelled_editions") or [])]
-        candidates = [e for e in editions if want and fits(e)]
+        def unlabelled_rank(e: dict) -> tuple:
+            return (has_isbn(e), users(e), exact_format(e), from_the_us(e))
+
+        candidates = [e for e in (book.get("editions") or []) if fits(e)]
+        if not candidates:
+            asked_as = (asked, search_title(asked) if isinstance(asked, str) else None, book.get("title"))
+            names = [name for name in dict.fromkeys(asked_as) if isinstance(name, str) and name.strip()]
+            candidates = [
+                e
+                for e in (book.get("unlabelled_editions") or [])
+                if fits(e) and HardcoverScout._reads_as_english(e, want, names)
+            ]
+            rank = unlabelled_rank
         wanted_isbn = english_isbn(isbn)
         if matched := [e for e in candidates if wanted_isbn and english_isbn(e.get("isbn_13")) == wanted_isbn]:
             return max(matched, key=rank)
         if want == AUDIO:
             candidates = [e for e in candidates if not is_other_production(e, asked)] or candidates
         return max(candidates, key=rank) if candidates else {}
+
+    @staticmethod
+    def _reads_as_english(edition: dict, want: str, names: list[str]) -> bool:
+        """Whether an edition Hardcover gives no language reads as the book in English. All of:
+
+        - It has no language at all (one with a language belongs to the English list).
+        - Its medium does not rest on the reading format "Read" alone. Hardcover files an
+          edition nobody described as "Read": live, the Russian Pottermore ebook
+          (9781781109571; Pottermore publishes no print) is "Read" with no format text, and so
+          are most of Harry Potter's unlabelled editions. A print edition must say so in its
+          format text. "Ebook" and "Listened" are set by someone and are taken as given.
+        - Its ISBN, if it has one, is in an English-language registration group.
+        - Its country, if it has one, is an English-speaking one
+          (`record_guard.ENGLISH_SPEAKING_COUNTRIES`).
+        - Its title does not name another language in a bracket ("Dune (German Edition)":
+          the title comparison drops a trailing bracket).
+        - Its title is one of `names` (the title asked for, as asked and as searched, and
+          the book's own), a direct match (`record_guard.title_tier`). A subtitle match is not
+          enough: "Dune: Der Wüstenplanet" has that shape. The Open Library scout has the
+          same title rule for such editions (`OpenLibraryScout._is_this_book`).
+
+        Args:
+            edition: An edition of `unlabelled_editions` that is in the medium asked for.
+            want: The medium asked for.
+            names: The titles the edition may carry.
+        """
+        if edition.get("language") is not None:
+            return False
+        if want == PRINT and medium(edition.get("edition_format")) != PRINT:
+            return False
+        if edition.get("isbn_13") and not english_isbn(edition.get("isbn_13")):
+            return False
+        country = (edition.get("country") or {}).get("name")
+        if country and country not in ENGLISH_SPEAKING_COUNTRIES:
+            return False
+        title = edition.get("title")
+        if names_another_language(title):
+            return False
+        return any(title_tier(title, name)[0] == DIRECT for name in names)
 
     @staticmethod
     def _narrator_credits(contributions: object) -> list[str]:
@@ -882,11 +932,15 @@ class HardcoverScout(APIScout):
             # Provenance, for a caller that must know which recording it is told about (the
             # narrator repair): where the narrators came from (SELECTED_EDITION, OTHER_EDITION,
             # BOOK_CREDIT or None), the selected edition's own ISBN (before any cross-check),
-            # whether the ISBN asked for selected it, and whether it is another production.
+            # whether the ISBN asked for selected it, whether it is another production, and
+            # (GH #304) whether Hardcover gives it no language: such an edition was taken on
+            # its title, ISBN group and country, which the narrator repair does not treat as
+            # verified.
             "narrators_from": names_from,
             "selected_edition_isbn": selected_isbn,
             "selected_by_isbn": by_isbn,
             "selected_is_production": bool(audio and selected and is_other_production(selected, asked_title)),
+            "selected_is_unlabelled": any(selected is e for e in book.get("unlabelled_editions") or []),
             "edition_format": selected.get("edition_format"),
             "page_count": selected.get("pages") or (None if edition_only else book.get("pages")),
             "publication_date": edition_release,
@@ -1056,28 +1110,27 @@ class ScoutManager:
         merged_data["narrator_names"] = narrators.usable_narrators(merged_data["narrator_names"] + new)
         merged_data["narrator_source"] = narrators.CATALOG if source == narrators.CATALOG else narrators.MODEL
 
-    def enrich(self, title: str, author: str, format: str = "Paperback", **kwargs) -> dict:
-        """Aggregates metadata from all registered scouts."""
-        merged_data = {
-            "title": title,
-            "contributors": [{"name": author, "role": "Author"}],
-            "genres": set(),
-            "moods": set(),
-            "source_priority": [],
-            # GH #304. The catalog sources among `source_priority`: each returned a record
-            # that the record guard accepted as this title by this author. The completion
-            # pass counts them to tell an Author credit the catalogs know from one they do
-            # not. A model's answer is not judged against the book and is never listed.
-            "catalog_sources": [],
-            "narrator_names": [],
-            # narrators.CATALOG or narrators.MODEL once a source supplied narrators: persist adds
-            # a model's narrators only to an edition that has none.
-            "narrator_source": None,
-            "enriched_tropes": [],
-        }
-        isbn_candidates: list[tuple[str, str]] = []
+    def collect(
+        self, title: str, author: str, format: str = "Paperback", *, catalog: bool | None = None, **kwargs
+    ) -> list[tuple[BaseScout, dict]]:
+        """Ask the registered scouts and return each one's answer, unjudged and unmerged.
 
+        Args:
+            title: The title asked for.
+            author: The author asked for.
+            format: The format asked for. An audiobook-only scout is not asked for another.
+            catalog: True: only the catalog sources (`catalog_record`). False: only the
+                others (the model scouts). None: every scout.
+            **kwargs: Passed to each scout's `search` (`isbn`, `edition_only`).
+
+        Returns:
+            (scout, answer) in priority order, for every scout that answered with something.
+            A scout that failed is reported and left out, as one that found nothing is.
+        """
+        found: list[tuple[BaseScout, dict]] = []
         for scout, _ in self.scouts:
+            if catalog is not None and scout.catalog_record is not catalog:
+                continue
             # Skip audiobook-only scouts if format is not audiobook
             if isinstance(scout, DirectKnowledgeScout) and "audiobook" not in format.lower():
                 continue
@@ -1087,9 +1140,73 @@ class ScoutManager:
             except Exception as e:  # noqa: BLE001 - one scout's failure must not discard the others' data
                 print(f"Warning: {scout.source_name} scout failed: {e}")
                 continue
-            if not res:
-                continue
+            if res:
+                found.append((scout, res))
+        return found
 
+    def supporting(self, found: list[tuple[BaseScout, dict]], *, title: str, author: str) -> list[tuple[int, str]]:
+        """The catalog sources that stand behind `author` as an author of `title` (GH #304).
+
+        A source counts when its record is accepted as the book (`judge_record`) AND lists
+        `author` among its contributors. The second part matters: the guard accepts a record
+        that lists no contributors under any author, which says nothing about a credit.
+
+        Args:
+            found: What `collect` returned when asked under `author`.
+            title: The title asked for.
+            author: The Author credit asked under.
+
+        Returns:
+            (place in this manager's priority order, source name), best first, each source
+            name once.
+        """
+        places = {id(scout): place for place, (scout, _) in enumerate(self.scouts)}
+        support: dict[str, int] = {}
+        for scout, res in found:
+            if not scout.catalog_record or judge_record(res, title=title, author=author) is not None:
+                continue
+            if author_listed(author, contributor_names(res)) is not True:
+                continue
+            place = places.get(id(scout), len(places))
+            support[scout.source_name] = min(place, support.get(scout.source_name, place))
+        return sorted((place, name) for name, place in support.items())
+
+    def enrich(self, title: str, author: str, format: str = "Paperback", **kwargs) -> dict:
+        """Aggregates metadata from all registered scouts."""
+        found = self.collect(title, author, format, **kwargs)
+        return self.merge(found, title=title, author=author, format=format)
+
+    def merge(self, found: list[tuple[BaseScout, dict]], *, title: str, author: str, format: str = "Paperback") -> dict:
+        """Judge and merge the scouts' answers into one row.
+
+        Args:
+            found: (scout, answer) pairs from `collect`, from one call or several (the
+                completion pass asks the catalog sources and the model scouts apart, GH #304).
+                Merged in this manager's priority order whatever order they arrive in.
+            title: The title asked for.
+            author: The author asked for.
+            format: The format asked for.
+
+        Returns:
+            The merged row, or {} when no answer was merged (GH #98).
+        """
+        places = {id(scout): place for place, (scout, _) in enumerate(self.scouts)}
+        found = sorted(found, key=lambda pair: places.get(id(pair[0]), len(places)))
+        merged_data = {
+            "title": title,
+            "contributors": [{"name": author, "role": "Author"}],
+            "genres": set(),
+            "moods": set(),
+            "source_priority": [],
+            "narrator_names": [],
+            # narrators.CATALOG or narrators.MODEL once a source supplied narrators: persist adds
+            # a model's narrators only to an edition that has none.
+            "narrator_source": None,
+            "enriched_tropes": [],
+        }
+        isbn_candidates: list[tuple[str, str]] = []
+
+        for scout, res in found:
             refusal = judge_record(res, title=title, author=author)
             agrees = refusal is None
             if scout.catalog_record and not agrees:
@@ -1107,8 +1224,6 @@ class ScoutManager:
                 continue
 
             merged_data["source_priority"].append(scout.source_name)
-            if scout.catalog_record:
-                merged_data["catalog_sources"].append(scout.source_name)
 
             # GH #300. The series data of the first accepted record that has any; a refused
             # record never gets here. `series_links` is Hardcover's (a list, possibly empty;

@@ -51,11 +51,18 @@ something missing (a date, a page count). They are left alone for the same reaso
 - **Every fill** asks the catalog sources (Hardcover first, then Google Books and Open
   Library) and writes what they return onto the edition: ISBN, page count or length, a
   publication date if it has none. The page count is only ever one of an edition in that
-  format: when no source has such an edition, none is stored (the book's own count is
-  another edition's). A work with several Author credits is asked about under each, at most
-  three, until two catalog sources accept one; each is another round of the sources, and
-  for an audiobook another model call. If the rounds so far took more than 90 seconds and a
-  credit is still to ask, the fill stores nothing and its line says `empty`.
+  medium (print, ebook or audio; a paperback's fill can store a hardcover's count): when no
+  source has such an edition, none is stored (the book's own count is another edition's).
+  A work with ONE Author credit is filled in one round, as before. A work with several has
+  its credit chosen first: the catalog sources alone are asked under each, in name order, at
+  most three, until two of them stand behind one; each is another round of requests to the
+  catalog sources and no model call. If those rounds took more than 90 seconds and a credit
+  is still to ask, the fill goes on under the best credit so far when a catalog source
+  stands behind it; when none does, it stores nothing and its line says `empty`.
+- **A fill redelivered more than twice is given up.** The queue redelivers a fill that
+  answered an error or outran the request. On its third redelivery the service does not run
+  it: it answers 200, and the line says `gave_up`. The edition is as the last attempt left
+  it; if it is still empty, the next dry run plans it.
 - **An audiobook's fill** also asks the grounded model for the narrators and the length
   (one call, two if the first answer has to be asked for again) and links the narrators,
   creating narrator rows that do not exist yet.
@@ -259,7 +266,7 @@ task). Each fill that ran leaves one structured line in the service log, written
 same way):
 
 ```
-{"format": "<format>", "message": "edition_completion", "severity": "INFO", "status": "<done|empty|missing>", "work_id": "<work id>"}
+{"format": "<format>", "message": "edition_completion", "severity": "INFO", "status": "<done|empty|missing|gave_up>", "work_id": "<work id>"}
 ```
 
 ```bash
@@ -269,8 +276,10 @@ gcloud logging read 'jsonPayload.message="edition_completion"' --freshness=2h --
 
 A task the service deferred over budget writes no line until it runs, the next day.
 
-`done`: details were stored. `empty`: no source returned anything; the edition is as it
-was. `missing`: the work or edition was gone (merged or deleted since the apply). Match the
+`done`: details were stored. `empty`: no source returned anything (or, for a work with
+several Author credits, the choosing ran out of time with no catalog source behind a credit);
+the edition is as it was. `missing`: the work or edition was gone (merged or deleted since
+the apply). `gave_up`: the task had been redelivered more than twice and was not run. Match the
 work ids against the apply's output. After a `--limit` run, also look at two or three of
 the filled editions in the app before planning the rest: the right book's ISBN, a sensible
 page count or length, the right narrator.

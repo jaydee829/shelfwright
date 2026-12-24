@@ -2490,12 +2490,25 @@ This file documents key architectural decisions, their context, and trade-offs.
     then the exact format, then a US edition, then the most used. With none, the ISBN,
     edition date and audio minutes stay blank and the page count is the book's own.
     Amended 2026-12-24 (GH #304): the query also asks for the 20 most-used editions with
-    NO language, as a list of its own. One is a candidate only when its title is the
-    book's (a direct match) and its ISBN, if any, is in an English-language group; an
-    edition labelled English ranks above it once both have, or both lack, an ISBN. And the
-    book's own page count is used only for a NEW work's first edition: the completion
-    pass (`edition_only`) takes a page count only from an edition of the format it fills,
-    from Hardcover and from Google Books alike.
+    NO language, as a list of its own. They are a FALLBACK: looked at only when no edition
+    of the English list fits the medium asked for, so a book that had such an edition
+    keeps the pick it had, for every caller (the fast pass, imports, the narrator repair,
+    the completion pass). One of them is a candidate only when all of these hold: its
+    title is the book's (a direct match with the title asked for or Hardcover's own, and
+    no bracket naming another language: "Dune (German Edition)"); its ISBN, if any, is in
+    an English-language group; its country, if any, is an English-speaking one
+    (`record_guard.ENGLISH_SPEAKING_COUNTRIES`); and, for a print edition, its format text
+    says print (Hardcover files an edition nobody described as "Read": live, a Russian
+    Pottermore ebook). Among them: one with an ISBN first, then the most used, then the
+    exact format, then a US edition. The record says when the selected edition was one of
+    these (`selected_is_unlabelled`), and the narrator repair never treats such a pick as
+    a verified fill. Residual: a translation that keeps the title exactly and carries no
+    language, no country, no language bracket, and no ISBN or one in an English group is
+    taken when the book has no English-labelled edition in the medium. And the book's own
+    page count is used only for a NEW work's first edition: the completion pass
+    (`edition_only`) takes a page count only from an edition in the MEDIUM of the format
+    it fills (print, ebook or audio: a paperback fill can store a hardcover's count), from
+    Hardcover and from Google Books alike.
   - Google Books: a volume is one edition. Its ISBN is kept only when the volume is English
     and `saleInfo.isEbook` matches the medium asked for; never for an audiobook.
   - Last check, for every source and medium (`record_guard.english_isbn`, applied in both
@@ -5503,8 +5516,12 @@ ADR-102. Renumber if another PR lands first.
   cost the book its series. Cost: a non-audio request is sent at most twice, an audiobook
   request at most four times (both parts; without series; without audio; plain), where it was
   once and twice before. Amended 2026-12-24 (GH #304): the request has a third optional
-  part, the editions with no language, and a refused request drops that part first, so a
-  change to it costs neither the series nor the audio part; at most three and five requests.
+  part, the editions with no language. A refused request drops that part first and never
+  asks for it again, so a change to it at Hardcover costs neither the series nor the audio
+  part. The other side of that: a refused series or audio part now also costs the
+  unlabelled editions of that request. Book requests sent, by what Hardcover refuses:
+  nothing, 1; the unlabelled part, 2; the series part, 3; the audio part, 4; everything, 3
+  for a non-audio request and 5 for an audiobook.
   The Open Library scout returns `open_library_series` (the work's
   link, and its editions' series text from editions that are the book itself; `editions` is
   None when the editions request failed, which is never read as "no edition names a series").

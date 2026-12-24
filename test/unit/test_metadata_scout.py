@@ -267,8 +267,6 @@ def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):
                     "genres": [{"tagSlug": "romance"}],
                     "editions": [
                         {
-                            "title": "The Spanish Love Deception",
-                            "language": {"code2": "en"},
                             "isbn_13": "9781250000001",
                             "edition_format": "Hardcover",
                             "pages": 500,
@@ -277,8 +275,6 @@ def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):
                             "country": {"name": "United Kingdom"},
                         },
                         {
-                            "title": "The Spanish Love Deception",
-                            "language": {"code2": "en"},
                             "isbn_13": "9781250000002",
                             "edition_format": "Paperback",
                             "pages": 488,

@@ -3,9 +3,9 @@
 Both API scouts search by words and can hand back a different book: a more-read series opener
 for a sequel, a first hit that only shares a word, a study guide. Before this guard that
 book's ISBN, page count, description and genres landed on the work asked for, and prod ended
-up with one ISBN on several works. `ScoutManager.enrich` is the only place a scout record
-enters a persisted row; it asks `judge_record` about each catalog source's record and
-discards, whole, a record that is refused. A refusal of every source means "book not found",
+up with one ISBN on several works. `ScoutManager.merge` (the second half of `enrich`) is the
+only place a scout record enters a persisted row; it asks `judge_record` about each catalog
+source's record and discards, whole, a record that is refused. A refusal of every source means "book not found",
 so the rule has to accept the ways one book's title is commonly written. The shapes below
 were checked against live Hardcover and Google Books responses (test/data/scout_live).
 
@@ -489,3 +489,43 @@ def english_isbn(isbn: object) -> str | None:
     if len(digits) != 13 or not digits.isdigit() or not digits.startswith(_ENGLISH_ISBN_PREFIXES):
         return None
     return digits
+
+
+# --- an edition whose source gives it no language (GH #304) ------------------------------------
+#
+# Hardcover leaves the language empty on many editions. Its country names are the ones it sends
+# (seen in test/data/scout_live). Short on purpose: an English edition published anywhere else
+# is refused with the translations, which costs a detail and never stores a wrong one.
+ENGLISH_SPEAKING_COUNTRIES = frozenset(
+    {
+        "United States of America",
+        "United Kingdom of Great Britain and Northern Ireland",
+        "United Kingdom",
+        "Canada",
+        "Australia",
+        "New Zealand",
+        "Ireland",
+    }
+)
+
+# Languages a translation's title names in a bracket: "Dune (German Edition)". A list, like the
+# derivative words: a language that is not on it is not recognised.
+_OTHER_LANGUAGES = (
+    "afrikaans|arabic|bulgarian|catalan|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek"
+    "|hebrew|hindi|hungarian|icelandic|indonesian|irish|italian|japanese|korean|latin|latvian|lithuanian|norwegian"
+    "|persian|polish|portuguese|romanian|russian|scots|serbian|slovak|slovenian|spanish|swedish|thai|turkish"
+    "|ukrainian|vietnamese|welsh"
+)
+_OTHER_LANGUAGE_BRACKET = re.compile(
+    rf"[(\[][^()\[\]]*\b(?:{_OTHER_LANGUAGES})(?:[\s-]+language)?\s+(?:edition|translation|version)\b[^()\[\]]*[)\]]",
+    re.IGNORECASE,
+)
+
+
+def names_another_language(title: object) -> bool:
+    """Whether a title says, in a bracket, that it is an edition in a language other than
+    English: "Dune (German Edition)", "Dune [Spanish Edition]". The title comparison drops a
+    trailing bracket (`title_tier`), so without this such an edition is the book itself."""
+    return (
+        isinstance(title, str) and len(title) <= MAX_LABEL_TITLE_CHARS and bool(_OTHER_LANGUAGE_BRACKET.search(title))
+    )

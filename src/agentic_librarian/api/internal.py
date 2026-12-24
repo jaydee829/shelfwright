@@ -184,11 +184,21 @@ def enrich(
     return {"work_id": str(work_id), "status": "enriched"}
 
 
+# A fill is redelivered when it answers outside 200-299 ('missing', a persist or database
+# error) or outruns the request timeout. Each redelivery runs its scouts again, for an
+# audiobook the model call too, and a pass that always overruns would do so on every one of
+# the queue's twelve attempts. Two redeliveries are allowed, as for the style scout; after
+# that the task is given up. A reader-chosen edition that is still empty is planned the next
+# time an operator runs the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
+EDITION_FILL_GIVE_UP_AFTER_RETRIES = 2
+
+
 @router.post("/internal/complete-edition/{work_id}")
 def complete_edition(
     work_id: UUID,
     format: str = Query(..., max_length=50),  # noqa: B008
     authorization: str | None = Header(None),  # noqa: B008
+    x_cloudtasks_taskretrycount: str | None = Header(None),  # noqa: B008
     user_id: UUID | None = Query(None),  # noqa: B008
 ):
     """Format-completion pass target (history-format-edit spec; since GH #304 also queued
@@ -200,6 +210,11 @@ def complete_edition(
     observed on this queue), up to the queue's --max-attempts=12 (infra/08-cloud-tasks.sh).
     Each redelivery of a 'missing' is one short read and no scout call.
 
+    A task past EDITION_FILL_GIVE_UP_AFTER_RETRIES redeliveries (Cloud Tasks' retry-count
+    header) is not run: 'gave_up' → 200, which stops the queue, and the completion line
+    carries that status. The count is read before the budget, so a given-up task is never
+    deferred as a new one.
+
     'empty' INCLUDES the all-scouts-failed case: ScoutManager.enrich swallows each scout's
     exception internally and returns {} when nobody contributed (the GH #98 guard), so a
     transient outage of every scout resolves to 'empty' → 200, NOT to a retry. That is
@@ -210,6 +225,15 @@ def complete_edition(
     A 500 → normal Cloud Tasks retry only fires for a failure OUTSIDE the scout manager
     (persist/DB error) propagating uncaught, never for the scouts merely finding nothing."""
     _require_queue_caller(authorization)
+    try:
+        retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0
+    except ValueError:
+        retry_count = 0
+    if retry_count > EDITION_FILL_GIVE_UP_AFTER_RETRIES:
+        # No reader in either line.
+        logger.warning("edition fill gave up after %d redeliveries: work_id=%s format=%s", retry_count, work_id, format)
+        search_log.log_edition_completion(work_id=work_id, fmt=format, status="gave_up")
+        return {"work_id": str(work_id), "format": format, "status": "gave_up"}
     allowed, why = budgets.enrichment_allowed(user_id)
     if not allowed:
         when = budgets.next_utc_day_start_with_jitter()

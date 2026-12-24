@@ -3,7 +3,7 @@
 Session discipline (#94), status contract, and what is merged. No style is scouted in the
 pass itself (GH #72): for an audiobook the evidence style scout is requested afterwards."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from uuid import uuid4
 
 import pytest
@@ -57,14 +57,11 @@ def _wire(monkeypatch, *, work, edition, enriched, state=None):
 
 
 def test_scouts_run_outside_any_session(monkeypatch):
-    # Two Author credits: the scouts are asked once for each (GH #304), every time with no
-    # session open.
-    work = _work_double(authors=("A", "B"))
-    state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    seen = []
-    scout_mgr.enrich.side_effect = lambda **kw: seen.append(state["open"]) or {}
+    state, scout_mgr = _wire(monkeypatch, work=_work_double(), edition=MagicMock(), enriched={})
+    seen = {}
+    scout_mgr.enrich.side_effect = lambda **kw: seen.setdefault("open_during_scout", state["open"]) or {}
     assert two_phase.complete_edition(uuid4(), "ebook") == "empty"
-    assert seen == [0, 0]  # THE #94 assertion, for each scout call
+    assert seen["open_during_scout"] == 0  # THE #94 assertion
 
 
 @pytest.mark.parametrize(
@@ -240,57 +237,125 @@ def test_edition_deleted_mid_pass_returns_missing_without_merge(monkeypatch):
 # The Cinder canary: the work is credited to its author and, wrongly, to a publisher. The pass
 # asked under whichever credit the database returned first; under the publisher the catalog
 # sources' records are refused (another author's) and the fill kept no ISBN and no date.
+#
+# A work with ONE Author credit is filled as it always was: one full pass. A work with several
+# has its credit chosen first, by the catalog sources alone, and then the model scouts are
+# asked once, under the chosen credit (review of PR #318).
 PUBLISHER = "Aardvark Learning Corporation"  # sorts before the author: the unlucky order
 REAL_AUTHOR = "Marissa Meyer"
-
-MODEL_ONLY = {
-    "audio_minutes": 606,
-    "narrator_names": ["Rebecca Soler"],
-    "narrator_source": "model",
-    "source_priority": ["DirectKnowledgeScout"],
-    "catalog_sources": [],
-}
-ALL_SOURCES = {
-    "isbn_13": "9781427215000",
-    "publication_date": "2012-01-01",
-    "audio_minutes": 606,
-    "narrator_names": ["Rebecca Soler"],
-    "narrator_source": "catalog",
-    "source_priority": ["HardcoverScout", "GoogleBooksScout", "OpenLibraryScout", "DirectKnowledgeScout"],
-    "catalog_sources": ["HardcoverScout", "GoogleBooksScout", "OpenLibraryScout"],
-}
+BOOK = "Cinder"
 
 
-def _answers(scout_mgr, by_author: dict) -> list[dict]:
-    """Make the scouts answer by the author asked under; returns every call's arguments."""
-    calls = []
+def test_a_work_with_one_author_credit_is_one_full_pass_and_no_choosing(monkeypatch, merged):
+    enriched = {"isbn_13": "9780000000001", "narrator_names": [], "source_priority": ["HardcoverScout"]}
+    _state, scout_mgr = _wire(
+        monkeypatch, work=_work_double(BOOK, (REAL_AUTHOR,)), edition=MagicMock(), enriched=enriched
+    )
+    monkeypatch.setattr(two_phase, "_clock", lambda: pytest.fail("a one-credit fill keeps no time"))
+    work_id = uuid4()
 
-    def enrich(**kwargs):
-        calls.append(kwargs)
-        return dict(by_author.get(kwargs["author"], {}))
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
 
-    scout_mgr.enrich.side_effect = enrich
-    return calls
-
-
-def _asked(calls: list[dict]) -> list[str]:
-    return [call["author"] for call in calls]
+    # Exactly the call the pass made before it knew about several credits, plus the keyword
+    # that keeps another edition's page count out.
+    assert scout_mgr.method_calls == [call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True)]
+    assert [kwargs["isbn_13"] for kwargs in merged] == ["9780000000001"]
 
 
-def _merge_of(work_id, fmt, enriched: dict) -> dict:
+def test_only_author_credits_count_and_each_name_once(monkeypatch, merged):
+    work = _work_double(BOOK, (REAL_AUTHOR,))
+    work.contributors += [_credit("Ivy Illustrator", role="Illustrator"), _credit(REAL_AUTHOR)]
+    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "empty"
+
+    # One name: the one-credit path, under that name.
+    assert scout_mgr.method_calls == [call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True)]
+    assert merged == []
+
+
+class _Source(metadata_scout.BaseScout):
+    """A scout that answers by the author asked under and records every call."""
+
+    def __init__(self, name: str, answers: dict, *, catalog: bool = True, on_call=None):
+        super().__init__(api_key=None)
+        self.source_name = name
+        self.catalog_record = catalog
+        self._answers = answers
+        self._on_call = on_call
+        self.asked: list[str] = []
+        self.kwargs: list[dict] = []
+
+    def search(self, title: str, author: str, **kwargs) -> dict:
+        assert title == BOOK
+        self.asked.append(author)
+        self.kwargs.append(kwargs)
+        if self._on_call:
+            self._on_call()
+        return dict(self._answers.get(author, {}))
+
+
+def _by(author: str, **details) -> dict:
+    """A catalog record of the book that lists `author`."""
+    return {"title": BOOK, "contributors": [{"name": author, "role": "Author"}], **details}
+
+
+MODEL_ANSWER = {"narrator_names": ["Rebecca Soler"], "audio_minutes": 606}
+
+
+class _Sources:
+    """The completion manager's four scouts, as stubs, behind a real ScoutManager."""
+
+    def __init__(self, monkeypatch, *, hardcover=None, google=None, open_library=None, model=None, on_hardcover=None):
+        self.hardcover = _Source("HardcoverScout", hardcover or {}, on_call=on_hardcover)
+        self.google = _Source("GoogleBooksScout", google or {})
+        self.open_library = _Source("OpenLibraryScout", open_library or {})
+        self.model = _Source("DirectKnowledgeScout", model or {}, catalog=False)
+        manager = metadata_scout.ScoutManager()
+        for priority, scout in enumerate((self.hardcover, self.google, self.open_library, self.model), start=1):
+            manager.register_scout(scout, priority=priority)
+        monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: manager)
+
+    @property
+    def catalog(self) -> tuple[_Source, _Source, _Source]:
+        return self.hardcover, self.google, self.open_library
+
+    def asked(self) -> dict[str, list[str]]:
+        return {scout.source_name: scout.asked for scout in (*self.catalog, self.model)}
+
+
+def _multi(monkeypatch, authors, **sources) -> _Sources:
+    work = _work_double(BOOK, authors)
+    state = {"open": 0}
+    fake_manager = MagicMock()
+    fake_manager.get_session = lambda: _FakeSession(state, work, MagicMock())
+    monkeypatch.setattr(two_phase, "db_manager", fake_manager)
+    wired = _Sources(monkeypatch, **sources)
+    wired.state = state
+    return wired
+
+
+def _merge_of(work_id, fmt, **values) -> dict:
     return {
         "work_id": work_id,
         "fmt": fmt,
-        "isbn_13": enriched.get("isbn_13"),
-        "page_count": enriched.get("page_count"),
-        "audio_minutes": enriched.get("audio_minutes"),
-        "publication_date": enriched.get("publication_date"),
-        "narrator_names": enriched.get("narrator_names", []),
-        "narrator_source": enriched.get("narrator_source"),
+        "isbn_13": None,
+        "page_count": None,
+        "audio_minutes": None,
+        "publication_date": None,
+        "narrator_names": [],
+        "narrator_source": None,
         "fill_missing_publication_date": True,
-        "metadata_sources": enriched.get("source_priority"),
-        "work_title": "Cinder",
+        "work_title": BOOK,
+        **values,
     }
+
+
+THREE_SOURCES = {
+    "hardcover": {REAL_AUTHOR: _by(REAL_AUTHOR, isbn_13="9781427215000", publication_date="2012-01-01")},
+    "google": {REAL_AUTHOR: _by(REAL_AUTHOR, page_count=400)},
+    "open_library": {REAL_AUTHOR: _by(REAL_AUTHOR, isbn_13="9781427215000")},
+}
 
 
 @pytest.mark.parametrize(
@@ -302,195 +367,320 @@ def _merge_of(work_id, fmt, enriched: dict) -> dict:
 )
 def test_a_wrong_author_credit_does_not_starve_the_fill(monkeypatch, merged, side_calls, caplog, stored_order):
     monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
-    work = _work_double(title="Cinder", authors=stored_order)
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {PUBLISHER: MODEL_ONLY, REAL_AUTHOR: ALL_SOURCES})
+    # The model answers under any name: it repeats what it is asked.
+    sources = _multi(
+        monkeypatch, stored_order, **THREE_SOURCES, model={PUBLISHER: MODEL_ANSWER, REAL_AUTHOR: MODEL_ANSWER}
+    )
     caplog.set_level("WARNING", logger=two_phase.__name__)
     work_id = uuid4()
 
     assert two_phase.complete_edition(work_id, "audiobook") == "done"
 
-    # Asked in name order whatever order the database returned the credits in, each time for
-    # the details of the one edition being filled.
-    assert calls == [
-        {"title": "Cinder", "author": PUBLISHER, "format": "audiobook", "edition_only": True},
-        {"title": "Cinder", "author": REAL_AUTHOR, "format": "audiobook", "edition_only": True},
+    # The catalog sources are asked under each credit in name order, whatever order the
+    # database returned them in, and not again for the credit chosen. The model is asked ONCE.
+    assert sources.asked() == {
+        "HardcoverScout": [PUBLISHER, REAL_AUTHOR],
+        "GoogleBooksScout": [PUBLISHER, REAL_AUTHOR],
+        "OpenLibraryScout": [PUBLISHER, REAL_AUTHOR],
+        "DirectKnowledgeScout": [REAL_AUTHOR],
+    }
+    # Every call is for the one edition being filled.
+    for scout in (*sources.catalog, sources.model):
+        assert scout.kwargs == [{"format": "audiobook", "edition_only": True}] * len(scout.asked)
+    # What is stored is the real author's answer, whole.
+    assert merged == [
+        _merge_of(
+            work_id,
+            "audiobook",
+            isbn_13="9781427215000",
+            page_count=400,
+            audio_minutes=606,
+            publication_date="2012-01-01",
+            narrator_names=["Rebecca Soler"],
+            narrator_source="model",
+            metadata_sources=["HardcoverScout", "GoogleBooksScout", "OpenLibraryScout", "DirectKnowledgeScout"],
+        )
     ]
-    # What is stored is the answer the catalog sources stood behind, whole: nothing of the
-    # other answer is mixed in.
-    assert merged == [_merge_of(work_id, "audiobook", ALL_SOURCES)]
     assert side_calls["requested"] == [work_id]
-    # The credit no catalog source accepted is named, so an operator can find it.
+    # The credit no catalog source stands behind is named, so an operator can find it.
     warning = " ".join(record.getMessage() for record in caplog.records)
     assert PUBLISHER in warning and REAL_AUTHOR in warning and str(work_id) in warning
 
 
+def test_no_session_is_open_while_any_source_is_asked_about_any_credit(monkeypatch, merged):
+    seen = []
+    sources = _multi(monkeypatch, (PUBLISHER, REAL_AUTHOR), **THREE_SOURCES, model={REAL_AUTHOR: MODEL_ANSWER})
+    for scout in (*sources.catalog, sources.model):
+        scout._on_call = lambda: seen.append(sources.state["open"])
+
+    assert two_phase.complete_edition(uuid4(), "audiobook") == "done"
+
+    assert seen == [0] * 7  # THE #94 assertion: three catalog sources twice, the model once
+
+
 def test_two_catalog_sources_under_the_first_credit_end_the_asking(monkeypatch, merged):
-    # A co-written book costs what it did before: one round of scouts.
-    work = _work_double(title="Cinder", authors=("Terry Pratchett", "Neil Gaiman"))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    confirmed = {**ALL_SOURCES, "catalog_sources": ["HardcoverScout", "OpenLibraryScout"]}
-    calls = _answers(scout_mgr, {"Neil Gaiman": confirmed, "Terry Pratchett": ALL_SOURCES})
+    # A co-written book: the second author is never asked about.
+    first, second = "Neil Gaiman", "Terry Pratchett"
+    sources = _multi(
+        monkeypatch,
+        (second, first),
+        hardcover={first: _by(first, isbn_13="9780060853983"), second: _by(second, isbn_13="9780000000028")},
+        open_library={first: _by(first, page_count=412)},
+        model={first: MODEL_ANSWER, second: MODEL_ANSWER},
+    )
     work_id = uuid4()
 
     assert two_phase.complete_edition(work_id, "audiobook") == "done"
 
-    assert _asked(calls) == ["Neil Gaiman"]
-    assert merged == [_merge_of(work_id, "audiobook", confirmed)]
+    assert sources.asked() == {
+        "HardcoverScout": [first],
+        "GoogleBooksScout": [first],
+        "OpenLibraryScout": [first],
+        "DirectKnowledgeScout": [first],
+    }
+    assert [(kw["isbn_13"], kw["page_count"], kw["audio_minutes"]) for kw in merged] == [("9780060853983", 412, 606)]
 
 
-def test_one_catalog_source_does_not_end_the_asking_and_the_better_supported_answer_wins(monkeypatch, merged):
-    # Recorded live (test_scout_live_fixtures.py): Google Books accepts "Cinder" under the
-    # publisher's name. One source is not proof of a credit.
-    one_source = {"page_count": 390, "source_priority": ["GoogleBooksScout"], "catalog_sources": ["GoogleBooksScout"]}
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {PUBLISHER: one_source, REAL_AUTHOR: ALL_SOURCES})
+@pytest.mark.parametrize(
+    "authors",
+    [
+        pytest.param((PUBLISHER, REAL_AUTHOR), id="wrong_credit_first_by_name"),
+        pytest.param(("Zebra Learning Corporation", REAL_AUTHOR), id="wrong_credit_second_by_name"),
+    ],
+)
+def test_on_a_tie_the_credit_the_higher_priority_source_stands_behind_is_chosen(monkeypatch, merged, authors):
+    """Review of PR #318, case D6b: Google Books files the book under the publisher (recorded
+    live), and only Hardcover knows it under its author. One source each: Hardcover decides."""
+    wrong = authors[0]
+    sources = _multi(
+        monkeypatch,
+        authors,
+        hardcover={REAL_AUTHOR: _by(REAL_AUTHOR, isbn_13="9781427215000")},
+        google={wrong: _by(wrong, page_count=390)},
+        model={wrong: MODEL_ANSWER, REAL_AUTHOR: MODEL_ANSWER},
+    )
     work_id = uuid4()
 
-    assert two_phase.complete_edition(work_id, "ebook") == "done"
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
 
-    assert _asked(calls) == [PUBLISHER, REAL_AUTHOR]
-    assert merged == [_merge_of(work_id, "ebook", ALL_SOURCES)]
+    assert sources.model.asked == [REAL_AUTHOR]
+    assert sorted(sources.hardcover.asked) == sorted(authors)
+    assert merged == [
+        _merge_of(
+            work_id,
+            "audiobook",
+            isbn_13="9781427215000",
+            audio_minutes=606,
+            narrator_names=["Rebecca Soler"],
+            narrator_source="model",
+            metadata_sources=["HardcoverScout", "DirectKnowledgeScout"],
+        )
+    ]
 
 
-def test_between_equally_supported_answers_the_first_credits_is_kept(monkeypatch, merged):
+def test_more_catalog_sources_beat_a_higher_priority_one(monkeypatch, merged):
+    # Three credits, none confirmed by two before the last: the count decides before priority.
+    first, second, third = "Abe First", "Bea Second", "Cy Third"
+    sources = _multi(
+        monkeypatch,
+        (first, second, third),
+        hardcover={first: _by(first, isbn_13="9780000000011")},
+        google={third: _by(third, page_count=300)},
+        open_library={third: _by(third, isbn_13="9780000000035")},
+    )
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
+
+    assert sources.hardcover.asked == [first, second, third]
+    assert [(kw["isbn_13"], kw["page_count"]) for kw in merged] == [("9780000000035", 300)]
+
+
+def test_between_equal_answers_the_first_credit_by_name_is_chosen(monkeypatch, merged):
     # A book only Hardcover knows, by two authors: both credits get the same single source.
-    first = {"isbn_13": "9780000000011", "source_priority": ["HardcoverScout"], "catalog_sources": ["HardcoverScout"]}
-    second = {"isbn_13": "9780000000028", "source_priority": ["HardcoverScout"], "catalog_sources": ["HardcoverScout"]}
-    work = _work_double(title="Cinder", authors=("Zed Second", "Abe First"))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {"Abe First": first, "Zed Second": second})
-    work_id = uuid4()
+    sources = _multi(
+        monkeypatch,
+        ("Zed Second", "Abe First"),
+        hardcover={
+            "Abe First": _by("Abe First", isbn_13="9780000000011"),
+            "Zed Second": _by("Zed Second", isbn_13="9780000000028"),
+        },
+    )
 
-    assert two_phase.complete_edition(work_id, "ebook") == "done"
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
 
-    assert _asked(calls) == ["Abe First", "Zed Second"]
-    assert merged == [_merge_of(work_id, "ebook", first)]
+    assert sources.hardcover.asked == ["Abe First", "Zed Second"]
+    assert [kw["isbn_13"] for kw in merged] == ["9780000000011"]
 
 
-def test_with_no_catalog_source_under_any_credit_a_models_answer_is_still_stored(monkeypatch, merged):
+def test_a_record_with_no_contributors_does_not_choose_a_credit(monkeypatch, merged):
+    """Review of PR #318: the record guard accepts a record that lists nobody under any
+    author. Asked under the publisher, such a record must not outweigh Hardcover's under the
+    author."""
+    nameless = {"title": BOOK, "contributors": [], "page_count": 390}
+    sources = _multi(
+        monkeypatch,
+        (PUBLISHER, REAL_AUTHOR),
+        hardcover={REAL_AUTHOR: _by(REAL_AUTHOR, isbn_13="9781427215000")},
+        google={PUBLISHER: nameless},
+        open_library={PUBLISHER: nameless},
+    )
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
+
+    assert sources.hardcover.asked == [PUBLISHER, REAL_AUTHOR]  # two nameless records ended nothing
+    assert [(kw["isbn_13"], kw["page_count"]) for kw in merged] == [("9781427215000", None)]
+
+
+def test_with_no_catalog_source_behind_any_credit_the_first_credit_gets_the_full_pass(monkeypatch, merged):
     # As before #304 for a book no catalog knows: the audiobook model's narrator and length.
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {REAL_AUTHOR: MODEL_ONLY})
+    sources = _multi(monkeypatch, (REAL_AUTHOR, PUBLISHER), model={PUBLISHER: MODEL_ANSWER, REAL_AUTHOR: {}})
     work_id = uuid4()
 
     assert two_phase.complete_edition(work_id, "audiobook") == "done"
 
-    assert _asked(calls) == [PUBLISHER, REAL_AUTHOR]
-    assert merged == [_merge_of(work_id, "audiobook", MODEL_ONLY)]
+    assert sources.hardcover.asked == [PUBLISHER, REAL_AUTHOR]
+    assert sources.model.asked == [PUBLISHER]
+    assert merged == [
+        _merge_of(
+            work_id,
+            "audiobook",
+            audio_minutes=606,
+            narrator_names=["Rebecca Soler"],
+            narrator_source="model",
+            metadata_sources=["DirectKnowledgeScout"],
+        )
+    ]
 
 
 def test_at_most_three_author_credits_are_asked_about(monkeypatch, merged):
-    # An anthology with twenty Author credits must not become twenty rounds of scouts (and,
-    # for an audiobook, twenty model calls) inside one task.
-    work = _work_double(title="Cinder", authors=("E", "D", "C", "B", "A"))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {"D": ALL_SOURCES})
+    # An anthology with twenty Author credits must not become twenty rounds of requests.
+    sources = _multi(
+        monkeypatch,
+        ("E", "D", "C", "B", "A"),
+        hardcover={"D": _by("D", isbn_13="9780000000011")},
+        model={"D": MODEL_ANSWER},
+    )
 
     assert two_phase.complete_edition(uuid4(), "audiobook") == "empty"
 
-    assert _asked(calls) == ["A", "B", "C"]
+    assert sources.asked() == {
+        "HardcoverScout": ["A", "B", "C"],
+        "GoogleBooksScout": ["A", "B", "C"],
+        "OpenLibraryScout": ["A", "B", "C"],
+        "DirectKnowledgeScout": ["A"],
+    }
     assert merged == []
 
 
-def test_only_author_credits_are_asked_about_and_each_name_once(monkeypatch, merged):
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR,))
-    work.contributors += [_credit("Ivy Illustrator", role="Illustrator"), _credit(REAL_AUTHOR)]
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _answers(scout_mgr, {})
-
-    assert two_phase.complete_edition(uuid4(), "ebook") == "empty"
-
-    assert _asked(calls) == [REAL_AUTHOR]
-    assert merged == []
-
-
-# --- the time the extra credits may cost (PR #318 review) ---------------------------------------
+# --- the time the choosing may cost (PR #318 reviews) -------------------------------------------
 #
 # One round of the catalog sources can take about 170 s by arithmetic (retries x timeouts), and
 # the request has 300 s (Cloud Run). So a further credit is asked about only while the rounds
 # so far have been quick.
 
 
-def _slow_answers(monkeypatch, scout_mgr, by_author: dict, *, seconds: float) -> list[dict]:
-    """As `_answers`, with each round of scouts taking `seconds` on the pass's clock."""
+def _timed(monkeypatch, authors, *, seconds, **sources) -> _Sources:
+    """As `_multi`; each round of the catalog sources takes the next of `seconds` on the pass's clock."""
     clock = {"now": 1000.0}
+    remaining = list(seconds)
     monkeypatch.setattr(two_phase, "_clock", lambda: clock["now"])
-    calls = []
 
-    def enrich(**kwargs):
-        calls.append(kwargs)
-        clock["now"] += seconds
-        return dict(by_author.get(kwargs["author"], {}))
+    def a_round() -> None:
+        clock["now"] += remaining.pop(0)
 
-    scout_mgr.enrich.side_effect = enrich
-    return calls
+    return _multi(monkeypatch, authors, on_hardcover=a_round, **sources)
 
 
-ONE_SOURCE = {"isbn_13": "9780000000011", "source_priority": ["HardcoverScout"], "catalog_sources": ["HardcoverScout"]}
+OVER = two_phase.EXTRA_CREDIT_BUDGET_SECONDS + 5
+CO_AUTHORS = ("Ann Author", "Bo Author")
+HARDCOVER_ONLY = {name: _by(name, isbn_13="9780000000011", audio_minutes=600) for name in CO_AUTHORS}
 
 
-def test_after_a_slow_round_no_further_credit_is_asked_and_nothing_is_stored(monkeypatch, merged, side_calls, caplog):
+def test_out_of_time_the_fill_goes_on_under_the_best_credit_a_catalog_source_stands_behind(monkeypatch, merged, caplog):
+    """Review of PR #318, case D3a: two real co-authors, a book only Hardcover knows, a slow
+    first round. Hardcover's accepted ISBN and length are stored, not thrown away."""
+    sources = _timed(
+        monkeypatch, CO_AUTHORS, seconds=[OVER], hardcover=HARDCOVER_ONLY, model={"Ann Author": MODEL_ANSWER}
+    )
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+
+    assert sources.asked() == {
+        "HardcoverScout": ["Ann Author"],
+        "GoogleBooksScout": ["Ann Author"],
+        "OpenLibraryScout": ["Ann Author"],
+        "DirectKnowledgeScout": ["Ann Author"],
+    }
+    assert merged == [
+        _merge_of(
+            work_id,
+            "audiobook",
+            isbn_13="9780000000011",
+            audio_minutes=600,
+            narrator_names=["Rebecca Soler"],
+            narrator_source="model",
+            metadata_sources=["HardcoverScout", "DirectKnowledgeScout"],
+        )
+    ]
+    warning = " ".join(record.getMessage() for record in caplog.records)
+    assert str(work_id) in warning and "Bo Author" in warning and "not asked" in warning
+
+
+def test_out_of_time_with_no_catalog_source_behind_any_credit_asked_nothing_is_stored(
+    monkeypatch, merged, side_calls, caplog
+):
     """The credit not asked about could be the real author, and whatever is stored takes the
-    edition out of the sweep's `empty` class for good. Unfinished asking stores nothing: the
-    edition stays `empty` and the next sweep plans it again."""
+    edition out of the sweep's `empty` class for good. The model is not asked either."""
     monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _slow_answers(
+    sources = _timed(
         monkeypatch,
-        scout_mgr,
-        {PUBLISHER: ONE_SOURCE, REAL_AUTHOR: ALL_SOURCES},
-        seconds=two_phase.EXTRA_CREDIT_BUDGET_SECONDS + 1,
+        (PUBLISHER, REAL_AUTHOR),
+        seconds=[OVER],
+        **THREE_SOURCES,
+        model={PUBLISHER: MODEL_ANSWER, REAL_AUTHOR: MODEL_ANSWER},
     )
     caplog.set_level("WARNING", logger=two_phase.__name__)
     work_id = uuid4()
 
     assert two_phase.complete_edition(work_id, "audiobook") == "empty"
 
-    assert _asked(calls) == [PUBLISHER]
+    assert sources.asked() == {
+        "HardcoverScout": [PUBLISHER],
+        "GoogleBooksScout": [PUBLISHER],
+        "OpenLibraryScout": [PUBLISHER],
+        "DirectKnowledgeScout": [],
+    }
     assert merged == []
     assert side_calls["requested"] == []
     warning = " ".join(record.getMessage() for record in caplog.records)
     assert str(work_id) in warning and REAL_AUTHOR in warning and "nothing" in warning
 
 
-def test_rounds_within_the_time_allowed_ask_every_credit(monkeypatch, merged):
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR, PUBLISHER, "Zed Third"))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    # Two rounds end exactly on the limit: the third credit is still asked about.
-    calls = _slow_answers(
-        monkeypatch, scout_mgr, {PUBLISHER: ONE_SOURCE}, seconds=two_phase.EXTRA_CREDIT_BUDGET_SECONDS / 2
+def test_rounds_that_end_on_the_limit_still_ask_the_next_credit(monkeypatch, merged):
+    half = two_phase.EXTRA_CREDIT_BUDGET_SECONDS / 2
+    sources = _timed(
+        monkeypatch, ("A", "B", "C"), seconds=[half, half, half], hardcover={"C": _by("C", page_count=300)}
     )
-    work_id = uuid4()
 
-    assert two_phase.complete_edition(work_id, "ebook") == "done"
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
 
-    assert _asked(calls) == [PUBLISHER, REAL_AUTHOR, "Zed Third"]
-    assert merged == [_merge_of(work_id, "ebook", ONE_SOURCE)]
-
-
-def test_a_slow_round_under_a_works_only_credit_is_stored_as_before(monkeypatch, merged):
-    work = _work_double(title="Cinder", authors=(REAL_AUTHOR,))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _slow_answers(monkeypatch, scout_mgr, {REAL_AUTHOR: ONE_SOURCE}, seconds=500)
-    work_id = uuid4()
-
-    assert two_phase.complete_edition(work_id, "ebook") == "done"
-
-    assert _asked(calls) == [REAL_AUTHOR]
-    assert merged == [_merge_of(work_id, "ebook", ONE_SOURCE)]
+    assert sources.hardcover.asked == ["A", "B", "C"]
+    assert [kw["page_count"] for kw in merged] == [300]
 
 
 def test_a_slow_round_that_two_catalog_sources_stand_behind_is_stored(monkeypatch, merged):
-    work = _work_double(title="Cinder", authors=("Neil Gaiman", "Terry Pratchett"))
-    _state, scout_mgr = _wire(monkeypatch, work=work, edition=MagicMock(), enriched={})
-    calls = _slow_answers(monkeypatch, scout_mgr, {"Neil Gaiman": ALL_SOURCES}, seconds=500)
-    work_id = uuid4()
+    first = "Neil Gaiman"
+    sources = _timed(
+        monkeypatch,
+        (first, "Terry Pratchett"),
+        seconds=[500],
+        hardcover={first: _by(first, isbn_13="9780060853983")},
+        open_library={first: _by(first, page_count=412)},
+    )
 
-    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
 
-    assert _asked(calls) == ["Neil Gaiman"]
-    assert merged == [_merge_of(work_id, "audiobook", ALL_SOURCES)]
+    assert sources.hardcover.asked == [first]
+    assert [(kw["isbn_13"], kw["page_count"]) for kw in merged] == [("9780060853983", 412)]

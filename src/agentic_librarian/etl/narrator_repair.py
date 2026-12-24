@@ -38,11 +38,13 @@ whether that is another production, where the narrators came from), are recorded
 report's inputs and hashed: the apply re-plans from them and never calls Hardcover. Narrator
 names are compared by `name_words`:
 
-* the edition has no narrators, and Hardcover's come from the edition it selected, which is
-  this edition (the same ISBN) or, for an edition with no ISBN, a reading (not a
-  dramatisation, full cast, radio play or abridgement) -> they are added (``fill``);
+* the edition has no narrators, and Hardcover's come from the edition it selected, which
+  Hardcover labels English and which is this edition (the same ISBN) or, for an edition with
+  no ISBN, a reading (not a dramatisation, full cast, radio play or abridgement) -> they are
+  added (``fill``);
 * the edition has no narrators but the names are not verified that way (another edition's
-  credits, a book-level credit, an ISBN that differs, a production) -> ``fill_unverified``;
+  credits, a book-level credit, an ISBN that differs, a production, or an edition Hardcover
+  gives no language, which the scout takes only as a fallback, GH #304) -> ``fill_unverified``;
   none of the stored names is in Hardcover's list -> ``replace``; Hardcover has extra names
   -> ``add``. None of these three is planned until the owner approves that edition in an
   ``--approve`` file, with its class and a digest of what was reviewed (the stored narrator ids
@@ -263,6 +265,9 @@ class Answer:
             ``other_edition``, ``book_credit``, or "" when there are none.
         selected_is_production: The selected edition is a dramatisation, full-cast or radio
             production or an abridgement.
+        selected_is_unlabelled: Hardcover gives the selected edition no language (GH #304). In
+            a report the key is written only when true: a report made before the key existed
+            reads, and hashes, as it did.
     """
 
     edition_id: str
@@ -276,8 +281,10 @@ class Answer:
     selected_isbn: str = ""
     narrators_from: str = ""
     selected_is_production: bool = False
+    selected_is_unlabelled: bool = False
 
     def to_json(self) -> dict[str, Any]:
+        unlabelled = {"selected_is_unlabelled": True} if self.selected_is_unlabelled else {}
         return {
             "edition_id": self.edition_id,
             "title": self.title,
@@ -290,6 +297,7 @@ class Answer:
             "selected_isbn": self.selected_isbn,
             "narrators_from": self.narrators_from,
             "selected_is_production": self.selected_is_production,
+            **unlabelled,
         }
 
     @classmethod
@@ -306,6 +314,8 @@ class Answer:
             raise ReportError(f"a Hardcover answer's audio_minutes is malformed: {raw!r}")
         if not isinstance(raw.get("selected_is_production"), bool):
             raise ReportError(f"a Hardcover answer's selected_is_production is malformed: {raw!r}")
+        if not isinstance(raw.get("selected_is_unlabelled", False), bool):
+            raise ReportError(f"a Hardcover answer's selected_is_unlabelled is malformed: {raw!r}")
         if raw["status"] not in STATUSES:
             raise ReportError(f"a Hardcover answer has an unknown status: {raw['status']!r}")
         try:
@@ -324,6 +334,7 @@ class Answer:
             raw["selected_isbn"],
             raw["narrators_from"],
             raw["selected_is_production"],
+            raw.get("selected_is_unlabelled", False),
         )
 
 
@@ -480,9 +491,11 @@ def _merge_edges(catalog: Catalog, excluded: set[str]) -> dict[tuple[str, str], 
 
 def _verified_fill(edition: AudioEdition, answer: Answer) -> bool:
     """Whether Hardcover's narrators may fill an edition with none, unreviewed: they are the
-    credits of the edition Hardcover selected, and that is this edition (the same ISBN) or, for
-    an edition with no ISBN, a reading rather than another production."""
-    if answer.narrators_from != SELECTED_EDITION:
+    credits of the edition Hardcover selected, Hardcover labels that edition English, and it
+    is this edition (the same ISBN) or, for an edition with no ISBN, a reading rather than
+    another production. An edition with no language is never verified, whatever its ISBN:
+    the scout took it on its title, ISBN group and country (GH #304)."""
+    if answer.narrators_from != SELECTED_EDITION or answer.selected_is_unlabelled:
         return False
     if edition.isbn:
         return answer.selected_isbn == edition.isbn
@@ -627,6 +640,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 "selected_isbn": answer.selected_isbn,
                 "stored_isbn": edition.isbn,
                 "selected_is_production": answer.selected_is_production,
+                "selected_is_unlabelled": answer.selected_is_unlabelled,
             },
         }
         if not hardcover:
@@ -833,6 +847,7 @@ def ask_hardcover(
                 selected_isbn=record.get("selected_edition_isbn") or "",
                 narrators_from=record.get("narrators_from") or "",
                 selected_is_production=record.get("selected_is_production") is True,
+                selected_is_unlabelled=record.get("selected_is_unlabelled") is True,
             )
         )
     return tuple(answers), paced.requests

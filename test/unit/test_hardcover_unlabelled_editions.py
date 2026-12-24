@@ -7,13 +7,18 @@ count (the paperback's 497) was stored on the ebook edition.
 
 The response shapes follow what Hardcover answered on 2026-12-24 for that book (id 1891379)
 and for the unlabelled editions of "Harry Potter and the Philosopher's Stone" (id 328491):
-field names, formats, ISBNs and titles as sent, trimmed to the fields the scout reads."""
+field names, formats, ISBNs and titles as sent, trimmed to the fields the scout reads.
+
+The unlabelled editions are a FALLBACK (review of PR #318): they are looked at only when no
+edition labelled English fits the medium asked for, so a book that had such an edition
+before gets the pick it got before."""
 
 from __future__ import annotations
 
 import pytest
 
 from agentic_librarian.scouts import metadata_scout as md_scout
+from agentic_librarian.scouts import record_guard
 
 TITLE = "A Bargain So Bloody"
 AUTHOR = "Vasilisa Drake"
@@ -144,6 +149,7 @@ def test_an_ebook_request_takes_the_ebook_edition_that_has_no_language(monkeypat
     assert record["narrator_names"] == []
     assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
     assert record["title"] == TITLE
+    assert record["selected_is_unlabelled"] is True
     # The ebook edition has no page count of its own. A new work's first edition still takes
     # the book's (ADR-075); the pass that fills an existing edition does not (see below).
     assert record["page_count"] == 497
@@ -168,6 +174,7 @@ def test_a_selected_editions_own_page_count_is_kept_either_way(monkeypatch, edit
 
     assert (record["isbn_13"], record["page_count"], record["publication_date"]) == ("9781966921103", 497, "2025-05-17")
     assert record["edition_format"] == "Paperback"
+    assert record["selected_is_unlabelled"] is False
 
 
 @pytest.mark.parametrize(("edition_only", "pages"), [(False, 497), (True, None)])
@@ -180,6 +187,7 @@ def test_with_no_edition_in_the_medium_only_a_new_works_record_takes_the_books_p
 
     assert (record["isbn_13"], record["publication_date"], record["audio_minutes"]) == (None, None, None)
     assert record["page_count"] == pages
+    assert record["selected_is_unlabelled"] is False  # nothing was selected
     assert record["original_publication_date"] == "2025-05-17"  # the work's own, either way
 
 
@@ -223,20 +231,22 @@ def test_the_merge_stores_the_unlabelled_ebooks_isbn_and_date_and_no_page_count(
 # 9780685360958), so `english_isbn` alone does not keep a translation out.
 HP_UK = "Harry Potter and the Philosopher's Stone"
 HP_US = "Harry Potter and the Sorcerer's Stone"
-RUSSIAN = _edition("9781781109571", None, title="Гарри поттер и философский камень", users=4)
-GERMAN = _edition("9780685360958", None, title="Harry Potter und der Stein der Weisen", date="2001-01-01")
-FRENCH = _edition("9781547904778", None, title="Harry Potter à l'école des sorciers", date="1997-06-26", users=1)
-PORTUGUESE = _edition("9786555324013", None, title="Harry Potter e a Pedra Filosofal", pages=224, users=1)
+RUSSIAN = _edition("9781781109571", "Paperback", title="Гарри поттер и философский камень", users=4)
+GERMAN = _edition("9780685360958", "Paperback", title="Harry Potter und der Stein der Weisen", date="2001-01-01")
+FRENCH = _edition("9781547904778", "Paperback", title="Harry Potter à l'école des sorciers", date="1997-06-26")
+PORTUGUESE = _edition("9786555324013", "Paperback", title="Harry Potter e a Pedra Filosofal", pages=224, users=1)
 SCOTS = _edition("9781785301544", "Paperback", title="Harry Potter and the Philosopher's Stane", pages=320)
-UNTITLED = _edition("9780000000019", None, title="", country=USA)
+UNTITLED = _edition("9780000000019", "Paperback", title="", country=USA)
 KINDLE = _edition(
     "9781781109519", "Kindle Edition", reading="Ebook", title=HP_UK, pages=258, date="2017-09-05", users=4
 )
 
 
-def _picked(asked: str, fmt: str, *, editions: list[dict], unlabelled: list[dict], title: str = HP_UK) -> dict:
+def _picked(
+    asked: str, fmt: str, *, editions: list[dict], unlabelled: list[dict], title: str = HP_UK, isbn: str | None = None
+) -> dict:
     book = _book(editions=editions, unlabelled=unlabelled, title=title, pages=309)
-    return md_scout.HardcoverScout._pick_edition(book, fmt, asked)
+    return md_scout.HardcoverScout._pick_edition(book, fmt, asked, isbn=isbn)
 
 
 @pytest.mark.parametrize(
@@ -252,6 +262,9 @@ def _picked(asked: str, fmt: str, *, editions: list[dict], unlabelled: list[dict
 )
 def test_an_unlabelled_edition_under_another_title_is_never_picked(translation):
     assert _picked(HP_US, "paperback", editions=[], unlabelled=[translation]) == {}
+    if record_guard.english_isbn(translation["isbn_13"]):
+        # The title is what refuses it: the same edition under the book's title is picked.
+        assert _picked(HP_US, "paperback", editions=[], unlabelled=[{**translation, "title": HP_UK}]) != {}
 
     # Nothing of it arrives: not its ISBN, and not its pages or date either.
     book = _book(editions=[], unlabelled=[translation], title=HP_UK, pages=309)
@@ -259,6 +272,7 @@ def test_an_unlabelled_edition_under_another_title_is_never_picked(translation):
         book, "paperback", asked=HP_US, edition_only=True
     )
     assert (record["isbn_13"], record["page_count"], record["publication_date"]) == (None, None, None)
+    assert record["selected_is_unlabelled"] is False
 
 
 def test_an_unlabelled_edition_with_the_books_title_and_an_isbn_of_another_language_group_is_not_picked():
@@ -267,6 +281,7 @@ def test_an_unlabelled_edition_with_the_books_title_and_an_isbn_of_another_langu
     kept_title = _edition("9783453317178", "Paperback", title=HP_UK, pages=335, date="2010-01-01", users=50)
 
     assert _picked(HP_UK, "paperback", editions=[], unlabelled=[kept_title]) == {}
+    assert _picked(HP_UK, "paperback", editions=[], unlabelled=[{**kept_title, "isbn_13": "9781408855652"}]) != {}
 
 
 @pytest.mark.parametrize(
@@ -277,6 +292,8 @@ def test_an_unlabelled_edition_with_the_books_title_and_an_isbn_of_another_langu
         pytest.param(f"{HP_UK} (Harry Potter, #1)", HP_UK, id="asked_with_a_series_label"),
         pytest.param(HP_US, "Harry Potter and the Sorcerer’s Stone Illustrated Edition", id="an_edition_label"),
         pytest.param(HP_UK, "harry potter and the philosophers stone", id="case_and_punctuation"),
+        pytest.param(HP_UK, f"{HP_UK} (English Edition)", id="an_english_edition_bracket"),
+        pytest.param(HP_UK, f"{HP_UK} (Kindle Edition)", id="a_bracket_that_names_no_language"),
     ],
 )
 def test_an_unlabelled_edition_that_names_the_book_is_picked(asked, edition_title):
@@ -285,38 +302,224 @@ def test_an_unlabelled_edition_that_names_the_book_is_picked(asked, edition_titl
     assert _picked(asked, "ebook", editions=[], unlabelled=[edition]).get("isbn_13") == "9781781109519"
 
 
+@pytest.mark.parametrize(
+    "bracket",
+    [
+        "(German Edition)",
+        "(Spanish Edition)",
+        "[French Edition]",
+        "(german edition)",
+        "(Italian Translation)",
+        "(Portuguese-language edition)",
+        "(Dune Chronicles, Book 1) (German Edition)",
+    ],
+)
+@pytest.mark.parametrize("isbn", [None, "9781234567897"], ids=["no_isbn", "english_group_isbn"])
+def test_an_unlabelled_edition_whose_title_names_another_language_in_a_bracket_is_not_picked(bracket, isbn):
+    """Review of PR #318, case A7: a trailing bracket is dropped when titles are compared, so
+    "Dune (German Edition)" was a direct match for "Dune"."""
+    translation = _edition(isbn, "Kindle Edition", reading="Ebook", title=f"Dune {bracket}", pages=800)
+
+    assert _picked("Dune", "ebook", editions=[], unlabelled=[translation], title="Dune") == {}
+    # The bracket is what refuses it.
+    assert _picked("Dune", "ebook", editions=[], unlabelled=[{**translation, "title": "Dune"}], title="Dune") != {}
+
+
+@pytest.mark.parametrize(
+    ("country", "picked"),
+    [
+        pytest.param(None, True, id="no_country"),
+        pytest.param(USA, True, id="united_states"),
+        pytest.param("United Kingdom of Great Britain and Northern Ireland", True, id="united_kingdom"),
+        pytest.param("Canada", True, id="canada"),
+        pytest.param("Australia", True, id="australia"),
+        pytest.param("New Zealand", True, id="new_zealand"),
+        pytest.param("Ireland", True, id="ireland"),
+        pytest.param("Germany", False, id="germany"),
+        pytest.param("Finland", False, id="finland"),  # live: the Scots "Philosopher's Stane"
+        pytest.param("Japan", False, id="japan"),
+    ],
+)
+def test_an_unlabelled_edition_published_outside_the_english_speaking_countries_is_not_picked(country, picked):
+    edition = {**KINDLE, "country": {"name": country} if country else None}
+
+    assert bool(_picked(HP_UK, "ebook", editions=[], unlabelled=[edition])) is picked
+
+
+@pytest.mark.parametrize(
+    ("fmt", "edition_format", "reading", "picked"),
+    [
+        # Live: Hardcover files the Russian Pottermore ebook (9781781109571; Pottermore
+        # publishes no print) as "Read" with no format text, as it does most editions nobody
+        # described. "Read" alone is therefore no evidence of a print edition.
+        pytest.param("paperback", None, "Read", False, id="read_alone_is_not_a_print_edition"),
+        pytest.param("hardcover", "", "Read", False, id="blank_format_text_and_read"),
+        pytest.param("paperback", "Paperback", "Read", True, id="format_text_says_print"),
+        pytest.param("paperback", "Hardcover", None, True, id="format_text_alone"),
+        # "Ebook" and "Listened" are set by someone: the recorded book's ebook and audio
+        # editions carry nothing else.
+        pytest.param("ebook", None, "Ebook", True, id="ebook_alone"),
+        pytest.param("audiobook", None, "Listened", True, id="listened_alone"),
+        pytest.param("ebook", None, "Read", False, id="another_medium"),
+    ],
+)
+def test_an_unlabelled_print_edition_needs_format_text_that_says_so(fmt, edition_format, reading, picked):
+    edition = _edition("9781408855652", edition_format, reading=reading, title=HP_UK, pages=223)
+
+    assert bool(_picked(HP_UK, fmt, editions=[], unlabelled=[edition])) is picked
+
+
+def test_an_edition_labelled_english_may_still_rest_on_its_reading_format():
+    # As before #304: the rule above is for editions with no language only.
+    labelled = _edition("9781408855652", None, reading="Read", language="en", title=HP_UK, pages=223)
+
+    assert _picked(HP_UK, "paperback", editions=[labelled], unlabelled=[]) == labelled
+
+
 def test_an_unlabelled_edition_with_no_isbn_is_picked_for_its_own_details():
     no_isbn = _edition(None, "Kindle Edition", reading="Ebook", title=HP_UK, pages=258, date="2017-09-05")
 
     assert _picked(HP_UK, "ebook", editions=[], unlabelled=[no_isbn]) == no_isbn
 
 
-def test_an_edition_labelled_english_wins_over_an_unlabelled_one_when_both_have_an_isbn():
-    labelled = _edition("9781781100219", "ebook", reading="Ebook", language="en", title=HP_UK, users=1)
-    more_used = {**KINDLE, "users_count": 900, "country": {"name": USA}}
+def test_known_residual_a_translation_that_keeps_the_title_and_says_nothing_else_is_picked():
+    """Review of PR #318, case A1. No language, no country, no language bracket, and no ISBN
+    (or one in an English group): nothing in the record says it is a translation, and it is
+    taken when the book has no English-labelled edition in the medium."""
+    translation = _edition(None, None, reading="Ebook", title="Eragon", pages=736, date="2011-09-12", users=3)
 
-    picked = _picked(HP_UK, "Kindle Edition", editions=[labelled], unlabelled=[more_used])
-
-    assert picked["isbn_13"] == "9781781100219"
-
-
-def test_an_unlabelled_edition_with_an_isbn_wins_over_a_labelled_one_without():
-    # "One with an ISBN first" (ADR-075) still leads: live, Cinder's default ebook has none.
-    labelled = _edition(None, "ebook", reading="Ebook", language="en", title=HP_UK, users=900)
-
-    assert _picked(HP_UK, "ebook", editions=[labelled], unlabelled=[KINDLE])["isbn_13"] == "9781781109519"
+    assert _picked("Eragon", "ebook", editions=[], unlabelled=[translation], title="Eragon") == translation
 
 
-def test_an_isbn_asked_for_selects_the_unlabelled_edition_that_has_it():
-    labelled = _edition("9781781100219", "ebook", reading="Ebook", language="en", title=HP_UK, users=900)
-    book = _book(editions=[labelled], unlabelled=[KINDLE], title=HP_UK)
+# --- a fallback only: an English-labelled candidate decides as it did before ------------------
 
-    picked = md_scout.HardcoverScout._pick_edition(book, "ebook", HP_UK, isbn="9781781109519")
+_L_EBOOK_NO_ISBN = _edition(
+    None, "ebook", reading="Ebook", language="en", title=HP_UK, pages=503, users=900, country=USA
+)
+_L_EBOOK = _edition("9781781100219", "ebook", reading="Ebook", language="en", title=HP_UK, users=1)
+_L_HARDCOVER = _edition("9780747532743", "Hardcover", language="en", title=HP_UK, pages=223, users=5)
+_L_AUDIO_NO_ISBN = _edition(None, "Audiobook", reading="Listened", language="en", title=HP_UK, seconds=59400, users=500)
+_L_DRAMATISATION = _edition(
+    "9781408882252",
+    "Audio CD",
+    reading="Listened",
+    language="en",
+    title=f"{HP_UK}: A BBC Radio Full-Cast Dramatisation",
+)
+_U_EBOOK = _edition("9781234567897", None, reading="Ebook", title=HP_UK, pages=736, date="2011-09-12", users=1)
+_U_EBOOK_POPULAR = {**KINDLE, "users_count": 900, "country": {"name": USA}}
+_U_PAPERBACK = _edition("9781408855652", "Paperback", title=HP_UK, pages=352, users=800, country=USA)
+_U_AUDIO = _edition("9781234567897", "Audio CD", reading="Listened", title=HP_UK, seconds=71000, users=1)
 
-    assert picked["isbn_13"] == "9781781109519"
+
+@pytest.mark.parametrize(
+    ("fmt", "labelled", "unlabelled", "isbn", "expected"),
+    [
+        # Case A2: 900 users and no ISBN, against one user and a 978-1 ISBN.
+        pytest.param("ebook", [_L_EBOOK_NO_ISBN], [_U_EBOOK], None, _L_EBOOK_NO_ISBN, id="labelled_without_isbn"),
+        pytest.param("ebook", [_L_EBOOK], [_U_EBOOK_POPULAR], None, _L_EBOOK, id="unlabelled_more_used"),
+        pytest.param("paperback", [_L_HARDCOVER], [_U_PAPERBACK], None, _L_HARDCOVER, id="unlabelled_exact_format"),
+        # Case A4.
+        pytest.param("audiobook", [_L_AUDIO_NO_ISBN], [_U_AUDIO], None, _L_AUDIO_NO_ISBN, id="audio_without_isbn"),
+        pytest.param("audiobook", [_L_DRAMATISATION], [_U_AUDIO], None, _L_DRAMATISATION, id="only_a_production"),
+        pytest.param("ebook", [_L_EBOOK], [KINDLE], "9781781109519", _L_EBOOK, id="isbn_asked_for_is_unlabelled"),
+        pytest.param(
+            "ebook", [_L_EBOOK_NO_ISBN, _L_EBOOK, _L_HARDCOVER], [_U_EBOOK, KINDLE], None, _L_EBOOK, id="several"
+        ),
+    ],
+)
+def test_the_pick_is_unchanged_whenever_an_english_labelled_candidate_exists(fmt, labelled, unlabelled, isbn, expected):
+    with_unlabelled = _picked(HP_UK, fmt, editions=labelled, unlabelled=unlabelled, isbn=isbn)
+    as_before = md_scout.HardcoverScout._pick_edition(
+        _book(editions=labelled, unlabelled=None, title=HP_UK), fmt, HP_UK, isbn=isbn
+    )
+
+    assert with_unlabelled is as_before is expected
+
+
+@pytest.mark.parametrize(
+    ("fmt", "labelled"),
+    [
+        pytest.param("ebook", [_L_HARDCOVER], id="labelled_only_in_another_medium"),
+        pytest.param(
+            "ebook",
+            [_edition("9780545162074", "ebook", reading="Ebook", language="en", title=f"{HP_UK}: Boxed Set")],
+            id="labelled_only_as_a_boxed_set",
+        ),
+        pytest.param("ebook", [], id="no_labelled_edition"),
+    ],
+)
+def test_an_unlabelled_edition_is_looked_at_when_no_english_labelled_one_fits(fmt, labelled):
+    assert _picked(HP_UK, fmt, editions=labelled, unlabelled=[KINDLE]) is KINDLE
+
+
+# --- among unlabelled editions -----------------------------------------------------------------
+
+
+def test_among_unlabelled_editions_the_more_used_one_wins_over_one_with_the_exact_format_text():
+    """Review of PR #318, case A3: every audio edition of the book is unlabelled. The reading
+    500 people use carries no format text; a two-user one says "Audiobook"."""
+    most_used = _edition(None, None, reading="Listened", title="Eragon", seconds=59400, date="2003-08-26", users=500)
+    exact_format = _edition(None, "Audiobook", reading="Listened", title="Eragon", seconds=71000, users=2)
+
+    for order in ([most_used, exact_format], [exact_format, most_used]):
+        assert _picked("Eragon", "audiobook", editions=[], unlabelled=order, title="Eragon") is most_used
+
+
+def test_among_unlabelled_editions_one_with_an_isbn_still_comes_first():
+    no_isbn = _edition(None, "Kindle Edition", reading="Ebook", title=HP_UK, pages=300, users=50)
+
+    assert _picked(HP_UK, "ebook", editions=[], unlabelled=[no_isbn, KINDLE]) is KINDLE
+
+
+def test_among_unlabelled_editions_the_isbn_asked_for_selects_its_edition():
+    other = _edition("9781408855652", "ebook", reading="Ebook", title=HP_UK, users=900, country=USA)
+
+    assert _picked(HP_UK, "ebook", editions=[], unlabelled=[other, KINDLE], isbn="9781781109519") is KINDLE
 
 
 def test_a_boxed_set_with_no_language_is_still_skipped():
     boxed = _edition("9780545162074", "Paperback", title="Harry Potter Paperback Boxed Set: Books 1-7", users=900)
 
     assert _picked(HP_UK, "paperback", editions=[], unlabelled=[boxed]) == {}
+
+
+# --- an unlabelled audio edition, selected: the narrator path -----------------------------------
+
+
+def _credited(edition: dict, *names: str) -> dict:
+    credits = [{"author": {"name": AUTHOR}, "contribution": "Author"}]
+    credits += [{"author": {"name": name}, "contribution": "Narrator"} for name in names]
+    return {**edition, "contributions": credits}
+
+
+def test_a_selected_unlabelled_audio_edition_gives_its_own_narrators_length_and_provenance(monkeypatch):
+    reading = _credited(
+        _edition("9781705021576", None, reading="Listened", seconds=43080, date="2025-07-01", users=9), "Ada Reader"
+    )
+    scout, _recorder = _scout(
+        monkeypatch, _book(editions=[PAPERBACK], unlabelled=[EBOOK, reading]) | {"audio_editions": [reading]}
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook", edition_only=True)
+
+    assert record["narrator_names"] == ["Ada Reader"]
+    assert record["narrators_from"] == md_scout.SELECTED_EDITION
+    assert record["selected_is_unlabelled"] is True
+    assert (record["isbn_13"], record["selected_edition_isbn"]) == ("9781705021576", "9781705021576")
+    assert (record["audio_minutes"], record["publication_date"], record["page_count"]) == (718, "2025-07-01", None)
+    assert (record["selected_by_isbn"], record["selected_is_production"]) == (False, False)
+    assert record["contributors"] == [{"name": AUTHOR, "role": "Author"}]
+
+
+def test_a_selected_english_labelled_audio_edition_is_not_marked_unlabelled(monkeypatch):
+    labelled = _credited(
+        _edition("9781705021576", "Audiobook", reading="Listened", language="en", seconds=43080), "Ada Reader"
+    )
+    scout, _recorder = _scout(
+        monkeypatch, _book(editions=[labelled], unlabelled=[AUDIO]) | {"audio_editions": [labelled]}
+    )
+
+    record = scout.search(TITLE, AUTHOR, format="audiobook")
+
+    assert (record["narrator_names"], record["selected_is_unlabelled"]) == (["Ada Reader"], False)

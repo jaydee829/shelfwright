@@ -295,25 +295,29 @@ def test_asked_under_a_credit_hardcover_does_not_list_its_whole_record_is_refuse
     assert (as_the_author["isbn_13"], as_the_author["publication_date"]) == ("9781427215000", "2012-01-01")
 
 
-def test_the_merge_names_the_catalog_sources_whose_record_it_accepted():
-    """GH #304: what the completion pass counts to tell a confirmed Author credit from one
-    no catalog knows. A model's answer is not judged against the book, so it is no evidence."""
-    assert _cinder_audiobook("Marissa Meyer")["catalog_sources"] == ["HardcoverScout"]
-    assert _cinder_audiobook("Perfection Learning Corporation")["catalog_sources"] == []
-
-
-def test_one_catalog_source_can_accept_a_record_under_a_wrong_credit():
-    """Recorded live: Google Books lists a "Cinder" volume whose only author is "Perfection
-    Learning Corporation". Asked under that name it is accepted as the book, so one accepting
-    catalog source does not prove a credit: the completion pass asks for two."""
-    _hardcover, google = _scouts(_fixture("cinder_the_lunar_chronicles_1"))
+def _support(scout: md_scout.APIScout, author: str, *, fmt: str = "audiobook") -> list[tuple[int, str]]:
     manager = md_scout.ScoutManager()
-    manager.register_scout(google, priority=2)
+    manager.register_scout(scout, priority=1)
+    title = "Cinder (The Lunar Chronicles, #1)"
+    return manager.supporting(manager.collect(title, author, fmt, catalog=True), title=title, author=author)
 
-    merged = manager.enrich("Cinder (The Lunar Chronicles, #1)", "Perfection Learning Corporation", format="audiobook")
 
-    assert merged["catalog_sources"] == ["GoogleBooksScout"]
-    assert "isbn_13" not in merged and "publication_date" not in merged
+def test_hardcover_stands_behind_the_author_and_not_behind_the_publisher():
+    """GH #304: what the completion pass counts to choose among a work's Author credits."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+
+    assert _support(_scouts(fixture)[0], "Marissa Meyer") == [(0, "HardcoverScout")]
+    assert _support(_scouts(fixture)[0], "Perfection Learning Corporation") == []
+
+
+def test_one_catalog_source_can_stand_behind_a_wrong_credit():
+    """Recorded live: Google Books lists a "Cinder" volume whose only author is "Perfection
+    Learning Corporation". Asked under that name it is accepted as the book, so one catalog
+    source does not prove a credit: the completion pass asks for two."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+
+    assert _support(_scouts(fixture)[1], "Perfection Learning Corporation") == [(0, "GoogleBooksScout")]
+    assert _support(_scouts(fixture)[1], "Marissa Meyer") == [(0, "GoogleBooksScout")]
 
 
 def test_an_isbn_of_another_language_group_is_not_stored_even_from_an_edition_labelled_english():
@@ -455,9 +459,7 @@ def _edition(isbn, fmt, *, language="en", reading="Read", users=10, title="Cinde
             [_edition("9781466800113", "ebook", language=None)],
             "ebook",
             "9781466800113",
-            # GH #304: such an edition is judged by its title and ISBN
-            # (test_hardcover_unlabelled_editions.py).
-            id="no_language_but_the_books_title_and_an_english_group_isbn",
+            id="language_not_returned_trusts_the_query",
         ),
     ],
 )

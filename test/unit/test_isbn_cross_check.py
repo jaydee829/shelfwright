@@ -408,8 +408,6 @@ def _merged(isbn: str | None, sources: list[str]) -> dict:
         "genres": ["young-adult"],
         "moods": ["adventurous"],
         "source_priority": sources,
-        # GH #304: every source in these tests is a catalog source.
-        "catalog_sources": sources,
         "narrator_names": [],
         "narrator_source": None,
         "enriched_tropes": [],

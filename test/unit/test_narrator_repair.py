@@ -53,6 +53,7 @@ def answer(
     selected_isbn: str | None = None,
     narrators_from: str | None = None,
     production: bool = False,
+    unlabelled: bool = False,
     **asked,
 ) -> Answer:
     """Hardcover's answer; by default the narrators are the selected edition's own credits and,
@@ -68,6 +69,7 @@ def answer(
         selected_isbn=isbn if selected_isbn is None else selected_isbn,
         narrators_from=(md_scout.SELECTED_EDITION if names else "") if narrators_from is None else narrators_from,
         selected_is_production=production,
+        selected_is_unlabelled=unlabelled,
     )
 
 
@@ -128,8 +130,21 @@ def test_one_new_person_spelled_two_ways_on_two_editions_is_created_once():
         ("", {"production": True}, False),  # a dramatisation's cast is not a reading's narrator
         ("", {"narrators_from": md_scout.OTHER_EDITION}, False),  # borrowed from another recording
         ("", {"narrators_from": md_scout.BOOK_CREDIT}, False),  # a book-level credit
+        # GH #304: an edition Hardcover gives no language was taken on its title, ISBN group and
+        # country. That is not verified, even when it carries the stored ISBN.
+        ("", {"unlabelled": True}, False),
+        ("9781481525497", {"selected_isbn": "9781481525497", "unlabelled": True}, False),
     ],
-    ids=["no_isbn_reading", "same_isbn", "other_isbn", "production", "other_edition", "book_credit"],
+    ids=[
+        "no_isbn_reading",
+        "same_isbn",
+        "other_isbn",
+        "production",
+        "other_edition",
+        "book_credit",
+        "unlabelled_reading",
+        "unlabelled_same_isbn",
+    ],
 )
 def test_a_fill_is_automatic_only_when_the_narrators_are_this_editions_own(stored_isbn, hardcover, verified):
     cat = catalog({}, set(), editions={E4: edition(E4, isbn=stored_isbn)})
@@ -143,6 +158,14 @@ def test_a_fill_is_automatic_only_when_the_narrators_are_this_editions_own(store
     assert plan.operations() == []
     [listed] = plan.report_only["disagreements_not_approved"]
     assert listed["class"] == nr.FILL_UNVERIFIED
+    # The owner sees why: everything the scout said about the edition it selected.
+    assert listed["hardcover_provenance"] == {
+        "narrators_from": reply.narrators_from,
+        "selected_isbn": reply.selected_isbn,
+        "stored_isbn": stored_isbn,
+        "selected_is_production": reply.selected_is_production,
+        "selected_is_unlabelled": reply.selected_is_unlabelled,
+    }
     approved = plan_repair(cat, PlanInputs(answers=(reply,), approve=(approval(plan, E4),)))
     assert ops(approved, nr.ADD_NARRATOR) == [(nr.ADD_NARRATOR, E4, nr.NEW + "martin jarvis", nr.FILL_UNVERIFIED)]
 
@@ -521,6 +544,31 @@ def test_the_report_round_trips_and_its_hash_covers_hardcovers_answers():
             nr.parse_report(json.dumps(edited))
 
 
+def test_an_answer_says_it_came_from_an_unlabelled_edition_only_when_it_did():
+    """GH #304. The key is written only when true, so a report made before it existed reads
+    and hashes as it did; in a new report it is part of the hash like the rest of the answer."""
+    plain = answer(E4, ["Martin Jarvis"], minutes=752)
+    unlabelled = answer(E4, ["Martin Jarvis"], minutes=752, unlabelled=True)
+
+    assert "selected_is_unlabelled" not in plain.to_json()
+    assert unlabelled.to_json()["selected_is_unlabelled"] is True
+    assert Answer.from_json(plain.to_json()) == plain
+    assert Answer.from_json(unlabelled.to_json()) == unlabelled
+    assert Answer.from_json(plain.to_json()).selected_is_unlabelled is False
+    with pytest.raises(ReportError, match="selected_is_unlabelled"):
+        Answer.from_json({**plain.to_json(), "selected_is_unlabelled": "yes"})
+
+    cat = catalog({}, set(), editions={E4: edition(E4)})
+    text = nr.serialize_report(
+        plan_repair(cat, PlanInputs(answers=(unlabelled,))), generated_at="2026-12-24T00:00:00+00:00", database="db"
+    )
+    assert nr.parse_report(text).inputs.answers == (unlabelled,)
+    edited = json.loads(text)
+    del edited["inputs"]["answers"][0]["selected_is_unlabelled"]  # would turn the fill into a verified one
+    with pytest.raises(ReportError, match="edited"):
+        nr.parse_report(json.dumps(edited))
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -658,6 +706,33 @@ def test_hardcover_is_asked_with_the_editions_isbn_paced_counted_and_its_provena
     assert by_edition[E3].narrators_from == md_scout.SELECTED_EDITION
     assert (by_edition[E3].selected_isbn, by_edition[E3].selected_is_production) == ("9781481525497", False)
     assert {a.status for a in answers} == {nr.FOUND}
+
+
+def test_an_answer_from_an_edition_with_no_language_carries_that_and_is_not_a_verified_fill():
+    """GH #304: every audio edition of the book is unlabelled, so the scout falls back to
+    one. Its narrator is offered for approval, never added unreviewed."""
+    reading = {**_hc_edition("9781481525497", 16, "Martin Jarvis"), "language": None}
+    replies = _replies("Good Omens", "Neil Gaiman", [])
+    replies[1]["data"]["books"][0].update(unlabelled_editions=[reading], audio_editions=[reading])
+    scout, _sent = _scout(replies)
+    clock = _Clock()
+    editions = {E3: AudioEdition(uid(2), "Good Omens", "Neil Gaiman", "", None)}
+
+    (reply,), _requests = nr.ask_hardcover(editions, scout, interval=1.0, sleep=clock.sleep, clock=clock)
+
+    assert (reply.status, reply.narrators, reply.narrators_from) == (
+        nr.FOUND,
+        ("Martin Jarvis",),
+        md_scout.SELECTED_EDITION,
+    )
+    assert (reply.selected_isbn, reply.selected_is_production, reply.selected_is_unlabelled) == (
+        "9781481525497",
+        False,
+        True,
+    )
+    plan = plan_repair(catalog({}, set(), editions=editions), PlanInputs(answers=(reply,)))
+    assert ops(plan, nr.ADD_NARRATOR) == []
+    assert [d["class"] for d in plan.report_only["disagreements_not_approved"]] == [nr.FILL_UNVERIFIED]
 
 
 def test_hardcover_answers_another_book_refused_nothing_no_record_a_failure_failed():
