@@ -50,7 +50,7 @@ Never applied (each section says so):
   `CONFLICT:` lines say why: it holds two different books of a conflict; or two of its works
   carry different series labels of one title (two volumes, or one book under two label
   spellings); or a feed row that no operator promoted joins two works of one conflict, or
-  two works whose titles differ by a kind-of-book label ("X" / "X: A Novel").
+  directly joins two works whose titles differ by a kind-of-book label ("X" / "X: A Novel").
 - `works_lookup_rule_other_label`: pairs matched by a part of the lookup's rule this tool does
   not merge on. Today that is the kind-of-book label: "X" beside "X: A Novel" (the `why:`
   line says `without_kind_label` and gives the dropped text). The label can as well name
@@ -100,14 +100,23 @@ Never applied (each section says so):
     title). The label goes with the deleted row; retitle the survivor by hand if it is right.
   - *are one title to the lookup only without ': A Novel' (without_kind_label), which this
     tool does not merge on*: the two works differ by a kind-of-book label and were joined by
-    something else (a promotion). Check that the label does not name another book. When the
-    labelled copy also carries a series label ("X: A Novel (S, #1)") and the bare copy
-    survives, the same note ends *the survivor keeps its title ..., so the series label ... is
-    not taken*: this pair gets that one note, not the one above.
+    something else: a promotion of the pair, or other evidence through a third work of the
+    cluster (see "What nothing here can judge" below). Check that the label does not name
+    another book. When the labelled copy also carries a series label ("X: A Novel (S, #1)")
+    and the bare copy survives, the same note ends *the survivor keeps its title ..., so the
+    series label ... is not taken*: this pair gets that one note, not the one above. The note
+    is written for pairs of one author only (the lookup's rule needs the same author): two
+    works credited to different author rows, promoted, get no such note, so read their
+    titles.
 - What nothing here can judge: two works alone, "X" and "X (S, #2)", are an applyable pair
   whether the bare copy is volume two or volume one; two different authors whose names fold
   alike ("Ali Smith" / "A. Li Smith") and two titles that fold alike ("The Stand" / "Stand",
-  "C++ Primer" / "C Primer") are pairs.
+  "C++ Primer" / "C Primer") are pairs. And a kind-label pair joined through a third work is
+  applyable with no promotion: "X" pairs with "X (S, #1)" by the rule and a
+  `deep_pass_redirect` row joins "X (S, #1)" to "X: A Novel"; or two redirect rows join each
+  of the two to a work titled otherwise. The block in step 2 looks only at the two works a
+  feed row itself names. Such a cluster shows `MIXED EVIDENCE` or more than one `why:` line,
+  and the kind-label `NOTE:`: when you see that note, check how the two works were joined.
 
 ## 2. Resolve a conflict (optional; writes one row per pair)
 
@@ -127,12 +136,14 @@ carries the volume's label, so the next dry run does not pair it with the other 
   a conflict is blocked (`works_conflict_blocked`): it was written when the two titles were
   identical and says nothing about which volume the bare copy is. Promoting that same pair
   makes the row the operator's; the tool says so ("its source is now operator").
-- Only an operator's row merges two works whose titles differ by a kind-of-book label ("X" /
-  "X: A Novel"). A `deep_pass_redirect` row between them is blocked too, with a `CONFLICT:`
-  line naming the label: the deep pass writes that row for two works with the same title, so
-  one of the titles was changed afterwards and nobody has judged the label. A redirect row
-  between two works with the same title, or a title and its series-labelled copy, merges
-  them as before.
+- A `deep_pass_redirect` row directly between two works whose titles differ by a
+  kind-of-book label ("X" / "X: A Novel") is blocked too, with a `CONFLICT:` line naming the
+  label: the deep pass writes that row for two works with the same title, so one of the
+  titles was changed afterwards and nobody has judged the label. Promoting that pair merges
+  it. A redirect row between two works with the same title, or a title and its
+  series-labelled copy, merges them as before. The block is for the row's own two works
+  only: the same two works joined through a third are not blocked (step 1, "What nothing
+  here can judge").
 - Two works that carry different series labels of one title ("X (S, #1)" beside "X (S, #2)",
   or beside "X (The S Saga, #1)") are blocked in any cluster, whichever copy is the best
   enriched. The one way to merge one book stored under two label spellings is to promote
@@ -140,6 +151,11 @@ carries the volume's label, so the next dry run does not pair it with the other 
 - Promoting the bare copy with BOTH volumes is blocked: the two promotions cannot both be
   right. There is no command that takes a promotion back; delete the wrong
   `detected_duplicates` row by hand, with the owner's go-ahead.
+- The same goes for a stale redirect row whose label DOES name another book ("X" beside
+  "X: Stories"): do not promote it. While the row exists its whole cluster stays in
+  `works_conflict_blocked`, including an "X (S, #1)" that would merge with "X" by itself.
+  Delete the row by hand, with the owner's go-ahead; the next dry run plans the rest of the
+  cluster as usual.
 
 ## 3. Apply (owner's go-ahead for this report)
 

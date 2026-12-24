@@ -352,6 +352,49 @@ def test_a_redirect_row_on_any_other_pair_is_applied_as_before(title_a, title_b)
     assert cluster.evidence_classes == (["works_lookup_rule", FEED] if lookup_pair else [FEED])
 
 
+@pytest.mark.parametrize(
+    ("through", "expected_class", "mixed"),
+    [
+        # The row joins the ": A Novel" copy to the SERIES-LABELLED copy, which the bare one pairs with.
+        ("Glass Orchard (The Tidewrights, #1)", "works_lookup_rule", True),
+        # Two rows, each to a third work with another title altogether.
+        ("Wholly Other", "works_detected_duplicates", False),
+    ],
+)
+def test_known_residual_a_kind_label_pair_joined_through_a_third_work_is_still_applyable(
+    through, expected_class, mixed
+):
+    """KNOWN RESIDUAL, pinned so that a change to it is a decision. The block is for a feed row
+    DIRECTLY between the two works of a kind-label pair. "Glass Orchard" and "Glass Orchard: A
+    Novel" joined through a third work, by redirect rows no operator promoted, are one
+    applyable cluster: neither row's own two titles are a kind-label pair (the rule does not
+    pair them at all), so no row is judged stale. It was so before the block and the plan
+    shows it: how each pair was joined, and the NOTE naming the label the two differ by. Only
+    the reader of the report stands between this cluster and a merge."""
+    bare, third, kind = _ids(3)
+    titles = {bare: "Glass Orchard", third: through, kind: "Glass Orchard: A Novel"}
+    rows = [(wid, title, "Mara Ellison") for wid, title in titles.items()]
+    assert two_phase.title_match(through, "Glass Orchard: A Novel") is None
+    feed = {(third, kind): [REDIRECT]} if mixed else {(bare, third): [REDIRECT], (third, kind): [REDIRECT]}
+
+    clusters = _plan(rows, feed=feed, tropes={third: 3})
+
+    (cluster,) = applyable_works_merge_clusters(clusters)
+    assert cluster.work_ids == sorted((bare, third, kind), key=str) and cluster.survivor_id == third
+    assert cluster.class_name == expected_class
+    assert cluster.conflicts == [] and clusters.conflict_blocked == []
+    assert cluster.notes == [_kind_note(bare, kind)]
+    lines = db_.cluster_lines(cluster)
+    assert ("    MIXED EVIDENCE: works_lookup_rule + works_detected_duplicates" in lines) is mixed
+    assert f"    NOTE: {_kind_note(bare, kind)}" in lines
+    assert sum(line.endswith(": works_detected_duplicates") for line in lines if line.startswith("    why: ")) == len(
+        feed
+    )
+    assert not any(line.startswith("    CONFLICT: ") for line in lines)
+    # The pair itself is still listed, report-only, in its own section.
+    assert [c.work_ids for c in clusters.lookup_rule_other_label] == [sorted((bare, kind), key=str)]
+
+
 @pytest.mark.parametrize("sources", [["operator"], ["deep_pass_redirect"]])
 def test_a_kind_label_in_front_of_a_series_label_is_explained_once_and_truly(sources):
     """PR #306 review, finding 1: for "Glass Orchard" beside "Glass Orchard: A Novel (Vale,
@@ -1255,6 +1298,102 @@ def test_a_cluster_skipped_as_stale_leaves_its_authors_alone(monkeypatch, tmp_pa
 
     assert (applied["skipped_stale"], applied["recompute_author_profile"]) == (1, 0)
     assert [ids for ids in asked if ids] == []
+
+
+# --- a report from before the redirect-row block (same token version, v2) -----------------------
+
+
+class _RecordingSession:
+    """A session for an apply whose only composition has no losers: it answers for the works
+    it holds and records every row asked of it. It has no `delete`, `add` or `query`: an apply
+    that reached for a loser would fail here."""
+
+    def __init__(self, *works):
+        self.works = {work.id: work for work in works}
+        self.asked: list[tuple[object, object]] = []
+        self.flushes = 0
+
+    def execute(self, _statement):
+        return SimpleNamespace(all=lambda: [(work.id, work.title) for work in self.works.values()])
+
+    def get(self, model, key):
+        self.asked.append((model, key))
+        return self.works.get(key)
+
+    def flush(self):
+        self.flushes += 1
+
+
+def test_a_report_from_before_the_redirect_block_applies_without_the_cluster_now_blocked(monkeypatch, tmp_path):
+    """The token block did not change version with the block, so a report written by the code
+    before it is accepted. Such a report can hold the tokens of a kind-label pair joined by a
+    redirect row alone: reviewed then as a works_detected_duplicates merge. This code's fresh
+    plan (the real planner, on the same works) files that cluster as blocked and composes
+    nothing for it. The gate refuses only tokens the report LACKS, so the apply goes ahead:
+    the other reviewed cluster is applied, nothing of the blocked one is read or written, and
+    each of its reviewed tokens is counted as skipped_stale."""
+    bare, kind, tide, tide_labelled = _ids(4)
+    rows = [
+        (bare, "Glass Orchard", "Mara Ellison"),
+        (kind, "Glass Orchard: A Novel", "Mara Ellison"),
+        (tide, BARE, "Mara Ellison"),
+        (tide_labelled, VOLUME_ONE, "Mara Ellison"),
+    ]
+    fresh = _plan(rows, feed={(kind, bare): [REDIRECT]}, tropes={bare: 3, tide: 3})
+    (tide_cluster,) = applyable_works_merge_clusters(fresh)
+    (blocked,) = fresh.conflict_blocked
+    assert tide_cluster.work_ids == sorted((tide, tide_labelled), key=str) and tide_cluster.survivor_id == tide
+    assert blocked.work_ids == sorted((bare, kind), key=str)
+
+    # What the code before the block planned for the pair, as its report held it.
+    was_planned = WorkMergeComposition(
+        cluster=WorksMergeCluster(class_name=FEED, work_ids=blocked.work_ids, titles=blocked.titles, survivor_id=bare),
+        survivor_id=bare,
+        loser_ids=[kind],
+        drop_contributors=[(kind, uuid4(), "Author")],
+        delete_detection_pairs=[(kind, bare)],
+        delete_work_ids=[kind],
+        survivor_title="Glass Orchard",
+    )
+    # The other cluster, kept to a retitle so that the session needs no loser rows.
+    still_planned = WorkMergeComposition(
+        cluster=tide_cluster, survivor_id=tide, loser_ids=[], survivor_title=BARE, retitle=VOLUME_ONE
+    )
+    reviewed = db_.write_works_merge_apply_report(
+        WorksMergeClusters(), [was_planned, still_planned], reports_dir=tmp_path
+    )
+    stale_tokens = works_merge_tokens([was_planned])
+    assert stale_tokens == {
+        f"merge_cluster:{bare}:{[str(kind)]}",
+        f"drop_contributor:{was_planned.drop_contributors[0]}",
+        f"delete_detection:{(kind, bare)}",
+        f"delete_work:{kind}",
+        f"keep_title:{(bare, 'Glass Orchard')}",
+    }
+    assert stale_tokens < db_.parse_works_merge_report(reviewed.read_text(encoding="utf-8"))
+
+    def _compose(_session, cluster):
+        assert cluster is tide_cluster, "a blocked cluster was composed"
+        return still_planned
+
+    monkeypatch.setattr(db_, "plan_works_merge", lambda session: fresh)
+    monkeypatch.setattr(db_, "compose_cluster_merge", _compose)
+    monkeypatch.setattr(db_.legacy_styles, "refuse_if_referenced", lambda session, **ids: None)
+    survivor = SimpleNamespace(id=tide, title=BARE)
+    session = _RecordingSession(survivor)
+
+    applied = db_.apply_works_merge(session, reviewed)
+
+    assert survivor.title == VOLUME_ONE
+    assert applied == {
+        **dict.fromkeys(applied, 0),
+        "retitle_survivor": 1,
+        "skipped_stale": len(stale_tokens),
+    }
+    assert len(stale_tokens) == 5
+    # Only the applied cluster's survivor was asked for: no row of the blocked pair.
+    assert [key for _model, key in session.asked] == [tide]
+    assert list(tmp_path.glob("works-merge-*.txt")) == [reviewed]  # no drift report was written
 
 
 # --- what the merge costs in pitch reasons (PR #303 review, final round) -----------------------

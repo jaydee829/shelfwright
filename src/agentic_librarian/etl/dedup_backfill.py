@@ -738,17 +738,22 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #                                kind-of-book label: "X" beside "X: A Novel"
 #                                (`two_phase.WITHOUT_KIND_LABEL`). The label can as well name
 #                                another book ("X: Stories", "X: A Memoir"), so the pair is
-#                                listed with the kind and the dropped text and merged only when
-#                                an operator promotes it. A part added to the rule later lands
-#                                here too until this tool names it (PR #306 review).
+#                                listed with the kind and the dropped text and never merged on
+#                                the lookup's word. An operator's promotion of the pair merges
+#                                it; so does other evidence that joins the two through a third
+#                                work (the cluster then carries a NOTE naming the label). A
+#                                part added to the rule later lands here too until this tool
+#                                names it (PR #306 review).
 #   2e. works_conflict_blocked — REPORT ONLY. A cluster the four applyable classes built that
 #                                must not be merged (`_why_not_applyable`, decided on the
 #                                cluster's works, never on which survives): it holds two works
 #                                of a lookup conflict that are different books (two feed rows
 #                                joining a bare title to both volumes); or two of its works
 #                                carry different series labels of one title; or a feed row no
-#                                operator promoted joins two works of one conflict. Listed with
-#                                how it was joined and why it is not applied (PR #303 review).
+#                                operator promoted joins two works of one conflict; or such a
+#                                row directly joins two works whose titles differ only by a
+#                                label this tool does not merge on ("X" / "X: A Novel"). Listed
+#                                with how it was joined and why it is not applied (PR #303 review).
 #   3. works_detected_duplicates — APPLYABLE. Rows from the #141/#143 detected_duplicates feed,
 #                                deduped as unordered pairs (the table's composite PK is
 #                                (work_id_a, work_id_b), NOT order-normalized — both rows of one
@@ -1152,16 +1157,23 @@ def _why_not_applyable(
        match lands on another row: it says nothing about which volume a bare copy is, and
        inside a conflict it can only be stale. `"operator" in sources` is an allow-list: a
        source added to the feed later does not resolve conflicts either.
-    4. A feed row that no operator promoted joins two works whose titles are one title only
-       by a part of the rule this tool does not merge on (`APPLYABLE_LOOKUP_KINDS`; today the
+    4. A feed row that no operator promoted DIRECTLY joins two works whose titles are one title
+       only by a part of the rule this tool does not merge on (`APPLYABLE_LOOKUP_KINDS`; today the
        kind-of-book label, "X" beside "X: A Novel"). The redirect row was written for two
        works with the same title string (reason 3), and no code gives a title a kind label,
        so one of the two was edited since: the row is stale, the label can name another book
        ("X: Stories"), and no person has judged it. Decided on the two titles alone, whoever
        is credited: the question is what the label means. Neither works_same_isbn nor
        works_same_identity can join such a pair (`_fold` keeps the label's words), so the
-       feed row is all that joins them. Two titles the rule does not pair at all are not
-       caught here: a redirect row between them is applied, as it always was.
+       feed row is all that joins them directly. Two titles the rule does not pair at all are
+       not caught here: a redirect row between them is applied, as it always was.
+
+       Residual: only the row's own two works are tested, not every pair of the cluster. A
+       kind-label pair joined through a third work stays applyable: "X" pairs with "X (S, #1)"
+       by the rule and a redirect row joins "X (S, #1)" to "X: A Novel"; or two redirect rows
+       join each of the two to a work titled otherwise. No row there has a kind-label pair as
+       its own two titles, so none is judged stale. The plan shows how each pair was joined
+       and the NOTE naming the label; the reader of the report is the check.
     """
     lines = []
     members = cluster.work_ids

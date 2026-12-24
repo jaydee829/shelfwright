@@ -40,13 +40,17 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   then. Nothing in the code gives a title a kind label, so the shape needs a title edited by
   hand after the row was written; the row is then stale.
 - **Solution**: `_why_not_applyable` blocks a cluster in which a feed row no operator promoted
-  joins two works whose titles match only by a part of the rule the tool does not merge on
-  (`works_conflict_blocked`, with a `CONFLICT:` line naming the label). `--promote-pair` on
-  that pair merges it, as it resolves a conflict.
+  directly joins two works whose titles match only by a part of the rule the tool does not
+  merge on (`works_conflict_blocked`, with a `CONFLICT:` line naming the label).
+  `--promote-pair` on that pair merges it, as it resolves a conflict.
 - **Prevention**: evidence written by a machine for one situation is not evidence for
   another; when a rule gains a part (PR #306's kind label), check every class that can join
-  the same pair, not only the class the rule feeds. Residual: a redirect row between two
-  works whose titles the rule does not pair at all is still applied.
+  the same pair, not only the class the rule feeds. Residuals: a redirect row between two
+  works whose titles the rule does not pair at all is still applied; and the block is for a
+  row DIRECTLY between the two works, so a kind-label pair joined through a third work ("X"
+  with "X (S, #1)" by the rule, a redirect row from there to "X: A Novel") is still one
+  applyable cluster, as it was before. The plan shows it (the `why:` lines and the label
+  NOTE); a unit test pins it as a known residual.
 
 ### 2026-12-23 - Three editions carried impossible publication dates (GH #241)
 - **Issue**: Dungeon Crawler Carl's earliest edition in prod was dated 2034 (found while
