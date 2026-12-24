@@ -29,8 +29,9 @@ TWO OF THREE. On a disagreement Open Library is the third source (`names.open_li
 |                  |                                           | position (source label, agreed_with OL)        |                      |
 | another series   | the label's series (also when it names    | Hardcover's links and the label's entry        | `SECOND_NAME`        |
 |                  | one of Hardcover's too)                   | (source label, agreed_with OL)                 |                      |
-| another series   | one of Hardcover's (at any position), not | all of Hardcover's links                       | `LABEL_OUTVOTED`     |
-|                  | the label's                               |                                                |                      |
+| another series   | one of Hardcover's (at Hardcover's        | all of Hardcover's links                       | `LABEL_OUTVOTED`     |
+|                  | position, when both give one), not the    |                                                |                      |
+|                  | label's                                   |                                                |                      |
 | either           | no series, or one that agrees with        | NOTHING for the book                           | `NO_TWO_AGREE`       |
 |                  | neither, or both positions                |                                                |                      |
 | another position | the label's position, when Hardcover      | NOTHING for the book                           | `NO_TWO_AGREE`       |
@@ -162,6 +163,21 @@ def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
     return link.position is None or claim.position == link.position
 
 
+def _names_hardcovers(claim: SeriesClaim, link: SeriesLink) -> bool:
+    """Whether a claim of Open Library's names one of Hardcover's series for the book, in an
+    "another series" dispute: the same series, "at Hardcover's position, when it gives one"
+    (the design's table). When either gives no position there is none to compare, and the
+    series alone counts, whatever kind of volume Hardcover's link is: Hardcover's links are
+    stored as Hardcover gives them, so nothing of the claim's is attached to them. When both
+    give a position, the claim's number must be Hardcover's, and it never corroborates a
+    range or a compilation placed there (as in `_backs`)."""
+    if claim.key != link.key:
+        return False
+    if claim.position is None or link.position is None:
+        return True
+    return not link.is_compilation and link.position_end is None and claim.position == link.position
+
+
 def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
     if claims is None:
         return NOT_SETTLED
@@ -182,12 +198,10 @@ def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
             return NO_TWO_AGREE if several else HARDCOVER_OUTVOTED
         return NO_TWO_AGREE
     # Another series. The label's entry would be stored as settled, so its place must be
-    # backed too (`_backs`). Hardcover's side is asked only WHICH SERIES the book is in: its
-    # links are stored as Hardcover gives them, so a position, or whether a link is a
-    # compilation, has no part in it.
+    # backed too (`_backs`). Hardcover's side: `_names_hardcovers`.
     if any(_backs(claim, entry) for claim in claims):
         return SECOND_NAME
-    if any(claim.key == link.key for link in dispute.hardcover for claim in claims):
+    if any(_names_hardcovers(claim, link) for link in dispute.hardcover for claim in claims):
         return LABEL_OUTVOTED
     return NO_TWO_AGREE
 

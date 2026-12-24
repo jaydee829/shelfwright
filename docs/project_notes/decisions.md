@@ -5408,11 +5408,12 @@ PR #316 holds ADR-103. Renumber if another PR lands first.
     that rewrites Hardcover's links, and nothing tells which of them to rewrite. When it
     backs one of Hardcover's positions the label is outvoted as usual and all of Hardcover's
     links are stored as given.
-  - In an "another series" dispute Hardcover's side is asked only which series the book is
-    in: Open Library naming one of Hardcover's series, at any position and whether or not
-    Hardcover's link is a compilation, outvotes the label, and Hardcover's links are stored
-    as given. The label's side must be backed in its place too, since its entry would be
-    stored as settled.
+  - In an "another series" dispute Open Library sides with Hardcover when it names one of
+    Hardcover's series "at Hardcover's position, when it gives one" (the design's table):
+    named at another position it agrees with neither, and nothing is stored. When Hardcover's
+    link or the claim has no position, the series alone counts, also for a link Hardcover
+    marks as a compilation with no position. The label's side must be backed in its place,
+    since its entry would be stored as settled.
   - "No position" is not agreement about the kind of volume, in either direction. Hardcover
     listing the series as a compilation with no position disputes a single-volume label; and
     a label "#1-3" disputes a Hardcover link that has no position and is not marked a
