@@ -26,7 +26,8 @@ WHICH ROW A LINK BELONGS TO (the design's rules R1 to R8):
   backstop: the insert does nothing on a conflict and the winner's row is read again.
 
 WHAT A LATER WRITE CHANGES. It adds links the work does not have. It upgrades the work's own
-label link to a Hardcover one when the two give the same place (or the label link has none).
+label link to a Hardcover one when the two give the same place (the same position and end,
+both a single volume or both a compilation), or the label link has no position.
 It never changes the position of an existing link, and never touches a link that a second
 source settled (`agreed_with`) or that an operator wrote. It never removes a link: a pass
 that saw no series says nothing about the ones stored.
@@ -129,6 +130,7 @@ class StoredLink:
     position_end: Decimal | None
     source: str
     agreed_with: str | None
+    is_compilation: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,15 @@ def _by_name(rows: Sequence[SeriesRow], key: str, authors: frozenset[str]) -> li
 def _upgradable(stored: StoredLink, link: SeriesLink) -> bool:
     if stored.source != TITLE_LABEL or stored.agreed_with is not None or link.source != HARDCOVER:
         return False
-    return stored.position is None or (stored.position, stored.position_end) == (link.position, link.position_end)
+    if stored.position is None:
+        return True
+    # The same place: a single volume is never upgraded into a compilation at its number,
+    # nor the other way round, whether or not the compilation's range can be read.
+    return (stored.position, stored.position_end, stored.is_compilation) == (
+        link.position,
+        link.position_end,
+        link.is_compilation,
+    )
 
 
 def plan_writes(
@@ -457,7 +467,10 @@ def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -
             for row in found
         ),
         links=tuple(
-            StoredLink(row.series_id, row.position, row.position_end, row.source, row.agreed_with) for row in stored
+            StoredLink(
+                row.series_id, row.position, row.position_end, row.source, row.agreed_with, bool(row.is_compilation)
+            )
+            for row in stored
         ),
     )
 

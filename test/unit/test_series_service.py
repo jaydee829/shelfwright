@@ -247,6 +247,25 @@ def test_a_label_link_with_no_position_is_upgraded_and_takes_hardcovers():
     assert ops == [UpgradeLink(series.id, link)]
 
 
+def test_a_single_volume_label_link_is_not_upgraded_into_a_compilation():
+    """The same number is not the same place when one side is a compilation (with or without
+    a readable range): the upgrade would turn book 1 into the boxed set that starts at book 1
+    (PR #317 review)."""
+    series = row(7, "Dune", hardcover_id=4001)
+    held = stored(series, 1, source=TITLE_LABEL)
+    unranged = hc("Dune", 1, 4001, is_compilation=True)
+    ranged = hc("Dune", 1, 4001, position_end=Decimal("3"), is_compilation=True)
+
+    for later in (unranged, ranged):
+        assert service.plan_writes(catalog(series, links=[held]), [later], new_id=_ids()) == []
+    # And a stored compilation is not upgraded into a single volume.
+    omnibus_held = StoredLink(series.id, Decimal("1"), None, TITLE_LABEL, None, is_compilation=True)
+    assert service.plan_writes(catalog(series, links=[omnibus_held]), [hc("Dune", 1, 4001)], new_id=_ids()) == []
+    assert service.plan_writes(catalog(series, links=[omnibus_held]), [unranged], new_id=_ids()) == [
+        UpgradeLink(series.id, unranged)
+    ]
+
+
 # --- what a later pass never changes ------------------------------------------------------------------
 
 
