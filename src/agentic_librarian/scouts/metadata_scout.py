@@ -600,7 +600,7 @@ class HardcoverScout(APIScout):
             # it at Hardcover then costs the series, not the record, and the audio part is
             # still asked for. If THAT request fails too, the audio part was the cause (or
             # both were), and the branch below asks for the series part again without it.
-            logger.warning("Hardcover book %s: the query returned no data; retrying without its series links", book_id)
+            logger.warning("Hardcover book %s: the query returned no data; retrying with fewer parts", book_id)
             return self._fetch_book(book_id, audio=True, series=False)
         if audio and not isinstance(data.get("books"), list):
             # The audio fields were refused (or there was no data): ask once more without

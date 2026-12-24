@@ -633,6 +633,13 @@ class LinkPlace:
             return True
         return self.placed and other.placed and self != other
 
+    def differs_from(self, other: LinkPlace) -> str:
+        """How two links that `contradicts` each other differ, for a report line: positions
+        are named as the difference only when they are it."""
+        if self.is_compilation != other.is_compilation:
+            return "a compilation beside a single volume in"
+        return "at different positions of"
+
     def describe(self) -> str:
         if self.position is None:
             return "no position (a compilation)" if self.is_compilation else "no position"

@@ -23,7 +23,10 @@ approves the reviewed report before any apply.
   has a position is kept, then the stronger source (operator, settled, Hardcover, label).
   The plan token of each line carries both links as they are, so a link whose position or
   source changes after the review refuses the apply. Two works at
-  DIFFERENT positions of one series are two books: the cluster is listed under
+  DIFFERENT positions of one series are two books, and so are a compilation and a single
+  volume of one series even when one of the two links has no position (the line then reads
+  "are a compilation beside a single volume in the series ...", not "different
+  positions"): the cluster is listed under
   `works_conflict_blocked` with a `CONFLICT:` line naming the series and both positions, and
   is never merged, promoted pair or not. If one of the two links is wrong, it has to be
   corrected first (no tool does that yet; ask a Claude session, with a dry run of the exact

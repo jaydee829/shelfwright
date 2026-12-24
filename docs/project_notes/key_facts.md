@@ -442,7 +442,9 @@ This file tracks important project configuration, constants, and environment det
   of two links to one series the stronger is kept (`series.service.link_rank`: operator,
   settled, Hardcover, label; an operator's or settled link is never deleted for a weaker
   one). Never merges two works at different positions of one series
-  (`works_conflict_blocked`). Report token block `v3`; a link token carries both links.
+  (`works_conflict_blocked`), nor a compilation with a single volume of one series, placed
+  or not ("a compilation beside a single volume"). Report token block `v3`; a link token
+  carries both links.
 - **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
   series), `series links not stored for work` (the write failed or the tables are missing;
   the book was kept).

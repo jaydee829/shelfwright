@@ -5404,8 +5404,20 @@ PR #316 holds ADR-103. Renumber if another PR lands first.
     "another series" and only when no claim is about the label's series or one of
     Hardcover's. Never for "another position": a subject cannot settle one.
   - When Hardcover lists several series under the label's key ("Mistborn" and "The Mistborn
-    Saga") at positions the label disputes, no two agree, whatever Open Library says: nothing
-    tells which of them the label means.
+    Saga") and Open Library backs the LABEL's position, no two agree: that is the one outcome
+    that rewrites Hardcover's links, and nothing tells which of them to rewrite. When it
+    backs one of Hardcover's positions the label is outvoted as usual and all of Hardcover's
+    links are stored as given.
+  - In an "another series" dispute Hardcover's side is asked only which series the book is
+    in: Open Library naming one of Hardcover's series, at any position and whether or not
+    Hardcover's link is a compilation, outvotes the label, and Hardcover's links are stored
+    as given. The label's side must be backed in its place too, since its entry would be
+    stored as settled.
+  - "No position" is not agreement about the kind of volume, in either direction. Hardcover
+    listing the series as a compilation with no position disputes a single-volume label; and
+    a label "#1-3" disputes a Hardcover link that has no position and is not marked a
+    compilation. With Open Library silent on such a dispute the book gets NO links, Hardcover's
+    undisputed ones included (unless another entry of the label agrees).
   - `source` on a stored link says who gave its PLACE. When Hardcover lists the series with
     no position and the label supplies it (or supplies the end of a compilation's range), the
     link is stored with source `title_label` and Hardcover's series id: the smallest change
@@ -5466,14 +5478,22 @@ rule, scout question, owner's ruling), any reader-facing or Librarian change, ba
   novel" matches nothing. A subject never settles a position.
 - The vote's remaining blind spots all store nothing rather than something wrong: a position
   dispute where Open Library gives the series without a position anywhere; several Hardcover
-  series under one key; editions that give both disputed positions; a failed editions or
-  subjects request (not settled).
+  series under one key when the label's position is the one backed; editions that give both
+  disputed positions; a failed subjects request (not settled); a failed editions request
+  when the work has no link (not settled). When the work HAS a link and it gives no position,
+  a failed editions request is not seen as a failure: Open Library has answered, with a
+  series and no position, so a position dispute is logged `no_two_agree`, not `not_settled`.
 - A link whose place the label supplied carries Hardcover's series id and source
   `title_label`: a reader of `source` alone cannot tell it from a link of a book Hardcover
   does not know. `hardcover_series_id` on its series row is what tells them apart.
-- In a works merge, an operator's link with NO position is kept over a scout's link that has
-  one, and the position goes with the deleted link (shown in the report line). A replace keeps
-  the loser's row, so the kept link carries the loser's `created_at`.
+- In a works merge, a protected link with NO position is kept over a weaker link that has
+  one, and the position goes with the deleted link (shown in the report line). The rule is
+  on the rank, so it holds for an operator's link and for a settled one (`agreed_with` set);
+  the writer cannot produce an unplaced settled link today, so in practice it is the
+  operator's. A replace keeps the loser's row, so the kept link carries the loser's
+  `created_at`.
+- A works merge is also blocked by a compilation beside a single volume of one series when
+  one of the two links has no position; the conflict line says that, not "different positions".
 - A series row's name and size are as of its first write. Two id-less rows can be made for
   one series under names that fold to different keys; an adoption that changes a row's key is
   not serialized against a creator using the old key. An adoption that meets the Hardcover id

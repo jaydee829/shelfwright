@@ -233,9 +233,9 @@ def test_in_a_series_dispute_a_number_supports_only_a_single_volume_at_that_numb
 
     assert outcomes(plan) == [(ANOTHER_SERIES, "dune", outcome)]
     omnibus = hc("Peter Grant", 1, 2002, position_end=Decimal("2"), is_compilation=True)
-    # And the other way: Hardcover's range is not corroborated by Open Library's single number.
+    # Hardcover's side is asked only which series: its link is stored as it is, range and all.
     other = compare.plan_links([label("Rivers of London", 1)], [omnibus], (claim("Peter Grant", 1),))
-    assert outcomes(other) == [(ANOTHER_SERIES, "rivers of london", NO_TWO_AGREE)]
+    assert (other.links, outcomes(other)) == ((omnibus,), [(ANOTHER_SERIES, "rivers of london", LABEL_OUTVOTED)])
 
 
 # Hardcover marks a link as a compilation and gives no range the code can read.
@@ -269,8 +269,10 @@ def test_a_labels_range_agrees_with_a_compilation_at_its_start_and_gives_it_the_
     )
 
 
-def test_a_number_never_corroborates_a_compilation_in_a_series_dispute():
-    plan = compare.plan_links([label("Arrakis Tales", 1)], [UNRANGED_OMNIBUS], (claim("Dune", 1),))
+def test_a_number_never_corroborates_the_labels_compilation_in_a_series_dispute():
+    """The label's entry would be stored as settled, so its place must be backed: Open
+    Library's number never backs a range. (Hardcover's side is asked only which series.)"""
+    plan = compare.plan_links([label("Arrakis Tales", 1, 3)], [PETER_GRANT], (claim("Arrakis Tales", 1),))
 
     assert outcomes(plan) == [(ANOTHER_SERIES, "arrakis tales", NO_TWO_AGREE)]
 
@@ -278,17 +280,53 @@ def test_a_number_never_corroborates_a_compilation_in_a_series_dispute():
 def test_two_hardcover_series_under_one_key_are_never_both_moved_to_the_labels_position():
     """Label "(Mistborn, #4)"; Hardcover gives "Mistborn" at #1 and "The Mistborn Saga" at #5,
     which fold to one key; Open Library says "Mistborn #4". Nothing says WHICH of the two the
-    label and Open Library mean, and one ruling rewrote both to #4 (PR #317 review). With more
-    than one Hardcover series under the key, no two agree."""
+    label and Open Library mean, and one ruling rewrote both to #4 (PR #317 review). Where
+    the vote would rewrite Hardcover's links and several series share the key, no two agree."""
     first, second = hc("Mistborn", 1, 1), hc("The Mistborn Saga", 5, 2)
     assert first.key == second.key == "mistborn"
 
-    for claims in ((claim("Mistborn", 4),), (claim("Mistborn", 1),), (claim("Mistborn", 5),), ()):
+    for claims in ((claim("Mistborn", 4),), ()):
         plan = compare.plan_links([label("Mistborn", 4)], [first, second], claims)
         assert plan.links == ()
         assert outcomes(plan) == [(ANOTHER_POSITION, "mistborn", NO_TWO_AGREE)]
     # A label that agrees with one of the two is no dispute: both are stored as Hardcover gives them.
     assert compare.plan_links([label("Mistborn", 5)], [first, second]).links == (first, second)
+
+
+def test_several_hardcover_series_under_one_key_are_still_stored_when_the_label_is_outvoted():
+    """Label "(Discworld, #8)"; Hardcover lists two series named "Discworld", both at #9; Open
+    Library says "Discworld #9". The label is outvoted and Hardcover's links are stored as
+    Hardcover gives them: nothing is rewritten, so several series under the key are no reason
+    to withhold them (review of the fix round: they were withheld as "no two agree")."""
+    first, second = hc("Discworld", 9, 1), hc("Discworld", 9, 2)
+
+    plan = compare.plan_links([label("Discworld", 8)], [first, second], (claim("Discworld", 9),))
+
+    assert outcomes(plan) == [(ANOTHER_POSITION, "discworld", LABEL_OUTVOTED)]
+    assert plan.links == (first, second)
+    # Open Library backing one of two different positions outvotes the label just the same.
+    mistborn = hc("Mistborn", 1, 1), hc("The Mistborn Saga", 5, 2)
+    for number in (1, 5):
+        outvoted = compare.plan_links([label("Mistborn", 4)], mistborn, (claim("Mistborn", number),))
+        assert (outvoted.links, outcomes(outvoted)) == (mistborn, [(ANOTHER_POSITION, "mistborn", LABEL_OUTVOTED)])
+    # With no answer from Open Library it is not settled, as for one series.
+    assert outcomes(compare.plan_links([label("Discworld", 8)], [first, second], None)) == [
+        (ANOTHER_POSITION, "discworld", NOT_SETTLED)
+    ]
+
+
+def test_in_a_series_dispute_open_library_naming_hardcovers_series_outvotes_the_label_whatever_the_place():
+    """Label "(Xanth, #1)"; Hardcover lists only "Yonder", a compilation with no position; Open
+    Library says "Yonder #1". Which series the book is in is the whole dispute, and two of
+    three say Yonder: the position, and whether Hardcover's link is a compilation, have no
+    part in it (review of the fix round: the compilation rule reached this dispute and
+    nothing was stored). Hardcover's link is stored as Hardcover gives it."""
+    yonder = hc("Yonder", None, 7001, is_compilation=True)
+
+    plan = compare.plan_links([label("Xanth", 1)], [yonder], (claim("Yonder", 1),))
+
+    assert outcomes(plan) == [(ANOTHER_SERIES, "xanth", LABEL_OUTVOTED)]
+    assert plan.links == (yonder,)
 
 
 def test_a_compilation_hardcover_gives_no_position_for_is_not_filled_from_a_single_volume_label():
@@ -348,7 +386,14 @@ def test_an_unplaced_single_volume_disagrees_with_a_label_that_is_a_range():
 # --- two of three: another series ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("claims", [(claim("Peter Grant", 1),), (claim("Peter Grant"),)])
+@pytest.mark.parametrize(
+    "claims",
+    [
+        (claim("Peter Grant", 1),),
+        (claim("Peter Grant"),),
+        (claim("Peter Grant", 3),),  # at another position: it still says which series the book is in
+    ],
+)
 def test_series_dispute_open_library_names_hardcovers_series(claims):
     plan = compare.plan_links([label("Rivers of London", 1)], [PETER_GRANT], claims)
     assert plan.links == (PETER_GRANT,)
@@ -380,7 +425,6 @@ def test_series_dispute_open_library_names_both_series():
         (),
         (claim("Folly Files", 1),),  # a series that is neither
         (claim("Rivers of London", 2),),  # the label's series at another position
-        (claim("Peter Grant", 3),),  # Hardcover's series at another position
     ],
 )
 def test_series_dispute_no_two_agree_stores_nothing_for_the_book(claims):
@@ -428,12 +472,26 @@ def test_one_entry_agrees_and_the_other_position_has_no_two_agreeing():
     assert outcomes(plan) == [(ANOTHER_POSITION, "cradle", NO_TWO_AGREE)]
 
 
-def test_both_entries_disputed_and_one_not_settled_stores_nothing():
-    plan = compare.plan_links([label("Cradle", 3), label("Sacred Arts", 1)], [CRADLE_4], (claim("Cradle", 3),))
+def test_both_entries_disputed_and_one_left_open_stores_nothing():
+    """Open Library backs the label's second series and says nothing of the disputed position."""
+    plan = compare.plan_links([label("Cradle", 3), label("Sacred Arts", 1)], [CRADLE_4], (claim("Sacred Arts", 1),))
     assert plan.links == ()
     assert outcomes(plan) == [
+        (ANOTHER_POSITION, "cradle", NO_TWO_AGREE),
+        (ANOTHER_SERIES, "sacred arts", SECOND_NAME),
+    ]
+
+
+def test_open_library_naming_only_hardcovers_series_outvotes_the_labels_other_entry():
+    """Open Library says "Cradle #3": the label's position wins in Cradle, and its second
+    series, which Open Library does not name while it names Hardcover's, is outvoted."""
+    plan = compare.plan_links([label("Cradle", 3), label("Sacred Arts", 1)], [CRADLE_4], (claim("Cradle", 3),))
+    assert plan.links == (
+        replace(CRADLE_4, position=Decimal("3"), position_text="3", source=TITLE_LABEL, agreed_with=OPEN_LIBRARY),
+    )
+    assert outcomes(plan) == [
         (ANOTHER_POSITION, "cradle", HARDCOVER_OUTVOTED),
-        (ANOTHER_SERIES, "sacred arts", NO_TWO_AGREE),
+        (ANOTHER_SERIES, "sacred arts", LABEL_OUTVOTED),
     ]
 
 

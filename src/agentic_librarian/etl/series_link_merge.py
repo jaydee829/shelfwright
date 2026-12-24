@@ -38,8 +38,11 @@ Residuals:
 - A wrong link blocks a merge that is right, and until the series backfill tool has a
   reviewed link-correction operation nothing but a hand-written statement corrects a link.
   The conflict line says so.
-- Rule 1 keeps an operator's link that has NO position over a scout's link that has one; the
-  position is then lost with the deleted link. The report line shows both.
+- Rule 1 keeps a protected link that has NO position over a weaker link that has one, and
+  the position is then lost with the deleted link (the report line shows both). That is an
+  operator's link, and also a settled one (`agreed_with` set): the rule is on the rank, not
+  on the source. The writer cannot produce an unplaced settled link today (a vote settles a
+  place), so in practice this is the operator's "in the series, place unknown".
 - A replace deletes the survivor's link and re-points the loser's, so the kept row carries
   the loser's `created_at`.
 """
@@ -210,7 +213,7 @@ def apply_merges(
             now = SeriesLinkOp(merge_operation(kept, link), loser_id, survivor_id, series_id, link, kept)
             if now.operation == CONFLICT:
                 raise SeriesLinkDriftError(
-                    f"works {loser_id} and {survivor_id} are at different positions of series {series_id} "
+                    f"works {loser_id} and {survivor_id} are {link.differs_from(kept)} series {series_id} "
                     f"({link.describe()} / {kept.describe()}): two volumes are two books. Nothing may "
                     "be applied; run a new dry run, which lists them as blocked."
                 )
@@ -267,7 +270,7 @@ def position_conflicts(series_by_work: SeriesByWork, work_ids: Sequence[UUID]) -
                 (name, place_a), (_name, place_b) = first[series_id], second[series_id]
                 if place_a.contradicts(place_b):
                     lines.append(
-                        f"{a} and {b} are at different positions of the series {name!r} ({series_id}): "
+                        f"{a} and {b} are {place_a.differs_from(place_b)} the series {name!r} ({series_id}): "
                         f"{place_a.describe()} / {place_b.describe()}. Two volumes are two books; if one link is "
                         "wrong, it must be corrected before these can be merged"
                     )

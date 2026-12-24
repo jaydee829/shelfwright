@@ -274,9 +274,17 @@ def test_an_unplaced_compilation_and_a_single_volume_block_the_cluster_too():
 
     assert clusters.same_isbn == []
     (blocked,) = clusters.conflict_blocked
+    # Not "different positions": one link has none. The line says what is wrong.
     assert blocked.conflicts == [
-        f"{a} and {b} are at different positions of the series 'Dune' ({SERIES}): "
+        f"{a} and {b} are a compilation beside a single volume in the series 'Dune' ({SERIES}): "
         "no position (a compilation) / #1. "
+        "Two volumes are two books; if one link is wrong, it must be corrected before these can be merged"
+    ]
+    # The same wording when both have a position and one is the omnibus that starts there.
+    stats[a] = _stats(a, "Dune", {SERIES: ("Dune", place(1, 3, True))})
+    (omnibus,) = _clusters(stats, (a, b)).conflict_blocked
+    assert omnibus.conflicts == [
+        f"{a} and {b} are a compilation beside a single volume in the series 'Dune' ({SERIES}): #1-3 / #1. "
         "Two volumes are two books; if one link is wrong, it must be corrected before these can be merged"
     ]
 
@@ -456,6 +464,16 @@ def test_apply_refuses_when_what_a_link_calls_for_now_is_not_what_was_planned(li
 
     with pytest.raises(series_link_merge.SeriesLinkDriftError, match="run a new dry run"):
         series_link_merge.apply_merges(None, survivor, [loser], planned)
+
+
+def test_apply_names_a_compilation_beside_a_single_volume_as_what_it_is(links):
+    survivor, loser = UUID(int=1), UUID(int=2)
+    links({survivor: {SERIES: place(None, None, True)}, loser: {SERIES: place(1)}})
+    planned = series_link_merge.plan_merges(None, survivor, [loser])
+
+    with pytest.raises(series_link_merge.SeriesLinkDriftError, match="a compilation beside a single volume") as raised:
+        series_link_merge.apply_merges(None, survivor, [loser], planned)
+    assert "different positions" not in str(raised.value)
 
 
 def test_apply_refuses_a_planned_conflict(links):
