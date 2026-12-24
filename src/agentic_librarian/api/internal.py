@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from agentic_librarian.core import budgets
+from agentic_librarian.core import budgets, search_log
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_edition_completion, enqueue_enrichment
@@ -205,7 +205,8 @@ def complete_edition(
     transient outage of every scout resolves to 'empty' → 200, NOT to a retry. That is
     deliberate, and it loses the fill: the pass is queued for the edition again only by a
     history format edit onto it. A later read or Start reading in that format finds the
-    edition and queues nothing, and no sweep covers editions (enrichment/edition_fill.py).
+    edition and queues nothing, and the only sweep of editions is the operator's
+    (etl/edition_fill_sweep.py; enrichment/edition_fill.py).
     A 500 → normal Cloud Tasks retry only fires for a failure OUTSIDE the scout manager
     (persist/DB error) propagating uncaught, never for the scouts merely finding nothing."""
     _require_queue_caller(authorization)
@@ -216,8 +217,9 @@ def complete_edition(
             requeued = enqueue_edition_completion(
                 str(work_id), format, user_id=str(user_id) if user_id is not None else None, schedule_time=when
             )
-        # No sweep covers editions (the warning below says "requeue sweep"; there is none for
-        # this pass): a deferral that cannot be queued loses the fill (enrichment/edition_fill.py).
+        # The "requeue sweep" the warning below names is, for this pass, the operator's
+        # etl/edition_fill_sweep.py: until someone runs it, a deferral that cannot be queued
+        # loses the fill (enrichment/edition_fill.py).
         except Exception:  # noqa: BLE001 - deferral is best-effort
             logger.exception("deferral re-enqueue failed for work %s format %s", work_id, format)
             requeued = False
@@ -237,6 +239,10 @@ def complete_edition(
     ctx = as_user(user_id) if user_id is not None else contextlib.nullcontext()
     with ctx:
         result = two_phase.complete_edition(work_id, format)
+    # The one place a fill's result is visible afterwards (the response body is not logged):
+    # the edition sweep's runbook verifies against this line. No reader in it. Written
+    # directly, not with logger.info: the app configures no logging, so INFO is dropped.
+    search_log.log_edition_completion(work_id=work_id, fmt=format, status=result)
     if result == "missing":
         raise HTTPException(status_code=404, detail="work or edition not found")
     return {"work_id": str(work_id), "format": format, "status": result}
