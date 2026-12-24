@@ -12,6 +12,46 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
+- **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed
+  `recompute_author_profile 23`; the reviewed report held 16 `recompute_author_profile:<id>`
+  tokens. Nothing was skipped and every other count matched, so it read as the apply doing
+  work nobody reviewed.
+- **Root Cause**: two units of counting. The tokens are a set over all clusters
+  (`works_merge_tokens`): an author once. The apply recomputed and counted per cluster
+  (`apply_works_merge`): an author with books in several clusters once for each. The report's
+  own per-cluster lists (`recompute_author_profiles=[...]`) hold 23 entries, 16 distinct. No
+  author was recomputed that the report did not name; the repeats were wasted work only.
+- **Solution**: the apply gathers the authors of the clusters it merged and recomputes each
+  once, after the last cluster; the printed count is the number of tokens. Runbook step 3 says
+  what to expect.
+- **Prevention**: a count an operator compares with the reviewed report must count what the
+  report's tokens count. The CLI round-trip test seeds one author in two clusters and asserts
+  the printed number equals the number of tokens.
+
+### 2026-12-24 - A deep-pass redirect row could make a kind-label pair mergeable with no review (GH #285)
+- **Issue**: a `detected_duplicates` row with `source=deep_pass_redirect` between "X" and
+  "X: A Novel" made the pair an applyable `works_detected_duplicates` cluster, though the tool
+  refuses to merge that pair on the lookup's word (the label can name another book) and no
+  person had judged it. Found by review of PR #306.
+- **Root Cause**: the feed class took every row as evidence, whatever its source. A redirect
+  row is written when persist's exact title-and-author match lands on another row
+  (`two_phase.enrich_deep`, `persist_enriched_work`): the two titles were the same string
+  then. Nothing in the code gives a title a kind label, so the shape needs a title edited by
+  hand after the row was written; the row is then stale.
+- **Solution**: `_why_not_applyable` blocks a cluster in which a feed row no operator promoted
+  directly joins two works whose titles match only by a part of the rule the tool does not
+  merge on (`works_conflict_blocked`, with a `CONFLICT:` line naming the label).
+  `--promote-pair` on that pair merges it, as it resolves a conflict.
+- **Prevention**: evidence written by a machine for one situation is not evidence for
+  another; when a rule gains a part (PR #306's kind label), check every class that can join
+  the same pair, not only the class the rule feeds. Residuals: a redirect row between two
+  works whose titles the rule does not pair at all is still applied; and the block is for a
+  row DIRECTLY between the two works, so a kind-label pair joined through a third work ("X"
+  with "X (S, #1)" by the rule, a redirect row from there to "X: A Novel") is still one
+  applyable cluster, as it was before. The plan shows it (the `why:` lines and the label
+  NOTE); a unit test pins it as a known residual.
+
 ### 2026-12-23 - Three editions carried impossible publication dates (GH #241)
 - **Issue**: Dungeon Crawler Carl's earliest edition in prod was dated 2034 (found while
   choosing books for the #193 trial). A read-only count found exactly three impossible

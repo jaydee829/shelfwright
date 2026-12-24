@@ -279,13 +279,20 @@ def test_the_terminal_plan_says_how_many_pitch_reasons_may_stop_showing_and_noth
     monkeypatch, capsys, tmp_path
 ):
     """GH #285: the count is of reasons naming a title the surviving title will not match (the
-    read side matches by the lookup's title rule), worded as the upper bound it is."""
+    read side matches by the lookup's title rule), worded as the estimate it is: the terminal
+    and the report print the same line, and neither calls it a bound (PR #306 review)."""
     _pairs, clusters = _many_clusters(2)
-    line = "pitch reasons (because_title) naming a title the surviving work's title will not match: "
+    line = (
+        "pitch reasons (because_title) naming a title the surviving work's title will not match: 3 "
+        "(an estimate of how many stop showing, not a bound: counted by title across all readers, and only for "
+        "this cluster's titles)"
+    )
 
     lines, report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters, stale_pitch_reasons=3)
-    assert sum(text == f"{line}3 (at most that many stop showing)" for text in lines) == 2
-    assert (tmp_path / report).read_text(encoding="utf-8").count(f"{line}3 (at most that many stop showing)") == 2
+    assert sum(text == line for text in lines) == 2
+    written = (tmp_path / report).read_text(encoding="utf-8")
+    assert sum(text.strip() == line for text in written.splitlines()) == 2
+    assert not any("at most" in text for text in [*lines, written])
     (tmp_path / report).unlink()
 
     lines, _report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)

@@ -108,8 +108,10 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
   works a conflict says are different books; or two of its works carry different series labels
   of one title (the one exemption: a cluster of exactly two works that is itself an
   operator-promoted pair, the way to merge one book stored under two label spellings); or a
-  feed row no operator promoted joins two works of one conflict. Listed with how it was joined
-  and why.
+  feed row no operator promoted joins two works of one conflict, or two works whose titles
+  are one title only by a part of the rule this tool does not merge on ("X" / "X: A Novel":
+  the redirect row was written for two equal titles, so one was edited since, and nobody
+  judged the label). Listed with how it was joined and why.
 - Only an operator's feed row resolves a conflict (`"operator" in sources`, an allow-list). A
   redirect row is written when persist's exact title-and-author match lands on another row;
   it carries no judgement about the volume, and inside a conflict it can only be stale.
@@ -135,10 +137,12 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
   over: the survivor's first-publication year, description, genres and moods win.
 - What goes stale: `suggestions.because_title` (a pitch's "because you loved X") stores a
   catalog title and is matched to the reader's history by the lookup's title rule
-  (`pitches.history_titles`), so a reason stops showing only when it names a title of the
+  (`pitches.history_titles`), so a reason stops showing when it names a title of the
   cluster that the survivor's final title does not match; no wrong book is named. Each
-  composition counts those in the plan and the report (display only; an upper bound, by title
-  across readers). A bare title merged with its labelled copy costs none. The availability
+  composition counts those in the plan and the report (display only; an estimate, by title
+  across readers, not a bound: a reason that names a title outside the cluster and showed
+  only through one of the cluster's titles is not counted). A reason naming a bare title
+  still matches its labelled copy. The availability
   cache is keyed by title and
   author strings too: a retitled survivor is looked up under its new title and the old rows
   expire.

@@ -358,10 +358,7 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             if comp.retitle is not None:
                 print(f"    survivor takes title {comp.retitle!r} (was {comp.survivor_title!r})")
             if comp.stale_pitch_reasons:
-                print(
-                    "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
-                    f"{comp.stale_pitch_reasons} (at most that many stop showing)"
-                )
+                print(f"    {dedup_backfill.stale_pitch_reasons_line(comp.stale_pitch_reasons)}")
             if comp.malformed_author_candidates:
                 print(f"    malformed_author_candidates={comp.malformed_author_candidates} (report-only)")
             for op in [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]:
@@ -606,9 +603,12 @@ def main(argv: list[str] | None = None) -> int:
             "#1)'; each pair states which), works_lookup_rule_conflict (report only: lookup pairs "
             "whose group holds two works that are NOT a pair, e.g. a bare title beside two volumes; "
             "always listed whole), works_lookup_rule_other_label (report only: pairs matched by a part "
-            "of the lookup's rule this tool does not merge on; none today), works_conflict_blocked "
+            "of the lookup's rule this tool does not merge on; today the kind-of-book label, 'X' beside "
+            "'X: A Novel'), works_conflict_blocked "
             "(report only: a cluster of the applyable classes that holds two different books of such "
-            "a conflict, or whose survivor could take two different series labels), "
+            "a conflict, or whose survivor could take two different series labels, or in which a feed "
+            "row no operator promoted joins two works of a conflict or, directly, two works whose "
+            "titles differ only by a kind-of-book label), "
             "works_detected_duplicates (the #141/#143 feed), and works_fuzzy_report_only "
             "(NEVER applied by design — operator promotes pairs by hand). Report-only classes "
             "each cluster independently and can never grow an applyable cluster. Each cluster shows "

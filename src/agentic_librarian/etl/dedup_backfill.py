@@ -738,17 +738,22 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #                                kind-of-book label: "X" beside "X: A Novel"
 #                                (`two_phase.WITHOUT_KIND_LABEL`). The label can as well name
 #                                another book ("X: Stories", "X: A Memoir"), so the pair is
-#                                listed with the kind and the dropped text and merged only when
-#                                an operator promotes it. A part added to the rule later lands
-#                                here too until this tool names it (PR #306 review).
+#                                listed with the kind and the dropped text and never merged on
+#                                the lookup's word. An operator's promotion of the pair merges
+#                                it; so does other evidence that joins the two through a third
+#                                work (the cluster then carries a NOTE naming the label). A
+#                                part added to the rule later lands here too until this tool
+#                                names it (PR #306 review).
 #   2e. works_conflict_blocked — REPORT ONLY. A cluster the four applyable classes built that
 #                                must not be merged (`_why_not_applyable`, decided on the
 #                                cluster's works, never on which survives): it holds two works
 #                                of a lookup conflict that are different books (two feed rows
 #                                joining a bare title to both volumes); or two of its works
 #                                carry different series labels of one title; or a feed row no
-#                                operator promoted joins two works of one conflict. Listed with
-#                                how it was joined and why it is not applied (PR #303 review).
+#                                operator promoted joins two works of one conflict; or such a
+#                                row directly joins two works whose titles differ only by a
+#                                label this tool does not merge on ("X" / "X: A Novel"). Listed
+#                                with how it was joined and why it is not applied (PR #303 review).
 #   3. works_detected_duplicates — APPLYABLE. Rows from the #141/#143 detected_duplicates feed,
 #                                deduped as unordered pairs (the table's composite PK is
 #                                (work_id_a, work_id_b), NOT order-normalized — both rows of one
@@ -972,7 +977,8 @@ class WorksMergeClusters:
     # REPORT ONLY: pairs matched by a part of the lookup's rule this tool does not merge on.
     lookup_rule_other_label: list[WorksMergeCluster] = field(default_factory=list)
     # REPORT ONLY: clusters of the applyable classes that hold two different books by the
-    # lookup's rule, or whose survivor could take two different series labels.
+    # lookup's rule, or whose survivor could take two different series labels, or that a feed
+    # row no operator promoted joins where only an operator can judge (`_why_not_applyable`).
     conflict_blocked: list[WorksMergeCluster] = field(default_factory=list)
     detected_duplicates: list[WorksMergeCluster] = field(default_factory=list)
     # REPORT ONLY (2026-07-15 hardening): an ISBN group whose members' folded titles disagree —
@@ -1151,6 +1157,23 @@ def _why_not_applyable(
        match lands on another row: it says nothing about which volume a bare copy is, and
        inside a conflict it can only be stale. `"operator" in sources` is an allow-list: a
        source added to the feed later does not resolve conflicts either.
+    4. A feed row that no operator promoted DIRECTLY joins two works whose titles are one title
+       only by a part of the rule this tool does not merge on (`APPLYABLE_LOOKUP_KINDS`; today the
+       kind-of-book label, "X" beside "X: A Novel"). The redirect row was written for two
+       works with the same title string (reason 3), and no code gives a title a kind label,
+       so one of the two was edited since: the row is stale, the label can name another book
+       ("X: Stories"), and no person has judged it. Decided on the two titles alone, whoever
+       is credited: the question is what the label means. Neither works_same_isbn nor
+       works_same_identity can join such a pair (`_fold` keeps the label's words), so the
+       feed row is all that joins them directly. Two titles the rule does not pair at all are
+       not caught here: a redirect row between them is applied, as it always was.
+
+       Residual: only the row's own two works are tested, not every pair of the cluster. A
+       kind-label pair joined through a third work stays applyable: "X" pairs with "X (S, #1)"
+       by the rule and a redirect row joins "X (S, #1)" to "X: A Novel"; or two redirect rows
+       join each of the two to a work titled otherwise. No row there has a kind-label pair as
+       its own two titles, so none is judged stale. The plan shows how each pair was joined
+       and the NOTE naming the label; the reader of the report is the check.
     """
     lines = []
     members = cluster.work_ids
@@ -1172,14 +1195,22 @@ def _why_not_applyable(
                 f"{stats_by_work[a].title!r} / {stats_by_work[b].title!r}"
             )
     for pair in sorted(feed_pairs, key=lambda p: sorted(str(work_id) for work_id in p)):
-        if pair in operator_pairs or not any(pair <= group for group in conflict_groups):
+        if pair in operator_pairs:
             continue
         a, b = sorted(pair, key=str)
-        lines.append(
-            f"{a} + {b} are joined inside a works_lookup_rule_conflict group by a feed row from "
-            f"{sorted(feed_sources.get(pair, ()))} only: an operator-promoted pair (--promote-pair) is what "
-            "resolves a conflict"
-        )
+        sources = sorted(feed_sources.get(pair, ()))
+        if any(pair <= group for group in conflict_groups):
+            lines.append(
+                f"{a} + {b} are joined inside a works_lookup_rule_conflict group by a feed row from "
+                f"{sources} only: an operator-promoted pair (--promote-pair) is what resolves a conflict"
+            )
+        match = two_phase.title_match(stats_by_work[a].title, stats_by_work[b].title)
+        if match is not None and match.kind not in APPLYABLE_LOOKUP_KINDS:
+            lines.append(
+                f"{a} + {b} are joined by a feed row from {sources} only, and their titles are one title only "
+                f"without {match.dropped!r} ({match.kind}): the label can name another book and no operator has "
+                "judged it; an operator-promoted pair (--promote-pair) is what merges them"
+            )
     return lines
 
 
@@ -1202,24 +1233,40 @@ def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list
                 f"the series position in {title!r} is not a single whole number: check these are the same volume"
             )
     current = titles[cluster.survivor_id]
+    # Pairs the lookup's rule matches by a part this tool does not merge on. Such a pair gets
+    # ONE note, below: it IS a pair by the rule, so the "not a pair" note would be false for
+    # it (PR #306 review: both were printed, one contradicting the other).
+    other_kind = {
+        pair: match for pair, match in cluster.title_matches.items() if match.kind not in APPLYABLE_LOOKUP_KINDS
+    }
+    label_not_taken: dict[frozenset, str] = {}
     if two_phase._title_keys(current).unlabelled is None:
         for loser_id in _loser_ids(cluster):
             labelled = two_phase._title_keys(titles[loser_id]).unlabelled is not None
             if labelled and _label_taken_from(cluster, loser_id) is None:
+                pair = frozenset((cluster.survivor_id, loser_id))
+                if pair in other_kind:
+                    label_not_taken[pair] = titles[loser_id]
+                    continue
                 notes.append(
                     f"the survivor keeps its title {current!r}: {titles[loser_id]!r} carries a series label, but "
                     "that work and the survivor are not a pair by the lookup's rule (another author or another "
                     "title), so the label is not taken"
                 )
-    for pair in sorted(cluster.title_matches, key=lambda p: sorted(str(work_id) for work_id in p)):
-        match = cluster.title_matches[pair]
-        if match.kind not in APPLYABLE_LOOKUP_KINDS:
-            # Joined by another class (a feed row, an ISBN): that class's evidence, not the label's.
-            a, b = sorted(pair, key=str)
-            notes.append(
-                f"{a} + {b} are one title to the lookup only without {match.dropped!r} ({match.kind}), which this "
-                "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+    for pair in sorted(other_kind, key=lambda p: sorted(str(work_id) for work_id in p)):
+        match = other_kind[pair]
+        # Joined by another class (a feed row, an ISBN): that class's evidence, not the label's.
+        a, b = sorted(pair, key=str)
+        note = (
+            f"{a} + {b} are one title to the lookup only without {match.dropped!r} ({match.kind}), which this "
+            "tool does not merge on: check that the label does not name another book (a collection, a memoir)"
+        )
+        if pair in label_not_taken:
+            note += (
+                f"; the survivor keeps its title {current!r}, so the series label of "
+                f"{label_not_taken[pair]!r} is not taken"
             )
+        notes.append(note)
     for work_id in cluster.work_ids:
         if work_id in in_a_conflict:
             notes.append(
@@ -1260,7 +1307,8 @@ def plan_works_merge_clusters(
        when it holds two works the lookup's rule says are different books (`lookup_conflicts`:
        a bare title beside two volumes of it), whatever class joined them; when two of its
        works carry different series labels of one title; or when a feed row no operator
-       promoted joins two works of one conflict (`_why_not_applyable`). PR #303 review: two
+       promoted joins two works of one conflict, or two works whose titles differ by a label
+       this tool does not merge on ("X" / "X: A Novel") (`_why_not_applyable`). PR #303 review: two
        feed rows merged a bare title with both volumes.
     3. Every lookup conflict is listed whole under works_lookup_rule_conflict: all its works,
        all its pairs, and which two works are different books. It is never dropped or
@@ -1866,8 +1914,8 @@ KEPT_FROM_THE_SURVIVOR = (
     "title': a survivor whose title has no series label takes the label of its labelled copy. What goes stale: "
     "a pitch's reason (suggestions.because_title) stores a catalog title and is matched to the reader's books by "
     "the lookup's title rule, so one that names a title the surviving work's title will not match stops showing "
-    "(no wrong book is named). A bare title beside its series-labelled copy is a match and costs nothing; a cluster "
-    "that holds another title says how many reasons name it."
+    "(no wrong book is named). A reason that names a bare title still matches its series-labelled copy; a cluster "
+    "that holds another title says how many reasons name it (an estimate, not a bound)."
 )
 
 
@@ -2298,7 +2346,8 @@ def legacy_style_tokens(reviewed: dict[str, set[str]]) -> set[str]:
 # (`pitches.history_titles`), so a reason naming a title that the surviving work's final
 # title does not match stops showing (no wrong book is named); one that differs from it only
 # by what the rule sets aside (a series label, a kind label, an article, punctuation) keeps
-# showing. Not rewritten here; each composition counts the former (`stale_pitch_reasons`).
+# showing. Not rewritten here; each composition counts the former (`stale_pitch_reasons`),
+# for its own titles only: an estimate, not a bound (`count_stale_pitch_reasons`).
 #
 # DISJOINTNESS PROOF (deliverable 2 — the deferred-intersections discipline, reasoned through
 # rather than found empirically): after plan_works_merge_clusters' union-find, every cluster is a
@@ -2411,8 +2460,8 @@ class WorkMergeComposition:
 
     # Display only, never a token: how many pitches give as their reason ("because you loved
     # X", `suggestions.because_title`) a title of this cluster that the survivor's final title
-    # does not match (`count_stale_pitch_reasons`). An upper bound on the reasons that stop
-    # showing.
+    # does not match (`count_stale_pitch_reasons`). An estimate of the reasons that stop
+    # showing, not a bound in either direction.
     stale_pitch_reasons: int = 0
 
 
@@ -2445,13 +2494,27 @@ def count_stale_pitch_reasons(session: Session, cluster: WorksMergeCluster, fina
     """How many pitches give as their reason a title of `cluster` that its survivor's final
     title does not match (`titles_leaving`); no query when there is no such title.
 
-    An upper bound on the reasons that stop showing, not the number: it counts stored reasons
-    by title across all readers and reads no reader's history. A reason was showing only for
-    a reader who has that book, and it keeps showing for a reader who has another book its
-    title matches.
+    An estimate of the reasons that stop showing, not the number and not a bound (PR #306
+    review: it was called an upper bound). Too high: it counts stored reasons by title across
+    all readers and reads no reader's history; a reason was showing only for a reader who has
+    that book, and it keeps showing for a reader who has another book its title matches. Too
+    low: it looks at this cluster's titles only, and the title rule is not transitive. A
+    reason "X: A Novel" that shows through a reader's bare "X" stops showing once "X" is
+    merged into "X (S, #1)", and is not counted. No cross-cluster count is built for that.
     """
     leaving = titles_leaving(cluster, final_title)
     return (session.execute(stale_pitch_reasons_select(leaving)).scalar() or 0) if leaving else 0
+
+
+def stale_pitch_reasons_line(count: int) -> str:
+    """The plan's line for `WorkMergeComposition.stale_pitch_reasons`, the same in the terminal
+    and in the report. It says what the number is and claims no bound
+    (`count_stale_pitch_reasons`)."""
+    return (
+        f"pitch reasons (because_title) naming a title the surviving work's title will not match: {count} "
+        "(an estimate of how many stop showing, not a bound: counted by title across all readers, and only for "
+        "this cluster's titles)"
+    )
 
 
 def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkMergeComposition:
@@ -2847,10 +2910,7 @@ def render_works_merge_apply_report(
         elif comp.survivor_title is not None:
             lines.append(f"    survivor keeps title {comp.survivor_title!r}")
         if comp.stale_pitch_reasons:
-            lines.append(
-                "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
-                f"{comp.stale_pitch_reasons} (at most that many stop showing)"
-            )
+            lines.append(f"    {stale_pitch_reasons_line(comp.stale_pitch_reasons)}")
         lines.append(
             f"    repoint_editions={comp.repoint_edition_ids}  "
             f"merge_editions={len(comp.merge_editions)}  dropped_duplicate_reads={comp.dropped_duplicate_reads}"
@@ -3016,7 +3076,11 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
     (editions -> to_read -> suggestions -> links -> contributors -> detected_duplicates -> Work
     deletes -> the survivor's title),
     matching the design spec's ordered steps. A survivor that is to take a title is checked in
-    front of the first write to still have the title the plan saw (`_refuse_stale_titles`). Every row lookup re-verifies against the session
+    front of the first write to still have the title the plan saw (`_refuse_stale_titles`).
+    The authors' blended profiles are recomputed after the last cluster, each author once, so
+    the count returned for them is the number of `recompute_author_profile:` tokens the fresh
+    plan holds (less an author whose row is gone, or whose every cluster was skipped as stale).
+    Every row lookup re-verifies against the session
     at apply time (session.get) and anything vanished since the fresh plan was composed a moment
     ago is counted under skipped_stale rather than raising — the ordinary "apply what was shown,
     tolerate the sub-second race" discipline every other gated tool in this module follows.
@@ -3089,11 +3153,16 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         "orphaned_authors_pointer": 0,
     }
 
+    # Authors whose blended profile is recomputed, gathered from each cluster as it is merged
+    # and recomputed once each after the last one (below).
+    recompute_author_ids: set[UUID] = set()
+
     for comp in fresh_compositions:
         survivor = session.get(Work, comp.survivor_id)
         if survivor is None:
             result["skipped_stale"] += 1
             continue
+        recompute_author_ids.update(comp.recompute_author_ids)
 
         # 1a. Whole-edition repoints.
         for eid in comp.repoint_edition_ids:
@@ -3330,11 +3399,15 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             result["retitle_survivor"] += 1
             session.flush()
 
-        # GH #72: with the losers gone and the survivor holding the merged tags and authors,
-        # recompute the blended profile of every author the plan named.
-        result["recompute_author_profile"] += style_tag_merge.recompute_author_profiles(
-            session, comp.recompute_author_ids
-        )
+    # GH #72: with the losers gone and the survivors holding the merged tags and authors,
+    # recompute the blended profile of every author the plan named. Once per author, after
+    # every cluster: the plan's `recompute_author_profile:` tokens name an author once however
+    # many clusters list them, and this count is that number. It was taken per cluster, so an
+    # author with books in several clusters was recomputed and counted once for each (prod,
+    # 2026-12-24: 16 tokens reviewed, 23 printed). A blend reads only its author's own works,
+    # all merged by now, so the profile stored is the one the last per-cluster pass stored.
+    if recompute_author_ids:
+        result["recompute_author_profile"] = style_tag_merge.recompute_author_profiles(session, recompute_author_ids)
 
     # Re-check the candidates gathered before the loop: an author now orphaned by THIS apply
     # (its only contributor links lived on losers this apply just deleted) — same predicate as

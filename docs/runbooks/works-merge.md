@@ -49,12 +49,15 @@ Never applied (each section says so):
 - `works_conflict_blocked`: a cluster the classes above built that must not be merged. Its
   `CONFLICT:` lines say why: it holds two different books of a conflict; or two of its works
   carry different series labels of one title (two volumes, or one book under two label
-  spellings); or a feed row that no operator promoted joins two works of one conflict.
+  spellings); or a feed row that no operator promoted joins two works of one conflict, or
+  directly joins two works whose titles differ by a kind-of-book label ("X" / "X: A Novel").
 - `works_lookup_rule_other_label`: pairs matched by a part of the lookup's rule this tool does
   not merge on. Today that is the kind-of-book label: "X" beside "X: A Novel" (the `why:`
   line says `without_kind_label` and gives the dropped text). The label can as well name
   another book ("X: Stories", "X: A Memoir"), so read both works; if they are one book,
   `--promote-pair` is what merges them (the cluster then carries a `NOTE:` naming the label).
+  A `deep_pass_redirect` row between the two does not: that cluster is listed under
+  `works_conflict_blocked` until an operator promotes the pair (step 2).
   These pairs were listed under `works_fuzzy_report_only` before, with no reason.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
@@ -72,14 +75,18 @@ Never applied (each section says so):
   planned only when the two works are a pair by the lookup's rule (same author, the labelled
   title is the bare one plus the label). Check that the label is this book's.
 - `pitch reasons (because_title) naming a title the surviving work's title will not match: N
-  (at most that many stop showing)`: a pitch's "because you loved X" stores a catalog title
-  and is matched to the reader's history by the lookup's title rule. A reason that differs
-  from the surviving title only by what that rule sets aside (a series label, a kind label,
-  an article, punctuation) keeps showing, so a bare title merged with its labelled copy
-  prints no such line. The line appears when the cluster holds another title (two works an
-  ISBN or a promotion joined): N stored reasons name it. It is an upper bound: the count is
-  by title across all readers and reads no reader's history. No wrong book is named; nothing
-  rewrites them.
+  (an estimate of how many stop showing, not a bound: ...)`: a pitch's "because you loved X"
+  stores a catalog title and is matched to the reader's history by the lookup's title rule. A
+  reason that differs from the surviving title only by what that rule sets aside (a series
+  label, a kind label, an article, punctuation) keeps showing, so a bare title merged with
+  its labelled copy prints no such line. The line appears when the cluster holds another
+  title (two works an ISBN or a promotion joined): N stored reasons name it. N is an
+  estimate, not a bound. It can be too high: the count is by title across all readers and
+  reads no reader's history, so it includes reasons that were not showing and reasons that
+  still match another book of that reader's. It can be too low: a reason that names a title
+  outside the cluster and showed only through one of the cluster's titles ("X: A Novel"
+  through a reader's bare "X", which the merge turns into "X (S, #1)") stops showing and is
+  not counted, with or without this line. No wrong book is named; nothing rewrites them.
 - `why:` lines: one per pair and class that found it. `MIXED EVIDENCE` marks a cluster joined
   by more than one class (a lookup pair that is also a feed row): read each line.
 - `NOTE:` lines:
@@ -91,10 +98,25 @@ Never applied (each section says so):
   - *the survivor keeps its title ... the label is not taken*: a copy with a series label is
     merged into a survivor that is not its pair by the lookup's rule (another author, another
     title). The label goes with the deleted row; retitle the survivor by hand if it is right.
+  - *are one title to the lookup only without ': A Novel' (without_kind_label), which this
+    tool does not merge on*: the two works differ by a kind-of-book label and were joined by
+    something else: a promotion of the pair, or other evidence through a third work of the
+    cluster (see "What nothing here can judge" below). Check that the label does not name
+    another book. When the labelled copy also carries a series label ("X: A Novel (S, #1)")
+    and the bare copy survives, the same note ends *the survivor keeps its title ..., so the
+    series label ... is not taken*: this pair gets that one note, not the one above. The note
+    is written for pairs of one author only (the lookup's rule needs the same author): two
+    works credited to different author rows, promoted, get no such note, so read their
+    titles.
 - What nothing here can judge: two works alone, "X" and "X (S, #2)", are an applyable pair
   whether the bare copy is volume two or volume one; two different authors whose names fold
   alike ("Ali Smith" / "A. Li Smith") and two titles that fold alike ("The Stand" / "Stand",
-  "C++ Primer" / "C Primer") are pairs.
+  "C++ Primer" / "C Primer") are pairs. And a kind-label pair joined through a third work is
+  applyable with no promotion: "X" pairs with "X (S, #1)" by the rule and a
+  `deep_pass_redirect` row joins "X (S, #1)" to "X: A Novel"; or two redirect rows join each
+  of the two to a work titled otherwise. The block in step 2 looks only at the two works a
+  feed row itself names. Such a cluster shows `MIXED EVIDENCE` or more than one `why:` line,
+  and the kind-label `NOTE:`: when you see that note, check how the two works were joined.
 
 ## 2. Resolve a conflict (optional; writes one row per pair)
 
@@ -114,6 +136,14 @@ carries the volume's label, so the next dry run does not pair it with the other 
   a conflict is blocked (`works_conflict_blocked`): it was written when the two titles were
   identical and says nothing about which volume the bare copy is. Promoting that same pair
   makes the row the operator's; the tool says so ("its source is now operator").
+- A `deep_pass_redirect` row directly between two works whose titles differ by a
+  kind-of-book label ("X" / "X: A Novel") is blocked too, with a `CONFLICT:` line naming the
+  label: the deep pass writes that row for two works with the same title, so one of the
+  titles was changed afterwards and nobody has judged the label. Promoting that pair merges
+  it. A redirect row between two works with the same title, or a title and its
+  series-labelled copy, merges them as before. The block is for the row's own two works
+  only: the same two works joined through a third are not blocked (step 1, "What nothing
+  here can judge").
 - Two works that carry different series labels of one title ("X (S, #1)" beside "X (S, #2)",
   or beside "X (The S Saga, #1)") are blocked in any cluster, whichever copy is the best
   enriched. The one way to merge one book stored under two label spellings is to promote
@@ -121,6 +151,11 @@ carries the volume's label, so the next dry run does not pair it with the other 
 - Promoting the bare copy with BOTH volumes is blocked: the two promotions cannot both be
   right. There is no command that takes a promotion back; delete the wrong
   `detected_duplicates` row by hand, with the owner's go-ahead.
+- The same goes for a stale redirect row whose label DOES name another book ("X" beside
+  "X: Stories"): do not promote it. While the row exists its whole cluster stays in
+  `works_conflict_blocked`, including an "X (S, #1)" that would merge with "X" by itself.
+  Delete the row by hand, with the owner's go-ahead; the next dry run plans the rest of the
+  cluster as usual.
 
 ## 3. Apply (owner's go-ahead for this report)
 
@@ -145,6 +180,14 @@ new operations and writes a fresh report: review that one and apply it. A plan t
 operations applies (they are counted as `skipped_stale`). A survivor that is to take a title is
 read once more in front of the first write; if its title is no longer the planned one the
 apply refuses and changes nothing.
+
+The apply ends with one count per operation. `recompute_author_profile` is the number of
+`recompute_author_profile:` tokens in the report, less any that went stale since (an author
+or a cluster that is gone): an author is recomputed, and counted, once, after the last
+cluster is merged. The composition section lists an author under every cluster that holds
+one of their books (`recompute_author_profiles=[...]`), so those lists can add up to more
+than the tokens. The prod apply of 2026-12-24 still printed that larger number (23 for a
+report with 16 tokens); nothing was recomputed that the report did not name.
 
 What moves to the survivor: editions (a same-format edition is merged: its reads and narrator
 links move; a read of the same reader and date is dropped and counted), pitches and To Read
