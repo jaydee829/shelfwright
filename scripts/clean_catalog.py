@@ -365,6 +365,8 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
                 print(f"    {op.describe()}")
             if comp.recompute_author_ids:
                 print(f"    recompute_author_profiles={len(comp.recompute_author_ids)}")
+            for op in comp.series_link_ops:
+                print(f"    {op.describe()}")
 
         print(f"\nfull plan (every cluster + composition token) written to {report_path} — review before applying.")
         print(f"\napply with: --merge-works-apply --yes --report {report_path}")

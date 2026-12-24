@@ -875,7 +875,9 @@ def test_an_older_checkout_cannot_read_a_report_written_by_this_code():
     and refused a report without it. This code no longer writes either line."""
     lines = render_works_merge_apply_report(WorksMergeClusters(), [_composition()]).splitlines()
 
-    assert PLAN_TOKENS_START == "== PLAN TOKENS v2 ==" and PLAN_TOKENS_END == "== END PLAN TOKENS v2 =="
+    # v3 since the series-link operations (GH #300; test_works_merge_series.py pins the number
+    # and that a v2 report is refused).
+    assert PLAN_TOKENS_START == "== PLAN TOKENS v3 ==" and PLAN_TOKENS_END == "== END PLAN TOKENS v3 =="
     assert PLAN_TOKENS_START in lines and PLAN_TOKENS_END in lines
     assert "== PLAN TOKENS ==" not in lines
     assert "== END PLAN TOKENS ==" not in lines

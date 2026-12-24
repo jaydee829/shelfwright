@@ -53,6 +53,17 @@ writer is style_vocab/service.py). None of those tables is touched until
 database from before that revision. The operations are planned by id, shown in the report
 and tokenised like every other operation; apply refuses if one would differ.
 
+SAME INVARIANT, migration e1f2a3b4c5d6 (GH #300): `work_series` references works with no ON
+DELETE action, so the works merge moves or drops a losing work's series links before it deletes
+the work, and never merges two works that sit at different positions of one series (rule and
+code: etl/series_link_merge.py; the only writer is series/service.py).
+Neither series table is touched until `series_link_merge.has_series_tables` says they exist,
+they are read and written with explicit columns, and the series models are not imported here.
+The operations are planned by id, shown in the report and tokenised like every other
+operation; apply refuses if one would differ. test_series_pre_migration_db.py drops both
+tables and runs plan + apply. The dedup gate (`plan_dedup`/`apply_dedup`) deletes author,
+narrator and edition rows, never a work, so it has no series statement.
+
 The retired legacy style tables (`styles`, `author_styles`, `narrator_styles`, `work_styles`;
 ADR-087) are neither read nor written here. This code ships before migration 7178d520873c
 archives them, and in that window their link tables still hold foreign keys into works,
@@ -97,9 +108,11 @@ from agentic_librarian.db.models import (
 )
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.two_phase import _normalize
-from agentic_librarian.etl import style_tag_merge
+from agentic_librarian.etl import series_link_merge, style_tag_merge
+from agentic_librarian.etl.series_link_merge import SeriesLinkOp
 from agentic_librarian.etl.style_tag_merge import StyleMergeOp
 from agentic_librarian.pitches.title_match import series_label_positions
+from agentic_librarian.series.service import LinkPlace
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 # See the module docstring: the only shape in which this module may load Suggestions.
@@ -910,6 +923,10 @@ class WorkStats:
     # (PR #303 review); not used to pick the survivor.
     original_publication_year: int | None = None
     editions: list[str] = field(default_factory=list)  # "<format> isbn=<isbn>" per edition
+    # GH #300: the series the work is linked to, {series id: (name, place)}; empty before the
+    # series tables exist. Shown in the report, and what blocks a cluster whose works sit at
+    # different positions of one series (`_why_not_applyable`). Not used to pick the survivor.
+    series: dict[UUID, tuple[str, LinkPlace]] = field(default_factory=dict)
 
 
 def pick_survivor(candidates: list[WorkStats]) -> WorkStats:
@@ -1174,8 +1191,15 @@ def _why_not_applyable(
        join each of the two to a work titled otherwise. No row there has a kind-label pair as
        its own two titles, so none is judged stale. The plan shows how each pair was joined
        and the NOTE naming the label; the reader of the report is the check.
+    5. Two of its works are linked to one series at different positions (GH #300; both links
+       with a position, `series_link_merge.position_conflicts`): two volumes are two books,
+       whatever class paired them and whoever promoted the pair. A link with no position
+       contradicts nothing. Residual: a WRONG link blocks a merge that is right, until the
+       link is corrected.
     """
-    lines = []
+    lines = series_link_merge.position_conflicts(
+        {work_id: stats_by_work[work_id].series for work_id in cluster.work_ids}, cluster.work_ids
+    )
     members = cluster.work_ids
     pairs = [frozenset((a, b)) for index, a in enumerate(members) for b in members[index + 1 :]]
     operator_pairs = {pair for pair, sources in feed_sources.items() if "operator" in sources}
@@ -1823,6 +1847,8 @@ def _gather_work_stats(session: Session) -> dict[UUID, WorkStats]:
         .all()
     ):
         editions[work_id].append(f"{fmt} isbn={isbn}")
+    # GH #300: empty before migration e1f2a3b4c5d6 (the tables are not read until they exist).
+    series = series_link_merge.catalog_series(session)
     out: dict[UUID, WorkStats] = {}
     # Column-explicit (Gemini review, #144): only the columns needed — full entity hydration
     # was pure overhead in a whole-catalog scan.
@@ -1839,6 +1865,7 @@ def _gather_work_stats(session: Session) -> dict[UUID, WorkStats]:
             edition_count=len(editions.get(work_id, ())),
             original_publication_year=year,
             editions=editions.get(work_id, []),
+            series=series.get(work_id, {}),
         )
     return out
 
@@ -1936,6 +1963,8 @@ def cluster_lines(cluster: WorksMergeCluster) -> list[str]:
             f"deep_enriched_at={stats.deep_enriched_at} "
             f"editions={stats.edition_count} [{', '.join(stats.editions)}]{marker}"
         )
+        if (series_line := series_link_merge.series_line(wid, stats.series)) is not None:
+            lines.append(series_line)
     lines.extend(f"    why: {reason}" for reason in cluster.reasons)
     lines.extend(f"    CONFLICT: {conflict}" for conflict in cluster.conflicts)
     lines.extend(f"    NOTE: {note}" for note in cluster.notes)
@@ -2450,6 +2479,11 @@ class WorkMergeComposition:
     style_tag_ops: list[StyleMergeOp] = field(default_factory=list)
     recompute_author_ids: list[UUID] = field(default_factory=list)
 
+    # 5c. Series links (GH #300): each loser's link to a series moves to the survivor, is
+    # dropped (the survivor has the series at that place), or replaces the survivor's link
+    # that has no position. Empty before e1f2a3b4c5d6.
+    series_link_ops: list[SeriesLinkOp] = field(default_factory=list)
+
     # 6. Loser Work rows, deleted last.
     delete_work_ids: list[UUID] = field(default_factory=list)
 
@@ -2767,6 +2801,11 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
     if style_tag_merge.works_hold_tags(session, [survivor_id, *loser_ids]):
         comp.recompute_author_ids = style_tag_merge.authors_of_works(session, [survivor_id, *loser_ids])
 
+    # --- 5c. Series links (GH #300) ----------------------------------------------------------------
+    # The survivor ends up in every series any of the cluster's works is in. A cluster whose
+    # works sit at different positions of one series never gets here (`_why_not_applyable`).
+    comp.series_link_ops = series_link_merge.plan_merges(session, survivor_id, loser_ids)
+
     # --- 6. Loser Work rows, last -----------------------------------------------------------------
     comp.delete_work_ids = list(loser_ids)
 
@@ -2822,6 +2861,9 @@ WORKS_MERGE_OPS = (
     "move_style_tags",
     "drop_style_tags",
     "recompute_author_profile",
+    "move_series_link",
+    "drop_series_link",
+    "replace_series_link",
     "delete_work",
     "retitle_survivor",
 )
@@ -2855,6 +2897,7 @@ def works_merge_tokens(compositions: list[WorkMergeComposition]) -> set[str]:
         tokens.update(f"delete_detection:{item}" for item in comp.delete_detection_pairs)
         tokens.update(op.token for op in comp.style_tag_ops)
         tokens.update(f"recompute_author_profile:{aid}" for aid in comp.recompute_author_ids)
+        tokens.update(op.token for op in comp.series_link_ops)
         tokens.update(f"delete_work:{wid}" for wid in comp.delete_work_ids)
         # The title the survivor ends with is always a token, taken or kept, and carries the
         # title it has now: a title changed between the dry run and the apply (the survivor's,
@@ -2887,9 +2930,11 @@ def works_merge_delta(reviewed: set[str], fresh_compositions: list[WorkMergeComp
 # would merge without it, because only tokens MISSING from the report refuse. That older apply
 # looks for the unversioned marker and refuses a report that does not have it; this code
 # refuses a report that has it. Bump the number whenever the set of operations changes.
-PLAN_TOKENS_START = "== PLAN TOKENS v2 =="
-PLAN_TOKENS_END = "== END PLAN TOKENS v2 =="
-_OLDER_PLAN_TOKENS_START = re.compile(r"== PLAN TOKENS(?: v1)? ==")
+# v3 (GH #300): the series-link operations. A v2 report plans a merge that would leave a
+# loser's series links behind (the delete of the work would then fail on its foreign key).
+PLAN_TOKENS_START = "== PLAN TOKENS v3 =="
+PLAN_TOKENS_END = "== END PLAN TOKENS v3 =="
+_OLDER_PLAN_TOKENS_START = re.compile(r"== PLAN TOKENS(?: v[12])? ==")
 
 
 def render_works_merge_apply_report(
@@ -2944,6 +2989,8 @@ def render_works_merge_apply_report(
             lines.append(f"    {op.describe()}")
         if comp.recompute_author_ids:
             lines.append(f"    recompute_author_profiles={comp.recompute_author_ids}")
+        for op in comp.series_link_ops:
+            lines.append(f"    {op.describe()}")
         lines.append(f"    delete_work_ids={comp.delete_work_ids}")
     lines.append("")
 
@@ -3147,6 +3194,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
         "move_style_tags": 0,
         "drop_style_tags": 0,
         "recompute_author_profile": 0,
+        "move_series_link": 0,
+        "drop_series_link": 0,
+        "replace_series_link": 0,
         "delete_work": 0,
         "retitle_survivor": 0,
         "skipped_stale": shrinkage,
@@ -3373,6 +3423,13 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
             moved = style_tag_merge.apply_merges(session, Entity.WORK, comp.survivor_id, [wid], comp.style_tag_ops)
             result["move_style_tags"] += moved["move"]
             result["drop_style_tags"] += moved["drop"]
+            # GH #300: the loser's series links go to the survivor or are dropped, exactly as
+            # the plan said; a difference refuses the whole apply. work_series has no ON
+            # DELETE action, so a link left behind fails the delete below instead of vanishing.
+            linked = series_link_merge.apply_merges(session, comp.survivor_id, [wid], comp.series_link_ops)
+            result["move_series_link"] += linked["move"]
+            result["drop_series_link"] += linked["drop"]
+            result["replace_series_link"] += linked["replace"]
             # Deleting a Work makes the ORM load Work.suggestions (to detach the children) —
             # a full Suggestions entity load, which selects columns a pre-e5f6a7b8c9d0
             # database does not have (see the module docstring; found by the pre-migration
