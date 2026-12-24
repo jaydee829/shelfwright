@@ -265,8 +265,8 @@ books to rate.
 
 | Reader | Their last 50 books | Baseline | A 5 counts | A 4 counts | A 3 counts | Unrated |
 |---|---|---|---|---|---|---|
-| (a) Imported 360 books, rates most new ones | 30 rated (twelve 5s, thirteen 4s, five 3s), 20 unrated | (127 + 20 × 3) ÷ 50 = 3.74 | × 1.34 | × 1.07 | × 0.80 | × 1.00 |
-| (b) The same reader a year on, rating everything | 50 rated (twenty 5s, twenty 4s, ten 3s) | 210 ÷ 50 = 4.20 | × 1.19 | × 0.95 | × 0.71 | × 1.00 |
+| (a) Imported 480 books, rates about half of the new ones | 26 rated (eight 5s, twelve 4s, six 3s), 24 unrated | (40 + 48 + 18 + 24 × 3) ÷ 50 = 178 ÷ 50 = 3.56 | × 1.40 | × 1.12 | × 0.84 | × 1.00 |
+| (b) The same reader a year on, rating everything | 50 rated (fifteen 5s, twenty-five 4s, ten 3s) | (75 + 100 + 30) ÷ 50 = 205 ÷ 50 = 4.10 | × 1.22 | × 0.98 | × 0.73 | × 1.00 |
 | (c) Rates one book in ten, only ones they liked | 5 rated (three 5s, two 4s), 45 unrated | (23 + 45 × 3) ÷ 50 = 3.16 | × 1.58 | × 1.27 | none given | × 1.00 |
 
 What follows from the rule:
@@ -275,7 +275,7 @@ What follows from the rule:
   1 on every trope.
 - A reader who starts rating sees the baseline climb slowly from 3 toward their own average,
   as (a) shows. One who rates everything ends at exactly their own average, as (b) shows.
-- Reader (b) only uses 3 to 5. For them a 3 is a disappointment, and it counts as one (× 0.71).
+- Reader (b) only uses 3 to 5. For them a 3 is a disappointment, and it counts as one (× 0.73).
   With a fixed baseline of 3 it would count the same as an unrated book.
 - Reader (c) rates only favourites, and both their 4s and their 5s count for more than a book
   they never rated.
@@ -334,11 +334,12 @@ score or more on a single rating. With the 29 unrated books counted in, its numb
   Analyst on as few as two ratings, and "steer, never hide" applies to the profile too.
 - *Other baselines.* The reader's average over rated books only: a reader who rated ten of 100
   books, six 5s and four 4s, averages 4.6, so a 4 would count × 0.87, less than an unrated book.
-  Counting unrated books as 3 over all books: reader (a) would sit at (127 + 330 × 3) ÷ 360 =
-  3.10, stuck near 3 by the import. A cap at 4 on the rated-only average: it fixes that reader,
-  but the 4 is arbitrary. Scaling each rating by the reader's range of ratings: unstable with few
-  ratings, undefined for a reader who has only ever given one value, and it makes a selective
-  rater's 4 the bottom of their scale, which is the same problem made worse.
+  Counting unrated books as 3 over all books: reader (a), with 30 of the 480 rated (the 26 above
+  and four older 5s), would sit at (106 + 20 + 450 × 3) ÷ 480 = 3.08, stuck near 3 by the import.
+  A cap at 4 on the rated-only average: it fixes that reader, but the 4 is arbitrary. Scaling each
+  rating by the reader's range of ratings: unstable with few ratings, undefined for a reader who
+  has only ever given one value, and it makes a selective rater's 4 the bottom of their scale,
+  which is the same problem made worse.
 - *Liked against disliked, rated books only.* Nothing to say for a reader who rates nothing, and
   it throws away unrated books, usually the majority.
 - *A taste vector* (averaged embeddings of the tropes on liked books). Nobody can check it by
