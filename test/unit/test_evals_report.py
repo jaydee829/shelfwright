@@ -447,7 +447,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     assert "failed before their first model call: 1" in markdown
     assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
     versions = suite.prompt_versions(SEED_VOCABULARY)
-    assert set(versions) == {"analyst", "explorer", "critic", "critic_verdict", "librarian"}
+    assert set(versions) == {"analyst", "analyst_profile", "explorer", "critic", "critic_verdict", "librarian"}
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown
 

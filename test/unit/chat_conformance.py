@@ -32,6 +32,7 @@ __all__ = [
     "MESSAGE",
     "NOTE",
     "RENDERED",
+    "RENDERED_READER_PROFILE",
     "REPLY",
     "BackendHarness",
     "CallTools",
@@ -95,6 +96,9 @@ RENDERED: dict[str, str] = {
     "Critic": prompts.CRITIC_INSTRUCTION,
     "Explorer": prompts.EXPLORER_INSTRUCTION,
 }
+
+# What each agent is given with CHAT_READER_PROFILE on (GH #258): only the Analyst's text differs.
+RENDERED_READER_PROFILE: dict[str, str] = {**RENDERED, "Analyst": prompts.ANALYST_PROFILE_INSTRUCTION}
 
 ANALYST_ANSWER = '{"tropes": ["found family"], "styles": [], "session_constraints": []}'
 

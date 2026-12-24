@@ -287,8 +287,11 @@ What follows from the rule:
 - For one book, number 3 is its rating divided by the baseline, and 1 if it is unrated. The rest
   of this document calls that the book's **rating modifier**. A trope's number 3 is the average
   modifier of its books.
-- "Liked" means rated at least half a star above the baseline. "Rated low" means at least half a
-  star below. For Dana that is 5 stars, and 3 or fewer.
+- "Liked" means rated at least half a star above the baseline, or 5 stars when the baseline is
+  below 5. "Rated low" means at least half a star below, or 1 star when the baseline is above 1.
+  For Dana that is 5 stars, and 3 or fewer. (The two ends of the scale were added after review
+  of PR #316: a reader whose baseline is above 4.5 has no rating half a star above it, so
+  nothing of theirs could count as liked while every 4 counted as rated low.)
 - Nothing is cut (decision 1a). The list holds up to 15 entries, so a trope pushed below fifteenth
   place is not shown: a size limit, not a rule about ratings.
 - The code adds 1 to each catalog count so that a trope the catalog barely has cannot divide by
@@ -732,6 +735,15 @@ and the trope list as "what she liked". Weighting genres like tropes is a small 
 eval shows the Analyst misreading this.
 
 ## Appendix B: `analyst_profile.md`, version 1 (proposed)
+
+**As built (2026-12-24):** the text below is the draft the owner approved. The file that
+shipped, `src/agentic_librarian/agents/prompt_files/analyst_profile.md`, differs in three
+points, each found in review and recorded in ADR-103. An entry with `liked` and `rated_low`
+both 0 is unrated, not disliked, so a reader who rates nothing still has entries to build
+from. An entry counts as disliked only when `rated_low` is more than `liked` and is about half
+of its books or more, so one low rating cannot rule out a trope the reader has read many times.
+And the `reads_only` point says what the order means for unrated entries. The file is the
+authority; read it, not this appendix, for the current wording.
 
 The current Analyst text [V `agents/prompt_files/analyst.md`] with its tool line replaced by:
 

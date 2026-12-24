@@ -3,6 +3,9 @@
 Nothing is copied from the code under test: ADK builds each tool at test time from the same
 function objects and agent descriptions, so a docstring edit needs no edit here, while a tool
 added, removed, renamed or reordered in `services.py` fails with the tool's name.
+
+The comparison runs with `CHAT_READER_PROFILE` off and on (GH #258): the registry a second
+backend reads must describe the Analyst the mesh builds in either position.
 """
 
 from __future__ import annotations
@@ -15,14 +18,17 @@ from pathlib import Path
 import pytest
 
 from agentic_librarian.agents.services import create_agent_mesh
+from agentic_librarian.agents.switches import READER_PROFILE_SETTING
 from agentic_librarian.agents.tool_registry import (
     AGENT_TOOLS,
     SPECIALIST_PARAMETERS,
     AgentToolSpec,
     FunctionToolSpec,
     WebSearchSpec,
+    agent_tools,
     declaration,
 )
+from agentic_librarian.mcp.server import get_reader_profile, get_user_trope_preferences
 from test.unit.adk_tools import adk_declaration
 from test.unit.test_adk_mesh_declarations import SNAPSHOT, mesh_env  # noqa: F401 - a fixture
 
@@ -41,14 +47,37 @@ def _label(tool: object) -> str:
     return tool.name
 
 
-def test_the_registry_names_the_same_agents_as_the_mesh() -> None:
-    assert set(AGENT_TOOLS) == {a.name for a in create_agent_mesh().values()}
+@pytest.fixture(params=[False, True], ids=["reader_profile_off", "reader_profile_on"])
+def reader_profile(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mesh_env: None) -> bool:  # noqa: F811
+    """Both positions of `CHAT_READER_PROFILE`; `mesh_env` has cleared it first."""
+    if request.param:
+        monkeypatch.setenv(READER_PROFILE_SETTING, "on")
+    return request.param
+
+
+def test_the_registry_names_the_same_agents_as_the_mesh(reader_profile: bool) -> None:
+    assert set(agent_tools()) == set(AGENT_TOOLS) == {a.name for a in create_agent_mesh().values()}
+
+
+def test_the_default_registry_is_the_mesh_with_the_switch_off(reader_profile: bool) -> None:
+    assert AGENT_TOOLS["Analyst"] == (FunctionToolSpec(get_user_trope_preferences),)
+    assert agent_tools(reader_profile=False) is AGENT_TOOLS
+    switched_on = agent_tools(reader_profile=True)
+    assert switched_on["Analyst"] == (FunctionToolSpec(get_reader_profile),)
+    assert {agent: tools for agent, tools in switched_on.items() if agent != "Analyst"} == {
+        agent: tools for agent, tools in AGENT_TOOLS.items() if agent != "Analyst"
+    }
+    # With no argument it follows the environment, as the mesh does.
+    assert agent_tools() == (switched_on if reader_profile else AGENT_TOOLS)
+    assert [s.name for s in agent_tools()["Analyst"]] == [
+        "get_reader_profile" if reader_profile else "get_user_trope_preferences"
+    ]
 
 
 @pytest.mark.parametrize("agent", AGENTS)
-def test_each_agents_tools_match_adk_tool_by_tool(agent: str) -> None:
+def test_each_agents_tools_match_adk_tool_by_tool(agent: str, reader_profile: bool) -> None:
     adk_tools = create_agent_mesh()[AGENTS[agent]].tools
-    specs = AGENT_TOOLS[agent]
+    specs = agent_tools()[agent]
     adk_names = [_label(t) for t in adk_tools]
     spec_names = [_label(s) for s in specs]
     assert spec_names == adk_names, f"{agent}: the registry lists {spec_names}, services.py has {adk_names}"

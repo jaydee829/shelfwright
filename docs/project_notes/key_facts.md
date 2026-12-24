@@ -549,8 +549,13 @@ This file tracks important project configuration, constants, and environment det
      A change to `LIBRARIAN_TERMS` or the Analyst's style list changes the rendered text
      without touching the file: bump `librarian` / `analyst` too.
 - **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
-  sha256 of the rendered text, text)}` for the five prompts as the web chat sends them; the
+  sha256 of the rendered text, text)}` for the six prompts as the web chat sends them; the
   eval runner records it. Chat turns themselves record no prompt version.
+- **`analyst_profile.md`** (ADR-103, GH #258) is the Analyst's text when `CHAT_READER_PROFILE`
+  is on: `analyst.md` with its tool line replaced. `test_chat_prompt_files.py` fails if the two
+  drift apart anywhere else, so change both together. Adding a prompt file also means the count
+  in `.github/workflows/images.yml` and the name lists in `test_chat_prompt_files.py`,
+  `test_evals_suite.py` and `test_evals_report.py`.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -655,6 +660,19 @@ eval_run_<...>` removes a kept run database (templates are refused). The spend l
 - **Conformance suite**: `test/unit/chat_conformance.py` (steps, harness protocol, `drive_turn`),
   `conformance_gemini.py` (harness), `test_chat_backend_conformance.py` (appendix H items; add a
   harness to `HARNESSES`). Items 11 and 12 skip on Gemini by design.
+
+## Reader profile for the Analyst (ADR-103, GH #258)
+- **Switch**: `CHAT_READER_PROFILE=on` (read by `agents/switches.py` when the Analyst is built).
+  Off by default; production does not set it. On: the Analyst's one tool is
+  `get_reader_profile` (in place of `get_user_trope_preferences`) and its prompt is
+  `analyst_profile.md`. The command-line Claude backend ignores the switch.
+- **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
+  top), `reader_profile/reads.py` (the statements), `mcp.server.get_reader_profile` (the tool).
+- **Tests**: `test_reader_profile_{ranking,reads,tool,wiring}.py` (unit),
+  `test/integration/test_reader_profile_db.py` (CI); made-up readers in
+  `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
+  `test/data/chat/adk_mesh_declarations_reader_profile.json`.
+- **Not built yet**: the eval's side of the switch (after PR #290).
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
