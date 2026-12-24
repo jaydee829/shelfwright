@@ -567,8 +567,8 @@ show:
   reader prefers the kind she rated low, so the baseline should fail these often.
 - **"No harm" personas.** One who rates nothing, one who rates everything 5, one with ten books,
   one who uses only 3 to 5, and one who rates one book in ten. Their cases must not get worse.
-  Their tool output is also checked in unit tests against today's ranking, which is the stronger
-  guarantee.
+  For the first two, the unit tests also check the tool's trope order against today's ranking,
+  which is the stronger guarantee.
 - **The hold-out grader (code-checked; "close to hidden favourites").** It hides a reader's ten
   most recent well-rated books and asks whether they, or books sharing their tropes, come back.
   Counting liked books for more should raise "closeness". There are five hold-out cases, so only a
