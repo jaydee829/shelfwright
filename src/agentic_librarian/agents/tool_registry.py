@@ -9,6 +9,10 @@ this registry instead.
 The order of each tuple matters: it is the order the model sees its tools in, and the order
 ``services.py`` lists them in.
 
+``AGENT_TOOLS`` is the mesh with every switch off, which is what production runs. A backend
+asks ``agent_tools()``, which follows ``CHAT_READER_PROFILE`` as the mesh does (GH #258): on,
+the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preferences``.
+
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
 
@@ -19,10 +23,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agentic_librarian.agents import switches
 from agentic_librarian.mcp.server import (
     add_book_to_history,
     check_reading_history,
     enrich_and_persist_work,
+    get_reader_profile,
     get_recommendation_candidates,
     get_to_read_list,
     get_user_trope_preferences,
@@ -110,6 +116,25 @@ AGENT_TOOLS: Mapping[str, tuple[ToolSpec, ...]] = {
     ),
     "Explorer": (WebSearchSpec(),),
 }
+
+# The Analyst's tools with CHAT_READER_PROFILE on: one tool, in place of the one above.
+READER_PROFILE_ANALYST_TOOLS: tuple[ToolSpec, ...] = (FunctionToolSpec(get_reader_profile),)
+
+
+def agent_tools(reader_profile: bool | None = None) -> Mapping[str, tuple[ToolSpec, ...]]:
+    """The tools each agent holds, as the mesh is built.
+
+    Args:
+        reader_profile: Whether the Analyst reads the reader profile. None reads
+            ``CHAT_READER_PROFILE`` now, as ``services.AnalystAgent`` does when it is built.
+
+    Returns:
+        ``AGENT_TOOLS`` itself when the switch is off; otherwise the same mapping with the
+        Analyst's tools replaced.
+    """
+    if switches.reader_profile_on() if reader_profile is None else reader_profile:
+        return {**AGENT_TOOLS, "Analyst": READER_PROFILE_ANALYST_TOOLS}
+    return AGENT_TOOLS
 
 
 def declaration(spec: FunctionToolSpec | AgentToolSpec) -> ToolDeclaration:

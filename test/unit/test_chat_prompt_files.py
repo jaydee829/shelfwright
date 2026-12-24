@@ -71,6 +71,9 @@ def test_the_public_names_are_the_current_renderings():
     from agentic_librarian.agents import services
 
     assert prompts.render_chat_prompt("analyst") == prompts.ANALYST_INSTRUCTION
+    assert prompts.render_chat_prompt("analyst_profile") == prompts.ANALYST_PROFILE_INSTRUCTION
+    assert prompts.analyst_instruction(reader_profile=True) == prompts.ANALYST_PROFILE_INSTRUCTION
+    assert prompts.analyst_instruction(reader_profile=False) == prompts.ANALYST_INSTRUCTION
     assert prompts.render_chat_prompt("explorer") == prompts.EXPLORER_INSTRUCTION
     assert prompts.render_chat_prompt("critic") == prompts.CRITIC_INSTRUCTION
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
@@ -120,6 +123,60 @@ def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_titl
     assert prompts.chat_prompt_versions()["librarian"].version == 4
 
 
+# --- the Analyst's second file (GH #258) ---------------------------------------------------------------
+
+ANALYST_TOOL_LINE = "Use the 'get_user_trope_preferences' tool to understand the user's historical taste."
+# Appendix B of the design (docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md),
+# word for word: the text the owner approved on 2026-12-24.
+ANALYST_PROFILE_TOOL_TEXT = """
+Call 'get_reader_profile' once to see this reader's taste. It is built from the books they
+have read and how they rated them.
+- The reader's request comes first. When they say what they want, take your targets from
+  the request. Use the profile only to fill in what the request leaves open.
+- tropes is one list, strongest evidence of liking first. Each entry gives three counts:
+  books (how many of the reader's books carry it), liked (how many of those they rated
+  above their usual) and rated_low (how many they rated below it). The tags in the style
+  section are ordered and counted the same way.
+- When the request is open ("what next?"), build targets from entries near the top with
+  more liked than rated_low, and from the style section. Choose a few that belong
+  together; do not list them all.
+- An entry with more rated_low than liked is something the reader has read but did not
+  enjoy. Do not choose it as a target. Do NOT add it to session_constraints: only things
+  the reader says they want to avoid in this conversation go there.
+- An entry with books = 1 rests on a single book: weak evidence.
+- genres says what the reader reads most, not what they liked.
+- When basis is "reads_only", the reader has rated too few books to show likes and
+  dislikes: the order then means "reads often".
+- When basis is "thin", the reader has few books and the profile is weak evidence. Lean
+  on the request.
+"""
+
+
+def test_the_profile_analyst_prompt_is_the_analyst_prompt_with_only_its_tool_line_replaced():
+    """Change `analyst.md` and this fails until `analyst_profile.md` follows: the two are one
+    text apart from the lines about the tool."""
+    analyst = _words(prompts.ANALYST_INSTRUCTION)
+    assert analyst.count(ANALYST_TOOL_LINE) == 1
+    assert _words(prompts.ANALYST_PROFILE_INSTRUCTION) == analyst.replace(
+        ANALYST_TOOL_LINE, _words(ANALYST_PROFILE_TOOL_TEXT)
+    )
+    store = PromptStore(CHAT_PACKAGE)
+    assert store.load("analyst_profile").version == 1
+    # Same layout as analyst.md: every line of the new text sits at the prompt's indent.
+    added = set(prompts.ANALYST_PROFILE_INSTRUCTION.splitlines()) - set(prompts.ANALYST_INSTRUCTION.splitlines())
+    assert len(added) == len(ANALYST_PROFILE_TOOL_TEXT.strip().splitlines())
+    assert all(line.startswith(" " * 12) and not line.startswith(" " * 15) for line in added)
+
+
+def test_the_profile_analyst_prompt_names_the_tool_and_every_field_it_explains():
+    text = prompts.ANALYST_PROFILE_INSTRUCTION
+    assert "'get_reader_profile'" in text and "get_user_trope_preferences" not in text
+    for field in ("tropes", "books", "liked", "rated_low", "genres", "basis", '"reads_only"', '"thin"', "style"):
+        assert field in text, field
+    # Steer, never hide (the owner's decision 2): a low-rated entry is never an exclusion.
+    assert "Do NOT add it to session_constraints" in text
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -150,11 +207,15 @@ def test_the_backend_terms_fill_exactly_the_librarian_placeholders():
     assert set(prompts.LIBRARIAN_TERMS["adk"]) == set(prompts.LIBRARIAN_TERMS["claude"]) == placeholders
 
 
-def test_the_analyst_style_list_is_filled_at_render_time():
-    analyst = PromptStore(CHAT_PACKAGE).load("analyst")
+@pytest.mark.parametrize(
+    ("name", "rendered"),
+    [("analyst", prompts.ANALYST_INSTRUCTION), ("analyst_profile", prompts.ANALYST_PROFILE_INSTRUCTION)],
+)
+def test_the_analyst_style_list_is_filled_at_render_time(name, rendered):
+    analyst = PromptStore(CHAT_PACKAGE).load(name)
     assert analyst.placeholders() == {"style_tags"}
     assert analyst.body.endswith("Approved style tags:\n{style_tags}\n")
-    assert prompts.ANALYST_INSTRUCTION.endswith(prompts.style_tag_list(indent="              ") + "\n")
+    assert rendered.endswith(prompts.style_tag_list(indent="              ") + "\n")
 
 
 @pytest.mark.parametrize("name", ["explorer", "critic_verdict"])
@@ -174,6 +235,7 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
     adk_state_var = re.compile(r"(?<![\$\{\\]){+\s*[A-Za-z_][A-Za-z0-9_:]*\??\s*}+")
     texts = [
         prompts.ANALYST_INSTRUCTION,
+        prompts.ANALYST_PROFILE_INSTRUCTION,
         prompts.EXPLORER_INSTRUCTION,
         prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         prompts.render_librarian("adk"),
@@ -187,9 +249,10 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
 
 def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
     versions = prompts.chat_prompt_versions()
-    assert list(versions) == ["analyst", "explorer", "critic", "critic_verdict", "librarian"]
+    assert list(versions) == ["analyst", "analyst_profile", "explorer", "critic", "critic_verdict", "librarian"]
     expected_text = {
         "analyst": prompts.ANALYST_INSTRUCTION,
+        "analyst_profile": prompts.ANALYST_PROFILE_INSTRUCTION,
         "explorer": prompts.EXPLORER_INSTRUCTION,
         "critic": prompts.CRITIC_INSTRUCTION,
         "critic_verdict": prompts.CRITIC_VERDICT_INSTRUCTION,
@@ -288,7 +351,7 @@ def test_the_store_cli_checks_and_updates_another_package(tmp_path, monkeypatch,
 def test_every_chat_prompt_file_loads_through_importlib_resources():
     folder = resources.files(CHAT_PACKAGE).joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
-    assert on_disk == ["analyst", "critic", "critic_verdict", "explorer", "librarian"]
+    assert on_disk == ["analyst", "analyst_profile", "critic", "critic_verdict", "explorer", "librarian"]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk
     for name in on_disk:

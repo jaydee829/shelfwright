@@ -4,6 +4,10 @@ Each prompt is one file in ``agents/prompt_files/`` in the style scout's format 
 ``version: N`` front matter, then the text used byte for byte, ``{name}`` placeholders filled
 here. The Analyst, Explorer and Critic prompts are shared by the ADK and Claude backends.
 
+The Analyst has a second file, ``analyst_profile``: the text it is given when
+``CHAT_READER_PROFILE`` is on (GH #258, ADR-103). It is ``analyst`` with the line about its
+tool replaced, and it lists the same style tags.
+
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
 the ADK Librarian calls AgentTools ("Call the 'Analyst'"), the Claude backend's delegates to
@@ -27,6 +31,8 @@ CHAT_PROMPTS = PromptStore("agentic_librarian.agents")
 
 # The Analyst's style list sits under "Approved style tags:" at the prompt's indent.
 _STYLE_TAG_INDENT = "              "
+# Both Analyst files end with that list.
+_ANALYST_PROMPTS = ("analyst", "analyst_profile")
 
 LIBRARIAN_TERMS: dict[Backend, dict[str, str]] = {
     "adk": {
@@ -72,7 +78,7 @@ def style_tag_list(vocabulary: Vocabulary = SEED_VOCABULARY, indent: str = "") -
 
 
 def render_chat_prompt(
-    name: Literal["analyst", "explorer", "critic", "critic_verdict"],
+    name: Literal["analyst", "analyst_profile", "explorer", "critic", "critic_verdict"],
     version: int | None = None,
     vocabulary: Vocabulary = SEED_VOCABULARY,
 ) -> str:
@@ -81,28 +87,30 @@ def render_chat_prompt(
     Args:
         name: The prompt file's name.
         version: A specific version (a retired one is read from ``history/``); None is current.
-        vocabulary: Where the Analyst's style-tag list comes from; ignored by the other
-            prompts. The chat agents pass the database's (agents/style_tags, GH #220); the
-            seed gives ``ANALYST_INSTRUCTION``.
+        vocabulary: Where the style-tag list of the two Analyst prompts comes from; ignored
+            by the other prompts. The chat agents pass the database's (agents/style_tags,
+            GH #220); the seed gives ``ANALYST_INSTRUCTION``.
     """
     prompt = CHAT_PROMPTS.load(name, version)
-    if name == "analyst":
+    if name in _ANALYST_PROMPTS:
         return prompt.render(style_tags=style_tag_list(vocabulary, indent=_STYLE_TAG_INDENT))
     return prompt.render()
 
 
-def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY) -> str:
+def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY, *, reader_profile: bool = False) -> str:
     """The current Analyst prompt file rendered with ``vocabulary``'s approved book tags.
 
     Args:
         vocabulary: Where the tag list comes from. The chat agents pass the database's
             (agents/style_tags.analyst_instruction); the seed gives ``ANALYST_INSTRUCTION``.
+        reader_profile: Render ``analyst_profile``, the text for an Analyst that holds
+            ``get_reader_profile`` (``CHAT_READER_PROFILE`` on), instead of ``analyst``.
 
     Returns:
-        The instruction text; byte-for-byte ``ANALYST_INSTRUCTION`` when ``vocabulary``'s
-        book tags are the seed's.
+        The instruction text; byte-for-byte ``ANALYST_INSTRUCTION`` (or
+        ``ANALYST_PROFILE_INSTRUCTION``) when ``vocabulary``'s book tags are the seed's.
     """
-    return render_chat_prompt("analyst", vocabulary=vocabulary)
+    return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
 def render_librarian(backend: Backend, version: int | None = None) -> str:
@@ -145,11 +153,15 @@ def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, 
             database's (agents/style_tags), so a tool recording a run passes the vocabulary of
             the database the run reads; the seed is right only while the database holds it.
 
-    Keys: ``analyst``, ``explorer``, ``critic``, ``critic_verdict`` and ``librarian`` (the ADK
-    rendering). The one-shot pipeline's Critic sends ``critic`` followed by ``critic_verdict``.
+    Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
+    ``librarian`` (the ADK rendering). The one-shot pipeline's Critic sends ``critic`` followed
+    by ``critic_verdict``. Both Analyst texts are always listed: the Analyst is given
+    ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on and ``analyst`` otherwise, and a run
+    records that setting beside these.
     """
     texts = {
         "analyst": analyst_instruction(vocabulary),
+        "analyst_profile": analyst_instruction(vocabulary, reader_profile=True),
         "explorer": render_chat_prompt("explorer"),
         "critic": render_chat_prompt("critic"),
         "critic_verdict": render_chat_prompt("critic_verdict"),
@@ -171,6 +183,8 @@ def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, 
 # the seed list, the eval opener loads them without that fallback or raises. This constant is
 # what the agents receive only while the database holds the seed (or on the web fallback).
 ANALYST_INSTRUCTION = analyst_instruction()
+# The Analyst's text when CHAT_READER_PROFILE is on (GH #258); the seed's rendering, as above.
+ANALYST_PROFILE_INSTRUCTION = analyst_instruction(reader_profile=True)
 EXPLORER_INSTRUCTION = render_chat_prompt("explorer")
 CRITIC_INSTRUCTION = render_chat_prompt("critic")
 # Appended to CRITIC_INSTRUCTION in the one-shot pipeline only (GH #128). There the pipeline, not
