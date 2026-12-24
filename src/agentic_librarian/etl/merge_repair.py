@@ -208,6 +208,7 @@ def merge_groups(
     chosen: Iterable[str],
     kind: str,
     exclude_flag: str,
+    tie_left_to_operator: Mapping[str, str] | None = None,
 ) -> MergeGroups:
     """Turn detected pairs into merge groups (ADR-082's rules, for any kind of person row).
 
@@ -220,6 +221,9 @@ def merge_groups(
         chosen: Row ids the operator chose to survive their group.
         kind: ``author`` or ``narrator``: names the report's keys.
         exclude_flag: The option that leaves a row alone, named in a refusal.
+        tie_left_to_operator: Basis to what differs ("spelling differs"): a pair on one of
+            these bases whose rows have equal link counts is not decided by `rank` but left
+            for the operator. The spelling basis only, when not given.
 
     Raises:
         PlanError: Two survivors chosen in one group, a survivor in a conflicting group, or a
@@ -261,15 +265,22 @@ def merge_groups(
         survivor = picked[0] if picked else ranked[0]
         losers = sorted(a for a in members if a != survivor)
         bases = {loser: between(survivor, loser) for loser in losers}
-        tied_spelling = not picked and any(
-            link_count(loser) == link_count(survivor) and bases[loser] == SPELLING for loser in losers
+        undecided = tie_left_to_operator if tie_left_to_operator is not None else {SPELLING: "spelling differs"}
+        tied = (
+            []
+            if picked
+            else [
+                bases[loser]
+                for loser in losers
+                if link_count(loser) == link_count(survivor) and bases[loser] in undecided
+            ]
         )
-        if tied_spelling or conflicting:
+        if tied or conflicting:
             out.needs_decision.append(
                 {
                     f"{kind}s": [{f"{kind}_id": a, "name": names[a], "links": link_count(a)} for a in members],
-                    "reason": "spelling differs and the link counts tie (choose one with --survivor)"
-                    if tied_spelling
+                    "reason": f"{undecided[tied[0]]} and the link counts tie (choose one with --survivor)"
+                    if tied
                     else "two of these names are not near-duplicates of each other",
                 }
             )

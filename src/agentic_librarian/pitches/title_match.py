@@ -151,6 +151,19 @@ def without_series_label(title: object) -> str | None:
     return base
 
 
+def series_label_positions(title: object) -> list[str]:
+    """The positions in `title`'s trailing Goodreads-style series label, as written without
+    spaces: ["1"] for "Fourth Wing (The Empyrean, #1)", ["0.5"], ["1-3"], one per entry of a
+    label with several. Empty when the title carries no such label (`_SERIES_LABEL`)."""
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return []
+    label = _SERIES_LABEL.search(_compat(title))
+    if label is None:
+        return []
+    entries = (_SERIES_ENTRY.match(part.strip()) for part in label["entries"].split(";"))
+    return [re.sub(r"\s", "", entry["position"] + (entry["range"] or "")) for entry in entries if entry]
+
+
 def _forms(title: object, *, colons: bool) -> set[str]:
     """The folded title and its folded short forms: without trailing series parentheticals
     and, with `colons`, cut before each of its first few colons (and both)."""
