@@ -5414,7 +5414,9 @@ renumber if another PR lands first.
   (the design's table has no such row); when its editions give both disputed positions, no
   two agree.
 - Open Library gives one number per claim, so it corroborates a single volume only: a range
-  ("#1-3") on either side is never stored as settled on its strength (PR #317 review).
+  ("#1-3") or a compilation on either side is never stored as settled on its strength. A
+  single volume and a compilation from the same position are different places, whether or
+  not the compilation's range can be read (PR #317 review, both).
 - The works merge has a third operation (replace) for a survivor's link with no position.
 
 **Not in this PR (the rest of slice 1):** the backfill tool and its reports (existing works

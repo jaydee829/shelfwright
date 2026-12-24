@@ -236,6 +236,40 @@ def test_in_a_series_dispute_a_number_supports_only_a_single_volume_at_that_numb
     assert outcomes(other) == [(ANOTHER_SERIES, "rivers of london", NO_TWO_AGREE)]
 
 
+# Hardcover marks a link as a compilation and gives no range the code can read.
+UNRANGED_OMNIBUS = hc("Dune", 1, 4001, is_compilation=True)
+
+
+def test_a_single_volume_label_disagrees_with_a_compilation_that_starts_at_its_number():
+    """Book 1 and a boxed set that starts at book 1 are two different volumes, with or
+    without a readable range (PR #317 review): stored unquestioned, the omnibus link would
+    later block a works merge that is right."""
+    (dispute,) = compare.find_disputes([label("Dune", 1)], [UNRANGED_OMNIBUS])
+    assert dispute.kind == ANOTHER_POSITION
+
+    assert compare.plan_links([label("Dune", 1)], [UNRANGED_OMNIBUS], None).links == ()
+    # Open Library's single number backs the single volume, never the compilation.
+    settled = compare.plan_links([label("Dune", 1)], [UNRANGED_OMNIBUS], (claim("Dune", 1),))
+    assert outcomes(settled) == [(ANOTHER_POSITION, "dune", HARDCOVER_OUTVOTED)]
+    assert settled.links == (
+        replace(UNRANGED_OMNIBUS, is_compilation=False, source=TITLE_LABEL, agreed_with=OPEN_LIBRARY),
+    )
+
+
+def test_a_labels_range_agrees_with_a_compilation_at_its_start_and_gives_it_the_range():
+    """Both say "a compilation starting at 1"; only the label says where it ends."""
+    plan = compare.plan_links([label("Dune", 1, 3)], [UNRANGED_OMNIBUS])
+
+    assert plan.rulings == ()
+    assert plan.links == (replace(UNRANGED_OMNIBUS, position_end=Decimal("3"), position_text="1-3"),)
+
+
+def test_a_number_never_corroborates_a_compilation_in_a_series_dispute():
+    plan = compare.plan_links([label("Arrakis Tales", 1)], [UNRANGED_OMNIBUS], (claim("Dune", 1),))
+
+    assert outcomes(plan) == [(ANOTHER_SERIES, "arrakis tales", NO_TWO_AGREE)]
+
+
 # --- two of three: another series ---------------------------------------------------------------
 
 

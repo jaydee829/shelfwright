@@ -6,13 +6,17 @@ lists every series a book is in. When both speak, each entry of the label is com
 Hardcover's links by key (`names.series_key`).
 
 A DISAGREEMENT is one of two things:
-- `ANOTHER_POSITION`: Hardcover has the label's series, at another position (or as a range
-  where the label has a single volume, or the other way round).
+- `ANOTHER_POSITION`: Hardcover has the label's series, at another place: another position,
+  or a compilation (a range, or a link Hardcover marks as one) where the label has a single
+  volume, or the other way round. Book 1 and the boxed set that starts at book 1 are two
+  different volumes.
 - `ANOTHER_SERIES`: Hardcover lists one or more series and none of them is the label's.
 
 NOT a disagreement: the label names one of several series Hardcover lists; the names differ
-only by what the key drops; one side has no position (the other's is taken); Hardcover gave
-no links at all, which is no answer, not "in no series" (the label is then used alone).
+only by what the key drops; one side has no position (the other's is taken); both are a
+compilation from the same position and only one says where it ends (that end is taken);
+Hardcover gave no links at all, which is no answer, not "in no series" (the label is then
+used alone).
 
 TWO OF THREE. On a disagreement Open Library is the third source (`names.open_library_claims`):
 
@@ -36,8 +40,8 @@ left out.
 
 A claim with a position supports a side only at that side's position, and only when that
 side is a single volume: Open Library gives one number, which cannot corroborate a range
-("#1-3"), so a range is never stored as settled on the strength of it. A claim with no
-position (a subject) supports a series and can never settle a position.
+("#1-3") or a compilation, so neither is ever stored as settled on the strength of it. A
+claim with no position (a subject) supports a series and can never settle a position.
 """
 
 from __future__ import annotations
@@ -103,7 +107,11 @@ class SeriesPlan:
 
 
 def _same_place(a: SeriesLink, b: SeriesLink) -> bool:
-    return a.position == b.position and a.position_end == b.position_end
+    """Whether two links put the book at one place: the same position, both a single volume
+    or both a compilation, and the same end (or one compilation gives no end)."""
+    if a.position != b.position or a.is_compilation != b.is_compilation:
+        return False
+    return a.position_end == b.position_end or (a.is_compilation and None in (a.position_end, b.position_end))
 
 
 def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) -> list[Dispute]:
@@ -128,12 +136,12 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
 def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
     """Whether a claim of Open Library's supports a link: the same series, and, when both
     give a position, the link a single volume at the claim's number. A claim's one number
-    never corroborates a range."""
+    never corroborates a range or a compilation."""
     if claim.key != link.key:
         return False
     if claim.position is None or link.position is None:
         return True
-    return link.position_end is None and claim.position == link.position
+    return not link.is_compilation and link.position_end is None and claim.position == link.position
 
 
 def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
@@ -184,6 +192,9 @@ def plan_links(
                 position_text=entry.position_text,
                 is_compilation=link.is_compilation or entry.is_compilation,
             )
+        elif entry is not None and link.position_end is None and entry.position_end and _same_place(entry, link):
+            # Both a compilation from the same position; only the label says where it ends.
+            link = replace(link, position_end=entry.position_end, position_text=entry.position_text)
         links.append(link)
     disputes = find_disputes(label, hardcover)
     if not disputes:
