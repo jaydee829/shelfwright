@@ -358,10 +358,7 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             if comp.retitle is not None:
                 print(f"    survivor takes title {comp.retitle!r} (was {comp.survivor_title!r})")
             if comp.stale_pitch_reasons:
-                print(
-                    "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
-                    f"{comp.stale_pitch_reasons} (at most that many stop showing)"
-                )
+                print(f"    {dedup_backfill.stale_pitch_reasons_line(comp.stale_pitch_reasons)}")
             if comp.malformed_author_candidates:
                 print(f"    malformed_author_candidates={comp.malformed_author_candidates} (report-only)")
             for op in [*comp.style_tag_ops, *(op for mg in comp.merge_editions for op in mg.style_tag_ops)]:

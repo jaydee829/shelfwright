@@ -2007,7 +2007,10 @@ def test_cli_the_dry_run_counts_only_the_pitch_reasons_the_surviving_title_will_
     _report, printed_path, plan = _dry_run(reports, capsys)
 
     assert _counts(plan, "summary:")["works_detected_duplicates"] == 1
-    assert f"{_STALE_LINE}2 (at most that many stop showing)" in plan.splitlines()
+    assert (
+        f"{_STALE_LINE}2 (an estimate of how many stop showing, not a bound: counted by title across all readers, "
+        "and only for this cluster's titles)"
+    ) in plan.splitlines()
     assert "lookup's title rule" in plan  # the header says how a reason is matched
 
     assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0

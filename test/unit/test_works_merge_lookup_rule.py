@@ -1183,6 +1183,10 @@ def test_the_apply_refuses_before_any_write_when_the_survivors_title_is_not_the_
 
 CHRONICLE = "Hollow Tide: The Marrow Coast Chronicle"
 STALE_LINE = "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
+STALE_HEDGE = (
+    "(an estimate of how many stop showing, not a bound: counted by title across all readers, and only for this "
+    "cluster's titles)"
+)
 
 
 def _cluster_titled(*titles: str) -> WorksMergeCluster:
@@ -1263,7 +1267,11 @@ def test_the_report_and_the_plan_say_how_many_pitch_reasons_a_merge_makes_stale(
 
     report = render_works_merge_apply_report(WorksMergeClusters(), [comp])
 
-    assert f"{STALE_LINE}4 (at most that many stop showing)" in report.splitlines()
+    (line,) = [line for line in report.splitlines() if line.startswith(STALE_LINE)]
+    # PR #306 review, finding 3: it read "(at most that many stop showing)", a bound the count
+    # does not have (a reason that names a title outside the cluster is not counted).
+    assert line == f"{STALE_LINE}4 {STALE_HEDGE}"
+    assert "at most" not in report and "upper bound" not in report
     assert works_merge_tokens([comp]) == works_merge_tokens(
         [WorkMergeComposition(cluster=cluster, survivor_id=survivor, loser_ids=[loser])]
     )  # display only: never a token

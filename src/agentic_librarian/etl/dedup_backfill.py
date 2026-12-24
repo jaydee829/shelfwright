@@ -1902,8 +1902,8 @@ KEPT_FROM_THE_SURVIVOR = (
     "title': a survivor whose title has no series label takes the label of its labelled copy. What goes stale: "
     "a pitch's reason (suggestions.because_title) stores a catalog title and is matched to the reader's books by "
     "the lookup's title rule, so one that names a title the surviving work's title will not match stops showing "
-    "(no wrong book is named). A bare title beside its series-labelled copy is a match and costs nothing; a cluster "
-    "that holds another title says how many reasons name it."
+    "(no wrong book is named). A reason that names a bare title still matches its series-labelled copy; a cluster "
+    "that holds another title says how many reasons name it (an estimate, not a bound)."
 )
 
 
@@ -2334,7 +2334,8 @@ def legacy_style_tokens(reviewed: dict[str, set[str]]) -> set[str]:
 # (`pitches.history_titles`), so a reason naming a title that the surviving work's final
 # title does not match stops showing (no wrong book is named); one that differs from it only
 # by what the rule sets aside (a series label, a kind label, an article, punctuation) keeps
-# showing. Not rewritten here; each composition counts the former (`stale_pitch_reasons`).
+# showing. Not rewritten here; each composition counts the former (`stale_pitch_reasons`),
+# for its own titles only: an estimate, not a bound (`count_stale_pitch_reasons`).
 #
 # DISJOINTNESS PROOF (deliverable 2 — the deferred-intersections discipline, reasoned through
 # rather than found empirically): after plan_works_merge_clusters' union-find, every cluster is a
@@ -2447,8 +2448,8 @@ class WorkMergeComposition:
 
     # Display only, never a token: how many pitches give as their reason ("because you loved
     # X", `suggestions.because_title`) a title of this cluster that the survivor's final title
-    # does not match (`count_stale_pitch_reasons`). An upper bound on the reasons that stop
-    # showing.
+    # does not match (`count_stale_pitch_reasons`). An estimate of the reasons that stop
+    # showing, not a bound in either direction.
     stale_pitch_reasons: int = 0
 
 
@@ -2481,13 +2482,27 @@ def count_stale_pitch_reasons(session: Session, cluster: WorksMergeCluster, fina
     """How many pitches give as their reason a title of `cluster` that its survivor's final
     title does not match (`titles_leaving`); no query when there is no such title.
 
-    An upper bound on the reasons that stop showing, not the number: it counts stored reasons
-    by title across all readers and reads no reader's history. A reason was showing only for
-    a reader who has that book, and it keeps showing for a reader who has another book its
-    title matches.
+    An estimate of the reasons that stop showing, not the number and not a bound (PR #306
+    review: it was called an upper bound). Too high: it counts stored reasons by title across
+    all readers and reads no reader's history; a reason was showing only for a reader who has
+    that book, and it keeps showing for a reader who has another book its title matches. Too
+    low: it looks at this cluster's titles only, and the title rule is not transitive. A
+    reason "X: A Novel" that shows through a reader's bare "X" stops showing once "X" is
+    merged into "X (S, #1)", and is not counted. No cross-cluster count is built for that.
     """
     leaving = titles_leaving(cluster, final_title)
     return (session.execute(stale_pitch_reasons_select(leaving)).scalar() or 0) if leaving else 0
+
+
+def stale_pitch_reasons_line(count: int) -> str:
+    """The plan's line for `WorkMergeComposition.stale_pitch_reasons`, the same in the terminal
+    and in the report. It says what the number is and claims no bound
+    (`count_stale_pitch_reasons`)."""
+    return (
+        f"pitch reasons (because_title) naming a title the surviving work's title will not match: {count} "
+        "(an estimate of how many stop showing, not a bound: counted by title across all readers, and only for "
+        "this cluster's titles)"
+    )
 
 
 def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkMergeComposition:
@@ -2883,10 +2898,7 @@ def render_works_merge_apply_report(
         elif comp.survivor_title is not None:
             lines.append(f"    survivor keeps title {comp.survivor_title!r}")
         if comp.stale_pitch_reasons:
-            lines.append(
-                "    pitch reasons (because_title) naming a title the surviving work's title will not match: "
-                f"{comp.stale_pitch_reasons} (at most that many stop showing)"
-            )
+            lines.append(f"    {stale_pitch_reasons_line(comp.stale_pitch_reasons)}")
         lines.append(
             f"    repoint_editions={comp.repoint_edition_ids}  "
             f"merge_editions={len(comp.merge_editions)}  dropped_duplicate_reads={comp.dropped_duplicate_reads}"

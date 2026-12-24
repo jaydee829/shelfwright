@@ -75,14 +75,18 @@ Never applied (each section says so):
   planned only when the two works are a pair by the lookup's rule (same author, the labelled
   title is the bare one plus the label). Check that the label is this book's.
 - `pitch reasons (because_title) naming a title the surviving work's title will not match: N
-  (at most that many stop showing)`: a pitch's "because you loved X" stores a catalog title
-  and is matched to the reader's history by the lookup's title rule. A reason that differs
-  from the surviving title only by what that rule sets aside (a series label, a kind label,
-  an article, punctuation) keeps showing, so a bare title merged with its labelled copy
-  prints no such line. The line appears when the cluster holds another title (two works an
-  ISBN or a promotion joined): N stored reasons name it. It is an upper bound: the count is
-  by title across all readers and reads no reader's history. No wrong book is named; nothing
-  rewrites them.
+  (an estimate of how many stop showing, not a bound: ...)`: a pitch's "because you loved X"
+  stores a catalog title and is matched to the reader's history by the lookup's title rule. A
+  reason that differs from the surviving title only by what that rule sets aside (a series
+  label, a kind label, an article, punctuation) keeps showing, so a bare title merged with
+  its labelled copy prints no such line. The line appears when the cluster holds another
+  title (two works an ISBN or a promotion joined): N stored reasons name it. N is an
+  estimate, not a bound. It can be too high: the count is by title across all readers and
+  reads no reader's history, so it includes reasons that were not showing and reasons that
+  still match another book of that reader's. It can be too low: a reason that names a title
+  outside the cluster and showed only through one of the cluster's titles ("X: A Novel"
+  through a reader's bare "X", which the merge turns into "X (S, #1)") stops showing and is
+  not counted, with or without this line. No wrong book is named; nothing rewrites them.
 - `why:` lines: one per pair and class that found it. `MIXED EVIDENCE` marks a cluster joined
   by more than one class (a lookup pair that is also a feed row): read each line.
 - `NOTE:` lines:
