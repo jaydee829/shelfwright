@@ -839,7 +839,7 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
         # know is something an operator should be able to find (catalog data only).
         logger.warning(
             "edition fill of work %s (%s): asked under Author credit %r (catalog sources: %s); "
-            "the other credit(s) asked about got less: %s (GH #304)",
+            "the other credit(s) asked about did no better: %s (GH #304)",
             work_id,
             fmt,
             best_author,
