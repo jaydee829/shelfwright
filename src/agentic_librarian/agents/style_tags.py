@@ -300,9 +300,14 @@ def load_strict() -> Vocabulary:
     return vocabulary
 
 
-def analyst_instruction() -> str:
-    """The Analyst's instruction with the cached approved book tags. Never loads."""
-    return prompts.analyst_instruction(current())
+def analyst_instruction(*, reader_profile: bool = False) -> str:
+    """The Analyst's instruction with the cached approved book tags. Never loads.
+
+    Args:
+        reader_profile: The text for an Analyst that holds ``get_reader_profile``
+            (``CHAT_READER_PROFILE`` on, GH #258) instead of today's.
+    """
+    return prompts.analyst_instruction(current(), reader_profile=reader_profile)
 
 
 def refresh() -> Vocabulary:

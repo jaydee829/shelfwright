@@ -874,3 +874,137 @@ def test_the_style_archive_is_in_the_report_but_not_in_the_hash():
     assert archived["style_archive"]["scout_records"][0]["research_note"] == "An invented note."
     assert archived["summary"]["style_archive"] == {"scout_records": 1}
     assert archived["plan_sha256"] == plain["plan_sha256"]
+
+
+# --- names that differ only by spacing or punctuation inside a word (GH #285) ----------------------
+
+VANCE_DOTTED, VANCE_PLAIN = uid(40), uid(41)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("R.T. Vance", "RT Vance"),
+        ("L. J. Arden", "LJ Arden"),
+        ("T. L. Greywood", "TL Greywood"),
+        ("Odile K. LeMarchant", "Odile K. Le Marchant"),
+    ],
+)
+def test_two_rows_on_one_work_that_differ_only_by_spacing_are_merged(first, second):
+    """The four author-row pairs prod holds (GH #285) have these shapes. The name rules
+    compare word by word, so "R.T." (two words once the periods go) never equalled "RT"."""
+    cat = catalog(
+        {VANCE_DOTTED: first, VANCE_PLAIN: second},
+        {
+            (W_BEYOND, VANCE_DOTTED, "Author"),
+            (W_BEYOND, VANCE_PLAIN, "Author"),
+            (W_OTHER, VANCE_DOTTED, "Author"),
+            (W_OTHER, VANCE_PLAIN, "Author"),
+            (W_SOLO, VANCE_PLAIN, "Author"),
+        },
+    )
+    plan = plan_repair(cat, PlanInputs())
+    # The plain spelling has more links and survives with its own name; nothing is renamed.
+    assert plan.operations() == sorted(
+        [
+            (acr.DROP_LINK, W_BEYOND, VANCE_DOTTED, "Author"),
+            (acr.DROP_LINK, W_OTHER, VANCE_DOTTED, "Author"),
+            (acr.MERGE_AUTHOR, VANCE_DOTTED, VANCE_PLAIN),
+            (acr.RECOMPUTE_PROFILE, VANCE_PLAIN),
+        ]
+    )
+    [group] = plan.sections["near_duplicates"]
+    assert group["survivor"]["name"] == group["survivor"]["name_after"] == second
+    assert [(m["name"], m["basis"]) for m in group["merged"]] == [(first, "spacing")]
+    assert plan.report_only["near_duplicate_needs_decision"] == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("R.T. Vance", "RT Vance"),
+        # PR #303 review: decided by word count, the wrong spelling won these two.
+        ("Cormac Mc Carthy", "Cormac McCarthy"),
+        ("J. O. Walton", "Jo Walton"),
+    ],
+)
+def test_a_tied_spacing_pair_is_left_for_the_operator(first, second):
+    """PR #303 review: with equal links a spacing pair was decided by the survivor rank (more
+    words, then the longer name), so "Cormac Mc Carthy" beat "Cormac McCarthy" and "J. O.
+    Walton" beat "Jo Walton". Which spelling is right cannot be read off the names: a tie is
+    the operator's, as for a spelling pair."""
+    cat = catalog(
+        {VANCE_DOTTED: first, VANCE_PLAIN: second},
+        {(W_BEYOND, VANCE_DOTTED, "Author"), (W_BEYOND, VANCE_PLAIN, "Author")},
+    )
+    plan = plan_repair(cat, PlanInputs())
+
+    assert plan.operations() == []
+    assert plan.sections["near_duplicates"] == []
+    [entry] = plan.report_only["near_duplicate_needs_decision"]
+    assert {a["name"] for a in entry["authors"]} == {first, second}
+    assert entry["reason"] == "spacing or punctuation differs and the link counts tie (choose one with --survivor)"
+
+
+def test_the_operator_settles_a_tied_spacing_pair_with_survivor():
+    cat = catalog(
+        {VANCE_DOTTED: "Cormac Mc Carthy", VANCE_PLAIN: "Cormac McCarthy"},
+        {(W_BEYOND, VANCE_DOTTED, "Author"), (W_BEYOND, VANCE_PLAIN, "Author")},
+    )
+    plan = plan_repair(cat, PlanInputs(survivors=(VANCE_PLAIN,)))
+
+    assert ops(plan, acr.MERGE_AUTHOR) == [(acr.MERGE_AUTHOR, VANCE_DOTTED, VANCE_PLAIN)]
+    [group] = plan.sections["near_duplicates"]
+    assert (group["survivor"]["name"], group["survivor"]["chosen_by"]) == ("Cormac McCarthy", "operator")
+    assert [m["basis"] for m in group["merged"]] == ["spacing"]
+
+
+def test_a_tied_spelling_pair_keeps_its_own_reason():
+    typo = uid(14)
+    cat = catalog(
+        {ZEVIN: "Gabrielle Zevin", typo: "Grabrielle Zevin"},
+        {(W_TOMORROW, ZEVIN, "Author"), (W_TOMORROW, typo, "Author")},
+    )
+    [entry] = plan_repair(cat, PlanInputs()).report_only["near_duplicate_needs_decision"]
+    assert entry["reason"] == "spelling differs and the link counts tie (choose one with --survivor)"
+
+
+def test_a_spacing_pair_on_different_works_is_never_merged():
+    """ADR-082's structural rule stands: two rows are merged only when one work credits both."""
+    cat = catalog(
+        {VANCE_DOTTED: "R.T. Vance", VANCE_PLAIN: "RT Vance"},
+        {(W_BEYOND, VANCE_DOTTED, "Author"), (W_OTHER, VANCE_PLAIN, "Author")},
+    )
+    plan = plan_repair(cat, PlanInputs())
+    assert plan.operations() == []
+    assert plan.sections["near_duplicates"] == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("R.T. Vance", "R.J. Vance"),  # different initials
+        ("RT Vance", "RT Vance Jr."),  # a suffix
+        ("Mara Ellison", "Cara Ellison"),
+    ],
+)
+def test_names_that_do_not_fold_to_one_name_are_left_alone(first, second):
+    cat = catalog(
+        {VANCE_DOTTED: first, VANCE_PLAIN: second},
+        {(W_BEYOND, VANCE_DOTTED, "Author"), (W_BEYOND, VANCE_PLAIN, "Author")},
+    )
+    assert plan_repair(cat, PlanInputs()).operations() == []
+
+
+def test_the_spacing_fold_is_the_catalog_lookups(monkeypatch):
+    """`two_phase._author_key`, called, not copied: the repair merges what the lookup already
+    treats as one author."""
+    from agentic_librarian.enrichment import two_phase
+
+    cat = catalog(
+        {VANCE_DOTTED: "R.T. Vance", VANCE_PLAIN: "RT Vance"},
+        {(W_BEYOND, VANCE_DOTTED, "Author"), (W_BEYOND, VANCE_PLAIN, "Author"), (W_OTHER, VANCE_PLAIN, "Author")},
+    )
+    assert ops(plan_repair(cat, PlanInputs()), acr.MERGE_AUTHOR) != []
+    monkeypatch.setattr(two_phase, "_author_key", lambda name: name)
+    assert plan_repair(cat, PlanInputs()).operations() == []

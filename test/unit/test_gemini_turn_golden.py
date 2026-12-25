@@ -11,6 +11,7 @@ them passing unedited. Nothing here calls a model, the network or a database.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -23,10 +24,11 @@ from google.adk.tools import AgentTool
 
 from agentic_librarian.agents import runtime, services, style_tags
 from agentic_librarian.api import main as api_main
-from agentic_librarian.chat import stream, turn
+from agentic_librarian.chat import stream, transcript, turn
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.chat.transcript import TurnContext
 from agentic_librarian.chat.turn import TurnPlan
+from agentic_librarian.core import turn_context
 from agentic_librarian.evals import runner as runner_mod
 from agentic_librarian.evals.cases import Step
 from agentic_librarian.evals.records import CALL_CEILING
@@ -306,6 +308,38 @@ def test_a_scripted_turn_through_the_web_opener_streams_stores_and_meters_as_on_
     assert _sha256(first.system_instruction) == LIBRARIAN_SYSTEM_SHA256
     assert [line["caller"] for line in search_log] == ["adk.explorer"]
     _assert_calls_as_on_main()
+    _assert_scripts_spent()
+
+
+def test_a_move_a_tool_notes_reaches_the_write_that_stores_the_reply(monkeypatch, search_log):
+    """GH #293, added after the golden set was taken. A book pitched again moves under the
+    new reply only when that reply is stored: the presenting tool notes the move in the
+    turn's context and the transcript write makes it. Between the two sits the real ADK
+    runner, so this pins that the dict a tool writes to (off the event loop) is the one the
+    reply's write reads, and that it is gone once the turn is over."""
+    _script(scripted(monkeypatch))
+    capture_usage(monkeypatch)
+    record_tool(monkeypatch, "check_reading_history", HISTORY_CHECK)
+    pitch_id = UUID("00000000-0000-4000-8000-0000000000e1")
+    owed_at_each_write: list[tuple] = []
+
+    @functools.wraps(services.recall_pitches)
+    def recall_and_note(*args: object, **kwargs: object) -> object:
+        turn_context.pending_moves()[pitch_id] = 2  # as present_recommendations notes one
+        return RECALLED
+
+    def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None) -> None:
+        owed_at_each_write.append((role, turn_id, dict(turn_context.pending_moves())))
+
+    monkeypatch.setattr(services, "recall_pitches", recall_and_note)
+    monkeypatch.setattr(transcript, "append_message", append_message)
+    monkeypatch.setattr(transcript, "turn_recommendations", lambda turn_id: [])
+
+    frames = _stream(_plan(), api_main._open_conversation)
+
+    assert frames[-2:] == [("text", {"text": REPLY}), ("done", {})]
+    assert owed_at_each_write == [("user", None, {pitch_id: 2}), ("assistant", TURN, {pitch_id: 2})]
+    assert turn_context.pending_moves() is None
     _assert_scripts_spent()
 
 

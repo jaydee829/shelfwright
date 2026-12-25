@@ -3,7 +3,10 @@
 test/data/open_library/*.json hold what Open Library answered on 2026-12-13 (editions trimmed to
 the fields the scout reads, descriptions cut). Each file lists the requests in the order the
 scout sent them, with the parameters it sent, so a change to what the scout asks for fails here
-and not silently in production. Failure modes (timeouts, 429s, 5xx, pacing) use fake responses
+and not silently in production. Since GH #300 the search also asks for the work's series
+fields: the recorded `fields` parameter of the three search fixtures was updated to the one
+sent today, and their bodies are still the answers of 2026-12-13, which hold no series field
+(answers recorded with the new fields are in test/data/series_live, test_series_live_fixtures.py). Failure modes (timeouts, 429s, 5xx, pacing) use fake responses
 and a fake clock: the gate is process-wide state, so each test builds its own."""
 
 from __future__ import annotations
@@ -164,6 +167,10 @@ def test_replayed_search_returns_the_work_with_an_english_edition_of_the_medium_
         "publication_date": None,  # "Feb 04, 2020": free text never reaches the date column
         "original_publication_date": "2011",
         "description": "",
+        # GH #300. This search was recorded before the scout asked for the work's series
+        # fields, so its body holds none (test/data/series_live holds answers that do); the
+        # recorded editions carry no free-text series either.
+        "open_library_series": {"work_key": "/works/OL16282945W", "work": [], "editions": []},
         "direct_candidate": True,
     }
     # The series parenthetical is not sent (it finds boxed sets, as on Hardcover).
@@ -354,6 +361,16 @@ def test_the_chosen_editions_description_in_either_shape(description, expected):
         ("2012-02-30", None),
         ("0000-01-01", None),
         ("2012-13-01", None),
+        # GH #241: forms Open Library holds. Its edition of one prod hardcover says
+        # "06.05.2025", 6 May written day first; none of these is guessed into a date, and a
+        # bare year is not given an invented day.
+        ("06.05.2025", None),
+        ("14/10/2025", None),
+        ("26 Sep 2019", None),
+        ("Sep 20, 2017", None),
+        ("October 2001", None),
+        ("2019", None),
+        ("2026-09-22", "2026-09-22"),
     ],
 )
 def test_only_an_iso_publish_date_reaches_the_date_column(publish_date, expected):

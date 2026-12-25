@@ -809,7 +809,8 @@ SELECT count(*) FROM style_vocabulary WHERE entity = 'book' AND status = 'approv
 SQL
 ```
 
-   Record the legacy row counts; step 7 compares the archive against them:
+   Record the legacy row counts as the pre-repair record. Step 3 changes them, so step 7 does
+   not compare the archive against these; it compares against the snapshot taken in step 6:
 
 ```bash
 $RUNI python -c "$Q" <<'SQL'
@@ -845,7 +846,15 @@ gcloud sql backups list --instance=librarian-sql --limit=3   # the new one is SU
 ```
 
 6. **Apply the migration** from a checkout of `main` after the merge (`$RUN` mounts it).
-   First, the migrating role must be able to create the `archive` schema (expect `t`):
+   First, take the four legacy counts again (the last query of step 2). This second snapshot,
+   after step 3's repair, is what step 7 compares the archive against. Take it only when
+   nothing can still write a legacy row: updating a Cloud Run job to the new image (step 4)
+   does not stop an execution that was already running, so check that every execution of
+   `style-rescout-apply` and `style-thin-sweep` has finished
+   (`gcloud run jobs executions list --job=<job> --region=us-central1`), and take the
+   snapshot immediately before the migration.
+
+   Then, the migrating role must be able to create the `archive` schema (expect `t`):
 
 ```bash
 $RUNI python -c "$Q" <<'SQL'
@@ -865,7 +874,8 @@ SQL
 $RUNI python -c "$Q" <<'SQL'
 SELECT to_regclass('public.styles'), to_regclass('public.author_styles'), to_regclass('public.narrator_styles'), to_regclass('public.work_styles')
 SQL
-# the archive holds exactly step 2's counts
+# the archive holds exactly the counts of step 6's snapshot (not step 2's: step 3 moves and
+# deletes author_styles rows, so a correct archive can be smaller than the pre-repair record)
 $RUNI python -c "$Q" <<'SQL'
 SELECT 'styles', count(*) FROM archive.styles UNION ALL SELECT 'author_styles', count(*) FROM archive.author_styles
 UNION ALL SELECT 'narrator_styles', count(*) FROM archive.narrator_styles UNION ALL SELECT 'work_styles', count(*) FROM archive.work_styles
@@ -876,6 +886,14 @@ SELECT c.relname, obj_description(c.oid, 'pg_class') FROM pg_class c JOIN pg_nam
 WHERE n.nspname = 'archive' AND c.relkind = 'r' ORDER BY 1
 SQL
 ```
+
+   A difference from step 2's counts alone is not a loss. Explain it from the repair's apply
+   report (`gs://agentic-librarian-prod-style-reports/author-credit-203/`): its
+   `style_archive` holds every legacy row the repair deleted, and a merge of two authors that
+   both carried one style turns two links into one. If the archive was applied without a
+   second snapshot, reconcile the same way, and flag any difference the report does not
+   explain. (Prod, 2026-12-14: the archive matched the counts recorded that day exactly,
+   1168 / 6525 / 850 / 6215 in the query's order, so there was nothing to reconcile.)
 
    Then in the app: the library list shows style tags for a tagged book, the Analysis page
    loads (radar and cloud from tags), and a chat request with a style ("something

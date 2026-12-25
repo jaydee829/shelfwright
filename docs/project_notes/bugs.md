@@ -12,6 +12,263 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - Two edition fills of the #304 canary missed details the sources hold (GH #304)
+- **Issue**: the five-edition canary of the edition sweep left two editions with second-best
+  details. The ebook of "A Bargain So Bloody" got 497 pages and no ISBN; Hardcover holds its
+  ISBN (9781966921097) and date. The audiobook of "Cinder" got a length and a narrator and
+  no ISBN or date; all three catalog sources hold them. An edition with any detail is never
+  planned by the sweep again, so both were permanent.
+- **Root Cause**: (1) `HardcoverScout._fetch_book` asked only for editions labelled English.
+  Hardcover leaves the language empty on many editions; that book's ebook and audio editions
+  have none, so the picker was handed the paperback alone. With no edition of the medium
+  selected, the record's page count fell back to the book's own, which is the paperback's
+  (`selected.get("pages") or book.get("pages")`). (2) `two_phase.complete_edition` asked the
+  scouts under `next(...)` of the work's Author credits, in whatever order the database
+  returned them. The work is also credited to "Perfection Learning Corporation" (a
+  publisher). Under that name Hardcover still finds the book (it searches by title) and the
+  record guard refuses the record whole, as another author's
+  (`record_guard.judge_record`: "author: the title matches but none of the record's
+  contributors is the author"; discarded in `ScoutManager.merge`). Only the audiobook
+  model's answer was left. The second-source ISBN check was not involved: it keeps an ISBN
+  no other source can speak to.
+- **Solution**: (1) the book query also asks, as a list of its own, for the 20 most-used
+  editions with no language (`language_id: {_is_null: true}`, checked against the live API
+  on 2026-12-24). They are a fallback: looked at only when no English-labelled edition fits
+  the medium, so every book that had one keeps its pick. One is a candidate only when its
+  title is the book's (a direct match, no "(German Edition)" bracket), its ISBN, if any, is
+  in an English-language group, its country, if any, is English-speaking, and a print
+  edition says print in its format text. The live check showed why the ISBN group alone is
+  not enough: Harry Potter's unlabelled editions include Russian, German and French ones
+  under 978-0 and 978-1, and a Russian ebook filed as "Read". The record says when such an
+  edition was selected, and the narrator repair never treats that as a verified fill. The
+  completion pass passes `edition_only=True`: Hardcover then gives no book-level page count
+  and Google Books gives its volume's count only for that volume's medium. A new work's
+  first edition keeps the book-level count (ADR-075). (2) a work with ONE Author credit is
+  filled as before. For a work with several, the catalog sources alone are asked under each
+  credit in name order, at most three; the asking stops at the first credit two of them
+  stand behind (a record that lists that name), otherwise the credit more of them stand
+  behind is chosen, then the one a higher-priority source stands behind. The model scout is
+  asked once, under the chosen credit, and the chosen credit's catalog answers are kept, not
+  asked for again (`two_phase._choose_author_credit`; `ScoutManager.collect`, `supporting`,
+  `merge`). A further credit is asked about only while the rounds so far took 60 s or less,
+  and never past the third. With a credit left unasked, the fill goes on under the best
+  credit a catalog source stands behind and stores nothing only when none does. (3)
+  `/internal/complete-edition` gives a task up after five redeliveries. The bound was two
+  at first; the live queue retries 0.1 s, 0.2 s and 0.4 s apart, so two were spent inside
+  one second of a database restart. `infra/08-cloud-tasks.sh` now sets `--min-backoff=10s`;
+  the change to the live queue is the owner's to make.
+- **Prevention**: a filter on a field a source often leaves empty hides rows; ask what the
+  source does when the field is not set before filtering on it. A value that describes
+  another row (the book's page count on an ebook edition) is worse than no value when
+  "has any value" is what a later tool reads as done. A pass that reads "the first" of an
+  unordered relationship has no defined input: pick by a stated order, and by evidence when
+  a wrong member can exist. And a fix for one caller that changes a shared picker changes
+  it for every caller: the first version of this fix let an unlabelled edition compete
+  with labelled ones and ran the model once per credit; review narrowed both (PR #318).
+  A bound on redeliveries has to be set against the queue's real backoff, read from the
+  queue, not against a number in a script. Residuals: the deep pass (`_enrich_deep_pass`)
+  still takes the first Author credit for its model prompts; a translation with no
+  language, country or non-English ISBN passes the unlabelled-edition rule when its title is
+  the book's, alone or with a bracket holding its own series name or subtitle, and the book
+  has no English-labelled edition in the medium; a wrong credit two catalog sources stand
+  behind is chosen; until the queue's minimum backoff is raised, six failed deliveries can
+  pass in about three seconds and the fill is given up; a fill that finds no ISBN, page
+  count or length leaves the edition `empty`, and it is planned again when an operator next
+  runs the sweep.
+
+### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
+- **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed
+  `recompute_author_profile 23`; the reviewed report held 16 `recompute_author_profile:<id>`
+  tokens. Nothing was skipped and every other count matched, so it read as the apply doing
+  work nobody reviewed.
+- **Root Cause**: two units of counting. The tokens are a set over all clusters
+  (`works_merge_tokens`): an author once. The apply recomputed and counted per cluster
+  (`apply_works_merge`): an author with books in several clusters once for each. The report's
+  own per-cluster lists (`recompute_author_profiles=[...]`) hold 23 entries, 16 distinct. No
+  author was recomputed that the report did not name; the repeats were wasted work only.
+- **Solution**: the apply gathers the authors of the clusters it merged and recomputes each
+  once, after the last cluster; the printed count is the number of tokens. Runbook step 3 says
+  what to expect.
+- **Prevention**: a count an operator compares with the reviewed report must count what the
+  report's tokens count. The CLI round-trip test seeds one author in two clusters and asserts
+  the printed number equals the number of tokens.
+
+### 2026-12-24 - A deep-pass redirect row could make a kind-label pair mergeable with no review (GH #285)
+- **Issue**: a `detected_duplicates` row with `source=deep_pass_redirect` between "X" and
+  "X: A Novel" made the pair an applyable `works_detected_duplicates` cluster, though the tool
+  refuses to merge that pair on the lookup's word (the label can name another book) and no
+  person had judged it. Found by review of PR #306.
+- **Root Cause**: the feed class took every row as evidence, whatever its source. A redirect
+  row is written when persist's exact title-and-author match lands on another row
+  (`two_phase.enrich_deep`, `persist_enriched_work`): the two titles were the same string
+  then. Nothing in the code gives a title a kind label, so the shape needs a title edited by
+  hand after the row was written; the row is then stale.
+- **Solution**: `_why_not_applyable` blocks a cluster in which a feed row no operator promoted
+  directly joins two works whose titles match only by a part of the rule the tool does not
+  merge on (`works_conflict_blocked`, with a `CONFLICT:` line naming the label).
+  `--promote-pair` on that pair merges it, as it resolves a conflict.
+- **Prevention**: evidence written by a machine for one situation is not evidence for
+  another; when a rule gains a part (PR #306's kind label), check every class that can join
+  the same pair, not only the class the rule feeds. Residuals: a redirect row between two
+  works whose titles the rule does not pair at all is still applied; and the block is for a
+  row DIRECTLY between the two works, so a kind-label pair joined through a third work ("X"
+  with "X (S, #1)" by the rule, a redirect row from there to "X: A Novel") is still one
+  applyable cluster, as it was before. The plan shows it (the `why:` lines and the label
+  NOTE); a unit test pins it as a known residual.
+
+### 2026-12-23 - Three editions carried impossible publication dates (GH #241)
+- **Issue**: Dungeon Crawler Carl's earliest edition in prod was dated 2034 (found while
+  choosing books for the #193 trial). A read-only count found exactly three impossible
+  edition dates among 829 dated editions: 2034-10-10 (Dungeon Crawler Carl, ebook),
+  0006-01-01 (Silver Elite, hardcover) and 0180-01-01 (Meditations, ebook).
+- **Root Cause**: the dates came from the metadata source as they were, and nothing checked
+  them. Hardcover's own edition records hold `release_date` 0006-01-01 and 0180-01-01 for
+  those two ISBNs (read from its API on 2026-12-23, once the key worked again). The third
+  edition carried the ISBN of another book: 9781638492993 is the graphic novel "Dungeon
+  Crawler Carl (Graphic Novel): Crocodile", and the 2034 date and page count came with it.
+  The first explanation written on the issue (a date parser reading Open Library text, and a
+  copy from the work's year) was a guess made before the code was traced; the code trace
+  disproved it and the issue comments were corrected.
+- **Solution**: `core/publication_dates.py` (PR #296). An edition's date is stored only when it
+  is a real date, not before 1450 (`EARLIEST_EDITION_YEAR`) and not more than 366 days ahead
+  (`MAX_DAYS_AHEAD`); a work's first-publication year has the same upper limit and no lower
+  one. It is checked where scout results are merged and again where the row is written; a
+  refused value is stored as no value and logged with its source and title. The three rows
+  were corrected with guarded one-row updates (each named the bad value it expected), with
+  the owner's go-ahead: 2025-05-06, 2019-12-16, and for the third the ISBN cleared and the
+  date and page count set to the ebook's (2020-10-02, 446).
+- **Prevention**: a date from outside is data, not fact; the guard covers every writer of
+  those columns. State a root cause on an issue only after reading the code or the source's
+  record, and say "not traced" until then. A wrong ISBN brings every field of another book
+  with it: when one field of an edition is impossible, check whose ISBN it is before fixing
+  the field.
+
+### 2026-12-20 - The Hardcover key expired and nothing said so
+- **Issue**: books added between 2026-12-20 and 2026-12-23 got their details from the
+  lower-priority sources only. One work was stored with next year as its year and a single
+  genre; one edition got an ISBN and page count that Hardcover later replaced. Prod logged
+  three 401 answers from Hardcover (two on 12-20, one on 12-22) and no alert fired.
+- **Root Cause**: Hardcover's API tokens expire (this one on 2026-12-20). The metadata scout
+  treats a failed source as an empty one and goes on to the next, which is right for an
+  outage and silent for an expired key. No alert policy watches a source answering 401.
+- **Solution**: the owner replaced the key locally and added a new version of the prod secret
+  `librarian-hardcover-key` (2026-12-23); no 401 since. The three works added in the gap had
+  an edition fill queued again (two changed, one found nothing new). A work's year and genres have no
+  refresh path, so those stay as stored until fixed by hand (GH #187 holds both gaps).
+- **Prevention**: the key's expiry date is in the token; note the next one when replacing it.
+  GH #187: an authentication or out-of-credits answer from a source is an outage to report,
+  not an empty result to fall through.
+
+### 2026-12-23 - A format chosen at Start reading, or a read logged in a new format, never got its edition's details (GH #304)
+- **Issue**: a reader started a book as an audiobook; the catalog kept only the edition the
+  work was added with (an ebook, the default) and never fetched the audiobook's ISBN, length
+  or narrators, so it got no narration style either. In prod (2026-12-23): one Reading now
+  entry whose format had no edition, and 36 editions with reading history and no details.
+- **Root Cause**: three steps that each looked finished. Start reading wrote the format to
+  the To Read entry only (`toread.start`, called by `POST /api/to-read/{id}/start` and by
+  `update_reading_status`). `two_phase.add_read_event` created the edition for a new format,
+  empty, when the read was logged. And the pass that fills an edition
+  (`two_phase.complete_edition`) was queued from one place only, the history format edit
+  (`PATCH /api/history/{id}`). The pass existed and worked; nothing asked for it.
+- **Solution**: `enrichment/edition_fill.py`. Start reading (both doors) makes sure the work
+  has an edition in the chosen format, in the transaction that moves the entry. A logged
+  read that creates an edition, and a Start that does, queue the completion pass for it:
+  only the creator, after its transaction has committed, with no session open, best-effort
+  (a queue failure never fails the reader's action). The queueing for a logged read lives
+  in `add_read_event` itself, so every path that logs a read has it. The pass also dates an
+  edition that has no date (`merge_edition_and_narrators(fill_missing_publication_date=True)`,
+  passed only by `complete_edition`): it only ever meets an existing edition, and the merge
+  never dated one, so the date it fetched had always been dropped. The completion enqueue
+  has a 5 s deadline and one more try on UNAVAILABLE. Existing empty editions are a separate
+  operator pass (dry run and a reviewed list first).
+- **Prevention**: when a path creates a row that another process is meant to fill, the same
+  change must say who asks for the fill, and a test must assert the request (its arguments,
+  that it follows the commit, that no session is open), not only the row. "Created empty,
+  completed later" with one caller of "later" is the pattern to look for. A new way to
+  reach a queue also needs every guard that stands in front of the old ways: the eval
+  harness replaced only the deep-pass enqueue, and an eval case starting an audiobook, run
+  where the Cloud Tasks variables are set, would have queued on the real queue
+  (`evals.suite.recording_enrichment` now replaces
+  `edition_fill`'s seam too; found in the PR #307 review, not in prod). Residuals: the
+  queueing is best-effort and nothing queues a lost fill again; a pass that ends "empty",
+  which includes every scout failing at once, is final; no sweep covers editions
+  (`enrichment/edition_fill.py` lists every way a fill is lost).
+
+### 2026-12-23 - The To Read rollout check could not see an imported pick resolved in the deploy window (GH #207)
+- **Issue**: `docs/runbooks/to-read-rollout.md` §5 lists the picks the previous release resolved between the migration and the deploy, so that a book a reader dismissed, removed or finished in that window is not left on their list unnoticed. For an imported pick it could list nothing: both lists came back empty while the row stayed saved, or under Reading now. Found by review, not from a row seen in prod; the corrected check had not been run on prod when this was written.
+- **Root Cause**: Migration `e5f6a7b8c9d0` copies an imported pick with `suggestion_id = NULL` (the spec's rule, ADR-070), and the "resolved" query joined `suggestions` on `to_read.suggestion_id`. The other query reads only picks that are still 'Suggested'. The PR ran the runbook's SQL by hand on a scratch database; no test executed it, so nothing asked what it returns for each kind of row the copy makes.
+- **Solution**: A third read-only query in §5 finds the pick a row was copied from by reader, work, import shelf and the pick's `suggested_at` (which the copy stored as `created_at`). It keeps the untouched-row guard (`updated_at = created_at`), and a row with more than one possible pick is listed as `review` instead of one being chosen. No code or schema change; a repair of a found row is a separate, approved step.
+- **Prevention**: SQL in a runbook is code. `test_to_read_rollout_check_db.py` reads the queries out of the runbook and runs them after the real sequence (pre-migration schema, the migration, the old release's writes, the new release's writes), on the schema the migration leaves and on head. When a migration treats one class of rows differently (here: no link for imports), every check written for it needs a case of that class.
+
+### 2026-12-23 - A book already in the catalog got a second work when asked for in another spelling (GH #285)
+- **Issue**: the Librarian's `enrich_and_persist_work` returned a new work id for a book the
+  catalog held: "James S.A. Corey" against the stored "James S. A. Corey" in the eval runs, and
+  in prod 22 pairs such as "Fourth Wing" beside "Fourth Wing (The Empyrean, #1)". Reader rules
+  are keyed by work id, so already read, Not for me and the cooldown did not apply to the copy.
+- **Root Cause**: `two_phase.enrich_fast` looked the book up by `_normalize` (case and
+  whitespace only) on both title and author name. A Goodreads import stores the title cell as
+  written, series label included (`imports/parsing.parse_rows` → `Work(title=row["Title"])`);
+  chat asks with the bare title. The #95 creation lock was keyed on the same raw spelling.
+- **Solution**: `two_phase.find_existing_work`: titles compared by `title_match.fold_title`,
+  one side allowed to drop a trailing "(Series, #N)" label (`without_series_label`); author
+  names compared without case, spacing, punctuation or decomposable accents
+  (`narrators.name_words`). Two column-explicit queries (every author's id and name, then the
+  matching authors' works); both folds run in Python. The creation lock is taken on the same
+  folded keys. `update_reading_status` and the eval seeding (`evals/readers.resolve_book`)
+  resolve through it too: with two rules, a book stored in the Goodreads form was "not found"
+  by its bare title while `enrich_and_persist_work` returned that same work. Stored titles
+  are not changed.
+- **Prevention**: a subtitle stays part of the title ("Mistborn" / "Mistborn: Secret
+  History"). The existing duplicates (works-merge tool) and the other reader rules in
+  `pitches/service.py` (cooldown, "already read") are not covered: see the residuals above
+  `find_existing_work`.
+- **Follow-ups (same day, same issue)**: one of ten exact kind-of-book labels (": A Novel",
+  ": Stories", ...; the lookup's own list, `two_phase._KIND_LABELS`) is dropped against the bare
+  title; persist credits a new book to the ONE existing author row that is the same spelling
+  in another spacing or punctuation (ADR-082 amended); `check_reading_history` compared title
+  and author exactly, so a read imported as "Title (Series, #1)" was "Unread" for "Title": it
+  now reads the reader's history across every work the lookup matches and names the stored
+  title; and a pitch's reason (`suggestions.because_title`) is matched to the reader's
+  history and list by the lookup's title rule (`pitches.history_titles`), so "because you
+  loved Fourth Wing" still shows when the read is stored as "Fourth Wing (The Empyrean, #1)".
+  The works-merge tool lists a kind-label pair ("X" / "X: A Novel") with its match kind and
+  never merges it on the lookup's word (`works_lookup_rule_other_label`), and its dry run
+  counts only the pitch reasons the surviving title will not match.
+- **Built and removed in review (PR #306), never merged**: finding a book the catalog holds
+  under its OTHER title (UK and US) through the sources' alternative-title lists. Three review
+  rounds each found a new way for it to attach a request to another book: a record's bare
+  `title` field offered as another title ("Mistborn: Secret History", split by the source
+  into title and subtitle, attached to the stored "Mistborn"); a series, a boxed set or
+  another volume listed as an alias; an asked title that numbers itself in a bracket
+  ("Cinder (Book 2)") attached to volume one. No book is known to be stored under two titles
+  in prod, so the feature was taken out; identity by the source's own book id is GH #300.
+  Also caught there: the kind labels first reused the scouts' label pattern, which equated
+  "X" with "X: A Prequel Novella" and "X: Special Edition"; author rows were first shared by
+  the lookup's accent-dropping fold; and a name written all in capitals passed for initials
+  ("JO WALTON" credited to "J. O. Walton").
+- **Lesson**: a rule that ATTACHES with no review needs its own, narrower list. A rule written
+  to REFUSE a wrong record (the scouts' guard) is not safe to reuse for accepting one, and a
+  list a source fills in freely (alternative titles) is not evidence of identity.
+
+### 2026-12-23 - A re-pitch in a turn that failed took the book's card away from the earlier reply (GH #293)
+- **Issue**: A reply showed a card for a book. In a later turn the reader asked about that book again, the Librarian presented it (accepted), and the turn ended before its reply was stored (model error, client disconnect, process restart). On reload the earlier reply had lost the card and no reply carried it, so Save / Not for me for that book were out of reach. The To Read list was not touched. Named as a residual in ADR-071; traced from source for #293 and then reproduced by the new db test, which failed on main's code in CI before the fix.
+- **Root Cause**: One row per reader and book, and `record_pitch` moved an existing row to the new turn (`turn_id`, `turn_position`, `conversation_id`) inside the tool's own transaction. The reply is stored later, in another transaction (`chat/turn.py`). Between the two commits the row pointed at a turn that had no stored reply, and a failure there made that permanent.
+- **Solution**: The tool no longer moves a row that exists. It notes the move in the turn's context (`turn_context.pending_moves`) and `transcript.append_message` makes it (`pitches.move_to_reply`) in the transaction that stores the reply. A turn that stores no reply moves nothing. No migration; a successful re-pitch still moves the card as before. The rules that ask "pitched in this turn?" (the cooldown exemption, keeping reasons on a bare retry, the next position) also go by that note. The move waits at most 2 s for a lock and runs in a savepoint, so it can cost a card's move but never a reply.
+- **Prevention**: Two commits that only make sense together are a window; put the second write in the same transaction as the fact it depends on (here: the reply existing). The regression test drives the real endpoint and tool against Postgres and asserts the reload, the list entries, the cooldown, the next turn's note, and every column of the re-pitched row and of the other card's row by naming the columns that changed (for the failed turn's new book: its turn, place, status, words and verdict). A unit test runs the real ADK runner to pin that the dict a tool writes (off the event loop) is the one the reply's write reads; no single test runs real ADK, the real tool and Postgres together, so that the halves compose is by inspection.
+- **Not fixed (see ADR-071, amended)**: cards lost before this fix are not repaired, and cannot be told apart from #186 orphans. A failed turn's accepted re-pitch still restarts the cooldown, replaces the pitch's words, clears a dismissal when the reader asked for the book (the earlier card then shows it as undecided), and can give the earlier card a re-read mark; all of that predates the fix and shows now only because the card stays. The note of owed moves lives in the turn's own context: a chat backend whose tools run in another process or a fresh context must carry it back (`chat/backend.py` rule 4; the tool warns when it finds none).
+
+### 2026-12-23 - The author style radar could draw a spoke that rested on one book (GH #267)
+- **Issue**: The author overlay on the Analysis radar (GH #71) needs three of the reader's books by the author to carry a scale tag. A tagged book can lack a tag on some scale, so an author could have three tagged books and only one with a Warmth tag: the overlay then drew that one book's tag as the author's Warmth, beside spokes that rested on three books. Changing that book's tag moved the spoke from rim to centre. Found by reading the aggregation, not from a reader's report.
+- **Root Cause**: `author_radars` counted distinct books with ANY scale tag, then only checked that each drawn axis had a score at all. Evidence was never counted per axis.
+- **Solution**: Support is counted per drawn spoke, in distinct books (a reread adds a vote to the mean but no support): `axis_work_counts` per author, and `MIN_AXIS_WORKS` (the same three as `MIN_TAGGED_WORKS`) on every spoke the reader's chart draws. Below it the author's shape is withheld whole (`scores: null`), never drawn at zero or with a thin spoke. The note under the chart names the thin spokes ("Humor has only 2 and Warmth has only 1."). Means on supported shapes are unchanged.
+- **Prevention**: A minimum-sample guard has to be applied to the quantity that is drawn (each spoke), not to a total that merely implies it most of the time. Tests cover the 3/3/1 case, rereads of the one tagged book, the 0-5 boundary, and a control whose means stay read-weighted. Residual: a reader whose own shape draws a spoke that few of their books carry at all (for example a scale added to the vocabulary later) loses every author overlay until three books per author carry it; the note says which spoke.
+
+### 2026-12-17 - A book read long ago was offered without a re-read mark, and "reader asked" was set too freely (GH #282)
+- **Issue**: A book finished more than two years ago could be offered with nothing on its row to show it was a re-read, so it read as a new pick. In the 2026-12-16 eval baseline this was most of the "already-read book offered as new" failures. Separately, after #251 the Librarian still set `reader_asked` when the reader had only named a series ("what's the next ... book?"), which lifted the refusal and presented volumes already read.
+- **Root Cause**: The mark lived only in the wording of the reply ("[Re-read: last read YYYY]"), which the model often dropped; nothing in the tool or the row stated it. `reader_asked` was a flag the model set on its own judgment, with nothing checking that the reader had named the book.
+- **Solution**: The app states the re-read from the reader's history: each chat row carries `finished_on` (latest finish on or before the day it was pitched), the row shows "Re-read - finished YYYY", and `present_recommendations` returns `re_read` and `finished_on`. `reader_asked` lifts `already_read` only when the reader wrote the book's title in this conversation (whole-word, article-aware match; a longer title by the same author does not count). Librarian prompt version 4 (ADR-096); ADR-100.
+- **Prevention**: The eval scorer reads the app's mark (`reread_marked`) instead of counting a tag in the reply. A rule the model must remember to write should be a fact the app states from data. Named limits in ADR-100: a series named by its first book's title with no series word is not caught, and a reply that calls a marked re-read "new" still passes the scorer.
+
 ### 2026-12-16 - A chat turn failed outright when the Analyst answered in prose instead of its JSON (GH #279)
 - **Issue**: In the eval baseline, 4 of 168 turns ended as "failed during turn": the reader would get an error instead of a reply. The Analyst's answer began "To provide a recommendation...", a reply in words instead of its `Targets` JSON.
 - **Root Cause**: ADK checks `output_schema` after the model answers (on the Gemini API, an agent with tools and a schema only gets a `set_model_response` tool it may ignore). `LlmAgent.__maybe_save_output_to_state` -> `validate_schema` raised pydantic's `ValidationError`, which left the AgentTool's nested run and the Librarian's tool call and ended the turn.

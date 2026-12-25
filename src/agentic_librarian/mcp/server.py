@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -19,7 +21,6 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     TROPE_APPROVED,
-    Author,
     Conversation,
     Edition,
     Message,
@@ -33,12 +34,13 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
+from agentic_librarian.reader_profile import ranking as reader_profile_ranking
+from agentic_librarian.reader_profile import reads as reader_profile_reads
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -542,34 +544,61 @@ def get_excluded_work_ids() -> set[str]:
 reread_eligibility = pitches.reread_eligibility
 
 
+def reading_history_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
+    """(date completed, rating, work id, work title) of every read `user_id` logged on any of
+    `work_ids`. Column-explicit, and scoped to that one reader in the statement itself."""
+    return (
+        select(ReadingHistory.date_completed, ReadingHistory.user_rating, Work.id, Work.title)
+        .select_from(ReadingHistory)
+        .join(Edition, Edition.id == ReadingHistory.edition_id)
+        .join(Work, Work.id == Edition.work_id)
+        .where(ReadingHistory.user_id == user_id, Edition.work_id.in_(work_ids))
+    )
+
+
 @mcp.tool()
 def check_reading_history(title: str, author: str) -> dict:
     """Checks if a book has been read and determines re-read eligibility."""
+    # The book is found by the catalog's own rule (GH #285): compared exactly, a reader whose
+    # import stored "Fourth Wing (The Empyrean, #1)" was told "Unread" for "Fourth Wing". EVERY
+    # work the title and author name is read, not the one best match: until duplicate works
+    # are merged a reader's history can sit on either copy, and the tool always read across
+    # all works with the pair asked for.
+    if not _valid_name(title) or not _valid_name(author):
+        return {
+            "status": "Error",
+            "error": "title and author must be non-empty strings of at most 500 characters. Nothing was looked up.",
+        }
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        entry = (
-            session.query(ReadingHistory)
-            .join(Edition)
-            .join(Work)
-            .join(WorkContributor)
-            .join(Author)
-            .filter(ReadingHistory.user_id == user_id)
-            .filter(Work.title == title)
-            .filter(Author.name == author)
-            .order_by(ReadingHistory.date_completed.desc())
-            .first()
-        )
-
-        if entry:
-            is_candidate, years_since = reread_eligibility(entry.date_completed)
-            return {
-                "status": "Read",
-                "date_completed": entry.date_completed.isoformat(),
-                "years_since_completion": round(years_since, 2),
-                "is_re_read_candidate": is_candidate,
-                "rating": entry.user_rating,
-            }
+        work_ids = two_phase.find_existing_works(session, title, author)
+        reads = session.execute(reading_history_select(user_id, work_ids)).all() if work_ids else []
+        reads = [tuple(read) for read in reads]
+    if not reads:
         return {"status": "Unread", "is_re_read_candidate": True}
+    # The latest read decides. When two copies hold it, the better match is named
+    # (`find_existing_works` lists the work spelled as asked first), a rated row before an
+    # unrated one.
+    best_first = {work_id: position for position, work_id in enumerate(work_ids)}
+    completed, rating, _work_id, stored_title = min(
+        reads, key=lambda read: (-read[0].toordinal(), best_first[read[2]], read[1] is None)
+    )
+    is_candidate, years_since = reread_eligibility(completed)
+    return {
+        "status": "Read",
+        # The catalog's title, so the model sees which book the read is on.
+        "title": stored_title,
+        "date_completed": completed.isoformat(),
+        "years_since_completion": round(years_since, 2),
+        "is_re_read_candidate": is_candidate,
+        "rating": rating,
+        # Distinct dates: one read recorded on both copies of a duplicate pair is one read.
+        # It is a count of DATES, not of reads: a read stored as a year only (1 January, see
+        # update_reading_status) on one copy and with its exact date on the other counts as
+        # two, and the number can differ from `add_read_event`'s `read_number`, which counts
+        # the rows of one work.
+        "times_read": len({read[0] for read in reads}),
+    }
 
 
 @mcp.tool()
@@ -706,22 +735,31 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
-def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> str:
+def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
-    if it is not there. Writes nothing when no format is known. Never writes history."""
+    if it is not there. Writes nothing when no format is known. Never writes history.
+
+    GH #304: the work gets an edition in the chosen format in the same transaction.
+
+    Returns:
+        (the reply, the format whose edition this call created or None). The caller queues
+        that edition's fill once the session has committed (`edition_fill.request`).
+    """
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
-        return f"'{title}' is already marked as reading."
+        return f"'{title}' is already marked as reading.", None
     chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
     if chosen is None:
-        return ASK_FORMAT_REPLY
+        return ASK_FORMAT_REPLY, None
     if entry is None:
         pitch = pitches.latest_pitch(session, user_id=user_id, work_id=work_id)
         entry, _created = toread.save(
             session, user_id=user_id, work_id=work_id, source="chat", suggestion_id=pitch.id if pitch else None
         )
     toread.start(session, user_id=user_id, entry_id=entry.id, fmt=chosen)
-    return f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    edition_created = edition_fill.ensure(session, work_id=work_id, fmt=chosen)
+    reply = f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    return reply, chosen if edition_created else None
 
 
 @mcp.tool()
@@ -796,47 +834,51 @@ def update_reading_status(
             assumed_today = True
 
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    started: tuple[str, str | None] | None = None
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
-            # (ADR-073). Ordered, so two catalog rows with the same title and author always
-            # resolve to the same one.
-            work = (
-                session.query(Work)
-                .join(WorkContributor)
-                .join(Author)
-                .filter(_normalized_col(Work.title) == _normalize(title))
-                .filter(_normalized_col(Author.name) == _normalize(author))
-                .order_by(Work.id)
-                .first()
-            )
+            # (ADR-073), found by the rule enrich_and_persist_work uses (GH #285). With two
+            # rules, a book stored as "Title (Series, #1)" was "not found" here by its bare
+            # title while enrich_and_persist_work answered with that same work's id: no call
+            # could ever mark it. Several matching rows always resolve to the same one.
+            work_id = two_phase.find_existing_work(session, title, author)
+            work = session.get(Work, work_id) if work_id is not None else None
             if not work:
                 return f"Work '{title}' by {author} not found in database."
-            work_id = work.id
+            # The replies carry the catalog title, so the model sees which book it marked.
+            stored_title = work.title
             if canonical == "reading":
-                # The reply carries the catalog title, so the model sees which book it marked.
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
-            # Format for the history row: what the reader said, else what they chose at Start
-            # reading, else the work's own edition format when it is unambiguous (exactly one
-            # edition). With none of those the reader is asked: nothing is guessed and nothing
-            # is written (GH #81; this used to log the read as "Unknown"). Scalars captured
-            # before the session closes to avoid a DetachedInstanceError on the ORM object.
-            entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
-            editions = session.query(Edition).filter(Edition.work_id == work_id).all()
-            edition_fmt = (
-                chosen_fmt
-                or (canonical_format(entry.format) if entry is not None else None)
-                or (canonical_format(editions[0].format) if len(editions) == 1 else None)
-            )
-            if edition_fmt is None:
-                return f"Error: nothing was logged for '{work.title}'. {ASK_FORMAT_REPLY}"
+                started = _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
+            else:
+                # Format for the history row: what the reader said, else what they chose at
+                # Start reading, else the work's own edition format when it is unambiguous
+                # (exactly one edition). With none of those the reader is asked: nothing is
+                # guessed and nothing is written (GH #81; this used to log the read as
+                # "Unknown"). Scalars captured before the session closes to avoid a
+                # DetachedInstanceError on the ORM object.
+                entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+                editions = session.query(Edition).filter(Edition.work_id == work_id).all()
+                edition_fmt = (
+                    chosen_fmt
+                    or (canonical_format(entry.format) if entry is not None else None)
+                    or (canonical_format(editions[0].format) if len(editions) == 1 else None)
+                )
+                if edition_fmt is None:
+                    return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+        if started is not None:
+            reply, created_fmt = started
+            # GH #304: below the `with`, so the edition is committed and no session is open.
+            if created_fmt is not None:
+                edition_fill.request(work_id, created_fmt, user_id=user_id)
+            return reply
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
-            return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
+            return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
-        return f"Successfully updated status for '{title}' to {status}.{note}"
+        return f"Successfully updated status for '{stored_title}' to {status}.{note}"
     except Exception as e:
         return f"Error updating status: {str(e)}"
 
@@ -900,9 +942,14 @@ def add_book_to_history(
         logged = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=notes, fmt=format)
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
+    # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
+    # work may be stored under a series label the request did not give, and the model should
+    # see which book the read is on.
+    stored = logged.get("title")
+    shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged["already_logged"]:
-        return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
-    msg = f"Added '{title}' to your reading history (work {work_id}, read #{logged['read_number']})."
+        return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
+    msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."
     if created and enqueued:
         msg += (
             " I'm still analyzing this book in the background (~1-2 minutes) — its tropes and"
@@ -1006,7 +1053,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 MAX_PICKS_PER_CALL = 10
-PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is reserved (retired legacy styles, db/get_or_create.py)
+PRESENT_LOCK_NAMESPACE = pitches.PRESENT_LOCK_NAMESPACE
 
 _PRESENT_MISMATCH_HELP = (
     "Nothing was recorded for this pick. Present the work you are actually recommending: enrich it with"
@@ -1026,9 +1073,15 @@ _STATUS_MISMATCH_HELP = (
 )
 
 
-def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | None:
+def _next_turn_position(
+    session, user_id: UUID, turn_id: UUID | None, pending: Mapping[UUID, int | None] | None = None
+) -> int | None:
     """The position the next pitch of this turn takes under the reply; None with no turn.
-    Callers hold the reader's presenting lock, or two calls would read the same answer."""
+    Callers hold the reader's presenting lock, or two calls would read the same answer.
+
+    `pending` is the turn's `turn_context.pending_moves()`: a book pitched again has its
+    place under the reply to come, but its row still sits under the earlier reply (GH #293),
+    so the stored rows alone would hand its position out twice."""
     if turn_id is None:
         return None
     last = session.execute(
@@ -1036,7 +1089,29 @@ def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | N
             Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
         )
     ).scalar()
-    return 0 if last is None else last + 1
+    taken = [last, *(pending or {}).values()]
+    return max((position for position in taken if position is not None), default=-1) + 1
+
+
+@contextmanager
+def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[UUID]) -> Iterator[None]:
+    """Take a presenting call's own pending-move notes back if its body fails, BEFORE the
+    session around it ends (enter this after the session, so it exits first).
+
+    The session's rollback releases the reader's presenting lock. A parallel call of the
+    same turn that was waiting for the lock must not find a note this call is about to
+    drop: it would not note the book itself, and the move would be lost (PR #297 review).
+    `noted` is emptied, so the caller's own handler cannot drop a note that the parallel
+    call has made since.
+    """
+    try:
+        yield
+    except Exception:
+        if pending is not None:
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
+        noted.clear()
+        raise
 
 
 _REFUSALS = {
@@ -1311,6 +1386,18 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
+    # GH #293: a book pitched again keeps its row under the reply that shows it until this
+    # turn's reply is stored. The turn is told the move it owes; nothing is moved here.
+    pending = turn_context.pending_moves() if turn_id is not None else None
+    if turn_id is not None and pending is None:
+        # A chat backend must run tools in a context that shares the turn's note (rule 4 in
+        # chat/backend.py). Without it nothing can move a card, and nothing else would say so.
+        logger.warning(
+            "present_recommendations: turn %s has no pending-move note in this context;"
+            " a book pitched again will stay under the earlier reply",
+            turn_id,
+        )
+    noted: list[UUID] = []
     if isinstance(picks, (dict, BaseModel)):
         picks = [picks]  # one book sent bare instead of in a list
     if not isinstance(picks, list):
@@ -1328,14 +1415,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
-        with db_manager.get_session() as session:
+        with db_manager.get_session() as session, _notes_dropped_on_error(pending, noted):
             # One presenting call per reader at a time. The model may issue several calls in
             # one turn in parallel (each would read the same "next position"), and two tabs
             # presenting overlapping books in opposite orders could otherwise deadlock on
             # each other's pitch rows.
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
-            position = _next_turn_position(session, user_id, turn_id)
+            position = _next_turn_position(session, user_id, turn_id, pending)
             candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
             last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
             reader_texts: list[str] | None = None  # read once, only if a pick needs it
@@ -1376,7 +1463,14 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
-                    reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    reason = pitches.block_reason(
+                        session,
+                        user_id=user_id,
+                        work_id=work_id,
+                        turn_id=turn_id,
+                        repitched=pending or (),
+                        now=now,
+                    )
                     if reason is None and recently_read:
                         reason = "already_read"
                     if reason is not None:
@@ -1403,8 +1497,17 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     because_tropes=because_tropes,
                     because_title=because_title,
                     because_supplied=pitches.supplies_because(raw_tropes, raw_title),
+                    repitched=pending or (),
                 )
-                if position is not None and pitch.turn_position == position:
+                shown_at = pitch.turn_position
+                if pending is not None and pitch.turn_id != turn_id:
+                    # Noted while the reader's presenting lock is held, so a parallel call
+                    # of this turn sees it. A second pitch in the turn keeps the first place.
+                    if pitch.id not in pending:
+                        pending[pitch.id] = position
+                        noted.append(pitch.id)
+                    shown_at = pending[pitch.id]
+                if position is not None and shown_at == position:
                     position += 1
                 # Only the latest finish is at hand. The pitch is made today, so it is the one on
                 # or before the pitch; this row is read for authors and state only, and the
@@ -1430,6 +1533,13 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         return {"presented": presented, "refused": refused}
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         logger.exception("present_recommendations failed")
+        if pending is not None:
+            # Only a failed COMMIT gets here with notes left (a failed body dropped them
+            # under the lock, above). The pitches were rolled back, so the turn owes no move
+            # for them. RESIDUAL: the lock is already released, so a parallel call of this
+            # turn that pitched the same book in between relied on a note dropped here.
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
         return {"presented": [], "refused": refused, "error": f"Nothing was presented: {e}"}
 
 
@@ -1524,7 +1634,7 @@ def save_to_read(
                     justification=rationale,
                     conversation_id=conversation_id,
                     turn_id=turn_id,
-                    turn_position=_next_turn_position(session, user_id, turn_id),
+                    turn_position=_next_turn_position(session, user_id, turn_id, turn_context.pending_moves()),
                     because_tropes=kept_tropes,
                     because_title=kept_title,
                 )
@@ -1699,6 +1809,47 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
         )
 
         return _lift_ranked(user_counts, catalog_counts, user_works, catalog_works, limit)
+
+
+def _raised_at(error: BaseException) -> str:
+    """``module:line`` of the innermost frame of an exception's traceback; no message, no values."""
+    tb = error.__traceback__
+    if tb is None:
+        return "unknown"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{tb.tb_frame.f_globals.get('__name__', 'unknown')}:{tb.tb_lineno}"
+
+
+@mcp.tool()
+def get_reader_profile() -> dict:
+    """The reader's taste profile, from the books they have read and how they rated them.
+    Names and counts only.
+
+    - books_read, books_rated: how many books it rests on.
+    - basis: "ratings" (enough rated books to show likes and dislikes), "reads_only" (too few
+      ratings: the order means "reads often") or "thin" (few books: weak evidence).
+    - tropes: strongest evidence of liking first. Each has books (how many of the reader's
+      books carry it), liked (rated above their usual) and rated_low (rated below it).
+    - genres: what they read most, with book counts; not what they liked.
+    - style: books_tagged, usual (their usual tag per style scale) and tags (other approved
+      style tags, counted and ordered like tropes).
+    """
+    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
+    try:
+        with db_manager.get_session() as session:
+            inputs = reader_profile_reads.load_inputs(session, user_id)
+        # Built after the session closes: the arithmetic needs no connection.
+        return reader_profile_ranking.build_profile(inputs)
+    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
+        # The class and where it was raised, so a failure that repeats for one reader can be
+        # found. Never the message: a driver error quotes the statement and its parameters.
+        logger.warning(
+            "get_reader_profile could not read the profile (%s at %s); returning an error result",
+            type(error).__name__,
+            _raised_at(error),
+        )
+        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
 
 
 @mcp.tool()

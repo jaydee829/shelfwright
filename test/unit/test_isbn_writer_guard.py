@@ -673,4 +673,40 @@ def test_complete_edition_merges_only_the_agreeing_sources_record(monkeypatch):
     }
     assert merged["narrator_names"] == []
     assert merged["narrator_source"] is None
-    assert set(merged) == {*scouted, "work_id", "narrator_names", "narrator_source"}
+    # PR #307 review: the pass asks the merge to date an undated edition, and names the book
+    # and the sources for the warning an implausible date gets.
+    asked = {key: merged[key] for key in ("fill_missing_publication_date", "work_title", "metadata_sources")}
+    assert asked == {
+        "fill_missing_publication_date": True,
+        "work_title": "Ender's Shadow",
+        "metadata_sources": ["GoogleBooks"],  # the agreeing source only
+    }
+    assert set(merged) == {*scouted, *asked, "work_id", "narrator_names", "narrator_source"}
+
+
+# --- selection, with the author written in another spelling (GH #300, independent review of PR #320) ---
+
+
+def test_the_authors_record_in_another_spelling_beats_a_same_titled_record_that_lists_nobody():
+    hits = [_hit(1, "Legacy", 5000, authors=()), _hit(2, "Legacy", 3, authors=("C.G. Drews",))]
+
+    best, direct = md_scout.HardcoverScout._select(hits, "CG Drews", "Legacy")
+
+    assert (best["id"], direct) == ("2", True)
+    assert md_scout.HardcoverScout._select_hit(hits, "Jo Walton", "Legacy") == 1  # "J. O. Walton" would not be theirs
+
+
+@pytest.mark.parametrize("asked_author", ["C.G. Drews", "CG Drews"], ids=["as_the_source_spells_it", "respelled"])
+def test_known_residual_the_authors_other_book_outranks_the_right_title_that_lists_nobody(asked_author):
+    """Authors rank before titles (`candidate_rank`), so a hit BY the author for another book
+    is picked over the asked title with no author listed, and the guard then refuses it: the
+    lookup gets no Hardcover record. That was so for an author spelled as the source spells
+    them; since the guard knows respellings it is so for those too, where the title-only hit
+    used to be picked and accepted. Named in ADR-105; not changed here."""
+    hits = [_hit(1, "Hazelthorn", 5, authors=()), _hit(2, "Don't Let the Forest In", 900, authors=("C.G. Drews",))]
+
+    best, _direct = md_scout.HardcoverScout._select(hits, asked_author, "Hazelthorn")
+
+    assert best["title"] == "Don't Let the Forest In"
+    record = {"title": best["title"], "contributors": [{"name": name} for name in best["author_names"]]}
+    assert record_guard.judge_record(record, title="Hazelthorn", author=asked_author) == "title: it is another book's"

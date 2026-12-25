@@ -1,6 +1,7 @@
-"""Structured log lines for Gemini metering alerts (GH #193, ADR-089).
+"""Structured log lines for Gemini metering alerts (GH #193, ADR-089), and one for an
+operator (GH #304).
 
-Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
+Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
 ``jsonPayload`` (``severity`` becomes the entry's severity):
 
 * ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
@@ -18,6 +19,10 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
 * ``audiobook_answer_discarded_no_search`` (INFO), when the audiobook scout drops an answer
   whose record proves no search ran (ADR-093's evidence rule), so an operator can see the
   rule firing. It names the book's catalog title (not reader data) and the scout path.
+* ``edition_completion`` (INFO), one per fill the completion endpoint ran: the work id, the
+  format and the result (``done``, ``empty`` or ``missing``). The response body is not in
+  the request log, so without this line nobody can tell afterwards what a fill did; the
+  edition sweep's runbook reads it (docs/runbooks/edition-fill-sweep-304.md). No reader.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
@@ -35,6 +40,7 @@ import threading
 GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
 AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
+EDITION_COMPLETION = "edition_completion"
 
 _write_lock = threading.Lock()
 
@@ -90,6 +96,19 @@ def log_audiobook_discarded(*, caller: str, title: str, path: str) -> None:
     """
     with contextlib.suppress(Exception):  # the line must not fail the scout
         _emit("INFO", AUDIOBOOK_DISCARDED, {"caller": caller, "title": title, "path": path})
+
+
+def log_edition_completion(*, work_id: object, fmt: str, status: str) -> None:
+    """Write one ``edition_completion`` line. Never raises.
+
+    Args:
+        work_id: The work whose edition the fill was for.
+        fmt: The edition's format, as the task named it.
+        status: What the pass answered: ``done``, ``empty`` or ``missing``; or ``gave_up``
+            for a task the endpoint did not run because it had been redelivered too often.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the request it describes
+        _emit("INFO", EDITION_COMPLETION, {"work_id": str(work_id), "format": fmt, "status": status})
 
 
 def response_model_version(response) -> str | None:

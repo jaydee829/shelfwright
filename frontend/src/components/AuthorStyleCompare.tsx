@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import type { AuthorStyle, AuthorStyles, StyleRadar as RadarData } from '../api/client'
+import type { AuthorStyle, AuthorStyles, StyleAxis, StyleRadar as RadarData } from '../api/client'
 import LineIcon from './LineIcon'
-import { hasShape, OVERLAY_STYLES, type RadarOverlay } from './radarSeries'
+import { AXIS_LABEL, drawnAxes, hasShape, OVERLAY_STYLES, type RadarOverlay } from './radarSeries'
 import StyleRadar, { Marker } from './StyleRadar'
 import './AuthorStyleCompare.css'
 
@@ -27,12 +27,34 @@ function books(n: number) {
   return `${n} ${n === 1 ? 'book' : 'books'}`
 }
 
-function whyNoShape(a: AuthorStyle, minTagged: number) {
+function listed(parts: string[]) {
+  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+}
+
+/** The drawn spokes that would rest on too few of the author's books (GH #267), each as
+ * "Warmth has only 1". Empty when the server sent no counts. */
+function thinSpokes(a: AuthorStyle, drawn: StyleAxis[], minAxis: number) {
+  const counts = a.axis_work_counts
+  if (!counts) return []
+  return drawn
+    .map((axis) => ({ axis, n: counts[axis] ?? 0 }))
+    .filter(({ n }) => n < minAxis)
+    .map(({ axis, n }) => `${AXIS_LABEL[axis]} has ${n === 0 ? 'none' : `only ${n}`}`)
+}
+
+function whyNoShape(a: AuthorStyle, minTagged: number, minAxis: number, drawn: StyleAxis[]) {
   if (a.tagged_work_count < minTagged) {
     const has = a.tagged_work_count === 1 ? 'has' : 'have'
     return (
       `Not enough style data for ${a.author} yet: only ${a.tagged_work_count} of the ${books(a.work_count)} ` +
       `you've read by ${a.author} ${has} style tags, and a fair shape needs at least ${minTagged}.`
+    )
+  }
+  const thin = thinSpokes(a, drawn, minAxis)
+  if (thin.length > 0) {
+    return (
+      `Not enough style data for ${a.author} yet: each spoke of the chart needs at least ${minAxis} of your ` +
+      `books by them tagged on its scale. ${listed(thin)}.`
     )
   }
   return `Not enough style data for ${a.author} yet: their tagged books don't cover every spoke of the chart.`
@@ -78,6 +100,7 @@ export default function AuthorStyleCompare({
 }) {
   const authors = useMemo(() => authorStyles?.authors ?? [], [authorStyles])
   const minTagged = authorStyles?.min_tagged_works ?? 3
+  const minAxis = authorStyles?.min_axis_works ?? minTagged
   const [picked, setPicked] = useState<Picked[]>(() => defaultPicks(authors))
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
 
@@ -164,7 +187,7 @@ export default function AuthorStyleCompare({
 
       {lacking.map((p) => (
         <p key={p.id} className="author-lacking" role="status">
-          {whyNoShape(p.author, minTagged)}
+          {whyNoShape(p.author, minTagged, minAxis, drawnAxes(radar))}
         </p>
       ))}
 

@@ -418,6 +418,72 @@ This file tracks important project configuration, constants, and environment det
 - **Live checks**: `scripts/scout_smoke.py` (operator only; needs the Hardcover and Google
   Books keys) runs all three sources and the cross-check.
 
+## Series and positions (ADR-104, GH #300; first PR of slice 1, 2026-12-24)
+- **Tables** (migration `e1f2a3b4c5d6`, additive): `series` (identity `hardcover_series_id`
+  when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns not
+  written yet, so every series counts as "order matters") and `work_series` (one row per
+  work and series: `position` / `position_end` as `numeric(7,2)`, `position_text`,
+  `is_compilation`, `source` in hardcover / open_library / title_label / operator,
+  `agreed_with`). No ON DELETE action on either foreign key; no relationship from `Work`.
+- **Only writer**: `series/service.py` (`write_work_links`; advisory lock namespace 300).
+  Rules: `series/names.py` (the key, the label, positions, Open Library's shapes) and
+  `series/compare.py` (label against Hardcover; two of three with Open Library).
+- **Who gets links**: a book ADDED by the fast pass (`two_phase._plan_series`, then persist).
+  Existing works have none until the links backfill is applied in prod (the tool is below;
+  its dry run and apply are the owner's to approve). Titles are not changed.
+- **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
+  canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
+  to settle a disagreement (its search's `series_name`/`series_position`, its editions'
+  `series` text, then one `GET /works/{OLID}.json` for `series:` subjects, asked only when a
+  label names a series Hardcover does not list and nothing else bears on it). Google Books
+  carries no series field (checked 2026-12-24 with the app's key).
+- **`source` on a link** says who gave its place: a position the label supplied for a series
+  Hardcover listed without one is `title_label` on a row whose series has a Hardcover id.
+- **Works merge**: moves, drops or replaces a loser's links (`etl/series_link_merge.py`);
+  of two links to one series the stronger is kept (`series.service.link_rank`: operator,
+  settled, Hardcover, label; an operator's or settled link is never deleted for a weaker
+  one). Never merges two works at different positions of one series
+  (`works_conflict_blocked`), nor a compilation with a single volume of one series, placed
+  or not ("a compilation beside a single volume"). Report token block `v3`; a link token
+  carries both links.
+- **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
+  series), `series links not stored for work` (the write failed or the tables are missing;
+  the book was kept).
+- **Rollout**: `docs/runbooks/series-store-rollout.md` (migrate before merge).
+- **Links backfill and corrections** (ADR-105, second PR of slice 1, 2026-12-24):
+  `scripts/backfill_series_links.py` (`etl/series_backfill.py`), runbook
+  `docs/runbooks/series-links-backfill.md`. Dry run: asks Hardcover about every work under
+  each Author credit (at most three; the accepted records must be one Hardcover book), Open
+  Library only where the title's label disagrees; answers kept in a local `--checkpoint`
+  file (JSON lines), so a stopped run continues; report JSON under `data/reports/` or
+  `gs://`. Apply: `--apply --report <r> --expect-report-sha256 <sha>`, no network request,
+  advisory lock namespace 301, both series tables locked. Corrections file
+  (`--corrections`, `--corrections-only`): `set <work> <series> <place> [compilation]`,
+  `remove <work> <series>`; a `set` writes an `operator` link. Keep ONE corrections file and
+  pass it to every dry run: a removal is recorded nowhere else (a links dry run refuses
+  without `--corrections <file>` or `--no-corrections`).
+- **Who is linked**: only a work whose Hardcover record lists the Author credit asked under
+  (`ScoutManager.supporting`); never a work whose title ends in a bracket the label reader
+  cannot read (unless Hardcover's record carries that title in full); never a label that
+  could be either of two Hardcover series of its name.
+- **A trial may be applied first** only when the dry run's summary says `Safe to apply
+  before a full run: yes`: it plans no link without a Hardcover series id, and holds no
+  work that will be asked about again (`hardcover_failed`, `stale_answer`, `not_settled`,
+  an Open Library answer the checkpoint does not reuse).
+- **Author names in the record guard** (`record_guard.author_listed`): the same words, or
+  the same spelling by persist's author-row rule (`persist.same_author_spelling`: "CG Drews"
+  is "C.G. Drews"; "Jo Walton" is not "J. O. Walton"). It is narrower than the catalog
+  lookup's author fold (`two_phase._author_key`). The merge keeps one spelling per person
+  and role: the one asked for.
+- **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
+  statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
+  3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links
+  and logs `series links not stored for work <id>: the series tables were locked ...`.
+- **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
+  5,000 a day on the free plan, shared by the app and every operator tool on the same key.
+  The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
+  3,000 requests a RUN by default; two runs on one day can pass the daily limit.
+
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
   `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the
@@ -549,8 +615,13 @@ This file tracks important project configuration, constants, and environment det
      A change to `LIBRARIAN_TERMS` or the Analyst's style list changes the rendered text
      without touching the file: bump `librarian` / `analyst` too.
 - **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
-  sha256 of the rendered text, text)}` for the five prompts as the web chat sends them; the
+  sha256 of the rendered text, text)}` for the six prompts as the web chat sends them; the
   eval runner records it. Chat turns themselves record no prompt version.
+- **`analyst_profile.md`** (ADR-103, GH #258) is the Analyst's text when `CHAT_READER_PROFILE`
+  is on: `analyst.md` with its tool line replaced. `test_chat_prompt_files.py` fails if the two
+  drift apart anywhere else, so change both together. Adding a prompt file also means the count
+  in `.github/workflows/images.yml` and the name lists in `test_chat_prompt_files.py`,
+  `test_evals_suite.py` and `test_evals_report.py`.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -754,6 +825,19 @@ eval_run_<...>` removes a kept run database (templates are refused). The spend l
 - **Conformance suite**: `test/unit/chat_conformance.py` (steps, harness protocol, `drive_turn`),
   `conformance_gemini.py` (harness), `test_chat_backend_conformance.py` (appendix H items; add a
   harness to `HARNESSES`). Items 11 and 12 skip on Gemini by design.
+
+## Reader profile for the Analyst (ADR-103, GH #258)
+- **Switch**: `CHAT_READER_PROFILE=on` (read by `agents/switches.py` when the Analyst is built).
+  Off by default; production does not set it. On: the Analyst's one tool is
+  `get_reader_profile` (in place of `get_user_trope_preferences`) and its prompt is
+  `analyst_profile.md`. The command-line Claude backend ignores the switch.
+- **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
+  top), `reader_profile/reads.py` (the statements), `mcp.server.get_reader_profile` (the tool).
+- **Tests**: `test_reader_profile_{ranking,reads,tool,wiring}.py` (unit),
+  `test/integration/test_reader_profile_db.py` (CI); made-up readers in
+  `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
+  `test/data/chat/adk_mesh_declarations_reader_profile.json`.
+- **Not built yet**: the eval's side of the switch (after PR #290).
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

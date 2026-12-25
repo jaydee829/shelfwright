@@ -29,10 +29,14 @@ def migration():
     return module
 
 
-def test_it_is_the_single_head_on_top_of_the_legacy_style_archive(migration):
+def test_it_sits_on_top_of_the_legacy_style_archive_and_under_the_single_head(migration):
+    """It was the head until the series tables (e1f2a3b4c5d6, GH #300), which
+    test_series_migration.py pins as the head now; it must stay an ancestor of the one head."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["a4ff97e8b8da"]
+    script = ScriptDirectory.from_config(config)
+    (head,) = script.get_heads()
+    assert "a4ff97e8b8da" in {rev.revision for rev in script.iterate_revisions(head, "base")}
     assert (migration.revision, migration.down_revision) == ("a4ff97e8b8da", "7178d520873c")
     # Code needs the status column, so this is an ordinary migrate-then-deploy revision.
     assert getattr(migration, "POST_DEPLOY", False) is False

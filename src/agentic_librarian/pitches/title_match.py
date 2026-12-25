@@ -37,6 +37,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from itertools import islice
+from typing import NamedTuple
 
 from agentic_librarian.enrichment.two_phase import _normalize
 
@@ -99,6 +100,115 @@ def _without_brackets(form: str) -> list[str]:
         out.append(shorter)
         form = shorter
     return out
+
+
+# A Goodreads-style series label closing a title: "(The Empyrean, #1)", "(Discworld, #8; City
+# Watch, #1)", "(The Lord of the Rings, #1-3)". Entries of a name, then "#" and a position, the
+# last one closing the label. "(Volume 2)", "(Book #2)" and "(We Are Bob)" are not one: the
+# first two number the title itself, the third is part of it.
+_SERIES_LABEL = re.compile(
+    r"\s*\((?P<entries>[^()]*?[^\W\d_][^()]*?#\s*\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)\s*\)[\s.,;!]*$"
+)
+_SERIES_ENTRY = re.compile(r"^(?P<series>.*?)[,\s]*#\s*(?P<position>\d+(?:\.\d+)?)(?P<range>\s*[-–]\s*\d+(?:\.\d+)?)?")
+# A "series name" made only of these numbers the title: "Saga (Book #2)" is volume two of Saga.
+_VOLUME_WORDS = frozenset(
+    {"book", "books", "bk", "vol", "volume", "part", "no", "number", "issue", "episode", "chapter", "season"}
+)
+
+
+def without_series_label(title: object) -> str | None:
+    """`title` without its trailing Goodreads-style series label (GH #285): "Fourth Wing" for
+    "Fourth Wing (The Empyrean, #1)". A Goodreads export writes every book of a series this
+    way, and the label says where the book sits, not which book it is.
+
+    Returns:
+        None when the title carries no such label, is nothing but the label, is over-long or
+        is no string. Also None when the label says the title is not the whole of it: an entry
+        that names no series ("Saga (Book #2)"), or one whose series is the title's own name
+        at anything but position 1: "Saga (Saga, #2)" is the second volume, not "Saga" (so is
+        "Saga (Saga, #2; Other Cycle, #1)"), and "Mistborn (Mistborn, #1-3)" is the whole
+        trilogy, not its first book.
+    """
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return None
+    text = _compat(title)
+    label = _SERIES_LABEL.search(text)
+    if label is None:
+        return None
+    base = text[: label.start()]
+    folded = fold_title(base)
+    if not folded:
+        return None
+    for part in label["entries"].split(";"):
+        entry = _SERIES_ENTRY.match(part.strip())
+        if entry is None:
+            continue
+        series = _fold(entry["series"], strip_article=False)
+        if all(word in _VOLUME_WORDS for word in series.split()):
+            return None
+        first_volume = float(entry["position"]) == 1 and entry["range"] is None
+        if fold_title(entry["series"]) == folded and not first_volume:
+            return None
+    return base
+
+
+def series_label_positions(title: object) -> list[str]:
+    """The positions in `title`'s trailing Goodreads-style series label, as written without
+    spaces: ["1"] for "Fourth Wing (The Empyrean, #1)", ["0.5"], ["1-3"], one per entry of a
+    label with several. Empty when the title carries no such label (`_SERIES_LABEL`)."""
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return []
+    label = _SERIES_LABEL.search(_compat(title))
+    if label is None:
+        return []
+    entries = (_SERIES_ENTRY.match(part.strip()) for part in label["entries"].split(";"))
+    return [re.sub(r"\s", "", entry["position"] + (entry["range"] or "")) for entry in entries if entry]
+
+
+class LabelEntry(NamedTuple):
+    """One entry of a title's series label, as written.
+
+    Attributes:
+        series: The series name.
+        position: The position, or the first one of a range ("1" of "#1-3").
+        position_end: The last position of a range; None for a single volume.
+    """
+
+    series: str
+    position: str
+    position_end: str | None
+
+
+def series_label_entries(title: object) -> list[LabelEntry]:
+    """The series a title's trailing Goodreads-style label names (GH #300), one entry per
+    series: [("The Empyrean", "1", None)] for "Fourth Wing (The Empyrean, #1)", two entries
+    for "(Discworld, #8; City Watch, #1)", ("The Lord of the Rings", "1", "3") for "#1-3".
+
+    The same label `without_series_label` removes (`_SERIES_LABEL`), read instead of dropped.
+    An entry that only numbers the title ("Saga (Book #2)") names no series and is left out.
+    Unlike `without_series_label`, "Saga (Saga, #2)" has an entry: the title alone is not
+    that book, and the label still says which series and volume it is.
+
+    Returns:
+        Empty for a title with no such label, an over-long title or a non-string.
+    """
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return []
+    label = _SERIES_LABEL.search(_compat(title))
+    if label is None:
+        return []
+    entries = []
+    for part in label["entries"].split(";"):
+        entry = _SERIES_ENTRY.match(part.strip())
+        if entry is None:
+            continue
+        series = entry["series"].strip(" ,")
+        words = _fold(series, strip_article=False).split()
+        if not words or all(word in _VOLUME_WORDS for word in words):
+            continue
+        end = re.sub(r"[\s\-–]", "", entry["range"]) if entry["range"] else None
+        entries.append(LabelEntry(series, entry["position"], end))
+    return entries
 
 
 def _forms(title: object, *, colons: bool) -> set[str]:

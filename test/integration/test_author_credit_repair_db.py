@@ -719,3 +719,69 @@ def test_the_cli_refuses_on_a_legacy_row_and_applies_once_it_is_gone(manager, tm
     assert acr.main(["--apply", "--report", str(report_path)]) == 0
     assert ids["pf"] not in _names(manager.engine)
     assert {row[0] for row in legacy.rows()["author_styles"]} == {ids["robertson_w"]}
+
+
+def test_author_rows_that_differ_only_by_spacing_round_trip(manager, tmp_path):
+    """GH #285: "R.T. Vance" / "RT Vance", both credited on both copies of one book (the shape
+    of prod's two Drews rows), are found by the dry run with the basis ``spacing`` and merged
+    by the apply. The same pair of spellings on two different books is left alone."""
+    names = {
+        "dotted": "R.T. Vance",
+        "plain": "RT Vance",
+        "apart_dotted": "L. J. Arden",
+        "apart_plain": "LJ Arden",
+    }
+    works = {
+        "clock": ["dotted", "plain"],
+        "clock_labelled": ["dotted", "plain"],
+        "clock_sequel": ["dotted"],
+        "arden_one": ["apart_dotted"],
+        "arden_two": ["apart_plain"],
+    }
+    ids: dict[str, UUID] = {}
+    with manager.get_session() as session:
+        for key, name in names.items():
+            row = Author(name=name)
+            session.add(row)
+            session.flush()
+            ids[key] = row.id
+        for key, credited in works.items():
+            work = Work(title=f"An Invented Book: {key}")
+            session.add(work)
+            session.flush()
+            for author_key in credited:
+                session.add(WorkContributor(work_id=work.id, author_id=ids[author_key], role="Author"))
+    engine = manager.engine
+    before = _snapshot(engine)
+
+    report_path = tmp_path / "plan.json"
+    report = _dry_run(report_path)
+    assert _snapshot(engine) == before
+    assert report["summary"]["near_duplicate_groups"] == 1
+    assert report["report_only"]["near_duplicate_needs_decision"] == []
+    [group] = report["near_duplicates"]
+    # The dotted row has three links against two and keeps its own name.
+    assert (group["survivor"]["author_id"], group["survivor"]["name"], group["survivor"]["name_after"]) == (
+        str(ids["dotted"]),
+        "R.T. Vance",
+        "R.T. Vance",
+    )
+    assert [(m["author_id"], m["name"], m["basis"]) for m in group["merged"]] == [
+        (str(ids["plain"]), "RT Vance", "spacing")
+    ]
+
+    assert acr.main(["--apply", "--report", str(report_path)]) == 0
+    assert _names(engine) == {
+        ids["dotted"]: "R.T. Vance",
+        ids["apart_dotted"]: "L. J. Arden",
+        ids["apart_plain"]: "LJ Arden",
+    }
+    assert _credits(engine) == {
+        "An Invented Book: clock": {("R.T. Vance", "Author")},
+        "An Invented Book: clock_labelled": {("R.T. Vance", "Author")},
+        "An Invented Book: clock_sequel": {("R.T. Vance", "Author")},
+        "An Invented Book: arden_one": {("L. J. Arden", "Author")},
+        "An Invented Book: arden_two": {("LJ Arden", "Author")},
+    }
+    # Nothing is left to plan.
+    assert _dry_run(tmp_path / "again.json")["summary"]["near_duplicate_groups"] == 0

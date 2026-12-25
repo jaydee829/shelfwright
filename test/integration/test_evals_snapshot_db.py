@@ -243,8 +243,10 @@ def test_snapshot_restore_and_run_databases_round_trip(source, tmp_path: Path) -
 
 
 # The revision before a4ff97e8b8da: tropes have no review columns yet and trope_decisions /
-# trope_digests do not exist, so a source here is a prod that is behind the branch.
+# trope_digests do not exist, so a source here is a prod that is behind the branch. Nor do
+# the series tables of e1f2a3b4c5d6 (GH #300), which came later still.
 EARLIER_REVISION = "7178d520873c"
+ABSENT_AT_EARLIER_REVISION = ("series", "trope_decisions", "trope_digests", "work_series")
 
 
 @pytest.fixture()
@@ -285,9 +287,9 @@ def test_restore_from_a_source_behind_head_migrates_to_head(earlier_source, tmp_
     manifest = snapshot.take_snapshot(source_url, tmp_path, dry_run=False)
 
     assert manifest.prod_alembic_revision == EARLIER_REVISION
-    assert manifest.absent_tables == ("trope_decisions", "trope_digests")
+    assert manifest.absent_tables == ABSENT_AT_EARLIER_REVISION
     assert "status" not in manifest.columns["tropes"]
-    assert set(manifest.tables) == CATALOG_TABLES - {"trope_decisions", "trope_digests"}
+    assert set(manifest.tables) == CATALOG_TABLES - set(ABSENT_AT_EARLIER_REVISION)
 
     template = snapshot.restore_template(tmp_path / SNAPSHOT_ID, admin_url)
     template_url = _server_url(template)

@@ -102,6 +102,8 @@ DB_MANAGER_MODULES = (
     "agentic_librarian.mcp.server",
 )
 _ENQUEUE_MODULES = ("agentic_librarian.mcp.server", "agentic_librarian.api.to_read")
+# GH #304: the one seam through which those same tools and handlers queue an edition's fill.
+_COMPLETION_ENQUEUE_MODULE = "agentic_librarian.enrichment.edition_fill"
 
 
 class MissingTemplateReaderError(LookupError):
@@ -137,11 +139,16 @@ class EnrichmentRecorder:
     """Stands in for the enrichment queue: records each request and reports it queued.
 
     The eval has no Cloud Tasks queue, and a real enqueue would reach prod's. Called from
-    several case threads at once, so the list is guarded.
+    several case threads at once, so the lists are guarded.
+
+    Attributes:
+        calls: Deep-pass requests, as (work id, user id).
+        completions: Edition-fill requests (GH #304), as (work id, format, user id).
     """
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
+        self.completions: list[tuple[str, str, str | None]] = []
         self._lock = threading.Lock()
 
     def __call__(self, work_id: str, user_id: str | None = None, schedule_time: Any = None) -> bool:
@@ -149,10 +156,18 @@ class EnrichmentRecorder:
             self.calls.append((work_id, user_id))
         return True
 
+    def edition_completion(self, work_id: str, fmt: str, user_id: str | None = None, schedule_time: Any = None) -> bool:
+        """Stands in for ``enqueue_edition_completion``: records the request, reports it queued."""
+        with self._lock:
+            self.completions.append((work_id, fmt, user_id))
+        return True
+
 
 @contextmanager
 def recording_enrichment(held: Callable[[], bool] = _nothing_held) -> Iterator[EnrichmentRecorder]:
-    """Replace the enrichment queue in the chat tools and the To Read handlers for a run.
+    """Replace the enrichment queue in the chat tools and the To Read handlers for a run:
+    the deep-pass enqueue, and the edition-fill enqueue a Start reading or a logged read in
+    a new format makes (GH #304).
 
     Installed once per run, not per case: cases run in parallel threads and would
     otherwise restore each other's patch. Restored on exit, whatever the exit, unless
@@ -161,14 +176,18 @@ def recording_enrichment(held: Callable[[], bool] = _nothing_held) -> Iterator[E
     recorder = EnrichmentRecorder()
     modules = [importlib.import_module(name) for name in _ENQUEUE_MODULES]
     originals = [m.enqueue_enrichment for m in modules]
+    fill = importlib.import_module(_COMPLETION_ENQUEUE_MODULE)
+    original_completion = fill.enqueue_edition_completion
     try:
         for module in modules:
             module.enqueue_enrichment = recorder
+        fill.enqueue_edition_completion = recorder.edition_completion
         yield recorder
     finally:
         if not held():
             for module, original in zip(modules, originals, strict=True):
                 module.enqueue_enrichment = original
+            fill.enqueue_edition_completion = original_completion
 
 
 # Sessions one case can hold at once: the runner's own (state reads, the reader copy), the

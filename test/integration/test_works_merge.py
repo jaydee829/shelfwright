@@ -40,6 +40,10 @@ def test_empty_db_plan_is_empty(db_url):
             "works_same_isbn": 0,
             "works_same_isbn_title_mismatch": 0,
             "works_same_identity": 0,
+            "works_lookup_rule": 0,
+            "works_lookup_rule_conflict": 0,
+            "works_lookup_rule_other_label": 0,
+            "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
@@ -128,6 +132,10 @@ def test_beware_of_chicken_2_sequel_is_never_a_pair(db_url):
             "works_same_isbn": 0,
             "works_same_isbn_title_mismatch": 0,
             "works_same_identity": 0,
+            "works_lookup_rule": 0,
+            "works_lookup_rule_conflict": 0,
+            "works_lookup_rule_other_label": 0,
+            "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
@@ -361,6 +369,30 @@ def test_promote_pair_rerun_is_idempotent_row_count_unchanged(db_url):
 
         assert first.already_existed is False
         assert second.already_existed is True
+        assert session.query(DetectedDuplicate).count() == 1
+
+
+def test_promoting_a_pair_the_deep_pass_recorded_makes_that_row_the_operators(db_url):
+    """PR #303 review: ON CONFLICT DO NOTHING left the redirect row as it was and reported
+    "already existed". The promotion statement runs for real here: one row, now the
+    operator's, and the result says which source it took over."""
+    manager = DatabaseManager(db_url)
+    with manager.get_session() as session:
+        w1, w2 = _work("Calling Bullshit"), _work("The Tao of Pooh")
+        session.add_all([w1, w2])
+        session.flush()
+        session.add(DetectedDuplicate(work_id_a=w1.id, work_id_b=w2.id, source="deep_pass_redirect"))
+        session.flush()
+        ids = (w1.id, w2.id)
+
+    with manager.get_session() as session:
+        result = db_.promote_detected_duplicate_pair(session, *ids)
+        assert (result.already_existed, result.previous_source) == (True, "deep_pass_redirect")
+    with manager.get_session() as session:
+        rows = session.query(DetectedDuplicate.work_id_a, DetectedDuplicate.work_id_b, DetectedDuplicate.source).all()
+        assert [tuple(row) for row in rows] == [(*ids, "operator")]
+        again = db_.promote_detected_duplicate_pair(session, *ids)
+        assert (again.already_existed, again.previous_source) == (True, None)
         assert session.query(DetectedDuplicate).count() == 1
 
 

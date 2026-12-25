@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
@@ -206,7 +206,7 @@ def test_analysis_empty_user_has_empty_style_fields(client):
     body = client.get("/api/analysis").json()
     assert body["style_cloud"] == []
     assert all(v is None for v in body["style_radar"].values())
-    assert body["author_radars"] == {"min_tagged_works": 3, "authors": []}
+    assert body["author_radars"] == {"min_tagged_works": 3, "min_axis_works": 3, "authors": []}
 
 
 # --- per-author radars (GH #71) ---------------------------------------------------------------------
@@ -249,6 +249,10 @@ def test_author_radars_score_each_author_like_the_aggregate_for_this_reader_only
     assert [r["author"] for r in rows] == ["Le Guin", "Butcher", "Sanderson"]
     le_guin, butcher, sanderson = rows
     assert (le_guin["work_count"], le_guin["tagged_work_count"], le_guin["enough_data"]) == (3, 3, True)
+    no_books = dict.fromkeys(("depth", "inner_focus", "humor", "warmth", "lexicon", "world_building"), 0)
+    assert le_guin["axis_work_counts"] == {"pace": 3, "density": 3, **no_books}
+    assert butcher["axis_work_counts"] == {"pace": 2, "density": 2, **no_books}
+    assert sanderson["axis_work_counts"] == {"pace": 0, "density": 0, **no_books}
     assert le_guin["scores"] == {
         "pace": 0.0,  # Slow-Burn: step 0 of 0..3
         "density": 1.0,  # Ornate: step 4 of 0..4
@@ -264,6 +268,49 @@ def test_author_radars_score_each_author_like_the_aggregate_for_this_reader_only
     assert all(r["author_id"] for r in rows)
     # the aggregate over the same five tagged reads: Le Guin's three and Butcher's two
     assert body["style_radar"]["pace"] == pytest.approx(2 / 5)
+
+
+def test_author_radars_withhold_a_shape_whose_spoke_rests_on_one_book_reread_or_not(client, db_url):
+    """GH #267 through the endpoint. Three books by one author all carry Pace and Density;
+    one also carries Warmth, and it was read twice. The reader's own shape draws Warmth, so
+    the author's shape would have drawn that one book's tag as the author's Warmth. It is
+    withheld whole, and the second read of the book adds no support. A second author with
+    three books on every drawn spoke is still drawn."""
+    manager = DatabaseManager(db_url)
+    warm = {**_SLOW, "emotional_distance": ["Intimate"]}
+    _read_by(manager, "Ada Writer", 1, styles=warm, prefix="warm ")
+    _read_by(manager, "Ada Writer", 2, styles=_SLOW)
+    _read_by(manager, "Bea Author", 3, styles={**_FAST, "emotional_distance": ["Clinical"]})
+    with manager.get_session() as s:
+        edition_id = (
+            s.query(Edition.id)
+            .join(Work, Work.id == Edition.work_id)
+            .filter(Work.title == "warm Ada Writer 0")
+            .scalar()
+        )
+        s.add(
+            ReadingHistory(
+                edition_id=edition_id,
+                user_id=DEFAULT_USER_ID,
+                date_completed=date.today() - timedelta(days=400),
+                user_rating=5,
+            )
+        )
+
+    body = client.get("/api/analysis").json()
+
+    assert body["style_radar"]["warmth"] == pytest.approx(2 / 5)  # the reader's own shape still draws it
+    styles = body["author_radars"]
+    assert (styles["min_tagged_works"], styles["min_axis_works"]) == (3, 3)
+    ada, bea = styles["authors"]
+    no_books = dict.fromkeys(("depth", "inner_focus", "humor", "lexicon", "world_building"), 0)
+    assert (ada["author"], ada["work_count"], ada["tagged_work_count"]) == ("Ada Writer", 3, 3)
+    assert ada["axis_work_counts"] == {"pace": 3, "density": 3, "warmth": 1, **no_books}
+    assert (ada["enough_data"], ada["scores"]) == (False, None)
+    assert (bea["author"], bea["work_count"], bea["tagged_work_count"]) == ("Bea Author", 3, 3)
+    assert bea["axis_work_counts"] == {"pace": 3, "density": 3, "warmth": 3, **no_books}
+    assert bea["enough_data"] is True
+    assert (bea["scores"]["pace"], bea["scores"]["density"], bea["scores"]["warmth"]) == (1.0, 0.0, 0.0)
 
 
 def test_author_radars_add_no_query_per_author(client, db_url):
