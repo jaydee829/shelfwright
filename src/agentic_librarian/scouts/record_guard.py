@@ -43,7 +43,29 @@ Lunar Chronicles").
       another volume. A source with no series data (Google Books) gets no match this way.
 - Anything else is another book.
 
+AUTHORS are compared by `author_listed`: one name's words contain the other's, or the two
+are one spelling by persist's author-row rule (`persist.same_author_spelling`: initials and
+name particles written together or apart, "CG Drews" / "C.G. Drews"). That is NOT the
+catalog lookup's author fold (`two_phase._author_key`), which is wider: it takes "Jo Walton"
+as "J. O. Walton".
+
 RESIDUALS, by design of a check on titles, names and what the source says about series:
+- A name that is BOTH shortened and respelled is refused: "Ursula Le Guin" against "Ursula K.
+  LeGuin" (the words rule needs the same words, the spelling rule the same letters).
+- Initials in a name written all in capitals are not recognised ("CG DREWS" against "C.G.
+  Drews"), as in persist's rule.
+- The spelling rule equates more than initials: any words written together or apart ("De La
+  Cruz" / "Delacruz", "St John" / "Stjohn", "Mary Ann Shaffer" / "Maryann Shaffer", "Li Na" /
+  "Lina", "村上 春樹" / "村上春樹"), and a word in capitals is read as initials when the
+  name also has lower case ("JO Walton" / "J. O. Walton", "ED Smith" / "E. D. Smith"). Two
+  different people whose names are the same letters are one author to it. The title must
+  still match for a record to be accepted.
+- Selection ranks authors before titles (`candidate_rank`), so a hit by the author for
+  ANOTHER book outranks the asked title with no author listed, and is then refused: no
+  record from that source. So it was for an author spelled as the source spells them; it is
+  now so for a respelled one too, where the title-only hit used to be picked and accepted
+  (asked "Hazelthorn" by "CG Drews": hits "Hazelthorn" listing nobody and "Don't Let the
+  Forest In" by "C.G. Drews").
 - Two books with the same title and a matching author name pass as DIRECT.
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
@@ -261,8 +283,17 @@ def person_key(name: object) -> frozenset[str] | object:
 
 
 def author_listed(author: str, names: list) -> bool | None:
-    """Whether `names` include `author`: one name's words contain the other's ("Dennis
-    Taylor" / "Dennis E. Taylor", "R.F. Kuang" / "R. F Kuang").
+    """Whether `names` include `author`. Either of two rules says so:
+
+    - one name's words contain the other's ("Dennis Taylor" / "Dennis E. Taylor", "R.F.
+      Kuang" / "R. F Kuang");
+    - the two are one spelling written with other spacing or punctuation, by the rule
+      persist credits a book to an existing author row with (`persist.same_author_spelling`,
+      GH #285; narrower than the catalog lookup's author fold): "CG Drews" is "C.G.
+      Drews", "JRR Tolkien" is "J.R.R. Tolkien", "LeGuin" is "Le Guin". By words alone those
+      are different names ("cg" is not "c" and "g"), and a source's record of the right book
+      was refused for its author. That rule's negative cases stay negative here: "Jo Walton"
+      is not "J. O. Walton", "Ali Smith" is not "A. Li Smith", "Homer" is not "H. Omer".
 
     Returns:
         None when there is nothing to compare: no author asked for, or no usable name listed.
@@ -271,7 +302,12 @@ def author_listed(author: str, names: list) -> bool | None:
     listed = [tokens for tokens in (_name_tokens(name) for name in names) if tokens]
     if not wanted or not listed:
         return None
-    return any(tokens <= wanted or wanted <= tokens for tokens in listed)
+    if any(tokens <= wanted or wanted <= tokens for tokens in listed):
+        return True
+    # Imported here: persist imports the scouts package.
+    from agentic_librarian.etl.persist import same_author_spelling
+
+    return any(isinstance(name, str) and same_author_spelling(author, name) for name in names)
 
 
 def contributor_names(record: dict) -> list:

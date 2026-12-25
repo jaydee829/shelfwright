@@ -5720,8 +5720,9 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   changes as works are linked, and without this a later dry run linked the same work to a
   second row of the same series (found by a random-catalog check before the first CI run;
   60 seeded catalogs are now a unit test: a second plan from the catalog a plan leaves
-  plans nothing). The apply executes the operations in the plan's order through
-  `service.apply_writes` and refuses unless each result is exactly what was planned. A new
+  plans nothing). The apply executes the corrections one row at a time in the plan's order,
+  then every work's writes kind by kind through `service.apply_planned_writes` (below), and
+  refuses unless the TOTAL of each kind is exactly what was planned. A new
   series row's id is a UUIDv5 of the work id and a counter (skipping any id a row already
   has), so a dry run and its apply name the same rows.
 - **Tokens carry what was reviewed.** A link token holds the series row as the plan saw it
@@ -5761,7 +5762,7 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   says of its series (model text: a cross-check that changes no operation).
 - No migration. No new dependency.
 
-**Fix round after the independent review of PR #319 (2026-12-25).** The review found the
+**Fix round after the independent review of PR #319 (2026-12-24).** The review found the
 apply gate sound and the problems in which book a work is matched to and in what the
 reviewer is shown. What changed, and why:
 - *A record must list the credit it was asked under.* `record_guard.judge_record` accepts a
@@ -5796,9 +5797,11 @@ reviewer is shown. What changed, and why:
   now get the same links (60 seeded catalogs, forward and reversed ids), and a trial
   applied first, then the full run, then a dry run plans nothing whatever order the rows
   are read in (60 more). `same_key_rows` lists rows of one name that share an author.
-- *The apply holds the tables for seconds.* One statement per kind of operation, 500 rows
-  each (`service.apply_planned_writes`), in place of one a row (about 2,000 round trips, a
-  minute or two through the proxy); `idle_in_transaction_session_timeout` 60 s; the
+- *The apply holds the tables for seconds.* The writes go out kind by kind
+  (`service.apply_planned_writes`): the two inserts (new series rows, links) batched 500
+  rows a statement, an adoption and an upgrade one statement each (a first run has none).
+  In place of one statement a row (about 2,000 round trips, a minute or two through the
+  proxy); `idle_in_transaction_session_timeout` 60 s; the
   enrichment package's slow first import happens before the lock.
 - *The live write path does not wait for it.* `service.write_work_links` runs its WRITES
   (not its reads, not its key locks) under `SET LOCAL lock_timeout` of 3 s
@@ -5831,6 +5834,120 @@ reviewer is shown. What changed, and why:
   of prod's size; six statements), not measured against prod.
 - An ambiguous work (two credits, two Hardcover records of one book) cannot be linked by a
   correction when no other work is in its series: a correction cannot create a series row.
+
+**Follow-up after the scoped review of that fix round (2026-12-24, before the first prod dry run):**
+- *A small first apply.* The report says whether it may be applied before a full run
+  (`summary.before_a_full_run`, and the summary's last line). Yes needs two things. (1) It
+  plans no id-less link: no `label_only` work, no `possible_second_name`; and, so that
+  "yes" does not rest on those two classes staying the only sources of such a link, a count
+  of the decided links themselves, `Plan.id_less_links`, must be 0 too (it counts a label's
+  link that is already stored and plans nothing; the reason says so). (2) Every answer is
+  final: no `hardcover_failed`, no `stale_answer`, no `not_settled` dispute, and no
+  disputed work whose Open Library answer the checkpoint will ask again, whatever its
+  outcome today (Codex review of PR #320: a work read with its editions request failed
+  gives `no_two_agree` now and `hardcover_outvoted` once the editions are read). The
+  checkpoint and the report share that rule as one function (`open_library_is_final`). The
+  second condition came from the independent review of PR #320: a link with a Hardcover id is not placed by
+  its id alone, it ADOPTS its author's id-less row of that key when no row has the id, and
+  the first series there keeps the row. A `--limit` trial is safe as a prefix in id order
+  whose answers are final; a failed request for work 1, answered by the full run, let work
+  2's other series adopt a label's row first. Measured 2026-12-24 on made-up catalogs, with
+  the same answers in the trial and the full run: from an empty series catalog 357 of 357
+  trials with no id-less link equalled one run (66 of 665 others did not); from catalogs a
+  simulated live path had linked 30% or 60% of first, 135 of 135 such trials did (400
+  seeds; 69 of them also meet the second condition). Seeded catalogs of both kinds are a
+  unit test. Not a proof. The runbook's blanket
+  "do not apply the trial" is replaced by that condition.
+- *`label_between_series` also lists a label that is already linked* to one of two or more
+  Hardcover series of its name (`linked_to`). The link is left as it is.
+- *A bracket that is part of the record's own title does not hold a work back*
+  (`title_bracket_not_read`): when the accepted Hardcover record's title, folded, equals the
+  stored title in full ("We Are Legion (We Are Bob)"). "Dune (Graphic Novel)" against a
+  record titled "Dune" is still held.
+- *A book answer with no `errors` and no list of books* is a refusal, as the search side
+  already was. An empty list is still "no such book".
+- *The guard's author comparison knows persist's author-row spelling rule.* (Not "the
+  catalog lookup's rule", as the first commit of this follow-up called it:
+  `persist.same_author_spelling` is the rule persist credits a book to an existing author
+  row by, deliberately narrower than the lookup's author fold `two_phase._author_key`,
+  which does take "Jo Walton" as "J. O. Walton".) Measured before the
+  change, on pairs of one author written two ways: `record_guard.author_listed` compared
+  names by their words, so "CG Drews" ("cg") was refused against "C.G. Drews" ("c", "g"),
+  and so were "JRR Tolkien" / "J.R.R. Tolkien", "NK Jemisin" / "N.K. Jemisin", "TL Greylock"
+  / "T. L. Greylock", "Le Guin" / "LeGuin", "McCarthy" / "Mc Carthy". It accepted spaced
+  initials, "Last, First", accents, case and a shorter form of the name.
+  `persist.same_author_spelling` (GH #285, PR #306) accepts every one of those refused
+  pairs and refuses each of its own negative cases ("Jo Walton" / "J. O. Walton", "Ali
+  Smith" / "A. Li Smith", "Al Ewing" / "A.L. Ewing", "Homer" / "H. Omer", "Ab Cole" / "A
+  Bcole", a name all in capitals). `author_listed` now answers yes when EITHER rule does;
+  nothing else in the guard changed, and both lists are pinned as guard tests.
+  What widens, everywhere `author_listed` is used (a record is still accepted only when
+  the TITLE matches too):
+  - `judge_record`, so every place a record is judged: `ScoutManager.merge` (every lookup
+    that merges the sources' records), `ScoutManager.supporting` (the edition fill's
+    and the backfill's credit rule), the links backfill, `scouts/isbn_check.py` (an ISBN
+    lookup whose record respells the author is now CONFIRMED and ends the check, where it
+    was "unconfirmed" and the next source was asked) and the operator's narrator repair
+    (`etl/narrator_repair.py`);
+  - `candidate_rank`, so selection in Hardcover, Google Books and Open Library: a hit by
+    the author in the other spelling is ranked as the author's own;
+  - `pitches.service.completion_dates`: a pick and a read copy by the same author in two
+    spellings are the same book for "already read";
+  - `scouts/web_identify.py`, in name only: its own `_similar` check already accepted every
+    pair listed here.
+  What the spelling rule equates beyond the initials cases (the review ran them; pinned as
+  guard tests): words written together or apart ("De La Cruz" / "Delacruz", "St John" /
+  "Stjohn", "Mary Ann Shaffer" / "Maryann Shaffer", "Li Na" / "Lina", "村上 春樹" /
+  "村上春樹"), and a word in capitals read as initials when the name also has lower case
+  ("JO Walton" / "J. O. Walton", "ED Smith" / "E. D. Smith", "AL Ewing" / "A.L. Ewing").
+- *The merge keeps one spelling of a person per role.* Once the guard accepted a record by
+  "C.G. Drews" for a book asked under "CG Drews", the merged row carried both as Authors
+  (the merge compared contributors by their words only). `ScoutManager.merge` now also
+  skips a contributor that is `same_author_spelling` of one already held in the same role.
+  The first held wins: the spelling asked for, which the lookup and persist find the work
+  and its author row by, then the higher-priority source's. Persist, by reading
+  (`etl/persist.py`, the contributor loop and `find_person`): each name resolves to the row
+  of that exact name (case aside) first, then to the ONE row spelled like it, else a new
+  row; two names that resolve to one row make one link. So one author in two spellings can
+  still be credited twice on a work only when the authors table ALREADY holds both
+  spellings as two rows (the state the author-credit repair exists for), because the exact
+  name wins before the spelling rule: when persist is handed both spellings, which the
+  merge no longer does for one role, or the spelling the work is not yet credited under,
+  which was so before this PR.
+- The report's `series_adopted[].was` carries the row's alias keys as they were (report
+  only; no token changed).
+
+**Residuals added by the follow-up:**
+- The author rules do not combine: a name that is both shortened and respelled is still
+  refused ("Ursula Le Guin" against "Ursula K. LeGuin"), so is an accent with another
+  spacing ("Zoë Mc Carthy" against "Zoe McCarthy"), and initials in a name written all in
+  capitals are not recognised ("CG DREWS").
+- *A lookup that worked before can lose its Hardcover record.* Selection ranks authors
+  before the title tier (`record_guard.candidate_rank`). Asked "Hazelthorn" by "CG Drews",
+  with hits "Hazelthorn" listing nobody and "Don't Let the Forest In" by "C.G. Drews":
+  before, the first was picked and accepted; now the second is picked, and refused as
+  another book's. It is the existing behaviour for an exactly spelled author, extended to
+  respelled ones (pinned as a known-residual test for both spellings).
+- Two different people whose names are the same letters are one author to the spelling
+  rule ("Li Na" and "Lina"); with the same title as well, the record is accepted.
+- The self-titled-volume rule in the vote (`compare.titled_as_its_series`) has known
+  misses, none of them changed here:
+  - a second bracket between the title and the label hides it: "Saga (Deluxe Edition)
+    (Saga, #2)" is voted on as before;
+  - it covers a disputed POSITION only: "Saga (Saga Universe, #2)" against Hardcover "Saga"
+    #1 is an `another_series` dispute and keeps its vote, though the sources still found
+    volume 1;
+  - full-width brackets are not read as a label's;
+  - a false positive: "Foundation (Foundation, #3)" against Hardcover #1 with Open Library
+    saying 3 would have stored #3 on the label's and Open Library's word (which may well be
+    right: the rule cannot tell); now nothing is stored and the book is for the owner.
+- An early apply of a trial the report calls unsafe still ends differently from one run
+  (19 of 300 random catalogs in the review's probe). Each of those differences was listed
+  afterwards, under `same_key_rows` (15) or under `label_between_series` with `linked_to`
+  (4, in no list before this follow-up). Measured on those catalogs; nothing proves there
+  is no other kind.
+- The live path's warning says "probably a links backfill apply": SQLSTATE 55P03 is also
+  raised for the wait behind another writer's uncommitted row of the series.
 
 **Departures from the design, each named:**
 - A work is asked about under up to three credits, not once, and `ambiguous` is a status

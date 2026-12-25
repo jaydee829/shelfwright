@@ -536,3 +536,22 @@ def test_move_to_reply_with_nothing_to_move_runs_no_statement():
     session = MagicMock()
     service.move_to_reply(session, user_id=uuid4(), conversation_id=uuid4(), turn_id=uuid4(), positions={})
     session.execute.assert_not_called()
+
+
+def test_a_pick_counts_as_read_when_the_read_copys_author_is_spelled_another_way():
+    """The catalog can hold one book twice under two spellings of its author; the reader
+    finished one copy and is shown the other. Authors are compared as the scouts compare
+    them, so since GH #300 "CG Drews" is "C.G. Drews" here too, and "Jo Walton" is still
+    not "J. O. Walton"."""
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    pick, other_pick, read = uuid4(), uuid4(), uuid4()
+    day = date(2026, 3, 1)
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [
+        (pick, read, [day], ["CG Drews"], ["C.G. Drews"]),
+        (other_pick, read, [day], ["Jo Walton"], ["J. O. Walton"]),
+    ]
+
+    assert service.completion_dates(session, uuid4(), [pick, other_pick]) == {pick: [day]}

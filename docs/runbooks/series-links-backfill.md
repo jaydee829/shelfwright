@@ -39,10 +39,10 @@ Every work gets exactly one class. The report repeats these definitions (`classe
 | `hardcover_links` | Hardcover has a record the wrong-book guard accepts AND that lists the Author credit it was asked under; the record lists series; the title has no label, or its label agrees. | All of Hardcover's links. |
 | `disputed` | As above, but an entry of the title's label disagrees with Hardcover (another position, or a series Hardcover does not list). Open Library is asked; two of three decide. | What the vote says (`disputes` lists each outcome). `no_two_agree` and `not_settled` store nothing for the book. |
 | `label_only` | Hardcover does not know the work (no record, a refused record, or two different books for its credits), or its record lists no series; the title ends in a label the parser reads. | The label's entries, source `title_label`. Not when the author has two Hardcover series of that name (`label_between_series`). |
-| `title_bracket_not_read` | The title ends in a bracket that is not a readable series label: "(Volume 2)", "(Graphic Novel)", "(Omnibus)", or a bracket that is part of the title. | Nothing, whatever Hardcover answered. Listed with the record that was found. |
+| `title_bracket_not_read` | The title ends in a bracket that is not a readable series label ("(Volume 2)", "(Graphic Novel)", "(Omnibus)"), and Hardcover's record does not carry the same title in full. | Nothing, whatever Hardcover answered. Listed with the record that was found. |
 | `no_series_known` | An accepted record that lists no series, and no label. | Nothing. Counted only. |
 | `not_found_no_label` | Hardcover does not know the work and the title has no label. | Nothing. Listed. |
-| `hardcover_failed` | The request failed, Hardcover refused it (errors, or a search with no list of hits), or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
+| `hardcover_failed` | The request failed, Hardcover refused it (errors, a search with no list of hits, or a book answer with no list of books), or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
 | `no_author_credit` | The work has no Author credit. | Nothing. Listed. |
 | `stale_answer` | The title or the Author credits changed since the work was asked about, or the work is gone. | Nothing. Asked again by the next run. If it went stale after the report was written, the apply refuses. |
 | `not_asked` | No answer recorded (beyond `--limit`, or added since). | Nothing. |
@@ -160,7 +160,7 @@ checkpoint's first line). Without that flag they refuse the file. An answer is u
 for a work with the same id, the same title and the same Author credits. If no rehearsal was
 run, leave `REHEARSAL_DB` unset: the commands below then pass no such flag.
 
-## 2. Trial on prod (read-only; about 40 requests; do NOT apply it)
+## 2. Trial on prod (read-only; about 40 requests), and when it may be applied first
 
 ```bash
 $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/trial-$STAMP.json" \
@@ -174,9 +174,56 @@ report as in section 4, and note `summary.hardcover_answers`: the share of `no_r
 compared with the full run's in section 4. The trial's answers stay in the checkpoint; the
 full run does not ask about those works again.
 
-The trial is for reading. Applying a part of the catalog first can leave rows a full run
-would have decided otherwise (a label's own row made before the Hardcover row of that
-series existed); `same_key_rows` lists them, and only the series merge joins them.
+Read three things in the trial before anything else:
+- `summary.works_by_class.title_bracket_not_read`: how many of the 20 are held back for the
+  way their title ends. If that share is large, expect the same share of the catalog (see
+  section 4 for what can be done about each).
+- `summary.hardcover_answers`: the `no_record` share, for section 4.
+- the last line of the printed summary, `Safe to apply before a full run: yes | NO (...)`
+  (`summary.before_a_full_run` in the report).
+
+**A small first apply.** A trial may be applied (section 5) before the full run **when that
+line says yes**. Yes means both of these:
+- the report plans no link without a Hardcover series id: `works_by_class.label_only` is 0
+  and `disputes_by_outcome` has no `possible_second_name`;
+- every answer in it is final: `works_by_class.hardcover_failed` and `stale_answer` are 0,
+  `disputes_by_outcome` has no `not_settled`, and no disputed work has an Open Library
+  answer the checkpoint will ask again (one of its requests failed, say), whatever outcome
+  that dispute shows today. Those works are asked about again by a later run. The last of
+  these is in no summary count; the line's reason names it.
+
+Why both. A `--limit` trial is a prefix of the works in id order, the same works a full run
+starts with. A link that carries a Hardcover series id goes to the row with that id; when
+no row has the id yet, it takes over (adopts) its author's row of that name that has no
+Hardcover id, and the series that gets there first keeps that row. With final answers the
+prefix reaches every row in the order one run does. A work answered only later breaks that:
+the review's case is a failed request for work 1 ("Cradle"), so work 2's other series ("The
+Cradle Series") adopts the row a label had made, and the label's book ends on the wrong one
+of the two. A link from a label alone is placed by what the catalog holds at that moment,
+and applied early it can land on a row of its own, or on the one Hardcover series of its
+name that existed then.
+
+When the line says NO, do not apply the trial; the reason in brackets names the counts.
+(The count of id-less links includes a label's link that is already stored and plans
+nothing: the line can say NO for a report with no operation of that kind.) To get a trial
+that can be applied, try another `--limit` (the first N works by id), run the dry run
+again so a failed request is answered, or read the trial and apply only the full run.
+
+What that rule rests on (measured 2026-12-24 on made-up catalogs, with the same answers in
+the trial and in the full run; not a proof): from an EMPTY series catalog, every trial with
+no id-less link ended, after the full run, exactly where one run ends (357 of 357 in the
+review's probe), and 66 of 665 trials with one did not. Prod's series tables are not empty
+by the time this runs (books added since PR #317 have links): from catalogs a simulated
+live path had linked 30% or 60% of first, 135 of 135 trials with no id-less link equalled
+one run (400 seeds; 69 of them also have only final answers, which the line now asks for).
+Seeded catalogs of both kinds are in the unit tests.
+
+What a later report shows of an early apply that did go differently: an id-less row beside
+another row of its name and author is under `same_key_rows`; a label linked to one of two
+Hardcover series of its name is under `label_between_series` with `linked_to` set. In the
+review's probe (300 random catalogs, a half applied first) every difference was in one of
+those two lists; that is a measurement of those catalogs, not a proof that no other kind
+exists.
 
 ## 3. Full dry run on prod (read-only)
 
@@ -242,16 +289,25 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
   - `label_outvoted`: **read every one before approving.** Hardcover's link is planned
     against what the reader's file says, on Open Library's word.
   - `title_bracket_not_read`: works never linked because of how their title ends, with the
-    record Hardcover gave and the series it lists. If the record is the book, fix the title
-    (a readable label, or no bracket) and run again.
+    record Hardcover gave and the series it lists. A work is NOT held back when Hardcover's
+    own title of the record is the stored title in full, bracket included ("We Are Legion
+    (We Are Bob)"). For the ones that are held back there is no reviewed way to change a
+    title, so do not edit titles by hand. What can be done: if the record shown is the book
+    and another work has already created its series row, a `set` correction (section 7)
+    links it; if no row exists yet, it waits for the rulings file of a later PR. If the
+    record is not the book (the bracket says "Volume 2" and the record is volume 1), leave
+    it.
   - `label_between_series`: a label that could be either of two Hardcover series of its
-    name. Not linked; a correction links it once the owner has decided.
+    name. `linked_to` null: not linked; a `set` correction links it once the owner has
+    decided. `linked_to` set: it was linked to that row earlier, when the author had only
+    one such series; the link is left as it is, and a `set` or `remove` changes it.
   - `not_settled`, `hardcover_not_found` (with the guard's reason; an `ambiguous` work
     carries a note: nothing here can link it), `hardcover_failed`, `no_author_credit`,
     `not_asked`, `stale_answers`;
   - `same_hardcover_book`, `same_position_candidates`: duplicate works, or a wrong match;
   - `same_key_rows`: series rows of one name that hold books of one author, at least one of
-    them unknown to Hardcover: one series stored twice, for the series merge;
+    them unknown to Hardcover: one series stored twice, for the series merge. (It does not
+    list every trace of an early apply; see section 2.)
   - `stored_link_differs`: a link already stored at another place than the sources now
     give. Never changed by this tool; correct it in section 7 if the stored one is wrong;
   - `links_without_position`, `compilations`;
@@ -282,17 +338,20 @@ the reviewed ones, in both directions. It prints the count of each operation.
 **What the lock costs, and for how long.** While the apply holds it, nothing else can write
 a series link or delete a work that has one.
 - How long (arithmetic, not measured): the catalog is read and planned under the lock
-  (four reads and under a second of planning at prod's size), then the writes go out as one
-  statement per kind of operation, 500 rows at a time: about 2,000 rows in about six
-  statements for the first full run. Seconds, where one statement a row was a minute or
-  two. If the operator's connection stalls, the server ends the transaction after 60
-  seconds idle and everything rolls back.
+  (four reads and under a second of planning at prod's size), then the writes go out kind
+  by kind. The two inserts are batched, 500 rows a statement: about 2,000 rows in about six
+  statements for the first full run. An adoption and an upgrade are one statement each; a
+  first run has none, a later run a handful. Seconds, where one statement a row was a
+  minute or two. If the operator's client stalls between two statements, the server ends
+  the transaction after 60 seconds idle and everything rolls back (a statement that hangs
+  in flight is not covered by that).
 - A book added in that time does NOT wait for the apply: its series write waits at most 3
   seconds for the lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without
   its links and one line is logged: `series links not stored for work <id>: the series
   tables were locked ...`. The next dry run asks about that work like any other and plans
   its links. (A book whose series write gets in before the apply's lock makes the apply
-  wait up to 10 seconds and then refuse; run it again.)
+  wait for that book's transaction to commit; the apply refuses only if it has not
+  committed within 10 seconds. Then run it again.)
 - Pick a quiet moment all the same, and do not run a works-merge apply beside it.
 
 It refuses (`REFUSED: the database has drifted from the report ...`, nothing changed) when
@@ -404,8 +463,9 @@ An apply does four kinds of thing, and the report names every row of each:
 - it ADDS series rows (`series_created`, tokens `create_series`) and links (tokens `link`,
   `add_operator_link`);
 - it CHANGES a series row when an id-less row takes a Hardcover id (`series_adopted`: the
-  row's name, key, alias keys, Hardcover id and size; `was` holds the old name and key, the
-  alias keys before are the new ones less the old key);
+  row's name, key, alias keys, Hardcover id and size; `was` holds the old name, key and
+  alias keys as they were. Do not work the old alias keys out from the new ones: when the
+  row answered to the new key through an alias, that alias was dropped);
 - it CHANGES a link: an `upgrade_link` (a label's link becomes Hardcover's at the same
   place; the token holds the link before and after) and a `correct_link` (`corrections[]
   .before`);

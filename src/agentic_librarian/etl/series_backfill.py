@@ -38,7 +38,8 @@ credits, and a wrong match would write another book's series. So:
 * a work whose title ends in a bracket the label reader cannot read ("(Volume 2)",
   "(Graphic Novel)", "(Omnibus)") is NEVER linked (`title_bracket_not_read`): the title
   match and every search drop a trailing bracket, so the record that comes back is the base
-  title's, with nothing to dispute it;
+  title's, with nothing to dispute it. The one exception: the accepted record's own title
+  is the stored title in full, bracket included ("We Are Legion (We Are Bob)");
 * `no_record`, `refused` and `ambiguous` are "Hardcover does not know this work": no link of
   Hardcover's is planned. Such a work is linked from its own title's label when it has one,
   as the write path does, and is listed either way;
@@ -47,7 +48,8 @@ credits, and a wrong match would write another book's series. So:
   writes no report while more than `--allow-failed` works are in that state. So is a request
   Hardcover REFUSED, under any of the work's credits: answered with GraphQL `errors` (HTTP
   200; the scout itself carries on with no data, which reads as "no such book"), or a
-  search answered without a list of hits. One refusal is not a failure: of a part of the
+  search answered without a list of hits, or a book request answered without a list of
+  books (an empty list is an answer). One refusal is not a failure: of a part of the
   BOOK request that the scout's own retry then left out, when the record still came back
   with its series links (the scout drops its newest part first, GH #304). An answer that
   came back without the series part is a failure.
@@ -115,11 +117,12 @@ recorded answer for that). ``--apply --report <r>
 --expect-report-sha256 <sha>``, in one transaction: this tool's advisory lock, both tables
 locked against writers, a re-plan from the report's recorded answers against the database
 as it now is, and a refusal unless the operations equal the reviewed ones in both
-directions. THE APPLY MAKES NO NETWORK REQUEST and builds no scout. The writes go out as one
-statement per kind of operation, 500 rows at a time (`service.apply_planned_writes`), so
-the tables are locked for seconds; an idle transaction is ended by the server after 60
-seconds; and the live write path waits at most `service.SERIES_LOCK_WAIT` for the lock,
-then stores its book without links and says so in one warning.
+directions. THE APPLY MAKES NO NETWORK REQUEST and builds no scout. The writes go out kind by
+kind (`service.apply_planned_writes`): the new series rows and the links as bulk inserts,
+500 rows a statement; an adoption and an upgrade as one statement each (a first run has
+none). So the tables are locked for seconds; a transaction left idle is ended by the server
+after 60 seconds; and the live write path waits at most `service.SERIES_LOCK_WAIT` for the
+lock, then stores its book without links and says so in one warning.
 
 SCHEMA. Runs against the schema at head: it needs the tables of migration `e1f2a3b4c5d6`
 and refuses without them. It is not a migration gate, so there is no earlier schema it must
@@ -231,8 +234,10 @@ TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('series-
 # Every writer of these waits until the apply commits; readers do not. (The live write
 # path waits at most `service.SERIES_LOCK_WAIT` and then stores the book without its links.)
 LOCK_TABLES = text("LOCK TABLE series, work_series IN SHARE ROW EXCLUSIVE MODE")
-# A stalled operator connection (a laptop asleep, a dropped proxy) must not hold that lock:
-# the server ends a transaction that sits idle this long, and everything rolls back.
+# A stalled operator CLIENT (a laptop asleep, a process stopped between two statements)
+# must not hold that lock: the server ends a transaction that sits idle this long, and
+# everything rolls back. It does not fire while a statement is in flight; a statement that
+# hangs is not covered by this.
 IDLE_TIMEOUT = text("SET LOCAL idle_in_transaction_session_timeout = '60s'")
 
 ASK_FORMAT = "ebook"
@@ -316,11 +321,12 @@ CLASSES = {
         "Novel)', '(Omnibus)', or a bracket that is part of the title. The sources are searched for the title "
         "without it and answer with the base book's record, which nothing here can tell from the right one. "
         "Nothing is planned, whatever Hardcover answered; listed under report_only.title_bracket_not_read "
-        "with the record that was found, for the owner."
+        "with the record that was found, for the owner. NOT this class: a work whose accepted Hardcover "
+        "record carries the stored title in full, bracket included ('We Are Legion (We Are Bob)')."
     ),
     HARDCOVER_FAILED: (
-        "The request failed (an outage, a bad key, the daily limit), was answered with errors, or came back "
-        "without its series part. "
+        "The request failed (an outage, a bad key, the daily limit), was answered with errors or without the "
+        "list it was asked for (hits, books), or came back without its series part. "
         "Never read as 'no series': nothing is planned, the title's label included. Asked again by the next "
         "dry run with the same checkpoint."
     ),
@@ -361,7 +367,9 @@ CLASSES = {
         "other. For the series merge (a later PR).",
         "label_between_series": "Works Hardcover does not know (or lists no series for) whose label names a "
         "series the author has TWO Hardcover series for (names that fold to one key). Nothing says which is "
-        "meant: not linked. A correction can link it once the owner has decided.",
+        "meant: not linked (linked_to is null). A correction can link it once the owner has decided. A work "
+        "whose label was linked to one of them earlier, when there was only one, is listed too, with the row "
+        "it holds (linked_to); that link is left as it is.",
         "unread_label_forms": "Titles that seem to carry a series in a form the label reader does not read "
         '(", Dowser #1", "(Lunar Chronicles Book 3)"). No link is planned from them.',
         "style_note_says_otherwise": "Works with planned links whose stored style-scout note names another "
@@ -804,6 +812,24 @@ def subjects_missing(answer: Answer) -> bool:
     return wanted is not None
 
 
+def open_library_is_final(answer: Answer) -> bool:
+    """Whether a disputed work's Open Library answer is one the next run will NOT ask again.
+
+    The one rule for both of its users: the checkpoint reuses exactly these answers, and
+    `before_a_full_run` calls a work "asked again" when its answer is not one of them. Not
+    final: no answer; a failed one; one with a failed request among its requests (the work
+    was read and its editions were not, say); one asked under another credit than Hardcover's
+    record was found under; one whose subjects the vote now wants and were not read. Final
+    all the same: "no record" and "refused", which are answers.
+    """
+    found = answer.open_library
+    if found is None or found.failed_requests or found.status == FAILED:
+        return False
+    if found.asked_author != answer.hardcover.asked_author:
+        return False
+    return not subjects_missing(answer)
+
+
 def series_plan(answer: Answer) -> tuple[compare.SeriesPlan, tuple[names.SeriesClaim, ...] | None]:
     """The links to store for one work, from its recorded answers: `two_phase._series_links`
     without its request. Open Library's opinion is read only when the label disagrees with
@@ -855,6 +881,16 @@ def unread_trailing_bracket(title: object) -> str | None:
     return found.group(0).strip() if found else None
 
 
+def _is_the_records_own_title(title: str, hardcover: HardcoverAnswer) -> bool:
+    """Whether an accepted record's own title is the stored title IN FULL, bracket included
+    (case, spacing and punctuation set aside)."""
+    from agentic_librarian.pitches.title_match import fold_title
+
+    if hardcover.status != FOUND or not hardcover.record_title.strip():
+        return False
+    return fold_title(hardcover.record_title) == fold_title(title) != ""
+
+
 # --- the plan (pure) --------------------------------------------------------------------------------
 
 
@@ -867,6 +903,8 @@ class Plan:
         writes: (work id, the writer's operations for it) in work order.
         tokens: Every operation's token.
         after: The catalog as the operations leave it (a second plan from it plans nothing).
+        id_less_links: How many links the vote decided on that carry no Hardcover series id
+            (a correction's removals left out): the links `before_a_full_run` is about.
     """
 
     inputs: PlanInputs
@@ -878,6 +916,7 @@ class Plan:
     by_class: dict[str, int] = field(default_factory=dict)
     measures: dict[str, Any] = field(default_factory=dict)
     after: Catalog | None = None
+    id_less_links: int = 0
 
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
@@ -1303,7 +1342,7 @@ def _plan_writes_for(
             sections["series_adopted"].append(
                 {
                     "series_id": str(op.series_id),
-                    "was": {"name": old.name, "match_key": old.match_key},
+                    "was": {"name": old.name, "match_key": old.match_key, "alias_keys": list(old.alias_keys)},
                     "becomes": {
                         "name": op.name,
                         "match_key": op.match_key,
@@ -1487,7 +1526,12 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             by_class[HARDCOVER_FAILED] += 1
             report_only["hardcover_failed"].append({**ref, "detail": answer.hardcover.detail})
             continue
-        if bracket := unread_trailing_bracket(work.title):
+        bracket = unread_trailing_bracket(work.title)
+        if bracket and _is_the_records_own_title(work.title, answer.hardcover):
+            # "We Are Legion (We Are Bob)": Hardcover's record carries the bracket too, so
+            # the record is of this very title, not of the title in front of the bracket.
+            bracket = None
+        if bracket:
             # Never linked, whatever was found: the record is the base title's, and nothing
             # here can tell whether that is this book (the class's definition).
             by_class[BRACKET_NOT_READ] += 1
@@ -1637,6 +1681,34 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
                 None,
             )
             step(finder or waiting[0])  # no link finds a row: the first one, in work order, creates its own
+    # A label that was linked EARLIER (an applied trial, the live path) while its author had
+    # one Hardcover series of that name, and now has two: the link is left as it is, and the
+    # work is listed like one that was never linked, with the row it holds.
+    not_linked = {(entry["work_id"], entry["label"]["series"]) for entry in report_only["label_between_series"]}
+    for entry in report_only["label_between_series"]:
+        entry["linked_to"] = None
+    for item, link in id_less:
+        if link in item.suppressed or (item.work_id, link.name) in not_linked:
+            continue
+        held = [
+            series_id
+            for series_id in sorted(state.links_of(item.work_id), key=str)
+            if state.rows[series_id].answers_to(link.key)
+        ]
+        rows = hardcover_rows(item, link)
+        if held and len(rows) > 1:
+            report_only["label_between_series"].append(
+                {
+                    "work_id": item.work_id,
+                    "title": item.work.title,
+                    "label": _place_text(link),
+                    "candidates": [
+                        {"series_id": str(row.id), "name": row.name, "hardcover_series_id": row.hardcover_series_id}
+                        for row in rows
+                    ],
+                    "linked_to": str(held[0]),
+                }
+            )
     report_only["label_between_series"].sort(key=lambda entry: (entry["work_id"], entry["label"]["series"]))
 
     for item in pending:
@@ -1688,6 +1760,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     plan.by_class = {name: by_class.get(name, 0) for name in WORK_CLASSES}
     plan.measures = _measures(state)
     plan.after = state.catalog(catalog.works)
+    plan.id_less_links = sum(1 for item, link in id_less if link not in item.suppressed)
     return plan
 
 
@@ -1824,8 +1897,8 @@ def _graphql_refusal(answer: object, kind: str = BOOK_REQUEST) -> str | None:
     """Why a GraphQL answer is not an answer, or None. Hardcover answers a query it could not
     run (a timeout, a throttle, a field it no longer has) with HTTP 200 and `errors`; the
     scout logs that and carries on with no data, which a lookup reads as "no such book".
-    A degraded search can also answer with no `errors` and no list of hits. Messages only:
-    never the request."""
+    A degraded search can also answer with no `errors` and no list of hits, and a book
+    request with no list of books. Messages only: never the request."""
     if not isinstance(answer, dict):
         return None
     errors = answer.get("errors")
@@ -1842,6 +1915,10 @@ def _graphql_refusal(answer: object, kind: str = BOOK_REQUEST) -> str | None:
         results = search.get("results") if isinstance(search, dict) else None
         if not isinstance(results, dict) or not isinstance(results.get("hits"), list):
             return "the search answered without a list of hits"
+    elif not isinstance(data.get("books"), list):
+        # An empty list is an answer ("no such book"). No list at all is not: the scout then
+        # tries its thinner requests and, with none answered, reports nothing found.
+        return "the book request answered without a list of books"
     return None
 
 
@@ -2277,11 +2354,8 @@ class Checkpoint:
         if entry is None:
             return None
         answer = OpenLibraryAnswer.from_json(entry["answer"])
-        if answer.failed_requests or answer.status == FAILED or answer.asked_author != hardcover.asked_author:
-            return None
-        if subjects_missing(Answer(work_id, work.title, work.authors, hardcover, answer)):
-            return None
-        return answer
+        final = open_library_is_final(Answer(work_id, work.title, work.authors, hardcover, answer))
+        return answer if final else None
 
     def open_library_as_kept(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
         """The kept answer to the question now asked (this title, these credits, the credit
@@ -2340,7 +2414,77 @@ def summarize(plan: Plan, *, run: Mapping[str, Any] | None = None) -> dict[str, 
         "by_operation": counts,
         "report_only": {name: len(items) for name, items in plan.report_only.items()},
         "after_apply": plan.measures,
+        "before_a_full_run": before_a_full_run(plan),
         "run": dict(run) if run is not None else None,
+    }
+
+
+def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
+    """Whether a report that covers only PART of the catalog (a `--limit` trial) may be
+    applied before the full run without changing where the full run ends. None for a
+    corrections-only plan.
+
+    Yes needs BOTH of these, and holds for what a `--limit` trial is: a prefix of the works
+    in id order, the same works the full run starts with.
+
+    1. No id-less link: no work linked from a label alone, no label stored as a second name.
+       A link that carries a Hardcover series id belongs to the row with that id; an id-less
+       one belongs to the row of its name that holds a book by the same author AT THAT
+       MOMENT, which an early apply sees less of. The two classes are every way the vote
+       keeps an id-less link today (`compare.plan_links`: the label alone when Hardcover
+       gave no links, and a `SECOND_NAME` ruling; Hardcover's own links always carry an id).
+       `plan.id_less_links` counts the links themselves, so "yes" does not rest on that
+       staying true. It counts a label's link that is already stored, too: conservative.
+    2. Every answer is FINAL: no work that a later run asks about again (`hardcover_failed`,
+       `stale_answer`, a `not_settled` dispute, or a disputed work whose Open Library answer
+       the checkpoint will not reuse, whatever outcome it gave today: `open_library_is_final`;
+       Codex review of PR #320). A link WITH a Hardcover id is not placed by
+       its id alone: when no row has the id yet, it ADOPTS its author's id-less row of that
+       key (`service.plan_writes`), and the series that gets there first takes the row. In a
+       prefix with final answers that is the same series a full run gives it to. A work
+       answered only later can be the one that should have had it (independent review of
+       PR #320: a failed request for work 1, and work 2's other series adopts the label row).
+
+    Measured, 2026-12-24, with the same answers in the trial and in the full run: from an
+    empty series catalog, 357 of 357 trials with no id-less link equalled one run (1,022
+    random catalogs; 66 of 665 others differed); from catalogs a simulated live path had
+    linked 30% or 60% of first, 135 of 135 such trials (400 seeds; 69 of them also meet
+    condition 2). Seeded catalogs of both kinds are a unit test. Measurements of made-up
+    catalogs, not a proof.
+    """
+    if plan.inputs.scope != LINKS:
+        return None
+    from_a_label = plan.by_class.get(LABEL_ONLY, 0)
+    outcomes = Counter(entry["outcome"] for entry in plan.sections.get("disputes", []))
+    second_names = outcomes[compare.SECOND_NAME]
+    failed, stale = plan.by_class.get(HARDCOVER_FAILED, 0), plan.by_class.get(STALE_ANSWER, 0)
+    disputes = plan.sections.get("disputes", [])
+    not_settled = {entry["work_id"] for entry in disputes if entry["outcome"] == compare.NOT_SETTLED}
+    unsettled = len(not_settled)
+    # Only works the plan ruled on: a stale or failed work is counted above, once.
+    ruled_on = {entry["work_id"] for entry in disputes} - not_settled
+    retried = sum(
+        1 for answer in plan.inputs.answers if answer.work_id in ruled_on and not open_library_is_final(answer)
+    )
+    why = []
+    if from_a_label or second_names or plan.id_less_links:
+        why.append(
+            f"{plan.id_less_links} link(s) the vote decided on carry no Hardcover series id ({from_a_label} work(s) "
+            f"linked from a label alone, {second_names} label(s) stored as a second name; a link that is already "
+            "stored is counted, though it plans nothing): where such a link lands depends on what the catalog "
+            "holds when it is written"
+        )
+    if failed or stale or unsettled or retried:
+        why.append(
+            f"{failed + stale + unsettled + retried} work(s) in this plan will be asked about again ({failed} "
+            f"hardcover_failed, {stale} stale_answer, {unsettled} not_settled, {retried} more whose Open Library "
+            "answer is asked again): a later answer can change which series takes a row that has no Hardcover id"
+        )
+    if why:
+        return {"safe_to_apply": False, "why": "; and ".join(why)}
+    return {
+        "safe_to_apply": True,
+        "why": "every link in this plan carries a Hardcover series id, and no work in it will be asked about again",
     }
 
 
@@ -2537,8 +2681,10 @@ def _one(changed: int, token: Token) -> None:
 
 
 def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
-    """Carry out a plan in the caller's transaction, in its order, through the series
-    tables' only writer. The caller commits.
+    """Carry out a plan in the caller's transaction through the series tables' only writer:
+    the corrections one row at a time, in the plan's order, then every work's writes kind by
+    kind (`service.apply_planned_writes`), compared with the plan on the TOTAL of each kind.
+    The caller commits.
 
     Returns:
         How many of each operation ran.
@@ -2669,6 +2815,8 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
     lines.append("Report only (not applied):")
     lines += [f"  {name}: {count}" for name, count in summary["report_only"].items() if count]
     lines.append(f"After the apply: {summary['after_apply']}")
+    if (early := summary["before_a_full_run"]) is not None:
+        lines.append(f"Safe to apply before a full run: {'yes' if early['safe_to_apply'] else 'NO'} ({early['why']})")
     return "\n".join(lines)
 
 

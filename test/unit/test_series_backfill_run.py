@@ -446,6 +446,48 @@ def test_a_source_stands_behind_a_credit_by_the_write_paths_own_rule():
         assert bool(manager.supporting([(scout, record)], title="Legacy", author="James Kerr")) is stands
 
 
+@pytest.mark.parametrize(
+    ("book_answer", "status"),
+    [
+        ({"data": {"books": []}}, sb.NO_RECORD),  # an answered request: Hardcover has no such book
+        ({"data": {}}, sb.FAILED),
+        ({"data": {"books": None}}, sb.FAILED),
+        ({"data": {"books": {"error": "unavailable"}}}, sb.FAILED),
+    ],
+    ids=["no_books", "no_books_key", "books_null", "books_not_a_list"],
+)
+def test_a_book_request_that_answers_without_a_list_of_books_is_failed_never_no_record(book_answer, status):
+    """PR #319's second review: the book request's side of the degraded-search rule. With no
+    `errors` and no list of books, the scout tries its thinner requests and then answers
+    "nothing", which was kept as `no_record` for good."""
+    search = _fixture("hardcover_guards_guards")["hardcover_responses"][0]
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    scout._make_request = lambda method, url, **kwargs: search if "search(" in kwargs["json"]["query"] else book_answer
+
+    answer = _about(sb.WorkRow("Guards! Guards! (Discworld, #8)", ("Terry Pratchett",)), scout)
+
+    assert answer.status == status
+    if status == sb.FAILED and not isinstance(book_answer["data"].get("books"), dict):
+        assert answer.detail == "Hardcover refused a request (the book request answered without a list of books)"
+    # (For a `books` that is some other object the scout itself raises; that is a failure too.)
+
+
+def test_a_credit_written_with_other_initials_is_the_same_author_to_the_backfill():
+    """The guard's author rule now knows persist's author-row spelling rule (GH #285), so a
+    stored "C.G. Drews" is behind Hardcover's "CG Drews"; "Jo Walton" is still not behind
+    "J. O. Walton"."""
+    scout = md_scout.HardcoverScout(api_key="replayed")
+
+    def record(name: str) -> dict:
+        return {"title": "The Boy Who Steals Houses", "contributors": [{"name": name, "role": "Author"}]}
+
+    title = "The Boy Who Steals Houses"
+    assert sb.why_not_this_book(scout, record("CG Drews"), title=title, credit="C.G. Drews") is None
+    assert sb.why_not_this_book(scout, record("J. O. Walton"), title=title, credit="Jo Walton") == (
+        "author: the title matches but none of the record's contributors is the author"
+    )
+
+
 def test_an_answer_without_the_series_part_is_failed_not_a_record_that_lists_no_series():
     """Hardcover refuses the series part of the book request, and the scout asks again
     without it: the record then says nothing about series. Read as "lists none", every

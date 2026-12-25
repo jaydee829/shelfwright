@@ -607,8 +607,8 @@ def test_an_add_does_not_wait_for_a_lock_on_the_series_tables_and_the_book_is_ke
     warnings = [record for record in caplog.records if "series links not stored" in record.getMessage()]
     assert [record.levelname for record in warnings] == ["WARNING"]
     assert warnings[0].getMessage() == (
-        f"series links not stored for work {work_id}: the series tables were locked for more than 300ms (a links "
-        "backfill apply is running); the book is kept and the next links backfill links it"
+        f"series links not stored for work {work_id}: the series tables were locked for more than 300ms (probably "
+        "a links backfill apply); the book is kept and the next links backfill links it"
     )
 
 
