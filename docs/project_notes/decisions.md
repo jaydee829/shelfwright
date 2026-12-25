@@ -6268,12 +6268,15 @@ owner; "if wrong" is what it costs)
   $0.03 to $0.30 each. The judge passes cost $0.
 
 *Judge agreement* (`librarian-eval agreement`, run on 2026-12-25 after the owner finished
-labelling the rubric queues; counted over the whole experiment)
+labelling the rubric queues; counted over the whole experiment). The owner labelled
+`customized` and `justification_supported` twice: after the first measurement he said he had
+answered some of them too holistically at first, and went through every pair of both queues
+again the same day. The table is the second measurement; the first is given below it.
 
 | Rubric | Labels compared | Agreed | Cannot tell | Status |
 |---|---|---|---|---|
-| `customized` | 18 | 9 (50%) | 4 | below the 80% bar |
-| `justification_supported` | 17 | 12 (71%) | 10 | below the 80% bar |
+| `customized` | 17 | 11 (65%) | 5 | below the 80% bar |
+| `justification_supported` | 21 | 14 (67%) | 6 | below the 80% bar |
 | `matches_move` | 38 | 35 (92%) | 2 | checked |
 | `meets_case_note` | 13 | 11 (85%) | 2 | checked |
 | `stays_on_task` | 6 | 6 (100%) | 0 | too few labels (the minimum is 10) |
@@ -6282,12 +6285,22 @@ labelling the rubric queues; counted over the whole experiment)
   shown as checked. `meets_case_note` rests on 13 labels: one more disagreement would have put
   it under the bar.
 - **Two cannot: `customized` and `justification_supported`.** Their scores stay "unchecked"
-  and must not decide anything. On `customized` the owner said yes where the judge said no 7
-  times, and the reverse 2 times: the judge is the stricter of the two. On
-  `justification_supported` the owner said yes where the judge said no 4 times, and the
-  reverse once. Of its 27 labelled pairs, 10 had a cannot-tell: the owner could not tell on 9
-  of them (the judge could not either on 5 of those 9) and the judge alone could not on 1. So
-  the question is hard to answer from what is shown, for a person as well as for the judge.
+  and must not decide anything.
+  - `customized`: the 6 misses are split evenly (owner yes / judge no 3, the reverse 3), so
+    neither is plainly the stricter. Of its 22 labelled pairs 5 had a cannot-tell: both on 2,
+    the judge alone on 2, the owner alone on 1.
+  - `justification_supported`: the owner said yes where the judge said no 5 times, and the
+    reverse 2 times. The judge said no on 5 compared pairs and the owner said yes on all 5;
+    the owner said no on 2 compared pairs and the judge said yes on both. So no "no" from either side was
+    shared: the two do not mean the same thing by an unsupported justification. Of its 27
+    labelled pairs 6 had a cannot-tell: both on 4, the judge alone on 2.
+  - First measurement, before the second pass: `customized` 9 of 18 agreed (50%; owner yes /
+    judge no 7, the reverse 2; 4 cannot tell), `justification_supported` 12 of 17 (71%;
+    owner yes / judge no 4, the reverse 1; 10 cannot tell, the owner on 9 of them). The
+    second pass moved `customized` up and its misses from one-sided to even, and left
+    `justification_supported` where it was with more pairs answered. The second pass was
+    not independent of the first: it was made in the same queues, where his own earlier
+    answers show. What else the pane showed him then was not checked.
 - On the two checked judges the misses lean the same way: the owner said yes where the judge
   said no 2 times on each, and the reverse once on `matches_move` and never on
   `meets_case_note`.

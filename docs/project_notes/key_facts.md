@@ -703,7 +703,8 @@ verdict, stale labels, the four owner/judge counts, and how many labelled cases 
 (a count only). It reads the store and writes nothing. A judge's scores are **checked** at 10 or
 more compared labels with 80% or more agreeing (`labels.TRUST_MIN_LABELS`,
 `TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as "unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
-checked; `customized` (50% of 18) and `justification_supported` (71% of 17) are under the bar;
+checked; `customized` (65% of 17) and `justification_supported` (67% of 21) are under the bar, after the
+owner's second pass over both queues (ADR-106 has both measurements);
 `stays_on_task` has 6 labels, all agreeing, which is under the minimum. A rubric under the bar gets
 a new version file, its own `judge` pass and a fresh labelling pass (`evals/rubrics/README.md`);
 that is not done yet.
