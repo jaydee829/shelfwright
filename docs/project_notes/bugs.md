@@ -50,7 +50,13 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the completion line. The edition stays empty and the sweep plans it again. Every "did not
   answer" counts, not the 429 alone: the pass cannot tell a short outage from a long one,
   waiting costs six short runs, and not waiting is a permanent second-best fill. The fast
-  pass, the deep pass, imports and the ETL do not name a source and behave as before.
+  pass, the deep pass and the ETL do not name a source and behave as before. An import's own
+  lookup is the fast pass and is unchanged too, but an import row that gives an existing
+  work a format it has no edition for queues this same fill (`two_phase.add_read_event`),
+  so those fills now wait and give up like any other. An import is the app's largest
+  Hardcover burst, so they are the fills most likely to meet a 429: five of them giving up
+  inside ten minutes pass the `tasks-attempt-failures` floor and page (found by review of
+  PR #321, read from the code; not seen in prod).
 - **Prevention**: a batch tool that queues work for a rate-limited upstream states that
   upstream's limit and its own worst-case requests a minute, in the code, and paces to
   them; a canary of five cannot show a rate limit. A caller that catches a source's errors
