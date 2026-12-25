@@ -29,8 +29,8 @@
 >   names are `labels.OWNER_QUESTIONS` and `labels.OWNER_NAMES`. Agreement is counted over the
 >   whole experiment (`--these-runs-only` narrows it), a label older than its verdict is stale,
 >   and "checked" needs 10 compared labels, cannot-tell left out. `label` also takes
->   `--install-view`, `--refresh-view`, `--allow-changed-personas` and `--seed`. Step 5 was done
->   on the first real queues in Task 13.
+>   `--install-view`, `--refresh-view`, `--allow-changed-personas` and `--seed`. Step 5 was left
+>   to Task 13: the owner's real labels were read by `agreement` with none unreadable.
 > - **Task 8:** a work is held out by the rating of its latest rated read; the variant's pitch
 >   reasons and reading notes are blank; the manifest carries a rule version (ADR-102).
 > - **Task 9:** like for like also needs the same template and persona files.

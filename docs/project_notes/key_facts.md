@@ -700,10 +700,9 @@ link. The queues are in the MLflow UI under the runs' experiment, on its review-
 before answering, because it shows the judge's answer. After labelling, `agreement <run ids>` prints
 per question: labels compared, agreed, cannot tell (left out of both), labels without a counting
 verdict, stale labels, the four owner/judge counts, and how many labelled cases are real readers'
-(a count only). It reads the store and writes nothing. A
-judge's scores are **checked** at 10 or more compared labels with 80% or more agreeing
-(`labels.TRUST_MIN_LABELS`, `TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as
-"unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
+(a count only). It reads the store and writes nothing. A judge's scores are **checked** at 10 or
+more compared labels with 80% or more agreeing (`labels.TRUST_MIN_LABELS`,
+`TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as "unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
 checked; `customized` (50% of 18) and `justification_supported` (71% of 17) are under the bar;
 `stays_on_task` has 6 labels, all agreeing, which is under the minimum. A rubric under the bar gets
 a new version file, its own `judge` pass and a fresh labelling pass (`evals/rubrics/README.md`);
