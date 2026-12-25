@@ -9,6 +9,7 @@ scout's own session and retry rule, so the text checked is what `requests` reall
 
 from __future__ import annotations
 
+import json
 import threading
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +24,16 @@ from agentic_librarian.scouts import metadata_scout as md_scout
 KEY = "sekrit-google-books-key-0123456789"
 TITLE = "Secret Title A Reader Added"
 AUTHOR = "Someone Private"
+
+
+def _split(out: str, source: str) -> list[str]:
+    """The text lines of stdout. A failed request also prints exactly one structured
+    `scout_request_failed` line beside the text one (GH #322, test_scout_request_log.py)."""
+    text, records = [], []
+    for line in out.splitlines():
+        (records if line.startswith("{") else text).append(line)
+    assert [(r["message"], r["source"]) for r in map(json.loads, records)] == [("scout_request_failed", source)]
+    return text
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -103,7 +114,7 @@ def test_a_failed_google_books_request_prints_no_key_and_nothing_about_the_book(
     # The test is only worth something if the key and the title really were in the URL.
     assert all(f"key={KEY}" in query and "Secret+Title" in query for query in server.queries)
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [line]
+    assert _split(captured.out, "GoogleBooksScout") == [line]
     written = captured.out + captured.err + caplog.text
     for secret in (KEY, "Secret", "Private", "127.0.0.1", "volumes", "key="):
         assert secret not in written, secret
@@ -129,10 +140,11 @@ def test_a_failed_hardcover_request_still_prints_what_the_runbooks_search_for(
         scout.search(TITLE, AUTHOR)
 
     assert server.seen["/v1/graphql"] == sends
-    (line,) = capsys.readouterr().out.splitlines()
+    out = capsys.readouterr().out
+    (line,) = _split(out, "HardcoverScout")
     assert line.startswith("Warning: HardcoverScout request failed: ")
     assert wanted in line
-    assert KEY not in line and "graphql" not in line
+    assert KEY not in out and "graphql" not in out
 
 
 LEAKY = (
@@ -161,7 +173,10 @@ def test_whatever_the_errors_text_holds_only_its_class_is_printed(monkeypatch, c
 
     assert scout.search(TITLE, AUTHOR) == {}
 
-    assert capsys.readouterr().out.splitlines() == [f"Warning: GoogleBooksScout request failed: {text}"]
+    out = capsys.readouterr().out
+    assert _split(out, "GoogleBooksScout") == [f"Warning: GoogleBooksScout request failed: {text}"]
+    for secret in (KEY, "Secret", "volumes", "key="):
+        assert secret not in out, secret
 
 
 def test_a_request_that_is_answered_prints_nothing(monkeypatch, capsys, server):
