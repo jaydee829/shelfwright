@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from contextlib import suppress
 
 import requests
@@ -24,8 +25,8 @@ from agentic_librarian.core.publication_dates import (
 from agentic_librarian.core.search_log import log_audiobook_discarded
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators, scout_prompts
+from agentic_librarian.scouts.errors import RequiredSourceUnavailableError, SourceUnavailableError
 from agentic_librarian.scouts.errors import SourceSkippedError as SourceSkippedError
-from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.grounded_llm import (
     GroundedLLM,
     SchemaUnsupportedError,
@@ -69,7 +70,8 @@ except ImportError:
 
 # Retry transient HTTP failures (429 + 5xx) with bounded exponential backoff. Google Books
 # rate-limits the per-discovery enrichment burst with 429s (REC-016/REC-020); without this, a burst
-# of discoveries silently loses all REST metadata. Bounded (total=3, ~1+2+4s) and Retry-After is NOT
+# of discoveries silently loses all REST metadata. Bounded (total=3: four tries, with waits of
+# 0+2+4s, since urllib3 sends the first retry at once) and Retry-After is NOT
 # honored on purpose: a single rate-limited lookup must not stall an interactive recommendation by
 # the server-dictated delay — transient blips recover, sustained limits degrade gracefully (skip).
 _API_RETRY = Retry(
@@ -462,10 +464,12 @@ class HardcoverScout(APIScout):
         url = "https://api.hardcover.app/v1/graphql"
         data = self._make_request("POST", url, headers=headers, json={"query": query, "variables": variables})
         if not isinstance(data, dict) or ("data" not in data and "errors" not in data):
-            # `_make_request` answers {} for a timeout, a refused connection, a 401 or a 5xx.
-            # Every GraphQL answer carries `data` or `errors`, so this one is no answer at all:
-            # raised, not read as "no record" or retried as a thinner query. ScoutManager catches
-            # it per scout, so enrichment carries on without Hardcover.
+            # `_make_request` answers {} for a timeout, a refused connection, a 401, and a 429
+            # or 5xx that outlasted the session's retries. Every GraphQL answer carries `data`
+            # or `errors`, so this one is no answer at all: raised, not read as "no record" or
+            # retried as a thinner query. ScoutManager catches it per scout, so enrichment
+            # carries on without Hardcover; only a caller that names Hardcover in
+            # `collect(must_answer=...)` is told (the edition fill, GH #304).
             raise SourceUnavailableError("Hardcover did not answer (request failed, timed out or was refused)")
         if errors := data.get("errors"):
             # Hasura answers a rejected query with HTTP 200 and `errors`; without this line the
@@ -1148,7 +1152,14 @@ class ScoutManager:
         merged_data["narrator_source"] = narrators.CATALOG if source == narrators.CATALOG else narrators.MODEL
 
     def collect(
-        self, title: str, author: str, format: str = "Paperback", *, catalog: bool | None = None, **kwargs
+        self,
+        title: str,
+        author: str,
+        format: str = "Paperback",
+        *,
+        catalog: bool | None = None,
+        must_answer: Collection[str] = (),
+        **kwargs,
     ) -> list[tuple[BaseScout, dict]]:
         """Ask the registered scouts and return each one's answer, unjudged and unmerged.
 
@@ -1158,11 +1169,19 @@ class ScoutManager:
             format: The format asked for. An audiobook-only scout is not asked for another.
             catalog: True: only the catalog sources (`catalog_record`). False: only the
                 others (the model scouts). None: every scout.
+            must_answer: Names (`source_name`) of sources the caller cannot do without
+                (GH #304). Empty, the default: every failure is reported and left out.
             **kwargs: Passed to each scout's `search` (`isbn`, `edition_only`).
 
         Returns:
             (scout, answer) in priority order, for every scout that answered with something.
             A scout that failed is reported and left out, as one that found nothing is.
+
+        Raises:
+            RequiredSourceUnavailableError: A source named in `must_answer` did not answer
+                (its `search` raised `SourceUnavailableError`). The asking ends there: no
+                scout after it in priority order is asked. A named source that has no
+                record, or whose scout failed in any other way, does not raise.
         """
         found: list[tuple[BaseScout, dict]] = []
         for scout, _ in self.scouts:
@@ -1175,6 +1194,8 @@ class ScoutManager:
             try:
                 res = scout.search(title, author, format=format, **kwargs)
             except Exception as e:  # noqa: BLE001 - one scout's failure must not discard the others' data
+                if isinstance(e, SourceUnavailableError) and scout.source_name in must_answer:
+                    raise RequiredSourceUnavailableError(scout.source_name) from e
                 print(f"Warning: {scout.source_name} scout failed: {e}")
                 continue
             if res:
@@ -1209,7 +1230,8 @@ class ScoutManager:
         return sorted((place, name) for name, place in support.items())
 
     def enrich(self, title: str, author: str, format: str = "Paperback", **kwargs) -> dict:
-        """Aggregates metadata from all registered scouts."""
+        """Aggregates metadata from all registered scouts. `**kwargs` go to `collect`:
+        `must_answer` is its own, the rest reach each scout's `search`."""
         found = self.collect(title, author, format, **kwargs)
         return self.merge(found, title=title, author=author, format=format)
 

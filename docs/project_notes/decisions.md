@@ -1162,7 +1162,7 @@ This file documents key architectural decisions, their context, and trade-offs.
 - A format change **repoints** the history row to the sibling `(work_id, format)` edition (case-insensitive reuse, then `get_or_create`); the old edition is never mutated or deleted.
 - Collisions with `uq_reading_history_user_edition_date` → **409, keep both rows** (human-readable detail; whole PATCH rolls back). Pre-checks run on computed final values BEFORE any ORM mutation (autoflush — see bugs.md 2026-07-19).
 - Missing metadata on the target edition triggers an **async targeted completion pass** (`POST /internal/complete-edition/{work_id}?format=…`, existing enrich queue + OIDC gate): fast API scouts for ISBN/pages/audio on ANY format, audiobook scouts + per-narrator styles for audiobooks, and **never** `LLMTropeScout`/author-work-style scouting. Persistence via `merge_edition_and_narrators`, extracted verbatim from `persist_enriched_work`.
-- Completion-pass "empty" (including all-scouts-failed — `ScoutManager.enrich` swallows per-scout exceptions) is a FINAL 200, not a retry: the entry is already saved and a later format change re-triggers completion.
+- Completion-pass "empty" (including all-scouts-failed — `ScoutManager.enrich` swallows per-scout exceptions) is a FINAL 200, not a retry: the entry is already saved and a later format change re-triggers completion. Amended 2026-12-25 (GH #304): with one exception. When Hardcover did not answer (rate-limited, timed out, refused, its key refused) the pass stores nothing and answers "source_unavailable"; the endpoint answers 503, the queue delivers the task again, and the sixth run gives it up with `reason: hardcover_unavailable` in its completion line. A fill completed from the other sources alone was second-best and, since the operator sweep only plans empty editions, permanent (bugs.md 2026-12-25). "Empty" is still final when Hardcover answered that it has no such book.
 
 **Alternatives Considered:**
 - Mutate the edition's format in place → corrupts other users' history + collides with the unique index. Rejected outright.
@@ -1172,7 +1172,7 @@ This file documents key architectural decisions, their context, and trade-offs.
 **Consequences:**
 - Any format flip costs at most 2 API calls (+2–4 LLM calls for audiobook targets) instead of a full deep pass.
 - Orphaned editions (no history rows) are left in place as catalog objects — harmless, reused on the next flip to that format.
-- A transient all-scouts outage during completion leaves the edition metadata-less until a later format change re-triggers it (documented, deliberate; no dedicated backfill sweep).
+- A transient all-scouts outage during completion leaves the edition metadata-less until a later format change re-triggers it (documented, deliberate; no dedicated backfill sweep). Amended 2026-12-25 (GH #304): a Hardcover outage is retried for about five minutes first (above), and since PR #311 the operator sweep (`etl/edition_fill_sweep.py`) plans an edition that is still empty.
 - Legacy non-vocab format strings (e.g. "Audiobook", "e-book") remain in the catalog; the PATCH vocab-gate stops NEW junk and the edit view is a per-entry manual remedy — bulk normalization is GH #81's scope.
 
 ### ADR-062: Neutral pick removal ('Removed') + history→picks auto-resolution (2026-07-19)

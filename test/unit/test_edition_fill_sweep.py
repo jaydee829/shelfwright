@@ -12,16 +12,19 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from google.api_core.exceptions import DeadlineExceeded, PermissionDenied
 from sqlalchemy.dialects import postgresql
 
-from agentic_librarian.enrichment import tasks
+from agentic_librarian.api import internal
+from agentic_librarian.enrichment import tasks, two_phase
 from agentic_librarian.etl import edition_fill_sweep as sweep
 from agentic_librarian.etl import report_store
+from agentic_librarian.scouts import metadata_scout
+from agentic_librarian.scouts.metadata_scout import HardcoverScout
 
 QUEUE = "projects/p/locations/us-central1/queues/librarian-enrich"
 BASE = "https://librarian.example.run.app"
@@ -33,6 +36,23 @@ QUEUE_ENV = {
     "ENRICH_OIDC_AUDIENCE": BASE,
 }
 DATABASE = "db.example:5432/catalog"
+# The one moment the tool reads its clock at (`sweep._now`, replaced for every test here).
+NOW = datetime(2026, 12, 25, 2, 9, 0, tzinfo=UTC)
+# What the fake connection of the read-seam tests answers for the database's clock.
+DATABASE_NOW = datetime(2026, 12, 25, 2, 9, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The tool's clock, stopped at NOW; `reads` counts how often it was read."""
+    state = SimpleNamespace(reads=0)
+
+    def _now() -> datetime:
+        state.reads += 1
+        return NOW
+
+    monkeypatch.setattr(sweep, "_now", _now)
+    return state
 
 
 def _id(n: int) -> str:
@@ -197,6 +217,8 @@ class _Connection:
         self.sent.append(sql)
         if sql == "SHOW transaction_read_only":
             return SimpleNamespace(scalar=lambda: self.read_only)
+        if sql == "SELECT now() AS now_1":
+            return SimpleNamespace(scalar=lambda: DATABASE_NOW)
         return []
 
     def rollback(self):
@@ -211,13 +233,15 @@ def test_the_snapshot_is_read_in_a_read_only_transaction_that_is_rolled_back():
 
     snapshot = sweep.load_snapshot(SimpleNamespace(connect=lambda: connection))
 
-    assert snapshot == sweep.Snapshot(editions=(), reading_gaps=())
+    # The database's own clock comes back with the rows: the apply counts its schedule from it.
+    assert snapshot == sweep.Snapshot(editions=(), reading_gaps=(), read_at=DATABASE_NOW)
     assert connection.sent[:2] == [
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         "SHOW transaction_read_only",
     ]
-    assert len(connection.sent) == 4  # the two reads, and nothing else
+    assert len(connection.sent) == 5  # the two reads and the clock, and nothing else
     assert all(sql.startswith("SELECT ") for sql in connection.sent[2:])
+    assert connection.sent.count("SELECT now() AS now_1") == 1
     assert (connection.rolled_back, connection.committed) == (1, 0)
 
 
@@ -516,30 +540,38 @@ class _FakeClient:
         return object()
 
 
-def _task(edition: sweep.EditionState) -> tuple:
-    """Exactly what the app's own enqueue sends for this edition, with no reader attached."""
-    return (
-        QUEUE,
-        {
-            "http_request": {
-                "http_method": "POST",
-                "url": f"{BASE}/internal/complete-edition/{edition.work_id}?format={edition.format}",
-                "oidc_token": {"service_account_email": INVOKER, "audience": BASE},
-            }
-        },
-    )
+def _task(edition: sweep.EditionState, *, after: int | None = None) -> tuple:
+    """Exactly what the app's own enqueue sends for this edition, with no reader attached;
+    `after` seconds past NOW when the task is scheduled, and no schedule at all when not."""
+    task = {
+        "http_request": {
+            "http_method": "POST",
+            "url": f"{BASE}/internal/complete-edition/{edition.work_id}?format={edition.format}",
+            "oidc_token": {"service_account_email": INVOKER, "audience": BASE},
+        }
+    }
+    if after is not None:
+        task["schedule_time"] = NOW + timedelta(seconds=after)
+    return (QUEUE, task)
+
+
+def _tasks(*editions: sweep.EditionState, interval: int = 30) -> list[tuple]:
+    """One apply's tasks: the first as the app sends it, each later one `interval` after the one before."""
+    return [_task(edition, after=index * interval or None) for index, edition in enumerate(editions)]
 
 
 @pytest.fixture
 def catalog(monkeypatch):
     """The database, as the tool's one read seam returns it. `editions` and `gaps` can be
     changed between a dry run and an apply; `loads` counts the reads; `host` is the address
-    the tool believes it is connected to."""
-    state = SimpleNamespace(editions=list(SNAPSHOT.editions), gaps=[GAP], loads=0, host="db.example")
+    the tool believes it is connected to; `database_now` is the database's own clock at the read."""
+    state = SimpleNamespace(editions=list(SNAPSHOT.editions), gaps=[GAP], loads=0, host="db.example", database_now=NOW)
 
     def _load(engine):
         state.loads += 1
-        return sweep.Snapshot(editions=tuple(state.editions), reading_gaps=tuple(state.gaps))
+        return sweep.Snapshot(
+            editions=tuple(state.editions), reading_gaps=tuple(state.gaps), read_at=state.database_now
+        )
 
     def _manager():
         engine = SimpleNamespace(
@@ -598,7 +630,7 @@ def test_dry_run_then_apply_queues_one_fill_per_planned_edition(catalog, queue, 
 
     assert _apply(path, sha) == 0
 
-    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    assert queue.created == _tasks(EMPTY_EBOOK, EMPTY_AUDIOBOOK)
     assert queue.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}] * 2
     out = capsys.readouterr().out
     # Every setting the tasks are built from, before the first one is queued: a value picked
@@ -640,7 +672,7 @@ def test_an_edition_that_became_empty_after_the_dry_run_is_reported_and_not_queu
 
     assert _apply(path, sha) == 0
 
-    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    assert queue.created == _tasks(EMPTY_EBOOK, EMPTY_AUDIOBOOK)
     out = capsys.readouterr().out
     assert "Empty now but not in the report (not queued): 1" in out
     assert newcomer.edition_id in out
@@ -657,7 +689,7 @@ def test_a_second_apply_after_the_fills_ran_queues_nothing(catalog, queue, tmp_p
 
     assert _apply(path, sha) == 0
 
-    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]  # the first apply's two, no more
+    assert queue.created == _tasks(EMPTY_EBOOK, EMPTY_AUDIOBOOK)  # the first apply's two, no more
     out = capsys.readouterr().out
     assert "QUEUED 0 of 0 planned fill(s)" in out
     assert "Dropped as stale: 2" in out
@@ -792,7 +824,7 @@ def test_apply_stops_at_the_first_enqueue_that_fails_and_says_what_was_queued(ca
     assert _apply(path, sha) == 1
 
     # The second is the failed attempt; the third is never tried.
-    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    assert queue.created == _tasks(EMPTY_EBOOK, EMPTY_AUDIOBOOK)
     out = capsys.readouterr().out
     assert f"STOPPED at edition {EMPTY_AUDIOBOOK.edition_id}" in out and error.message in out
     assert "QUEUED 1 of 3 planned fill(s)" in out
@@ -829,6 +861,7 @@ def test_a_limited_dry_run_makes_a_small_first_apply_and_the_next_dry_run_plans_
     payload = json.loads(rest.read_text(encoding="utf-8"))
     assert (payload["limit"], [row["edition_id"] for row in payload["planned"]]) == (None, [EMPTY_AUDIOBOOK.edition_id])
     assert _apply(rest, sha) == 0
+    # Two applies of one fill each: each is the first of its own run, queued to run at once.
     assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
 
 
@@ -890,7 +923,7 @@ def test_a_report_from_another_database_is_refused_unless_the_operator_names_it(
 
     assert _apply(path, sha, "--accept-report-database", DATABASE) == 0
 
-    assert queue.created == [_task(EMPTY_EBOOK), _task(EMPTY_AUDIOBOOK)]
+    assert queue.created == _tasks(EMPTY_EBOOK, EMPTY_AUDIOBOOK)
 
 
 def test_a_dry_run_refuses_the_flags_that_belong_to_an_apply(catalog, queue, tmp_path, capsys):
@@ -913,3 +946,306 @@ def test_the_tool_only_runs_against_postgres(catalog, queue, tmp_path, capsys, m
     assert not path.exists()
     assert catalog.loads == 0
     assert "PostgreSQL" in capsys.readouterr().out
+
+
+# --- the apply spaces its fills (GH #304, the sweep of 2026-12-25) --------------------------------
+#
+# 35 fills queued at once ran four at a time, each asking Hardcover two or three times, and
+# Hardcover, which allows 60 requests a minute on a key the app shares, answered 429 to nine
+# requests. The apply now gives each task its own start time and Cloud Tasks holds it till then.
+
+
+def _three_empty(catalog) -> tuple[sweep.EditionState, sweep.EditionState, sweep.EditionState]:
+    third = _edition(41, format="paperback")
+    catalog.editions.append(third)
+    return EMPTY_EBOOK, EMPTY_AUDIOBOOK, third
+
+
+def test_the_apply_gives_each_fill_its_own_start_time_and_says_when_the_last_one_runs(
+    catalog, queue, clock, tmp_path, capsys
+):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    capsys.readouterr()
+    clock.reads = 0
+
+    assert _apply(path, sha) == 0
+
+    # The first is the app's own task, with no schedule; the others are that task and a time.
+    assert queue.created == [_task(editions[0]), _task(editions[1], after=30), _task(editions[2], after=60)]
+    assert [set(task) for _parent, task in queue.created] == [
+        {"http_request"},
+        {"http_request", "schedule_time"},
+        {"http_request", "schedule_time"},
+    ]
+    assert clock.reads == 1  # one reading: every time is counted from the same moment
+    out = capsys.readouterr().out
+    plan = out[: out.index("QUEUED")]
+    assert (
+        "Schedule: one fill every 30 s (--interval-seconds), the first at once (2026-12-25T02:09:00Z), "
+        "the last of 3 at 2026-12-25T02:10:00Z (1 min 0 s later)." in plan
+    )
+    assert "Hardcover requests a minute at this interval: about 4, at the worst 36; its limit is 60" in plan
+    assert f"  {editions[0].edition_id}  work {editions[0].work_id}  ebook  runs at once" in out
+    assert f"  {editions[1].edition_id}  work {editions[1].work_id}  audiobook  runs at 2026-12-25T02:09:30Z" in out
+    assert f"  {editions[2].edition_id}  work {editions[2].work_id}  paperback  runs at 2026-12-25T02:10:00Z" in out
+    closing = out[out.index("QUEUED") :]
+    assert "is still empty until its fill has run" in closing
+    assert "until the queue lists no complete-edition task" in closing
+
+
+def test_the_interval_is_the_operators_to_set_on_the_apply(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    capsys.readouterr()
+
+    assert _apply(path, sha, "--interval-seconds", "10") == 0
+
+    assert queue.created == _tasks(*editions, interval=10)
+    out = capsys.readouterr().out
+    assert "Schedule: one fill every 10 s (--interval-seconds)" in out
+    assert "the last of 3 at 2026-12-25T02:09:20Z (20 s later)." in out
+    assert "Hardcover requests a minute at this interval: about 12, at the worst 108; its limit is 60" in out
+
+
+def test_an_apply_with_nothing_left_to_queue_schedules_nothing(catalog, queue, tmp_path, capsys):
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.editions[0] = replace(EMPTY_EBOOK, isbn_13="9780000003045")
+    catalog.editions[1] = replace(EMPTY_AUDIOBOOK, audio_minutes=540, narrators=1)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == []
+    out = capsys.readouterr().out
+    assert "Schedule: nothing to queue." in out
+    assert "QUEUED 0 of 0 planned fill(s)" in out
+
+
+def test_a_stopped_apply_says_when_the_fills_it_did_queue_will_run(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    queue.succeed_first = 2
+    queue.failures = [PermissionDenied("cloudtasks.tasks.create denied")]
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 1
+
+    assert queue.created == _tasks(*editions)  # the third is the failed attempt
+    out = capsys.readouterr().out
+    assert "QUEUED 2 of 3 planned fill(s)" in out
+    assert f"  {editions[1].edition_id}  work {editions[1].work_id}  audiobook  runs at 2026-12-25T02:09:30Z" in out
+    assert f"MAY OR MAY NOT have been queued (the request failed): {editions[2].edition_id}" in out
+
+
+def test_the_dry_run_says_how_long_its_plan_takes_to_run(catalog, queue, tmp_path, capsys):
+    _three_empty(catalog)
+
+    assert sweep.main(["--report", str(tmp_path / "default.json")]) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        "Pacing: an apply starts one fill every 30 s (--interval-seconds); "
+        "the last of 3 starts 1 min 0 s after the first." in out
+    )
+    assert "Hardcover requests a minute at this interval: about 4, at the worst 36; its limit is 60" in out
+
+    assert sweep.main(["--report", str(tmp_path / "slower.json"), "--interval-seconds", "45"]) == 0
+
+    assert "one fill every 45 s (--interval-seconds); the last of 3 starts 1 min 30 s after the first." in (
+        capsys.readouterr().out
+    )
+    assert queue.created == []
+
+
+def test_a_dry_run_that_plans_nothing_has_no_pacing_to_state(catalog, queue, tmp_path, capsys):
+    catalog.editions[:] = [DETAILED_HARDCOVER]
+
+    assert sweep.main(["--report", str(tmp_path / "sweep.json")]) == 0
+
+    out = capsys.readouterr().out
+    assert "Planned (a fill is queued for each): 0" in out
+    assert "Pacing:" not in out and "Hardcover requests" not in out
+
+
+def test_the_interval_is_not_part_of_the_report(catalog, queue, tmp_path):
+    """The reviewed report, and so its SHA-256, is what it was: the gate is unchanged."""
+    default, slower = tmp_path / "default.json", tmp_path / "slower.json"
+
+    assert sweep.main(["--report", str(default)]) == 0
+    assert sweep.main(["--report", str(slower), "--interval-seconds", "45"]) == 0
+
+    assert default.read_bytes() == slower.read_bytes()
+    payload = json.loads(default.read_text(encoding="utf-8"))
+    assert payload["format_version"] == 1
+    assert payload["generated_at"] == NOW.isoformat()
+    assert not [key for key in payload if "interval" in key or "schedule" in key]
+
+
+@pytest.mark.parametrize("interval", ["0", "-30", "1", "9"])
+@pytest.mark.parametrize("mode", ["dry_run", "apply"])
+def test_an_interval_under_ten_seconds_is_refused(catalog, queue, tmp_path, capsys, interval, mode):
+    """Ten seconds is the shortest interval a sweep has gone through at (by hand, 2026-12-25):
+    12 Hardcover requests a minute as usual. It is also the longest one enqueue can take, so
+    no fill's start time is past when its task is made. The interval is not in the reviewed
+    report, so the tool itself is the only check on it."""
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    capsys.readouterr()
+
+    if mode == "apply":
+        code = _apply(path, sha, "--interval-seconds", interval)
+    else:
+        code = sweep.main(["--report", str(tmp_path / "second.json"), "--interval-seconds", interval])
+
+    assert code == 1
+    assert queue.created == []
+    assert catalog.loads == 1  # the first dry run's read only
+    assert not (tmp_path / "second.json").exists()
+    assert "--interval-seconds must be 10 or more" in capsys.readouterr().out
+
+
+def test_ten_seconds_is_the_shortest_interval_and_no_shorter_than_one_enqueue_can_take():
+    assert sweep.MIN_INTERVAL_SECONDS == 10
+    assert sweep.MIN_INTERVAL_SECONDS >= tasks.COMPLETION_ENQUEUE_ATTEMPTS * tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS
+
+
+# The schedule is absolute times, and Cloud Tasks reads them on Google's clock. The apply runs
+# in a container under WSL, whose clock falls behind after the host has slept: counted from
+# that clock, the first fills' times would already be past and Cloud Tasks would run them
+# together, as on 2026-12-25. The database's clock (Cloud SQL in prod) is read with the rows.
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    ("database_ahead", "note"),
+    [
+        pytest.param(timedelta(minutes=5), True, id="this_machine_is_five_minutes_behind"),
+        pytest.param(timedelta(seconds=11), True, id="eleven_seconds_behind"),
+        pytest.param(timedelta(seconds=3), False, id="three_seconds_behind"),
+    ],
+)
+def test_the_schedule_is_counted_from_the_databases_clock_when_this_machines_is_behind(
+    catalog, queue, tmp_path, capsys, database_ahead, note
+):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = NOW + database_ahead
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    start = NOW + database_ahead
+    late = int(database_ahead.total_seconds())
+    assert queue.created == [
+        _task(editions[0]),
+        _task(editions[1], after=late + 30),
+        _task(editions[2], after=late + 60),
+    ]
+    out = capsys.readouterr().out
+    last = start + timedelta(seconds=60)
+    assert f"the first at once ({_stamp(start)}), the last of 3 at {_stamp(last)}" in out
+    assert ("NOTE: this machine's clock (2026-12-25T02:09:00Z)" in out) is note
+    if note:
+        assert f"and the database's ({_stamp(start)}) differ" in out
+        assert "counted from the later one" in out
+
+
+def test_a_database_clock_in_another_zone_is_still_printed_and_sent_as_utc(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    # The same instant as NOW + 5 min, as a session in UTC+2 gives it.
+    catalog.database_now = (NOW + timedelta(minutes=5)).astimezone(timezone(timedelta(hours=2)))
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(editions[0]), _task(editions[1], after=330), _task(editions[2], after=360)]
+    assert [task["schedule_time"].utcoffset() for _parent, task in queue.created[1:]] == [timedelta(0)] * 2
+    out = capsys.readouterr().out
+    assert "and the database's (2026-12-25T02:14:00Z) differ" in out
+    assert "the first at once (2026-12-25T02:14:00Z), the last of 3 at 2026-12-25T02:15:00Z" in out
+
+
+def test_a_clock_that_is_ahead_of_the_databases_only_delays_the_schedule_and_is_noted(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = NOW - timedelta(hours=1)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == _tasks(*editions)
+    out = capsys.readouterr().out
+    assert "NOTE: this machine's clock (2026-12-25T02:09:00Z) and the database's (2026-12-25T01:09:00Z) differ" in out
+
+
+def test_without_a_database_clock_the_schedule_is_counted_from_this_machines(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = None
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == _tasks(*editions)
+    assert "NOTE: this machine's clock" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0, "0 s"),
+        (30, "30 s"),
+        (60, "1 min 0 s"),
+        (1020, "17 min 0 s"),
+        (3600, "1 h 0 min 0 s"),
+        (5430, "1 h 30 min 30 s"),
+    ],
+)
+def test_a_span_is_written_in_hours_minutes_and_seconds(seconds, text):
+    assert sweep.span(seconds) == text
+
+
+def test_the_default_interval_keeps_the_sweep_under_hardcovers_limit_even_at_its_worst():
+    """The arithmetic the default stands on, pinned to the constants it is made of."""
+    assert sweep.DEFAULT_INTERVAL_SECONDS == 30
+    assert sweep.HARDCOVER_REQUESTS_PER_MINUTE == 60
+    assert sweep.FILL_USUAL_HARDCOVER_REQUESTS == 2  # one search, one book request
+    # One search and up to five book requests (below), under each of up to three credits.
+    assert sweep.FILL_WORST_HARDCOVER_REQUESTS == two_phase.MAX_AUTHOR_CREDITS_ASKED * (1 + 5) == 18
+    # Two fills start a minute: 4 requests as usual, 36 at the worst, of the 60 the app shares.
+    assert sweep.hardcover_requests_per_minute(sweep.DEFAULT_INTERVAL_SECONDS) == (4, 36)
+    # While Hardcover is refusing: a fill's six deliveries each end at one request, sent four
+    # times by the HTTP retry. Two fills a minute: 48 sends a minute, still under the 60.
+    runs = internal.EDITION_FILL_GIVE_UP_AFTER_RETRIES + 1
+    sends = metadata_scout._API_RETRY.total + 1
+    assert (runs, sends, 2 * runs * sends) == (6, 4, 48)
+    # The sweep of 2026-12-25, one every 10 s by hand, went through: 12 as usual.
+    assert sweep.hardcover_requests_per_minute(10) == (12, 108)
+
+
+@pytest.mark.parametrize(("audio", "requests"), [(True, 5), (False, 3)])
+def test_hardcover_is_asked_for_one_book_at_most_five_times(monkeypatch, audio, requests):
+    """The "five" above, from the scout itself: a book query Hardcover refuses is asked again
+    with fewer parts, five times in all for an audiobook and three for any other format."""
+    scout = HardcoverScout(api_key="k")
+    sent = []
+    monkeypatch.setattr(
+        scout, "_make_request", lambda *args, **kwargs: sent.append(args) or {"errors": [{"message": "refused"}]}
+    )
+
+    assert scout._fetch_book(7, audio=audio) is None
+
+    assert len(sent) == requests

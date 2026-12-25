@@ -10,6 +10,7 @@ import pytest
 
 from agentic_librarian.enrichment import style_scout, two_phase
 from agentic_librarian.scouts import metadata_scout
+from agentic_librarian.scouts.errors import SourceUnavailableError
 
 
 class _FakeSession:
@@ -257,8 +258,10 @@ def test_a_work_with_one_author_credit_is_one_full_pass_and_no_choosing(monkeypa
     assert two_phase.complete_edition(work_id, "ebook") == "done"
 
     # Exactly the call the pass made before it knew about several credits, plus the keyword
-    # that keeps another edition's page count out.
-    assert scout_mgr.method_calls == [call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True)]
+    # that keeps another edition's page count out and the source the fill cannot do without.
+    assert scout_mgr.method_calls == [
+        call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True, must_answer=("HardcoverScout",))
+    ]
     assert [kwargs["isbn_13"] for kwargs in merged] == ["9780000000001"]
 
 
@@ -270,7 +273,9 @@ def test_only_author_credits_count_and_each_name_once(monkeypatch, merged):
     assert two_phase.complete_edition(uuid4(), "ebook") == "empty"
 
     # One name: the one-credit path, under that name.
-    assert scout_mgr.method_calls == [call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True)]
+    assert scout_mgr.method_calls == [
+        call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True, must_answer=("HardcoverScout",))
+    ]
     assert merged == []
 
 
@@ -292,7 +297,10 @@ class _Source(metadata_scout.BaseScout):
         self.kwargs.append(kwargs)
         if self._on_call:
             self._on_call()
-        return dict(self._answers.get(author, {}))
+        answer = self._answers.get(author, {})
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
 
 
 def _by(author: str, **details) -> dict:
@@ -763,3 +771,125 @@ def test_a_slow_round_that_two_catalog_sources_stand_behind_is_stored(monkeypatc
 
     assert sources.hardcover.asked == [first]
     assert [(kw["isbn_13"], kw["page_count"]) for kw in merged] == [("9780060853983", 412)]
+
+
+# --- GH #304, the 2026-12-25 sweep: a Hardcover that did not answer is not a Hardcover with nothing --
+#
+# Hardcover answered 429 to nine requests of the sweep. The manager reported each as a failed
+# scout and left it out, the fills stored what Google Books, Open Library and the model gave,
+# and answered "done". An edition with any detail is never planned by the sweep again.
+
+RATE_LIMITED = SourceUnavailableError("Hardcover did not answer (request failed, timed out or was refused)")
+
+
+def test_hardcover_is_the_one_source_a_fill_cannot_do_without():
+    assert two_phase.EDITION_FILL_MUST_ANSWER == ("HardcoverScout",)
+    assert two_phase.SOURCE_UNAVAILABLE == "source_unavailable"
+
+
+@pytest.mark.parametrize("fmt", ["audiobook", "ebook"])
+def test_a_fill_whose_hardcover_did_not_answer_stores_nothing_and_asks_no_other_source(
+    monkeypatch, merged, side_calls, caplog, fmt
+):
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
+    sources = _multi(
+        monkeypatch,
+        (REAL_AUTHOR,),
+        hardcover={REAL_AUTHOR: RATE_LIMITED},
+        google=THREE_SOURCES["google"],
+        open_library=THREE_SOURCES["open_library"],
+        model={REAL_AUTHOR: MODEL_ANSWER},
+    )
+    seen = []
+    sources.hardcover._on_call = lambda: seen.append(sources.state["open"])
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, fmt) == "source_unavailable"
+
+    # Hardcover is asked first, with no session open, and nothing after it: not the other
+    # catalog sources, and not the model, whose call is paid for on every delivery.
+    assert sources.asked() == {
+        "HardcoverScout": [REAL_AUTHOR],
+        "GoogleBooksScout": [],
+        "OpenLibraryScout": [],
+        "DirectKnowledgeScout": [],
+    }
+    assert seen == [0]
+    assert merged == []
+    assert side_calls["requested"] == []  # no style scout for a fill that did not happen
+    assert sources.state["open"] == 0
+    warning = " ".join(record.getMessage() for record in caplog.records)
+    assert str(work_id) in warning and "HardcoverScout" in warning and fmt in warning
+
+
+def test_an_outage_while_a_credit_is_being_chosen_stores_nothing_and_never_reaches_the_model(
+    monkeypatch, merged, side_calls
+):
+    """Hardcover answered under the first credit and not under the second: what the first
+    round found is not stored either, and the next delivery asks again."""
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
+    sources = _multi(
+        monkeypatch,
+        (PUBLISHER, REAL_AUTHOR),
+        hardcover={PUBLISHER: _by(REAL_AUTHOR, isbn_13="9781427215000"), REAL_AUTHOR: RATE_LIMITED},
+        google={PUBLISHER: _by(PUBLISHER, page_count=390), REAL_AUTHOR: _by(REAL_AUTHOR, page_count=400)},
+        model={PUBLISHER: MODEL_ANSWER, REAL_AUTHOR: MODEL_ANSWER},
+    )
+
+    assert two_phase.complete_edition(uuid4(), "audiobook") == "source_unavailable"
+
+    assert sources.asked() == {
+        "HardcoverScout": [PUBLISHER, REAL_AUTHOR],
+        "GoogleBooksScout": [PUBLISHER],
+        "OpenLibraryScout": [PUBLISHER],
+        "DirectKnowledgeScout": [],
+    }
+    assert merged == []
+    assert side_calls["requested"] == []
+
+
+def test_another_sources_outage_still_leaves_the_fill_to_the_sources_that_answered(monkeypatch, merged):
+    """Only Hardcover is required: it is the first choice for every field, and the others
+    are down or rate-limited often enough (Open Library pauses itself) that a fill waiting
+    on all three would rarely finish."""
+    down = SourceUnavailableError("did not answer")
+    sources = _multi(
+        monkeypatch,
+        (REAL_AUTHOR,),
+        hardcover=THREE_SOURCES["hardcover"],
+        google={REAL_AUTHOR: down},
+        open_library={REAL_AUTHOR: down},
+    )
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert sources.asked()["DirectKnowledgeScout"] == [REAL_AUTHOR]  # the stub is asked for any format
+    assert merged == [
+        _merge_of(
+            work_id,
+            "ebook",
+            isbn_13="9781427215000",
+            publication_date="2012-01-01",
+            metadata_sources=["HardcoverScout"],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "hardcover",
+    [
+        pytest.param({}, id="no_record"),
+        pytest.param({REAL_AUTHOR: KeyError("document")}, id="the_scout_broke_on_an_answer"),
+    ],
+)
+def test_a_hardcover_that_answered_with_nothing_is_filled_from_the_other_sources(monkeypatch, merged, hardcover):
+    """A book Hardcover does not hold is filled from the sources that do, as it always was;
+    so is a fill whose Hardcover scout broke on the answer it got (asking again breaks again)."""
+    _multi(monkeypatch, (REAL_AUTHOR,), hardcover=hardcover, google=THREE_SOURCES["google"])
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert merged == [_merge_of(work_id, "ebook", page_count=400, metadata_sources=["GoogleBooksScout"])]

@@ -8,7 +8,7 @@ The tool only reads: every test compares every table it reads, whole, before and
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
@@ -42,10 +42,17 @@ def engine(db_url):
     eng.dispose()
 
 
+# The moment the tool reads its own clock at. The apply counts every fill's start time from
+# the LATER of that clock and the database's; this one is later than any real database's, so
+# the expected times do not depend on when the tests run.
+NOW = datetime(2099, 1, 1, 0, 0, 0, tzinfo=UTC)
+
+
 @pytest.fixture(autouse=True)
 def _operator_env(monkeypatch, db_url):
     """The tool finds its database the way an operator's shell gives it: DATABASE_URL."""
     monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setattr(sweep, "_now", lambda: NOW)
 
 
 class _FakeClient:
@@ -172,17 +179,23 @@ def _tables(engine) -> dict[str, list[tuple]]:
         }
 
 
-def _task(ids: dict[str, str], key: str) -> tuple:
-    return (
-        QUEUE,
-        {
-            "http_request": {
-                "http_method": "POST",
-                "url": f"{BASE}/internal/complete-edition/{ids[f'work:{key}']}?format={FORMATS[key]}",
-                "oidc_token": {"service_account_email": INVOKER, "audience": BASE},
-            }
-        },
-    )
+def _task(ids: dict[str, str], key: str, *, after: int | None = None) -> tuple:
+    task = {
+        "http_request": {
+            "http_method": "POST",
+            "url": f"{BASE}/internal/complete-edition/{ids[f'work:{key}']}?format={FORMATS[key]}",
+            "oidc_token": {"service_account_email": INVOKER, "audience": BASE},
+        }
+    }
+    if after is not None:
+        task["schedule_time"] = NOW + timedelta(seconds=after)
+    return (QUEUE, task)
+
+
+def _tasks(ids: dict[str, str], keys) -> list[tuple]:
+    """One apply's tasks (GH #304): the first is the app's own task and runs at once; each
+    later one carries a start time, the default interval after the one before."""
+    return [_task(ids, key, after=index * sweep.DEFAULT_INTERVAL_SECONDS or None) for index, key in enumerate(keys)]
 
 
 def _dry_run(path: Path) -> str:
@@ -307,8 +320,10 @@ def test_apply_queues_exactly_the_planned_fills_and_writes_nothing(db_url, engin
 
     assert _apply(path, sha) == 0
 
-    assert queue.created == [_task(ids, key) for key in PLANNED]
-    assert "QUEUED 4 of 4 planned fill(s)" in capsys.readouterr().out
+    assert queue.created == _tasks(ids, PLANNED)
+    out = capsys.readouterr().out
+    assert "QUEUED 4 of 4 planned fill(s)" in out
+    assert "the first at once (2099-01-01T00:00:00Z), the last of 4 at 2099-01-01T00:01:30Z (1 min 30 s later)" in out
     assert _tables(engine) == before
 
 
@@ -329,7 +344,7 @@ def test_a_limited_dry_run_plans_the_first_editions_and_its_apply_queues_only_th
 
     assert _apply(path, report_store.sha256(path.read_bytes())) == 0
 
-    assert queue.created == [_task(ids, key) for key in PLANNED[:2]]
+    assert queue.created == _tasks(ids, PLANNED[:2])
     out = capsys.readouterr().out
     assert "QUEUED 2 of 2 planned fill(s)" in out
     assert "Empty now but not in the report (not queued): 2" in out
@@ -355,7 +370,7 @@ def test_drift_between_dry_run_and_apply_only_ever_shrinks_what_is_queued(db_url
 
     assert _apply(path, sha) == 0
 
-    assert queue.created == [_task(ids, "planned_narrated_audiobook"), _task(ids, "planned_salt_audiobook")]
+    assert queue.created == _tasks(ids, ["planned_narrated_audiobook", "planned_salt_audiobook"])
     out = capsys.readouterr().out
     assert "QUEUED 2 of 2 planned fill(s)" in out
     assert "Dropped as stale: 2" in out
@@ -450,11 +465,57 @@ def test_the_read_runs_in_a_transaction_postgres_refuses_to_write_in(db_url, eng
         seen.append(connection.execute(text("SHOW transaction_isolation")).scalar())
         return real(connection)
 
-    monkeypatch.setattr(sweep, "read_snapshot", _probe)
+    def _probe_with_clock(connection):
+        seen.append(connection.execute(text("SELECT now()")).scalar())
+        return _probe(connection)
+
+    monkeypatch.setattr(sweep, "read_snapshot", _probe_with_clock)
 
     snapshot = sweep.load_snapshot(engine)
 
+    # The clock the apply counts its schedule from is Postgres' own, with its zone: inside one
+    # transaction `now()` does not move, so the probe's reading is the snapshot's.
+    transaction_began = seen.pop(0)
+    assert snapshot.read_at == transaction_began
+    assert snapshot.read_at.tzinfo is not None
     assert seen == ["on", "repeatable read"]
     assert {e.edition_id for e in snapshot.editions if sweep.classify(e) == sweep.EMPTY} == {
         ids[key] for key in PLANNED
     }
+
+
+def test_a_machine_clock_that_is_behind_does_not_put_the_schedule_in_the_past(
+    db_url, engine, queue, tmp_path, monkeypatch, capsys
+):
+    """GH #304: the apply runs in a container whose clock can lag. Start times counted from
+    it would already be past for Cloud Tasks, which would run those fills together. They are
+    counted from the database's clock when that is the later one."""
+    ids = _seed(db_url)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    monkeypatch.setattr(sweep, "_now", lambda: datetime(2000, 1, 1, tzinfo=UTC))
+    snapshots = []
+    real = sweep.load_snapshot
+
+    def _load(engine_):
+        snapshots.append(real(engine_))
+        return snapshots[-1]
+
+    monkeypatch.setattr(sweep, "load_snapshot", _load)
+    before = _tables(engine)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    (snapshot,) = snapshots
+    database_now = snapshot.read_at
+    assert database_now.year > 2000
+    scheduled = [task.get("schedule_time") for _parent, task in queue.created]
+    assert scheduled == [None, *(database_now + timedelta(seconds=30 * index) for index in range(1, len(PLANNED)))]
+    assert [task["http_request"] for _parent, task in queue.created] == [
+        _task(ids, key)[1]["http_request"] for key in PLANNED
+    ]
+    out = capsys.readouterr().out
+    assert "NOTE: this machine's clock (2000-01-01T00:00:00Z) and the database's" in out
+    assert "counted from the later one" in out
+    assert _tables(engine) == before

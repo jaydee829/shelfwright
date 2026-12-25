@@ -254,3 +254,51 @@ def test_the_deep_enrichment_enqueue_is_one_call_with_the_clients_own_defaults(m
         tasks.enqueue_enrichment(WORK)
 
     assert fake.options == [{}]
+
+
+# --- GH #304: the sweep schedules its fills; the app's own task is what it was ---------------------
+
+
+def _completion_task(monkeypatch, **kwargs) -> dict:
+    _set_env(monkeypatch)
+    monkeypatch.setenv("ENRICH_OIDC_AUDIENCE", "https://librarian.example.run.app")
+    fake = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+    assert tasks.enqueue_edition_completion(WORK, "audiobook", **kwargs) is True
+    ((parent, task),) = fake.created
+    assert parent == "projects/p/locations/us-central1/queues/enrich"
+    assert fake.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}]
+    return task
+
+
+APP_TASK = {
+    "http_request": {
+        "http_method": "POST",
+        "url": f"https://librarian.example.run.app/internal/complete-edition/{WORK}?format=audiobook",
+        "oidc_token": {
+            "service_account_email": "queue-invoker@p.iam.gserviceaccount.com",
+            "audience": "https://librarian.example.run.app",
+        },
+    }
+}
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"schedule_time": None}], ids=["not_named", "none"])
+def test_with_no_schedule_asked_for_the_completion_task_is_exactly_the_apps_own(monkeypatch, kwargs):
+    """Whole-task equality: no `schedule_time` key at all, not one that is None."""
+    assert _completion_task(monkeypatch, **kwargs) == APP_TASK
+
+
+def test_a_scheduled_completion_task_is_the_apps_own_task_and_a_time_that_cloud_tasks_accepts(monkeypatch):
+    from google.cloud import tasks_v2
+
+    when = datetime(2026, 12, 25, 2, 9, 30, tzinfo=UTC)
+
+    task = _completion_task(monkeypatch, schedule_time=when)
+
+    assert task == {**APP_TASK, "schedule_time": when}
+    # The installed client library takes the dict as it is (no request is sent).
+    message = tasks_v2.Task(task)
+    assert message.schedule_time == when
+    assert message.http_request.url == APP_TASK["http_request"]["url"]
+    assert "schedule_time" not in tasks_v2.Task(APP_TASK)
