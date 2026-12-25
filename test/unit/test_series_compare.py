@@ -504,3 +504,104 @@ def test_describe_names_each_ruling_without_any_reader_data():
     plan = compare.plan_links([label("Cradle", 3)], [CRADLE_4], ())
     assert compare.describe(plan) == ["another_position 'Cradle' #3 vs Hardcover 'Cradle' #4: no_two_agree"]
     assert compare.describe(compare.plan_links([], [DISCWORLD])) == []
+
+
+# --- a later volume titled as its series (PR #319 review) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [None, (), (claim("Saga", 1),), (claim("Saga", 2),), (claim("Saga"),)],
+    ids=["no_answer", "no_series", "backs_hardcover", "backs_the_label", "series_only"],
+)
+def test_a_later_volume_titled_as_its_series_is_never_settled_by_sources_searched_without_the_label(claims):
+    """ "Saga (Saga, #2)": the label is the only thing that says which volume it is. Every
+    source is searched for the title without its label, "Saga", and finds volume 1, so their
+    agreement on position 1 is one mistake made twice, not two voices. Nothing is stored."""
+    plan = compare.plan_links([label("Saga", 2)], [hc("Saga", 1, 77)], claims, title="Saga (Saga, #2)")
+
+    assert plan.links == ()
+    assert outcomes(plan) == [(ANOTHER_POSITION, "saga", NO_TWO_AGREE)]
+    assert plan.withheld is True
+
+
+def test_an_omnibus_titled_as_its_series_is_not_settled_either():
+    plan = compare.plan_links(
+        [label("Mistborn", 1, end=3)],
+        [hc("Mistborn", 1, 88)],
+        (claim("Mistborn", 1),),
+        title="Mistborn (Mistborn, #1-3)",
+    )
+    assert plan.links == ()
+    assert outcomes(plan) == [(ANOTHER_POSITION, "mistborn", NO_TWO_AGREE)]
+
+
+@pytest.mark.parametrize(
+    ("title", "entry", "hardcover", "claims", "outcome"),
+    [
+        # The first volume: searched without its label it IS the book the sources find.
+        ("Saga (Saga, #1)", label("Saga", 1), hc("Saga", 2, 77), (claim("Saga", 2),), LABEL_OUTVOTED),
+        # A title that is not the series' name: the sources were asked for this very book.
+        ("Blackflame (Cradle, #4)", label("Cradle", 4), hc("Cradle", 3, 2001), (claim("Cradle", 3),), LABEL_OUTVOTED),
+        (
+            "Blackflame (Cradle, #4)",
+            label("Cradle", 4),
+            hc("Cradle", 3, 2001),
+            (claim("Cradle", 4),),
+            HARDCOVER_OUTVOTED,
+        ),
+        # An article and a kind word do not make it another name: "The Saga Series (Saga, #2)".
+        (
+            "The Cradle Series (Cradle, #2)",
+            label("Cradle", 2),
+            hc("Cradle", 1, 2001),
+            (claim("Cradle", 1),),
+            NO_TWO_AGREE,
+        ),
+        # No title given (a caller that has none): the vote as it always was.
+        (None, label("Saga", 2), hc("Saga", 1, 77), (claim("Saga", 1),), LABEL_OUTVOTED),
+    ],
+    ids=["first_volume", "another_title_outvoted", "another_title_backed", "folded_name", "no_title"],
+)
+def test_the_rule_touches_only_a_later_volume_whose_title_is_its_series_name(title, entry, hardcover, claims, outcome):
+    plan = compare.plan_links([entry], [hardcover], claims, title=title)
+    assert [ruling.outcome for ruling in plan.rulings] == [outcome]
+
+
+def test_a_series_named_like_the_title_that_hardcover_does_not_list_is_still_voted_on():
+    """The rule is about a disputed POSITION. "Another series" keeps its vote: whether the
+    book is in a series of that name does not depend on which volume the search found."""
+    plan = compare.plan_links(
+        [label("Saga", 2)], [hc("Image Comics Presents", 5, 99)], (claim("Saga", 2),), title="Saga (Saga, #2)"
+    )
+    assert [ruling.outcome for ruling in plan.rulings] == [SECOND_NAME]
+
+
+# --- which Open Library subjects the vote needs (shared by the fast pass and the backfill) ----------
+
+
+def _record(work=(), editions=(), key="/works/OL1W"):
+    return {"work_key": key, "work": [{"name": n, "position": p} for n, p in work], "editions": list(editions)}
+
+
+def test_subjects_are_wanted_only_for_another_series_nothing_bears_on():
+    entry = label("Rivers of London", 1)
+    # The label names a series Hardcover does not list and Open Library's record is silent.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record()) == "/works/OL1W"
+    # A claim about the label's series, or about one of Hardcover's, already speaks to it.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(work=[("Rivers of London", 1)])) is None
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(editions=["Peter Grant #1"])) is None
+    # Junk edition text is not Open Library speaking to the dispute.
+    assert compare.subjects_wanted([entry], [PETER_GRANT], _record(editions=["Painted Edges Paperback"])) == (
+        "/works/OL1W"
+    )
+
+
+def test_subjects_are_never_wanted_for_a_disputed_position_or_without_a_dispute():
+    # A subject names a series and cannot settle a position.
+    assert compare.subjects_wanted([label("Cradle", 3)], [CRADLE_4], _record()) is None
+    assert compare.subjects_wanted([label("Discworld", 8)], [DISCWORLD, CITY_WATCH], _record()) is None
+    assert compare.subjects_wanted([], [DISCWORLD], _record()) is None
+    assert compare.subjects_wanted([label("Cradle", 3)], None, _record()) is None
+    # No record, or one that gave no answer: the source is not asked again.
+    assert compare.subjects_wanted([label("Rivers of London", 1)], [PETER_GRANT], None) is None

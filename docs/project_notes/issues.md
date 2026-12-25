@@ -1172,3 +1172,14 @@ This file tracks work history and ticket references.
   readers; three off-by-default switches for candidate changes (Critic verdict, Explorer list,
   Interactions API).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-24 - GH #300: series links backfill tool and link corrections (ADR-105)
+- **Status**: In review (branch `feat/300-links-backfill`). Second PR of slice 1; the first
+  (PR #317, tables and the write path) is merged and live.
+- **Description**: `scripts/backfill_series_links.py` gives existing works their series links
+  through a reviewed report (Hardcover under every Author credit, the title's label, Open
+  Library on a disagreement; answers checkpointed), and corrects or removes one work's link
+  through the same gate. No migration. The prod dry run and apply are separate owner
+  approvals (`docs/runbooks/series-links-backfill.md`). Next: series merge and the rulings
+  file; then "does order matter".
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300

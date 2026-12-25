@@ -11,7 +11,7 @@ from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
-from sqlalchemy.exc import SAWarning, SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SAWarning, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
@@ -412,6 +412,10 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
     usable. (If the SAVEPOINT statement itself fails, the connection is gone and the next
     statement of the caller says so.)
 
+    The writer bounds how long its writes wait for a lock on the two tables
+    (`series_service.SERIES_LOCK_WAIT`; the links backfill's apply locks them). A write that
+    gives up is one WARNING naming the work, and the book is stored without its links.
+
     The one exception is an `SAWarning`: the test suite turns it into an error on purpose
     (CLAUDE.md, "warnings are errors"), and caught here it would become a log line no test
     fails on. It is raised. In production a warning is not an exception and never gets here."""
@@ -424,6 +428,18 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
             series_service.write_work_links(session, work.id, list(links))
     except SAWarning:
         raise
+    except OperationalError as error:
+        if getattr(error.orig, "pgcode", None) != series_service.LOCK_NOT_AVAILABLE:
+            logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
+            return
+        # Not a fault: the writer gave up waiting for a lock (the savepoint's rollback also
+        # undid its lock timeout). One line, the work's id only.
+        logger.warning(
+            "series links not stored for work %s: the series tables were locked for more than %s (a links "
+            "backfill apply is running); the book is kept and the next links backfill links it",
+            work.id,
+            series_service.SERIES_LOCK_WAIT,
+        )
     except Exception:  # noqa: BLE001 - see the docstring
         logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
 

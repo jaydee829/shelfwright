@@ -404,6 +404,36 @@ def test_a_failed_series_write_is_rolled_back_to_its_savepoint_and_the_book_is_k
     assert f"series links not stored for work {work.id}" in caplog.text
 
 
+def test_a_lock_on_the_series_tables_costs_the_book_its_links_and_one_warning_names_the_work(monkeypatch, caplog):
+    """The links backfill's apply holds both tables. The writer gives up after a few seconds
+    (`service.SERIES_LOCK_WAIT`): the book is stored, without its links, and ONE warning says
+    which work (an id: catalog data) and why. No traceback: nothing is broken."""
+    from sqlalchemy.exc import OperationalError
+
+    log: list = []
+    timeout = Exception("canceling statement due to lock timeout")
+    timeout.pgcode = "55P03"
+    monkeypatch.setattr(
+        series_service,
+        "write_work_links",
+        MagicMock(side_effect=OperationalError("INSERT INTO work_series", {}, timeout)),
+    )
+    work = MagicMock(id=uuid4())
+
+    with caplog.at_level("WARNING", logger=persist.logger.name):
+        persist._store_series_links(_session(log), work, {"work_series": [object()]})  # does not raise
+
+    assert log == ["savepoint", "rolled back"]
+    [record] = [r for r in caplog.records if "series links" in r.getMessage()]
+    assert record.levelname == "WARNING"
+    assert record.exc_info is None
+    assert record.getMessage() == (
+        f"series links not stored for work {work.id}: the series tables were locked for more than "
+        f"{series_service.SERIES_LOCK_WAIT} (a links backfill apply is running); the book is kept and the next "
+        "links backfill links it"
+    )
+
+
 def test_a_sqlalchemy_warning_from_the_writer_is_never_swallowed(monkeypatch):
     """Suite policy: SAWarning is an error (it has found a real bug twice). Raised inside the
     writer it must fail the test that provoked it, not turn into a log line: the catch-all
@@ -448,3 +478,37 @@ def test_the_flush_comes_before_the_savepoint_when_all_is_well(monkeypatch):
     persist._store_series_links(session, MagicMock(id=uuid4()), {"work_series": [object()]})
 
     assert order == ["flush", "savepoint", "write", "released"]
+
+
+# --- a later volume titled as its series (PR #319 review; the rule is series/compare.py's) ------------
+
+SAGA_1 = {"series_id": 77, "name": "Saga", "position": 1, "details": "1", "compilation": False}
+
+
+def test_a_later_volume_titled_as_its_series_stores_nothing_though_both_sources_say_volume_one(subjects, caplog):
+    """An import row "Saga (Saga, #2)": the scouts search for "Saga" and both find volume 1.
+    Before, Open Library "outvoted" the label and the book was stored as Saga #1."""
+    record = {"work_key": "/works/OL1W", "work": [{"name": "Saga", "position": "1"}], "editions": []}
+    row = _row("Saga (Saga, #2)", series_links=[SAGA_1], open_library_series=record)
+
+    with caplog.at_level("WARNING", logger=two_phase.logger.name):
+        two_phase._plan_series(row)
+
+    assert row["work_series"] == []
+    assert subjects["calls"] == []
+    assert "1 series dispute(s) left open for 'Saga (Saga, #2)'" in caplog.text
+
+
+def test_every_other_disputed_position_is_voted_on_as_before(subjects):
+    """The first volume of a self-titled series, and a volume with a title of its own."""
+    record = {"work_key": "/works/OL1W", "work": [{"name": "Saga", "position": "2"}], "editions": []}
+    first = _row(
+        "Saga (Saga, #1)", series_links=[{**SAGA_1, "position": 2, "details": "2"}], open_library_series=record
+    )
+    two_phase._plan_series(first)
+    assert _stored(first) == [("Saga", Decimal("2"), HARDCOVER, None, 77)]
+
+    cradle = {"work_key": "/works/OL2W", "work": [{"name": "Cradle", "position": "4"}], "editions": []}
+    named = _row("Blackflame (Cradle, #3)", series_links=[CRADLE_4], open_library_series=cradle)
+    two_phase._plan_series(named)
+    assert _stored(named) == [("Cradle", Decimal("4"), HARDCOVER, None, 2001)]

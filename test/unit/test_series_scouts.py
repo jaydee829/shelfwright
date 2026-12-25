@@ -599,3 +599,21 @@ def test_work_subjects_failure_raises_and_pauses_like_every_open_library_call():
     with pytest.raises(SourceSkippedError):
         scout.work_subjects("/works/OL5738148W")
     assert len(sent) == 1
+
+
+# --- Hardcover's own id of the book (the links backfill reports it; nothing stores it) --------------
+
+
+def test_the_record_names_hardcovers_book_and_the_merge_does_not_keep_it(monkeypatch):
+    """The design's question 10: Hardcover's book id is recorded in the backfill's report, so
+    two works that resolve to one book can be listed. It is not stored on the work."""
+    scout, _recorder = _hardcover(monkeypatch, _search_response(book_id=446212), _book_response())
+
+    record = scout.search(TITLE, AUTHOR, format="paperback")
+
+    assert record["hardcover_book_id"] == 446212
+
+    manager = md_scout.ScoutManager()
+    scout, _recorder = _hardcover(monkeypatch, _search_response(book_id=446212), _book_response())
+    manager.register_scout(scout)
+    assert "hardcover_book_id" not in manager.enrich(TITLE, AUTHOR, format="paperback")

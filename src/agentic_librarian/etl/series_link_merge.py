@@ -35,9 +35,9 @@ tables and nothing here may touch them (test_series_pre_migration_db.py runs the
 the apply with both tables dropped). Every statement names its columns (the service's).
 
 Residuals:
-- A wrong link blocks a merge that is right, and until the series backfill tool has a
-  reviewed link-correction operation nothing but a hand-written statement corrects a link.
-  The conflict line says so.
+- A wrong link blocks a merge that is right. It is corrected through the links backfill
+  tool's reviewed corrections (etl/series_backfill.py, `--corrections`; ADR-105), and the
+  merge is planned again afterwards. The conflict line says a correction is needed.
 - Rule 1 keeps a protected link that has NO position over a weaker link that has one, and
   the position is then lost with the deleted link (the report line shows both). That is an
   operator's link, and also a settled one (`agreed_with` set): the rule is on the rank, not

@@ -38,6 +38,8 @@ TWO OF THREE. On a disagreement Open Library is the third source (`names.open_li
 |                  | lists SEVERAL series under the label's    |                                                |                      |
 |                  | key (which of them would be rewritten?)   |                                                |                      |
 | either           | no answer (`claims is None`)              | NOTHING for the book, for now                  | `NOT_SETTLED`        |
+| another position | anything, when the book is a later volume | NOTHING for the book                           | `NO_TWO_AGREE`       |
+|                  | TITLED AS ITS SERIES ("Saga (Saga, #2)")  |                                                |                      |
 
 "Nothing for the book" is none of its links, Hardcover's undisputed ones included: a dispute
 nobody can settle is also a sign that one record may be the wrong book. The exception is a
@@ -56,7 +58,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from agentic_librarian.series.names import OPEN_LIBRARY, SeriesClaim, SeriesLink
+from agentic_librarian.series.names import (
+    MAX_NAME_CHARS,
+    OPEN_LIBRARY,
+    SeriesClaim,
+    SeriesLink,
+    series_key,
+    subjects_work_key,
+)
 
 ANOTHER_POSITION = "another_position"
 ANOTHER_SERIES = "another_series"
@@ -150,6 +159,26 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
     return disputes
 
 
+def subjects_wanted(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink] | None, record: object) -> str | None:
+    """The Open Library work whose subjects the vote needs, or None: the ONE request the vote
+    can add to what the scouts already fetched. One rule for the fast pass and the backfill.
+
+    Wanted only when the label names a series Hardcover does not list for the book ("another
+    series") and no claim of the record is about the label's series or one of Hardcover's
+    (`names.subjects_work_key`). Never for "another position": a subject names a series and
+    cannot settle a position.
+
+    Args:
+        label: The label's entries.
+        hardcover: Hardcover's links; None or empty is no answer, so nothing is disputed.
+        record: `OpenLibraryScout`'s `open_library_series` for a record the guard accepted.
+    """
+    in_dispute = {d.label.key for d in find_disputes(label, hardcover or []) if d.kind == ANOTHER_SERIES}
+    if not in_dispute:
+        return None
+    return subjects_work_key(record, in_dispute | {link.key for link in hardcover or []})
+
+
 def _backs(claim: SeriesClaim, link: SeriesLink) -> bool:
     """Whether a claim of Open Library's supports a link: the same series, and, when the
     claim gives a position, the link a single volume, at that number if it has one. A
@@ -178,10 +207,29 @@ def _names_hardcovers(claim: SeriesClaim, link: SeriesLink) -> bool:
     return not link.is_compilation and link.position_end is None and claim.position == link.position
 
 
-def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None) -> str:
+def titled_as_its_series(title: object, entry: SeriesLink) -> bool:
+    """Whether a book's title, without its label, is the name of the label's own series while
+    the label says it is NOT the first single volume: "Saga (Saga, #2)", "Mistborn (Mistborn,
+    #1-3)". Every source is searched for the title without its label (`record_guard.
+    search_title`), so for such a book they are all asked for "Saga" and all find volume 1:
+    what they say about the position is about another book."""
+    if not isinstance(title, str) or len(title) > 2 * MAX_NAME_CHARS:
+        return False
+    cut = title.rstrip().rfind("(")
+    if cut <= 0 or series_key(title[:cut]) != entry.key:
+        return False
+    return not (entry.position == 1 and entry.position_end is None and not entry.is_compilation)
+
+
+def _rule(dispute: Dispute, claims: Sequence[SeriesClaim] | None, title: object = None) -> str:
+    entry = dispute.label
+    if dispute.kind == ANOTHER_POSITION and titled_as_its_series(title, entry):
+        # No source was asked about THIS volume, so no two of them can agree about it,
+        # whatever they say and whether or not Open Library answered (asking again would
+        # ask the same question). Nothing is stored; the book is for the owner.
+        return NO_TWO_AGREE
     if claims is None:
         return NOT_SETTLED
-    entry = dispute.label
     if dispute.kind == ANOTHER_POSITION:
         # The series is not in question, so only a claim that gives a position says anything.
         placed = [claim for claim in claims if claim.position is not None]
@@ -210,6 +258,8 @@ def plan_links(
     label: Sequence[SeriesLink],
     hardcover: Sequence[SeriesLink] | None,
     claims: Sequence[SeriesClaim] | None = None,
+    *,
+    title: object = None,
 ) -> SeriesPlan:
     """The series links to store for one book.
 
@@ -218,6 +268,8 @@ def plan_links(
         hardcover: Hardcover's links (`names.hardcover_links`). None or empty is no answer.
         claims: Open Library's series for the book (`names.open_library_claims`); None when
             it gave no answer. Read only when there is a dispute.
+        title: The book's title as stored, label included. With it, a disputed position of
+            a later volume titled as its series is never settled (`titled_as_its_series`).
     """
     label = list(label)
     if not hardcover:
@@ -247,7 +299,7 @@ def plan_links(
     disputes = find_disputes(label, hardcover)
     if not disputes:
         return SeriesPlan(tuple(links))
-    rulings = tuple(Ruling(dispute, _rule(dispute, claims)) for dispute in disputes)
+    rulings = tuple(Ruling(dispute, _rule(dispute, claims, title)) for dispute in disputes)
     an_entry_agrees = len(disputes) < len(label)
     if any(ruling.outcome in OPEN_OUTCOMES for ruling in rulings) and not an_entry_agrees:
         return SeriesPlan((), rulings)
