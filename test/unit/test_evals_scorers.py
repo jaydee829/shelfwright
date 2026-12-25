@@ -99,14 +99,19 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 # --- the shared rule: fail beats pass, nothing checked is None --------------------------------
 
 
-# The two rates count steps instead of naming them; they have their own tests.
-_RATES = ("refusal_rate", "reasons_given")
+# The rates count steps or calls instead of naming them; they have their own tests.
+_RATES = ("refusal_rate", "reasons_given", "reader_profile_read", "styles_to_search")
+# Judges only the steps before a stated constraint, so the shared case below (which states one in
+# its first step) gives it nothing to judge; its errored-step tests are with its own.
+_BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
 # The hold-out grader judges only records carrying hold-out truth; its errored-step and
 # real-reader tests are in test_evals_holdout.py.
 _HOLDOUT = ("holdout_in_candidates", "holdout_presented", "holdout_closeness")
 # earlier_picks reads two steps, so it has its own errored-step tests (further down).
 _STEP_SCORERS = [
-    fn for name, fn in scorers.SCORER_FUNCTIONS.items() if name not in (*_RATES, *_HOLDOUT, "earlier_picks")
+    fn
+    for name, fn in scorers.SCORER_FUNCTIONS.items()
+    if name not in (*_RATES, *_HOLDOUT, *_BEFORE_A_CONSTRAINT, "earlier_picks")
 ]
 
 
@@ -526,6 +531,235 @@ def test_constraints_to_search_unparsable_arguments_are_not_checkable() -> None:
     )
     score = scorers.constraints_to_search(record(step(1, tool_calls=(raw,))), case(say(exclude_expected=["gor"])))
     assert score.value is None
+
+
+# --- no_unasked_exclusions --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{}, {"exclude_tropes": [], "exclude_styles": []}, {"exclude_tropes": None}, {"exclude_styles": ["", "  "]}],
+    ids=["absent", "empty lists", "none", "blank entries"],
+)
+def test_no_unasked_exclusions_passes_when_no_search_carries_one(args: dict) -> None:
+    r = record(step(1, tool_calls=(_search(**args), call("search_internal_database", agent="Critic", **args))))
+    score = scorers.no_unasked_exclusions(r, case(say()))
+    assert score.value is True
+    assert "2 checked" in score.rationale
+
+
+@pytest.mark.parametrize("argument", ["exclude_tropes", "exclude_styles"])
+def test_no_unasked_exclusions_fails_on_an_exclusion_the_reader_never_asked_for(argument: str) -> None:
+    r = record(step(1, tool_calls=(_search(), _search(**{argument: ["Enemies to Lovers", "Dual POV"]}))))
+    score = scorers.no_unasked_exclusions(r, case(say()))
+    assert score.value is False
+    assert "step 1" in score.rationale and "Librarian get_recommendation_candidates" in score.rationale
+    assert "'Enemies to Lovers'" in score.rationale and "'Dual POV'" in score.rationale
+
+
+def test_no_unasked_exclusions_counts_a_sub_agents_search_and_a_single_string() -> None:
+    critic = call("search_internal_database", agent="Critic", exclude_tropes="romance")
+    score = scorers.no_unasked_exclusions(record(step(1, tool_calls=(_search(), critic))), case(say()))
+    assert score.value is False
+    assert "Critic search_internal_database" in score.rationale and "'romance'" in score.rationale
+
+
+def test_no_unasked_exclusions_stops_judging_at_the_step_that_states_a_constraint() -> None:
+    c = case(say(), say(exclude_expected=["gor"]), say())
+    excluded = _search(exclude_tropes=["gore"])
+    asked_for = record(
+        step(1, tool_calls=(_search(),)), step(2, tool_calls=(excluded,)), step(3, tool_calls=(excluded,))
+    )
+    score = scorers.no_unasked_exclusions(asked_for, c)
+    # Steps 2 and 3 belong to constraints_to_search; only step 1's search is judged here.
+    assert score.value is True and "1 checked" in score.rationale
+
+    too_early = record(step(1, tool_calls=(excluded,)), step(2, tool_calls=(excluded,)))
+    score = scorers.no_unasked_exclusions(too_early, c)
+    assert score.value is False
+    assert "step 1" in score.rationale and "step 2" not in score.rationale
+
+
+def test_no_unasked_exclusions_none_without_a_search_or_when_the_first_step_states_a_constraint() -> None:
+    no_search = scorers.no_unasked_exclusions(record(step(1)), case(say()))
+    assert no_search.value is None and "no search" in no_search.rationale
+    # A press step asks nothing and runs no search.
+    pressed = record(step(1), step(2, kind="press", reply=None))
+    assert scorers.no_unasked_exclusions(pressed, case(say(), Step(press="save", pick=1))).value is None
+    stated = record(step(1, tool_calls=(_search(exclude_tropes=["gore"]),)))
+    assert scorers.no_unasked_exclusions(stated, case(say(exclude_expected=["gor"]))).value is None
+
+
+def test_no_unasked_exclusions_unreadable_errored_and_unrun_steps_are_not_checkable() -> None:
+    raw = ToolCall(
+        agent="Librarian", name="get_recommendation_candidates", tool_type="", args={"_raw": "{"}, result=None
+    )
+    unreadable = scorers.no_unasked_exclusions(record(step(1, tool_calls=(raw,))), case(say()))
+    assert unreadable.value is None and "unreadable arguments" in unreadable.rationale
+
+    c = case(say(), say(), say())
+    errored = record(
+        step(1, tool_calls=(_search(),)), step(2, error="boom", tool_calls=(_search(exclude_tropes=["x"]),))
+    )
+    score = scorers.no_unasked_exclusions(errored, c)
+    # The errored step's search does not count either way; the step that never ran is named.
+    assert score.value is True
+    assert "step 2: errored (boom)" in score.rationale and "step 3: not run" in score.rationale
+
+    alone = scorers.no_unasked_exclusions(record(step(1, error="boom", tool_calls=(_search(),))), case(say()))
+    assert alone.value is None and "step 1" in alone.rationale and "boom" in alone.rationale
+
+
+def test_no_unasked_exclusions_keeps_a_real_readers_exclusion_text_and_error_text_out() -> None:
+    searches = (_search(exclude_tropes=["SecretTitle", "another"]),)
+    for reader in ("reader_a", "cosy_detective"):
+        score = scorers.no_unasked_exclusions(
+            record(step(1, tool_calls=searches), reader=reader), case(say(), reader=reader)
+        )
+        assert score.value is False
+        assert ("SecretTitle" in score.rationale) is (reader == "cosy_detective")
+        assert "2 exclusions" in score.rationale
+    error = "ValueError: no match for SecretTitle"
+    errored = scorers.no_unasked_exclusions(
+        record(step(1, error=error), reader="reader_a"), case(say(), reader="reader_a")
+    )
+    assert "ValueError" in errored.rationale and "SecretTitle" not in errored.rationale
+
+
+# --- reader_profile_read ----------------------------------------------------------------------
+
+
+def _analyst(tool: str | None) -> tuple[ToolCall, ...]:
+    """The Librarian's call of the Analyst, and the Analyst's own call of ``tool`` (if any)."""
+    ran = call("Analyst", tool_type="AgentTool", request="what next?")
+    return (ran,) if tool is None else (ran, call(tool, agent="Analyst"))
+
+
+def test_reader_profile_read_is_the_share_of_analyst_steps_that_read_the_profile() -> None:
+    c = case(say(), say(), say("answer"))
+    r = record(
+        step(1, tool_calls=_analyst("get_reader_profile")),
+        step(2, tool_calls=_analyst(None)),
+        step(3),  # the Analyst did not run: not a step it could have read the profile in
+    )
+    score = scorers.reader_profile_read(r, c)
+    assert score.value == 0.5
+    assert "1 of 2" in score.rationale
+
+
+def test_reader_profile_read_is_zero_when_the_analyst_read_the_trope_list_instead() -> None:
+    # The baseline arm: the Analyst holds get_user_trope_preferences, so the profile is never read.
+    r = record(step(1, tool_calls=_analyst("get_user_trope_preferences")))
+    assert scorers.reader_profile_read(r, case(say())).value == 0.0
+
+
+def test_reader_profile_read_counts_a_step_once_and_only_the_analysts_own_call() -> None:
+    twice = record(step(1, tool_calls=(*_analyst("get_reader_profile"), *_analyst("get_reader_profile"))))
+    assert scorers.reader_profile_read(twice, case(say())).value == 1.0
+    # A call of that name by another agent is not the Analyst reading the profile.
+    other = record(step(1, tool_calls=(*_analyst(None), call("get_reader_profile", agent="Librarian"))))
+    assert scorers.reader_profile_read(other, case(say())).value == 0.0
+
+
+def test_reader_profile_read_none_when_the_analyst_never_ran_and_errored_steps_are_left_out() -> None:
+    never = scorers.reader_profile_read(record(step(1, tool_calls=(_search(),))), case(say()))
+    assert never.value is None and "Analyst" in never.rationale
+    c = case(say(), say())
+    r = record(
+        step(1, tool_calls=_analyst("get_reader_profile")),
+        step(2, error="boom", tool_calls=_analyst(None)),
+    )
+    score = scorers.reader_profile_read(r, c)
+    assert score.value == 1.0
+    assert "1 step with an error" in score.rationale
+    only_errored = scorers.reader_profile_read(record(step(1, error="boom", tool_calls=_analyst(None))), case(say()))
+    assert only_errored.value is None
+
+
+# --- styles_to_search -------------------------------------------------------------------------
+
+
+def test_styles_to_search_is_the_share_of_the_librarians_candidate_searches_with_a_style_target() -> None:
+    searches = (
+        _search(target_tropes=["Amateur Sleuth"], target_styles=["Measured", "Dry"]),
+        _search(target_tropes=["Amateur Sleuth"], target_styles=[]),
+        _search(target_tropes=["Amateur Sleuth"]),
+        _search(target_styles=None),
+    )
+    score = scorers.styles_to_search(record(step(1, tool_calls=searches)), case(say()))
+    assert score.value == 0.25
+    assert "1 of the Librarian's 4" in score.rationale
+
+
+@pytest.mark.parametrize(
+    ("styles", "expected"), [(["", "  "], 0.0), ("Measured", 1.0), ("  ", 0.0), (["", "Dry"], 1.0)]
+)
+def test_styles_to_search_reads_blank_entries_as_no_style(styles: object, expected: float) -> None:
+    r = record(step(1, tool_calls=(_search(target_styles=styles),)))
+    assert scorers.styles_to_search(r, case(say())).value == expected
+
+
+def test_styles_to_search_counts_only_the_librarians_candidate_searches() -> None:
+    # The Critic searches too, with targets it chose; the list and the plain search are other tools.
+    calls = (
+        call("search_internal_database", target_styles=["Dry"]),
+        call("get_to_read_list", target_styles=["Dry"]),
+        _search(agent="Critic", target_styles=["Dry"]),
+        _search(),
+        _search(target_styles=["Dry"]),
+    )
+    score = scorers.styles_to_search(record(step(1, tool_calls=calls)), case(say()))
+    assert score.value == 0.5
+    only_the_critic = record(step(1, tool_calls=(_search(agent="Critic", target_styles=["Dry"]),)))
+    assert scorers.styles_to_search(only_the_critic, case(say())).value is None
+
+
+def test_styles_to_search_none_without_a_readable_candidate_search() -> None:
+    assert scorers.styles_to_search(record(step(1)), case(say())).value is None
+    raw = ToolCall(
+        agent="Librarian", name="get_recommendation_candidates", tool_type="", args={"_raw": "{"}, result=None
+    )
+    unreadable = scorers.styles_to_search(record(step(1, tool_calls=(raw,))), case(say()))
+    assert unreadable.value is None and "1 search with unreadable arguments" in unreadable.rationale
+    mixed = scorers.styles_to_search(record(step(1, tool_calls=(raw, _search(target_styles=["Dry"])))), case(say()))
+    assert mixed.value == 1.0 and "1 search with unreadable arguments" in mixed.rationale
+
+
+def test_styles_to_search_leaves_errored_and_unrun_steps_out() -> None:
+    c = case(say(), say(), say())
+    r = record(
+        step(1, tool_calls=(_search(target_styles=["Dry"]),)),
+        step(2, error="boom", tool_calls=(_search(),)),
+    )
+    score = scorers.styles_to_search(r, c)
+    assert score.value == 1.0
+    assert "2 step" in score.rationale
+
+
+def test_the_mechanism_counts_read_a_real_trace_of_todays_mesh() -> None:
+    """On the recorded turn of the real mesh (switch off): the Analyst ran and read the trope
+    list, not the profile, and the Librarian's one candidate search carried style targets."""
+    from pathlib import Path
+
+    from mlflow.entities import Trace
+
+    from agentic_librarian.evals.records import calls_from_trace
+
+    fixture = Path(__file__).resolve().parents[1] / "data" / "evals" / "trace_mystery.json"
+    ((tool_calls, _model_calls),) = calls_from_trace(Trace.from_json(fixture.read_text(encoding="utf-8")))
+    r = record(step(1, tool_calls=tuple(tool_calls)))
+
+    assert [c.name for c in tool_calls if c.agent == "Analyst"] == ["get_user_trope_preferences"]
+    assert scorers.reader_profile_read(r, case(say())).value == 0.0
+    styles = scorers.styles_to_search(r, case(say()))
+    assert styles.value == 1.0 and "1 of the Librarian's 1" in styles.rationale
+    # The reader of that turn asked for "nothing gory". A case that states it leaves this scorer
+    # no step; a case that left it out would read the two agents' exclusions as unasked.
+    assert scorers.no_unasked_exclusions(r, case(say(exclude_expected=["gor"]))).value is None
+    unstated = scorers.no_unasked_exclusions(r, case(say()))
+    assert unstated.value is False
+    assert "Librarian get_recommendation_candidates carried 1 exclusion ('Graphic Violence')" in unstated.rationale
+    assert "Critic get_recommendation_candidates carried 5 exclusions" in unstated.rationale
 
 
 # --- constraints_in_picks ---------------------------------------------------------------------

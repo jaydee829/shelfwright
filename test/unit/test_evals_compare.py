@@ -280,6 +280,11 @@ def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
     assert compare.DIRECTIONS["cost_usd_per_step"] == compare.LOWER
     assert compare.DIRECTIONS["seconds_per_step"] == compare.LOWER
     assert compare.DIRECTIONS["holdout_closeness"] == compare.HIGHER
+    assert compare.DIRECTIONS["no_unasked_exclusions"] == compare.HIGHER
+    # Mechanism counts (GH #258): they say whether the profile was read and used, not whether
+    # the picks were better, so a change is never called better or worse.
+    assert "reader_profile_read" in compare.DIRECTIONS and compare.DIRECTIONS["reader_profile_read"] is None
+    assert "styles_to_search" in compare.DIRECTIONS and compare.DIRECTIONS["styles_to_search"] is None
     assert compare.direction_of("judge.fits") == compare.HIGHER
     assert compare.direction_of("someone_elses_scorer") is None
 

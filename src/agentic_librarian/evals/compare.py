@@ -57,6 +57,8 @@ LOWER = "lower"
 # searches have none: more of them can be the price of a better answer, and what they cost
 # shows in cost_usd_per_step and seconds_per_step. The run-quality counts (message steps,
 # unpriced, rerouted, uncounted searches) describe the run, not the configuration's merit.
+# reader_profile_read and styles_to_search have none either: they count whether a mechanism
+# ran (GH #258), which explains a change in the picks and is not one itself.
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,
@@ -65,6 +67,7 @@ DIRECTIONS: dict[str, str | None] = {
     "presented": HIGHER,
     "tools_expected": HIGHER,
     "constraints_to_search": HIGHER,
+    "no_unasked_exclusions": HIGHER,
     "constraints_in_picks": HIGHER,
     "why_grounded": HIGHER,
     "reasons_given": HIGHER,
@@ -76,6 +79,8 @@ DIRECTIONS: dict[str, str | None] = {
     "new_authors_only": HIGHER,
     "expected_titles": HIGHER,
     "earlier_picks": HIGHER,
+    "reader_profile_read": None,
+    "styles_to_search": None,
     "holdout_in_candidates": HIGHER,
     "holdout_presented": HIGHER,
     "holdout_closeness": HIGHER,

@@ -49,6 +49,13 @@ _REAL_READERS = frozenset(REAL_READERS)
 SEARCH_TOOLS = frozenset({"get_recommendation_candidates", "search_internal_database"})
 # The negative-target arguments both search tools accept (mcp/server.py).
 EXCLUSION_ARGUMENTS = ("exclude_tropes", "exclude_styles")
+# The search the Librarian builds its picks from, and the argument its style targets go in.
+CANDIDATE_SEARCH_TOOL = "get_recommendation_candidates"
+STYLE_TARGETS_ARGUMENT = "target_styles"
+# The Analyst, and the taste tool it holds with CHAT_READER_PROFILE on (agents/switches.py).
+ANALYST_AGENT = "Analyst"
+LIBRARIAN_AGENT = "Librarian"
+READER_PROFILE_TOOL = "get_reader_profile"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
 APP_NOTE_MARKER = "APP NOTE"
@@ -729,6 +736,64 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     return _tally(items, "no search followed a stated constraint")
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
+    """Until the reader says what to avoid, no search carries an exclusion.
+
+    The other half of ``constraints_to_search``. An exclusion is for something the reader asked
+    to avoid in this conversation, so one sent before the case states any ``exclude_expected``
+    was added by an agent on its own (GH #258: a kind of book the reader rated low may steer
+    the targets, and must never become an exclusion). Every ``get_recommendation_candidates``
+    and ``search_internal_database`` call, whichever agent made it, is judged in the steps
+    before the first one that states ``exclude_expected``; that step and every later one are
+    left to ``constraints_to_search``. A blank entry is not an exclusion.
+
+    This reads "the reader stated nothing to avoid" from the case file: a case whose reader
+    does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
+    here as unasked.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the step, agent, tool and exclusions (for a real reader their number
+        only: an exclusion is model text and could name a book), or None when no search ran
+        before a stated constraint.
+    """
+    items: list[_Item] = []
+    for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
+        if scripted.expect is None:
+            continue
+        if scripted.expect.exclude_expected:
+            break
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
+        if reason:
+            items.append((None, reason))
+            continue
+        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
+            where = f"step {step.index}: {call.agent} {call.name}"
+            exclusions = _exclusions(call)
+            if exclusions is None:
+                items.append((None, f"{where} had unreadable arguments"))
+                continue
+            sent = [entry for entry in exclusions if entry.strip()]
+            if not sent:
+                items.append((True, ""))
+                continue
+            named = "" if case.reader in _REAL_READERS else f" ({', '.join(map(repr, sent))})"
+            items.append(
+                (False, f"{where} carried {_count(len(sent), 'exclusion')}{named} the reader had not asked for")
+            )
+    return _tally(items, "no search ran before a stated constraint")
+
+
 # earlier_picks judges this one; it is not a row count, so writes_expected must not look it up.
 _JUDGED_ELSEWHERE: frozenset[str] = frozenset({"saved_picks_of_step"})
 
@@ -824,6 +889,94 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
         return Score(None, "no book was presented or refused" + note)
     return Score(
         refusals / (picks + refusals), f"{refusals} refused of {picks + refusals} attempted ({picks} presented){note}"
+    )
+
+
+# --- mechanism counts: was the reader's profile read, and did style targets reach the search ----
+
+
+def _left_out(skipped: int) -> str:
+    return f"; {skipped} step with an error, not applicable or not run left out" if skipped else ""
+
+
+def reader_profile_read(record: CaseRecord, case: Case) -> Score:
+    """Share of the steps in which the Analyst ran where it called ``get_reader_profile``.
+
+    A count of what happened, not a quality check (GH #258): with ``CHAT_READER_PROFILE`` off
+    the Analyst does not hold the tool, so the share is 0; with it on, a low share means the
+    profile seldom reached the turn and a change in the picks cannot be put down to it. The
+    Analyst ran in a step when the step has a call of the Analyst or a call made by it; a step
+    counts once however often the Analyst ran in it. Steps with an error, not applicable or
+    never run are left out and counted in the rationale.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when the Analyst ran in no usable step.
+    """
+    ran = read = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        if not any(ANALYST_AGENT in (c.name, c.agent) for c in step.tool_calls):
+            continue
+        ran += 1
+        read += any(c.agent == ANALYST_AGENT and c.name == READER_PROFILE_TOOL for c in step.tool_calls)
+    if not ran:
+        return Score(None, "the Analyst ran in no step" + _left_out(skipped))
+    return Score(
+        read / ran, f"the Analyst read the reader profile in {read} of {ran} steps in which it ran{_left_out(skipped)}"
+    )
+
+
+def _has_entries(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple)):
+        return any(str(entry).strip() for entry in value)
+    return False
+
+
+def styles_to_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the Librarian's ``get_recommendation_candidates`` calls that carried a style target.
+
+    A count of what happened, not a quality check (GH #258): the Analyst returns style targets
+    and the Librarian chooses which of them to search with, so this says how often a style
+    reached the candidate search at all. Only the Librarian's own calls count (the Critic
+    searches too, with targets of its own choosing); a blank ``target_styles`` entry is no
+    target; a call whose arguments could not be read is left out, and so are steps with an
+    error, not applicable or never run. Both are counted in the rationale.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no candidate search of the Librarian's could be read.
+    """
+    searches = with_styles = unreadable = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        for call in step.tool_calls:
+            if call.name != CANDIDATE_SEARCH_TOOL or call.agent != LIBRARIAN_AGENT:
+                continue
+            if "_raw" in call.args:
+                unreadable += 1
+                continue
+            searches += 1
+            with_styles += _has_entries(call.args.get(STYLE_TARGETS_ARGUMENT))
+    note = f"; {unreadable} search with unreadable arguments left out" if unreadable else ""
+    note += _left_out(skipped)
+    if not searches:
+        return Score(None, "no candidate search by the Librarian could be read" + note)
+    return Score(
+        with_styles / searches,
+        f"{with_styles} of the Librarian's {searches} candidate searches carried a style target{note}",
     )
 
 
@@ -1284,6 +1437,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         presented,
         tools_expected,
         constraints_to_search,
+        no_unasked_exclusions,
         constraints_in_picks,
         why_grounded,
         reasons_given,
@@ -1295,6 +1449,8 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         new_authors_only,
         expected_titles,
         earlier_picks,
+        reader_profile_read,
+        styles_to_search,
         holdout_in_candidates,
         holdout_presented,
         holdout_closeness,
