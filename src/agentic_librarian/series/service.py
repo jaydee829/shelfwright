@@ -62,18 +62,22 @@ Residuals, named so nobody assumes otherwise:
 - A link whose stored position differs from what a source says now is left as it is, and
   nothing records the difference here. The backfill's dry run is what will report it.
 - `order_*` columns are not written by anything yet: every row counts as "order matters".
+- `write_work_links` runs its writes under a lock timeout of `SERIES_LOCK_WAIT`. That bounds
+  the wait behind the links backfill's table lock, and also the (rare) wait behind another
+  writer's uncommitted row of the same series: such a book is stored without its links.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -95,6 +99,18 @@ SERIES_LOCK_NAMESPACE = 300
 AUTHOR_ROLE = "Author"
 
 TABLES_MISSING = "tables_missing"
+
+# How long a book's series WRITES wait for a lock on the two tables. The links backfill's
+# apply (etl/series_backfill.py) locks both against writers while it runs; a book added in
+# that time must not wait for it as long as it takes. On a timeout the statement fails with
+# SQLSTATE 55P03, the caller's savepoint is rolled back and the book is stored without its
+# links (etl/persist.py); the next links backfill links it.
+SERIES_LOCK_WAIT = "3s"
+LOCK_NOT_AVAILABLE = "55P03"
+_CURRENT_LOCK_TIMEOUT = text("SELECT current_setting('lock_timeout')")
+_SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :value, true)")
+# Rows per statement of `apply_planned_writes`.
+BULK_ROWS = 500
 
 # WHOSE WORD COUNTS FOR MORE, when two links to one series meet. The one order, used by the
 # writer (`_upgradable`: only an unsettled label link gives way to Hardcover's) and by the
@@ -469,6 +485,53 @@ def correct_link_statement(work_id: UUID, series_id: UUID, link: SeriesLink):
     )
 
 
+def create_series_bulk_statement(operations: Sequence[CreateSeries]):
+    """Many new series rows in one statement; RETURNING says which went in."""
+    return (
+        pg_insert(SERIES)
+        .values(
+            [
+                {
+                    "id": operation.series_id,
+                    "name": operation.name,
+                    "match_key": operation.match_key,
+                    "alias_keys": [],
+                    "hardcover_series_id": operation.hardcover_series_id,
+                    "main_books_count": operation.main_books_count,
+                }
+                for operation in operations
+            ]
+        )
+        .on_conflict_do_nothing(index_elements=[SERIES.c.hardcover_series_id])
+        .returning(SERIES.c.id)
+    )
+
+
+def add_links_bulk_statement(links: Sequence[tuple[UUID, UUID, SeriesLink]]):
+    """Many links, (work id, series id, link) each, in one statement; RETURNING says which
+    went in (a link the work already has to that series is left as it is)."""
+    return (
+        pg_insert(WORK_SERIES)
+        .values(
+            [
+                {
+                    "work_id": work_id,
+                    "series_id": series_id,
+                    "position": link.position,
+                    "position_end": link.position_end,
+                    "position_text": link.position_text,
+                    "is_compilation": link.is_compilation,
+                    "source": link.source,
+                    "agreed_with": link.agreed_with,
+                }
+                for work_id, series_id, link in links
+            ]
+        )
+        .on_conflict_do_nothing(index_elements=[WORK_SERIES.c.work_id, WORK_SERIES.c.series_id])
+        .returning(WORK_SERIES.c.work_id, WORK_SERIES.c.series_id)
+    )
+
+
 def move_link_statement(*, series_id: UUID, from_work: UUID, to_work: UUID):
     return (
         update(WORK_SERIES)
@@ -600,6 +663,58 @@ def apply_writes(session: Session, work_id: UUID, operations: Sequence[Operation
     return WriteResult(created, adopted, added, upgraded, lost)
 
 
+@contextmanager
+def bounded_lock_wait(session: Session) -> Iterator[None]:
+    """Run the statements inside under a short lock timeout (`SERIES_LOCK_WAIT`), for this
+    transaction only, and put back the setting the transaction had.
+
+    On an exception nothing is put back by this function: after a failed statement the
+    transaction (or the caller's savepoint) is aborted and takes no statement. Rolling that
+    savepoint back undoes the setting with everything else done inside it, so the caller
+    MUST hold a savepoint (etl/persist.py does) or give up the transaction. Postgres only.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        yield
+        return
+    previous = session.execute(_CURRENT_LOCK_TIMEOUT).scalar()
+    session.execute(_SET_LOCK_TIMEOUT, {"value": SERIES_LOCK_WAIT})
+    yield
+    session.execute(_SET_LOCK_TIMEOUT, {"value": previous})
+
+
+def apply_planned_writes(session: Session, writes: Sequence[tuple[UUID, Sequence[Operation]]]) -> WriteResult:
+    """Execute the operations of a reviewed plan for MANY works in a few statements: every
+    new series row, then every adoption, then every upgrade, then every link, the inserts
+    `BULK_ROWS` rows at a time. For the links backfill's apply, which holds both tables
+    locked while it writes: one statement a row would hold that lock for a minute or two.
+
+    The order is safe for any plan `plan_writes` makes: a link needs its series row (new or
+    adopted), an upgrade touches a link stored before the plan, and nothing needs a link.
+
+    Unlike `apply_writes` it resolves no race: under the caller's table lock there is none,
+    and the caller compares the result with what it planned and refuses on a difference.
+
+    Returns:
+        What was written; `links_lost_to_a_race` counts planned links that did not go in.
+    """
+    creations = [op for _work, operations in writes for op in operations if isinstance(op, CreateSeries)]
+    adoptions = [op for _work, operations in writes for op in operations if isinstance(op, AdoptSeries)]
+    upgrades = [(work, op) for work, operations in writes for op in operations if isinstance(op, UpgradeLink)]
+    links = [
+        (work, op.series_id, op.link) for work, operations in writes for op in operations if isinstance(op, AddLink)
+    ]
+    created = adopted = upgraded = added = 0
+    for start in range(0, len(creations), BULK_ROWS):
+        created += len(session.execute(create_series_bulk_statement(creations[start : start + BULK_ROWS])).all())
+    for operation in adoptions:
+        adopted += session.execute(adopt_series_statement(operation)).rowcount
+    for work_id, operation in upgrades:
+        upgraded += session.execute(upgrade_link_statement(work_id, operation.series_id, operation.link)).rowcount
+    for start in range(0, len(links), BULK_ROWS):
+        added += len(session.execute(add_links_bulk_statement(links[start : start + BULK_ROWS])).all())
+    return WriteResult(created, adopted, added, upgraded, len(links) - added)
+
+
 def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -> WriteResult:
     """Store a work's series links (the rules in the module docstring). Does not commit.
 
@@ -611,6 +726,11 @@ def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink
     Returns:
         What was written. `skipped == TABLES_MISSING` when the database has no series tables
         yet: nothing is locked, read or written, and a warning names the migration.
+
+    Raises:
+        OperationalError: A write waited longer than `SERIES_LOCK_WAIT` for a lock on the
+            tables (SQLSTATE 55P03; the links backfill's apply holds them). Nothing of this
+            call's writes stands once the caller's savepoint is rolled back.
     """
     links = [link for link in links if link.key]
     if not links:
@@ -624,7 +744,11 @@ def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink
         return WriteResult(skipped=TABLES_MISSING)
     for key in sorted({link.key for link in links}):
         advisory_xact_lock(session, SERIES_LOCK_NAMESPACE, key)
-    return apply_writes(session, work_id, plan_writes(load_catalog(session, work_id, links), links))
+    planned = plan_writes(load_catalog(session, work_id, links), links)
+    # Only the writes: the reads above take no lock a writer of the tables conflicts with,
+    # and the key locks are how two creators of one series wait for each other (R8).
+    with bounded_lock_wait(session):
+        return apply_writes(session, work_id, planned)
 
 
 # --- for the works-merge tool ---------------------------------------------------------------------

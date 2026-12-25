@@ -540,7 +540,7 @@ def _series_links(row: dict) -> list:
             if subjects is None:
                 record = None
         claims = series_names.open_library_claims(record, subjects)
-    plan = series_compare.plan_links(label, hardcover, claims)
+    plan = series_compare.plan_links(label, hardcover, claims, title=title)
     if plan.rulings:
         logger.info("series of %r: %s", title, "; ".join(series_compare.describe(plan)))
     if plan.withheld:

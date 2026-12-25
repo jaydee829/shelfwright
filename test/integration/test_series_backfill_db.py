@@ -249,6 +249,8 @@ def _dry_run(tmp_path: Path, name: str = "report.json", *extra: str, expect: int
     arguments = ["--report", str(report), "--request-interval", "0", *extra]
     if "--corrections-only" not in extra and "--checkpoint" not in extra:
         arguments += ["--checkpoint", str(tmp_path / "answers.jsonl")]
+    if "--corrections" not in extra:
+        arguments += ["--no-corrections"]
     assert sb.main(arguments) == expect
     return report, (json.loads(report.read_text(encoding="utf-8")) if report.exists() else None)
 
@@ -327,6 +329,7 @@ def test_dry_run_then_apply_writes_exactly_the_reported_links_and_nothing_else(m
         "book_id": 503,
         "record_title": "Blackflame",
         "asked_author": "Will Wight",
+        "contributors": ["Will Wight"],
     }
     assert [(d["title"], d["kind"], d["outcome"]) for d in report["disputes"]] == sorted(
         [
@@ -532,6 +535,36 @@ def test_the_apply_makes_no_request_to_any_source(manager, tmp_path, sources, mo
     monkeypatch.setattr(APIScout, "_make_request", no_request)
     monkeypatch.setattr(APIScout, "_send", no_request)
 
+    assert _apply(report_path) == 0
+    assert _links(manager) == EXPECTED_LINKS
+
+
+def test_a_failure_in_the_middle_of_the_apply_leaves_nothing_written(manager, tmp_path, sources, monkeypatch):
+    """The apply is one transaction. Here it dies after the series rows went in and before
+    the links: none of those rows may be left, and the same report still applies afterwards."""
+    _seed(manager)
+    report_path, _report = _dry_run(tmp_path)
+    before = _snapshot(manager)
+    inserted: list[int] = []
+    real_series, real_links = service.create_series_bulk_statement, service.add_links_bulk_statement
+
+    def series_statement(creations):
+        inserted.append(len(creations))
+        return real_series(creations)
+
+    def dies(links):
+        raise RuntimeError("the connection dropped")
+
+    monkeypatch.setattr(service, "create_series_bulk_statement", series_statement)
+    monkeypatch.setattr(service, "add_links_bulk_statement", dies)
+
+    with pytest.raises(RuntimeError, match="the connection dropped"):
+        _apply(report_path)
+
+    assert inserted == [4]  # the four series rows were sent to the database first
+    assert _snapshot(manager) == before
+
+    monkeypatch.setattr(service, "add_links_bulk_statement", real_links)
     assert _apply(report_path) == 0
     assert _links(manager) == EXPECTED_LINKS
 

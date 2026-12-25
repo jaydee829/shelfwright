@@ -463,7 +463,7 @@ def test_the_writer_locks_every_series_key_in_one_order_before_it_reads_anything
 
     service.write_work_links(session, WORK, links)
 
-    assert session.calls == [
+    assert session.calls[:2] == [
         ("SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))", {"namespace": 300, "key": "discworld"}),
         (
             "SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))",
@@ -616,3 +616,161 @@ def test_the_correction_statement_rewrites_one_link_as_the_operators():
 def test_a_correction_refuses_any_source_but_the_operators():
     with pytest.raises(ValueError, match="operator"):
         service.correct_link_statement(WORK, UUID(int=7), hc("Cradle", 2, 2001))
+
+
+# --- the wait for a lock on the series tables is bounded (PR #319 review) ------------------------------
+
+
+def test_the_writes_wait_a_bounded_time_for_a_lock_and_the_callers_setting_is_put_back(monkeypatch):
+    """The links backfill's apply locks both tables against writers. A book being added must
+    not wait for it as long as it takes: the writes (not the reads, and not the key locks
+    two creators of one series serialize on) run under a short lock timeout, and the setting
+    the transaction had is restored afterwards."""
+    session = _Session()
+    session.execute = lambda statement, params=None, _inner=session.execute: (
+        _inner(statement, params),
+        type("Result", (), {"scalar": lambda self: "7s"})(),
+    )[1]
+    order: list[str] = []
+    monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: order.append("load") or catalog())
+    monkeypatch.setattr(
+        service,
+        "apply_writes",
+        lambda s, work_id, ops: order.append(f"apply after {len(s.calls)}") or service.WriteResult(),
+    )
+
+    service.write_work_links(session, WORK, [hc("Discworld", 8, 1018)])
+
+    assert session.calls == [
+        ("SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))", {"namespace": 300, "key": "discworld"}),
+        ("SELECT current_setting('lock_timeout')", None),
+        ("SELECT set_config('lock_timeout', :value, true)", {"value": service.SERIES_LOCK_WAIT}),
+        ("SELECT set_config('lock_timeout', :value, true)", {"value": "7s"}),
+    ]
+    # The catalog is read before the wait is bounded, and the writes run inside it.
+    assert order == ["load", "apply after 3"]
+    assert service.SERIES_LOCK_WAIT == "3s"
+
+
+def test_a_failed_write_leaves_the_setting_to_the_callers_savepoint(monkeypatch):
+    """After a failed statement the transaction (or the caller's savepoint) is aborted and no
+    statement may follow; rolling the savepoint back undoes the setting with the writes."""
+    session = _Session()
+    monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: catalog())
+
+    def refused(s, work_id, ops):
+        raise RuntimeError("canceling statement due to lock timeout")
+
+    monkeypatch.setattr(service, "apply_writes", refused)
+
+    with pytest.raises(RuntimeError, match="lock timeout"):
+        service.write_work_links(session, WORK, [hc("Discworld", 8, 1018)])
+
+    assert [call[0] for call in session.calls][-2:] == [
+        "SELECT current_setting('lock_timeout')",
+        "SELECT set_config('lock_timeout', :value, true)",
+    ]
+
+
+def test_outside_postgres_no_setting_is_touched(monkeypatch):
+    session = _Session(dialect="sqlite")
+    with service.bounded_lock_wait(session):
+        pass
+    assert session.calls == []
+
+
+# --- many works' reviewed writes in a few statements (the links backfill's apply) -------------------------
+
+
+def test_the_bulk_statements_insert_many_rows_and_say_which_went_in():
+    creations = [
+        CreateSeries(UUID(int=100), "Cradle", "cradle", 2001, 12),
+        CreateSeries(UUID(int=101), "Tide Tales", "tide tales", None, None),
+    ]
+    sql = _sql(service.create_series_bulk_statement(creations))
+    assert sql.startswith(
+        "INSERT INTO series (id, name, match_key, alias_keys, hardcover_series_id, main_books_count) VALUES ("
+    )
+    assert sql.count("%(id_m") == 2
+    assert sql.endswith("ON CONFLICT (hardcover_series_id) DO NOTHING RETURNING series.id")
+
+    links = [(WORK, UUID(int=100), hc("Cradle", 1, 2001)), (UUID(int=2), UUID(int=101), label("Tide Tales", 2))]
+    statement = service.add_links_bulk_statement(links)
+    sql = _sql(statement)
+    assert sql.startswith(
+        "INSERT INTO work_series (work_id, series_id, position, position_end, position_text, is_compilation, "
+        "source, agreed_with) VALUES ("
+    )
+    assert sql.endswith(
+        "ON CONFLICT (work_id, series_id) DO NOTHING RETURNING work_series.work_id, work_series.series_id"
+    )
+    params = statement.compile(dialect=postgresql.dialect()).params
+    assert (params["work_id_m0"], params["series_id_m0"], params["position_m0"], params["source_m0"]) == (
+        WORK,
+        UUID(int=100),
+        Decimal("1"),
+        HARDCOVER,
+    )
+    assert (params["position_m1"], params["position_text_m1"], params["source_m1"]) == (Decimal("2"), "2", TITLE_LABEL)
+
+
+class _BulkSession:
+    """Answers the bulk statements: every row goes in, except `lost` link rows."""
+
+    def __init__(self, lost: int = 0):
+        self.statements: list[str] = []
+        self.lost = lost
+
+    def begin_nested(self):
+        return MagicMock()
+
+    def execute(self, statement, params=None):
+        sql = _sql(statement)
+        self.statements.append(sql.split(" (")[0] if sql.startswith("INSERT") else sql.split(" SET")[0])
+        rows = sql.count("%(id_m") if "INTO series" in sql else sql.count("%(work_id_m") - self.lost
+        result = MagicMock()
+        result.all.return_value = [object()] * rows
+        result.rowcount = 1
+        return result
+
+
+def test_planned_writes_run_kind_by_kind_in_chunks_and_report_what_was_done(monkeypatch):
+    monkeypatch.setattr(service, "BULK_ROWS", 2)
+    writes = [
+        (
+            WORK,
+            [CreateSeries(UUID(int=100), "Cradle", "cradle", 2001, 12), AddLink(UUID(int=100), hc("Cradle", 1, 2001))],
+        ),
+        (UUID(int=2), [AddLink(UUID(int=100), hc("Cradle", 2, 2001))]),
+        (
+            UUID(int=3),
+            [
+                AdoptSeries(UUID(int=7), 3001, "Peter Grant", "peter grant", (), 9),
+                UpgradeLink(UUID(int=7), hc("Peter Grant", 1, 3001)),
+                AddLink(UUID(int=100), hc("Cradle", 3, 2001)),
+            ],
+        ),
+    ]
+    session = _BulkSession()
+
+    result = service.apply_planned_writes(session, writes)
+
+    assert result == service.WriteResult(series_created=1, series_adopted=1, links_added=3, links_upgraded=1)
+    # Rows other rows hang on go first: series rows, then adoptions, then the links.
+    assert session.statements == [
+        "INSERT INTO series",
+        "UPDATE series",
+        "UPDATE work_series",
+        "INSERT INTO work_series",  # two rows
+        "INSERT INTO work_series",  # the third
+    ]
+
+
+def test_a_planned_row_that_did_not_go_in_shows_in_the_result(monkeypatch):
+    """Under the apply's table lock every planned row goes in. If one does not, the plan was
+    not what the database holds, and the caller compares and refuses."""
+    writes = [(WORK, [AddLink(UUID(int=100), hc("Cradle", 1, 2001)), AddLink(UUID(int=101), hc("Discworld", 8, 1018))])]
+    result = service.apply_planned_writes(_BulkSession(lost=1), writes)
+    assert result == service.WriteResult(links_added=1, links_lost_to_a_race=1)

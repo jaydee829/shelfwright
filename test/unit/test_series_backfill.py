@@ -69,6 +69,7 @@ def found(*links: dict, book_id: int = 9000, author: str = WIGHT, title: str = "
         record_title=title,
         series_links=tuple(links),
         asked_at="2026-12-24T12:00:00+00:00",
+        contributors=(author,),
     )
 
 
@@ -168,7 +169,13 @@ def test_two_volumes_of_one_series_share_one_new_row_and_every_field_is_in_the_r
         "title": "Unsouled",
         "authors": [WIGHT],
         "class": sb.HARDCOVER_LINKS,
-        "hardcover": {"status": "found", "book_id": 501, "record_title": "Unsouled", "asked_author": WIGHT},
+        "hardcover": {
+            "status": "found",
+            "book_id": 501,
+            "record_title": "Unsouled",
+            "asked_author": WIGHT,
+            "contributors": [WIGHT],
+        },
         "links": [
             {
                 "series_id": cradle,
@@ -314,6 +321,7 @@ def _random_catalog(seed: int) -> tuple[dict[str, sb.WorkRow], sb.PlanInputs]:
     authors = ["Will Wight", "Terry Pratchett", "Ben Aaronovitch", "Mara Ellison", "N. K. Jemisin"]
     hardcover_series = [
         (2001, "Cradle"),
+        (2002, "The Cradle Series"),  # a second Hardcover series under the key "cradle"
         (1018, "Discworld"),
         (3001, "Peter Grant"),
         (3002, "Rivers of London"),
@@ -390,6 +398,200 @@ def test_on_any_catalog_a_second_plan_plans_nothing_and_no_failed_work_is_linked
         assert {link.series_id for link in held} <= rows
 
 
+def _shape(result: sb.Catalog) -> tuple[dict, dict]:
+    """A planned catalog without its ids: each title's links (series key, Hardcover id,
+    position, source, who agreed), and how many rows there are of each key and Hardcover id."""
+    rows = {series.id: series for series in result.series}
+    by_title = {
+        result.works[work_id].title: sorted(
+            (
+                rows[link.series_id].match_key,
+                rows[link.series_id].hardcover_series_id or 0,
+                str(link.position),
+                link.source,
+                link.agreed_with or "",
+            )
+            for link in held
+        )
+        for work_id, held in result.links.items()
+    }
+    counts: dict[tuple, int] = {}
+    for series in result.series:
+        key = (series.match_key, series.hardcover_series_id or 0)
+        counts[key] = counts.get(key, 0) + 1
+    return by_title, counts
+
+
+def _as_read_back(result: sb.Catalog, rng) -> sb.Catalog:
+    """The catalog an apply leaves, as a later read finds it: every row has a `created_at`,
+    and rows and links come back in no particular order."""
+    rows = [replace(series, created_at=series.created_at or EARLY) for series in result.series]
+    rng.shuffle(rows)
+    links = {work_id: tuple(rng.sample(list(held), len(held))) for work_id, held in result.links.items()}
+    return sb.Catalog(dict(result.works), tuple(rows), links)
+
+
+@pytest.mark.parametrize("order", [(1, 2, 3), (2, 1, 3), (3, 2, 1), (3, 1, 2)])
+def test_two_label_only_works_join_the_hardcover_row_whatever_their_ids(order):
+    """PR #319 review. A side story by B and a crossover by A and B, neither on Hardcover;
+    A's opener is, in series 6001. The crossover finds the row through A; once it is there
+    the row holds a book by B, so the side story belongs to it too. Planned in id order, the
+    side story got a row of its own whenever its id came before the crossover's."""
+    side, crossover, opener = (uid(n) for n in order)
+    works = {
+        side: sb.WorkRow("A Side Story (Shared World, #2)", ("Second Author",)),
+        crossover: sb.WorkRow("The Crossover (Shared World, #3)", ("First Author", "Second Author")),
+        opener: sb.WorkRow("The Opener", ("First Author",)),
+    }
+    inputs = sb.PlanInputs(
+        (
+            answer(side, works[side], not_found()),
+            answer(crossover, works[crossover], not_found()),
+            answer(opener, works[opener], found(raw(6001, "Shared World", 1), author="First Author")),
+        )
+    )
+
+    plan = sb.plan_backfill(catalog(works), inputs)
+
+    assert len(ops(plan, "create_series")) == 1
+    assert _shape(plan.after) == (
+        {
+            "A Side Story (Shared World, #2)": [("shared world", 6001, "2.00", TITLE_LABEL, "")],
+            "The Crossover (Shared World, #3)": [("shared world", 6001, "3.00", TITLE_LABEL, "")],
+            "The Opener": [("shared world", 6001, "1.00", HARDCOVER, "")],
+        },
+        {("shared world", 6001): 1},
+    )
+    assert plan.report_only["same_key_rows"] == []
+    import random
+
+    assert sb.plan_backfill(_as_read_back(plan.after, random.Random(1)), inputs).operations() == []
+
+
+def test_a_label_that_could_be_either_of_two_hardcover_series_of_its_name_is_not_linked():
+    """One author, two Hardcover series whose names fold to one key ("Mistborn" and "The
+    Mistborn Saga"), and a work Hardcover does not know whose label says "(Mistborn, #3.5)".
+    The writer would take whichever row is older; for a row made in this very run that is
+    whichever work has the lower id. Nothing says which series the label means, so the work
+    is not linked and is listed with both."""
+    works = {
+        uid(1): sb.WorkRow("The Final Empire", ("Brandon Sanderson",)),
+        uid(2): sb.WorkRow("The Alloy of Law", ("Brandon Sanderson",)),
+        uid(3): sb.WorkRow("Secret History (Mistborn, #3.5)", ("Brandon Sanderson",)),
+    }
+    inputs = sb.PlanInputs(
+        (
+            answer(uid(1), works[uid(1)], found(raw(7001, "Mistborn", 1), author="Brandon Sanderson")),
+            answer(uid(2), works[uid(2)], found(raw(7002, "The Mistborn Saga", 4), author="Brandon Sanderson")),
+            answer(uid(3), works[uid(3)], not_found()),
+        )
+    )
+
+    plan = sb.plan_backfill(catalog(works), inputs)
+
+    assert [token[1] for token in ops(plan, "link")] == [uid(1), uid(2)]
+    assert uid(3) not in plan.after.links
+    first, second = new_series(uid(1)), new_series(uid(2))
+    assert plan.report_only["label_between_series"] == [
+        {
+            "work_id": uid(3),
+            "title": "Secret History (Mistborn, #3.5)",
+            "label": {
+                "series": "Mistborn",
+                "hardcover_series_id": None,
+                "position": "3.5",
+                "position_end": None,
+                "is_compilation": False,
+            },
+            "candidates": sorted(
+                [
+                    {"series_id": first, "name": "Mistborn", "hardcover_series_id": 7001},
+                    {"series_id": second, "name": "The Mistborn Saga", "hardcover_series_id": 7002},
+                ],
+                key=lambda row: row["series_id"],
+            ),
+        }
+    ]
+    import random
+
+    assert sb.plan_backfill(_as_read_back(plan.after, random.Random(3)), inputs).operations() == []
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_on_any_catalog_the_result_does_not_depend_on_the_works_ids(seed):
+    """The same books and answers under reversed work ids: the same links for every title
+    and the same number of series rows of each name."""
+    works, inputs = _random_catalog(seed)
+    renumbered = {uid(n): uid(len(works) + 2 - n) for n in range(1, len(works) + 2)}
+    works_reversed = {renumbered[work_id]: work for work_id, work in works.items()}
+    answers_reversed = tuple(replace(recorded, work_id=renumbered[recorded.work_id]) for recorded in inputs.answers)
+
+    forward = sb.plan_backfill(catalog(works), inputs)
+    backward = sb.plan_backfill(catalog(works_reversed), sb.PlanInputs(answers_reversed))
+
+    assert _shape(forward.after) == _shape(backward.after)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_a_trial_applied_first_then_the_full_run_then_nothing_whatever_order_the_rows_are_read_in(seed):
+    """The operator's real sequence, from a catalog that is NOT empty: a `--limit` trial is
+    applied, then the full run, then a dry run that must plan nothing. Each plan is made from
+    the catalog as a read returns it (rows and links in any order, `created_at` set), and the
+    plan must not depend on that order: the dry run and the apply read separately."""
+    import random
+
+    rng = random.Random(seed)
+    works, inputs = _random_catalog(seed)
+    asked = sorted(recorded.work_id for recorded in inputs.answers)
+    first_half = set(asked[: len(asked) // 2])
+    trial = sb.plan_backfill(
+        catalog(works), sb.PlanInputs(tuple(recorded for recorded in inputs.answers if recorded.work_id in first_half))
+    )
+    after_trial = _as_read_back(trial.after, rng)
+
+    full = sb.plan_backfill(after_trial, inputs)
+    same_rows_another_order = sb.plan_backfill(_as_read_back(trial.after, random.Random(seed + 1000)), inputs)
+
+    assert same_rows_another_order.operations() == full.operations()
+    assert sb.plan_backfill(_as_read_back(full.after, rng), inputs).operations() == []
+    for held in full.after.links.values():
+        assert len({link.series_id for link in held}) == len(held)
+
+
+def test_rows_of_one_name_that_share_an_author_are_listed_for_the_series_merge():
+    """What the plan cannot join it lists. Two rows called "Tide Tales", neither known to
+    Hardcover, each holding a book by the same author: one series stored twice (an earlier
+    run made the second before anything tied the two together). A work linked to one is not
+    linked to the other; the pair is for the series merge."""
+    existing, own = uid(70), uid(71)
+    works = {
+        uid(1): sb.WorkRow("First (Tide Tales, #1)", ("Mara Ellison",)),
+        uid(2): sb.WorkRow("Second (Tide Tales, #2)", ("Someone Else",)),
+        uid(3): sb.WorkRow("Third (Tide Tales, #3)", ("Mara Ellison", "Someone Else")),
+    }
+    series = [row(existing, "Tide Tales", "tide tales"), row(own, "Tide Tales", "tide tales")]
+    links = {uid(2): (stored(existing, 2, source=TITLE_LABEL),), uid(3): (stored(own, 3, source=TITLE_LABEL),)}
+    inputs = sb.PlanInputs(tuple(answer(work_id, work, not_found()) for work_id, work in works.items()))
+
+    plan = sb.plan_backfill(catalog(works, series, links), inputs)
+
+    # The first work joins the row of that name that holds a book of its author.
+    assert [(token[0], token[1], token[2]) for token in plan.operations()] == [("link", uid(1), own)]
+    assert plan.report_only["same_key_rows"] == [
+        {
+            "match_key": "tide tales",
+            "shared_authors": ["someoneelse"],
+            "rows": [
+                {"series_id": existing, "name": "Tide Tales", "hardcover_series_id": None, "works": 1},
+                {"series_id": own, "name": "Tide Tales", "hardcover_series_id": None, "works": 2},
+            ],
+        }
+    ]
+    # Two rows Hardcover both knows are two series by its word, and are not listed.
+    known = [row(existing, "Tide Tales", "tide tales", 5001), row(own, "Tide Tales", "tide tales", 5002)]
+    assert sb.plan_backfill(catalog(works, known, links), inputs).report_only["same_key_rows"] == []
+
+
 # --- which book: what Hardcover does not know ------------------------------------------------------
 
 
@@ -427,6 +629,7 @@ def test_a_work_hardcover_does_not_know_is_linked_from_its_own_label_only(hardco
                 "status": listed_as,
                 "detail": hardcover.detail,
                 "label_used": True,
+                **({"note": sb.AMBIGUOUS_NOTE} if listed_as == "ambiguous" else {}),
             }
         ]
 
@@ -451,6 +654,86 @@ def test_a_record_with_no_series_and_a_bare_title_is_only_counted():
     assert plan.operations() == []
     assert plan.by_class[sb.NO_SERIES_KNOWN] == 1
     assert all(not items for items in plan.report_only.values())
+
+
+@pytest.mark.parametrize(
+    ("title", "bracket"),
+    [
+        ("Saga (Volume 2)", "(Volume 2)"),
+        ("Dune (Graphic Novel)", "(Graphic Novel)"),
+        ("Mistborn (Omnibus)", "(Omnibus)"),
+        ("Saga (Book #2)", "(Book #2)"),
+        ("A Trilogy [1].", "[1]."),
+        ("We Are Legion (We Are Bob)", "(We Are Bob)"),
+    ],
+)
+@pytest.mark.parametrize("status", [sb.FOUND, sb.NO_RECORD])
+def test_a_title_ending_in_a_bracket_the_label_reader_cannot_read_is_never_linked(title, bracket, status):
+    """PR #319 review. The title match drops a trailing bracket, so "Saga (Volume 2)" is
+    answered with the record of "Saga", volume 1, and nothing disputes it: the bracket is not
+    a label the reader reads. Such a work is never linked; the record that was found is
+    shown to the owner. ("We Are Legion (We Are Bob)" is caught too: a bracket that IS part
+    of the title cannot be told from one that is not.)"""
+    works = {uid(1): sb.WorkRow(title, (WIGHT,))}
+    hardcover = found(raw(*CRADLE, 1), book_id=501, title="Saga") if status == sb.FOUND else not_found()
+
+    plan = plan_for(works, {uid(1): hardcover})
+
+    assert plan.operations() == []
+    assert plan.by_class == {**dict.fromkeys(sb.WORK_CLASSES, 0), sb.BRACKET_NOT_READ: 1}
+    assert plan.report_only["title_bracket_not_read"] == [
+        {
+            "work_id": uid(1),
+            "title": title,
+            "bracket": bracket,
+            "hardcover": {
+                "status": status,
+                "book_id": 501 if status == sb.FOUND else None,
+                "record_title": "Saga" if status == sb.FOUND else "",
+                "asked_author": WIGHT if status == sb.FOUND else "",
+                "contributors": [WIGHT] if status == sb.FOUND else [],
+            },
+            "hardcover_series": [{"series": "Cradle", "position": "1"}] if status == sb.FOUND else [],
+        }
+    ]
+    assert plan.report_only["hardcover_not_found"] == []
+    assert plan.measures["works_with_a_link"] == 0
+
+
+@pytest.mark.parametrize("title", ["Unsouled (Cradle, #1)", "Unsouled", "Unsouled (Cradle, #1; Sacred Arts, #1)"])
+def test_a_readable_label_or_no_bracket_is_not_that_class(title):
+    works = {uid(1): sb.WorkRow(title, (WIGHT,))}
+    plan = plan_for(works, {uid(1): found(raw(*CRADLE, 1))})
+    assert plan.by_class[sb.BRACKET_NOT_READ] == 0
+    assert plan.report_only["title_bracket_not_read"] == []
+    assert ops(plan, "link") != []
+
+
+def test_every_outvoted_label_is_listed_with_what_each_source_said():
+    """An outvoted label is the one outcome where a stored fact contradicts the reader's own
+    file, so each is listed for the owner to read before approving."""
+    works = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,)), uid(2): sb.WorkRow("Soulsmith", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {uid(1): (found(raw(*CRADLE, 4)), open_library(work=[("Cradle", "4")])), uid(2): found(raw(*CRADLE, 2))},
+    )
+
+    [outvoted] = plan.report_only["label_outvoted"]
+    assert outvoted == plan.sections["disputes"][0]
+    assert (outvoted["work_id"], outvoted["title"], outvoted["outcome"]) == (uid(1), UNSOULED_AS_3, "label_outvoted")
+    assert (outvoted["label"]["position"], outvoted["hardcover"][0]["position"]) == ("3", "4")
+    assert outvoted["open_library_claims"] == [{"key": "cradle", "position": "4"}]
+
+
+def test_an_ambiguous_work_says_that_a_correction_cannot_create_its_series():
+    works = {uid(1): sb.WorkRow("Good Omens", ("Neil Gaiman", "Terry Pratchett"))}
+    ambiguous = sb.HardcoverAnswer(
+        sb.AMBIGUOUS, credits_asked=works[uid(1)].authors, detail="the credits lead to different books"
+    )
+    plan = sb.plan_backfill(catalog(works), sb.PlanInputs((answer(uid(1), works[uid(1)], ambiguous),)))
+    [listed] = plan.report_only["hardcover_not_found"]
+    assert listed["note"] == sb.AMBIGUOUS_NOTE
+    assert "correction" in sb.AMBIGUOUS_NOTE and "series row" in sb.AMBIGUOUS_NOTE
 
 
 def test_a_failed_request_is_never_read_as_no_series_not_even_the_label_is_used():
@@ -1332,7 +1615,9 @@ def _apply_with(monkeypatch, now: sb.Catalog, report: sb.Report, session=None):
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
     monkeypatch.setattr(sb, "load_catalog", lambda session: now)
     monkeypatch.setattr(
-        service, "apply_writes", lambda session, work_id, operations: calls.append((str(work_id), operations))
+        service,
+        "apply_planned_writes",
+        lambda session, writes: calls.append(("writes", list(writes))) or service.WriteResult(),
     )
     for name in ("delete_link", "correct_link", "add_link"):
         monkeypatch.setattr(service, name, lambda *a, _name=name, **k: calls.append((_name, a[1:], k)) or 1)
@@ -1347,10 +1632,14 @@ def _reviewed_report() -> tuple[sb.Catalog, sb.Report]:
 def test_apply_takes_its_locks_before_it_plans_and_executes_the_reviewed_operations(monkeypatch):
     before, report = _reviewed_report()
     session = _Session()
+    handed: list = []
     monkeypatch.setattr(
         service,
-        "apply_writes",
-        lambda session, work_id, operations: service.WriteResult(links_added=len(operations)),
+        "apply_planned_writes",
+        lambda session, writes: (
+            handed.extend(writes)
+            or service.WriteResult(links_added=sum(len(operations) for _work, operations in writes))
+        ),
     )
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
     order: list[str] = []
@@ -1362,8 +1651,12 @@ def test_apply_takes_its_locks_before_it_plans_and_executes_the_reviewed_operati
 
     plan, counts = sb.apply_report(session, report)
 
-    assert order == [str(merge_lock_timeout()), str(sb.TOOL_LOCK), str(sb.LOCK_TABLES), "plan"]
+    # A stalled operator connection must not hold the lock: an idle transaction is ended.
+    assert str(sb.IDLE_TIMEOUT) == "SET LOCAL idle_in_transaction_session_timeout = '60s'"
+    assert order == [str(merge_lock_timeout()), str(sb.IDLE_TIMEOUT), str(sb.TOOL_LOCK), str(sb.LOCK_TABLES), "plan"]
     assert counts["link"] == 2
+    # Every work's operations reach the writer in ONE call (a few statements under the lock).
+    assert [(str(work_id), len(operations)) for work_id, operations in handed] == [(uid(1), 1), (uid(2), 1)]
     assert [work_id for work_id, _ops in plan.writes] == [uid(1), uid(2)]
 
 
@@ -1397,7 +1690,9 @@ def test_apply_refuses_when_a_write_did_not_do_exactly_what_was_planned(monkeypa
     monkeypatch.setattr(sb, "load_catalog", lambda session: before)
     # The writer met a link another transaction stored first and kept that one.
     monkeypatch.setattr(
-        service, "apply_writes", lambda session, work_id, operations: service.WriteResult(links_lost_to_a_race=1)
+        service,
+        "apply_planned_writes",
+        lambda session, writes: service.WriteResult(links_added=1, links_lost_to_a_race=1),
     )
     with pytest.raises(RepairRefusedError, match="not the planned"):
         sb.apply_report(_Session(), report)

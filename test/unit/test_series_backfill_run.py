@@ -77,6 +77,7 @@ def test_a_recorded_book_in_two_series_is_found_with_hardcovers_own_id_and_both_
     )
     assert answer.book_id == 446212
     assert answer.record_title == "Guards! Guards!"
+    assert answer.contributors == ("Terry Pratchett",)
     assert [(link["series_id"], link["name"], link["position"]) for link in answer.series_links] == [
         (1018, "Discworld", 8),
         (11094, "Discworld - Ankh-Morpork City Watch", 1),
@@ -162,6 +163,153 @@ def test_at_most_three_credits_are_asked_under():
     assert answer.detail == "A: no record; B: no record; C: no record"
 
 
+def _hit(book_id: int, title: str, authors: list[str], readers: int) -> dict:
+    return {"document": {"id": book_id, "title": title, "author_names": authors, "users_read_count": readers}}
+
+
+def _series_book(title: str, authors: list[str], series_id: int, series: str, position: int) -> dict:
+    """A book answer in the shape Hardcover gives, in one series."""
+    link = {
+        "position": position,
+        "details": str(position),
+        "featured": True,
+        "compilation": False,
+        "series": {
+            "id": series_id,
+            "name": series,
+            "books_count": 6,
+            "primary_books_count": 6,
+            "is_completed": True,
+            "canonical_id": None,
+            "canonical": None,
+        },
+    }
+    contributions = [{"author": {"name": name}, "contribution": "Author"} for name in authors]
+    return {
+        "data": {"books": [{"title": title, "contributions": contributions, "editions": [], "book_series": [link]}]}
+    }
+
+
+def test_a_same_titled_record_that_lists_no_contributor_is_refused_and_nothing_is_linked():
+    """PR #319 review, the high finding. Hardcover holds "Legacy" by Nora Roberts, by James
+    Kerr, and one "Legacy" that lists NO contributor and sits at #4 of another author's
+    series. Asked under an author Hardcover does not list, the scout picks the record with no
+    contributor (nobody listed ranks above somebody else), and the guard accepts a direct
+    title match when no contributor is there to contradict it. For a book a reader has just
+    looked up that leniency finds the book; for a backfill it writes another book's series."""
+    hits = [
+        _hit(11, "Legacy", ["Nora Roberts"], 9000),
+        _hit(12, "Legacy", [], 3),
+        _hit(13, "Legacy", ["James Kerr"], 500),
+    ]
+    search = {"data": {"search": {"results": {"hits": hits}}}}
+    scout, queue = _replaying_hardcover([search, _series_book("Legacy", [], 900, "Someone Else's Saga", 4)])
+    work = sb.WorkRow("Legacy", ("An Indie Author",))
+
+    answer = _about(work, scout)
+
+    assert queue == []
+    assert (answer.status, answer.series_links, answer.book_id, answer.contributors) == (sb.REFUSED, None, None, ())
+    assert answer.detail == (
+        "An Indie Author: author: the record lists no contributor, so nothing confirms it is this author's book"
+    )
+    plan = sb.plan_backfill(
+        sb.Catalog({uid(1): work}), sb.PlanInputs((sb.Answer(uid(1), work.title, work.authors, answer),))
+    )
+    assert plan.operations() == []
+    assert [entry["status"] for entry in plan.report_only["hardcover_not_found"]] == [sb.REFUSED]
+
+
+def test_the_records_contributors_are_kept_and_the_credit_asked_under_is_among_them():
+    hits = [_hit(11, "Legacy", ["Nora Roberts"], 9000), _hit(13, "Legacy", ["James Kerr", "A Co-Author"], 500)]
+    search = {"data": {"search": {"results": {"hits": hits}}}}
+    book = _series_book("Legacy", ["James Kerr", "A Co-Author"], 901, "Winning Teams", 1)
+    scout, _queue = _replaying_hardcover([search, book])
+
+    answer = _about(sb.WorkRow("Legacy", ("James Kerr",)), scout)
+
+    assert (answer.status, answer.book_id, answer.asked_author) == (sb.FOUND, 13, "James Kerr")
+    assert answer.contributors == ("James Kerr", "A Co-Author")
+    assert sb.HardcoverAnswer.from_json(json.loads(json.dumps(answer.to_json()))) == answer
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"data": {"search": {"results": {"hits": []}}}}, sb.NO_RECORD),  # an answered search that found nothing
+        ({"data": {"search": None}}, sb.FAILED),
+        ({"data": {"search": {"results": None}}}, sb.FAILED),
+        ({"data": {"search": {"results": {"error": "search unavailable"}}}}, sb.FAILED),
+        ({"data": {"search": {"results": {"hits": None}}}}, sb.FAILED),
+    ],
+    ids=["no_hits", "search_null", "results_null", "results_error", "hits_null"],
+)
+def test_a_search_that_answers_without_a_list_of_hits_is_failed_never_no_record(body, status):
+    """PR #319 review: while Hardcover's search is degraded it can answer HTTP 200 with no
+    `errors` and no hits list. Kept as `no_record`, a labelled work would be linked from its
+    label alone and never asked about again."""
+    scout, _queue = _replaying_hardcover([body])
+
+    answer = _about(sb.WorkRow("Unsouled (Cradle, #1)", ("Will Wight",)), scout)
+
+    assert answer.status == status
+    if status == sb.FAILED:
+        assert answer.detail == "Hardcover refused a request (the search answered without a list of hits)"
+
+
+class _RecoveringScout:
+    """A scout whose book request is refused once and whose own retry then succeeds WITH the
+    series links (what the Hardcover scout does when only a newer part of its query is
+    refused, PR #318)."""
+
+    def __init__(self, book_answers: list[dict], record: dict):
+        self._book_answers = list(book_answers)
+        self._record = record
+
+    def _make_request(self, method, url, **kwargs):
+        if "search(" in kwargs["json"]["query"]:
+            return {
+                "data": {"search": {"results": {"hits": [_hit(446212, "Guards! Guards!", ["Terry Pratchett"], 9)]}}}
+            }
+        return self._book_answers.pop(0)
+
+    def search(self, title, author, *, format):
+        self._make_request("POST", "graphql", json={"query": "query { search(query: $q) { results } }"})
+        while self._book_answers:
+            answer = self._make_request("POST", "graphql", json={"query": "query { books(where: {}) { title } }"})
+            if isinstance(answer.get("data", {}).get("books"), list):
+                return dict(self._record)
+        return {}
+
+
+def test_a_refused_part_of_the_book_request_does_not_fail_an_answer_the_scout_recovered_whole():
+    record = {
+        "title": "Guards! Guards!",
+        "contributors": [{"name": "Terry Pratchett", "role": "Author"}],
+        "series_links": [_link(1018, "Discworld", 8)],
+        "hardcover_book_id": 446212,
+        "direct_candidate": True,
+    }
+    work = sb.WorkRow("Guards! Guards!", ("Terry Pratchett",))
+    refused = {"errors": [{"message": "field 'unlabelled_editions' not found in type: 'books'"}]}
+
+    recovered = _about(work, _RecoveringScout([refused, {"data": {"books": [{}]}}], record))
+
+    assert (recovered.status, recovered.book_id) == (sb.FOUND, 446212)
+    assert [link["name"] for link in recovered.series_links] == ["Discworld"]
+    assert recovered.detail == (
+        "Terry Pratchett: a part of the book request was refused and the scout's retry answered "
+        "(field 'unlabelled_editions' not found in type: 'books')"
+    )
+
+    # The same refusal with a retry that comes back WITHOUT the series links is no answer.
+    without = _about(work, _RecoveringScout([refused, {"data": {"books": [{}]}}], {**record, "series_links": None}))
+    assert (without.status, without.series_links) == (sb.FAILED, None)
+    # And one the scout could not recover at all is no answer either, never "no record".
+    lost = _about(work, _RecoveringScout([refused, refused], record))
+    assert (lost.status, lost.detail[:27]) == (sb.FAILED, "Hardcover refused a request")
+
+
 def test_a_request_that_fails_is_failed_never_no_record():
     scout, _queue = _replaying_hardcover([{}])  # what the scout's request seam returns for a 401, a 5xx, a timeout
 
@@ -196,7 +344,7 @@ def test_a_request_hardcover_answers_with_errors_is_failed_never_no_record(respo
 
     assert queue == []
     assert (answer.status, answer.series_links, answer.book_id) == (sb.FAILED, None, None)
-    assert answer.detail.startswith("Hardcover answered a request with errors")
+    assert answer.detail.startswith("Hardcover refused a request")
     if any(isinstance(response, dict) and response.get("errors") for response in responses):
         assert "query execution timed out" in answer.detail
 
@@ -227,9 +375,7 @@ def test_an_answer_without_the_series_part_is_failed_not_a_record_that_lists_no_
 
     assert queue == []
     assert answer.status == sb.FAILED
-    assert answer.detail == (
-        "Hardcover answered a request with errors (field 'book_series' not found in type: 'books')"
-    )
+    assert answer.detail == ("Hardcover refused a request (field 'book_series' not found in type: 'books')")
 
     # The same record with no error to explain it (the block simply missing): still no answer.
     scout, queue = _replaying_hardcover([search, book])
@@ -595,6 +741,29 @@ def test_a_record_the_guard_refuses_is_refused_and_says_nothing():
     assert answers[uid(1)].detail == "title: it is another book's"
 
 
+def test_an_open_library_record_that_lists_no_author_is_refused_and_casts_no_vote():
+    """The third voice of the vote is held to the same rule as Hardcover's record: a title
+    match with nobody listed confirms nothing."""
+    disputed = {
+        uid(1): (
+            sb.WorkRow("Soulsmith (Cradle, #3)", ("Will Wight",)),
+            _found(_link(2001, "Cradle", 2), author="Will Wight"),
+        )
+    }
+
+    class Anonymous(FakeOpenLibrary):
+        def search(self, title, author, *, format):
+            record = {"work_key": "/works/OL2W", "work": [{"name": "Cradle", "position": "3"}], "editions": []}
+            return {"title": "Soulsmith", "contributors": [], "open_library_series": record, "direct_candidate": True}
+
+    _outcome, answers, _clock = _ask_open_library(disputed, Anonymous({}))
+
+    assert (answers[uid(1)].status, answers[uid(1)].record) == (sb.REFUSED, None)
+    assert answers[uid(1)].detail == (
+        "author: the record lists no contributor, so nothing confirms it is this author's book"
+    )
+
+
 # --- the checkpoint --------------------------------------------------------------------------------------
 
 DATABASE = "localhost:5432/catalog"
@@ -706,6 +875,28 @@ def test_a_file_that_is_not_this_runs_checkpoint_is_refused_and_left_untouched(t
     assert path.read_text(encoding="utf-8") == content
 
 
+def test_a_crash_inside_a_multibyte_character_leaves_a_checkpoint_that_still_opens(tmp_path):
+    """PR #319 review: the torn tail was cut after decoding the whole file, so a write that
+    died between the two bytes of an accented letter made the file undecodable and every
+    kept answer unusable."""
+    path = tmp_path / "answers.jsonl"
+    checkpoint = sb.Checkpoint.open(str(path), DATABASE)
+    work = sb.WorkRow("Pokémon Adventures", ("Hidenori Kusaka",))
+    kept = sb.HardcoverAnswer(sb.NO_RECORD, credits_asked=work.authors)
+    checkpoint.add_hardcover(uid(1), work, kept)
+    whole = path.read_bytes()
+    line = json.dumps({"source": "hardcover", "work_id": uid(2), "title": "Pokémon"}, ensure_ascii=False).encode(
+        "utf-8"
+    )
+    accent = "é".encode()
+    path.write_bytes(whole + line[: line.index(accent) + 1])  # the first byte of the two
+
+    reopened = sb.Checkpoint.open(str(path), DATABASE)
+
+    assert path.read_bytes() == whole
+    assert reopened.hardcover(uid(1), work) == kept
+
+
 def test_a_rehearsals_answers_are_used_for_another_database_only_when_the_operator_names_it(tmp_path):
     """The rehearsal runs against a local copy of prod: the same works under the same ids.
     Its answers would cost the same requests again; the operator may carry them over."""
@@ -803,8 +994,16 @@ def cli(monkeypatch):
 
 def _dry_run(cli, tmp_path, name="report.json", *extra) -> tuple[int, Path]:
     report = tmp_path / name
+    told = () if "--corrections" in extra else ("--no-corrections",)
     code = cli["run"](
-        "--report", str(report), "--checkpoint", str(tmp_path / "answers.jsonl"), "--request-interval", "0", *extra
+        "--report",
+        str(report),
+        "--checkpoint",
+        str(tmp_path / "answers.jsonl"),
+        "--request-interval",
+        "0",
+        *told,
+        *extra,
     )
     return code, report
 
@@ -882,6 +1081,7 @@ def test_the_dry_run_asks_open_library_only_about_the_work_that_disagrees_and_wr
         "checkpoint_database": "localhost:5432/catalog",
         "request_interval": 0.0,
         "limit": None,
+        "corrections_file": None,
     }
     assert report["database"] == "localhost:5432/catalog"
     sha = report_store.sha256(path.read_bytes())
@@ -1005,6 +1205,60 @@ def test_a_report_is_never_overwritten(cli, tmp_path, capsys):
     assert report.read_bytes() == before
 
 
+def test_a_links_dry_run_must_be_told_about_the_corrections_file_or_that_there_is_none(cli, tmp_path, capsys):
+    """PR #319 review: the database cannot record "not in this series", so a links dry run
+    that is not given the corrections file plans every removed link again, silently. The
+    operator has to say which it is."""
+    report = tmp_path / "report.json"
+    checkpoint = str(tmp_path / "answers.jsonl")
+
+    assert cli["run"]("--report", str(report), "--checkpoint", checkpoint) == 1
+    assert "needs --corrections <file> or --no-corrections" in capsys.readouterr().out
+    assert (
+        cli["run"]("--report", str(report), "--checkpoint", checkpoint, "--corrections", "c.txt", "--no-corrections")
+        == 1
+    )
+    assert "not both" in capsys.readouterr().out
+    assert cli["during_requests"] == [] and cli["opened"] == 0 and not report.exists()
+
+
+def test_the_report_and_the_summary_say_which_corrections_file_was_used(cli, tmp_path, capsys):
+    code, without = _dry_run(cli, tmp_path, "without.json")
+    assert code == 0
+    assert "Corrections file: none (--no-corrections)" in capsys.readouterr().out
+    assert json.loads(without.read_text(encoding="utf-8"))["summary"]["run"]["corrections_file"] is None
+
+    corrections = tmp_path / "corrections.txt"
+    corrections.write_text("# nothing yet", encoding="utf-8")
+    code, with_file = _dry_run(cli, tmp_path, "with.json", "--corrections", str(corrections))
+    assert code == 0
+    assert f"Corrections file: {corrections}" in capsys.readouterr().out
+    assert json.loads(with_file.read_text(encoding="utf-8"))["summary"]["run"]["corrections_file"] == str(corrections)
+
+
+def test_no_session_is_open_during_open_librarys_subjects_request_either(cli, tmp_path):
+    """The probe must see every kind of request: the Hardcover search and book request, the
+    Open Library search, and the one work record the vote asks for."""
+    work = sb.WorkRow("Midnight Riot (Rivers of London, #1)", ("Ben Aaronovitch",))
+    cli["catalog"] = sb.Catalog({uid(1): work})
+    probe = lambda: cli["during_requests"].append(cli["open"])  # noqa: E731
+    cli["hardcover"] = FakeHardcover({work.title: (601, [_link(3001, "Peter Grant", 1)])}, probe)
+    silent = {"work_key": "/works/OL9W", "work": [], "editions": []}
+    cli["open_library"] = FakeOpenLibrary(
+        {work.title: silent, "/works/OL9W": ["Fiction", "series:Rivers of London"]}, probe
+    )
+
+    code, report = _dry_run(cli, tmp_path)
+
+    written = json.loads(report.read_text(encoding="utf-8"))
+    assert code == 0
+    assert cli["open_library"].subjects_asked == ["/works/OL9W"]
+    assert len(cli["during_requests"]) == 2 + 2  # Hardcover's two, Open Library's search and its subjects
+    assert set(cli["during_requests"]) == {0}
+    assert written["summary"]["run"]["open_library_requests"] == 2
+    assert written["summary"]["disputes_by_outcome"] == {compare.SECOND_NAME: 1}
+
+
 def test_corrections_only_asks_no_source_and_needs_no_checkpoint(cli, tmp_path):
     series_id = uid(70)
     cli["catalog"] = sb.Catalog(
@@ -1051,16 +1305,18 @@ def test_a_corrections_file_that_cannot_be_planned_refuses_before_any_source_is_
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (["--report", "r.json"], "needs --checkpoint"),
+        (["--report", "r.json", "--no-corrections"], "needs --checkpoint"),
+        (["--report", "r.json", "--corrections", "c.txt", "--corrections-only", "--no-corrections"], "not both"),
+        (["--apply", "--report", "r.json", "--no-corrections"], "dry-run inputs"),
         (["--report", "r.json", "--corrections-only"], "--corrections-only needs --corrections"),
         (
             ["--report", "r.json", "--corrections", "c.txt", "--corrections-only", "--checkpoint", "a.jsonl"],
             "--corrections-only asks no source",
         ),
         (["--report", "r.json", "--checkpoint", "a.jsonl", "--expect-report-sha256", "0" * 64], "for --apply only"),
-        (["--report", "r.json", "--checkpoint", "a.jsonl", "--limit", "0"], ">= 1"),
-        (["--report", "r.json", "--checkpoint", "a.jsonl", "--max-requests", "0"], ">= 1"),
-        (["--report", "r.json", "--checkpoint", "a.jsonl", "--request-interval", "-1"], ">= 0"),
+        (["--report", "r.json", "--checkpoint", "a.jsonl", "--no-corrections", "--limit", "0"], ">= 1"),
+        (["--report", "r.json", "--checkpoint", "a.jsonl", "--no-corrections", "--max-requests", "0"], ">= 1"),
+        (["--report", "r.json", "--checkpoint", "a.jsonl", "--no-corrections", "--request-interval", "-1"], ">= 0"),
         (["--apply", "--report", "r.json", "--checkpoint", "a.jsonl"], "dry-run inputs"),
         (["--apply", "--report", "r.json", "--corrections", "c.txt"], "dry-run inputs"),
         (["--apply", "--report", "r.json", "--accept-checkpoint-database", "x"], "dry-run inputs"),

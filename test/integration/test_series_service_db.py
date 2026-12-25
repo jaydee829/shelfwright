@@ -566,3 +566,67 @@ def test_the_engine_under_test_is_postgres(db_url):
         assert engine.dialect.name == "postgresql"
     finally:
         engine.dispose()
+
+
+# --- the series writes wait a bounded time for a lock (PR #319 review) -------------------------------
+
+
+def test_an_add_does_not_wait_for_a_lock_on_the_series_tables_and_the_book_is_kept(manager, monkeypatch, caplog):
+    """The links backfill's apply holds both tables in SHARE ROW EXCLUSIVE while it writes.
+    A book added meanwhile is stored at once, without its links, and one warning names it;
+    the lock timeout the writer set is gone again, and the transaction is usable."""
+    import time
+
+    monkeypatch.setattr(service, "SERIES_LOCK_WAIT", "300ms")
+    row = _row("Guards! Guards!", "Terry Pratchett", [_hardcover("Discworld", 8, 1018)])
+    with manager.engine.connect() as holder:
+        held = holder.begin()
+        holder.execute(text("LOCK TABLE series, work_series IN SHARE ROW EXCLUSIVE MODE"))
+        try:
+            started = time.monotonic()
+            with caplog.at_level("WARNING"), manager.get_session() as session:
+                session.execute(text("SET LOCAL lock_timeout = '7s'"))  # the caller's own setting
+                work = persist_enriched_work(session, row, TropeManager(session=session))
+                session.flush()
+                work_id = work.id
+                setting_after = session.execute(text("SELECT current_setting('lock_timeout')")).scalar()
+                seen_in_transaction = session.execute(text("SELECT title FROM works")).scalars().all()
+            waited = time.monotonic() - started
+        finally:
+            held.rollback()
+
+    assert waited < 5, "the add waited for the table lock"
+    assert setting_after == "7s"
+    assert seen_in_transaction == ["Guards! Guards!"]
+    # The book is there, whole, and nothing of its series is.
+    assert _all(manager, "SELECT id, title FROM works") == [(work_id, "Guards! Guards!")]
+    assert _all(manager, "SELECT count(*) FROM work_contributors") == [(1,)]
+    assert _all(manager, "SELECT count(*) FROM editions") == [(1,)]
+    assert _all(manager, "SELECT count(*) FROM series") == [(0,)]
+    assert _all(manager, "SELECT count(*) FROM work_series") == [(0,)]
+    warnings = [record for record in caplog.records if "series links not stored" in record.getMessage()]
+    assert [record.levelname for record in warnings] == ["WARNING"]
+    assert warnings[0].getMessage() == (
+        f"series links not stored for work {work_id}: the series tables were locked for more than 300ms (a links "
+        "backfill apply is running); the book is kept and the next links backfill links it"
+    )
+
+
+def test_the_writers_lock_timeout_does_not_outlive_its_writes(manager):
+    """When the links ARE written, the setting is put back by the writer itself: what
+    follows in the same transaction waits for locks as it did before."""
+    row = _row("Guards! Guards!", "Terry Pratchett", [_hardcover("Discworld", 8, 1018)])
+    with manager.get_session() as session:
+        default = session.execute(text("SELECT current_setting('lock_timeout')")).scalar()
+        persist_enriched_work(session, row, TropeManager(session=session))
+        session.flush()
+        assert session.execute(text("SELECT current_setting('lock_timeout')")).scalar() == default
+    with manager.get_session() as session:
+        session.execute(text("SET LOCAL lock_timeout = '7s'"))
+        other = _row("Mort", "Terry Pratchett", [_hardcover("Discworld", 4, 1018)])
+        persist_enriched_work(session, other, TropeManager(session=session))
+        session.flush()
+        assert session.execute(text("SELECT current_setting('lock_timeout')")).scalar() == "7s"
+
+    assert _all(manager, "SELECT count(*) FROM work_series") == [(2,)]
+    assert _all(manager, "SELECT count(*) FROM series") == [(1,)]

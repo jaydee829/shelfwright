@@ -175,7 +175,7 @@ from agentic_librarian.etl.merge_repair import (
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.scouts import open_library
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.record_guard import judge_record
+from agentic_librarian.scouts.record_guard import author_listed, contributor_names, judge_record
 from agentic_librarian.series import compare, names, service
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL, SeriesLink
 from agentic_librarian.series.service import SERIES, WORK_SERIES, AddLink, AdoptSeries, CreateSeries, SeriesRow
@@ -189,8 +189,12 @@ AUTHOR_ROLE = "Author"
 # 300 is the series writer's per-key class).
 LOCK_NAMESPACE = 301
 TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('series-links-backfill-apply'))")
-# Every writer of these waits until the apply commits; readers do not.
+# Every writer of these waits until the apply commits; readers do not. (The live write
+# path waits at most `service.SERIES_LOCK_WAIT` and then stores the book without its links.)
 LOCK_TABLES = text("LOCK TABLE series, work_series IN SHARE ROW EXCLUSIVE MODE")
+# A stalled operator connection (a laptop asleep, a dropped proxy) must not hold that lock:
+# the server ends a transaction that sits idle this long, and everything rolls back.
+IDLE_TIMEOUT = text("SET LOCAL idle_in_transaction_session_timeout = '60s'")
 
 ASK_FORMAT = "ebook"
 MAX_CREDITS = 3
@@ -223,6 +227,7 @@ DISPUTED = "disputed"
 LABEL_ONLY = "label_only"
 NO_SERIES_KNOWN = "no_series_known"
 NOT_FOUND_NO_LABEL = "not_found_no_label"
+BRACKET_NOT_READ = "title_bracket_not_read"
 HARDCOVER_FAILED = "hardcover_failed"
 NO_AUTHOR_CREDIT = "no_author_credit"
 STALE_ANSWER = "stale_answer"
@@ -233,6 +238,7 @@ WORK_CLASSES = (
     LABEL_ONLY,
     NO_SERIES_KNOWN,
     NOT_FOUND_NO_LABEL,
+    BRACKET_NOT_READ,
     HARDCOVER_FAILED,
     NO_AUTHOR_CREDIT,
     STALE_ANSWER,
@@ -265,6 +271,13 @@ CLASSES = {
         "Hardcover does not know the work (no record, refused, or ambiguous) and the title has no label. "
         "Nothing is planned; listed under report_only.hardcover_not_found."
     ),
+    BRACKET_NOT_READ: (
+        "The title ends in a bracket that is not a series label the parser reads: '(Volume 2)', '(Graphic "
+        "Novel)', '(Omnibus)', or a bracket that is part of the title. The sources are searched for the title "
+        "without it and answer with the base book's record, which nothing here can tell from the right one. "
+        "Nothing is planned, whatever Hardcover answered; listed under report_only.title_bracket_not_read "
+        "with the record that was found, for the owner."
+    ),
     HARDCOVER_FAILED: (
         "The request failed (an outage, a bad key, the daily limit), was answered with errors, or came back "
         "without its series part. "
@@ -279,13 +292,18 @@ CLASSES = {
     NOT_ASKED: "No answer is recorded for the work (beyond --limit, or added since). Nothing is planned.",
     "report_only": {
         "no_two_agree": "A dispute no two sources agree on. Nothing stored; for the owner's ruling.",
+        "label_outvoted": (
+            "Every dispute the title's label lost: Hardcover's links are PLANNED and contradict the reader's "
+            "own file. Read each one before approving."
+        ),
+        "title_bracket_not_read": "Works of that class, with Hardcover's record and the series it lists.",
         "not_settled": (
             "A dispute Open Library gave no usable answer to. 'open_library' says why: failed or not_asked "
             "(the next dry run asks again), no_record or refused (asking again changes nothing), or found "
             "(its record says nothing on series and its editions or subjects could not be read)."
         ),
         "hardcover_not_found": "Works Hardcover does not know, with the guard's reason; label_used says "
-        "whether the title's label was planned instead.",
+        "whether the title's label was planned instead. An ambiguous work carries a note.",
         "hardcover_failed": "Works whose request failed. Nothing is planned for them.",
         "no_author_credit": "Works with no Author credit.",
         "stored_link_differs": "The work already has a link to the series at another place than the plan "
@@ -297,6 +315,12 @@ CLASSES = {
         "same_position_candidates": "Works that share an Author credit and sit at the same main-volume "
         "position of one series, and at different positions in no series they share: the same book under "
         "two titles, or a wrong match.",
+        "same_key_rows": "Series rows of one name (key), at least one of them unknown to Hardcover, that "
+        "hold books of one author: one series stored twice. A work linked to one is not linked to the "
+        "other. For the series merge (a later PR).",
+        "label_between_series": "Works Hardcover does not know (or lists no series for) whose label names a "
+        "series the author has TWO Hardcover series for (names that fold to one key). Nothing says which is "
+        "meant: not linked. A correction can link it once the owner has decided.",
         "unread_label_forms": "Titles that seem to carry a series in a form the label reader does not read "
         '(", Dowser #1", "(Lunar Chronicles Book 3)"). No link is planned from them.',
         "style_note_says_otherwise": "Works with planned links whose stored style-scout note names another "
@@ -317,6 +341,12 @@ ADD_OPERATOR_LINK = "add_operator_link"
 REMOVE_LINK = "remove_link"
 OPERATIONS = (CREATE_SERIES, ADOPT_SERIES, LINK, UPGRADE_LINK, CORRECT_LINK, ADD_OPERATOR_LINK, REMOVE_LINK)
 
+AMBIGUOUS_NOTE = (
+    "If the records are one book entered twice at Hardcover, nothing in this tool links the work: a correction "
+    "needs the series row to exist, and a series row is created only when another work is linked to that "
+    "series (the rulings file of a later PR will be able to)."
+)
+
 SET = "set"
 REMOVE = "remove"
 COMPILATION = "compilation"
@@ -335,6 +365,7 @@ _UNREAD_MARKERS = (
     re.compile(r"[(\[][^()\[\]]*\d[^()\[\]]*[)\]][\s.,;!]*$"),
 )
 MAX_MARKER_TITLE_CHARS = 500
+_TRAILING_BRACKET = re.compile(r"[(\[][^()\[\]]*[)\]][\s.,;!]*$")
 
 
 # --- what is read ---------------------------------------------------------------------------------
@@ -504,6 +535,8 @@ class HardcoverAnswer:
         series_links: The record's series links as the scout gave them; None unless FOUND.
         detail: Why it was refused, ambiguous or failed.
         asked_at: When it was asked (UTC).
+        contributors: The names the accepted record lists (the credit asked under is one of
+            them, or the record is refused), for the reviewer; empty unless FOUND.
     """
 
     status: str
@@ -514,6 +547,7 @@ class HardcoverAnswer:
     series_links: tuple[Mapping[str, Any], ...] | None = None
     detail: str = ""
     asked_at: str = ""
+    contributors: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -525,6 +559,7 @@ class HardcoverAnswer:
             "series_links": None if self.series_links is None else [dict(link) for link in self.series_links],
             "detail": self.detail,
             "asked_at": self.asked_at,
+            "contributors": list(self.contributors),
         }
 
     @classmethod
@@ -549,6 +584,7 @@ class HardcoverAnswer:
             None if links is None else tuple(_recorded_links(links) or ()),
             raw["detail"],
             raw["asked_at"],
+            _strings(raw.get("contributors"), "a Hardcover answer's contributors"),
         )
 
 
@@ -746,7 +782,7 @@ def series_plan(answer: Answer) -> tuple[compare.SeriesPlan, tuple[names.SeriesC
             if subjects is None and compare.subjects_wanted(label, hardcover, record) is not None:
                 record = None
             claims = names.open_library_claims(record, subjects)
-    return compare.plan_links(label, hardcover, claims), claims
+    return compare.plan_links(label, hardcover, claims, title=answer.title), claims
 
 
 def is_disputed(title: str, hardcover: HardcoverAnswer) -> bool:
@@ -766,6 +802,16 @@ def unread_series_marker(title: object) -> str | None:
         if found := pattern.search(collapsed):
             return found.group(0).strip()
     return None
+
+
+def unread_trailing_bracket(title: object) -> str | None:
+    """The bracket a title ends in when it is NOT a series label the reader reads, or None.
+    The title match and every search drop a trailing bracket (`record_guard`), so such a
+    title is answered with the record of the title in front of it."""
+    if not isinstance(title, str) or len(title) > MAX_MARKER_TITLE_CHARS or names.label_links(title):
+        return None
+    found = _TRAILING_BRACKET.search(" ".join(title.split()))
+    return found.group(0).strip() if found else None
 
 
 # --- the plan (pure) --------------------------------------------------------------------------------
@@ -828,6 +874,22 @@ class _State:
         for row in catalog.series:
             self.rows[row.id] = replace(row, author_keys=self._authors(row.id))
         self.created: set[UUID] = set()
+        self._by_key: dict[str, list[UUID]] | None = None
+
+    def set_row(self, row: SeriesRow) -> None:
+        """Add a row, or replace one whose name, key or Hardcover id changed."""
+        self.rows[row.id] = row
+        self._by_key = None
+
+    def answering(self, key: str) -> tuple[SeriesRow, ...]:
+        """The rows that answer to a key (their own or an alias), as they now stand."""
+        if self._by_key is None:
+            index: dict[str, list[UUID]] = defaultdict(list)
+            for row in self.rows.values():
+                for name in dict.fromkeys((row.match_key, *row.alias_keys)):
+                    index[name].append(row.id)
+            self._by_key = index
+        return tuple(self.rows[series_id] for series_id in self._by_key.get(key, ()))
 
     def _authors(self, series_id: UUID) -> frozenset[str]:
         keys: set[str] = set()
@@ -1068,7 +1130,8 @@ class _WorkPlan:
         decided: The links the vote decided on (`series_plan`).
         before: The work's stored links as this run found them (after any correction).
         suppressed: Decided links the corrections file removes, with the row it names.
-        listed: The reviewer's entry per decided link, filled in as the rounds run.
+        entries: The reviewer's entry per decided link, by the link's index in `decided`,
+            filled in as the rounds run (`listed` gives them in the decided order).
         shown: The series rows already listed for the work.
         wrote: Whether any operation was planned for the work.
     """
@@ -1080,9 +1143,13 @@ class _WorkPlan:
     decided: compare.SeriesPlan
     before: dict[UUID, LinkRow]
     suppressed: dict[SeriesLink, SeriesRow]
-    listed: list[dict[str, Any]] = field(default_factory=list)
+    entries: dict[int, dict[str, Any]] = field(default_factory=dict)
     shown: set[UUID] = field(default_factory=set)
     wrote: bool = False
+
+    @property
+    def listed(self) -> list[dict[str, Any]]:
+        return [self.entries[index] for index in sorted(self.entries)]
 
 
 def _plan_writes_for(
@@ -1092,18 +1159,24 @@ def _plan_writes_for(
     report_only: dict[str, list[Any]],
     removed: set[tuple[str, UUID]],
     item: _WorkPlan,
+    in_round: Sequence[SeriesLink],
     *,
-    with_id: bool,
+    only: SeriesRow | None = None,
 ) -> None:
-    """One round of the writer's plan for one work: its decided links that carry a Hardcover
-    series id (`with_id`) or the ones that do not. Plans them with `service.plan_writes`
-    against the rows as they now stand, applies the operations to the state, records their
-    tokens, and lists every link of the round for the reviewer."""
+    """One step of the writer's plan for one work: `in_round`, some of its decided links
+    (all those that carry a Hardcover series id, or one that does not). Plans them with
+    `service.plan_writes` against the rows as they now stand, applies the operations to the
+    state, records their tokens, and lists each link for the reviewer.
+
+    Args:
+        only: For an id-less link, the one row of its key the caller decided it belongs to:
+            the writer is shown no other row that answers to that key.
+    """
     work_id, work_keys = item.work_id, state.work_keys[item.work_id]
     ref = {"work_id": work_id, "title": item.work.title}
-    in_round = [link for link in item.decided.links if link.key and (link.hardcover_series_id is not None) == with_id]
     if not in_round:
         return
+    with_id = in_round[0].hardcover_series_id is not None
     wanted = [link for link in in_round if link not in item.suppressed]
     # An id-less link whose series the work is ALREADY linked to (a row that answers to its
     # key) is satisfied, whichever row the writer's rule would pick today. The writer picks
@@ -1120,9 +1193,13 @@ def _plan_writes_for(
         wanted = [link for link in wanted if link not in held_by_key]
 
     def writes(links: Sequence[SeriesLink]) -> list[service.Operation]:
+        rows = tuple(state.rows.values())
+        if only is not None:
+            others = {row.id for link in links for row in state.answering(link.key)} - {only.id}
+            rows = tuple(row for row in rows if row.id not in others)
         seen = service.Catalog(
             work_author_keys=work_keys,
-            series=tuple(state.rows.values()),
+            series=rows,
             links=tuple(link.stored() for link in state.links_of(work_id).values()),
         )
         return service.plan_writes(seen, links, new_id=state.new_ids(work_id))
@@ -1142,7 +1219,7 @@ def _plan_writes_for(
     for op in operations:
         if isinstance(op, CreateSeries):
             row = SeriesRow(op.series_id, op.name, op.match_key, (), op.hardcover_series_id, frozenset())
-            state.rows[op.series_id] = row
+            state.set_row(row)
             state.created.add(op.series_id)
             plan.tokens.append(
                 (
@@ -1171,7 +1248,7 @@ def _plan_writes_for(
                 match_key=op.match_key,
                 alias_keys=op.alias_keys,
             )
-            state.rows[op.series_id] = row
+            state.set_row(row)
             plan.tokens.append(
                 (
                     ADOPT_SERIES,
@@ -1226,7 +1303,7 @@ def _plan_writes_for(
     # right after the round's operations, and what becomes of it.
     rows_now = tuple(state.rows.values())
     for link in in_round:
-        row = item.suppressed.get(link) or held_by_key.get(link) or service.row_of(rows_now, link, work_keys)
+        row = item.suppressed.get(link) or held_by_key.get(link) or only or service.row_of(rows_now, link, work_keys)
         if row is None:
             continue
         planned = LinkRow.of(row.id, link)
@@ -1260,7 +1337,36 @@ def _plan_writes_for(
             else:
                 operation = "already_stored"
         item.shown.add(row.id)
-        item.listed.append(_link_json(row, planned, operation, new_series=row.id in state.created))
+        item.entries[item.decided.links.index(link)] = _link_json(
+            row, planned, operation, new_series=row.id in state.created
+        )
+
+
+def _by_connected_keys(
+    state: _State, units: Sequence[tuple[_WorkPlan, SeriesLink]]
+) -> list[list[tuple[_WorkPlan, SeriesLink]]]:
+    """The id-less links grouped by key, keys joined when one row answers to both (its key
+    and an alias). Groups in key order; inside a group, the links in the order given."""
+    parent: dict[str, str] = {}
+
+    def find(key: str) -> str:
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for row in state.rows.values():
+        first = find(row.match_key)
+        for alias in row.alias_keys:
+            root = find(alias)
+            if root != first:
+                parent[max(root, first)] = min(root, first)
+                first = min(root, first)
+    groups: dict[str, list[tuple[_WorkPlan, SeriesLink]]] = defaultdict(list)
+    for unit in units:
+        groups[find(unit[1].key)].append(unit)
+    return [groups[root] for root in sorted(groups)]
 
 
 def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, NoteSeries] | None = None) -> Plan:
@@ -1281,6 +1387,8 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     removed = _plan_corrections(state, catalog, inputs, plan)
     report_only: dict[str, list[Any]] = {
         "no_two_agree": [],
+        "label_outvoted": [],
+        "title_bracket_not_read": [],
         "not_settled": [],
         "hardcover_not_found": [],
         "hardcover_failed": [],
@@ -1290,6 +1398,8 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         "compilations": [],
         "same_hardcover_book": [],
         "same_position_candidates": [],
+        "same_key_rows": [],
+        "label_between_series": [],
         "unread_label_forms": [],
         "style_note_says_otherwise": [],
         "suppressed_by_correction": [],
@@ -1336,6 +1446,27 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             by_class[HARDCOVER_FAILED] += 1
             report_only["hardcover_failed"].append({**ref, "detail": answer.hardcover.detail})
             continue
+        if bracket := unread_trailing_bracket(work.title):
+            # Never linked, whatever was found: the record is the base title's, and nothing
+            # here can tell whether that is this book (the class's definition).
+            by_class[BRACKET_NOT_READ] += 1
+            report_only["title_bracket_not_read"].append(
+                {
+                    **ref,
+                    "bracket": bracket,
+                    "hardcover": {
+                        "status": answer.hardcover.status,
+                        "book_id": answer.hardcover.book_id,
+                        "record_title": answer.hardcover.record_title,
+                        "asked_author": answer.hardcover.asked_author,
+                        "contributors": list(answer.hardcover.contributors),
+                    },
+                    "hardcover_series": [
+                        {"series": link.name, "position": _decimal_text(link.position)} for link in hardcover or []
+                    ],
+                }
+            )
+            continue
         decided, claims = series_plan(answer)
         klass = _work_class(answer, decided, hardcover, bool(label))
         by_class[klass] += 1
@@ -1349,12 +1480,15 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
                     "status": answer.hardcover.status,
                     "detail": answer.hardcover.detail,
                     "label_used": bool(label),
+                    **({"note": AMBIGUOUS_NOTE} if answer.hardcover.status == AMBIGUOUS else {}),
                 }
             )
         for ruling in decided.rulings:
             entry = _ruling_json(work_id, answer, ruling, claims)
             sections["disputes"].append(entry)
-            if ruling.outcome == compare.NO_TWO_AGREE:
+            if ruling.outcome == compare.LABEL_OUTVOTED:
+                report_only["label_outvoted"].append(entry)
+            elif ruling.outcome == compare.NO_TWO_AGREE:
                 report_only["no_two_agree"].append(entry)
             elif ruling.outcome == compare.NOT_SETTLED:
                 report_only["not_settled"].append(entry)
@@ -1378,9 +1512,91 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     # its key that holds a book by the same author, a Hardcover row first; planned work by
     # work, a label met before its author's first Hardcover-linked book would get a row of
     # its own, and the next dry run would then link the same work to the Hardcover row too.
-    for with_id in (True, False):
-        for item in pending:
-            _plan_writes_for(state, plan, sections, report_only, removed, item, with_id=with_id)
+    for item in pending:
+        with_ids = [link for link in item.decided.links if link.key and link.hardcover_series_id is not None]
+        _plan_writes_for(state, plan, sections, report_only, removed, item, with_ids)
+
+    # Round two is run to a fixpoint, so that it does not depend on the works' ids:
+    # 1. a link that needs no row (the corrections file removes it, or the work is already
+    #    linked under its key) is settled first;
+    # 2. then the links that find a HARDCOVER row of their key holding a book by the work's
+    #    author, decided a generation at a time against one snapshot of the rows: exactly one
+    #    such row and the link joins it; several (two Hardcover series whose names fold to one
+    #    key) and nothing says which is meant, so the work is NOT linked and is listed
+    #    (`label_between_series`). The writer would take the older row, which for rows made in
+    #    this run means the lower work id;
+    # 3. then a link that finds an id-less row; and only when no link finds any row does one
+    #    link, the first in work order, create its own. After every step the rounds start
+    #    again, so the links that can now find a row do so before the next creation. (A
+    #    crossover by A and B joins A's Hardcover row; the row then holds a book by B, so B's
+    #    side story joins it too, whichever of the two has the lower id.)
+    # Among several id-less rows of one key that existed BEFORE the run, which one a work
+    # joins can still depend on the order; `same_key_rows` lists such rows.
+    id_less = [
+        (item, link) for item in pending for link in item.decided.links if link.key and link.hardcover_series_id is None
+    ]
+    waiting: list[tuple[_WorkPlan, SeriesLink]] = []
+
+    def settled(item: _WorkPlan, link: SeriesLink) -> bool:
+        return link in item.suppressed or any(
+            state.rows[series_id].answers_to(link.key) for series_id in state.links_of(item.work_id)
+        )
+
+    def hardcover_rows(item: _WorkPlan, link: SeriesLink) -> list[SeriesRow]:
+        mine = state.work_keys[item.work_id]
+        found = [
+            row for row in state.answering(link.key) if row.hardcover_series_id is not None and row.author_keys & mine
+        ]
+        return sorted(found, key=lambda row: str(row.id))
+
+    def step(unit: tuple[_WorkPlan, SeriesLink], only: SeriesRow | None = None) -> None:
+        waiting.remove(unit)
+        _plan_writes_for(state, plan, sections, report_only, removed, unit[0], [unit[1]], only=only)
+
+    # Links whose keys no row connects cannot affect each other (a row answers to its own
+    # key and its aliases, and a row made here answers to one key), so each group of
+    # connected keys is settled on its own: the fixpoint is over a handful of links, not
+    # over every label in the catalog.
+    for waiting in _by_connected_keys(state, id_less):
+        while waiting:
+            if ready := [unit for unit in waiting if settled(*unit)]:
+                for unit in ready:
+                    step(unit)
+                continue
+            if generation := [(unit, rows) for unit in waiting if (rows := hardcover_rows(*unit))]:
+                for unit, rows in generation:
+                    if len(rows) == 1:
+                        step(unit, rows[0])
+                        continue
+                    waiting.remove(unit)
+                    item, link = unit
+                    report_only["label_between_series"].append(
+                        {
+                            "work_id": item.work_id,
+                            "title": item.work.title,
+                            "label": _place_text(link),
+                            "candidates": [
+                                {
+                                    "series_id": str(row.id),
+                                    "name": row.name,
+                                    "hardcover_series_id": row.hardcover_series_id,
+                                }
+                                for row in rows
+                            ],
+                        }
+                    )
+                continue
+            finder = next(
+                (
+                    unit
+                    for unit in waiting
+                    if service.row_of(state.answering(unit[1].key), unit[1], state.work_keys[unit[0].work_id])
+                    is not None
+                ),
+                None,
+            )
+            step(finder or waiting[0])  # no link finds a row: the first one, in work order, creates its own
+    report_only["label_between_series"].sort(key=lambda entry: (entry["work_id"], entry["label"]["series"]))
 
     for item in pending:
         if not item.wrote:
@@ -1398,6 +1614,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
                     "book_id": item.answer.hardcover.book_id,
                     "record_title": item.answer.hardcover.record_title,
                     "asked_author": item.answer.hardcover.asked_author,
+                    "contributors": list(item.answer.hardcover.contributors),
                 },
                 "links": item.listed,
                 "style_note": None
@@ -1423,6 +1640,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             }
         )
     report_only["same_position_candidates"] = _same_position_candidates(state, catalog)
+    report_only["same_key_rows"] = _same_key_rows(state)
 
     plan.sections = {**sections, "corrections": plan.sections.get("corrections", [])}
     plan.report_only = report_only
@@ -1476,6 +1694,44 @@ def _same_position_candidates(state: _State, catalog: Catalog) -> list[dict[str,
     return out
 
 
+def _same_key_rows(state: _State) -> list[dict[str, Any]]:
+    """Rows of one key that hold books of one author, at least one of the two unknown to
+    Hardcover: by the writer's own rule (R2) they are one series, stored twice. Two rows
+    Hardcover both knows are two series by its word and are left out."""
+    by_key: dict[str, list[SeriesRow]] = defaultdict(list)
+    for row in state.rows.values():
+        by_key[row.match_key].append(row)
+    out: list[dict[str, Any]] = []
+    for key in sorted(by_key):
+        rows = sorted(by_key[key], key=lambda row: str(row.id))
+        together: set[UUID] = set()
+        shared: set[str] = set()
+        for index, first in enumerate(rows):
+            for second in rows[index + 1 :]:
+                common = first.author_keys & second.author_keys
+                if common and (first.hardcover_series_id is None or second.hardcover_series_id is None):
+                    together |= {first.id, second.id}
+                    shared |= common
+        if together:
+            out.append(
+                {
+                    "match_key": key,
+                    "shared_authors": sorted(shared),
+                    "rows": [
+                        {
+                            "series_id": str(row.id),
+                            "name": row.name,
+                            "hardcover_series_id": row.hardcover_series_id,
+                            "works": len(state.members.get(row.id, ())),
+                        }
+                        for row in rows
+                        if row.id in together
+                    ],
+                }
+            )
+    return out
+
+
 def _apart_elsewhere(state: _State, first: str, second: str) -> bool:
     mine, theirs = state.held.get(first, {}), state.held.get(second, {})
     for series_id in set(mine) & set(theirs):
@@ -1512,29 +1768,49 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _graphql_refusal(answer: object) -> str | None:
+SEARCH_REQUEST = "search"
+BOOK_REQUEST = "book"
+
+
+def _request_kind(kwargs: Mapping[str, Any]) -> str:
+    """Which of the scout's two requests this is, from the query it sends."""
+    body = kwargs.get("json")
+    query = body.get("query") if isinstance(body, dict) else None
+    return SEARCH_REQUEST if isinstance(query, str) and "search(" in query else BOOK_REQUEST
+
+
+def _graphql_refusal(answer: object, kind: str = BOOK_REQUEST) -> str | None:
     """Why a GraphQL answer is not an answer, or None. Hardcover answers a query it could not
     run (a timeout, a throttle, a field it no longer has) with HTTP 200 and `errors`; the
     scout logs that and carries on with no data, which a lookup reads as "no such book".
-    Messages only: never the request."""
+    A degraded search can also answer with no `errors` and no list of hits. Messages only:
+    never the request."""
     if not isinstance(answer, dict):
         return None
     errors = answer.get("errors")
     if errors:
         found = [str(e.get("message")) for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
         return "; ".join(found)[:300] or "no message"
-    if "data" in answer and not isinstance(answer["data"], dict):
+    if "data" not in answer:
+        return None  # no answer at all: the scout raises for that itself
+    data = answer["data"]
+    if not isinstance(data, dict):
         return "no data"
+    if kind == SEARCH_REQUEST:
+        search = data.get("search")
+        results = search.get("results") if isinstance(search, dict) else None
+        if not isinstance(results, dict) or not isinstance(results.get("hits"), list):
+            return "the search answered without a list of hits"
     return None
 
 
 class _Paced:
     """Wraps a scout's request seam: spaces requests, counts them, and notes every answer
-    that carried GraphQL errors (`refusals`)."""
+    that was not one (`refusals`: which request, and why)."""
 
     def __init__(self, scout, interval: float, sleep: Callable[[float], None], clock: Callable[[], float]):
         self.requests = 0
-        self.refusals: list[str] = []
+        self.refusals: list[tuple[str, str]] = []
         self._last: float | None = None
         inner = scout._make_request
 
@@ -1546,11 +1822,22 @@ class _Paced:
             self._last = clock()
             self.requests += 1
             answer = inner(method, url, **kwargs)
-            if (refusal := _graphql_refusal(answer)) is not None:
-                self.refusals.append(refusal)
+            kind = _request_kind(kwargs)
+            if (refusal := _graphql_refusal(answer, kind)) is not None:
+                self.refusals.append((kind, refusal))
             return answer
 
         scout._make_request = paced
+
+
+NOBODY_LISTED = "author: the record lists no contributor, so nothing confirms it is this author's book"
+MAX_CONTRIBUTORS = 20
+
+
+def _listed_names(record: Mapping[str, Any]) -> tuple[str, ...]:
+    """The names a record lists, as text, in its order (authors and any other credit)."""
+    found = [name.strip() for name in contributor_names(dict(record)) if isinstance(name, str) and name.strip()]
+    return tuple(dict.fromkeys(found))[:MAX_CONTRIBUTORS]
 
 
 def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[], str] = _now) -> HardcoverAnswer:
@@ -1558,9 +1845,15 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
 
     Asked under each Author credit in name order, at most `MAX_CREDITS`; every record goes
     through `judge_record` with the stored title and the credit asked under; the accepted
-    records must be one Hardcover book. A request that failed, or that Hardcover answered
-    with errors (`watch.refusals`), under ANY of the credits fails the whole answer: what
-    that credit would have led to is not known.
+    records must be one Hardcover book. A request that failed, or that Hardcover refused
+    (`watch.refusals`), under ANY of the credits fails the whole answer: what that credit
+    would have led to is not known.
+
+    One thing is stricter here than in the guard, which is not changed: after the guard
+    accepts a record, the credit asked under must be LISTED on it. The guard accepts a
+    direct title match when the record lists no contributor at all (for a book a reader has
+    just looked up, that finds books whose records are thin); here it would link a work to
+    a same-titled record that names nobody.
 
     Args:
         work: The work as stored.
@@ -1571,43 +1864,44 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
     accepted: list[tuple[str, dict]] = []
     reasons: list[str] = []
     refused = False
+
+    def failed(detail: str) -> HardcoverAnswer:
+        return HardcoverAnswer(FAILED, credits_asked=credits, detail=detail[:400], asked_at=now())
+
     for credit in credits:
-        errors_before = len(watch.refusals)
+        refusals_before = len(watch.refusals)
         try:
             record = scout.search(work.title, credit, format=ASK_FORMAT)
         except Exception as error:  # noqa: BLE001 - one work's failure is recorded, not fatal
             # The scout raises SourceUnavailableError when Hardcover did not answer (an outage,
             # a timeout, a bad key, the daily limit): a failure, never "no record".
-            return HardcoverAnswer(
-                FAILED, credits_asked=credits, detail=f"{type(error).__name__}: {error}"[:300], asked_at=now()
-            )
-        if len(watch.refusals) > errors_before:
+            return failed(f"{type(error).__name__}: {error}"[:300])
+        new = watch.refusals[refusals_before:]
+        said = "; ".join(dict.fromkeys(message for _kind, message in new))
+        whole = bool(record) and _recorded_links(record.get("series_links")) is not None
+        if any(kind == SEARCH_REQUEST for kind, _message in new) or (new and not whole):
             # Whatever the scout made of it (no hit, no book, a record without its series
-            # part): Hardcover did not answer the question. Never "no record".
-            said = "; ".join(dict.fromkeys(watch.refusals[errors_before:]))
-            return HardcoverAnswer(
-                FAILED,
-                credits_asked=credits,
-                detail=f"Hardcover answered a request with errors ({said})"[:400],
-                asked_at=now(),
-            )
+            # part): Hardcover did not answer the question. Never "no record". The one
+            # refusal that is NOT a failure is of a part of the book request that the
+            # scout's own retry left out, when the record still came back with its series
+            # links: the question was answered.
+            return failed(f"Hardcover refused a request ({said})")
+        if new:
+            reasons.append(f"{credit}: a part of the book request was refused and the scout's retry answered ({said})")
         if not record:
             reasons.append(f"{credit}: no record")
             continue
         refusal = judge_record(record, title=work.title, author=credit)
+        if refusal is None and author_listed(credit, list(_listed_names(record))) is not True:
+            refusal = NOBODY_LISTED
         if refusal is not None:
             refused = True
             reasons.append(f"{credit}: {refusal}")
             continue
-        if _recorded_links(record.get("series_links")) is None:
+        if not whole:
             # The scout dropped the series part of its request (Hardcover refused it): the
             # record says nothing about series, which must not read as "lists none".
-            return HardcoverAnswer(
-                FAILED,
-                credits_asked=credits,
-                detail="Hardcover answered without the series part of the request",
-                asked_at=now(),
-            )
+            return failed("Hardcover answered without the series part of the request")
         accepted.append((credit, record))
     detail = "; ".join(reasons)[:600]
     if not accepted:
@@ -1632,6 +1926,7 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
         series_links=tuple(_recorded_links(record.get("series_links")) or ()),
         detail=detail,
         asked_at=now(),
+        contributors=_listed_names(record),
     )
 
 
@@ -1735,6 +2030,8 @@ def ask_open_library_about(
         failed = watch.failures - failed_before
         return OpenLibraryAnswer(FAILED if failed else NO_RECORD, credit, failed_requests=failed, asked_at=now())
     refusal = judge_record(record, title=work.title, author=credit)
+    if refusal is None and author_listed(credit, list(_listed_names(record))) is not True:
+        refusal = NOBODY_LISTED  # as for Hardcover's record: a vote needs the author on the record
     if refusal is not None:
         return OpenLibraryAnswer(REFUSED, credit, detail=str(refusal)[:300], asked_at=now())
     series = _recorded_open_library(record.get("open_library_series")) or {
@@ -1841,10 +2138,12 @@ class Checkpoint:
                     handle.flush()
                     os.fsync(handle.fileno())
                 return checkpoint
-            content = parsed.read_bytes().decode("utf-8")
+            # Split by BYTES before decoding: a write that died inside a multibyte character
+            # leaves a tail that is not UTF-8, and only the complete lines are read.
+            complete, _, tail = parsed.read_bytes().rpartition(b"\n")
+            whole, torn = complete.decode("utf-8"), tail.decode("utf-8", errors="replace")
         except (OSError, UnicodeDecodeError) as error:
             raise RepairRefusedError(f"cannot use the checkpoint {parsed}: {error}") from error
-        whole, _, torn = content.rpartition("\n")
         lines = whole.split("\n") if whole else []
         try:
             found = json.loads(lines[0]) if lines else None
@@ -1875,12 +2174,12 @@ class Checkpoint:
                     "is damaged. Move it away and start a new one, or remove that line"
                 ) from error
             checkpoint._lines[key] = entry
-        if torn:
+        if tail:
             # A run that died mid-write left an incomplete last line. Cut it off, so the next
             # answer starts on a line of its own; that work is asked about again.
             try:
                 with parsed.open("r+b") as handle:
-                    handle.truncate(len((whole + "\n").encode("utf-8")))
+                    handle.truncate(len(complete) + 1)
             except OSError as error:
                 raise RepairRefusedError(f"cannot repair the checkpoint {parsed}: {error}") from error
         return checkpoint
@@ -2205,17 +2504,22 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
             _one(service.correct_link(session, work_id, series_id, link), token)
         else:
             _one(service.add_link(session, work_id, series_id, link), token)
-    for work_id, operations in plan.writes:
+    if plan.writes:
+        # Every work's operations in a few statements (`service.apply_planned_writes`): the
+        # tables are locked against writers for as long as this takes.
+        planned = [op for _work_id, operations in plan.writes for op in operations]
         expected = service.WriteResult(
-            series_created=sum(isinstance(op, CreateSeries) for op in operations),
-            series_adopted=sum(isinstance(op, AdoptSeries) for op in operations),
-            links_added=sum(isinstance(op, AddLink) for op in operations),
-            links_upgraded=sum(isinstance(op, service.UpgradeLink) for op in operations),
+            series_created=sum(isinstance(op, CreateSeries) for op in planned),
+            series_adopted=sum(isinstance(op, AdoptSeries) for op in planned),
+            links_added=sum(isinstance(op, AddLink) for op in planned),
+            links_upgraded=sum(isinstance(op, service.UpgradeLink) for op in planned),
         )
-        done = service.apply_writes(session, UUID(work_id), operations)
+        done = service.apply_planned_writes(
+            session, [(UUID(work_id), operations) for work_id, operations in plan.writes]
+        )
         if done != expected:
             raise RepairRefusedError(
-                f"the writes for work {work_id} did {done}, not the planned {expected}; rolled back, nothing was changed"
+                f"the writes did {done}, not the planned {expected}; rolled back, nothing was changed"
             )
     return plan.counts()
 
@@ -2230,7 +2534,11 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
     """
     if session.get_bind().dialect.name != "postgresql":
         raise RepairRefusedError("this tool only runs against PostgreSQL")
+    # Before any lock: the first use of the author fold imports the enrichment package, which
+    # takes seconds, and those seconds must not be spent holding the tables.
+    service.author_keys(())
     session.execute(LOCK_TIMEOUT)
+    session.execute(IDLE_TIMEOUT)
     if not session.execute(TOOL_LOCK, {"namespace": LOCK_NAMESPACE}).scalar():
         raise RepairRefusedError("another series links backfill apply is running; nothing was changed")
     if not service.tables_exist(session):
@@ -2297,6 +2605,7 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
         f"Scope: {summary['scope']}",
     ]
     if run is not None:
+        lines.append(f"Corrections file: {run['corrections_file'] or 'none (--no-corrections)'}")
         lines.append(
             f"Requests this run: Hardcover {run['hardcover_requests']}, Open Library {run['open_library_requests']}; "
             f"answers reused from the checkpoint: {run['answers_reused']}"
@@ -2388,6 +2697,7 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
         "checkpoint_database": checkpoint.database,
         "request_interval": args.request_interval,
         "limit": args.limit,
+        "corrections_file": args.corrections or None,
     }
     return answers, run
 
@@ -2521,6 +2831,12 @@ def build_parser() -> argparse.ArgumentParser:
         "<series_id>' lines (local or gs://).",
     )
     parser.add_argument(
+        "--no-corrections",
+        action="store_true",
+        help="Dry run: say that there is no corrections file. A links dry run needs this or --corrections: a "
+        "link the file removed is planned again by a run that is not given the file.",
+    )
+    parser.add_argument(
         "--corrections-only",
         action="store_true",
         help="Dry run: plan only the corrections; ask no source and plan no other link.",
@@ -2567,15 +2883,18 @@ def _check_arguments(args: argparse.Namespace) -> None:
             args.checkpoint
             or args.accept_checkpoint_database
             or args.corrections
+            or args.no_corrections
             or args.corrections_only
             or args.limit
             or args.allow_failed
         ):
             raise RepairRefusedError(
-                "--checkpoint, --accept-checkpoint-database, --corrections, --corrections-only, --limit and "
-                "--allow-failed are dry-run inputs; an apply uses what is recorded in the report"
+                "--checkpoint, --accept-checkpoint-database, --corrections, --no-corrections, --corrections-only, "
+                "--limit and --allow-failed are dry-run inputs; an apply uses what is recorded in the report"
             )
         return
+    if args.corrections and args.no_corrections:
+        raise RepairRefusedError("give --corrections <file> or --no-corrections, not both")
     if args.expect_report_sha256 or args.accept_report_database:
         raise RepairRefusedError("--expect-report-sha256 and --accept-report-database are for --apply only")
     if args.corrections_only:
@@ -2586,6 +2905,13 @@ def _check_arguments(args: argparse.Namespace) -> None:
                 "--corrections-only asks no source: --checkpoint, --limit and --allow-failed do not apply"
             )
         return
+    if not args.corrections and not args.no_corrections:
+        # A removal is recorded only in the corrections file. Without the file every link it
+        # removed is planned again, among a thousand others; so the operator says which it is.
+        raise RepairRefusedError(
+            "a links dry run needs --corrections <file> or --no-corrections: a link the file removed is planned "
+            "again by a run that is not given the file (say --no-corrections only when no corrections file exists)"
+        )
     if not args.checkpoint:
         raise RepairRefusedError(
             "a dry run that asks the sources needs --checkpoint <local file>, so a run that stops keeps its answers"
